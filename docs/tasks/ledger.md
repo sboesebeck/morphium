@@ -4,7 +4,7 @@ As of 2026-10-15. Generated from `docs/tasks/ledger.yaml` with `python3 scripts/
 
 Sources: [reproduction](../research/reproduction-results.md), [jakarta-data](../research/jakarta-data-1.1.md), [other-clients](../research/other-clients.md)
 
-Status: open 10, blocked 2, done 102
+Status: open 10, blocked 2, done 103
 
 ## Overview
 
@@ -31,6 +31,7 @@ Status: open 10, blocked 2, done 102
 | MOR-028 | done | 1 | infrastructure | Contract tests InMem vs real MongoDB for all update paths | M |  |  |
 | MOR-030 | done | 1 | defect | InMemoryDriver: honour the filter in conditional upsert and raise E11000 | M |  |  |
 | MOR-059 | done | 1 | defect | Query, entity and bulk write paths swallow the writeErrors of the update reply | M |  |  |
+| MOR-116 | done | 1 | implementation | Quarkus extension and showcase on Quarkus 4.0.1 | M |  |  |
 | MOR-005 | done | 2 | verification | Audit Query.set/inc/push write paths for swallowed writeErrors and missing name translation | S |  |  |
 | MOR-007 | done | 2 | implementation | Option A extension: min, max, mul, rename, currentDate, addToSet/push with each | M |  | MOR-006 |
 | MOR-008 | done | 2 | implementation | Options object for findAndModify and a defined result for upsert without returnNew | S |  | MOR-006 |
@@ -2077,4 +2078,19 @@ Acceptance:
 - The page /atomic claims a ticket exactly once for two workers, holds a lease, assigns by a derived update and shows a duplicate key as a rejected write
 
 Commits: 7b88542d6
+
+### MOR-116 Quarkus extension and showcase on Quarkus 4.0.1
+
+Status **done**, priority 1, type implementation, effort M
+
+quarkus.version is 4.0.1. Ported: the MorphiumId Jackson module to Jackson 3, the Dev Services processor to isContainerRuntimeAvailable(), the deployment test to QuarkusExtensionTest, junit-jupiter-params 6.1.3 for the extension modules. Quarkus 3.x is not supported any more. Docs, CHANGELOG and the migration page 6 to 7 say so.
+
+Evidence: Against 4.0.1: runtime 88, deployment 52, integration tests 323, showcase 110 tests pass (InMemoryDriver, -Dquarkus.http.test-port=18081 because port 8081 was taken locally). The built showcase has jakarta.data-api 1.0.0 and scram-client 3.4 in lib/. Not verified: a real MongoDB, the Docker image, quarkus:dev, an application migrated from Quarkus 3, the Qute pages in a browser.
+
+Acceptance:
+
+- The extension (runtime, deployment, testing, integration tests) and the showcase compile and their tests pass against Quarkus 4.0.1
+- README, docs/quarkus-extension.md, the migration page and the CHANGELOGs name Quarkus 4.0 as the supported version and the Jakarta Data pin
+
+Commits: 8daf29dde
 

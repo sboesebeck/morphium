@@ -17,7 +17,7 @@ package de.caluga.morphium.quarkus.json;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
-import com.fasterxml.jackson.databind.ObjectMapper;
+import tools.jackson.databind.json.JsonMapper;
 
 import de.caluga.morphium.driver.MorphiumId;
 
@@ -31,10 +31,10 @@ import org.junit.jupiter.api.Test;
 @DisplayName("MorphiumId Jackson (de)serialization")
 class MorphiumIdJacksonModuleTest {
 
-    private ObjectMapper mapperWithModule() {
-        ObjectMapper mapper = new ObjectMapper();
-        new MorphiumIdJacksonModule().customize(mapper);
-        return mapper;
+    private JsonMapper mapperWithModule() {
+        JsonMapper.Builder builder = JsonMapper.builder();
+        new MorphiumIdJacksonModule().customize(builder);
+        return builder.build();
     }
 
     /** A minimal entity-shaped DTO with an {@code @Id}-style MorphiumId field. */
@@ -73,7 +73,7 @@ class MorphiumIdJacksonModuleTest {
     @DisplayName("\"<hex>\" deserializes back into an equal MorphiumId")
     void deserializesFromHexString() throws Exception {
         MorphiumId id = new MorphiumId();
-        ObjectMapper mapper = mapperWithModule();
+        JsonMapper mapper = mapperWithModule();
 
         String json = "{\"id\":\"" + id + "\",\"name\":\"widget\"}";
         Doc parsed = mapper.readValue(json, Doc.class);
@@ -90,7 +90,7 @@ class MorphiumIdJacksonModuleTest {
         doc.id = id;
         doc.name = "round";
 
-        ObjectMapper mapper = mapperWithModule();
+        JsonMapper mapper = mapperWithModule();
         Doc back = mapper.readValue(mapper.writeValueAsString(doc), Doc.class);
 
         assertThat(back.id).isEqualTo(id);
@@ -99,7 +99,7 @@ class MorphiumIdJacksonModuleTest {
     @Test
     @DisplayName("null and blank id strings deserialize to null")
     void nullAndBlankDeserializeToNull() throws Exception {
-        ObjectMapper mapper = mapperWithModule();
+        JsonMapper mapper = mapperWithModule();
 
         assertThat(mapper.readValue("{\"id\":null}", Doc.class).id).isNull();
         assertThat(mapper.readValue("{\"id\":\"\"}", Doc.class).id).isNull();

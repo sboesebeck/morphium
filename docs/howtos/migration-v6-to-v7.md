@@ -19,7 +19,7 @@ Come from 6.2 or older? Do [6.2 to 6.3](migration-v6_2-to-v6_3.md) first.
 | 7 | `@Version(fieldName)` is stored under that name | an entity has `@Version(fieldName = ...)` | migrate the field |
 | 8 | `short`, `char` are stored as numbers | an entity has such a field | nothing to do, queries work now |
 | 9 | InMemoryDriver is as strict as mongod | unit tests run on it | fix the test data or the update |
-| 10 | Quarkus 3.40.1 for the extension | you build or run the Quarkus extension | align your versions |
+| 10 | The Quarkus extension needs Quarkus 4 | you build or run the Quarkus extension | move the application to Quarkus 4.0 |
 
 ## 1. A rejected write raises
 
@@ -99,8 +99,14 @@ unique **per element**, an upsert whose insert collides with an existing documen
 
 ## 10. Versions
 
-The Quarkus extension is built and tested against Quarkus 3.40.1 (an application on 3.32.3 still works). With the Quarkus 3.40 BOM the `scram-client` pin of `docs/quarkus-extension.md` is no longer needed.
-The Jakarta Data API stays at 1.0; 1.1 features are refused at build time (item 6).
+The Quarkus extension is built and tested against **Quarkus 4.0.1**; Quarkus 3.x is not supported any more. The `MorphiumId` JSON module of the extension is written for Jackson 3 (`tools.jackson`, `JsonMapperBuilderCustomizer`), which comes with Quarkus 4.
+Do the [Quarkus 4.0 migration](https://github.com/quarkusio/quarkus/wiki/Migration-Guide-4.0) of your application first (Java 21 stays the minimum). Two points that touch Morphium applications:
+
+- Quarkus 4 runs its tests on JUnit 6. An application that pins `junit-jupiter-params` (Morphium's parent pom does, for the core tests) has to take the version of the Quarkus BOM for the Quarkus tests (`QuarkusUnitTest` is `QuarkusExtensionTest` for extension authors).
+- The Quarkus 4.0.1 BOM manages `jakarta.data-api` 1.1.0-M4. Morphium builds and tests its Jakarta Data support against 1.0; the extension, its integration tests and the showcase run on 1.0 (pinned). Jakarta Data 1.1 features are refused at build time (item 6). Pin 1.0 in your application's `dependencyManagement` if you use Jakarta Data repositories.
+- The `scram-client` pin of `docs/quarkus-extension.md` is not needed on the Quarkus 4.0.1 BOM (it manages 3.3).
+- The `MorphiumId` hex serialization is registered for the Jackson 3 mapper of Quarkus only; a Jackson 2 `ObjectMapper` that a library builds itself does not get it.
+- On Quarkus 3 the extension fails with a `NoSuchMethodError` or a missing class (Dev Services, the Jackson module) and not with a message: move the application to Quarkus 4 first.
 
 ## What does not change
 

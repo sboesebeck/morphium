@@ -116,7 +116,10 @@
          *import* itself stays in quarkus-morphium/pom.xml (see I4 and the
          dependencyManagement comment below); only the version property is
          centralized. -->
-    <quarkus.version>3.40.1</quarkus.version>
+    <quarkus.version>4.0.1</quarkus.version>
+    <!-- junit-jupiter version of quarkus-bom (quarkus.version): the Quarkus modules take junit-jupiter-params from it, see quarkus-morphium/pom.xml.
+         Change it together with quarkus.version: the BOM's value is the one in its pom, `curl https://repo1.maven.org/maven2/io/quarkus/quarkus-bom/<version>/quarkus-bom-<version>.pom`, entry junit-jupiter-api. -->
+    <quarkus.junit.version>6.1.3</quarkus.junit.version>
     <!-- Extension module property for spring-boot-morphium (M5-T5, moved
          here from spring-boot-morphium/pom.xml per D1/B6, analogous to the
          quarkus.version pattern above): a Spring Boot upgrade is a
