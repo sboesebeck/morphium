@@ -73,12 +73,12 @@ public class MorphiumDevServicesProcessor {
 
         if (!dockerStatusBuildItem.isContainerRuntimeAvailable()) {
             // Same guard Quarkus's own DevServicesMongoProcessor uses. Without it, a container
-            // start attempt on a machine with no Docker daemon throws mid-augmentation and
+            // start attempt on a machine with no working container runtime (Docker, Podman) throws mid-augmentation and
             // fails the whole build instead of just skipping Dev Services -- the exact
             // scenario the module's own MorphiumTransactionalTest works around at the test
             // level (a @BeforeAll Docker check), but which has no equivalent guard here at
             // the point the container would actually be started.
-            log.warn("Docker isn't working, please configure quarkus.morphium.hosts or "
+            log.warn("No working container runtime (Docker or Podman), please configure quarkus.morphium.hosts or "
                     + "quarkus.morphium.atlas-url — Morphium Dev Services will not start a MongoDB container");
             return null;
         }

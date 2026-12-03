@@ -54,7 +54,9 @@ reflection, no dynamic proxies.
   manual `reflect-config.json`.
 - **`MorphiumId` JSON serialization** — entities with `@Id MorphiumId id` serialize to
   a plain 24-character hex string over REST (both Jackson and JSON-B), and parse back
-  from one — no serializer to write by hand.
+  from one — no serializer to write by hand. The Jackson side is a `JsonMapperBuilderCustomizer`, so it applies to the Jackson 3 `JsonMapper` of Quarkus 4 only: a
+  Jackson 2 `ObjectMapper` that a library builds for itself in the same application writes `MorphiumId` as the `{pid, counter, ...}` structure again; register the
+  module there yourself.
 - **Migration runner** — a lightweight, MongoDB-backed schema/data migration mechanism
   (`quarkus.morphium.migration.*`) with a distributed lock, so multiple application
   instances don't race to apply the same migration.
