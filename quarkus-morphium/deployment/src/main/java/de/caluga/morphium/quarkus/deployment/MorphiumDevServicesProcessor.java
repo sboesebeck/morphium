@@ -71,7 +71,7 @@ public class MorphiumDevServicesProcessor {
             return null;
         }
 
-        if (!dockerStatusBuildItem.isDockerAvailable()) {
+        if (!dockerStatusBuildItem.isContainerRuntimeAvailable()) {
             // Same guard Quarkus's own DevServicesMongoProcessor uses. Without it, a container
             // start attempt on a machine with no Docker daemon throws mid-augmentation and
             // fails the whole build instead of just skipping Dev Services -- the exact
