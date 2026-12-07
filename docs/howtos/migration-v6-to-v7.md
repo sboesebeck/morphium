@@ -81,6 +81,10 @@ and **translate the keys** to the stored names (`expiresAt` becomes `expires_at`
 - `@Is`, a `jakarta.data.constraint` parameter, a `Restriction` and `@First` on `@Find`, `@Delete`, `@Query` fail the Quarkus build (naming the method) and the creation of the Spring repository:
   they ran as an equality before. Use a derived query or `@Query`.
 - `@Update` raises `OptimisticLockingFailureException` for a missing entity and a stale version.
+- An operand has to be a parameter (`:status`, `?1`), a literal (`'PENDING'`, `5`, `true`) or the constant of an enum. 6.x took anything after the operator as the operand, so `status = PENDING` (unquoted)
+  worked for an enum field, and `id == :id` silently matched nothing. 7.0 refuses the typos (`==`, `>>`, `:id garbage`, `two words`) with the position. A single unquoted name is accepted
+  for an enum field that has the constant; for any other field, or a name the enum does not have, the query fails when it runs. To be independent of that, write the constant as a parameter
+  (`status = :status`), quoted (`status = 'PENDING'`) or qualified (`status = com.example.Status.PENDING`). `UPDATE ... SET status = PENDING` takes only those three forms.
 
 ## 7. `@Version(fieldName = ...)`
 
