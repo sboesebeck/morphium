@@ -432,6 +432,29 @@ public class RawJavaTimeFollowsMapperTest extends MultiDriverTestBase {
 
     @ParameterizedTest
     @MethodSource("getMorphiumInstancesNoSingle")
+    public void aRawAggregateDoesNotSwitchTheRuleOff(Morphium morphium) throws Exception {
+        try (morphium) {
+            prepare(morphium, true);
+            stored(morphium, "a", T1);
+
+            // the InMemoryDriver runs a raw aggregate through a Morphium of its own on the same driver; setting that one up must not take the setting from the driver
+            AggregateMongoCommand agg = new AggregateMongoCommand(morphium.getDriver().getPrimaryConnection(null)).setDb(morphium.getDatabase()).setColl(coll(morphium)).setPipeline(List.of(Doc.of("$match", Doc.of("at", Doc.of("$lt", T2)))));
+
+            try {
+                assertEquals(1, agg.execute().size());
+            } finally {
+                agg.releaseConnection();
+            }
+
+            findAndModify(morphium, Doc.of("name", "b"), Doc.of("$set", Doc.of("at", T3)), true);
+            assertEquals(Date.from(T3), rawFind(morphium, Doc.of("name", "b")).get(0).get("at"));
+            assertEquals(1, rawCount(morphium, Doc.of("at", Doc.of("$gt", T2))));
+            assertEquals(1, morphium.createQueryFor(TimeDoc.class).f("at").gt(T2).countAll());
+        }
+    }
+
+    @ParameterizedTest
+    @MethodSource("getMorphiumInstancesNoSingle")
     public void rawQueryOfTheMapperFollowsTheRuleToo(Morphium morphium) throws Exception {
         try (morphium) {
             prepare(morphium, true);

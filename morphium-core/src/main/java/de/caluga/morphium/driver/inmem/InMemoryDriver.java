@@ -816,7 +816,10 @@ public class InMemoryDriver implements MorphiumDriver, MongoConnection {
             // This avoids ClassGraph-based driver discovery, which may not work in some packaged runtimes.
             Morphium m = new Morphium();
             m.setDriver(this);
+            // setConfig tells the driver to follow the config of THIS Morphium, whose java.time setting is the default: it would switch the setting of the Morphium that owns the driver off
+            java.util.function.BooleanSupplier owner = javaTimeAsBsonDate;
             m.setConfig(cfg);
+            javaTimeAsBsonDate = owner;
             return m;
         });
     }
