@@ -447,6 +447,8 @@ public class Morphium extends MorphiumBase implements AutoCloseable {
         morphiumDriver.setCompression(getConfig().driverSettings().getCompressionType().getCode());
         morphiumDriver.setDefaultBatchSize(getConfig().driverSettings().getCursorBatchSize());
         morphiumDriver.setServerSelectionTimeout(getConfig().driverSettings().getServerSelectionTimeout());
+        // a java.time value in a map that is sent by hand goes the way the mappers write it; read live, like they do
+        morphiumDriver.setJavaTimeAsBsonDate(() -> getConfig() != null && getConfig().objectMappingSettings().isUseBsonDateForJavaTime());
         morphiumDriver.setUseSSL(getConfig().connectionSettings().isUseSSL());
         morphiumDriver.setSslContext(getConfig().connectionSettings().getSslContext());
         morphiumDriver.setSslInvalidHostNameAllowed(getConfig().connectionSettings().isSslInvalidHostNameAllowed());

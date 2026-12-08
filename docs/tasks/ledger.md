@@ -4,7 +4,7 @@ As of 2026-10-15. Generated from `docs/tasks/ledger.yaml` with `python3 scripts/
 
 Sources: [reproduction](../research/reproduction-results.md), [jakarta-data](../research/jakarta-data-1.1.md), [other-clients](../research/other-clients.md)
 
-Status: open 10, blocked 2, done 104
+Status: open 10, blocked 2, done 105
 
 ## Overview
 
@@ -89,6 +89,7 @@ Status: open 10, blocked 2, done 104
 | MOR-099 | done | 2 | implementation | LeaseManager: a key other than the @Id, a fencing token, a generated _id, an acquisition time and renew | M |  |  |
 | MOR-102 | done | 2 | implementation | Release 7.0: remove the global raiseOnWriteErrors switch and bring the version statements of our changes in line | S |  |  |
 | MOR-119 | done | 2 | defect | JDQL: an unquoted enum constant in a condition (status = PENDING) is accepted again | S |  |  |
+| MOR-120 | done | 2 | defect | java.time values in hand-built maps are stored and compared like the same value through the mapper | M |  |  |
 | MOR-011 | done | 3 | implementation | Typed lease / try-acquire primitive | M |  | MOR-010 |
 | MOR-012 | done | 3 | implementation | Builder accepts type-safe field references | M |  | MOR-006 |
 | MOR-013 | done | 3 | implementation | findOneAndUpdate(Map) accepts a plain field map (auto $set) | S |  | MOR-002 |
@@ -2111,4 +2112,22 @@ Acceptance:
 - The migration page and docs/jakarta-data.md say what is accepted and what to write to be independent of it
 
 Source: morphium-jakarta-data/src/main/java/de/caluga/morphium/data/JdqlMethodBridge.java, morphium-jakarta-data/src/main/java/de/caluga/morphium/data/JdqlOperands.java
+
+### MOR-120 java.time values in hand-built maps are stored and compared like the same value through the mapper
+
+Status **done**, priority 2, type defect, effort M
+
+With useBsonDateForJavaTime the mapper writes an Instant as a BSON date, while a map that is given to a driver command (FindAndModifyMongoCommand#setQuery/#setUpdate and the other commands) reached BsonEncoder unmapped and became the sub-document {type: instant, seconds, nanos}. One way wrote the sub-document, the other asked with a date, and mongod compared a document with a date: an empty result, no error. An application converted by hand (Date.from) in 114 places. Decision (docs/research/serialisation-decision.md): the raw path follows the flag, so nothing changes without it; the driver converts Instant, LocalDateTime, LocalDate and LocalTime with the mappers (MongoCommand#asMap for the wire driver, InMemoryDriver#sendCommand for the in-memory one), a java.util.Date is left as it is, precision and range are those of the mapper.
+
+Evidence: RawJavaTimeFollowsMapperTest (15 tests) on the pooled driver against mongo:8 and on the InMemoryDriver, RawWriteJavaTimeRepositoryTest (4: inmem and mongo, derived and JDQL queries); 11 of the 15 fail on both drivers when the driver is not told the setting. The jakarta-data module (238 tests) passes against mongo:8, the related existing tests of the core (JavaTime*, UpdateValueShapeParity, CustomMapperUpdateShapeTest, FindAndModify*) pass on both. Found on the way: without the flag the InMemoryDriver keeps the Instant object itself where the wire driver stores the sub-document (#336), unchanged. Not covered: a replica set with transactions, the Single driver, a Quarkus application.
+
+Acceptance:
+
+- A raw upsert / conditional update with an Instant in $set, $setOnInsert, $max, $min, equality, $ne, $lt, $lte, $gt, $gte, $in, $or and $and writes and matches like the mapper, on a real MongoDB and on the InMemoryDriver
+- What a raw command writes, createQueryFor and a repository (derived and JDQL) find; what store() and the update builder write, a raw filter finds
+- A java.util.Date stays as it is; without the flag nothing changes
+- Find, Count, Distinct, Insert, Update, Aggregate and Query#rawQuery take the same rule
+- The documentation that said raw maps stay raw is changed, the decision is written down, the change is in the CHANGELOG as a behaviour change
+
+Source: morphium-core/src/main/java/de/caluga/morphium/driver/JavaTimeBsonDates.java, morphium-core/src/main/java/de/caluga/morphium/driver/commands/MongoCommand.java, docs/research/serialisation-decision.md
 

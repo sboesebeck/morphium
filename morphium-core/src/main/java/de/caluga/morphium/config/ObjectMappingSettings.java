@@ -150,23 +150,14 @@ public class ObjectMappingSettings extends Settings {
      * {@code MorphiumWriterImpl#marshallIfNecessary}, which consults the custom mappers with the
      * same shape store() uses, so they follow this flag as well (#335).
      * <p>
-     * <b>NOT covered: any {@code Map}/{@code Doc} you build yourself.</b> Such a map reaches
-     * {@code de.caluga.morphium.driver.bson.BsonEncoder} without passing a custom mapper, and
-     * that low-level encoder writes {@code java.time} values in the legacy format regardless of
-     * this setting ({@code Instant} and {@code LocalDateTime} as sub-documents,
-     * {@code LocalDate}/{@code LocalTime} as longs). This includes:
-     * <ul>
-     *   <li>the query and update maps of driver commands used directly, e.g.
-     *       {@code FindAndModifyMongoCommand#setQuery}/{@code #setUpdate} (the update map of {@code Query#findOneAndUpdate(Map)} and of the update builder IS mapped);</li>
-     *   <li>a filter set via {@code Query#rawQuery(Map)}, which {@code toQueryObject()} returns
-     *       unchanged.</li>
-     * </ul>
-     * A {@code $lt}/{@code $lte} on such a value compares a sub-document, not a date, and does
-     * not match fields written as native dates. To get a native BSON Date into a map you build
-     * yourself, pass a {@link java.util.Date} (e.g. {@code Date.from(instant)}): the encoder
-     * always writes {@code Date} as BSON type {@code 0x09}, and every {@code java.time} mapper
-     * reads a {@code Date} back. {@code getMapper().marshallIfCustomMapped(value)} also works,
-     * but follows this flag, so the map changes shape again if the flag is turned off.
+     * <b>Maps you build yourself</b> ({@code Map}/{@code Doc}) reach the driver without passing a custom mapper. The driver follows this setting for them, too (MOR-120): with the
+     * flag on, an {@code Instant}, {@code LocalDateTime}, {@code LocalDate} or {@code LocalTime} in the query, update or document maps of a driver command
+     * ({@code FindAndModifyMongoCommand#setQuery}/{@code #setUpdate}, {@code FindCommand}, {@code CountMongoCommand}, {@code DistinctMongoCommand}, {@code InsertMongoCommand},
+     * {@code UpdateMongoCommand}, {@code DeleteMongoCommand}, {@code AggregateMongoCommand}) and in a filter set via {@code Query#rawQuery(Map)} is converted by the mappers above
+     * before the command is sent (the InMemoryDriver: before it runs it), so it is the date that {@code store()} would have written. The map of the caller is not changed. With the flag
+     * off such a map stays raw: {@code Instant} and {@code LocalDateTime} as sub-documents, {@code LocalDate}/{@code LocalTime} as longs. A {@link java.util.Date} in a map is a BSON
+     * date in both cases. Elements of a list in a raw map are bare dates, without the {@code {"value": ...}} wrapper that {@code store()} uses for a container field. The flag
+     * is read for every command.
      */
     public boolean isUseBsonDateForJavaTime() {
         return useBsonDateForJavaTime;

@@ -2300,4 +2300,22 @@ tasks:
   - morphium-jakarta-data/src/main/java/de/caluga/morphium/data/JdqlMethodBridge.java
   - morphium-jakarta-data/src/main/java/de/caluga/morphium/data/JdqlOperands.java
   evidence: 'JdqlBareEnumConstantTest (5 tests, InMemoryDriver): equals and not equals, IN and NOT IN with a parameter and a quoted name, a typo, a bare name for a String field, and the build-time check. The jakarta-data module passes. Not covered: UPDATE ... SET status = PENDING (refused as before), the Quarkus and Spring build-time check cannot tell a bare name from a typo.'
+- id: MOR-120
+  title: 'java.time values in hand-built maps are stored and compared like the same value through the mapper'
+  type: defect
+  status: done
+  priority: 2
+  effort: M
+  description: 'With useBsonDateForJavaTime the mapper writes an Instant as a BSON date, while a map that is given to a driver command (FindAndModifyMongoCommand#setQuery/#setUpdate and the other commands) reached BsonEncoder unmapped and became the sub-document {type: instant, seconds, nanos}. One way wrote the sub-document, the other asked with a date, and mongod compared a document with a date: an empty result, no error. An application converted by hand (Date.from) in 114 places. Decision (docs/research/serialisation-decision.md): the raw path follows the flag, so nothing changes without it; the driver converts Instant, LocalDateTime, LocalDate and LocalTime with the mappers (MongoCommand#asMap for the wire driver, InMemoryDriver#sendCommand for the in-memory one), a java.util.Date is left as it is, precision and range are those of the mapper.'
+  acceptance:
+  - 'A raw upsert / conditional update with an Instant in $set, $setOnInsert, $max, $min, equality, $ne, $lt, $lte, $gt, $gte, $in, $or and $and writes and matches like the mapper, on a real MongoDB and on the InMemoryDriver'
+  - 'What a raw command writes, createQueryFor and a repository (derived and JDQL) find; what store() and the update builder write, a raw filter finds'
+  - 'A java.util.Date stays as it is; without the flag nothing changes'
+  - 'Find, Count, Distinct, Insert, Update, Aggregate and Query#rawQuery take the same rule'
+  - 'The documentation that said raw maps stay raw is changed, the decision is written down, the change is in the CHANGELOG as a behaviour change'
+  source:
+  - morphium-core/src/main/java/de/caluga/morphium/driver/JavaTimeBsonDates.java
+  - morphium-core/src/main/java/de/caluga/morphium/driver/commands/MongoCommand.java
+  - docs/research/serialisation-decision.md
+  evidence: 'RawJavaTimeFollowsMapperTest (15 tests) on the pooled driver against mongo:8 and on the InMemoryDriver, RawWriteJavaTimeRepositoryTest (4: inmem and mongo, derived and JDQL queries); 11 of the 15 fail on both drivers when the driver is not told the setting. The jakarta-data module (238 tests) passes against mongo:8, the related existing tests of the core (JavaTime*, UpdateValueShapeParity, CustomMapperUpdateShapeTest, FindAndModify*) pass on both. Found on the way: without the flag the InMemoryDriver keeps the Instant object itself where the wire driver stores the sub-document (#336), unchanged. Not covered: a replica set with transactions, the Single driver, a Quarkus application.'
   commits: []

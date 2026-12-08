@@ -259,34 +259,26 @@ the documents that were written before keep their form, and a query finds only t
 
 ### `useBsonDateForJavaTime`: where it applies
 
-The flag is evaluated by the `java.time` custom mappers, so it applies wherever a value passes
-through the object mapper:
+With the flag on, a `java.time` value is a BSON date wherever it is written or compared, whichever way it gets there:
 
-- entity persistence (`store()`),
-- filters built with the type-safe query API (`query.f("field").lt(instant)`),
-- the update APIs (`set()`, `push()`, `addToSet()` and friends, `Query#findOneAndUpdate(Map)` and the update builder `Query#modify()`).
-
-It does **not** apply to maps you build yourself. Those reach `BsonEncoder` without passing a
-mapper, and the encoder writes `java.time` values in the legacy format regardless of the flag
-(`Instant` and `LocalDateTime` as sub-documents, `LocalDate`/`LocalTime` as longs). This affects:
-
-- query and update maps passed to driver commands directly, e.g.
-  `FindAndModifyMongoCommand#setQuery` / `#setUpdate` (the update map of `Query#findOneAndUpdate(Map)` is mapped),
-- a filter set via `Query#rawQuery(Map)`.
-
-A `$lt`/`$lte` against such a value compares a sub-document, not a date, and does not match
-fields written as native dates. Put a `java.util.Date` into the map instead:
+- through the object mapper: entity persistence (`store()`), filters of the type-safe query API (`query.f("field").lt(instant)`), the update APIs (`set()`, `push()`, `addToSet()`, `Query#findOneAndUpdate(Map)`, the update builder `Query#modify()`), derived and JDQL queries of Jakarta Data repositories;
+- in the maps of **driver commands that you build yourself** (since MOR-120): `FindAndModifyMongoCommand#setQuery` / `#setUpdate`, `FindCommand#setFilter`, `CountMongoCommand`, `DistinctMongoCommand`, `InsertMongoCommand`, `UpdateMongoCommand`, `DeleteMongoCommand`, `AggregateMongoCommand`, and a filter set with `Query#rawQuery(Map)`. The driver converts `Instant`, `LocalDateTime`, `LocalDate` and `LocalTime` with the same mappers before it sends the command (the InMemoryDriver before it runs it). Your map is not changed.
 
 ```java
-var now = Instant.now();
-var query = Map.<String, Object>of("expiresAt", Map.of("$lte", Date.from(now)));
-var update = Map.<String, Object>of("$set", Map.of("expiresAt", Date.from(now.plus(leaseDuration))));
+var query = Map.<String, Object>of("expiresAt", Map.of("$lte", Instant.now()));
+var update = Map.<String, Object>of("$set", Map.of("expiresAt", Instant.now().plus(leaseDuration)));
 ```
 
-`BsonEncoder` always writes a `Date` as BSON type `0x09`, and every `java.time` mapper reads a
-`Date` back, so the entity field can stay an `Instant`. Precision is milliseconds, the same as
-with the flag. `morphium.getMapper().marshallIfCustomMapped(value)` also produces a `Date`, but
-only while the flag is on; with the flag off it produces the legacy shape again.
+With the flag off (the default) a raw map stays raw: `Instant` and `LocalDateTime` are sub-documents, `LocalDate` and `LocalTime` longs, as before. The flag is read for every command, so it can be changed at runtime.
+
+What the conversion does and does not do:
+
+- **Precision.** A BSON date has milliseconds, an `Instant` nanoseconds. The rest is cut off (towards the past), as in the mapper, for a value that is written and for a comparison value. A comparison with the cut value can therefore match a stored date that is a fraction of a millisecond before the `Instant`: `$gte 10:00:00.123456789` matches a stored `10:00:00.123` (the mapper's `query.f(...).gte(...)` does the same).
+- **Range.** An `Instant` outside of the range of a BSON date (`Instant.MAX`) is refused with an `IllegalArgumentException` before anything is sent, like in the mapper.
+- **Lists and maps.** In a raw map an element of a list (`$push`, `$in`, a list value) is a bare BSON date. `store()` writes the elements of a **list or map field** of an entity as `{"value": <date>}`; a raw `$push` does not, so a native date query on `list` finds the raw elements and one on `list.value` finds the mapper's. Reading is not affected: the mapper reads both.
+- **Documents in the old shape** (written without the flag, or by 6.x) are read as before, and are **not** found by a query with a date, by a raw filter as little as by `query.f(...)`: mongod compares a sub-document with a sub-document. Set the field again (an update that writes the value, or a one-off migration that reads and stores the documents) before you switch the flag on for a collection that holds them.
+- **`java.util.Date`** in a raw map is sent as it is. `morphium.getMapper().marshallIfCustomMapped(value)` still produces a `Date` only while the flag is on.
+- **Everything else stays raw.** Only the four `java.time` types are converted; POJOs, enums and key names in a raw map are not (see [Updates: pitfalls](howtos/update-pitfalls.md)).
 
 ## Error Handling Settings
 
