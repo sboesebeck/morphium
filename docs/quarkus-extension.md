@@ -54,7 +54,9 @@ reflection, no dynamic proxies.
   manual `reflect-config.json`.
 - **`MorphiumId` JSON serialization** — entities with `@Id MorphiumId id` serialize to
   a plain 24-character hex string over REST (both Jackson and JSON-B), and parse back
-  from one — no serializer to write by hand.
+  from one — no serializer to write by hand. The Jackson side is a `JsonMapperBuilderCustomizer`, so it applies to the Jackson 3 `JsonMapper` of Quarkus 4 only: a
+  Jackson 2 `ObjectMapper` that a library builds for itself in the same application writes `MorphiumId` as the `{pid, counter, ...}` structure again; register the
+  module there yourself.
 - **Migration runner** — a lightweight, MongoDB-backed schema/data migration mechanism
   (`quarkus.morphium.migration.*`) with a distributed lock, so multiple application
   instances don't race to apply the same migration.
@@ -78,8 +80,7 @@ core version in the same build.
 
 Morphium authenticates with SCRAM through `com.ongres.scram:scram-client` and manages version 3.4 (it fixes
 CVE-2025-59432, a timing attack, in 3.2, and CVE-2026-53712, a downgrade of channel binding, in 3.3). The BOM of the application wins over the
-version of a library: the Quarkus 3.40.1 platform BOM manages 3.3, which has both fixes, and the 3.32.3 BOM manages 3.2, which lacks the second one (the versions in between
-were not checked). With an older or unchecked Quarkus version pin the version in the `dependencyManagement` of the application (it wins over the imported Quarkus BOM):
+version of a library: the Quarkus 4.0.1 platform BOM manages 3.3, which has both fixes, so an application on Quarkus 4 needs no pin. If your application pins an older version, or overrides the BOM, set the version in the `dependencyManagement` of the application (it wins over the imported Quarkus BOM):
 
 ```xml
 <dependencyManagement>

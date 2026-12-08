@@ -29,7 +29,7 @@
       <optional>true</optional>
     </dependency>
     <!-- JSON serialization layers — both optional. The extension ships an
-         ObjectMapperCustomizer (Jackson) and a JsonbConfigCustomizer (JSON-B)
+         JsonMapperBuilderCustomizer (Jackson 3) and a JsonbConfigCustomizer (JSON-B)
          that serialize MorphiumId as its canonical hex string instead of the
          internal bean shape. Optional so apps that emit no JSON are not forced
          into either layer; the build-time processor registers each customizer
