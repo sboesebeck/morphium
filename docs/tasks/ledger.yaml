@@ -2284,3 +2284,20 @@ tasks:
   evidence: 'Against 4.0.1: runtime 88, deployment 52, integration tests 323, showcase 110 tests pass (InMemoryDriver, -Dquarkus.http.test-port=18081 because port 8081 was taken locally). The built showcase has jakarta.data-api 1.0.0 and scram-client 3.4 in lib/. Not verified: a real MongoDB, the Docker image, quarkus:dev, an application migrated from Quarkus 3, the Qute pages in a browser.'
   commits:
   - 8daf29dde
+- id: MOR-119
+  title: 'JDQL: an unquoted enum constant in a condition (status = PENDING) is accepted again'
+  type: defect
+  status: done
+  priority: 2
+  effort: S
+  description: 'MOR-075 refuses every operand that is neither a parameter nor a literal, which includes status = PENDING for an enum field: an application that wrote its @Query conditions that way (about thirty tests of an outbox) fails with "neither a parameter nor a literal" on 7.x. The parser accepts a single unquoted name and the binding resolves it against the enum of the field: the constant if it exists, otherwise an error that names the constants (and, for a field that is not an enum, says to quote the string). It is never taken as text, so the silent no-match of MOR-075 does not come back.'
+  acceptance:
+  - 'WHERE kind = PRIME and kind IN (PRIME, ONE) select the documents with that constant'
+  - 'A name that is no constant of the enum, and a bare name for a non-enum field, fail with a message that names the operand'
+  - 'The refusals of JdqlParserOperandTest still hold'
+  - 'The migration page and docs/jakarta-data.md say what is accepted and what to write to be independent of it'
+  source:
+  - morphium-jakarta-data/src/main/java/de/caluga/morphium/data/JdqlMethodBridge.java
+  - morphium-jakarta-data/src/main/java/de/caluga/morphium/data/JdqlOperands.java
+  evidence: 'JdqlBareEnumConstantTest (5 tests, InMemoryDriver): equals and not equals, IN and NOT IN with a parameter and a quoted name, a typo, a bare name for a String field, and the build-time check. The jakarta-data module passes. Not covered: UPDATE ... SET status = PENDING (refused as before), the Quarkus and Spring build-time check cannot tell a bare name from a typo.'
+  commits: []

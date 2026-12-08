@@ -13,6 +13,7 @@ import java.util.regex.Pattern;
 final class JdqlLiterals {
 
     private static final char MASK = '\u0001';
+    private static final Pattern BARE_NAME = Pattern.compile("[A-Za-z_][A-Za-z0-9_]*");
     private static final Pattern QUALIFIED_NAME = Pattern.compile("[A-Za-z_][A-Za-z0-9_]*(\\.[A-Za-z_][A-Za-z0-9_]*)+");
 
     private static final Pattern NUMBER = Pattern.compile("([+-]?\\d+(?:\\.\\d+)?(?:[eE][+-]?\\d+)?)([dDfFlL]?)");
@@ -111,6 +112,14 @@ final class JdqlLiterals {
         }
 
         return items;
+    }
+
+    /**
+     * whether the operand is a single unquoted name such as {@code PENDING}. The parser cannot know what it is: it is accepted as the constant of an enum when the field of the
+     * condition is an enum that has it, see {@link JdqlMethodBridge}, and refused at execution otherwise
+     */
+    static boolean isBareName(String operand) {
+        return BARE_NAME.matcher(operand).matches();
     }
 
     /** whether the operand is a name with dots, the way an enum constant is written in a query: {@code com.example.Kind.PRIME} */

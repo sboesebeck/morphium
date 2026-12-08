@@ -769,7 +769,26 @@ public final class JdqlMethodBridge {
         if (fieldType != null && fieldType.isEnum() && JdqlLiterals.isQualifiedName(valueRef)) {
             return enumConstant(fieldType, JdqlLiterals.constantName(valueRef));
         }
+        // an unquoted name such as status = PENDING: the constant of the enum of the field, and nothing else (the parser let it pass because it does not know the field)
+        if (JdqlLiterals.isBareName(valueRef)) {
+            return bareEnumConstant(valueRef, fieldType);
+        }
         return valueRef;
+    }
+
+    private static Object bareEnumConstant(String name, Class<?> fieldType) {
+        if (fieldType == null || !fieldType.isEnum()) {
+            throw new IllegalArgumentException("the operand " + name + " is neither a parameter (:name, ?1) nor a literal, and the field of the condition is "
+                    + (fieldType == null ? "not known" : "not an enum (" + fieldType.getName() + ")") + ": quote a string as '" + name + "'");
+        }
+
+        for (Object constant : fieldType.getEnumConstants()) {
+            if (((Enum<?>) constant).name().equals(name)) {
+                return constant;
+            }
+        }
+
+        throw new IllegalArgumentException("the operand " + name + " is not a constant of the enum " + fieldType.getName() + ", which has " + java.util.Arrays.toString(fieldType.getEnumConstants()));
     }
 
     private static Map<String, Object> buildParamMap(String paramMapSpec, Object[] args) {

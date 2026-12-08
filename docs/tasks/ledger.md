@@ -4,7 +4,7 @@ As of 2026-10-15. Generated from `docs/tasks/ledger.yaml` with `python3 scripts/
 
 Sources: [reproduction](../research/reproduction-results.md), [jakarta-data](../research/jakarta-data-1.1.md), [other-clients](../research/other-clients.md)
 
-Status: open 10, blocked 2, done 103
+Status: open 10, blocked 2, done 104
 
 ## Overview
 
@@ -88,6 +88,7 @@ Status: open 10, blocked 2, done 103
 | MOR-096 | done | 2 | infrastructure | Quarkus extension: build and test against Quarkus 3.40.1 (was 3.32.3) | S |  |  |
 | MOR-099 | done | 2 | implementation | LeaseManager: a key other than the @Id, a fencing token, a generated _id, an acquisition time and renew | M |  |  |
 | MOR-102 | done | 2 | implementation | Release 7.0: remove the global raiseOnWriteErrors switch and bring the version statements of our changes in line | S |  |  |
+| MOR-119 | done | 2 | defect | JDQL: an unquoted enum constant in a condition (status = PENDING) is accepted again | S |  |  |
 | MOR-011 | done | 3 | implementation | Typed lease / try-acquire primitive | M |  | MOR-010 |
 | MOR-012 | done | 3 | implementation | Builder accepts type-safe field references | M |  | MOR-006 |
 | MOR-013 | done | 3 | implementation | findOneAndUpdate(Map) accepts a plain field map (auto $set) | S |  | MOR-002 |
@@ -2093,4 +2094,21 @@ Acceptance:
 - README, docs/quarkus-extension.md, the migration page and the CHANGELOGs name Quarkus 4.0 as the supported version and the Jakarta Data pin
 
 Commits: 8daf29dde
+
+### MOR-119 JDQL: an unquoted enum constant in a condition (status = PENDING) is accepted again
+
+Status **done**, priority 2, type defect, effort S
+
+MOR-075 refuses every operand that is neither a parameter nor a literal, which includes status = PENDING for an enum field: an application that wrote its @Query conditions that way (about thirty tests of an outbox) fails with "neither a parameter nor a literal" on 7.x. The parser accepts a single unquoted name and the binding resolves it against the enum of the field: the constant if it exists, otherwise an error that names the constants (and, for a field that is not an enum, says to quote the string). It is never taken as text, so the silent no-match of MOR-075 does not come back.
+
+Evidence: JdqlBareEnumConstantTest (5 tests, InMemoryDriver): equals and not equals, IN and NOT IN with a parameter and a quoted name, a typo, a bare name for a String field, and the build-time check. The jakarta-data module passes. Not covered: UPDATE ... SET status = PENDING (refused as before), the Quarkus and Spring build-time check cannot tell a bare name from a typo.
+
+Acceptance:
+
+- WHERE kind = PRIME and kind IN (PRIME, ONE) select the documents with that constant
+- A name that is no constant of the enum, and a bare name for a non-enum field, fail with a message that names the operand
+- The refusals of JdqlParserOperandTest still hold
+- The migration page and docs/jakarta-data.md say what is accepted and what to write to be independent of it
+
+Source: morphium-jakarta-data/src/main/java/de/caluga/morphium/data/JdqlMethodBridge.java, morphium-jakarta-data/src/main/java/de/caluga/morphium/data/JdqlOperands.java
 

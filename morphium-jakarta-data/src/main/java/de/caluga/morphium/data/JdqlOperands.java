@@ -17,13 +17,13 @@ public final class JdqlOperands {
     private JdqlOperands() {
     }
 
-    /** a parameter or a literal, a list of them after IN, or the qualified constant of an enum */
+    /** a parameter or a literal, a list of them after IN, or the constant of an enum, qualified or bare (a bare name is checked against the enum when the query is bound) */
     static boolean isOperand(String ref) {
         if (JdqlLiterals.isList(ref)) {
             return JdqlLiterals.splitList(ref).stream().allMatch(JdqlOperands::isOperand);
         }
 
-        return OPERAND.matcher(ref).matches() || JdqlLiterals.isNumber(ref) || JdqlLiterals.isQualifiedName(ref);
+        return OPERAND.matcher(ref).matches() || JdqlLiterals.isNumber(ref) || JdqlLiterals.isQualifiedName(ref) || JdqlLiterals.isBareName(ref);
     }
 
     /**

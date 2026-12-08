@@ -232,6 +232,7 @@ Condition grammar (`JdqlParser.java:14-33`):
 - Numeric literals: `field > 100`, `-2.5`, `1e3`, and with the suffix of Java: `7L`, `0.0d`, `1.5f`
 - String literals: `field = 'value'`, with `''` for a quote inside (`'it''s'`); a keyword, an operator or a parenthesis inside a literal is text
 - The constant of an enum: `kind = com.example.Kind.PRIME` (the enum is stored by its name, so the part after the last dot is compared)
+- A bare constant of an enum: `kind = PRIME`, `kind IN (PRIME, ONE)` (only for an enum field that has the constant; a typo or a non-enum field fails when the query runs, the build cannot check it; `UPDATE ... SET` needs a parameter, a quoted name or the qualified form)
 - `NOT` prefix on any condition or parenthesized group: `NOT field = :param`,
   `NOT (cond1 OR cond2)`
 - Parenthesized groups with `AND`/`OR` nesting: `field1 = :a AND (field2 IS NULL OR field2 = '')`; `AND` binds stronger than `OR`

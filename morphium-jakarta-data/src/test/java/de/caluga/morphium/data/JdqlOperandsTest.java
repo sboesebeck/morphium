@@ -39,6 +39,8 @@ class JdqlOperandsTest {
         assertThat(JdqlOperands.check("WHERE price >> 5")).contains("> 5");
         assertThat(JdqlOperands.check("WHERE id = :id garbage")).contains(":id garbage");
         assertThat(JdqlOperands.check("WHERE a = 1 AND (b = :x OR c == :y)")).contains("= :y");
-        assertThat(JdqlOperands.check("WHERE name = unquoted")).contains("unquoted");
+        // a single unquoted name passes: it can be the constant of an enum, which only the binding of the query knows (JdqlBareEnumConstantTest)
+        assertThat(JdqlOperands.check("WHERE name = unquoted")).isNull();
+        assertThat(JdqlOperands.check("WHERE name = two words")).contains("two words");
     }
 }
