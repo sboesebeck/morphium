@@ -37,3 +37,34 @@ The `_id` pin rule is based on the measurements in docs/research/upsert-id-seedi
 ---
 
 > **Superseded in part (reconciliation with upstream #335, see plan-reconcile-335.md):** the update-value walk has two positions (whole field / element) and follows `store()` for custom-mapped values; `BigDecimal`, `Character` and `Timestamp` are no longer left as they are, and a single embedded value carries `class_name` in both positions.
+
+## `java.time` in raw maps follows `useBsonDateForJavaTime` (MOR-120)
+
+**Decision.** With `useBsonDateForJavaTime = true` the `java.time` values of a map that goes into a driver command are converted to BSON dates by the same mappers `store()` uses. With the flag
+off nothing changes. The flag decides, not the command and not a new switch.
+
+**Why the flag.** #402 kept the raw path raw because a changed default would silently change the stored format for everybody who writes raw maps. Tying the raw path to the flag keeps that:
+nobody who has not set the flag sees a difference, and whoever has set it has asked for BSON dates for `java.time` and got them from every other path, the raw one was the exception that
+produced a silent empty result (a sub-document compared with a date). A second switch only for raw maps would let the two ways disagree again by configuration. The same reasoning keeps
+`java.util.Date` as it is: it is a date in both modes.
+
+**Where.** Not in `BsonEncoder` (option C above stays rejected: the encoder is static, knows neither the setting nor the instance, and the InMemoryDriver does not use it). The driver
+follows the setting of its `Morphium` instance (`MorphiumDriver#setJavaTimeAsBsonDate`, read for every command); `MongoCommand#asMap()` converts the field values while it builds the
+document the wire driver sends, and `InMemoryDriver#sendCommand` calls `MongoCommand#applyJavaTimeAsBsonDate()` before it dispatches, so both drivers see the same values. The converter
+(`JavaTimeBsonDates`) calls the four mappers, so format, time zone, precision and range are theirs. It copies a map or list only if it holds a `java.time` value. The dependency of the
+driver layer on the mapper is limited to those four classes and carries no entity knowledge, which was the objection to option C.
+
+**Other types.** `LocalDateTime`, `LocalDate` and `LocalTime` hang on the same flag and have the same trap, so they are part of the change: a rule for `Instant` alone would leave two
+formats for one flag.
+
+**Precision.** The rest below a millisecond is cut off, as in the mapper, also for a comparison value, so a raw filter and `query.f(...)` give the same answer for the same `Instant`. The
+alternative (round a lower bound up, an upper bound down) would make the two ways disagree; it is not done. Values outside of the range of a date are refused.
+
+**Old documents.** They stay readable and are not found by a date query, in either way: mongod compares a sub-document with a sub-document. A fallback `$or` over both shapes was not added:
+it would change the query for everybody and hide the migration that is needed.
+
+**Containers.** A raw list holds bare dates. The `{"value": ...}` wrapper of `store()` for container fields is an artefact of the generic serialisation, not something a hand-built map
+should reproduce; the limit is documented in the configuration reference.
+
+**Other raw ways.** Every driver command that carries a filter, update or document map goes through the same two places, and so does `Query#rawQuery(Map)`, which ends in a `FindCommand`.
+A command that does not pass `MongoCommand` (a document written with a driver-level call that bypasses commands) is not covered.

@@ -816,7 +816,10 @@ public class InMemoryDriver implements MorphiumDriver, MongoConnection {
             // This avoids ClassGraph-based driver discovery, which may not work in some packaged runtimes.
             Morphium m = new Morphium();
             m.setDriver(this);
+            // setConfig tells the driver to follow the config of THIS Morphium, whose java.time setting is the default: it would switch the setting of the Morphium that owns the driver off
+            java.util.function.BooleanSupplier owner = javaTimeAsBsonDate;
             m.setConfig(cfg);
+            javaTimeAsBsonDate = owner;
             return m;
         });
     }
@@ -2246,9 +2249,26 @@ public class InMemoryDriver implements MorphiumDriver, MongoConnection {
         return crs.getBatch();
     }
 
+    private volatile java.util.function.BooleanSupplier javaTimeAsBsonDate = () -> false;
+
+    @Override
+    public boolean isJavaTimeAsBsonDate() {
+        return javaTimeAsBsonDate.getAsBoolean();
+    }
+
+    @Override
+    public void setJavaTimeAsBsonDate(java.util.function.BooleanSupplier supplier) {
+        this.javaTimeAsBsonDate = supplier == null ? () -> false : supplier;
+    }
+
     @Override
     public  int sendCommand(MongoCommand cmd) throws MorphiumDriverException {
         stats.get(DriverStatsKey.MSG_SENT).incrementAndGet();
+
+        // the wire driver does this in MongoCommand.asMap(); this driver dispatches on the fields of the command and never calls it
+        if (isJavaTimeAsBsonDate()) {
+            cmd.applyJavaTimeAsBsonDate();
+        }
 
         if (cmd.asMap().get("$db") == null) {
             throw new IllegalArgumentException("DB cannot be null");

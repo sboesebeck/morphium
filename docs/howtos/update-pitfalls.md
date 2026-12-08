@@ -14,15 +14,25 @@ Which call does what:
 | `query.set(...)`, `push(...)`, ... | Java names are translated | mapper | as `findOneAndUpdate(Map)` |
 | `FindAndModifyMongoCommand`, `UpdateMongoCommand`, ... | **as given** | **as given** | none |
 
-## 1. Raw commands stay raw
+## 1. Raw commands stay raw (except `java.time` with `useBsonDateForJavaTime`)
 
 A driver command sends the map you give it. It translates no key (`ownerName` is not turned into `owner_name`) and it
-maps no value: an `Instant` in a filter or an update document is not a BSON date unless you wrap it with `Date.from(...)`,
-and a `$lte` against a stored date silently matches nothing.
-This is the contract of the command layer (see also #402 for `java.time`); the typed entry points above do the mapping.
+maps no value: a POJO or an enum in a filter or an update document is not mapped for you.
 
-Use `query.modify()` or `query.findOneAndUpdate(Map)` and let the mapper marshal. If a raw command is unavoidable, translate the keys
-and wrap the dates yourself, and test against a real MongoDB.
+One value type is the exception, when `useBsonDateForJavaTime` is `true`: a `java.time` value in a map of a command is sent as the BSON date that the mapper writes for
+the same value, so a raw command and `store()`, `createQueryFor(...)` or the update builder write and find each other's dates (`$set`, `$setOnInsert`, `$max`, `$min`,
+`$push`, `$eq`, `$ne`, `$lt`, `$lte`, `$gt`, `$gte`, `$in`, inside `$or` and `$and`, in `FindCommand`, `CountMongoCommand`, `DistinctMongoCommand`, `FindAndModifyMongoCommand`,
+`InsertMongoCommand`, `UpdateMongoCommand`, `DeleteMongoCommand`, `AggregateMongoCommand`, and a filter set with `Query#rawQuery(Map)`). It covers `Instant`, `LocalDateTime`,
+`LocalDate` and `LocalTime`, with the precision and the time zone of the mappers (milliseconds, the rest is cut off, UTC; a value outside of the range of a date is refused).
+Your map is not changed, the command gets a copy. A `java.util.Date` in the map is a date already and stays, so code that wraps with `Date.from(instant)` keeps working.
+
+With the flag off (the default) nothing changes: `Instant` and `LocalDateTime` go as sub-documents, `LocalDate` and `LocalTime` as longs, exactly what 6.x and 7.0 before this change
+wrote. See the [decision](../research/serialisation-decision.md) for why the flag decides and not the command, and the
+[reference](../configuration-reference.md#usebsondateforjavatime-where-it-applies) for the limits (lists, documents in the old shape).
+
+Everything else stays raw. Use `query.modify()` or `query.findOneAndUpdate(Map)` and let the mapper marshal; if a raw command is unavoidable, translate the keys
+yourself and test against a real MongoDB. Tests: `RawJavaTimeFollowsMapperTest` (a raw command writes and the mapper finds, and the other way round; real MongoDB and InMemoryDriver),
+`RawWriteJavaTimeRepositoryTest` (the same for a repository).
 
 ## 2. POJOs in a raw `$set`
 

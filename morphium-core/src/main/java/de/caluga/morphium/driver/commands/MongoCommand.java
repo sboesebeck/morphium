@@ -5,6 +5,7 @@ import de.caluga.morphium.annotations.Transient;
 import de.caluga.morphium.async.AsyncOperationCallback;
 import de.caluga.morphium.driver.Doc;
 import de.caluga.morphium.driver.DriverTailableIterationCallback;
+import de.caluga.morphium.driver.JavaTimeBsonDates;
 import de.caluga.morphium.driver.MorphiumDriver;
 import de.caluga.morphium.driver.MorphiumDriverException;
 import de.caluga.morphium.driver.ReadPreference;
@@ -267,6 +268,8 @@ public abstract class MongoCommand<T extends MongoCommand> {
      */
     public Map<String, Object> asMap() {
         Object o;
+        // a java.time value in a map that was built by hand is sent the way the mapper writes it (see JavaTimeBsonDates); the maps of the caller stay as they are
+        boolean javaTimeAsBsonDate = connection != null && connection.getDriver() != null && connection.getDriver().isJavaTimeAsBsonDate();
         Doc map = new Doc();
         map.put(getCommandName(), getColl());
 
@@ -296,6 +299,10 @@ public abstract class MongoCommand<T extends MongoCommand> {
 
                 if (v instanceof Enum) {
                     v = v.toString();
+                }
+
+                if (javaTimeAsBsonDate) {
+                    v = JavaTimeBsonDates.normalize(v);
                 }
 
                 String n = f.getName();
@@ -379,6 +386,36 @@ public abstract class MongoCommand<T extends MongoCommand> {
         }
 
         readPreference = null;
+    }
+
+    /**
+     * Replaces the {@code java.time} values in the maps and lists of this command by BSON dates, see {@link JavaTimeBsonDates}. The wire driver does it while it builds
+     * {@link #asMap()}; a driver that reads the fields of the command (the InMemoryDriver) calls this before it runs it. The maps the caller handed in are not changed, the
+     * fields get a copy. Safe to call twice.
+     */
+    public void applyJavaTimeAsBsonDate() {
+        for (Field f : an.getAllFields(this.getClass())) {
+            if (Modifier.isStatic(f.getModifiers()) || f.isAnnotationPresent(Transient.class)
+                || f.getName().equals("metaData") || f.getName().equals("readPreference") || f.getName().equals("connection")) {
+                continue;
+            }
+
+            if (!Map.class.isAssignableFrom(f.getType()) && !java.util.Collection.class.isAssignableFrom(f.getType()) && f.getType() != Object.class && !f.getType().isArray()) {
+                continue;
+            }
+
+            try {
+                f.setAccessible(true);
+                Object v = f.get(this);
+                Object n = JavaTimeBsonDates.normalize(v);
+
+                if (n != v) {
+                    f.set(this, n);
+                }
+            } catch (IllegalAccessException | IllegalArgumentException e) {
+                getLog().error("Cannot normalise java.time values of " + f.getName(), e);
+            }
+        }
     }
 
     /**

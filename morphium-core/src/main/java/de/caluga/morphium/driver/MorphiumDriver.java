@@ -43,6 +43,22 @@ public interface MorphiumDriver extends Closeable {
         // optional - drivers that do not send a handshake may ignore this
     }
 
+    /**
+     * @return whether a {@code java.time} value inside the maps of a command is sent as a BSON date, as the mappers write it with {@code useBsonDateForJavaTime}: the driver
+     * follows the setting of the {@code Morphium} instance it belongs to. Without an instance, and for a driver that does not know the setting, {@code false}: a command is sent as it is.
+     * @see JavaTimeBsonDates
+     */
+    default boolean isJavaTimeAsBsonDate() {
+        return false;
+    }
+
+    /**
+     * @param supplier read fresh for every command, so the setting can change while the driver runs; {@code null} is {@code false}
+     */
+    default void setJavaTimeAsBsonDate(java.util.function.BooleanSupplier supplier) {
+        // optional - a driver that has nothing to send may ignore this
+    }
+
     int getCompression();
     MorphiumDriver setCompression(int type);
     int getIdleSleepTime();
