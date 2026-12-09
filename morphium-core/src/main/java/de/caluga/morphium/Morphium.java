@@ -134,6 +134,10 @@ public class Morphium extends MorphiumBase implements AutoCloseable {
     // Map to track shared connection pool drivers by hosts+database key
     private static final java.util.concurrent.ConcurrentHashMap<String, MorphiumDriver> sharedDriversByKey = new java.util.concurrent.ConcurrentHashMap<>();
     private static final java.util.concurrent.ConcurrentHashMap<String, java.util.concurrent.atomic.AtomicInteger> sharedDriverRefCounts = new java.util.concurrent.ConcurrentHashMap<>();
+    // The instances that use a shared driver. A raw command does not know the instance that issues it, so the java.time rule belongs to the driver: the instances must agree on
+    // useBsonDateForJavaTime (see joinSharedJavaTimeRule). Guarded by its own monitor, keyed by identity.
+    private static final java.util.Map<MorphiumDriver, java.util.List<Morphium>> sharedJavaTimeOwners = new java.util.IdentityHashMap<>();
+
     public Morphium() {
         // profilingListeners = new CopyOnWriteArrayList<>();
         instances.add(this);
@@ -426,6 +430,69 @@ public class Morphium extends MorphiumBase implements AutoCloseable {
         }
     }
 
+    private boolean isJavaTimeAsBsonDateConfigured() {
+        return getConfig() != null && getConfig().objectMappingSettings().isUseBsonDateForJavaTime();
+    }
+
+    /** True when the driver of this instance was taken from the shared ones, so that other instances may use it as well. */
+    private boolean usesSharedDriver() {
+        if (sharedDriverKey != null) {
+            return true;
+        }
+
+        return morphiumDriver.getName().equals(InMemoryDriver.driverName) && (getConfig().driverSettings().isInMemorySharedDatabases() || getConfig().driverSettings().isSharedConnectionPool());
+    }
+
+    /**
+     * A raw command is built from a connection of the driver and does not know the instance that issues it, so the java.time rule ({@code useBsonDateForJavaTime}) is one rule per
+     * driver. For a shared driver the instances that use it must agree: the one that disagrees is refused here, with the setting named, instead of silently switching the rule of
+     * all the others (the instance that was created last used to win).
+     */
+    private void joinSharedJavaTimeRule() {
+        synchronized (sharedJavaTimeOwners) {
+            java.util.List<Morphium> owners = sharedJavaTimeOwners.computeIfAbsent(morphiumDriver, d -> new java.util.concurrent.CopyOnWriteArrayList<>());
+            boolean mine = isJavaTimeAsBsonDateConfigured();
+
+            for (Morphium other : owners) {
+                if (other.getConfig() != null && other.isJavaTimeAsBsonDateConfigured() != mine) {
+                    throw new IllegalStateException("useBsonDateForJavaTime is " + mine + " for this Morphium, but " + other.isJavaTimeAsBsonDateConfigured()
+                                                    + " for another instance that uses the same shared driver (database '" + getConfig().connectionSettings().getDatabase()
+                                                    + "'). A shared driver sends a java.time value in a raw command one way for all its instances: give every instance that shares the driver the same setting, "
+                                                    + "or do not share the driver (sharedConnectionPool / inMemorySharedDatabases).");
+                }
+            }
+
+            owners.add(this);
+
+            if (owners.size() == 1) {
+                // the owners are read live; the rule is the one of the first owner that is still open (all of them agree)
+                morphiumDriver.setJavaTimeAsBsonDate(() -> {
+                    for (Morphium o : owners) {
+                        if (o.getConfig() != null) {
+                            return o.isJavaTimeAsBsonDateConfigured();
+                        }
+                    }
+
+                    return false;
+                });
+            }
+        }
+    }
+
+    private void leaveSharedJavaTimeRule() {
+        synchronized (sharedJavaTimeOwners) {
+            java.util.List<Morphium> owners = sharedJavaTimeOwners.get(morphiumDriver);
+
+            if (owners != null) {
+                owners.remove(this);
+
+                if (owners.isEmpty()) {
+                    sharedJavaTimeOwners.remove(morphiumDriver);
+                }
+            }
+        }
+    }
+
     /**
      * Driver attribute setup, primary connect and post-connect initialization. Split out of
      * {@link #setConfig(MorphiumConfig)} so a failure anywhere in here is caught in one place and
@@ -448,7 +515,12 @@ public class Morphium extends MorphiumBase implements AutoCloseable {
         morphiumDriver.setDefaultBatchSize(getConfig().driverSettings().getCursorBatchSize());
         morphiumDriver.setServerSelectionTimeout(getConfig().driverSettings().getServerSelectionTimeout());
         // a java.time value in a map that is sent by hand goes the way the mappers write it; read live, like they do
-        morphiumDriver.setJavaTimeAsBsonDate(() -> getConfig() != null && getConfig().objectMappingSettings().isUseBsonDateForJavaTime());
+        if (usesSharedDriver()) {
+            joinSharedJavaTimeRule();
+        } else {
+            morphiumDriver.setJavaTimeAsBsonDate(this::isJavaTimeAsBsonDateConfigured);
+        }
+
         morphiumDriver.setUseSSL(getConfig().connectionSettings().isUseSSL());
         morphiumDriver.setSslContext(getConfig().connectionSettings().getSslContext());
         morphiumDriver.setSslInvalidHostNameAllowed(getConfig().connectionSettings().isSslInvalidHostNameAllowed());
@@ -3202,6 +3274,8 @@ public class Morphium extends MorphiumBase implements AutoCloseable {
         if (morphiumDriver == null) {
             return;
         }
+
+        leaveSharedJavaTimeRule();
 
         try {
             // Check if this is a shared InMemoryDriver (enabled via inMemorySharedDatabases OR sharedConnectionPool)
