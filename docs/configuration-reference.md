@@ -269,6 +269,8 @@ var query = Map.<String, Object>of("expiresAt", Map.of("$lte", Instant.now()));
 var update = Map.<String, Object>of("$set", Map.of("expiresAt", Instant.now().plus(leaseDuration)));
 ```
 
+**Shared drivers.** The rule for the maps above belongs to the driver. Instances that share a driver (`sharedConnectionPool`, `inMemorySharedDatabases`) must use the same value of `useBsonDateForJavaTime`: an instance that starts with another value than the instances that already use the driver is refused with an `IllegalStateException`. Set the flag in the configuration of every instance, and do not change it at runtime on one of them.
+
 With the flag off (the default) a raw map stays raw: `Instant` and `LocalDateTime` are sub-documents, `LocalDate` and `LocalTime` longs, as before. The flag is read for every command, so it can be changed at runtime.
 
 What the conversion does and does not do:
