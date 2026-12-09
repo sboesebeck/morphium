@@ -347,12 +347,12 @@ true	uuids[elem]	builder.set	write=ok shape=List<UUID> f.eq=1 f.in=1 f.range=1 r
 true	uuids[elem]	findOneAndUpdate	write=ok shape=List<UUID> f.eq=1 f.in=1 f.range=1 rawQuery=1 rawFind=1 rawRange=1 agg.match=1 agg.raw=1 back=same
 true	uuids[elem]	rawUpdate	write=ok shape=List<UUID> f.eq=1 f.in=1 f.range=1 rawQuery=1 rawFind=1 rawRange=1 agg.match=1 agg.raw=1 back=same
 true	uuids[elem]	rawInsert	write=ok shape=List<UUID> f.eq=1 f.in=1 f.range=1 rawQuery=1 rawFind=1 rawRange=1 agg.match=1 agg.raw=1 back=same
-true	payload.when	store	write=ok shape=Map f.eq=0 f.in=0 f.range=0 rawQuery=0 rawFind=0 rawRange=0 agg.match=0 agg.raw=0 back=DIFF:HashMap({when={value=Sun Sep 13 14:26:40 CEST 2020}})
-true	payload.when	query.set	write=ok shape=Map f.eq=0 f.in=0 f.range=0 rawQuery=0 rawFind=0 rawRange=0 agg.match=0 agg.raw=0 back=DIFF:HashMap({when={value=Sun Sep 13 14:26:40 CEST 2020}})
-true	payload.when	builder.set	write=ok shape=Map f.eq=0 f.in=0 f.range=0 rawQuery=0 rawFind=0 rawRange=0 agg.match=0 agg.raw=0 back=DIFF:HashMap({when={value=Sun Sep 13 14:26:40 CEST 2020}})
-true	payload.when	findOneAndUpdate	write=ok shape=Map f.eq=0 f.in=0 f.range=0 rawQuery=0 rawFind=0 rawRange=0 agg.match=0 agg.raw=0 back=DIFF:HashMap({when={value=Sun Sep 13 14:26:40 CEST 2020}})
-true	payload.when	rawUpdate	write=ok shape=Map f.eq=1 f.in=1 f.range=1 rawQuery=1 rawFind=1 rawRange=1 agg.match=1 agg.raw=1 back=DIFF:HashMap({when=Sun Sep 13 14:26:40 CEST 2020})
-true	payload.when	rawInsert	write=ok shape=Map f.eq=1 f.in=1 f.range=1 rawQuery=1 rawFind=1 rawRange=1 agg.match=1 agg.raw=1 back=DIFF:HashMap({when=Sun Sep 13 14:26:40 CEST 2020})
+true	payload.when	store	write=ok shape=Map f.eq=0 f.in=0 f.range=0 rawQuery=0 rawFind=0 rawRange=0 agg.match=0 agg.raw=0 back=DIFF:HashMap({when={value=ms=1600000000123}})
+true	payload.when	query.set	write=ok shape=Map f.eq=0 f.in=0 f.range=0 rawQuery=0 rawFind=0 rawRange=0 agg.match=0 agg.raw=0 back=DIFF:HashMap({when={value=ms=1600000000123}})
+true	payload.when	builder.set	write=ok shape=Map f.eq=0 f.in=0 f.range=0 rawQuery=0 rawFind=0 rawRange=0 agg.match=0 agg.raw=0 back=DIFF:HashMap({when={value=ms=1600000000123}})
+true	payload.when	findOneAndUpdate	write=ok shape=Map f.eq=0 f.in=0 f.range=0 rawQuery=0 rawFind=0 rawRange=0 agg.match=0 agg.raw=0 back=DIFF:HashMap({when={value=ms=1600000000123}})
+true	payload.when	rawUpdate	write=ok shape=Map f.eq=1 f.in=1 f.range=1 rawQuery=1 rawFind=1 rawRange=1 agg.match=1 agg.raw=1 back=DIFF:HashMap({when=ms=1600000000123})
+true	payload.when	rawInsert	write=ok shape=Map f.eq=1 f.in=1 f.range=1 rawQuery=1 rawFind=1 rawRange=1 agg.match=1 agg.raw=1 back=DIFF:HashMap({when=ms=1600000000123})
 true	payload.e	store	write=ok shape=Map f.eq=0 f.in=0 f.range=0 rawQuery=0 rawFind=0 rawRange=0 agg.match=0 agg.raw=0 back=same
 true	payload.e	query.set	write=ok shape=Map f.eq=1 f.in=1 f.range=1 rawQuery=1 rawFind=1 rawRange=1 agg.match=1 agg.raw=1 back=DIFF:HashMap({e=RED})
 true	payload.e	builder.set	write=ok shape=Map f.eq=1 f.in=1 f.range=1 rawQuery=1 rawFind=1 rawRange=1 agg.match=1 agg.raw=1 back=DIFF:HashMap({e=RED})

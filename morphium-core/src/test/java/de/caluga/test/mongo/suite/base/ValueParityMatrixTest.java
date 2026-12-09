@@ -239,8 +239,28 @@ public class ValueParityMatrixTest extends MultiDriverTestBase {
     }
 
     private static String describe(Object o) {
-        String v = o instanceof byte[] b ? Arrays.toString(b) : o instanceof Calendar c ? "ms=" + c.getTimeInMillis() : o instanceof Date d ? "ms=" + d.getTime() : String.valueOf(o);
+        String v = text(o);
         return o == null ? "null" : o.getClass().getSimpleName() + "(" + (v.length() > 50 ? v.substring(0, 50) : v) + ")";
+    }
+
+    /** Renders a value without anything that depends on the time zone or the locale of the machine, also inside maps and lists. */
+    private static String text(Object o) {
+        if (o instanceof byte[] b) {
+            return Arrays.toString(b);
+        }
+        if (o instanceof Calendar c) {
+            return "ms=" + c.getTimeInMillis();
+        }
+        if (o instanceof Date d) {
+            return "ms=" + d.getTime();
+        }
+        if (o instanceof Map<?, ?> map) {
+            return map.entrySet().stream().map(e -> text(e.getKey()) + "=" + text(e.getValue())).collect(java.util.stream.Collectors.joining(", ", "{", "}"));
+        }
+        if (o instanceof java.util.Collection<?> col) {
+            return col.stream().map(ValueParityMatrixTest::text).collect(java.util.stream.Collectors.joining(", ", "[", "]"));
+        }
+        return String.valueOf(o);
     }
 
     private static List<Map<String, Object>> find(Morphium m, Map<String, Object> filter) throws Exception {
