@@ -495,7 +495,7 @@ public class AggregationExprTest  {
     public void testDateToString() {
         Expr e = dateToString(field("fld"), null, null, Expr.string("no date"));
         log.info(Utils.toJsonString(e.toQueryObject()));
-        assertTrue((Utils.toJsonString(e.toQueryObject()).equals("{ \"$dateToString\" : { \"dateString\" : \"$fld\", \"onNull\" : \"no date\" }  } ")));
+        assertTrue((Utils.toJsonString(e.toQueryObject()).equals("{ \"$dateToString\" : { \"date\" : \"$fld\", \"onNull\" : \"no date\" }  } ")));
     }
 
     @Test

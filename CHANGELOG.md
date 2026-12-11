@@ -7,6 +7,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+#### Expr / InMemoryDriver: the 15 MapOpExpr operators compute their result instead of returning their own JSON shape (#400)
+`$reduce`, `$zip`, `$switch`, `$dateFromString`, `$dateToParts`, `$dateToString`, `$trim`/`$ltrim`/`$rtrim`, `$regexMatch`/`$regexFind`/`$regexFindAll`, `$replaceOne`/`$replaceAll` and the `$project` expression form inherited `ValueExpr.evaluate()`, so every in-memory pipeline or `$expr` query using them silently got the operator's query document as its value. Each now evaluates with mongod's semantics (null handling, `$$value`/`$$this` in `$reduce` without leaking into the caller's context, `useLongestLength`/`defaults` in `$zip`, `$switch` failing without a matching branch or default, mongod's whitespace set for the trims, code-point `idx` in `$regexFind*`, literal `$replaceOne`/`$replaceAll`, the `$dateToString` format specifiers and default format, `onError`/`onNull` of `$dateFromString`). `Expr.parse` now also reads mongod's named-parameter document form of these operators (`{$dateFromString: {dateString: ..., format: ..., timezone: ..., onError: ...}}`), which ended in "could not parse operation ..."; an absent parameter stays absent, an explicit `null` stays a value. Invalid regex options are rejected instead of ignored. `$dateToString` now writes its operand as `date` (was `dateString`). Pinned in `ExprMapOpOperatorTests` and `ExprNamedParameterTests`.
+
 
 ## [6.3.17] - 2026-11-24
 
