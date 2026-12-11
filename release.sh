@@ -303,6 +303,46 @@ calc_sha1() {
   fi
 }
 
+# gpg-agent shows a terminal pinentry (pinentry-curses/-tty, e.g. Homebrew's gnupg)
+# only when it knows the terminal: without GPG_TTY signing fails at once with
+# "Inappropriate ioctl for device" (release on 2026-12-11). Set it here, while
+# stdin is still the terminal - gpg itself may run in the background below.
+if [ -z "${GPG_TTY:-}" ] && tty -s; then
+  GPG_TTY="$(tty)"
+  export GPG_TTY
+fi
+
+# Runs a command with a time limit. macOS has no GNU `timeout` (only via coreutils
+# as `gtimeout`), so fall back to a watchdog in plain bash 3.2: the command is
+# killed after <seconds>, and the exit code is the command's own (or 124 on
+# timeout, like GNU timeout). Release on 2026-12-11 failed with "timeout: command
+# not found" before gpg was even started.
+run_with_timeout() {
+  local secs="$1"
+  shift
+  if command -v timeout >/dev/null 2>&1; then
+    timeout "$secs" "$@"
+    return $?
+  fi
+  if command -v gtimeout >/dev/null 2>&1; then
+    gtimeout "$secs" "$@"
+    return $?
+  fi
+  "$@" &
+  local pid=$!
+  ( sleep "$secs" && touch "${RELEASE_TMP:-/tmp}/.timeout.$pid" && kill -TERM "$pid" 2>/dev/null ) >/dev/null 2>&1 &
+  local watchdog=$!
+  local rc=0
+  wait "$pid" || rc=$?
+  kill "$watchdog" 2>/dev/null || true
+  wait "$watchdog" 2>/dev/null || true
+  if [ -f "${RELEASE_TMP:-/tmp}/.timeout.$pid" ]; then
+    rm -f "${RELEASE_TMP:-/tmp}/.timeout.$pid"
+    return 124
+  fi
+  return $rc
+}
+
 # Sign a file with GPG if not already signed
 sign_file() {
   local file="$1"
@@ -319,7 +359,7 @@ sign_file() {
   # Ohne erreichbaren pinentry-Dialog WARTET gpg unbegrenzt (nicht nur auf stdin) -
   # daher mit Zeitlimit laufen und bei Ausbleiben der Signatur klar abbrechen.
   local sign_timeout="${RELEASE_GPG_TIMEOUT:-300}"
-  if ! timeout "$sign_timeout" gpg --armor --detach-sign "$file"; then
+  if ! run_with_timeout "$sign_timeout" gpg --armor --detach-sign "$file"; then
     log_error "GPG-Signatur fehlgeschlagen oder Zeitlimit (${sign_timeout}s) für $(basename "$file")"
     log_error "Ohne sichtbaren pinentry-Dialog kann die Passphrase nicht abgefragt werden -"
     log_error "den Release aus einer GUI-/Terminalsitzung mit pinentry starten."
