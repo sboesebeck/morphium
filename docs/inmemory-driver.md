@@ -69,7 +69,7 @@ mvn test -Dmorphium.driver=inmem
 ### Indexes
 - ✅ **Single Field Indexes**: Basic indexing support
 - ⚠️ **Compound Indexes**: Limited support
-- ✅ **Text Indexes**: Full text search support with MongoDB-compatible `$text` queries (v6.1)
+- ✅ **Text Indexes**: Basic `$text` matching (v6.1); see [text search compatibility](#text-search-compatibility-509)
 - ❌ **Geospatial Indexes**: Limited geospatial support
 
 ### Transactions
@@ -303,7 +303,7 @@ For large-scale MapReduce, consider using real MongoDB with sharding.
 
 ## Text Search (v6.1)
 
-The InMemory driver supports MongoDB-compatible full text search using the `$text` query operator.
+The InMemory driver provides basic text matching with the `$text` query syntax. It does not implement MongoDB's text analyzer or relevance scoring; see [compatibility and explicit errors](#text-search-compatibility-509) below.
 
 ### Creating a Text Index
 
@@ -383,11 +383,49 @@ List<Article> results = query.asList();
 | Negation | `-word` | `"mongodb -sharding"` - excludes docs with "sharding" |
 | Case sensitivity | `$caseSensitive: true` | Case-sensitive matching |
 
-### Not Yet Supported
+### Text Search Compatibility (#509)
 
-- `$meta: "textScore"` for relevance scoring
-- `$language` option for language-specific stemming
-- `$diacriticSensitive` option
+The following requests throw `UnsupportedOperationException` with the capability name and
+`InMemoryDriver` in the message, before scanning documents. Empty collections and filters with no
+matches also fail. Aggregation commands surface the failure as a command error (`ok: 0`, `errmsg`).
+
+| Capability | InMemoryDriver behavior | MongoDB behavior |
+|------------|-------------------------|------------------|
+| `$meta: "textScore"` | Rejected in find projections/sorts and aggregation expressions/sorts | Produces a relevance score; metadata sorting orders scores descending |
+| `$text.$language` | Every explicit value is rejected, including `"english"`, `"en"`, `"german"`, `"none"` | Selects query stemming and stop-word rules; `"none"` disables them |
+| `$text.$diacriticSensitive` | Both explicit `true` and `false` are rejected | Controls diacritic-sensitive matching (default `false` for version 3 text indexes) |
+
+**Languages and stemming:** no language-specific analyzers, stemming or stop-word removal are
+implemented. Omitting `$language` retains the existing matcher; it does **not** select MongoDB's
+default English analyzer. Text-index `default_language` and `language_override` settings do not
+provide language analysis in memory. Use a real MongoDB for tests depending on these settings.
+
+`Query.text(...)` overloads currently emit `$diacriticSensitive` (including the overload without
+explicit options), so they also fail in memory. For the basic matcher, use the raw `$text` examples
+above and omit unsupported options; use MongoDB when the options are required.
+
+**Scoring:** no text scores or field weights are calculated. A stored field called `score` is an
+ordinary field, and is never substituted for text-score metadata. Numeric field sorts and ordinary
+projections remain available.
+
+**Remaining matching differences:** the existing matcher requires all positive search terms,
+uses substring matching rather than MongoDB word tokenization, and performs legacy ASCII-oriented
+search-token cleanup. It does not provide MongoDB's Unicode/diacritic normalization. Phrases search
+concatenated field values and may span field boundaries. Without a text index it searches all string
+fields, whereas MongoDB requires an index. Omitting unsupported options does not imply full parity.
+
+`TextSearchCompatibilityTest` covers early rejection without MongoDB. The opt-in
+`TextSearchMongodParityTest` uses identical fixtures in memory and against a real mongod to verify
+basic matching and to establish MongoDB's score projection/sorting, English stemming versus `none`,
+and accented/unaccented matching for both diacritic settings. It asserts explicit in-memory errors
+for the unsupported requests instead of claiming equal results. Each test creates and drops its
+own uniquely named database:
+
+```bash
+mvn -pl morphium-core -DskipExtensions -Pexternal \
+  -Dtest=TextSearchCompatibilityTest,TextSearchMongodParityTest \
+  -Dmorphium.textSearch.mongodbUri='mongodb://127.0.0.1:27017/?serverSelectionTimeoutMS=5000' test
+```
 
 ## Limitations
 
@@ -399,7 +437,7 @@ List<Article> results = query.asList();
 - ❌ **Time Series Collections**: Not implemented
 - ❌ **Authentication**: No user/role management
 - ✅ **$lookup Joins**: Supported via aggregation pipeline
-- ✅ **Full Text Search**: MongoDB-compatible `$text` queries supported (v6.1)
+- ✅ **Text Search**: Basic `$text` matching supported (v6.1), with the compatibility limits above
 
 ### Not suitable for on-disk format tests (#336)
 

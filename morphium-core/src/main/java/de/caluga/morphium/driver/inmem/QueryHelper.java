@@ -83,6 +83,7 @@ public class QueryHelper {
      * Should be called before processing to catch invalid queries even on empty collections.
      * @param query the query to validate
      * @throws IllegalArgumentException if an unknown operator is found
+     * @throws UnsupportedOperationException if an unsupported text-search option is requested
      */
     @SuppressWarnings("unchecked")
     public static void validateQuery(Map<String, Object> query) {
@@ -96,6 +97,10 @@ public class QueryHelper {
             }
             if (("$in".equals(key) || "$nin".equals(key)) && !isValueList(query.get(key))) {
                 throw new IllegalArgumentException(key + " requires an array operand");
+            }
+
+            if ("$text".equals(key) && query.get(key) instanceof Map<?, ?> options) {
+                validateTextSearchOptions(options);
             }
 
             // Skip recursion into operators whose payload is not a query document
@@ -138,6 +143,49 @@ public class QueryHelper {
                         validateQuery((Map<String, Object>) item);
                     }
                 }
+            }
+        }
+    }
+
+    /**
+     * Text matching currently has no language analyzer or diacritic folding. Reject explicit
+     * requests (including defaults such as "english"/false) rather than silently ignoring them.
+     */
+    private static void validateTextSearchOptions(Map<?, ?> options) {
+        for (String option : List.of("$language", "$diacriticSensitive")) {
+            if (options.containsKey(option)) {
+                throw new UnsupportedOperationException("InMemoryDriver does not support $text " + option
+                    + "; use MongoDB for language analysis and diacritic-sensitive text search");
+            }
+        }
+    }
+
+    /** Reject score expressions before reading any documents, including in nested pipelines. */
+    @SuppressWarnings("unchecked")
+    static void validateTextSearchCapabilities(Object value) {
+        if (value instanceof Expr expression) {
+            value = expression.toQueryObject();
+        }
+        if (value instanceof Map<?, ?> map) {
+            if ("textScore".equals(map.get("$meta"))) {
+                throw new UnsupportedOperationException("InMemoryDriver does not support $meta: textScore"
+                    + "; use MongoDB for text score projection and sorting");
+            }
+            for (var entry : map.entrySet()) {
+                // These operands are literal data, not expressions or pipeline stages.
+                if ("$literal".equals(entry.getKey()) || "$const".equals(entry.getKey())
+                        || "$documents".equals(entry.getKey())) {
+                    continue;
+                }
+                if ("$match".equals(entry.getKey()) && entry.getValue() instanceof Map<?, ?> query) {
+                    validateQuery((Map<String, Object>) query);
+                } else {
+                    validateTextSearchCapabilities(entry.getValue());
+                }
+            }
+        } else if (value instanceof Iterable<?> values) {
+            for (Object item : values) {
+                validateTextSearchCapabilities(item);
             }
         }
     }

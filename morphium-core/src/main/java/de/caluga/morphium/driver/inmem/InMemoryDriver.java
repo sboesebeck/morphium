@@ -6935,6 +6935,8 @@ public class InMemoryDriver implements MorphiumDriver, MongoConnection {
 
             // Validate query operators upfront to catch invalid queries even on empty collections
             QueryHelper.validateQuery(query);
+            QueryHelper.validateTextSearchCapabilities(sort);
+            QueryHelper.validateTextSearchCapabilities(projection);
 
             query = rewriteTextSearch(db, collection, query);
             partialHitData = selectIndexCandidates(db, collection, query);
@@ -8124,6 +8126,8 @@ public class InMemoryDriver implements MorphiumDriver, MongoConnection {
                         (System.nanoTime() - __slowQueryStartNanos) / 1_000_000);
                 return __size;
             }
+
+            QueryHelper.validateQuery(query);
 
             // Same null/empty candidate-selection reasoning as find() - see getDataFromIndex's
             // Javadoc: null means scan everything, a non-null (possibly empty) list is already

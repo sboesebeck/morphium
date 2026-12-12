@@ -1079,6 +1079,7 @@ public class InMemAggregator<T, R> implements Aggregator<T, R> {
 
     @SuppressWarnings("unchecked")
     public List<Map<String, Object>> execStep(Map<String, Object> step, List<Map<String, Object >> data) {
+        QueryHelper.validateTextSearchCapabilities(step);
         if (step.keySet().size() != 1) {
             throw new IllegalArgumentException("Pipeline start wrong");
         }
@@ -2608,6 +2609,8 @@ public class InMemAggregator<T, R> implements Aggregator<T, R> {
         }
 
         List<Map<String, Object>> pipeline = getPipeline();
+        // Validate the entire pipeline before reading data or executing stages with side effects.
+        QueryHelper.validateTextSearchCapabilities(pipeline);
         List<Map<String, Object>> result;
         int firstStage = 0;
 
