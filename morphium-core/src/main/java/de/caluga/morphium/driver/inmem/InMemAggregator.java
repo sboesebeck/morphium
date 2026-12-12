@@ -1208,6 +1208,12 @@ public class InMemAggregator<T, R> implements Aggregator<T, R> {
                 @SuppressWarnings("unchecked")
                 Map<String, Object> group = (Map<String, Object>) step.get(stage);
                 Map<Object, Map<String, Object>> res = new HashMap<>();
+                Map<String, AggregationJavaScript.Accumulator> custom = new HashMap<>();
+                for (var field : group.entrySet()) {
+                    if (!field.getKey().equals("_id") && field.getValue() instanceof Map<?, ?> spec && spec.containsKey("$accumulator")) {
+                        custom.put(field.getKey(), new AggregationJavaScript.Accumulator(spec.get("$accumulator")));
+                    }
+                }
                 // The group spec is constant for the whole stage, yet the loop below used to
                 // re-derive "is _id a $-field-reference?" from scratch for EVERY document -
                 // id.toString() alone allocated a fresh String per document (measurable as
@@ -1265,6 +1271,8 @@ public class InMemAggregator<T, R> implements Aggregator<T, R> {
                                     while (v instanceof Expr) {
                                         v = ((Expr) v).evaluate(o);
                                     }
+                                } catch (MorphiumDriverException | UnsupportedOperationException ex) {
+                                    throw ex;
                                 } catch (Exception ex) {
                                 }
 
@@ -1537,8 +1545,17 @@ public class InMemAggregator<T, R> implements Aggregator<T, R> {
                                     break;
                                 }
 
-                                case "$accumulator":
-                                    throw new RuntimeException(op + " not implemented yet,sorry");
+                                case "$accumulator": {
+                                    var accumulator = custom.get(fld);
+                                    var row = res.get(id);
+                                    // null is a valid state and must not trigger another init.
+                                    Object state = row.containsKey(fld) ? row.get(fld) : accumulator.init(id);
+                                    row.put(fld, accumulator.accumulate(state, o));
+                                    break;
+                                }
+
+                                case "$function":
+                                    throw mongoCommandError(15952, "unknown group operator '" + op + "'");
 
                                 default:
                                     if (opValue instanceof Map) {
@@ -1569,6 +1586,12 @@ public class InMemAggregator<T, R> implements Aggregator<T, R> {
                         }
                     }
                 }
+
+                custom.forEach((field, accumulator) -> {
+                    for (var row : res.values()) {
+                        row.put(field, accumulator.finish(row.get(field)));
+                    }
+                });
 
                 // Finalize two-pass accumulators ($stdDevPop/$stdDevSamp): now that every document
                 // has been folded into res, replace each group's temporary raw-value list with the
@@ -2245,7 +2268,7 @@ public class InMemAggregator<T, R> implements Aggregator<T, R> {
                                     String outputField = outputEntry.getKey();
                                     Object outputExpr = outputEntry.getValue();
 
-                                    Object result = computeGroupValue(outputExpr, bucketEntry.getValue());
+                                    Object result = computeGroupValue(outputExpr, bucketEntry.getValue(), bucketEntry.getKey());
                                     bucketResult.put(outputField, result);
                                 }
                             } else {
@@ -2336,7 +2359,7 @@ public class InMemAggregator<T, R> implements Aggregator<T, R> {
                                         String outputField = outputEntry.getKey();
                                         Object outputExpr = outputEntry.getValue();
 
-                                        Object result = computeGroupValue(outputExpr, bucketDocs);
+                                        Object result = computeGroupValue(outputExpr, bucketDocs, null);
                                         bucketResult.put(outputField, result);
                                     }
                                 } else {
@@ -2834,8 +2857,10 @@ public class InMemAggregator<T, R> implements Aggregator<T, R> {
     }
 
     /**
-     * True if a $project spec value is an inclusion flag (1 / true / a ValueExpr evaluating to 1) -
+     * True if a $project spec value is an inclusion flag (1 / true / a literal ValueExpr of 1) -
      * i.e. "keep this field", as opposed to an exclusion (0) or a computed expression. See #240.
+     * Inspect the serialized literal in both checks. Evaluating a computed expression against
+     * an empty document can execute JavaScript and mistake its result for a flag (#508).
      */
     private boolean isProjectInclusionFlag(Object v) {
         if (v instanceof Boolean) {
@@ -2845,7 +2870,7 @@ public class InMemAggregator<T, R> implements Aggregator<T, R> {
             return ((Number) v).doubleValue() != 0.0;
         }
         if (v instanceof Expr.ValueExpr) {
-            Object e = ((Expr) v).evaluate(new HashMap<>());
+            Object e = ((Expr) v).toQueryObject();
             if (e instanceof Boolean) {
                 return (Boolean) e;
             }
@@ -2855,7 +2880,7 @@ public class InMemAggregator<T, R> implements Aggregator<T, R> {
     }
 
     /**
-     * True if a $project spec value is an exclusion flag (0 / false / a ValueExpr evaluating to 0).
+     * True if a $project spec value is an exclusion flag (0 / false / a literal ValueExpr of 0).
      */
     private boolean isProjectExclusionFlag(Object v) {
         if (v instanceof Boolean) {
@@ -2865,7 +2890,7 @@ public class InMemAggregator<T, R> implements Aggregator<T, R> {
             return ((Number) v).doubleValue() == 0.0;
         }
         if (v instanceof Expr.ValueExpr) {
-            Object e = ((Expr) v).evaluate(new HashMap<>());
+            Object e = ((Expr) v).toQueryObject();
             if (e instanceof Boolean) {
                 return !((Boolean) e);
             }
@@ -3261,14 +3286,14 @@ public class InMemAggregator<T, R> implements Aggregator<T, R> {
      * Helper method to compute group values for aggregation operations like $sum, $avg, etc.
      */
     @SuppressWarnings("unchecked")
-    private Object computeGroupValue(Object valueSpec, List<Map<String, Object>> groupDocs) {
+    private Object computeGroupValue(Object valueSpec, List<Map<String, Object>> groupDocs, Object groupKey) {
         if (valueSpec instanceof Expr) {
             // For Expr objects, convert to Map representation and handle as Map
             Expr expr = (Expr) valueSpec;
             Object queryObj = expr.toQueryObject();
 
             if (queryObj instanceof Map) {
-                return computeGroupValue(queryObj, groupDocs);
+                return computeGroupValue(queryObj, groupDocs, groupKey);
             }
 
             // Fallback: Check if it's a simple integer (likely a count)
@@ -3294,6 +3319,14 @@ public class InMemAggregator<T, R> implements Aggregator<T, R> {
             Object operand = specMap.get(operation);
 
             switch (operation) {
+                case "$accumulator": {
+                    var accumulator = new AggregationJavaScript.Accumulator(operand);
+                    Object state = accumulator.init(groupKey);
+                    for (var doc : groupDocs) {
+                        state = accumulator.accumulate(state, doc);
+                    }
+                    return accumulator.finish(state);
+                }
                 case "$sum":
                     double sum = 0;
                     for (Map<String, Object> doc : groupDocs) {

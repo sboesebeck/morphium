@@ -6,6 +6,7 @@ import de.caluga.morphium.UtilsMap;
 import de.caluga.morphium.ObjectMapperImpl;
 import de.caluga.morphium.driver.MorphiumId;
 import de.caluga.morphium.driver.bson.BsonEncoder;
+import de.caluga.morphium.driver.inmem.AggregationJavaScript;
 import de.caluga.morphium.driver.inmem.QueryHelper;
 import org.bson.types.ObjectId;
 import org.slf4j.Logger;
@@ -74,6 +75,10 @@ public abstract class Expr {
 
     private static Expr parseNamedOperator(String name, Map<?, ?> payload) {
         switch (name) {
+            case "function":
+            case "accumulator":
+                return new MapOpExpr(name, parseMap(payload));
+
             case "dateFromString":
                 return dateFromString(parseParam(payload, "dateString"), parseParam(payload, "format"), parseParam(payload, "timezone"),
                                       parseParam(payload, "onError"), parseParam(payload, "onNull"));
@@ -151,6 +156,9 @@ public abstract class Expr {
         Logger log = LoggerFactory.getLogger(Expr.class);
 
         if (o instanceof Map) {
+            if (((Map<?, ?>) o).isEmpty()) {
+                return mapExpr(Map.of());
+            }
             String k = (String)((Map) o).keySet().stream().findFirst().get();
 
             if (!k.startsWith("$")) {
@@ -1856,7 +1864,7 @@ public abstract class Expr {
         }
 
         Map<String, Expr> map = UtilsMap.of("init", string(initCode), "initArgs", initArgs, "accumulate", string(accumulateCode), "accumulateArgs", accArgs, "merge", string(mergeCode), "finalize",
-                                            string(finalizeCode), "lang", string(lang));
+                                            finalizeCode == null ? null : string(finalizeCode), "lang", string(lang));
         return new MapOpExpr("accumulator", map);
     }
 
@@ -4385,11 +4393,12 @@ public abstract class Expr {
                 return evaluateDateFromParts(context, params.containsKey("isoWeekYear"));
             }
 
-            if ("$function".equals(operation) || "$accumulator".equals(operation)) {
-                // Inheriting ValueExpr.evaluate() would silently return the operator's own JSON
-                // shape; running the code would need a server-side JavaScript engine (#255).
-                throw new UnsupportedOperationException(operation
-                    + " is not supported by the in-memory expression engine: it requires a server-side JavaScript engine");
+            if ("$function".equals(operation)) {
+                return AggregationJavaScript.evaluateFunction(params, context);
+            }
+
+            if ("$accumulator".equals(operation)) {
+                throw new UnsupportedOperationException("$accumulator requires a grouping stage");
             }
 
             if ("$regexMatch".equals(operation)) {
@@ -4702,72 +4711,8 @@ public abstract class Expr {
      * Usage: function("function(arg1, arg2) { return arg1 + arg2; }", Arrays.asList(expr1, expr2))
      */
     public static Expr function(String jsFunction, List<Expr> args) {
-        return new Expr() {
-            @Override
-            public Object toQueryObject() {
-                Map<String, Object> functionMap = new HashMap<>();
-                functionMap.put("body", jsFunction);
-                functionMap.put("args", args.stream().map(Expr::toQueryObject).collect(java.util.stream.Collectors.toList()));
-                functionMap.put("lang", "js");
-                return UtilsMap.of("$function", functionMap);
-            }
-
-            @Override
-            public Object evaluate(Map<String, Object> context) {
-                try {
-                    // Use same JavaScript engine pattern as QueryHelper
-                    System.setProperty("polyglot.engine.WarnInterpreterOnly", "false");
-                    javax.script.ScriptEngineManager mgr = new javax.script.ScriptEngineManager();
-                    javax.script.ScriptEngine engine = mgr.getEngineByExtension("js");
-                    if (engine == null) {
-                        engine = mgr.getEngineByName("js");
-                    }
-                    if (engine == null) {
-                        engine = mgr.getEngineByName("JavaScript");
-                    }
-                    if (engine == null) {
-                        engine = mgr.getEngineByName("Graal.js");
-                    }
-                    if (engine == null) {
-                        // Similar to QueryHelper's $where behavior - return null when JS not available
-                        return null;
-                    }
-
-                    // Evaluate all arguments
-                    List<Object> evaluatedArgs = new ArrayList<>();
-                    for (Expr arg : args) {
-                        evaluatedArgs.add(arg.evaluate(context));
-                    }
-
-                    // Create a wrapper function that calls the user function with evaluated args
-                    StringBuilder funcCall = new StringBuilder();
-                    funcCall.append("(").append(jsFunction).append(")(");
-
-                    for (int i = 0; i < evaluatedArgs.size(); i++) {
-                        if (i > 0) funcCall.append(", ");
-
-                        Object argValue = evaluatedArgs.get(i);
-                        if (argValue instanceof String) {
-                            funcCall.append("\"").append(argValue.toString().replace("\"", "\\\"")).append("\"");
-                        } else if (argValue == null) {
-                            funcCall.append("null");
-                        } else {
-                            funcCall.append(argValue.toString());
-                        }
-                    }
-                    funcCall.append(")");
-
-                    // Execute the JavaScript
-                    Object result = engine.eval(funcCall.toString());
-                    return result;
-
-                } catch (Exception e) {
-                    throw new RuntimeException("$function execution failed: " + e.getMessage(), e);
-                }
-            }
-        };
+        return function(jsFunction, arrayExpr(args.toArray(Expr[]::new)));
     }
-
 
     /**
      * Convenience method for $function with no arguments

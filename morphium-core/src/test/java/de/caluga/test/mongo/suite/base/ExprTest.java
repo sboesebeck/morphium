@@ -525,10 +525,10 @@ public class ExprTest {
         assertEquals(null, Expr.median(Expr.field("missing")).evaluate(Doc.of()));
     }
 
-    // --- $function / $accumulator: no JS engine -> loud failure, not silent JSON ---
+    // JavaScript requires opt-in and $accumulator requires a grouping stage.
 
     @Test
-    public void functionMapForm_and_accumulator_throwLoudly() {
+    public void javaScriptExpressionsRejectUnscopedEvaluation() {
         org.junit.jupiter.api.Assertions.assertThrows(UnsupportedOperationException.class,
             () -> Expr.function("function(x){return x;}", Expr.arrayExpr(Expr.intExpr(1))).evaluate(Doc.of()));
         org.junit.jupiter.api.Assertions.assertThrows(UnsupportedOperationException.class,
