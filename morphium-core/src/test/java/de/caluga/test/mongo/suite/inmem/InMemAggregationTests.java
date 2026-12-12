@@ -9,6 +9,7 @@ import de.caluga.morphium.annotations.Entity;
 import de.caluga.morphium.annotations.Id;
 import de.caluga.morphium.annotations.caching.NoCache;
 import de.caluga.morphium.driver.MorphiumId;
+import de.caluga.morphium.driver.inmem.AggregationJavaScript;
 import de.caluga.test.mongo.suite.data.ListContainer;
 import de.caluga.test.mongo.suite.data.UncachedObject;
 import org.junit.jupiter.api.Test;
@@ -235,13 +236,6 @@ public class InMemAggregationTests extends MorphiumInMemTestBase {
 
     @Test
     public void inMemAggregationFunctionTest() throws Exception {
-        // Check JavaScript engine availability (same pattern as WhereTest)
-        javax.script.ScriptEngineManager mgr = new javax.script.ScriptEngineManager();
-        if (mgr.getEngineByExtension("js") == null) {
-            log.error("No javascript engine available - inMem $function not running...");
-            return;
-        }
-
         // Create test data
         for (int i = 1; i <= 5; i++) {
             UncachedObject u = new UncachedObject("test" + i, i);
@@ -258,7 +252,7 @@ public class InMemAggregationTests extends MorphiumInMemTestBase {
         agg1.project(projection1);
         agg1.limit(3);
 
-        List<Map> result1 = agg1.aggregate();
+        List<Map> result1 = AggregationJavaScript.withEnabled(agg1::aggregate);
         assertNotNull(result1);
         assertEquals(3, result1.size());
 
@@ -293,7 +287,7 @@ public class InMemAggregationTests extends MorphiumInMemTestBase {
         agg2.project(projection2);
         agg2.limit(2);
 
-        List<Map> result2 = agg2.aggregate();
+        List<Map> result2 = AggregationJavaScript.withEnabled(agg2::aggregate);
         assertNotNull(result2);
         assertEquals(2, result2.size());
 
@@ -314,7 +308,7 @@ public class InMemAggregationTests extends MorphiumInMemTestBase {
         agg3.project(projection3);
         agg3.limit(1);
 
-        List<Map> result3 = agg3.aggregate();
+        List<Map> result3 = AggregationJavaScript.withEnabled(agg3::aggregate);
         assertNotNull(result3);
         assertEquals(1, result3.size());
 
@@ -324,40 +318,11 @@ public class InMemAggregationTests extends MorphiumInMemTestBase {
     }
 
     @Test
-    public void inMemAggregationFunctionGracefulFallbackTest() throws Exception {
-        // This test verifies that $function gracefully handles missing JavaScript engine
-        // by returning null values instead of throwing exceptions
-
-        // Create test data
-        for (int i = 1; i <= 3; i++) {
-            UncachedObject u = new UncachedObject("test" + i, i);
-            morphium.store(u);
-        }
-
-        // Test $function graceful fallback - when JS engine is unavailable,
-        // $function should return null instead of throwing exceptions
+    public void inMemAggregationFunctionDisabledByDefault() {
+        morphium.store(new UncachedObject("test", 1));
         Aggregator<UncachedObject, Map> agg = morphium.createAggregator(UncachedObject.class, Map.class);
-        Map<String, Object> projection = new java.util.HashMap<>();
-        projection.put("str_value", Expr.field("str_value"));
-        projection.put("counter", Expr.field("counter"));
-        projection.put("function_result", Expr.function("function(x) { return x * x; }", java.util.Arrays.asList(Expr.field("counter"))));
-        agg.project(projection);
-        agg.limit(2);
-
-        // This should not throw an exception even when JavaScript engine is unavailable
-        List<Map> result = agg.aggregate();
-        assertNotNull(result);
-        assertEquals(2, result.size());
-
-        // When JavaScript engine is not available, function_result should be null
-        // but other fields should still be present
-        for (Map doc : result) {
-            assertNotNull(doc.get("str_value"));
-            assertNotNull(doc.get("counter"));
-            // function_result may be null when JS engine unavailable - this is expected behavior
-        }
-
-        log.info("$function graceful fallback test completed successfully");
+        agg.project(Map.of("result", Expr.function("function() { return 1; }")));
+        assertThrows(UnsupportedOperationException.class, agg::aggregate);
     }
 
     @NoCache

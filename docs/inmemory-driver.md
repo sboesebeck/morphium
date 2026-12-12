@@ -48,6 +48,59 @@ mvn test -Dmorphium.driver=inmem
 - ✅ **MapReduce**: Full JavaScript-based MapReduce with GraalJS engine
 - ✅ **Advanced Stages**: $lookup, $unwind, $facet, $graphLookup, $bucket, $mergeObjects
 
+### JavaScript aggregation expressions
+
+Use `$function` and `$accumulator` to test existing pipelines with trusted code and data.
+[MongoDB deprecated both operators in 8.0](https://www.mongodb.com/docs/v8.0/reference/operator/aggregation/function/)
+and logs a warning on use. Prefer native aggregation operators for new pipelines.
+
+In-memory execution is **disabled by default**, including the list and zero-argument
+overloads of `Expr.function`. Wrap the synchronous call that evaluates the pipeline in
+`AggregationJavaScript.withEnabled`. Constructing or serializing expressions for a real
+MongoDB server needs no opt-in. The server controls its own scripting settings.
+
+```java
+import de.caluga.morphium.aggregation.Expr;
+import de.caluga.morphium.driver.inmem.AggregationJavaScript;
+import java.util.List;
+
+var square = Expr.function("function(x) { return x * x; }", List.of(Expr.field("counter")));
+aggregator.project("squared", square);
+var rows = AggregationJavaScript.withEnabled(aggregator::aggregateMap);
+```
+
+The scope ends when the call returns or throws. It applies only to the current thread.
+It does not enable async workers, PoppyDB connections, `$where` or MapReduce.
+Keep unrelated work outside this scope.
+
+* Supply a JavaScript function as a string or BSON Code without scope, with `lang` set to
+  `"js"`. Arguments are evaluated as an array expression for each document. Strings,
+  numbers, booleans, dates, nulls, lists and documents are passed as values. JavaScript numbers
+  return as doubles. BSON-specific types and MongoDB shell helpers are outside this subset.
+* Use `group.expr("result", Expr.accumulator(...))` in a `$group` or specify an
+  `$accumulator` in bucket output. Each group and output field has its own state.
+  `initArgs` defaults to an empty array and resolves fields against the group key document
+  (empty for a scalar key). Use constant initializers for `$bucketAuto`. Each call to
+  `accumulate` receives the state followed by `accumulateArgs`. Optional `finalize` runs
+  once per result. The driver requires `merge` but never invokes it because there are no
+  shards or disk spills. See [MongoDB's accumulator lifecycle](https://www.mongodb.com/docs/manual/reference/operator/aggregation/accumulator/).
+* Each invocation uses a fresh GraalJS context with the
+  [CONSTRAINED sandbox policy](https://www.graalvm.org/latest/security-guide/sandboxing/).
+  Java host access, host class lookup and external I/O are disabled. The driver copies
+  argument and result data and limits each call to 100,000 statements. A result can contain
+  up to 100,000 values and 100 levels of nesting. The engine shares the
+  JVM heap and provides no hard memory or wall-clock limit. **Never enable it for
+  untrusted pipelines or data.** Script errors fail the operation.
+
+To compare results and errors against a local mongod with server-side JavaScript enabled,
+run the following command from the repository root. The test uses `$documents` (MongoDB
+5.1+) and writes no collections. Without the URI the in-memory tests still run.
+
+```sh
+mvn -pl morphium-core -Dtest=AggregationJavaScriptTest \
+  -Dmorphium.jsParityUri=mongodb://127.0.0.1:27017 test
+```
+
 ### Change Streams (v6.1+)
 - ✅ **Event Types**: insert, update, delete, drop operations
 - ✅ **Document Snapshots**: Immutable snapshots prevent dirty reads

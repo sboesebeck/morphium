@@ -7,6 +7,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+#### Opt-in JavaScript aggregation in InMemoryDriver (#508)
+Trusted synchronous tests can use `$function` and `$accumulator` inside
+[`AggregationJavaScript.withEnabled`](docs/inmemory-driver.md#javascript-aggregation-expressions).
+All `Expr.function` overloads now require that scope for local execution, including the
+list overload that previously used a script engine selected from the classpath.
+
 ### Fixed
 
 #### Expr / InMemoryDriver: the 15 MapOpExpr operators compute their result instead of returning their own JSON shape (#400)
