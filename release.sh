@@ -1209,8 +1209,15 @@ do_github_assets() {
     exit 1
   fi
   if ! gh release view "$release_tag" >/dev/null 2>&1; then
-    log_error "GitHub release $release_tag does not exist"
-    exit 1
+    # A missing release is what this mode is for (e.g. the release flow could
+    # not create it - gh logged in without write access, 6.3.18): the notes step
+    # creates it from the CHANGELOG. Only for a tag already on GitHub, since
+    # `gh release create` would otherwise tag the default branch's head instead.
+    if [ -z "$(git ls-remote --tags origin "refs/tags/${release_tag}" 2>/dev/null)" ]; then
+      log_error "Tag $release_tag is not on GitHub - push the tag first"
+      exit 1
+    fi
+    log_info "GitHub release $release_tag does not exist yet - creating it"
   fi
 
   publish_github_release_notes "$version" "$release_tag"
@@ -1268,6 +1275,15 @@ if [ "$SKIP_TO_UPLOAD" = true ]; then
   log_info "Retrieved version: $version"
   log_info "Retrieved tag: $tag"
   log_info "Using bundle: $bundle_file"
+
+  # The finalize step bumps the module READMEs to the next SNAPSHOT; the full
+  # flow computes it in the prerequisites, which this mode skips - without it
+  # the bump wrote an empty <version></version> (an env value still wins).
+  if [ -z "${next_snapshot:-}" ]; then
+    IFS='.' read -r s_major s_minor s_patch <<<"$version"
+    next_snapshot="${s_major}.${s_minor}.$((s_patch + 1))-SNAPSHOT"
+  fi
+  log_info "Next development: $next_snapshot"
 
   # Skip to Step 8
 else
