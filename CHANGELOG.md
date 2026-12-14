@@ -7,6 +7,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+#### MorphiumConfig: `driverClass` / `driver_class` selects that driver instead of silently using the PooledDriver
+A properties based config with `<prefix>.driverClass=de.caluga.morphium.driver.inmem.InMemoryDriver` called the driver's `getName()` statically via reflection. On every bundled driver `getName()` is an instance method, so this always failed, logged "Cannot set driver class - using default driver instead!" and used the `PooledDriver` - a config meant to run in memory then tried to reach a real MongoDB. The driver name is now read from the class's `public static String driverName` (or a static `getName()`). An explicit `driverName`/`driver_name` is now looked up with the config's prefix, so a driver name meant for another prefix no longer overrides `driverClass`. Pinned in `MorphiumConfigDriverClassTest`.
+
 
 ## [6.3.18] - 2026-12-14
 
