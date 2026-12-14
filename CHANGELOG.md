@@ -7,6 +7,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+
+## [6.3.18] - 2026-12-14
+
 ### Fixed
 
 #### Expr / InMemoryDriver: the 15 MapOpExpr operators compute their result instead of returning their own JSON shape (#400)
