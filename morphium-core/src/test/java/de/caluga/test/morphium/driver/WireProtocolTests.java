@@ -6,17 +6,19 @@ import de.caluga.morphium.driver.wireprotocol.OpMsg;
 import de.caluga.morphium.driver.wireprotocol.WireProtocolMessage;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Tag;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.xerial.snappy.Snappy;
 
 import java.io.ByteArrayInputStream;
 import java.io.ByteArrayOutputStream;
-import java.util.zip.DeflaterInputStream;
 import java.util.zip.DeflaterOutputStream;
 import java.util.zip.InflaterInputStream;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertInstanceOf;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -70,40 +72,32 @@ public class WireProtocolTests {
         assertEquals(payload, new String(uncompressed));
     }
 
-    @Test
-    public void testOpCompressedZlib() throws Exception {
+    @ParameterizedTest
+    @ValueSource(ints = {OpCompressed.COMPRESSOR_ZLIB, OpCompressed.COMPRESSOR_SNAPPY})
+    public void testOpCompressed(int compressor) throws Exception {
         OpMsg msg = new OpMsg();
         msg.setMessageId(123);
         msg.setResponseTo(42);
         msg.setFlags(OpMsg.EXHAUST_ALLOWED);
         msg.setFirstDoc(Doc.of("hello", 1));
+        byte[] payload = msg.getPayload();
         OpCompressed cmp = new OpCompressed();
-        cmp.setUncompressedSize(msg.getSize());
+        cmp.setOriginalOpCode(msg.getOpCode());
+        cmp.setUncompressedSize(payload.length);
         cmp.setMessageId(msg.getMessageId());
-        cmp.setCompressedMessage(msg.bytes());
-        cmp.setCompressorId(OpCompressed.COMPRESSOR_ZLIB);
-        byte[] data = cmp.bytes();
-        OpCompressed cmp2 = (OpCompressed)WireProtocolMessage.parseFromStream(new ByteArrayInputStream(data));
-        var wp = WireProtocolMessage.parseFromStream(new ByteArrayInputStream(cmp2.getCompressedMessage()));
-        assertTrue(wp instanceof OpMsg);
-    }
+        cmp.setResponseTo(msg.getResponseTo());
+        cmp.setCompressedMessage(payload);
+        cmp.setCompressorId(compressor);
 
-    @Test
-    public void testOpCompressedSnappy() throws Exception {
-        OpMsg msg = new OpMsg();
-        msg.setMessageId(123);
-        msg.setResponseTo(42);
-        msg.setFlags(OpMsg.EXHAUST_ALLOWED);
-        msg.setFirstDoc(Doc.of("hello", 1));
-        OpCompressed cmp = new OpCompressed();
-        cmp.setUncompressedSize(msg.getSize());
-        cmp.setMessageId(msg.getMessageId());
-        cmp.setCompressedMessage(msg.bytes());
-        cmp.setCompressorId(OpCompressed.COMPRESSOR_SNAPPY);
-        byte[] data = cmp.bytes();
-        OpCompressed cmp2 = (OpCompressed)WireProtocolMessage.parseFromStream(new ByteArrayInputStream(data));
-        log.info("Len: " + cmp2.getCompressedMessage().length);
-        var wp = WireProtocolMessage.parseFromStream(new ByteArrayInputStream(cmp2.getCompressedMessage()));
-        assertTrue(wp instanceof OpMsg);
+        OpCompressed parsed = assertInstanceOf(OpCompressed.class,
+                WireProtocolMessage.parseFromStream(new ByteArrayInputStream(cmp.bytes())));
+        assertEquals(msg.getOpCode(), parsed.getOriginalOpCode());
+        assertEquals(msg.getMessageId(), parsed.getMessageId());
+        assertEquals(msg.getResponseTo(), parsed.getResponseTo());
+        assertEquals(payload.length, parsed.getUncompressedSize());
+        OpMsg inner = new OpMsg();
+        inner.parsePayload(parsed.getCompressedMessage(), 0);
+        assertEquals(msg.getFirstDoc(), inner.getFirstDoc());
+        assertEquals(msg.getFlags(), inner.getFlags());
     }
 }
