@@ -253,7 +253,7 @@ case/separator-insensitive) — flags without one are CLI-only (there is nothing
 | `--users-file <path>` | `users-file` | JSON file declaring users to provision at startup (idempotent upsert, primary-only apply, optional version gate). See [Bootstrapping users](#bootstrapping-users-users-file). | |
 | `-d`, `--dump-dir <path>` | `dump-dir` | Directory for periodic database dumps. Enables persistence. | |
 | `--dump-interval <seconds>` | `dump-interval` | Interval between periodic dumps. 0 = only dump on shutdown. | `0` |
-| `--max-connections <num>` | `max-connections` | Maximum concurrent connections. | `500` |
+| `--max-connections <num>` | `max-connections` | Maximum concurrent client connections. Connections from replica-set members are counted separately, see [Connection limit](#connection-limit). | `500` |
 | `--socket-timeout <seconds>` | `socket-timeout` | Idle connection timeout in seconds. | `300` |
 | `--cfg <path>`, `-f <path>` | | Load settings from this [configuration file](#configuration-file). | |
 | `--no-config` | | Skip the configuration file's default search paths (an explicit `--cfg`/`-f` still applies). | |
@@ -316,6 +316,46 @@ node last is still the tidier order - nothing breaks otherwise, that is what the
 are for, but it keeps a freshly started, still-syncing node with a priority advantage out of
 the critical path.
 
+### Connection limit
+
+The members of a replica set connect to the same port as the clients: the secondaries'
+replication watch and progress reports, the election traffic (vote requests, the leader's
+heartbeats) and the `hello` probes of the members' drivers. So that a client connection storm
+cannot cut a node off from its own set, a connection whose remote IP address is the address of
+one of the `--rs-seed` hosts counts as a **member connection**:
+
+- `--max-connections` limits only the other (client) connections.
+- Member connections have their own fixed cap of 256 per node. A member connection that finds
+  this cap full takes a free client slot instead (and counts as a client until it closes); only
+  when both are full is it rejected. A replica-set node therefore admits up to 256 +
+  `--max-connections` connections in total, never fewer than `--max-connections`.
+- The seed host names are resolved at start and re-resolved every 60 s (every 5 s while a
+  lookup fails; a host keeps its last known addresses meanwhile), so a DNS change needs no
+  restart. Only the address is compared - the source port is ephemeral. The first lookup runs
+  during start, before the node binds its port, so a slow or broken DNS delays the startup.
+- A standalone node has no members: every connection is a client connection, as before.
+
+Consequence to keep in mind: a client running on a member's host - and every client of a set
+that runs entirely on one host, such as a local test cluster on `127.0.0.1` - counts as a member
+connection: such a node fills its member cap first and then its client slots. Connections are made from the address the
+operating system picks for the route to the peer; a member that reaches the others through NAT
+or from an interface its seed name does not resolve to counts as a client.
+
+Rejections are logged rate-limited: the first one after a clean period as a WARN with the
+client count, the limit, the member count and the rejected address; while rejections continue
+at most one summary WARN per 10 s with the number rejected since the last line; one INFO with
+the total and the duration (first to last rejection) for the first accepted connection after
+10 s without a rejection. Churn at the limit - a slot frees, one connection is accepted, the
+next is rejected - keeps the episode open instead of logging every freed slot.
+
+`serverStatus.connections` reports, besides `current` (all open connections), `available` and
+`totalCreated`:
+
+| Field | Meaning |
+|---|---|
+| `members` | open member connections |
+| `rejected` | connections rejected by either limit since the process started |
+
 ### Programmatic Replica Set Configuration
 
 You can configure a replica set programmatically using the `configureReplicaSet()` method:
@@ -343,6 +383,44 @@ When using entities with `@WriteSafety(level = SafetyLevel.WAIT_FOR_ALL_SLAVES)`
 - If no secondaries have connected yet, the server returns a `writeConcernError` after a brief grace period (100ms) instead of waiting for the full `wtimeout`
 - This allows you to store documents on the primary before starting secondary nodes
 - Once secondaries connect, writes will properly wait for replication acknowledgment
+
+A waiting `w > 1` write does not occupy a server thread: the primary registers the wait and
+answers the write when a secondary reports the sequence, when `wtimeout` (counted from the write,
+default 10 s) runs out, or when the node steps down or shuts down. Any number of writes can wait at the same
+time, and one wait never delays the answer of another. The write itself is always executed on
+the primary and answered with `ok: 1`; a concern that could not be met is reported in
+`writeConcernError`:
+
+| Situation | `writeConcernError` |
+|---|---|
+| `wtimeout` elapsed, or no secondary has ever reported (after the 100 ms grace) | `code: 64`, `codeName: "WriteConcernFailed"`, `errInfo: {wtimeout: true}` |
+| the primary stepped down (or shut down) while the write was waiting | `code: 189`, `codeName: "PrimarySteppedDown"` - answered at once, not at the end of `wtimeout` |
+
+`PrimarySteppedDown` is deliberately a write-concern error and not a top-level not-primary error:
+the write was applied on the old primary, and a driver re-sends a write on a top-level
+not-primary error, which would apply a non-idempotent update twice. Whether the write survives
+the leader change depends on whether it reached a secondary before - as with mongod. The Morphium
+driver re-sends the write for neither code; note that it also does not raise either of them to a
+`store()` caller.
+
+Once its initial sync is complete, a secondary reports its replication progress to the primary at
+least every 5 s even when nothing changed, so on an idle set the primary keeps counting them as live (it drops a secondary
+whose last report is older than 30 s).
+
+`serverStatus` exposes the waits under `writeConcernWaits`, on every node (a secondary has
+nothing waiting but keeps the counters it collected while it was primary):
+
+| Field | Meaning |
+|---|---|
+| `waiting` | writes waiting for their write concern right now |
+| `oldestWaitMs` | how long the oldest of them has been waiting |
+| `acknowledged`, `timedOut`, `noSecondaries`, `steppedDown` | how the waits ended, cumulative since the process started (they survive leader changes) |
+
+In the log, the first failed wait (timeout or no secondaries) after a clean period - an
+acknowledged write, or 60 s without a failure - is a WARN with the write's sequence, `w`, the
+primary's current sequence and each secondary's last reported sequence and the age of that
+report; while timeouts continue there is at most one summary WARN per 10 s, and one INFO once
+waits are acknowledged again. A step-down logs one INFO with the number of waits it released.
 
 This is particularly useful for testing scenarios where you want to:
 1. Start a primary node
@@ -1392,7 +1470,7 @@ PoppyDB implements the following MongoDB admin commands:
 | `listCommands` | Names of every command this server answers - and only those; `shutdown` is listed only where it works, explicitly refused commands are not listed |
 | `currentOp` / `$currentOp` stage | Live operations from the server's op registry — `db.currentOp()` works, including `$match` filters |
 | `killOp` | Marks an op kill-pending; best-effort thread interrupt (never a Netty event loop — cooperative like mongod) |
-| `serverStatus` | Includes real client connection gauges (`connections.current`/`totalCreated` from the Netty channel group) and the change stream counters `changeStreams.registrations` / `resumeRegistrations` (lifetime totals of registrations that reached this node, served or refused) / `open` (#380) |
+| `serverStatus` | Includes real client connection gauges (`connections.current`/`totalCreated` from the Netty channel group, `members`/`rejected` - see [Connection limit](#connection-limit)) and the change stream counters `changeStreams.registrations` / `resumeRegistrations` (lifetime totals of registrations that reached this node, served or refused) / `open` (#380) |
 | `dbStats` / `collStats` | Real BSON data sizes, estimated index sizes |
 | `hostInfo` | Host basics (hostname, cores, memory, OS, JVM) |
 | `connectionStatus` | Authenticated user of this connection (empty without `--auth`) |

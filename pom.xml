@@ -3,7 +3,7 @@
   <modelVersion>4.0.0</modelVersion>
   <groupId>de.caluga</groupId>
   <artifactId>morphium-parent</artifactId>
-  <version>6.3.16-SNAPSHOT</version>
+  <version>6.3.19-SNAPSHOT</version>
   <packaging>pom</packaging>
   <name>Morphium Parent</name>
   <url>http://caluga.de</url>
@@ -232,7 +232,7 @@
       <dependency>
         <groupId>org.xerial.snappy</groupId>
         <artifactId>snappy-java</artifactId>
-        <version>1.1.10.8</version>
+        <version>1.1.10.9</version>
         <type>jar</type>
         <scope>compile</scope>
       </dependency>

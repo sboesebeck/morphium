@@ -9,6 +9,36 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+#### MorphiumConfig: `driverClass` / `driver_class` selects that driver instead of silently using the PooledDriver
+A properties based config with `<prefix>.driverClass=de.caluga.morphium.driver.inmem.InMemoryDriver` called the driver's `getName()` statically via reflection. On every bundled driver `getName()` is an instance method, so this always failed, logged "Cannot set driver class - using default driver instead!" and used the `PooledDriver` - a config meant to run in memory then tried to reach a real MongoDB. The driver name is now read from the class's `public static String driverName` (or a static `getName()`). An explicit `driverName`/`driver_name` is now looked up with the config's prefix, so a driver name meant for another prefix no longer overrides `driverClass`. Pinned in `MorphiumConfigDriverClassTest`.
+
+
+## [6.3.18] - 2026-12-14
+
+### Fixed
+
+#### Expr / InMemoryDriver: the 15 MapOpExpr operators compute their result instead of returning their own JSON shape (#400)
+`$reduce`, `$zip`, `$switch`, `$dateFromString`, `$dateToParts`, `$dateToString`, `$trim`/`$ltrim`/`$rtrim`, `$regexMatch`/`$regexFind`/`$regexFindAll`, `$replaceOne`/`$replaceAll` and the `$project` expression form inherited `ValueExpr.evaluate()`, so every in-memory pipeline or `$expr` query using them silently got the operator's query document as its value. Each now evaluates with mongod's semantics (null handling, `$$value`/`$$this` in `$reduce` without leaking into the caller's context, `useLongestLength`/`defaults` in `$zip`, `$switch` failing without a matching branch or default, mongod's whitespace set for the trims, code-point `idx` in `$regexFind*`, literal `$replaceOne`/`$replaceAll`, the `$dateToString` format specifiers and default format, `onError`/`onNull` of `$dateFromString`). `Expr.parse` now also reads mongod's named-parameter document form of these operators (`{$dateFromString: {dateString: ..., format: ..., timezone: ..., onError: ...}}`), which ended in "could not parse operation ..."; an absent parameter stays absent, an explicit `null` stays a value. Invalid regex options are rejected instead of ignored. `$dateToString` now writes its operand as `date` (was `dateString`). Pinned in `ExprMapOpOperatorTests` and `ExprNamedParameterTests`.
+
+
+## [6.3.17] - 2026-11-24
+
+### Fixed
+
+#### PoppyDB: write-concern waits of a former primary no longer block the answers of all later writes
+After a leader change back to the same node, every `w>=2` write on it timed out for minutes (prod bus, 2026-11-20 and 2026-11-23; ended only by a restart or once the queue had drained). A `w>=2` write waits for its acknowledgement on the fixed command pool (2 x cores) and keeps the `ReplicationCoordinator` it was written under. When the node lost leadership the coordinator was dropped but the waits were not: no secondary reports to that instance any more, so each one held a pool thread for its full timeout (10 s), counted from the moment it got a thread. The writes of the next leadership queued behind them and got their answers only after the backlog - 24 threads x 10 s = 144 timeouts per minute. `ReplicationCoordinator.close()` now ends all waits on a coordinator when the node steps down, and the timeout counts from the write, so a wait that expired in the queue returns at once. Pinned in `ReplicationCoordinatorCloseTest`.
+
+#### PoppyDB: a write-concern wait no longer occupies a thread (#529)
+The entry above removes one backlog, not its cause: every unacknowledged `w>=2` write held one of very few command-pool threads for its whole `wtimeout`, so any pause in acknowledgements (a slow or re-syncing secondary, a network hiccup) queued every other `w>=2` write behind it. The wait is now a registered callback, completed by a progress report, a single shared timer or the step-down, and the command pool is gone. A wait released by a step-down (or shutdown) is answered at once as `writeConcernError` code 189 (`PrimarySteppedDown`) with `ok: 1` - not a top-level not-primary error, because the write was applied and drivers re-send on those; the Morphium driver re-sends on neither 64 nor 189. Idle secondaries now report every 5 s once their initial sync is done, so the primary keeps counting them as live, and `serverStatus.writeConcernWaits` shows current waits and outcome counters that survive leader changes.
+
+#### PoppyDB: replica-set members are no longer rejected by the client connection limit (#530)
+Members connect to the same port as clients, so a node held at `--max-connections` by a client reconnect storm also turned away its own set (replication, progress reports, election traffic). Connections from the address of a seed host now count as member connections with their own cap of 256 (overflowing into free client slots, so a node never admits fewer connections than before); `--max-connections` applies to all others. The rejection log is rate-limited (one WARN, then a summary per 10 s), and `serverStatus.connections` adds `members` and `rejected`.
+
+
+## [6.3.16] - 2026-11-04
+
+### Fixed
+
 #### A repeated operator key no longer drops a predicate when an upsert flattens its `$and` (MOR-037, from Heiko Kopp's #435)
 `Morphium.simplifyQueryObject` turns a query that consists of one `$and` into a single map, so that the equalities can seed the document of an upsert (used by `Query.inc`, `push`, `pull` and their variants with `upsert`). It merged the branches with `putAll`, so a key that two branches share, such as two `$or` or two conditions on one field (`{k: {$gt: 1}}` and `{k: {$lt: 5}}`), replaced the earlier predicate and the update matched more documents than the query asked for. Branches that share a key with different predicates are not flattened any more. Cherry-picked from the 7.0 update-path stack for the next 6.x release; pinned by `SimplifyQueryObjectTest`.
 

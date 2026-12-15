@@ -4,6 +4,7 @@ import javax.net.ssl.SSLContext;
 import java.lang.reflect.Field;
 import java.lang.reflect.InvocationTargetException;
 import java.lang.reflect.Method;
+import java.lang.reflect.Modifier;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.HashMap;
@@ -260,14 +261,14 @@ public class MorphiumConfig {
         }
 
         if (resolver.resolveSetting(prefix + "driver_class") != null || resolver.resolveSetting(prefix + "driverClass") != null) {
-            String n = "driver_name";
+            String n = prefix + "driver_name";
 
-            if (resolver.resolveSetting("driverName") != null) {
-                n = "driverName";
+            if (resolver.resolveSetting(prefix + "driverName") != null) {
+                n = prefix + "driverName";
             }
 
             if (resolver.resolveSetting(n) != null) {
-                log.error("not using driver_class - drivername is set {}", resolver.resolveSetting(n));
+                log.warn("not using driver_class - drivername is set {}", resolver.resolveSetting(n));
                 driverSettings.setDriverName((String)resolver.resolveSetting(n));
             } else {
                 var s = resolver.resolveSetting(prefix + "driver_class");
@@ -277,11 +278,9 @@ public class MorphiumConfig {
                 }
 
                 try {
-                    Class<?> driverClass = AnnotationAndReflectionHelper.classForName((String)s);
-                    Method m = driverClass.getMethod("getName");
-                    driverSettings.setDriverName((String)m.invoke(null));
+                    driverSettings.setDriverName(driverNameOf(AnnotationAndReflectionHelper.classForName((String)s)));
                 } catch (Exception e) {
-                    log.error("Cannot set driver class - using default driver instead!");
+                    log.error("Cannot set driver class {} - using default driver {} instead!", s, PooledDriver.driverName, e);
                     driverSettings.setDriverName(PooledDriver.driverName);
                 }
             }
@@ -363,6 +362,31 @@ public class MorphiumConfig {
     @Deprecated(since = "6.3", forRemoval = true)
     public void setMessagingWindowSize(int messagingWindowSize) {
         messagingSettings.setMessagingWindowSize(messagingWindowSize);
+    }
+
+    /**
+     * The name a driver class registers under: its {@code public static String driverName}, as every
+     * bundled driver declares it, or else a static {@code getName()}. {@code getName()} is an instance
+     * method on the bundled drivers, so it cannot be called without a driver instance.
+     */
+    private static String driverNameOf(Class<?> driverClass) throws ReflectiveOperationException {
+        try {
+            Field f = driverClass.getField("driverName");
+
+            if (Modifier.isStatic(f.getModifiers()) && f.get(null) instanceof String name) {
+                return name;
+            }
+        } catch (NoSuchFieldException ignored) {
+            // fall through to a static getName()
+        }
+
+        Method m = driverClass.getMethod("getName");
+
+        if (!Modifier.isStatic(m.getModifiers())) {
+            throw new NoSuchMethodException(driverClass.getName() + " has neither a static driverName field nor a static getName()");
+        }
+
+        return (String) m.invoke(null);
     }
 
     public static MorphiumConfig fromProperties(String prefix, Properties p) {

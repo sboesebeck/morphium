@@ -25,7 +25,11 @@ import java.time.OffsetDateTime;
 import java.time.ZoneId;
 import java.time.ZoneOffset;
 import java.time.ZonedDateTime;
+import java.time.DateTimeException;
+import java.time.format.DateTimeFormatter;
+import java.time.format.DateTimeParseException;
 import java.time.temporal.ChronoField;
+import java.time.temporal.TemporalAccessor;
 import java.time.temporal.ChronoUnit;
 import java.time.temporal.IsoFields;
 import java.time.temporal.TemporalAdjusters;
@@ -48,6 +52,98 @@ public abstract class Expr {
         }
 
         return ret;
+    }
+
+    /**
+     * Builds the Expr of an operator written in mongod's named-parameter document form, e.g.
+     * {@code {$dateFromString: {dateString: ..., format: ..., timezone: ..., onError: ...}}}.
+     *
+     * <p>The mapping is explicit per operator (like {@code $cond} above): parameter names of the
+     * builder methods are not available at runtime, and a positional guess would silently swap
+     * {@code onError}/{@code onNull}. Returns {@code null} for operators without such a mapping, so
+     * the caller falls back to the positional lookup.
+     */
+    /**
+     * A parameter of the named-parameter form: {@code null} when it is absent, so the builder treats
+     * it as not given (e.g. no {@code default} of {@code $switch}); an explicit {@code null} stays a
+     * value (e.g. {@code onError: null} of {@code $dateFromString}).
+     */
+    private static Expr parseParam(Map<?, ?> payload, String key) {
+        return payload.containsKey(key) ? parse(payload.get(key)) : null;
+    }
+
+    private static Expr parseNamedOperator(String name, Map<?, ?> payload) {
+        switch (name) {
+            case "dateFromString":
+                return dateFromString(parseParam(payload, "dateString"), parseParam(payload, "format"), parseParam(payload, "timezone"),
+                                      parseParam(payload, "onError"), parseParam(payload, "onNull"));
+
+            case "regexMatch":
+                return regexMatch(parseParam(payload, "input"), parseParam(payload, "regex"), parseParam(payload, "options"));
+
+            case "regexFind":
+                return regexFind(parseParam(payload, "input"), parseParam(payload, "regex"), parseParam(payload, "options"));
+
+            case "regexFindAll":
+                return regexFindAll(parseParam(payload, "input"), parseParam(payload, "regex"), parseParam(payload, "options"));
+
+            case "replaceOne":
+                return replaceOne(parseParam(payload, "input"), parseParam(payload, "find"), parseParam(payload, "replacement"));
+
+            case "replaceAll":
+                return replaceAll(parseParam(payload, "input"), parseParam(payload, "find"), parseParam(payload, "replacement"));
+
+            case "trim":
+                return trim(parseParam(payload, "input"), parseParam(payload, "chars"));
+
+            case "ltrim":
+                return ltrim(parseParam(payload, "input"), parseParam(payload, "chars"));
+
+            case "rtrim":
+                return rtrim(parseParam(payload, "input"), parseParam(payload, "chars"));
+
+            case "reduce":
+                return reduce(parseParam(payload, "input"), parseParam(payload, "initialValue"), parseParam(payload, "in"));
+
+            case "dateToString":
+                return dateToString(parseParam(payload, "date"), parseParam(payload, "format"), parseParam(payload, "timezone"),
+                                    parseParam(payload, "onNull"));
+
+            case "dateToParts":
+                return dateToParts(parseParam(payload, "date"), parseParam(payload, "timezone"), Boolean.TRUE.equals(payload.get("iso8601")));
+
+            case "zip": {
+                if (!(payload.get("inputs") instanceof List)) {
+                    throw new IllegalArgumentException("$zip: inputs must be an array of expressions");
+                }
+
+                List<Expr> inputs = new ArrayList<>();
+
+                for (Object in : (List<?>) payload.get("inputs")) {
+                    inputs.add(parse(in));
+                }
+
+                return zip(inputs, parseParam(payload, "useLongestLength"), parseParam(payload, "defaults"));
+            }
+
+            case "switch": {
+                if (!(payload.get("branches") instanceof List)) {
+                    throw new IllegalArgumentException("$switch: branches must be an array of {case, then} documents");
+                }
+
+                Map<Expr, Expr> branches = new LinkedHashMap<>();
+
+                for (Object b : (List<?>) payload.get("branches")) {
+                    Map<?, ?> branch = (Map<?, ?>) b;
+                    branches.put(parseParam(branch, "case"), parseParam(branch, "then"));
+                }
+
+                return switchExpr(branches, parseParam(payload, "default"));
+            }
+
+            default:
+                return null;
+        }
     }
 
     @SuppressWarnings("ConstantConditions")
@@ -79,6 +175,19 @@ public abstract class Expr {
                 // "could not parse operation cond" for this form (#376).
                 Map<?, ?> c = (Map<?, ?>) ((Map) o).get("$cond");
                 return cond(parse(c.get("if")), parse(c.get("then")), parse(c.get("else")));
+            }
+
+            if (((Map) o).get("$" + k) instanceof Map) {
+                // mongod's documented form for most operators is a named-parameter document,
+                // e.g. {$dateFromString: {dateString: ..., format: ..., timezone: ..., onError: ...}}.
+                // The reflective lookup below only knows the positional builders, and a Map payload
+                // never matches their parameter count - it ended in "could not parse operation
+                // dateFromString". Map the document onto the builder's parameters by name.
+                Expr named = parseNamedOperator(k, (Map<?, ?>) ((Map) o).get("$" + k));
+
+                if (named != null) {
+                    return named;
+                }
             }
 
             for (Method m : Expr.class.getDeclaredMethods()) {
@@ -833,7 +942,32 @@ public abstract class Expr {
     }
 
     public static Expr reduce(Expr inputArray, Expr initValue, Expr in) {
-        return new MapOpExpr("reduce", UtilsMap.of("input", inputArray, "initialValue", initValue, "in", in));
+        return new MapOpExpr("reduce", UtilsMap.of("input", inputArray, "initialValue", initValue, "in", in)) {
+            @Override
+            public Object evaluate(Map<String, Object> context) {
+                Object input = inputArray == null ? null : eval(inputArray, context);
+
+                if (input == null) {
+                    return null;
+                }
+
+                if (!(input instanceof List)) {
+                    throw new IllegalArgumentException("$reduce: input must resolve to an array, got " + input.getClass().getName());
+                }
+
+                // Work on a copy so $$value/$$this never leak into the caller's context.
+                Map<String, Object> eff = context == null ? new HashMap<>() : new HashMap<>(context);
+                Object value = initValue == null ? null : eval(initValue, context);
+
+                for (Object el : (List<?>) input) {
+                    bindVariable(eff, "this", el);
+                    bindVariable(eff, "value", value);
+                    value = eval(in, eff);
+                }
+
+                return value;
+            }
+        };
     }
 
     public static Expr slice(Expr array, Expr pos, Expr n) {
@@ -1000,6 +1134,199 @@ public abstract class Expr {
         };
     }
 
+    /** Binds a variable in both spellings: Expr.field("x") resolves "x", the JSON reference "$$x" resolves "$x". */
+    private static void bindVariable(Map<String, Object> context, String name, Object value) {
+        context.put(name, value);
+        context.put("$" + name, value);
+    }
+
+    /** mongod's truthiness: null, false and numeric zero are false, everything else is true. */
+    private static boolean isTruthy(Object v) {
+        if (v == null || Boolean.FALSE.equals(v)) {
+            return false;
+        }
+
+        return !(v instanceof Number) || ((Number) v).doubleValue() != 0;
+    }
+
+    private static Instant toInstant(String op, Object d) {
+        if (d instanceof Date) {
+            return ((Date) d).toInstant();
+        }
+
+        if (d instanceof Instant) {
+            return (Instant) d;
+        }
+
+        if (d instanceof Number) {
+            return Instant.ofEpochMilli(((Number) d).longValue());
+        }
+
+        throw new IllegalArgumentException(op + " requires a date, got " + d.getClass().getName());
+    }
+
+    /** Olson name or UTC offset ("+01:00"), UTC when not given - as in mongod. */
+    private static ZoneId toZone(Object tz) {
+        return tz == null ? ZoneOffset.UTC : ZoneId.of(tz.toString());
+    }
+
+    /** Formats a date with mongod's $dateToString specifiers. */
+    private static String formatMongoDate(String format, ZonedDateTime z) {
+        StringBuilder sb = new StringBuilder();
+
+        for (int i = 0; i < format.length(); i++) {
+            char c = format.charAt(i);
+
+            if (c != '%') {
+                sb.append(c);
+                continue;
+            }
+
+            if (++i >= format.length()) {
+                throw new IllegalArgumentException("$dateToString: incomplete format specifier: " + format);
+            }
+
+            int offsetSeconds = z.getOffset().getTotalSeconds();
+
+            switch (format.charAt(i)) {
+                case 'Y': sb.append(String.format("%04d", z.getYear())); break;
+                case 'm': sb.append(String.format("%02d", z.getMonthValue())); break;
+                case 'd': sb.append(String.format("%02d", z.getDayOfMonth())); break;
+                case 'H': sb.append(String.format("%02d", z.getHour())); break;
+                case 'M': sb.append(String.format("%02d", z.getMinute())); break;
+                case 'S': sb.append(String.format("%02d", z.getSecond())); break;
+                case 'L': sb.append(String.format("%03d", z.get(ChronoField.MILLI_OF_SECOND))); break;
+                case 'j': sb.append(String.format("%03d", z.getDayOfYear())); break;
+                case 'w': sb.append(z.getDayOfWeek().getValue() % 7 + 1); break;   // 1 = Sunday ... 7 = Saturday
+                case 'u': sb.append(z.getDayOfWeek().getValue()); break;           // ISO: 1 = Monday ... 7 = Sunday
+                case 'U': sb.append(String.format("%02d", (z.getDayOfYear() - 1 + 7 - z.getDayOfWeek().getValue() % 7) / 7)); break;
+                case 'V': sb.append(String.format("%02d", z.get(IsoFields.WEEK_OF_WEEK_BASED_YEAR))); break;
+                case 'G': sb.append(String.format("%04d", z.get(IsoFields.WEEK_BASED_YEAR))); break;
+                case 'b': sb.append(z.getMonth().getDisplayName(java.time.format.TextStyle.SHORT, Locale.ENGLISH)); break;
+                case 'B': sb.append(z.getMonth().getDisplayName(java.time.format.TextStyle.FULL, Locale.ENGLISH)); break;
+                case 'z': sb.append(offsetSeconds < 0 ? '-' : '+')
+                            .append(String.format("%02d%02d", Math.abs(offsetSeconds) / 3600, Math.abs(offsetSeconds) / 60 % 60)); break;
+                case 'Z': sb.append(offsetSeconds / 60); break;
+                case '%': sb.append('%'); break;
+                default: throw new IllegalArgumentException("$dateToString: unsupported format specifier: %" + format.charAt(i));
+            }
+        }
+
+        return sb.toString();
+    }
+
+    /** mongod's default trim set: whitespace plus the null character. */
+    private static boolean isMongoWhitespace(int cp) {
+        switch (cp) {
+            case 0x0000: case 0x0020: case 0x0009: case 0x000A: case 0x000B: case 0x000C: case 0x000D:
+            case 0x00A0: case 0x1680: case 0x2028: case 0x2029: case 0x202F: case 0x205F: case 0x3000:
+                return true;
+
+            default:
+                return cp >= 0x2000 && cp <= 0x200A;
+        }
+    }
+
+    private static Object trimString(String op, Object input, Object chars, boolean left, boolean right) {
+        if (input == null) {
+            return null;
+        }
+
+        String s = stringArg(op, input);
+        java.util.function.IntPredicate trimmed;
+
+        if (chars == null) {
+            trimmed = Expr::isMongoWhitespace;
+        } else {
+            Set<Integer> set = new HashSet<>();
+            stringArg(op, chars).codePoints().forEach(set::add);
+            trimmed = set::contains;
+        }
+
+        int start = 0;
+        int end = s.length();
+
+        while (left && start < end && trimmed.test(s.codePointAt(start))) {
+            start += Character.charCount(s.codePointAt(start));
+        }
+
+        while (right && end > start && trimmed.test(s.codePointBefore(end))) {
+            end -= Character.charCount(s.codePointBefore(end));
+        }
+
+        return s.substring(start, end);
+    }
+
+    /** Compiles a $regex* pattern; options is a string of mongod flags (i, m, s, x). */
+    private static java.util.regex.Pattern compileRegex(String op, Object regex, Object options) {
+        if (regex instanceof java.util.regex.Pattern pattern) {
+            return options == null ? pattern : java.util.regex.Pattern.compile(pattern.pattern(), pattern.flags() | regexFlags(op, options));
+        }
+
+        if (regex == null) {
+            throw new IllegalArgumentException(op + " needs a regex");
+        }
+
+        return java.util.regex.Pattern.compile(regex.toString(), regexFlags(op, options));
+    }
+
+    private static int regexFlags(String op, Object options) {
+        int flags = 0;
+
+        if (options == null) {
+            return flags;
+        }
+
+        for (char option : options.toString().toCharArray()) {
+            switch (option) {
+                case 'i': flags |= java.util.regex.Pattern.CASE_INSENSITIVE | java.util.regex.Pattern.UNICODE_CASE; break;
+                case 'm': flags |= java.util.regex.Pattern.MULTILINE; break;
+                case 's': flags |= java.util.regex.Pattern.DOTALL; break;
+                case 'x': flags |= java.util.regex.Pattern.COMMENTS; break;
+                default: throw new IllegalArgumentException(op + ": invalid regex option '" + option + "'");
+            }
+        }
+
+        return flags;
+    }
+
+    /** {match, idx, captures} of a $regexFind/$regexFindAll hit; idx counts code points, as in mongod. */
+    private static Map<String, Object> regexMatchDocument(String input, java.util.regex.Matcher m) {
+        Map<String, Object> ret = new LinkedHashMap<>();
+        ret.put("match", m.group());
+        ret.put("idx", input.codePointCount(0, m.start()));
+        List<Object> captures = new ArrayList<>();
+
+        for (int g = 1; g <= m.groupCount(); g++) {
+            captures.add(m.group(g));
+        }
+
+        ret.put("captures", captures);
+        return ret;
+    }
+
+    /** $replaceOne/$replaceAll: literal (non-regex) replacement; any null operand makes the result null. */
+    private static Object replaceString(String op, Expr input, Expr find, Expr replacement, Map<String, Object> context, boolean all) {
+        Object in = input == null ? null : eval(input, context);
+        Object f = find == null ? null : eval(find, context);
+        Object r = replacement == null ? null : eval(replacement, context);
+
+        if (in == null || f == null || r == null) {
+            return null;
+        }
+
+        String s = stringArg(op, in);
+        String needle = stringArg(op, f);
+        String with = stringArg(op, r);
+
+        if (all) {
+            return s.replace(needle, with);
+        }
+
+        int idx = s.indexOf(needle);
+        return idx < 0 ? s : s.substring(0, idx) + with + s.substring(idx + needle.length());
+    }
+
     /**
      * Null-safe evaluation of an optional operator parameter.
      */
@@ -1095,7 +1422,62 @@ public abstract class Expr {
     }
 
     public static Expr zip(List<Expr> inputs, Expr useLongestLength, Expr defaults) {
-        return new MapOpExpr("zip", UtilsMap.of("inputs", (Expr) new ArrayExpr(inputs.toArray(new Expr[0])), "useLongestLength", useLongestLength, "defaults", defaults));
+        return new MapOpExpr("zip", UtilsMap.of("inputs", (Expr) new ArrayExpr(inputs.toArray(new Expr[0])), "useLongestLength", useLongestLength, "defaults", defaults)) {
+            @Override
+            public Object evaluate(Map<String, Object> context) {
+                List<List<?>> arrays = new ArrayList<>();
+
+                for (Expr e : inputs) {
+                    Object v = eval(e, context);
+
+                    if (v == null) {
+                        // mongod: any input that resolves to null/missing makes the result null
+                        return null;
+                    }
+
+                    if (!(v instanceof List)) {
+                        throw new IllegalArgumentException("$zip: every input must resolve to an array, got " + v.getClass().getName());
+                    }
+
+                    arrays.add((List<?>) v);
+                }
+
+                boolean longest = useLongestLength != null && Boolean.TRUE.equals(eval(useLongestLength, context));
+                Object defs = defaults == null ? null : eval(defaults, context);
+
+                if (defs != null) {
+                    if (!longest) {
+                        throw new IllegalArgumentException("$zip: defaults cannot be specified without useLongestLength=true");
+                    }
+
+                    if (!(defs instanceof List) || ((List<?>) defs).size() != arrays.size()) {
+                        throw new IllegalArgumentException("$zip: defaults must be an array of the same length as inputs");
+                    }
+                }
+
+                int len = 0;
+
+                if (!arrays.isEmpty()) {
+                    len = longest ? arrays.stream().mapToInt(List::size).max().orElse(0)
+                                  : arrays.stream().mapToInt(List::size).min().orElse(0);
+                }
+
+                List<Object> ret = new ArrayList<>();
+
+                for (int i = 0; i < len; i++) {
+                    List<Object> row = new ArrayList<>();
+
+                    for (int j = 0; j < arrays.size(); j++) {
+                        List<?> a = arrays.get(j);
+                        row.add(i < a.size() ? a.get(i) : (defs == null ? null : ((List<?>) defs).get(j)));
+                    }
+
+                    ret.add(row);
+                }
+
+                return ret;
+            }
+        };
     }
 
     public static Expr not(Expr expression) {
@@ -1370,7 +1752,23 @@ public abstract class Expr {
             }
         });
         branches1.put("default", defaultCase);
-        return new MapOpExpr("switch", branches1);
+        return new MapOpExpr("switch", branches1) {
+            @Override
+            public Object evaluate(Map<String, Object> context) {
+                // branches are checked in iteration order - pass a LinkedHashMap to keep mongod's semantics
+                for (Map.Entry<Expr, Expr> branch : branches.entrySet()) {
+                    if (isTruthy(eval(branch.getKey(), context))) {
+                        return eval(branch.getValue(), context);
+                    }
+                }
+
+                if (defaultCase == null) {
+                    throw new IllegalArgumentException("$switch could not find a matching branch for an input, and no default was specified");
+                }
+
+                return eval(defaultCase, context);
+            }
+        };
     }
 
     //Data Size Operators
@@ -1575,11 +1973,61 @@ public abstract class Expr {
     }
 
     public static Expr dateToParts(Expr date, Expr timezone, boolean iso8601) {
-        return new MapOpExpr("dateToParts", UtilsMap.of("date", date, "timezone", timezone, "iso8601", bool(iso8601)));
+        return new MapOpExpr("dateToParts", UtilsMap.of("date", date, "timezone", timezone, "iso8601", bool(iso8601))) {
+            @Override
+            public Object evaluate(Map<String, Object> context) {
+                Object d = date == null ? null : eval(date, context);
+
+                if (d == null) {
+                    return null;
+                }
+
+                ZonedDateTime z = toInstant("$dateToParts", d).atZone(toZone(timezone == null ? null : eval(timezone, context)));
+                Map<String, Object> ret = new LinkedHashMap<>();
+
+                if (iso8601) {
+                    ret.put("isoWeekYear", z.get(IsoFields.WEEK_BASED_YEAR));
+                    ret.put("isoWeek", z.get(IsoFields.WEEK_OF_WEEK_BASED_YEAR));
+                    ret.put("isoDayOfWeek", z.getDayOfWeek().getValue());
+                } else {
+                    ret.put("year", z.getYear());
+                    ret.put("month", z.getMonthValue());
+                    ret.put("day", z.getDayOfMonth());
+                }
+
+                ret.put("hour", z.getHour());
+                ret.put("minute", z.getMinute());
+                ret.put("second", z.getSecond());
+                ret.put("millisecond", z.get(ChronoField.MILLI_OF_SECOND));
+                return ret;
+            }
+        };
     }
 
     public static Expr dateToString(Expr date, Expr format, Expr timezone, Expr onNull) {
-        return new MapOpExpr("dateToString", UtilsMap.of("dateString", date, "format", format, "timezone", timezone, "onNull", onNull));
+        // #400: the operand of $dateToString is "date" (was written as "dateString")
+        return new MapOpExpr("dateToString", UtilsMap.of("date", date, "format", format, "timezone", timezone, "onNull", onNull)) {
+            @Override
+            public Object evaluate(Map<String, Object> context) {
+                Object d = date == null ? null : eval(date, context);
+
+                if (d == null) {
+                    return onNull == null ? null : eval(onNull, context);
+                }
+
+                Object tz = timezone == null ? null : eval(timezone, context);
+                ZonedDateTime z = toInstant("$dateToString", d).atZone(toZone(tz));
+                Object fmt = format == null ? null : eval(format, context);
+
+                if (fmt == null) {
+                    // mongod's default; the trailing Z only when the result is in UTC
+                    fmt = z.getOffset().getTotalSeconds() == 0 && (tz == null || toZone(tz).normalized().equals(ZoneOffset.UTC))
+                          ? "%Y-%m-%dT%H:%M:%S.%LZ" : "%Y-%m-%dT%H:%M:%S.%L";
+                }
+
+                return formatMongoDate(fmt.toString(), z);
+            }
+        };
     }
 
     public static Expr dayOfYear(Expr date) {
@@ -2648,7 +3096,12 @@ public abstract class Expr {
     }
 
     public static Expr ltrim(Expr str, Expr charsToTrim) {
-        return new MapOpExpr("ltrim", UtilsMap.of("input", str, "chars", charsToTrim));
+        return new MapOpExpr("ltrim", UtilsMap.of("input", str, "chars", charsToTrim)) {
+            @Override
+            public Object evaluate(Map<String, Object> context) {
+                return trimString("$ltrim", eval(str, context), charsToTrim == null ? null : eval(charsToTrim, context), true, false);
+            }
+        };
     }
 
     public static Expr regex(Expr field, Expr regex, Expr options) {
@@ -2666,15 +3119,58 @@ public abstract class Expr {
     }
 
     public static Expr regexFind(Expr input, Expr regex, Expr options) {
-        return new MapOpExpr("regexFind", UtilsMap.of("input", input, "regex", regex, "options", options));
+        return new MapOpExpr("regexFind", UtilsMap.of("input", input, "regex", regex, "options", options)) {
+            @Override
+            public Object evaluate(Map<String, Object> context) {
+                Object in = input == null ? null : eval(input, context);
+
+                if (in == null) {
+                    return null;
+                }
+
+                java.util.regex.Matcher m = compileRegex("$regexFind", eval(regex, context), options == null ? null : eval(options, context))
+                                            .matcher(stringArg("$regexFind", in));
+                return m.find() ? regexMatchDocument((String) in, m) : null;
+            }
+        };
     }
 
     public static Expr regexFindAll(Expr input, Expr regex, Expr options) {
-        return new MapOpExpr("regexFindAll", UtilsMap.of("input", input, "regex", regex, "options", options));
+        return new MapOpExpr("regexFindAll", UtilsMap.of("input", input, "regex", regex, "options", options)) {
+            @Override
+            public Object evaluate(Map<String, Object> context) {
+                Object in = input == null ? null : eval(input, context);
+                List<Object> ret = new ArrayList<>();
+
+                if (in == null) {
+                    return ret;
+                }
+
+                java.util.regex.Matcher m = compileRegex("$regexFindAll", eval(regex, context), options == null ? null : eval(options, context))
+                                            .matcher(stringArg("$regexFindAll", in));
+
+                while (m.find()) {
+                    ret.add(regexMatchDocument((String) in, m));
+                }
+
+                return ret;
+            }
+        };
     }
 
     public static Expr project(Map<String, Expr> expr) {
-        return new MapOpExpr("$project", expr);
+        return new MapOpExpr("$project", expr) {
+            @Override
+            public Object evaluate(Map<String, Object> context) {
+                Map<String, Object> ret = new LinkedHashMap<>();
+
+                for (Map.Entry<String, Expr> e : expr.entrySet()) {
+                    ret.put(e.getKey(), e.getValue() == null ? null : eval(e.getValue(), context));
+                }
+
+                return ret;
+            }
+        };
     }
 
     public static Expr split(Expr str, Expr delimiter) {
@@ -2702,15 +3198,30 @@ public abstract class Expr {
     }
 
     public static Expr replaceOne(Expr input, Expr find, Expr replacement) {
-        return new MapOpExpr("replaceOne", UtilsMap.of("input", input, "find", find, "replacement", replacement));
+        return new MapOpExpr("replaceOne", UtilsMap.of("input", input, "find", find, "replacement", replacement)) {
+            @Override
+            public Object evaluate(Map<String, Object> context) {
+                return replaceString("$replaceOne", input, find, replacement, context, false);
+            }
+        };
     }
 
     public static Expr replaceAll(Expr input, Expr find, Expr replacement) {
-        return new MapOpExpr("replaceAll", UtilsMap.of("input", input, "find", find, "replacement", replacement));
+        return new MapOpExpr("replaceAll", UtilsMap.of("input", input, "find", find, "replacement", replacement)) {
+            @Override
+            public Object evaluate(Map<String, Object> context) {
+                return replaceString("$replaceAll", input, find, replacement, context, true);
+            }
+        };
     }
 
     public static Expr rtrim(Expr str, Expr charsToTrim) {
-        return new MapOpExpr("rtrim", UtilsMap.of("input", str, "chars", charsToTrim));
+        return new MapOpExpr("rtrim", UtilsMap.of("input", str, "chars", charsToTrim)) {
+            @Override
+            public Object evaluate(Map<String, Object> context) {
+                return trimString("$rtrim", eval(str, context), charsToTrim == null ? null : eval(charsToTrim, context), false, true);
+            }
+        };
     }
 
     public static Expr strLenCP(Expr str) {
@@ -2850,7 +3361,12 @@ public abstract class Expr {
     }
 
     public static Expr trim(Expr str, Expr charsToTrim) {
-        return new MapOpExpr("trim", UtilsMap.of("input", str, "chars", charsToTrim));
+        return new MapOpExpr("trim", UtilsMap.of("input", str, "chars", charsToTrim)) {
+            @Override
+            public Object evaluate(Map<String, Object> context) {
+                return trimString("$trim", eval(str, context), charsToTrim == null ? null : eval(charsToTrim, context), true, true);
+            }
+        };
     }
 
     public static Expr sin(Expr e) {
@@ -3876,7 +4392,134 @@ public abstract class Expr {
                     + " is not supported by the in-memory expression engine: it requires a server-side JavaScript engine");
             }
 
+            if ("$regexMatch".equals(operation)) {
+                return evaluateRegexMatch(context);
+            }
+
+            if ("$dateFromString".equals(operation)) {
+                return evaluateDateFromString(context);
+            }
+
             return super.evaluate(context);
+        }
+
+        /**
+         * {@code {$regexMatch: {input: ..., regex: ..., options: ...}}} - the regex is a pattern
+         * string (or a regex literal); options is a string of flags like MongoDB's, e.g. {@code "i"}.
+         */
+        private Object evaluateRegexMatch(Map<String, Object> context) {
+            Object input = evalParam("input", context);
+            Object regex = evalParam("regex", context);
+            Object options = evalParam("options", context);
+
+            if (!(input instanceof String)) {
+                return false;
+            }
+
+            return compileRegex("$regexMatch", regex, options).matcher((String) input).find();
+        }
+
+        /**
+         * {@code {$dateFromString: {dateString: ..., format: ..., timezone: ..., onError: ..., onNull: ...}}}.
+         * The format uses MongoDB's specifiers ({@code %Y-%m-%d}, {@code %H:%M}, ...), which are
+         * translated to a {@link DateTimeFormatter}; {@code timezone} defaults to UTC, as in MongoDB.
+         * A failing parse yields {@code onError} (or {@code null}) instead of an exception.
+         */
+        private Object evaluateDateFromString(Map<String, Object> context) {
+            Object dateString = evalParam("dateString", context);
+            Object format = evalParam("format", context);
+            Object timezone = evalParam("timezone", context);
+            Object onError = evalParam("onError", context);
+            Object onNull = evalParam("onNull", context);
+
+            if (dateString == null) {
+                return onNull;
+            }
+
+            ZoneId zone = ZoneOffset.UTC;
+
+            if (timezone != null) {
+                try {
+                    zone = ZoneId.of(timezone.toString());
+                } catch (DateTimeException e) {
+                    return onError;
+                }
+            }
+
+            try {
+                if (format == null) {
+                    // ISO-8601 without an explicit format, as MongoDB does it
+                    return Date.from(Instant.parse(dateString.toString()));
+                }
+
+                DateTimeFormatter formatter = mongoFormatToDateTimeFormatter(format.toString());
+                return Date.from(parseToLocalDateTime(dateString.toString(), formatter).atZone(zone).toInstant());
+            } catch (DateTimeException | IllegalArgumentException e) {
+                return onError;
+            }
+        }
+
+        /**
+         * Parses with the given formatter, falling back to a date-only parse: a format like
+         * {@code %Y-%m-%d} carries no time, so {@link LocalDateTime#parse} cannot build one and
+         * MongoDB treats the result as midnight.
+         */
+        private LocalDateTime parseToLocalDateTime(String dateString, DateTimeFormatter formatter) {
+            TemporalAccessor parsed = formatter.parseBest(dateString,
+                LocalDateTime::from, LocalDate::from);
+
+            if (parsed instanceof LocalDateTime dateTime) {
+                return dateTime;
+            }
+
+            return ((LocalDate) parsed).atStartOfDay();
+        }
+
+        /**
+         * Translates MongoDB's format specifiers into a {@link DateTimeFormatter} pattern. Only the
+         * specifiers that are unambiguous when parsing are supported; anything else is rejected so
+         * the caller returns {@code onError} instead of silently producing a wrong date.
+         */
+        private DateTimeFormatter mongoFormatToDateTimeFormatter(String format) {
+            StringBuilder pattern = new StringBuilder();
+
+            for (int i = 0; i < format.length(); i++) {
+                char c = format.charAt(i);
+
+                if (c != '%') {
+                    pattern.append(quoteForPattern(c));
+                    continue;
+                }
+
+                if (++i >= format.length()) {
+                    throw new IllegalArgumentException("incomplete format specifier: " + format);
+                }
+
+                switch (format.charAt(i)) {
+                    case 'Y': pattern.append("uuuu"); break;
+                    case 'm': pattern.append("MM"); break;
+                    case 'd': pattern.append("dd"); break;
+                    case 'H': pattern.append("HH"); break;
+                    case 'M': pattern.append("mm"); break;
+                    case 'S': pattern.append("ss"); break;
+                    case 'L': pattern.append("SSS"); break;
+                    case '%': pattern.append("'%'"); break;
+                    default: throw new IllegalArgumentException("unsupported format specifier: %" + format.charAt(i));
+                }
+            }
+
+            return DateTimeFormatter.ofPattern(pattern.toString());
+        }
+
+        /** Keeps literals of the format (e.g. the {@code T} or {@code -}) out of the pattern syntax. */
+        private String quoteForPattern(char c) {
+            return Character.isLetter(c) ? "'" + c + "'" : String.valueOf(c);
+        }
+
+        private Object evalParam(String name, Map<String, Object> context) {
+            Expr e = params.get(name);
+
+            return e == null ? null : e.evaluate(context);
         }
 
         private int intPart(Map<String, Object> context, String name, int fallback) {
