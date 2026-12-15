@@ -68,3 +68,13 @@ should reproduce; the limit is documented in the configuration reference.
 
 **Other raw ways.** Every driver command that carries a filter, update or document map goes through the same two places, and so does `Query#rawQuery(Map)`, which ends in a `FindCommand`.
 A command that does not pass `MongoCommand` (a document written with a driver-level call that bypasses commands) is not covered.
+
+**A shared driver (MOR-128).** The rule belongs to the driver, not to the instance: a raw command is built from a connection and does not know the `Morphium` that issues it. With
+`sharedConnectionPool` or `inMemorySharedDatabases` several instances use one driver, and the first version of MOR-120 let the one that was initialised last replace the rule for all of
+them, without an error: a raw filter of the first instance then stopped matching the dates that its own mapper writes. Two ways were open: make the setting travel with the connection each
+instance hands out, or let the instances of one shared driver agree and refuse the one that does not. The second was chosen. The first would touch every command and every way of getting a
+connection to serve a combination that has no use: nobody needs two formats for `java.time` in one database through one pool, and the stored format is the property of the collection, not
+of the client. A refused start is loud and early; a wrong stored format is neither. The instance that disagrees gets an `IllegalStateException` that names `useBsonDateForJavaTime` and the
+sharing setting, and the instances that already use the driver do not change. While a driver has owners, the rule is the one of the first owner that is still open; closing an instance does
+not change what the others send, and a driver that lost all its owners is closed, so the next instance chooses freely. The agreement is checked when an instance is created. Changing the
+flag of one instance at runtime while others share its driver is not supported (the rule of the first owner wins).
