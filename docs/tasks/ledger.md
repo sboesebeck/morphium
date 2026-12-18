@@ -4,13 +4,12 @@ As of 2026-10-15. Generated from `docs/tasks/ledger.yaml` with `python3 scripts/
 
 Sources: [reproduction](../research/reproduction-results.md), [jakarta-data](../research/jakarta-data-1.1.md), [other-clients](../research/other-clients.md)
 
-Status: open 38, blocked 2, done 106
+Status: open 37, blocked 2, done 107
 
 ## Overview
 
 | ID | Status | Prio | Type | Title | Effort | Ticket | Depends on |
 |---|---|---|---|---|---|---|---|
-| MOR-128 | open | 1 | defect | java.time in raw maps: on a shared driver the Morphium instance that was created last decides for all | S |  |  |
 | MOR-129 | open | 1 | defect | Query.findOneAndUpdate(Map) with one argument and Query.findOneAndDelete() swallow a failed command and return null | S |  |  |
 | MOR-130 | open | 1 | documentation | Migration page 6 to 7: an Instant is a BSON date only with useBsonDateForJavaTime, old short documents, BigDecimal in update maps | S |  |  |
 | MOR-131 | open | 1 | infrastructure | CI runs the value parity matrix and the value tests against a real MongoDB | S |  |  |
@@ -60,6 +59,7 @@ Status: open 38, blocked 2, done 106
 | MOR-030 | done | 1 | defect | InMemoryDriver: honour the filter in conditional upsert and raise E11000 | M |  |  |
 | MOR-059 | done | 1 | defect | Query, entity and bulk write paths swallow the writeErrors of the update reply | M |  |  |
 | MOR-116 | done | 1 | implementation | Quarkus extension and showcase on Quarkus 4.0.1 | M |  |  |
+| MOR-128 | done | 1 | defect | java.time in raw maps: on a shared driver the Morphium instance that was created last decides for all | S |  |  |
 | MOR-005 | done | 2 | verification | Audit Query.set/inc/push write paths for swallowed writeErrors and missing name translation | S |  |  |
 | MOR-007 | done | 2 | implementation | Option A extension: min, max, mul, rename, currentDate, addToSet/push with each | M |  | MOR-006 |
 | MOR-008 | done | 2 | implementation | Options object for findAndModify and a defined result for upsert without returnNew | S |  | MOR-006 |
@@ -2262,9 +2262,11 @@ Source: docs/research/value-parity-handover.md (MOR-141, MOR-127), morphium-core
 
 ### MOR-128 java.time in raw maps: on a shared driver the Morphium instance that was created last decides for all
 
-Status **open**, priority 1, type defect, effort S
+Status **done**, priority 1, type defect, effort S
 
 Follow-up of MOR-120 (PR #533, fix it before that is merged or stack on it). The driver asks a supplier for useBsonDateForJavaTime, and every Morphium that is initialised replaces that supplier (Morphium.java:451). A driver can belong to several instances: driverSettings().setSharedConnectionPool(true) shares a wire driver per host list and database, setInMemorySharedDatabases(true) an InMemoryDriver per database (Morphium.java:347-372). Executed on 6217204a9, mongo:8 with the PooledDriver and the InMemoryDriver: instance A with the setting on stores a raw-inserted Instant as a BSON date; after instance B with the setting off is created on the same driver (A.getDriver() == B.getDriver()), the same insert through A stores the legacy sub-document (wire) or the Instant object (in memory) and A.getDriver().isJavaTimeAsBsonDate() is false. No error, and a raw filter of A stops matching the dates that its mapper writes. Commit a9121e8ba repaired this only for the internal instance of the raw aggregate path (InMemoryDriver.getAggregationMorphium). A raw command is built from a connection and does not know its Morphium, so either a second instance with a different setting is refused at start, or the setting travels with the connection an instance hands out; decide in the task and record the reason in docs/research/serialisation-decision.md.
+
+Evidence: RawJavaTimeSharedDriverTest (5 tests per driver) on the pooled driver against mongo:8 and on the InMemoryDriver: same setting on and off, an instance with another setting refused with a message that names useBsonDateForJavaTime while the first one keeps sending dates, closing the first and the last created instance, a new instance after all are closed; the refusal test fails before the change. Related tests pass on both (RawJavaTimeFollowsMapperTest 32, JavaTimeBsonDateOptInFormatTest, UpdateValueShapeParityTest, CustomMapperUpdateShapeTest, InMemoryDriverShareTest, MessagingImplementationMismatchTest, JavaTimeQueryFilterBsonDateTest). Decision: the instances that share a driver must agree and the one that disagrees is refused at start (reason in docs/research/serialisation-decision.md). Not covered: changing the flag of one instance at runtime while others share the driver (documented as unsupported), the Single driver.
 
 Acceptance:
 
@@ -2275,6 +2277,8 @@ Acceptance:
 - docs/configuration-reference.md (useBsonDateForJavaTime, where it applies) and docs/research/serialisation-decision.md say what holds for a shared driver
 
 Source: docs/research/value-parity-handover.md (MOR-128), docs/research/value-parity-and-tightening-options.md D1, morphium-core/src/main/java/de/caluga/morphium/Morphium.java, morphium-core/src/main/java/de/caluga/morphium/driver/inmem/InMemoryDriver.java, morphium-core/src/test/java/de/caluga/test/mongo/suite/base/RawJavaTimeFollowsMapperTest.java
+
+Commits: 0b33f4303
 
 ### MOR-129 Query.findOneAndUpdate(Map) with one argument and Query.findOneAndDelete() swallow a failed command and return null
 
