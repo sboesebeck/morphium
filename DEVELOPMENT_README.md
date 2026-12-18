@@ -78,6 +78,25 @@ Tests are organized into different categories using JUnit tags. This allows for 
 *   `cache`: Caching functionality tests.
 *   `driver`: Wire protocol driver tests.
 
+### The value parity matrix
+
+`ValueParityMatrixTest` writes every value type (java.time, enums, UUID, BigDecimal, byte[], lists, maps, ...) with every way that writes (`store`, `Query.set`, the update builder,
+`findOneAndUpdate(Map)`, a raw update, a raw insert) and asks for it with every way that compares (`f().eq/in/range`, `rawQuery`, a raw find, `Aggregator.match`, a raw `$match`),
+with `useBsonDateForJavaTime` off and on, and reads it back. MongoDB compares different types without an error, so a value that one way writes in one form and the next way asks for
+in another is found by nobody and nothing says so.
+
+```bash
+./runtests.sh ValueParityMatrixTest                                                    # InMemoryDriver
+./runtests.sh --driver pooled --uri mongodb://localhost:27017/matrix ValueParityMatrixTest   # real MongoDB: the one that counts for the stored form
+```
+
+- `src/test/resources/value-parity/expectations-<driver>.tsv` pins what every cell does. When a change of yours moves a cell the test lists the cells with the old and the new answer;
+  if it is intended, copy `morphium-core/target/value-parity/<driver>.tsv` over the expectation **on both drivers** and let the diff be reviewed: a change of a stored shape is a change
+  for the users who have data in that shape.
+- `known-gaps.tsv` explains every cell that is wrong (written, and not found by a way, or not read back as written). Each line names a ledger task. A wrong cell without a line fails
+  (a new defect), a line without a cell fails (the defect is fixed: remove the line). Do not add a line to make a run green; add a ledger task first.
+- A pull request that makes the parser, the mapper or a driver refuse an input that was accepted should show the list "accepted before, refused now" in its description.
+
 ### Developer Scripts
 
 The `./scripts` directory contains several helpful scripts for developers. These scripts are designed to be run from the root of the project.
