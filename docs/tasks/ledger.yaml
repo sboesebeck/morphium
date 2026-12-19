@@ -2468,7 +2468,8 @@ tasks:
   - 'morphium-core/src/main/java/de/caluga/morphium/query/Query.java'
   - 'docs/research/value-parity-and-tightening-options.md G8'
   evidence: 'FindOneAndFailuresRaiseTest (5 tests per driver) on the pooled driver against mongo:8 and on the InMemoryDriver: the one-argument findOneAndUpdate(Map) raises what the three-argument overload raises ($inc on a String field), no post-update event and the document unchanged after a failed update, no match still gives null and a match gives the document as it was before, findOneAndDelete() raises a command the server refuses (an unknown operator) and still gives null for no match; 4 of the 5 update tests and the delete test on the pooled driver failed before the change. The related update tests (UpdateEntryPointsLifecycleTest, UpdateValueShapeParityTest, EntityAndReferenceValueReproductionTest, PlainMapUpdateTest, ExprValueUpdateTest, IdValueCoercionTest, QueryFieldPathTranslationTest, FindOneAndUpdate* , UpdateKeyTranslationTest, RawJavaTime*) pass on both drivers (195 tests); the Jakarta Data module passes against mongo:8 (243 tests). No production caller of either method exists in messaging, morphium-jakarta-data, quarkus-morphium or spring-boot-morphium. Not covered: the Single driver, a replica set, and that the connection is released after the failure (the finally block is unchanged and not asserted).'
-  commits: []
+  commits:
+  - 8baede876
 - id: MOR-130
   title: 'Migration page 6 to 7: an Instant is a BSON date only with useBsonDateForJavaTime, old short documents, BigDecimal in update maps'
   type: documentation

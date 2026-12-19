@@ -2298,6 +2298,8 @@ Acceptance:
 
 Source: docs/research/value-parity-handover.md (MOR-129), morphium-core/src/main/java/de/caluga/morphium/query/Query.java, docs/research/value-parity-and-tightening-options.md G8
 
+Commits: 8baede876
+
 ### MOR-130 Migration page 6 to 7: an Instant is a BSON date only with useBsonDateForJavaTime, old short documents, BigDecimal in update maps
 
 Status **open**, priority 1, type documentation, effort S
