@@ -334,8 +334,11 @@ public class Query<T> implements Cloneable {
         }
     }
 
+    /**
+     * Atomically deletes the first document that matches and returns it; {@code null} when none matches. A command that fails raises the
+     * {@link de.caluga.morphium.driver.MorphiumDriverException} (MOR-129).
+     */
     @SuppressWarnings("ConstantConditions")
-
     public T findOneAndDelete() {
         Cache c = getARHelper().getAnnotationFromHierarchy(type, Cache.class); // type.getAnnotation(Cache.class);
         boolean useCache = c != null && c.readCache() && morphium.isReadCacheEnabledForThread() && !InMemoryDriver.driverName.equals(morphium.getDriver().getName());
@@ -361,7 +364,6 @@ public class Query<T> implements Cloneable {
             morphium.inc(StatisticKeys.NO_CACHED_READS);
         }
 
-        long start = System.currentTimeMillis();
         Map<String, Object> ret = null;
         MongoConnection con = null;
         FindAndModifyMongoCommand settings = null;
@@ -382,10 +384,11 @@ public class Query<T> implements Cloneable {
             settings.releaseConnection();
             settings = null;
             con = null;
-        } catch (MorphiumDriverException e) {
-            log.error("Error while talking to mongo", e);
         } finally {
+            // a failed command is not "nothing matched" (MOR-129): the exception goes to the caller, the connection is released here
             if (settings != null) {
+                // the command failed: the server may have applied it all the same (a write concern that was not met), so cached reads cannot be trusted
+                morphium.getCache().clearCacheIfNecessary(type);
                 settings.releaseConnection();
             } else if (con != null) {
                 morphium.getDriver().releaseConnection(con);
@@ -402,31 +405,16 @@ public class Query<T> implements Cloneable {
             return null;
         }
 
-        List<T> lst = new ArrayList<>(1);
-        long dur = System.currentTimeMillis() - start;
-        // morphium.fireProfilingReadEvent(this, dur, ReadAccessType.GET);
+        // a document was deleted: no cached read may serve it any more, and the deleted document is not the answer of this query
+        morphium.getCache().clearCacheIfNecessary(type);
+        T unmarshall = morphium.getMapper().deserialize(type, ret);
 
-        if (ret != null) {
-            T unmarshall = morphium.getMapper().deserialize(type, ret);
-
-            if (unmarshall != null) {
-                morphium.firePostLoadEvent(unmarshall);
-                updateLastAccess(unmarshall);
-                lst.add(unmarshall);
-
-                if (useCache) {
-                    morphium.getCache().addToCache(ck, type, lst);
-                }
-            }
-
-            return unmarshall;
+        if (unmarshall != null) {
+            morphium.firePostLoadEvent(unmarshall);
+            updateLastAccess(unmarshall);
         }
 
-        if (useCache) {
-            morphium.getCache().addToCache(ck, type, lst);
-        }
-
-        return null;
+        return unmarshall;
     }
 
     @SuppressWarnings("ConstantConditions")
@@ -496,6 +484,9 @@ public class Query<T> implements Cloneable {
      * The values of the operator maps in {@code update} are marshalled, see
      * {@link #findOneAndUpdate(Map, boolean, boolean)}. A map without operators ({@code {"status": "done"}}) is an update of the fields it names ({@code $set}, MOR-013),
      * not a replacement document: the fields that it does not name are kept.
+     * <p>
+     * A command that fails (the server refuses the update, for example {@code $inc} on a text field) raises the {@link de.caluga.morphium.driver.MorphiumDriverException}, as
+     * {@link #findOneAndUpdate(Map, boolean, boolean)} does; {@code null} means that no document matched (MOR-129).
      */
     public T findOneAndUpdate(Map<String, Object> update) {
         // find-and-update always has a write side-effect - it must never be served
@@ -531,10 +522,11 @@ public class Query<T> implements Cloneable {
             settings.releaseConnection();
             settings = null;
             con = null;
-        } catch (MorphiumDriverException e) {
-            log.error("Error", e);
         } finally {
+            // a failed command is not "nothing matched" (MOR-129): the exception goes to the caller, the connection is released here
             if (settings != null) {
+                // the command failed: the server may have applied it all the same (a write concern that was not met), so cached reads cannot be trusted
+                morphium.getCache().clearCacheIfNecessary(type);
                 settings.releaseConnection();
             } else if (con != null) {
                 morphium.getDriver().releaseConnection(con);
@@ -760,7 +752,9 @@ public class Query<T> implements Cloneable {
             // MorphiumDriverExceptionTest) — let it propagate as-is so callers can catch it
             // specifically, instead of masking it behind a generic RuntimeException. For an
             // atomic write, the caller must be able to distinguish "no match" (null return,
-            // upsert=false) from "the write failed".
+            // upsert=false) from "the write failed". The write may have been applied all the same (a write
+            // concern that was not met), so cached reads cannot be trusted.
+            morphium.getCache().clearCacheIfNecessary(type);
             throw e;
         } finally {
             if (settings != null) {
