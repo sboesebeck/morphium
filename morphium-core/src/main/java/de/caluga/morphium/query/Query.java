@@ -364,7 +364,6 @@ public class Query<T> implements Cloneable {
             morphium.inc(StatisticKeys.NO_CACHED_READS);
         }
 
-        long start = System.currentTimeMillis();
         Map<String, Object> ret = null;
         MongoConnection con = null;
         FindAndModifyMongoCommand settings = null;
@@ -388,6 +387,8 @@ public class Query<T> implements Cloneable {
         } finally {
             // a failed command is not "nothing matched" (MOR-129): the exception goes to the caller, the connection is released here
             if (settings != null) {
+                // the command failed: the server may have applied it all the same (a write concern that was not met), so cached reads cannot be trusted
+                morphium.getCache().clearCacheIfNecessary(type);
                 settings.releaseConnection();
             } else if (con != null) {
                 morphium.getDriver().releaseConnection(con);
@@ -404,31 +405,16 @@ public class Query<T> implements Cloneable {
             return null;
         }
 
-        List<T> lst = new ArrayList<>(1);
-        long dur = System.currentTimeMillis() - start;
-        // morphium.fireProfilingReadEvent(this, dur, ReadAccessType.GET);
+        // a document was deleted: no cached read may serve it any more, and the deleted document is not the answer of this query
+        morphium.getCache().clearCacheIfNecessary(type);
+        T unmarshall = morphium.getMapper().deserialize(type, ret);
 
-        if (ret != null) {
-            T unmarshall = morphium.getMapper().deserialize(type, ret);
-
-            if (unmarshall != null) {
-                morphium.firePostLoadEvent(unmarshall);
-                updateLastAccess(unmarshall);
-                lst.add(unmarshall);
-
-                if (useCache) {
-                    morphium.getCache().addToCache(ck, type, lst);
-                }
-            }
-
-            return unmarshall;
+        if (unmarshall != null) {
+            morphium.firePostLoadEvent(unmarshall);
+            updateLastAccess(unmarshall);
         }
 
-        if (useCache) {
-            morphium.getCache().addToCache(ck, type, lst);
-        }
-
-        return null;
+        return unmarshall;
     }
 
     @SuppressWarnings("ConstantConditions")
@@ -539,6 +525,8 @@ public class Query<T> implements Cloneable {
         } finally {
             // a failed command is not "nothing matched" (MOR-129): the exception goes to the caller, the connection is released here
             if (settings != null) {
+                // the command failed: the server may have applied it all the same (a write concern that was not met), so cached reads cannot be trusted
+                morphium.getCache().clearCacheIfNecessary(type);
                 settings.releaseConnection();
             } else if (con != null) {
                 morphium.getDriver().releaseConnection(con);
@@ -764,7 +752,9 @@ public class Query<T> implements Cloneable {
             // MorphiumDriverExceptionTest) — let it propagate as-is so callers can catch it
             // specifically, instead of masking it behind a generic RuntimeException. For an
             // atomic write, the caller must be able to distinguish "no match" (null return,
-            // upsert=false) from "the write failed".
+            // upsert=false) from "the write failed". The write may have been applied all the same (a write
+            // concern that was not met), so cached reads cannot be trusted.
+            morphium.getCache().clearCacheIfNecessary(type);
             throw e;
         } finally {
             if (settings != null) {

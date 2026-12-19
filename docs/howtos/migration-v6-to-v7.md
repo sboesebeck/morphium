@@ -30,7 +30,7 @@ the versioned `store()` paths, `store()` of an existing entity, `Query.remove()`
 
 Two more raise that were forgotten when the rest was changed (MOR-129): `Query.findOneAndUpdate(Map)` with **one** argument and `Query.findOneAndDelete()` caught the failure of the
 command, logged it and returned `null`, so a refused update (`$inc` on a text field) looked like "no document matched". They raise the `MorphiumDriverException` now, as
-`findOneAndUpdate(Map, boolean, boolean)` and `get()` always did; `null` still means that no document matched. A caller that read `null` as "it did not work" and went on has to catch the
+`findOneAndUpdate(Map, boolean, boolean)` always did (on a real MongoDB `get()` raises for a query that the server refuses, too); `null` still means that no document matched. A caller that read `null` as "it did not work" and went on has to catch the
 exception instead.
 
 - `getMongoCode()` is the code of the first error, `isDuplicateKey()` tells the common case, `getWriteErrors()` has all of them.
