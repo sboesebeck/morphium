@@ -334,8 +334,11 @@ public class Query<T> implements Cloneable {
         }
     }
 
+    /**
+     * Atomically deletes the first document that matches and returns it; {@code null} when none matches. A command that fails raises the
+     * {@link de.caluga.morphium.driver.MorphiumDriverException} (MOR-129).
+     */
     @SuppressWarnings("ConstantConditions")
-
     public T findOneAndDelete() {
         Cache c = getARHelper().getAnnotationFromHierarchy(type, Cache.class); // type.getAnnotation(Cache.class);
         boolean useCache = c != null && c.readCache() && morphium.isReadCacheEnabledForThread() && !InMemoryDriver.driverName.equals(morphium.getDriver().getName());
@@ -382,9 +385,8 @@ public class Query<T> implements Cloneable {
             settings.releaseConnection();
             settings = null;
             con = null;
-        } catch (MorphiumDriverException e) {
-            log.error("Error while talking to mongo", e);
         } finally {
+            // a failed command is not "nothing matched" (MOR-129): the exception goes to the caller, the connection is released here
             if (settings != null) {
                 settings.releaseConnection();
             } else if (con != null) {
@@ -496,6 +498,9 @@ public class Query<T> implements Cloneable {
      * The values of the operator maps in {@code update} are marshalled, see
      * {@link #findOneAndUpdate(Map, boolean, boolean)}. A map without operators ({@code {"status": "done"}}) is an update of the fields it names ({@code $set}, MOR-013),
      * not a replacement document: the fields that it does not name are kept.
+     * <p>
+     * A command that fails (the server refuses the update, for example {@code $inc} on a text field) raises the {@link de.caluga.morphium.driver.MorphiumDriverException}, as
+     * {@link #findOneAndUpdate(Map, boolean, boolean)} does; {@code null} means that no document matched (MOR-129).
      */
     public T findOneAndUpdate(Map<String, Object> update) {
         // find-and-update always has a write side-effect - it must never be served
@@ -531,9 +536,8 @@ public class Query<T> implements Cloneable {
             settings.releaseConnection();
             settings = null;
             con = null;
-        } catch (MorphiumDriverException e) {
-            log.error("Error", e);
         } finally {
+            // a failed command is not "nothing matched" (MOR-129): the exception goes to the caller, the connection is released here
             if (settings != null) {
                 settings.releaseConnection();
             } else if (con != null) {

@@ -2453,7 +2453,7 @@ tasks:
 - id: MOR-129
   title: 'Query.findOneAndUpdate(Map) with one argument and Query.findOneAndDelete() swallow a failed command and return null'
   type: defect
-  status: open
+  status: done
   priority: 1
   effort: S
   description: 'Both catch the MorphiumDriverException, log it and go on (Query.java:533-535 and Query.java:385-386), so the caller gets null and cannot tell a command that failed from a filter that matched nothing. Executed on mongo:8 and on the InMemoryDriver: query.f("_id").eq(id).findOneAndUpdate(Map.of("$inc", Map.of("name", 1))) on a String field returns null, while the three-argument overload and the update builder throw (mongod: code 14, Cannot apply $inc to a value of non-numeric type); findOneAndDelete() with a filter value the wire encoder refuses returns null where get() throws. The CHANGELOG calls the first one the legacy one-argument overload (entry of MOR-002); it was never changed. MOR-059 and MOR-065 made the other update and delete paths raise; these two were left.'
@@ -2467,6 +2467,8 @@ tasks:
   - 'docs/research/value-parity-handover.md (MOR-129)'
   - 'morphium-core/src/main/java/de/caluga/morphium/query/Query.java'
   - 'docs/research/value-parity-and-tightening-options.md G8'
+  evidence: 'FindOneAndFailuresRaiseTest (5 tests per driver) on the pooled driver against mongo:8 and on the InMemoryDriver: the one-argument findOneAndUpdate(Map) raises what the three-argument overload raises ($inc on a String field), no post-update event and the document unchanged after a failed update, no match still gives null and a match gives the document as it was before, findOneAndDelete() raises a command the server refuses (an unknown operator) and still gives null for no match; 4 of the 5 update tests and the delete test on the pooled driver failed before the change. The related update tests (UpdateEntryPointsLifecycleTest, UpdateValueShapeParityTest, EntityAndReferenceValueReproductionTest, PlainMapUpdateTest, ExprValueUpdateTest, IdValueCoercionTest, QueryFieldPathTranslationTest, FindOneAndUpdate* , UpdateKeyTranslationTest, RawJavaTime*) pass on both drivers (195 tests); the Jakarta Data module passes against mongo:8 (243 tests). No production caller of either method exists in messaging, morphium-jakarta-data, quarkus-morphium or spring-boot-morphium. Not covered: the Single driver, a replica set, and that the connection is released after the failure (the finally block is unchanged and not asserted).'
+  commits: []
 - id: MOR-130
   title: 'Migration page 6 to 7: an Instant is a BSON date only with useBsonDateForJavaTime, old short documents, BigDecimal in update maps'
   type: documentation
