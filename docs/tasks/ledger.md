@@ -4,12 +4,25 @@ As of 2026-10-15. Generated from `docs/tasks/ledger.yaml` with `python3 scripts/
 
 Sources: [reproduction](../research/reproduction-results.md), [jakarta-data](../research/jakarta-data-1.1.md), [other-clients](../research/other-clients.md)
 
-Status: open 16, blocked 2, done 106
+Status: open 37, blocked 2, done 107
 
 ## Overview
 
 | ID | Status | Prio | Type | Title | Effort | Ticket | Depends on |
 |---|---|---|---|---|---|---|---|
+| MOR-129 | open | 1 | defect | Query.findOneAndUpdate(Map) with one argument and Query.findOneAndDelete() swallow a failed command and return null | S |  |  |
+| MOR-130 | open | 1 | documentation | Migration page 6 to 7: an Instant is a BSON date only with useBsonDateForJavaTime, old short documents, BigDecimal in update maps | S |  |  |
+| MOR-131 | open | 1 | infrastructure | CI runs the value parity matrix and the value tests against a real MongoDB | S |  |  |
+| MOR-132 | open | 2 | defect | Jakarta Data: a derived query with a String for a MorphiumId field finds nothing on MongoDB | S |  |  |
+| MOR-133 | open | 2 | defect | Regular expression flags are lost: BsonEncoder writes one flag at most, Query.matches(Pattern) knows two | S |  |  |
+| MOR-134 | open | 2 | defect | A list element of a custom-mapped type without class_name is read back as a Map | M |  |  |
+| MOR-135 | open | 2 | infrastructure | Version differential: the previous release and the candidate answer the same generated inputs and read the same data | M |  |  |
+| MOR-136 | open | 2 | verification | Value parity matrix for the Jakarta Data ways: derived query, JDQL parameter, JDQL literal | M |  |  |
+| MOR-137 | open | 2 | defect | InMemoryDriver: a byte[] is found only by the same array object | S |  |  |
+| MOR-138 | open | 2 | clarification | Decide: a read that fails raises in 7.0 or in the next major (#211) | S |  |  |
+| MOR-139 | open | 2 | defect | Read side fail-open: Query.countAll() answers 0 for a command that failed, and the InMemoryDriver accepts a filter the wire encoder refuses | S |  | MOR-138 |
+| MOR-140 | open | 2 | clarification | Decide: is a BigDecimal stored as a double the contract of 7.0, or a defect (blocks MOR-122) | S |  |  |
+| MOR-141 | open | 2 | clarification | Decide: may the InMemoryDriver change what it stores inside 7.x (blocks MOR-127) | S |  |  |
 | MOR-015 | blocked | 3 | implementation | Option D: opt-in INHERIT mode for @Embedded translateCamelCase | L |  | MOR-001, MOR-014 |
 | MOR-020 | blocked | 3 | implementation | Jakarta Data 1.1: @Is, constraints, @First and attribute-only Restriction | L |  | MOR-019, MOR-023 |
 | MOR-103 | open | 3 | defect | Writer path: guard the numeric operators on an @Encrypted field | S |  |  |
@@ -22,12 +35,20 @@ Status: open 16, blocked 2, done 106
 | MOR-110 | open | 3 | defect | PoppyDB: an unknown hint is accepted and ignored, mongod rejects it | M |  |  |
 | MOR-112 | open | 3 | implementation | hasJournal() reads the journal capability from the handshake instead of the PoppyDB brand | S |  | MOR-111 |
 | MOR-114 | open | 3 | implementation | Showcase module: CI, the docs hub from docs/, the old repository | M |  |  |
-| MOR-122 | open | 3 | defect | BigDecimal: the mapper stores a double, a raw map a Decimal128 | M |  |  |
+| MOR-122 | open | 3 | defect | BigDecimal: the mapper stores a double, a raw map a Decimal128 | M |  | MOR-140 |
 | MOR-123 | open | 3 | defect | Enum: @Enumerated(ORDINAL) and an overridden toString() differ between the mapper and a raw map | M |  |  |
 | MOR-124 | open | 3 | defect | java.sql.Timestamp: the mapper stores a long, a raw map a date | S |  |  |
 | MOR-125 | open | 3 | defect | Custom-mapped values in a list and in a Map<String, Object> cannot be found by their value | M |  |  |
 | MOR-126 | open | 3 | defect | Values that cannot be found by value or read back: @Embedded equality, BigInteger, Calendar | M |  |  |
-| MOR-127 | open | 3 | defect | InMemoryDriver stores and compares live Java objects where the wire driver stores the encoded form (#336) | L |  |  |
+| MOR-127 | open | 3 | defect | InMemoryDriver stores and compares live Java objects where the wire driver stores the encoded form (#336) | L |  | MOR-137, MOR-141 |
+| MOR-142 | open | 3 | defect | InMemoryDriver: a sub-document is equal whatever its key order, and ranges on sub-documents differ from mongod | M |  |  |
+| MOR-143 | open | 3 | defect | InMemoryDriver: a Decimal128 and a double are not compared by value | S |  |  |
+| MOR-144 | open | 3 | defect | InMemoryDriver: a String filter matches a stored ObjectId, and a range on an ObjectId finds nothing | S |  |  |
+| MOR-145 | open | 3 | verification | RawJavaTimeFollowsMapperTest: a Set and an array in a raw map are not tested | S |  |  |
+| MOR-146 | open | 3 | verification | Value parity matrix: the buffered writer, the bulk context, the element operators and the Single driver | M |  |  |
+| MOR-147 | open | 3 | defect | An Optional field is refused by the driver with Error sending Request instead of by the mapper with the field | S |  |  |
+| MOR-148 | open | 3 | defect | driverSettings().setUuidRepresentation(...) has no effect | S |  |  |
+| MOR-149 | open | 3 | analysis | Plan: one place that computes the stored form of a value for every way | L |  |  |
 | MOR-001 | done | 1 | analysis | Decide the serialisation approach for update operator maps (options A to E) | S |  |  |
 | MOR-002 | done | 1 | defect | Option B: marshal every operator map in Query.findOneAndUpdate | M |  | MOR-001 |
 | MOR-003 | done | 1 | defect | findOneAndUpdate with a compound filter and upsert collides on _id (code 66) | S |  |  |
@@ -38,6 +59,7 @@ Status: open 16, blocked 2, done 106
 | MOR-030 | done | 1 | defect | InMemoryDriver: honour the filter in conditional upsert and raise E11000 | M |  |  |
 | MOR-059 | done | 1 | defect | Query, entity and bulk write paths swallow the writeErrors of the update reply | M |  |  |
 | MOR-116 | done | 1 | implementation | Quarkus extension and showcase on Quarkus 4.0.1 | M |  |  |
+| MOR-128 | done | 1 | defect | java.time in raw maps: on a shared driver the Morphium instance that was created last decides for all | S |  |  |
 | MOR-005 | done | 2 | verification | Audit Query.set/inc/push write paths for swallowed writeErrors and missing name translation | S |  |  |
 | MOR-007 | done | 2 | implementation | Option A extension: min, max, mul, rename, currentDate, addToSet/push with each | M |  | MOR-006 |
 | MOR-008 | done | 2 | implementation | Options object for findAndModify and a defined result for upsert without returnNew | S |  | MOR-006 |
@@ -2165,7 +2187,9 @@ Acceptance:
 - A BigDecimal written by the mapper is found by a raw filter with the same BigDecimal and the other way round, and is read back with the same value
 - The cells of known-gaps.tsv for MOR-122 are removed
 
-Source: morphium-core/src/test/java/de/caluga/test/mongo/suite/base/ValueParityMatrixTest.java, docs/research/value-parity-and-tightening-options.md G4
+Depends on: MOR-140
+
+Source: docs/research/value-parity-handover.md (MOR-140, MOR-122), morphium-core/src/test/java/de/caluga/test/mongo/suite/base/ValueParityMatrixTest.java, docs/research/value-parity-and-tightening-options.md G4
 
 ### MOR-123 Enum: @Enumerated(ORDINAL) and an overridden toString() differ between the mapper and a raw map
 
@@ -2179,7 +2203,7 @@ Acceptance:
 - The ORDINAL difference is documented in update-pitfalls.md, or a raw map is mapped for an @Enumerated field
 - The cells of known-gaps.tsv for MOR-123 are removed
 
-Source: morphium-core/src/test/java/de/caluga/test/mongo/suite/base/ValueParityMatrixTest.java, docs/research/value-parity-and-tightening-options.md G2, G3, morphium-core/src/main/java/de/caluga/morphium/driver/bson/BsonEncoder.java
+Source: docs/research/value-parity-handover.md (the tasks that already existed), morphium-core/src/test/java/de/caluga/test/mongo/suite/base/ValueParityMatrixTest.java, docs/research/value-parity-and-tightening-options.md G2, G3, morphium-core/src/main/java/de/caluga/morphium/driver/bson/BsonEncoder.java
 
 ### MOR-124 java.sql.Timestamp: the mapper stores a long, a raw map a date
 
@@ -2192,7 +2216,7 @@ Acceptance:
 - A Timestamp written by the mapper is found by a raw filter and the other way round, or the difference is documented
 - The cells of known-gaps.tsv for MOR-124 are removed
 
-Source: morphium-core/src/test/java/de/caluga/test/mongo/suite/base/ValueParityMatrixTest.java, docs/research/value-parity-and-tightening-options.md G5
+Source: docs/research/value-parity-handover.md (the tasks that already existed), morphium-core/src/test/java/de/caluga/test/mongo/suite/base/ValueParityMatrixTest.java, docs/research/value-parity-and-tightening-options.md G5
 
 ### MOR-125 Custom-mapped values in a list and in a Map<String, Object> cannot be found by their value
 
@@ -2206,20 +2230,20 @@ Acceptance:
 - A value in a Map<String, Object> reads back as it was written, with either setting
 - The cells of known-gaps.tsv for MOR-125 are removed
 
-Source: morphium-core/src/test/java/de/caluga/test/mongo/suite/base/ValueParityMatrixTest.java, docs/research/value-parity-and-tightening-options.md G6, G7
+Source: docs/research/value-parity-handover.md (the tasks that already existed), morphium-core/src/test/java/de/caluga/test/mongo/suite/base/ValueParityMatrixTest.java, docs/research/value-parity-and-tightening-options.md G6, G7
 
 ### MOR-126 Values that cannot be found by value or read back: @Embedded equality, BigInteger, Calendar
 
 Status **open**, priority 3, type defect, effort M
 
-An @Embedded value is not found by f("emb").eq(value) with any way (the stored sub-document has other keys than the filter). A BigInteger is stored as {type, value} by the mapper and refused by the encoder in a raw map. A Calendar is stored as a date but the entity cannot be read back, and the update builder and findOneAndUpdate refuse it. Each is a decision (support it, or refuse it up front) that is not written down.
+An @Embedded value is not found by f("emb").eq(value) with any way (the stored sub-document has other keys than the filter). A BigInteger is stored as {type, value} by the mapper and refused by the encoder in a raw map. A Calendar is stored as a date but the entity cannot be read back (could not set field: Field has type class java.util.Calendar got type class java.util.Date); with the update builder and findOneAndUpdate the date is written and the call then fails on the wire driver while it reads the returned document. Each is a decision (support it, or refuse it up front) that is not written down.
 
 Acceptance:
 
 - Each of the three is supported or refused with a clear message, and documented
 - The cells of known-gaps.tsv for MOR-126 are removed
 
-Source: morphium-core/src/test/java/de/caluga/test/mongo/suite/base/ValueParityMatrixTest.java, docs/research/value-parity-and-tightening-options.md
+Source: docs/research/value-parity-handover.md (the tasks that already existed), morphium-core/src/test/java/de/caluga/test/mongo/suite/base/ValueParityMatrixTest.java, docs/research/value-parity-and-tightening-options.md
 
 ### MOR-127 InMemoryDriver stores and compares live Java objects where the wire driver stores the encoded form (#336)
 
@@ -2232,5 +2256,328 @@ Acceptance:
 - The shape of a stored value is the same on both drivers for every case of the matrix
 - The cells of known-gaps.tsv for MOR-127 are removed
 
-Source: morphium-core/src/test/java/de/caluga/test/mongo/suite/base/ValueParityMatrixTest.java, docs/research/value-parity-and-tightening-options.md option C, G9, GitHub
+Depends on: MOR-137, MOR-141
+
+Source: docs/research/value-parity-handover.md (MOR-141, MOR-127), morphium-core/src/test/java/de/caluga/test/mongo/suite/base/ValueParityMatrixTest.java, docs/research/value-parity-and-tightening-options.md option C, G9, GitHub #336
+
+### MOR-128 java.time in raw maps: on a shared driver the Morphium instance that was created last decides for all
+
+Status **done**, priority 1, type defect, effort S
+
+Follow-up of MOR-120 (PR #533, fix it before that is merged or stack on it). The driver asks a supplier for useBsonDateForJavaTime, and every Morphium that is initialised replaces that supplier (Morphium.java:451). A driver can belong to several instances: driverSettings().setSharedConnectionPool(true) shares a wire driver per host list and database, setInMemorySharedDatabases(true) an InMemoryDriver per database (Morphium.java:347-372). Executed on 6217204a9, mongo:8 with the PooledDriver and the InMemoryDriver: instance A with the setting on stores a raw-inserted Instant as a BSON date; after instance B with the setting off is created on the same driver (A.getDriver() == B.getDriver()), the same insert through A stores the legacy sub-document (wire) or the Instant object (in memory) and A.getDriver().isJavaTimeAsBsonDate() is false. No error, and a raw filter of A stops matching the dates that its mapper writes. Commit a9121e8ba repaired this only for the internal instance of the raw aggregate path (InMemoryDriver.getAggregationMorphium). A raw command is built from a connection and does not know its Morphium, so either a second instance with a different setting is refused at start, or the setting travels with the connection an instance hands out; decide in the task and record the reason in docs/research/serialisation-decision.md.
+
+Evidence: RawJavaTimeSharedDriverTest (5 tests per driver) on the pooled driver against mongo:8 and on the InMemoryDriver: same setting on and off, an instance with another setting refused with a message that names useBsonDateForJavaTime while the first one keeps sending dates, closing the first and the last created instance, a new instance after all are closed; the refusal test fails before the change. Related tests pass on both (RawJavaTimeFollowsMapperTest 32, JavaTimeBsonDateOptInFormatTest, UpdateValueShapeParityTest, CustomMapperUpdateShapeTest, InMemoryDriverShareTest, MessagingImplementationMismatchTest, JavaTimeQueryFilterBsonDateTest). Decision: the instances that share a driver must agree and the one that disagrees is refused at start (reason in docs/research/serialisation-decision.md). Not covered: changing the flag of one instance at runtime while others share the driver (documented as unsupported), the Single driver.
+
+Acceptance:
+
+- Two instances with the same setting on one shared driver behave as before, on a real MongoDB and on the InMemoryDriver
+- With different settings either every raw command follows the setting of the instance that issued it, or the second instance is refused at start with a message that names the setting; the first instance never changes its behaviour silently
+- Closing one of the instances does not change what the other one sends
+- A test with two instances per driver (same setting, different setting, one closed) runs on MongoDB and on the InMemoryDriver
+- docs/configuration-reference.md (useBsonDateForJavaTime, where it applies) and docs/research/serialisation-decision.md say what holds for a shared driver
+
+Source: docs/research/value-parity-handover.md (MOR-128), docs/research/value-parity-and-tightening-options.md D1, morphium-core/src/main/java/de/caluga/morphium/Morphium.java, morphium-core/src/main/java/de/caluga/morphium/driver/inmem/InMemoryDriver.java, morphium-core/src/test/java/de/caluga/test/mongo/suite/base/RawJavaTimeFollowsMapperTest.java
+
+Commits: 0b33f4303
+
+### MOR-129 Query.findOneAndUpdate(Map) with one argument and Query.findOneAndDelete() swallow a failed command and return null
+
+Status **open**, priority 1, type defect, effort S
+
+Both catch the MorphiumDriverException, log it and go on (Query.java:533-535 and Query.java:385-386), so the caller gets null and cannot tell a command that failed from a filter that matched nothing. Executed on mongo:8 and on the InMemoryDriver: query.f("_id").eq(id).findOneAndUpdate(Map.of("$inc", Map.of("name", 1))) on a String field returns null, while the three-argument overload and the update builder throw (mongod: code 14, Cannot apply $inc to a value of non-numeric type); findOneAndDelete() with a filter value the wire encoder refuses returns null where get() throws. The CHANGELOG calls the first one the legacy one-argument overload (entry of MOR-002); it was never changed. MOR-059 and MOR-065 made the other update and delete paths raise; these two were left.
+
+Acceptance:
+
+- The one-argument findOneAndUpdate(Map) raises what the three-argument overload raises for the same update, on a real MongoDB and on the InMemoryDriver
+- findOneAndDelete() raises a failed command; a filter that matches nothing still returns null
+- The connection is released in both cases, and no post-update event is fired for a command that failed
+- The callers inside the repository (messaging, morphium-jakarta-data, quarkus-morphium, spring-boot-morphium) that read null as nothing matched are listed in the pull request and still pass their tests
+- CHANGELOG (Changed, behaviour change) and docs/howtos/migration-v6-to-v7.md name both methods
+
+Source: docs/research/value-parity-handover.md (MOR-129), morphium-core/src/main/java/de/caluga/morphium/query/Query.java, docs/research/value-parity-and-tightening-options.md G8
+
+### MOR-130 Migration page 6 to 7: an Instant is a BSON date only with useBsonDateForJavaTime, old short documents, BigDecimal in update maps
+
+Status **open**, priority 1, type documentation, effort S
+
+Three statements of docs/howtos/migration-v6-to-v7.md lead to data that is silently not found. (1) Line 72 says an Instant is a BSON date and the checklist (line 126) says delete Date.from(...): true with useBsonDateForJavaTime = true only. Executed with the default configuration on both drivers: set("at", Date.from(i)) stores a BSON date, set("at", i) the sub-document {type, seconds, nanos}; f("at").eq(i) and f("at").lte(i.plusSeconds(60)) find only the second document, both read back as i. (2) Section 8 says nothing to do for short: a document stored by 6.3.17 holds {_b64data: ...}, is read by 7.x and is not found by f("sh").eq((short) 7) (executed, 6.3.17 wrote and 7.x read on mongo:8). (3) BigDecimal: findOneAndUpdate(Map) of 6.3.17 stored a Decimal128, 7.x stores a double on the same call; the old document is not found by f("bd").eq(new BigDecimal("12.34")) and 12.34 reads back as 12.339999999999999857891452847979962825775146484375 (executed; the CHANGELOG has the change, the migration page does not). Also check whether the behaviour changes of MOR-053 and MOR-099 need a line. The JDQL operand paragraph comes with PR #532 (MOR-119), do not write it twice.
+
+Acceptance:
+
+- Item 5 and the checklist say what store() and the update paths write for java.time with the setting off and with it on, and what to do with documents that a Date.from workaround wrote
+- Section 8 says that documents with a short field written by 6.x have to be stored again to be found by a filter or sorted
+- A BigDecimal item names the change of the update paths from Decimal128 to double, the precision that is lost and MOR-122
+- Every sentence about a stored form is backed by a cell of ValueParityMatrixTest or by the evidence in the handover note
+- MOR-053 and MOR-099 are on the page, or the task says why they need no line
+
+Source: docs/research/value-parity-handover.md (MOR-130), docs/research/value-parity-and-tightening-options.md section 1.5, G12, section 4.5, docs/howtos/migration-v6-to-v7.md
+
+### MOR-131 CI runs the value parity matrix and the value tests against a real MongoDB
+
+Status **open**, priority 1, type infrastructure, effort S
+
+The Build workflow runs mvn -B verify without a MongoDB (.github/workflows/build.yml:48), and without a URI the classes that extend MultiDriverTestBase offer the InMemoryDriver only (MultiDriverTestBase.java:374). The expectations of ValueParityMatrixTest for the PooledDriver are therefore never checked in CI, and a green run says nothing about a stored form (#336). Mutation runs of the note: a drift of the legacy sub-document in BsonEncoder is caught on the wire driver only; the wire driver not normalising java.time is caught by one test instead of eleven without a MongoDB. Add a mongo:8 service container and one more step that runs ValueParityMatrixTest, RawJavaTimeFollowsMapperTest, UpdateValueShapeParityTest, JavaTimeBsonDateOptInFormatTest, CustomMapperUpdateShapeTest, JavaTimeInUpdateDocumentTest and EnumStorageTest with -Dmorphium.driver=pooled -Dmorphium.uri=..., and the Jakarta Data classes that read MORPHIUM_TEST_MONGO. Locally the first two classes take 46 seconds on both drivers including the Maven start. Trap: MultiDriverTestBase.isExternalEnabled() also reads the environment variables MONGODB_URI and MORPHIUM_URI, so the URI must reach the extra step only, not the job.
+
+Acceptance:
+
+- The workflow starts mongo:8 and runs the named classes on the PooledDriver against it; the main mvn verify step keeps its present drivers
+- A deliberately wrong line in expectations-PooledDriver.tsv turns the new step red (shown in the pull request, then reverted)
+- The Jakarta Data tests that are skipped without MORPHIUM_TEST_MONGO run in CI
+- The added run time is stated in the evidence; DEVELOPMENT_README.md says what CI runs against MongoDB and what it does not (no replica set, no Single driver)
+
+Source: docs/research/value-parity-handover.md (MOR-131), docs/research/value-parity-and-tightening-options.md option J, .github/workflows/build.yml, morphium-core/src/test/java/de/caluga/test/mongo/suite/base/MultiDriverTestBase.java
+
+### MOR-132 Jakarta Data: a derived query with a String for a MorphiumId field finds nothing on MongoDB
+
+Status **open**, priority 2, type defect, effort S
+
+Query.f(...) and a JDQL parameter turn a String into the id when the field is a MorphiumId (MongoFieldImpl.java:163-169); the derived query path does not, QueryExecutor.mapValue knows no field (QueryExecutor.java:398-405). Executed for an entity with a MorphiumId field owner and the argument "64f0000000000000000000ab": f("owner").eq(string) 1, JDQL WHERE owner = ?1 1, derived findByOwner (QueryExecutor.execute with Condition("owner", EQ, 0)) 0 on mongo:8. On the InMemoryDriver all three answer 1, because it matches a String against an ObjectId (MOR-144), so a test on the InMemoryDriver cannot see this defect.
+
+Acceptance:
+
+- A derived query (EQ, NE, IN, NIN) with the String form of an id for a MorphiumId or ObjectId field finds what f().eq and JDQL find, on a real MongoDB
+- A MorphiumId argument for a String field is converted the other way, as MongoFieldImpl.checkValue does
+- The test runs with MORPHIUM_TEST_MONGO; the evidence says that the InMemoryDriver run alone proves nothing here
+
+Source: docs/research/value-parity-handover.md (MOR-132), docs/research/value-parity-and-tightening-options.md G10, morphium-jakarta-data/src/main/java/de/caluga/morphium/data/QueryExecutor.java, morphium-core/src/main/java/de/caluga/morphium/query/MongoFieldImpl.java
+
+### MOR-133 Regular expression flags are lost: BsonEncoder writes one flag at most, Query.matches(Pattern) knows two
+
+Status **open**, priority 2, type defect, effort S
+
+BsonEncoder turns the flags of a java.util.regex.Pattern into options with an else-if chain (BsonEncoder.java:329-345), so a Pattern with CASE_INSENSITIVE and MULTILINE is sent as m only. MongoFieldImpl.buildPatternOptions (MongoFieldImpl.java:226-236) knows i and m and drops DOTALL, COMMENTS and UNICODE_CASE. BsonDecoder reads i, m, l, s and u. Executed on mongo:8 and on the InMemoryDriver: document {txt: "x\nab"}, raw filter {txt: Pattern.compile("^AB", CASE_INSENSITIVE | MULTILINE)} 0 hits where {txt: {$regex: "^AB", $options: "im"}} has 1; document "a\nb", f("name").matches(Pattern.compile("a.b", DOTALL)) 0 hits on both; the raw Pattern with DOTALL 1 on mongo:8 and 0 on the InMemoryDriver. No error in any of them.
+
+Acceptance:
+
+- One mapping from the Java flags to the options i, m, s, x and u is used by BsonEncoder and by Query.matches; the options are written in alphabetical order
+- The three queries of the description find the document on a real MongoDB and on the InMemoryDriver
+- A Pattern survives BsonEncoder and BsonDecoder with every flag and with combinations of them
+- A flag that MongoDB has no option for is refused with a message, not dropped
+
+Source: docs/research/value-parity-handover.md (MOR-133), docs/research/value-parity-and-tightening-options.md G13, morphium-core/src/main/java/de/caluga/morphium/driver/bson/BsonEncoder.java, morphium-core/src/main/java/de/caluga/morphium/query/MongoFieldImpl.java, morphium-core/src/main/java/de/caluga/morphium/driver/inmem/QueryHelper.java
+
+### MOR-134 A list element of a custom-mapped type without class_name is read back as a Map
+
+Status **open**, priority 2, type defect, effort M
+
+store() writes an element of a List<Instant> as {type, seconds, nanos, class_name} (setting off) or {value: date} (setting on) and reads both. An element in the legacy form without class_name is not given to the type mapper: executed on mongo:8 and on the InMemoryDriver, a raw insert {instants: [{type: "instant", seconds: 1600000000, nanos: 0}]} into an entity with List<Instant> instants reads back with a HashMap {type=instant, nanos=0, seconds=1600000000} as the element, although the declared element type is Instant. That is the form a $push through findOneAndUpdate(Map) of 6.3.17 left in existing collections (executed: 6.3.17 wrote, 7.x read) and what a raw command writes with the setting off. The application gets a ClassCastException far from the read. ObjectMapperImpl unwraps only the {value: x} wrapper for container elements (around ObjectMapperImpl.java:2242 and :2491).
+
+Acceptance:
+
+- An element or a map value whose declared type has a custom mapper and that is a Map without class_name (and not the value wrapper) is read through that mapper: Instant, LocalDateTime, LocalDate, LocalTime, BigDecimal, BigInteger in a List, a Set and a Map<String, T>
+- Both settings of useBsonDateForJavaTime, a real MongoDB and the InMemoryDriver
+- A Map<String, Object> is not touched (no declared type, MOR-125)
+- The cells of the column back that this fixes are taken out of the gap line of MOR-125 in known-gaps.tsv
+
+Source: docs/research/value-parity-handover.md (MOR-134), docs/research/value-parity-and-tightening-options.md section 4.5, morphium-core/src/main/java/de/caluga/morphium/ObjectMapperImpl.java
+
+### MOR-135 Version differential: the previous release and the candidate answer the same generated inputs and read the same data
+
+Status **open**, priority 2, type infrastructure, effort M
+
+MOR-075 refused inputs that 6.x accepted (MOR-119), although it had a positive list of operands: the list came from the grammar, not from what the previous version did. A hand-kept corpus would not have helped either: the 116 JDQL texts in the sources of 6.3.17 contain no bare word operand. Executed prototype: one test file that compiles against v6.3.17 and 7.x ran 66 JDQL texts against five documents (InMemoryDriver): 14 returned rows on 6.3.17 and were refused on 80f9411e7 (13 with a bare enum constant, restored by MOR-119, and WHERE name = PENDING, which stays refused and is documented by MOR-119), 8 returned nothing and are refused now (the purpose of MOR-075), 8 returned nothing and return rows now, 1 returns other rows (operator precedence, MOR-082), 10 were refused before, 25 are identical. Data written by 6.3.17 and read by 7.x on mongo:8 (30 cells) showed the short blob, the Decimal128 of findOneAndUpdate(Map) and the list element without class_name (MOR-130, MOR-134). Build it as a tool: a generator test for JDQL (operand shape x field type x operator) in morphium-jakarta-data, a write/read data test in morphium-core, a script that checks the previous tag out into a worktree under /tmp, runs both sides with mvn -o test (never install) and prints four classes (accepted before and refused now, refused before and accepted now, both accept with a different result, identical), and a checked-in file of accepted differences.
+
+Acceptance:
+
+- scripts/compat/version-differential.sh <tag> (or a name the task chooses) runs both sides and prints the four classes; a difference that is not in the accepted file makes it exit with 1
+- Against v6.3.17 it reports the bare enum constants for a checkout without MOR-119 and only WHERE name = PENDING of that class with it
+- The data part reports the three known differences on a real MongoDB
+- DEVELOPMENT_README.md has the command next to the rule that a pull request that refuses an input shows the list accepted before, refused now
+- The tests use only API that both versions have; the evidence names what the generator does not produce
+
+Source: docs/research/value-parity-handover.md (MOR-135), docs/research/value-parity-and-tightening-options.md option F, section 4.5, morphium-jakarta-data/src/main/java/de/caluga/morphium/data/JdqlMethodBridge.java, DEVELOPMENT_README.md
+
+### MOR-136 Value parity matrix for the Jakarta Data ways: derived query, JDQL parameter, JDQL literal
+
+Status **open**, priority 2, type verification, effort M
+
+ValueParityMatrixTest (MOR-121) does not cover Jakarta Data. A probe for a stored document and 13 field types (Instant, LocalDate, enum by name and by ordinal, UUID, BigDecimal, BigInteger, Character, Short, Timestamp, MorphiumId, List<Instant>, List<enum>) on mongo:8 and on the InMemoryDriver: derived EQ, IN and BETWEEN, JDQL = ?1, IN ?1 and BETWEEN, and JDQL literals agree with f().eq on MongoDB except for a String argument for a MorphiumId field (MOR-132) and the list of Instant (MOR-125); on the InMemoryDriver BETWEEN on a BigInteger and on a MorphiumId finds nothing where MongoDB finds the document (MOR-142, MOR-144). PR #403 and MOR-090 were defects of exactly this kind (operator arguments of a derived query not mapped). Build the matrix with the mechanics of MOR-121 (an expectation file per driver, a gap file whose lines name ledger tasks) in morphium-jakarta-data, driven by MORPHIUM_TEST_MONGO.
+
+Acceptance:
+
+- Every value case of the core matrix that a repository can ask for is asked by a derived query (EQ, NE, IN, BETWEEN, a range), a JDQL parameter and, where JDQL has one, a literal, for a document written by store()
+- It runs on the InMemoryDriver by default and on MongoDB with MORPHIUM_TEST_MONGO; a changed answer and a wrong cell without a gap fail
+- With the argument mapping of QueryExecutor (mapValue, mapCollection) switched off cells move (stated in the evidence)
+
+Source: docs/research/value-parity-handover.md (MOR-136), docs/research/value-parity-and-tightening-options.md section 2.1, morphium-core/src/test/java/de/caluga/test/mongo/suite/base/ValueParityMatrixTest.java, morphium-jakarta-data/src/main/java/de/caluga/morphium/data/QueryExecutor.java
+
+### MOR-137 InMemoryDriver: a byte[] is found only by the same array object
+
+Status **open**, priority 2, type defect, effort S
+
+The InMemoryDriver compares a stored byte[] with the byte[] of a filter by identity. Executed: store() an entity with bytes = {1, 2, 3}; f("bytes").eq(new byte[] {1, 2, 3}) and a raw find with a new equal array answer 0 on the InMemoryDriver and 1 on mongo:8; a range ($gte and $lte with the value) 0 against 1. A test that asks with the array it stored passes for the wrong reason. With every command sent through the encoder (the prototype of MOR-127) the stored array is always a copy and every comparison of a byte[] fails, so MOR-127 depends on this task. QueryHelper special-cases byte[] in two places only (QueryHelper.java:2257 and :3220); the comparison is in matchesQuery (:286) and compareValues (:2906).
+
+Acceptance:
+
+- Equality, $ne, $in, $nin and a range on a byte[] field answer on the InMemoryDriver what mongo:8 answers, for an array that is equal and not the same object
+- distinct and a unique index treat equal arrays as one value
+- The case bytes is removed from the gap line of MOR-127 in known-gaps.tsv and the InMemoryDriver expectations are regenerated
+
+Source: docs/research/value-parity-handover.md (MOR-137), docs/research/value-parity-and-tightening-options.md G9, morphium-core/src/main/java/de/caluga/morphium/driver/inmem/QueryHelper.java
+
+### MOR-138 Decide: a read that fails raises in 7.0 or in the next major (#211)
+
+Status **open**, priority 2, type clarification, effort S
+
+Query.countAll() returns 0 when the driver fails (Query.java:1582-1583), get() and asList() throw for the same query; #211 (open) asks for one error contract for all read methods. 7.0 already made the write side raise (MOR-059, MOR-064, MOR-065, MOR-129). Raising on the read side is a tightening too: code that relies on 0 after a failure breaks. Recommendation of the note: do it in 7.0 with one item on the migration page, because doing it later means a second round of the same migration for every application. A maintainer decides; an agent may prepare the list of read methods with what each does today.
+
+Acceptance:
+
+- The decision (7.0 or next major, and which methods) is recorded in this task
+- #211 is updated with it
+
+Source: docs/research/value-parity-handover.md (MOR-138, MOR-139), docs/research/value-parity-and-tightening-options.md question 5, GitHub #211
+
+### MOR-139 Read side fail-open: Query.countAll() answers 0 for a command that failed, and the InMemoryDriver accepts a filter the wire encoder refuses
+
+Status **open**, priority 2, type defect, effort S
+
+Executed with query.f("opt").eq(Optional.of("x")), a value BsonEncoder refuses: on mongo:8 countAll() returns 0 (the exception is logged, Query.java:1582-1583) while get() and asList() throw MorphiumDriverException; a rawQuery with a BigInteger behaves the same. On the InMemoryDriver countAll, asList and get all answer 0 or null, because a filter is not checked for encodability (MOR-029 added BsonEncoder.requireEncodable for update documents only). An empty answer for a query that could not be sent is the reason a wrong value form stays unnoticed. Do after MOR-138 is decided; it is a tightening, so run the version differential (MOR-135) first if it exists.
+
+Acceptance:
+
+- countAll() raises what get() raises for the same query, on a real MongoDB
+- The InMemoryDriver refuses a filter (find, count, distinct, the filter of an update and of a delete) that the wire encoder refuses, with the same exception, before anything is read or written
+- The other read methods of #211 are listed in the task with what they do after the change
+- CHANGELOG and the migration page have the change
+
+Depends on: MOR-138
+
+Source: docs/research/value-parity-handover.md (MOR-138, MOR-139), docs/research/value-parity-and-tightening-options.md G8, morphium-core/src/main/java/de/caluga/morphium/query/Query.java, GitHub #211
+
+### MOR-140 Decide: is a BigDecimal stored as a double the contract of 7.0, or a defect (blocks MOR-122)
+
+Status **open**, priority 2, type clarification, effort S
+
+BigDecimalMapper writes doubleValue() (BigDecimalMapper.java:7-9). Executed: of 200 random values with two decimals (seed 42) that store() wrote, 9 read back with the same numeric value and 191 changed (12.34 reads back as 12.339999999999999857891452847979962825775146484375). 7.0 aligned Query.set, findOneAndUpdate(Map) and the builder with store(), so the update paths that wrote an exact Decimal128 in 6.x are lossy now. A raw map writes a Decimal128 (BsonEncoder.java:205-213). Recommendation of the note: a defect; a Decimal128 behind a setting in 7.x (as useBsonDateForJavaTime did for dates), the default in the next major, both forms read. An agent prepares docs/research/plan-mor-122.md (reading both forms, what a filter matches in a collection that holds both, $inc and $mul, indexes and sort order, the InMemoryDriver, the documents of MOR-130); a maintainer decides.
+
+Acceptance:
+
+- docs/research/plan-mor-122.md lists the options with what each changes for stored data, filters and the update operators
+- The decision is recorded in this task and MOR-122 is updated to it
+
+Source: docs/research/value-parity-handover.md (MOR-140, MOR-122), docs/research/value-parity-and-tightening-options.md G4, question 1, morphium-core/src/main/java/de/caluga/morphium/objectmapping/BigDecimalMapper.java
+
+### MOR-141 Decide: may the InMemoryDriver change what it stores inside 7.x (blocks MOR-127)
+
+Status **open**, priority 2, type clarification, effort S
+
+MOR-127 sends every command of the InMemoryDriver through BsonEncoder and BsonDecoder, so tests that pass today because the driver keeps a Java object will fail. Executed prototype (a hook at the start of InMemoryDriver.sendCommand): InMemoryWireShapeParityTest without @Disabled turns green; of 360 matrix cells 116 still differ between the drivers instead of 174; the core tag of morphium-core on the InMemoryDriver has 6 failures in 1591 tests with the prototype and 0 without (UnencodableValuesTest 5, WriterPathMarshallingTest 1); a round trip of a 626 byte document costs about 5 microseconds. Not run with it: morphium-jakarta-data, quarkus-morphium, spring-boot-morphium, poppydb. Recommendation of the note: yes, with a switch that is on by default and can be turned off for one release; the driver is a test tool and its present behaviour is documented as a deviation (docs/inmemory-driver.md). A maintainer decides.
+
+Acceptance:
+
+- The decision (in 7.x or not, the default of the switch, how long the switch stays) is recorded in this task
+- The suites of the other modules were run with the prototype and the failures are listed
+
+Source: docs/research/value-parity-handover.md (MOR-141, MOR-127), docs/research/value-parity-and-tightening-options.md option C, section 4.4, question 3, GitHub #336
+
+### MOR-142 InMemoryDriver: a sub-document is equal whatever its key order, and ranges on sub-documents differ from mongod
+
+Status **open**, priority 3, type defect, effort M
+
+mongod compares sub-documents field by field in order. Executed: {sub: {a: 1, b: 2}} stored, filter {sub: {b: 2, a: 1}}: 1 hit on the InMemoryDriver, 0 on mongo:8. The driver also returns the keys of a stored sub-document in another order than they were written ({seconds, type, nanos} for the {type, seconds, nanos} the mapper wrote), so making the comparison order-sensitive needs the order to be kept first. Ranges: $gte and $lte with the same value on a sub-document ({type, value} of a BigInteger) find the document on mongo:8 and not on the InMemoryDriver; on a list or a map of Instant elements that store() wrote the InMemoryDriver finds and mongo:8 does not. Start with an analysis: commit 3b39901fe made dbHash ignore field order on purpose (#353), and tests may lean on the lenient equality.
+
+Acceptance:
+
+- A note in the task or in docs/research says where the driver loses the key order and how many tests of the core suite fail with an order-sensitive comparison
+- Equality of a sub-document and the range comparisons of the description answer on the InMemoryDriver what mongo:8 answers, or each remaining difference is a line in docs/inmemory-driver.md and a cell of the matrix
+- dbHash and the replication of PoppyDB behave as before
+
+Source: docs/research/value-parity-handover.md (MOR-142, MOR-143, MOR-144), docs/research/value-parity-and-tightening-options.md G9, morphium-core/src/main/java/de/caluga/morphium/driver/inmem/QueryHelper.java
+
+### MOR-143 InMemoryDriver: a Decimal128 and a double are not compared by value
+
+Status **open**, priority 3, type defect, effort S
+
+mongod compares numbers of different BSON types by their exact value. Executed: a stored double 2.5 and a raw filter with BigDecimal 2.5: 0 hits on the InMemoryDriver, 1 on mongo:8. A stored Decimal128 0.1 and a typed range with the double 0.1: 1 hit on the InMemoryDriver, 0 on mongo:8 (0.1 has no exact double). Equality never crosses the two types, a range compares through doubleValue(). #342 and #344 fixed the same family for int, long and double.
+
+Acceptance:
+
+- Equality, $ne, $in and the range operators between BigDecimal or Decimal128 and Integer, Long or Double answer on the InMemoryDriver what mongo:8 answers, for 2.5, 0.1 and a value beyond 2^53
+- The case bdExact is removed from the gap line of MOR-127 in known-gaps.tsv and the InMemoryDriver expectations are regenerated
+
+Source: docs/research/value-parity-handover.md (MOR-142, MOR-143, MOR-144), docs/research/value-parity-and-tightening-options.md G9, morphium-core/src/main/java/de/caluga/morphium/driver/inmem/QueryHelper.java
+
+### MOR-144 InMemoryDriver: a String filter matches a stored ObjectId, and a range on an ObjectId finds nothing
+
+Status **open**, priority 3, type defect, effort S
+
+QueryHelper compares a stored MorphiumId or ObjectId with the filter value through toString() (QueryHelper.java:1537-1542). Executed: an entity with a MorphiumId field, raw filter with the String form of the id: 1 hit on the InMemoryDriver, 0 on mongo:8 (a string never equals an ObjectId). A range with the same MorphiumId on both ends ($gte and $lte): 0 on the InMemoryDriver, 1 on mongo:8. The lenient match hides MOR-132 from every test that runs on the InMemoryDriver only. Count the tests that need it before changing it.
+
+Acceptance:
+
+- A String does not match an ObjectId on the InMemoryDriver unless the caller converted it, as on mongo:8; the tests that relied on it are fixed or listed
+- Range operators on an ObjectId compare as mongod does
+- The Jakarta Data matrix (MOR-136), if it exists, shows the same answer on both drivers for the MorphiumId case
+
+Source: docs/research/value-parity-handover.md (MOR-142, MOR-143, MOR-144), morphium-core/src/main/java/de/caluga/morphium/driver/inmem/QueryHelper.java
+
+### MOR-145 RawJavaTimeFollowsMapperTest: a Set and an array in a raw map are not tested
+
+Status **open**, priority 3, type verification, effort S
+
+Mutation run of the note on 660de8e3f: with the Set and the Object[] branch of JavaTimeBsonDates.normalize disabled, all 66 tests of RawJavaTimeFollowsMapperTest, UpdateValueShapeParityTest, JavaTimeBsonDateOptInFormatTest, CustomMapperUpdateShapeTest and JavaTimeInUpdateDocumentTest stayed green on mongo:8 and on the InMemoryDriver. The two branches of MOR-120 can break without a test noticing.
+
+Acceptance:
+
+- Tests with a Set<Instant> and with an Instant[] in a raw document and in a raw filter ($in) on a real MongoDB and on the InMemoryDriver
+- With each of the two branches disabled at least one test fails on both drivers (stated in the evidence, the branch restored)
+
+Source: docs/research/value-parity-handover.md (MOR-145), docs/research/value-parity-and-tightening-options.md section 4.1, morphium-core/src/main/java/de/caluga/morphium/driver/JavaTimeBsonDates.java, morphium-core/src/test/java/de/caluga/test/mongo/suite/base/RawJavaTimeFollowsMapperTest.java
+
+### MOR-146 Value parity matrix: the buffered writer, the bulk context, the element operators and the Single driver
+
+Status **open**, priority 3, type verification, effort M
+
+MOR-121 names what the matrix does not cover. Most incidents of the kind same value, two ways, two forms in the ledger were between typed ways that are not in it: the buffered writer and the bulk context against the synchronous writer (MOR-046, MOR-047), push and addToSet against store() (#335). Add them as ways of writing: the buffered writer (it has a path that is taken on a real MongoDB only, see MOR-046), the bulk context, push, addToSet and pull for the list cases (with a question that asks for the element), and run the matrix on the SingleMongoConnectDriver too.
+
+Acceptance:
+
+- The new ways are columns of the matrix with expectations for every driver they exist on
+- A wrong cell is explained by a gap line with a ledger task, as for the existing ways
+- Putting the defect of MOR-046 back (the buffered writer does not marshal) moves cells (stated in the evidence)
+
+Source: docs/research/value-parity-handover.md (MOR-146), morphium-core/src/test/java/de/caluga/test/mongo/suite/base/ValueParityMatrixTest.java, morphium-core/src/main/java/de/caluga/morphium/writer/BufferedMorphiumWriterImpl.java
+
+### MOR-147 An Optional field is refused by the driver with Error sending Request instead of by the mapper with the field
+
+Status **open**, priority 3, type defect, effort S
+
+Executed on mongo:8 and on the InMemoryDriver: store() of an entity with Optional<String> opt = Optional.of("x") throws MorphiumDriverException: Error sending Request: caused by RuntimeException: Unhandled Data type: java.util.Optional, and nothing is stored. The message names neither the entity nor the field, and the value passed the mapper untouched. The same value as a query argument is MOR-139.
+
+Acceptance:
+
+- An entity with an Optional field is refused when it is mapped (or when the class is first used) with a message that names the class and the field
+- The documentation of the object mapper lists Optional as not supported
+- Supporting Optional as a stored form is not part of this task
+
+Source: docs/research/value-parity-handover.md (MOR-147), morphium-core/src/main/java/de/caluga/morphium/ObjectMapperImpl.java
+
+### MOR-148 driverSettings().setUuidRepresentation(...) has no effect
+
+Status **open**, priority 3, type defect, effort S
+
+Read, not executed: DriverSettings takes the setting (DriverSettings.java:80-85), DriverBase.setUuidRepresentation is empty and getUuidRepresentation returns STANDARD (DriverBase.java:274-279), although BsonEncoder implements STANDARD, JAVA_LEGACY, C_SHARP_LEGACY and PYTHON_LEGACY (BsonEncoder.java:219-245) and BsonDecoder reads subtype 3 and 4. An application that sets a legacy representation to read data of another driver gets subtype 4 written and no hint. Confirm it with a test first.
+
+Acceptance:
+
+- A test on a real MongoDB shows which binary subtype is written for a UUID with the setting JAVA_LEGACY
+- Either the setting reaches the encoder of the wire drivers (and the InMemoryDriver answers the same queries), or it is deprecated and docs/configuration-reference.md says that the driver always writes subtype 4
+- A UUID written with a legacy representation is found by a filter with the same UUID under that setting
+
+Source: docs/research/value-parity-handover.md (MOR-148), docs/research/value-parity-and-tightening-options.md G14, morphium-core/src/main/java/de/caluga/morphium/driver/wire/DriverBase.java, morphium-core/src/main/java/de/caluga/morphium/config/DriverSettings.java, morphium-core/src/main/java/de/caluga/morphium/driver/bson/BsonEncoder.java
+
+### MOR-149 Plan: one place that computes the stored form of a value for every way
+
+Status **open**, priority 3, type analysis, effort L
+
+The stored form of a value is computed in at least six places: ObjectMapperImpl.serialize (store), marshallUpdateValue and marshallUpdateElement (updates), MongoFieldImpl.checkValue (queries), QueryExecutor.mapValue (derived queries), BsonEncoder (raw maps, with its own tables for java.time, enums, BigDecimal and Timestamp) and JavaTimeBsonDates (MOR-120). Every defect of the kind same value, two ways, two forms inside the typed API (#335, MOR-046, MOR-090, MOR-125, MOR-132) is two of these places disagreeing. Write the plan for one function, the stored form of this value at this position for this field, that all of them call. Plan only: it changes stored forms (the element wrappers), so it is not for 7.x, and it should not start before the matrices (MOR-121, MOR-136, MOR-146) guard it.
+
+Acceptance:
+
+- docs/research/plan-mor-149.md names the function, its callers, the stored forms that would change and the migration each needs
+- It says which open tasks (MOR-122 to MOR-127, MOR-134) it would make unnecessary and which it would not
+- No code
+
+Source: docs/research/value-parity-handover.md (MOR-149), docs/research/value-parity-and-tightening-options.md option H
 
