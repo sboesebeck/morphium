@@ -1,0 +1,10 @@
+# Cells of ValueParityMatrixTest that are WRONG today: a value that was written and is not found by one of the ways, or is not read back as it was written.
+# A wrong cell without a line here fails the test, and a line that explains no cell fails it too. The ledger task is the place where the gap is decided; remove the line when it is fixed.
+# ledger	flag(any|true|false)	case (regex)	way (regex)	driver (regex)	columns the gap explains (regex)	note
+MOR-120	true	instantNanos	.*	.*	back	a BSON date has milliseconds: the rest of an Instant is cut off, as documented in ObjectMappingSettings
+MOR-122	any	bd|bdBig|bds\[elem\]|payload\.bd	.*	.*	.*	BigDecimal: the mapper stores a double, a raw map a Decimal128
+MOR-123	any	enOrd|enToString	.*	.*	.*	enum: ordinal and toString() differ between the mapper and a raw map
+MOR-124	any	ts	.*	.*	.*	java.sql.Timestamp: the mapper stores a long, a raw map a date
+MOR-125	any	instants\[elem\]|payload\.when|payload\.e	.*	.*	.*	custom-mapped values in a list or in a Map<String, Object> are not found by value
+MOR-126	any	emb|bi|cal	.*	.*	.*	@Embedded equality, BigInteger, Calendar
+MOR-127	any	bdExact|bytes|ch|en|ens\[elem\]|instant|instantNanos|ld|ldt|lt	.*	InMem.*	.*	InMemoryDriver keeps live Java objects where the wire driver stores the encoded form (#336)

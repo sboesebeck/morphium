@@ -56,6 +56,37 @@ public interface MorphiumObjectMapper {
     Object marshallIfCustomMapped(Object value);
 
     /**
+     * The value that is stored for an enum in a field, or in a query or an update on that field: its name or its ordinal, as the {@code @Enumerated} of the field or the setting
+     * {@code objectMappingSettings().getEnumType()} says (MOR-093).
+     *
+     * @param field the Java field, null if there is none: the setting decides
+     */
+    Object marshallEnum(java.lang.reflect.Field field, Enum<?> value);
+
+    /**
+     * The value of a field that is written into an update document as it is (the fields of an entity that is stored partially): an enum, or the enums in a collection or in the values of a map,
+     * become what the field stores (MOR-093); every other value is returned unchanged.
+     */
+    default Object marshallEnumsIn(Object value, java.lang.reflect.Field field) {
+        return value;
+    }
+
+    /** {@link #marshallUpdateValue(Object)} for the value of the given field: the enums in it are stored as the field says (MOR-093) */
+    default Object marshallUpdateValue(Object value, java.lang.reflect.Field field) {
+        return marshallUpdateValue(value);
+    }
+
+    /** {@link #marshallUpdateElement(Object)} for an element of the given field */
+    default Object marshallUpdateElement(Object value, java.lang.reflect.Field field) {
+        return marshallUpdateElement(value);
+    }
+
+    /** {@link #marshallUpdatePullOperand(Object)} for the given field */
+    default Object marshallUpdatePullOperand(Object operand, java.lang.reflect.Field field) {
+        return marshallUpdatePullOperand(operand);
+    }
+
+    /**
      * Whether a custom type mapper is registered for the given class - i.e. whether
      * {@link #marshallIfCustomMapped(Object)} would route a value of it through a mapper.
      * Lets callers branch on mappability without invoking the mapper (which may be expensive,
@@ -66,6 +97,45 @@ public interface MorphiumObjectMapper {
      */
     default boolean isCustomMapped(Class<?> cls) {
         return false;
+    }
+
+    /**
+     * Prepares the value of a WHOLE FIELD of an update document ({@code $set}, {@code $setOnInsert}, {@code $inc}, {@code $min}, ...) for the wire encoder, in the
+     * shape {@code store()} writes for a field of that value (#335): a custom-mapped value ({@code LocalDate}, {@code Instant}, {@code BigDecimal},
+     * {@code AtomicInteger}, ...) is the bare output of its type mapper, entities and embedded objects become documents with {@code class_name} (an entity keeps its
+     * {@code _id}), enums become their constant name. The members of Lists, Sets, arrays and Maps are marshalled with {@link #marshallUpdateElement(Object)}; the
+     * containers are copied (Maps with String keys, an enum key is written by name), a {@code MorphiumId} inside a container becomes an {@code ObjectId}. Everything
+     * else is passed through.
+     * <p>
+     * The method is idempotent and never modifies its argument.
+     *
+     * @param value the value, may be null
+     * @return the value as it can be handed to the driver
+     * @throws IllegalArgumentException for a map with a key that is neither a String nor an enum
+     */
+    Object marshallUpdateValue(Object value);
+
+    /**
+     * As {@link #marshallUpdateValue(Object)}, for a value that is ONE ELEMENT of a container ({@code $push}, {@code $addToSet}, {@code $pull}, {@code $each} members,
+     * and the target of a positional path such as {@code list.$}): it has the shape {@code store()} gives the elements of a container. A custom-mapped scalar
+     * is wrapped as {@code {"value": scalar}}, a map-returning mapper gets {@code class_name}, a {@code MorphiumId} becomes an {@code ObjectId}; types that
+     * the mapper writes natively ({@code String}, numbers, {@code Date}, ...) are not mapped.
+     *
+     * @param value the element, may be null
+     * @return the element as it can be handed to the driver
+     */
+    default Object marshallUpdateElement(Object value) {
+        return ((java.util.List<?>) marshallUpdateValue(java.util.Collections.singletonList(value))).get(0);
+    }
+
+    /**
+     * The operand of a {@code $pull}: either an element (equal to the elements to remove, {@link #marshallUpdateElement(Object)}) or a CONDITION. A map without
+     * {@code $}-keys is a condition on the fields of embedded documents, its values are fields ({@link #marshallUpdateValue(Object)}); a map with
+     * {@code $}-keys ({@code {$gte: date}}) is a condition on the elements themselves: its operands are marshalled as fields and, if the elements are stored wrapped
+     * ({@code {"value": scalar}}, i.e. the operands are custom-mapped scalars), the condition is rewritten to {@code {"value": {$gte: ...}}} so that it matches.
+     */
+    default Object marshallUpdatePullOperand(Object operand) {
+        return marshallUpdateElement(operand);
     }
 
     void setAnnotationHelper(AnnotationAndReflectionHelper an);

@@ -1,12 +1,22 @@
 package de.caluga.morphium.quarkus.deployment;
 
 import de.caluga.morphium.data.AbstractMorphiumRepository;
+import de.caluga.morphium.data.AtomicUpdateSpec;
+import de.caluga.morphium.data.DerivedUpdate;
 import de.caluga.morphium.data.FindMethodBridge;
+import de.caluga.morphium.data.JdqlDelete;
 import de.caluga.morphium.data.JdqlMethodBridge;
+import de.caluga.morphium.data.LifecycleBridge;
+import de.caluga.morphium.data.JdqlOperands;
+import de.caluga.morphium.data.JdqlOrdinalParameters;
+import de.caluga.morphium.data.JdqlParser;
+import de.caluga.morphium.data.JdqlUpdate;
+import de.caluga.morphium.data.UnsupportedParameterStyles;
 import de.caluga.morphium.data.MethodNameParser;
 import de.caluga.morphium.data.QueryDescriptor;
 import de.caluga.morphium.data.QueryMethodBridge;
 import de.caluga.morphium.data.RepositoryMetadata;
+import de.caluga.morphium.data.ResultShapes;
 import de.caluga.morphium.quarkus.data.QuarkusMorphiumRepository;
 import io.quarkus.arc.deployment.AdditionalBeanBuildItem;
 import io.quarkus.arc.deployment.GeneratedBeanBuildItem;
@@ -87,6 +97,7 @@ public class MorphiumDataProcessor {
             "jakarta.data.repository.Save");
     private static final DotName UPDATE_ANNOTATION = DotName.createSimple(
             "jakarta.data.repository.Update");
+    private static final DotName ATOMIC_UPDATE_ANNOTATION = DotName.createSimple("de.caluga.morphium.data.AtomicUpdate");
     private static final DotName QUERY_ANNOTATION = DotName.createSimple(
             "jakarta.data.repository.Query");
     private static final DotName PARAM_ANNOTATION = DotName.createSimple(
@@ -153,7 +164,11 @@ public class MorphiumDataProcessor {
             // Find the DataRepository/BasicRepository/CrudRepository superinterface and extract T, K
             TypeParameters tp = resolveEntityAndIdTypes(repoClass, index);
             if (tp == null) {
-                log.warnf("@Repository %s does not extend DataRepository/BasicRepository/CrudRepository — skipping",
+                // a repository that extends nothing (MOR-077): the entity of its lifecycle methods, or the first entity that it works on
+                tp = resolveFromMethods(repoClass, index);
+            }
+            if (tp == null) {
+                log.warnf("@Repository %s does not extend DataRepository/BasicRepository/CrudRepository and has no method that names an entity — skipping",
                         repoClass.name());
                 continue;
             }
@@ -766,15 +781,13 @@ public class MorphiumDataProcessor {
         // their methods are the well-known CRUD methods already delegated to
         // AbstractMorphiumRepository (see CRUD_METHODS) -- walking into them would otherwise
         // flag e.g. BasicRepository's own abstract methods as "unsupported".
-        Map<String, MethodInfo> methodsBySignature = new LinkedHashMap<>();
-        for (MethodInfo m : repoInterface.methods()) {
-            methodsBySignature.put(methodSignatureKey(m), m);
-        }
-        Set<String> visitedInterfaces = new HashSet<>();
-        visitedInterfaces.add(repoInterface.name().toString());
-        collectInheritedCustomInterfaceMethods(repoInterface, index, visitedInterfaces, methodsBySignature);
+        Collection<MethodInfo> repositoryMethods = allMethods(repoInterface, index);
 
-        for (MethodInfo method : methodsBySignature.values()) {
+        // MOR-077: one method can work on another entity than the primary one of the repository
+        String primaryEntity = entityClassName;
+        Map<String, String> knownEntities = JandexEntities.known(repositoryMethods, primaryEntity, index);
+
+        for (MethodInfo method : repositoryMethods) {
             String name = method.name();
 
             // Skip standard CRUD methods and static methods
@@ -800,38 +813,61 @@ public class MorphiumDataProcessor {
             // has any notion of how to implement them.
             if (isObjectMethodRedeclaration(method)) continue;
 
+            // @Insert, @Save, @Update and a @Delete that takes entities, under any name and in every shape (MOR-077)
+            if (JandexEntities.lifecycleEntity(method, index) != null || method.hasAnnotation(INSERT_ANNOTATION) || method.hasAnnotation(SAVE_ANNOTATION)
+                    || method.hasAnnotation(UPDATE_ANNOTATION)) {
+                generateLifecycleMethod(cc, method);
+                continue;
+            }
+
+            // the entity of this method: its statement, its result, or the primary entity of the repository
+            String methodEntity = JandexEntities.forMethod(method, primaryEntity, knownEntities, index);
+            Set<String> methodFields = entityFields;
+
+            if (methodEntity != null && !methodEntity.equals(primaryEntity)) {
+                ClassInfo methodEntityInfo = index.getClassByName(DotName.createSimple(methodEntity));
+                methodFields = collectEntityFields(methodEntityInfo, index);
+            }
+
+            boolean needsEntity = method.hasAnnotation(ATOMIC_UPDATE_ANNOTATION) || method.hasAnnotation(QUERY_ANNOTATION) || method.hasAnnotation(FIND_ANNOTATION)
+                    || method.hasAnnotation(DELETE_ANNOTATION) || MethodNameParser.isDerivedQueryName(name) || DerivedUpdate.isDerivedUpdateName(name);
+
+            if (methodEntity == null && needsEntity) {
+                throw new IllegalStateException("Unsupported repository method " + method.declaringClass().name() + "." + name + "() -- it does not say which entity it works on and the repository "
+                        + "has no primary entity: name the entity in the statement (DELETE FROM Box), or take or return it");
+            }
+
+            // Morphium extension (MOR-021): one atomic update with structured assignments
+            if (method.hasAnnotation(ATOMIC_UPDATE_ANNOTATION)) {
+                generateAtomicUpdateMethod(cc, method, methodEntity, methodFields);
+                continue;
+            }
+
             // Phase 5: @Query with JDQL
             if (method.hasAnnotation(QUERY_ANNOTATION)) {
-                generateQueryAnnotatedMethod(cc, method, entityClassName, index, reflectiveClasses);
+                generateQueryAnnotatedMethod(cc, method, methodEntity, index, reflectiveClasses);
                 continue;
             }
 
             // Phase 4: Check for annotation-based methods first
             if (method.hasAnnotation(FIND_ANNOTATION)) {
-                generateFindAnnotatedMethod(cc, method, entityClassName, entityFields);
+                generateFindAnnotatedMethod(cc, method, methodEntity, methodFields);
                 continue;
             }
             if (method.hasAnnotation(DELETE_ANNOTATION)) {
-                generateDeleteAnnotatedMethod(cc, method, entityClassName);
+                generateDeleteAnnotatedMethod(cc, method, methodEntity);
                 continue;
             }
-            if (method.hasAnnotation(INSERT_ANNOTATION)) {
-                generateInsertAnnotatedMethod(cc, method);
-                continue;
-            }
-            if (method.hasAnnotation(SAVE_ANNOTATION)) {
-                generateSaveAnnotatedMethod(cc, method);
-                continue;
-            }
-            if (method.hasAnnotation(UPDATE_ANNOTATION)) {
-                generateUpdateAnnotatedMethod(cc, method);
+
+            // Morphium extension (MOR-022): updateBy... is an atomic update that the name and the parameters describe
+            if (DerivedUpdate.isDerivedUpdateName(name)) {
+                generateAtomicUpdateMethod(cc, method, methodEntity, methodFields);
                 continue;
             }
 
             // Phase 2: Try to parse as query derivation method
-            if (name.startsWith("findBy") || name.startsWith("countBy")
-                    || name.startsWith("existsBy") || name.startsWith("deleteBy")) {
-                generateQueryMethod(cc, method, entityClassName, entityFields);
+            if (MethodNameParser.isDerivedQueryName(name)) {
+                generateQueryMethod(cc, method, methodEntity, methodFields);
                 continue;
             }
 
@@ -954,7 +990,7 @@ public class MorphiumDataProcessor {
         int limitParamIndex = -1;
         for (int i = 0; i < method.parametersCount(); i++) {
             DotName paramTypeName = method.parameterType(i).name();
-            if (paramTypeName.equals(SORT_TYPE)) {
+            if (isSortParameter(method.parameterType(i))) {
                 sortParamIndex = i;
             } else if (paramTypeName.equals(ORDER_TYPE)) {
                 orderParamIndex = i;
@@ -990,13 +1026,28 @@ public class MorphiumDataProcessor {
                             + "code instead.");
         }
 
+        // findFirstBy... / findFirst3By... has its own limit (MOR-079); the specification does not combine it with a Limit or PageRequest parameter
+        if (descriptor.limit() > 0 && (pageRequestParamIndex >= 0 || limitParamIndex >= 0)) {
+            throw new IllegalStateException(
+                    "Unsupported repository method " + method.declaringClass().name() + "." + methodName
+                            + "() -- findFirst... cannot be combined with a " + (pageRequestParamIndex >= 0 ? "PageRequest" : "Limit")
+                            + " parameter. Use findBy... with the parameter, or drop it.");
+        }
+
         // Determine return type for the descriptor (based on effective/inner type)
         boolean returnsPage = effectiveReturnType.name().equals(PAGE_TYPE);
         boolean returnsOptional = isOptional(effectiveReturnType);
         boolean returnsStream = isStream(effectiveReturnType);
+        boolean returnsCursoredPage = effectiveReturnType.name().equals(CURSORED_PAGE_TYPE);
         boolean returnsSingle = !isList(effectiveReturnType) && !returnsStream
-                && !returnsOptional && !returnsPage
+                && !returnsOptional && !returnsPage && !returnsCursoredPage
                 && descriptor.prefix() == QueryDescriptor.Prefix.FIND;
+
+        if (returnsCursoredPage && pageRequestParamIndex < 0) {
+            throw new IllegalStateException(
+                    "Unsupported repository method " + method.declaringClass().name() + "." + methodName
+                            + "() -- a CursoredPage result needs a PageRequest parameter: the page request carries the size and the cursor.");
+        }
 
         // Build actual parameter type descriptors from the Jandex method info
         String[] paramTypeNames = new String[method.parametersCount()];
@@ -1033,7 +1084,7 @@ public class MorphiumDataProcessor {
             ResultHandle returnsBooleanHandle = mc.load(returnsBoolean);
             ResultHandle returnsStreamHandle = mc.load(returnsStream);
             ResultHandle orderBySpecHandle = mc.load(orderBySpec);
-            ResultHandle thisHandle = mc.getThis();
+            ResultHandle thisHandle = repository(mc, entityClassName);
 
             String bridgeMethod = isAsync ? "executeQueryAsync" : "executeQuery";
             Class<?> bridgeReturnType = isAsync ? CompletionStage.class : Object.class;
@@ -1064,6 +1115,7 @@ public class MorphiumDataProcessor {
                     ResultHandle orderIdxHandle = mc.load(orderParamIndex);
                     ResultHandle pageRequestIdxHandle = mc.load(pageRequestParamIndex);
                     ResultHandle limitIdxHandle = mc.load(limitParamIndex);
+                    // the overload with the flag for a CursoredPage result (MOR-086)
                     result = mc.invokeStaticMethod(
                             MethodDescriptor.ofMethod(
                                     QueryMethodBridge.class,
@@ -1080,11 +1132,12 @@ public class MorphiumDataProcessor {
                                     int.class,
                                     int.class,
                                     int.class,
-                                    int.class),
+                                    int.class,
+                                    boolean.class),
                             thisHandle, methodNameHandle, argsArray, returnsSingleHandle,
                             returnsOptionalHandle, returnsBooleanHandle, returnsStreamHandle,
                             orderBySpecHandle, sortIdxHandle, orderIdxHandle,
-                            pageRequestIdxHandle, limitIdxHandle);
+                            pageRequestIdxHandle, limitIdxHandle, mc.load(returnsCursoredPage));
                 } else {
                     result = mc.invokeStaticMethod(
                             MethodDescriptor.ofMethod(
@@ -1107,6 +1160,10 @@ public class MorphiumDataProcessor {
                 // Unbox/cast the result to the declared return type (skip for async — returns CompletionStage)
                 if (!isAsync && returnType.kind() == Type.Kind.PRIMITIVE) {
                     result = unboxPrimitive(mc, result, returnType.asPrimitiveType());
+                }
+
+                if (!isAsync) {
+                    result = adaptArrayResult(mc, result, returnType);
                 }
 
                 mc.returnValue(result);
@@ -1207,9 +1264,48 @@ public class MorphiumDataProcessor {
      * Parameters annotated with {@code @By} become equality conditions.
      * Special parameters (Sort, Order, PageRequest, Limit) are detected by type.
      */
+    /**
+     * Fails the build for a Jakarta Data 1.1 feature that the generated {@code @Find}, {@code @Delete} and {@code @Query} methods do not implement (MOR-019):
+     * {@code @Is}, a constraint or {@code Restriction} parameter and {@code @First}. Without this check the parameter would be bound as an equality. The check
+     * works on the names in the Jandex index, so it does not need the 1.1 API.
+     */
+    private void rejectUnsupportedParameterStyles(MethodInfo method) {
+        List<String> methodAnnotations = new ArrayList<>();
+        List<List<String>> parameterAnnotations = new ArrayList<>();
+
+        for (int i = 0; i < method.parametersCount(); i++) {
+            parameterAnnotations.add(new ArrayList<>());
+        }
+
+        for (AnnotationInstance annotation : method.annotations()) {
+            if (annotation.target().kind() == org.jboss.jandex.AnnotationTarget.Kind.METHOD) {
+                methodAnnotations.add(annotation.name().toString());
+            } else if (annotation.target().kind() == org.jboss.jandex.AnnotationTarget.Kind.METHOD_PARAMETER) {
+                int position = annotation.target().asMethodParameter().position();
+
+                if (position >= 0 && position < parameterAnnotations.size()) {
+                    parameterAnnotations.get(position).add(annotation.name().toString());
+                }
+            }
+        }
+
+        List<UnsupportedParameterStyles.Param> params = new ArrayList<>();
+
+        for (int i = 0; i < method.parametersCount(); i++) {
+            params.add(new UnsupportedParameterStyles.Param(method.parameterType(i).name().toString(), parameterAnnotations.get(i)));
+        }
+
+        String problem = UnsupportedParameterStyles.check(method.declaringClass().name() + "." + method.name(), methodAnnotations, params);
+
+        if (problem != null) {
+            throw new IllegalStateException(problem);
+        }
+    }
+
     private void generateFindAnnotatedMethod(ClassCreator cc, MethodInfo method,
                                               String entityClassName,
                                               Set<String> entityFields) {
+        rejectUnsupportedParameterStyles(method);
         // Build conditions spec and identify special params
         StringBuilder conditionsSpec = new StringBuilder();
         int conditionCount = 0;
@@ -1223,7 +1319,7 @@ public class MorphiumDataProcessor {
             DotName paramTypeName = paramType.name();
 
             // Check for special parameter types
-            if (paramTypeName.equals(SORT_TYPE)) {
+            if (isSortParameter(method.parameterType(i))) {
                 sortParamIndex = i;
                 continue;
             }
@@ -1326,7 +1422,7 @@ public class MorphiumDataProcessor {
                             String.class, String.class,
                             int.class, int.class, int.class, int.class,
                             Object[].class, boolean.class, boolean.class, boolean.class, boolean.class),
-                    mc.getThis(),
+                    repository(mc, entityClassName),
                     mc.load(conditionsSpec.toString()),
                     mc.load(orderBySpec),
                     mc.load(sortParamIndex),
@@ -1341,6 +1437,13 @@ public class MorphiumDataProcessor {
 
             if (!isAsync && returnType.kind() == Type.Kind.PRIMITIVE) {
                 result = unboxPrimitive(mc, result, returnType.asPrimitiveType());
+            }
+
+
+            if (!isAsync) {
+
+                result = adaptArrayResult(mc, result, returnType);
+
             }
 
             mc.returnValue(result);
@@ -1360,6 +1463,7 @@ public class MorphiumDataProcessor {
      */
     private void generateDeleteAnnotatedMethod(ClassCreator cc, MethodInfo method,
                                                 String entityClassName) {
+        rejectUnsupportedParameterStyles(method);
         // Check if this is entity-parameter delete or @By-condition delete
         boolean hasByParams = false;
         StringBuilder conditionsSpec = new StringBuilder();
@@ -1478,7 +1582,7 @@ public class MorphiumDataProcessor {
                                     long.class,
                                     AbstractMorphiumRepository.class,
                                     String.class, Object[].class),
-                            mc.getThis(),
+                            repository(mc, entityClassName),
                             mc.load(conditionsSpec.toString()),
                             argsArray);
                     if (returnType.asPrimitiveType().primitive() == PrimitiveType.Primitive.INT) {
@@ -1498,7 +1602,7 @@ public class MorphiumDataProcessor {
                                     void.class,
                                     AbstractMorphiumRepository.class,
                                     String.class, Object[].class),
-                            mc.getThis(),
+                            repository(mc, entityClassName),
                             mc.load(conditionsSpec.toString()),
                             argsArray);
                     mc.returnVoid();
@@ -1513,117 +1617,12 @@ public class MorphiumDataProcessor {
                 mc.invokeVirtualMethod(
                         MethodDescriptor.ofMethod(AbstractMorphiumRepository.class,
                                 "doDelete", void.class, Object.class),
-                        mc.getThis(), mc.getMethodParam(0));
+                        repository(mc, entityClassName), mc.getMethodParam(0));
                 mc.returnVoid();
             }
         }
 
         log.infof("Generated @Delete method: %s.%s", method.declaringClass().name(), method.name());
-    }
-
-    /**
-     * Generates implementation for an {@code @Insert} annotated method.
-     * Delegates to doInsert() / doInsertAll().
-     */
-    private void generateInsertAnnotatedMethod(ClassCreator cc, MethodInfo method) {
-        String[] paramTypeNames = new String[method.parametersCount()];
-        for (int i = 0; i < method.parametersCount(); i++) {
-            paramTypeNames[i] = toDescriptorName(method.parameterType(i));
-        }
-        String returnTypeName = toDescriptorName(method.returnType());
-        boolean isList = isList(method.parameterType(0));
-
-        try (MethodCreator mc = cc.getMethodCreator(
-                MethodDescriptor.ofMethod(cc.getClassName(), method.name(),
-                        returnTypeName, paramTypeNames))) {
-            mc.setModifiers(Modifier.PUBLIC);
-
-            if (isList) {
-                ResultHandle result = mc.invokeVirtualMethod(
-                        MethodDescriptor.ofMethod(AbstractMorphiumRepository.class,
-                                "doInsertAll", List.class, List.class),
-                        mc.getThis(), mc.getMethodParam(0));
-                mc.returnValue(result);
-            } else {
-                ResultHandle result = mc.invokeVirtualMethod(
-                        MethodDescriptor.ofMethod(AbstractMorphiumRepository.class,
-                                "doInsert", Object.class, Object.class),
-                        mc.getThis(), mc.getMethodParam(0));
-                mc.returnValue(result);
-            }
-        }
-
-        log.infof("Generated @Insert method: %s.%s", method.declaringClass().name(), method.name());
-    }
-
-    /**
-     * Generates implementation for a {@code @Save} annotated method.
-     * Delegates to doSave() / doSaveAll().
-     */
-    private void generateSaveAnnotatedMethod(ClassCreator cc, MethodInfo method) {
-        String[] paramTypeNames = new String[method.parametersCount()];
-        for (int i = 0; i < method.parametersCount(); i++) {
-            paramTypeNames[i] = toDescriptorName(method.parameterType(i));
-        }
-        String returnTypeName = toDescriptorName(method.returnType());
-        boolean isList = isList(method.parameterType(0));
-
-        try (MethodCreator mc = cc.getMethodCreator(
-                MethodDescriptor.ofMethod(cc.getClassName(), method.name(),
-                        returnTypeName, paramTypeNames))) {
-            mc.setModifiers(Modifier.PUBLIC);
-
-            if (isList) {
-                ResultHandle result = mc.invokeVirtualMethod(
-                        MethodDescriptor.ofMethod(AbstractMorphiumRepository.class,
-                                "doSaveAll", List.class, List.class),
-                        mc.getThis(), mc.getMethodParam(0));
-                mc.returnValue(result);
-            } else {
-                ResultHandle result = mc.invokeVirtualMethod(
-                        MethodDescriptor.ofMethod(AbstractMorphiumRepository.class,
-                                "doSave", Object.class, Object.class),
-                        mc.getThis(), mc.getMethodParam(0));
-                mc.returnValue(result);
-            }
-        }
-
-        log.infof("Generated @Save method: %s.%s", method.declaringClass().name(), method.name());
-    }
-
-    /**
-     * Generates implementation for an {@code @Update} annotated method.
-     * Delegates to doUpdate() / doUpdateAll().
-     */
-    private void generateUpdateAnnotatedMethod(ClassCreator cc, MethodInfo method) {
-        String[] paramTypeNames = new String[method.parametersCount()];
-        for (int i = 0; i < method.parametersCount(); i++) {
-            paramTypeNames[i] = toDescriptorName(method.parameterType(i));
-        }
-        String returnTypeName = toDescriptorName(method.returnType());
-        boolean isList = isList(method.parameterType(0));
-
-        try (MethodCreator mc = cc.getMethodCreator(
-                MethodDescriptor.ofMethod(cc.getClassName(), method.name(),
-                        returnTypeName, paramTypeNames))) {
-            mc.setModifiers(Modifier.PUBLIC);
-
-            if (isList) {
-                ResultHandle result = mc.invokeVirtualMethod(
-                        MethodDescriptor.ofMethod(AbstractMorphiumRepository.class,
-                                "doUpdateAll", List.class, List.class),
-                        mc.getThis(), mc.getMethodParam(0));
-                mc.returnValue(result);
-            } else {
-                ResultHandle result = mc.invokeVirtualMethod(
-                        MethodDescriptor.ofMethod(AbstractMorphiumRepository.class,
-                                "doUpdate", Object.class, Object.class),
-                        mc.getThis(), mc.getMethodParam(0));
-                mc.returnValue(result);
-            }
-        }
-
-        log.infof("Generated @Update method: %s.%s", method.declaringClass().name(), method.name());
     }
 
     /**
@@ -1673,12 +1672,23 @@ public class MorphiumDataProcessor {
                                                String entityClassName,
                                                IndexView index,
                                                BuildProducer<ReflectiveClassBuildItem> reflectiveClasses) {
+        rejectUnsupportedParameterStyles(method);
         // Extract JDQL string from @Query annotation
         AnnotationInstance queryAnn = method.annotation(QUERY_ANNOTATION);
         String jdql = queryAnn.value().asString();
 
         // Build-time validation: reject MongoDB JSON syntax and positional parameters
         validateJdqlSyntax(jdql, method);
+
+        // DELETE FROM (MOR-017) and UPDATE ... SET (MOR-018) are statements of their own: they return a count, not entities
+        if (JdqlDelete.is(jdql)) {
+            generateJdqlWriteMethod(cc, method, entityClassName, jdql, false);
+            return;
+        }
+        if (JdqlUpdate.is(jdql)) {
+            generateJdqlWriteMethod(cc, method, entityClassName, jdql, true);
+            return;
+        }
 
         // Build @Param name-to-index mapping and detect special params
         StringBuilder paramMapSpec = new StringBuilder();
@@ -1693,7 +1703,7 @@ public class MorphiumDataProcessor {
             DotName paramTypeName = paramType.name();
 
             // Check for special parameter types
-            if (paramTypeName.equals(SORT_TYPE)) {
+            if (isSortParameter(method.parameterType(i))) {
                 sortParamIndex = i;
                 continue;
             }
@@ -1749,40 +1759,15 @@ public class MorphiumDataProcessor {
         boolean returnsBoolean = effectiveReturnType.kind() == Type.Kind.PRIMITIVE
                 && effectiveReturnType.asPrimitiveType().primitive() == PrimitiveType.Primitive.BOOLEAN;
 
-        // Detect Record return type for GROUP BY support
-        String resultRecordClass = null;
-        if (isList(effectiveReturnType) && effectiveReturnType.kind() == Type.Kind.PARAMETERIZED_TYPE) {
-            Type innerType = effectiveReturnType.asParameterizedType().arguments().get(0);
-            DotName innerTypeName = innerType.name();
-            if (!innerTypeName.toString().equals(entityClassName)) {
-                ClassInfo innerClassInfo = index.getClassByName(innerTypeName);
-                if (innerClassInfo != null
-                        && innerClassInfo.superName() != null
-                        && innerClassInfo.superName().toString().equals("java.lang.Record")) {
-                    resultRecordClass = innerTypeName.toString();
-                    reflectiveClasses.produce(
-                            ReflectiveClassBuildItem.builder(resultRecordClass)
-                                    .constructors(true).methods(true).build());
-                }
-            }
-        }
+        // The class of the elements of the result: a record maps a GROUP BY result, another class that is not the entity means that SELECT field answers the
+        // values of the field (MOR-083)
+        String resultRecordClass = resultElementClass(effectiveReturnType, entityClassName);
 
-        // Also detect Record for Page<Record> return types (GROUP BY pagination)
-        if (resultRecordClass == null
-                && effectiveReturnType.name().equals(PAGE_TYPE)
-                && effectiveReturnType.kind() == Type.Kind.PARAMETERIZED_TYPE) {
-            Type innerType = effectiveReturnType.asParameterizedType().arguments().get(0);
-            DotName innerTypeName = innerType.name();
-            if (!innerTypeName.toString().equals(entityClassName)) {
-                ClassInfo innerClassInfo = index.getClassByName(innerTypeName);
-                if (innerClassInfo != null
-                        && innerClassInfo.superName() != null
-                        && innerClassInfo.superName().toString().equals("java.lang.Record")) {
-                    resultRecordClass = innerTypeName.toString();
-                    reflectiveClasses.produce(
-                            ReflectiveClassBuildItem.builder(resultRecordClass)
-                                    .constructors(true).methods(true).build());
-                }
+        if (resultRecordClass != null) {
+            ClassInfo elementInfo = index.getClassByName(DotName.createSimple(resultRecordClass));
+
+            if (elementInfo != null && elementInfo.superName() != null && elementInfo.superName().toString().equals("java.lang.Record")) {
+                reflectiveClasses.produce(ReflectiveClassBuildItem.builder(resultRecordClass).constructors(true).methods(true).build());
             }
         }
 
@@ -1824,7 +1809,7 @@ public class MorphiumDataProcessor {
                             boolean.class, boolean.class, boolean.class, boolean.class,
                             boolean.class, String.class, boolean.class,
                             String.class),
-                    mc.getThis(),
+                    repository(mc, entityClassName),
                     mc.load(jdql),
                     mc.load(paramMapSpec.toString()),
                     mc.load(sortParamIndex),
@@ -1846,6 +1831,10 @@ public class MorphiumDataProcessor {
                 result = unboxPrimitive(mc, result, returnType.asPrimitiveType());
             }
 
+            if (!isAsync) {
+                result = adaptArrayResult(mc, result, returnType);
+            }
+
             mc.returnValue(result);
         }
 
@@ -1854,8 +1843,260 @@ public class MorphiumDataProcessor {
     }
 
     /**
+     * Generates a {@code @AtomicUpdate} method (MOR-021, a Morphium extension): one atomic update command through
+     * {@link JdqlMethodBridge#executeAtomicCount} (return type void, boolean, int, long) or {@link JdqlMethodBridge#executeAtomicDocument} (the entity or an
+     * Optional of it). The build fails for another return type, a special parameter, an unknown field, an assignment or a condition that names no method
+     * parameter, an assignment that is not exactly one of param and value, an increment by a non-number, no assignment at all, {@code many} or an
+     * order in the wrong form, and a condition that is not valid JDQL.
+     */
+    private void generateAtomicUpdateMethod(ClassCreator cc, MethodInfo method, String entityClassName, Set<String> entityFields) {
+        String where = method.declaringClass().name() + "." + method.name();
+        // null for a derived update (MOR-022): the name and the parameters are the spec
+        AnnotationInstance ann = method.annotation(ATOMIC_UPDATE_ANNOTATION);
+        String condition = ann != null && ann.value("where") != null ? ann.value("where").asString() : "";
+        boolean upsert = ann != null && ann.value("upsert") != null && ann.value("upsert").asBoolean();
+        boolean many = ann != null && ann.value("many") != null && ann.value("many").asBoolean();
+        String returns = ann != null && ann.value("returns") != null ? ann.value("returns").asEnum() : "AFTER";
+
+        // the parameters: names (for the condition and the assignments), no special parameters
+        StringBuilder paramMapSpec = new StringBuilder();
+        Set<String> paramNames = new HashSet<>();
+        List<MethodParameterInfo> params = method.parameters();
+
+        for (int i = 0; i < method.parametersCount(); i++) {
+            DotName type = method.parameterType(i).name();
+
+            if (isSortParameter(method.parameterType(i)) || type.equals(ORDER_TYPE) || type.equals(PAGE_REQUEST_TYPE) || type.equals(LIMIT_TYPE)) {
+                throw new IllegalStateException("@AtomicUpdate on " + where + ": takes no Sort, Order, PageRequest or Limit parameter (use @OrderBy for the order)");
+            }
+
+            AnnotationInstance paramAnn = params.get(i).annotation(PARAM_ANNOTATION);
+            String name = paramAnn != null ? paramAnn.value().asString() : params.get(i).name();
+
+            if (name != null) {
+                paramNames.add(name);
+
+                if (paramMapSpec.length() > 0) {
+                    paramMapSpec.append(",");
+                }
+
+                paramMapSpec.append(name).append(":").append(i);
+            }
+        }
+
+        List<String> set = ann != null ? atomicAssignments(ann, "set", where) : List.of();
+        List<String> setOnInsert = ann != null ? atomicAssignments(ann, "setOnInsert", where) : List.of();
+        List<String> inc = ann != null ? atomicAssignments(ann, "inc", where) : List.of();
+
+        // the return type chooses the form
+        Type returnType = method.returnType();
+        boolean returnsVoid = returnType.kind() == Type.Kind.VOID;
+        PrimitiveType.Primitive primitive = returnType.kind() == Type.Kind.PRIMITIVE ? returnType.asPrimitiveType().primitive() : null;
+        boolean returnsBoolean = primitive == PrimitiveType.Primitive.BOOLEAN;
+        boolean returnsInt = primitive == PrimitiveType.Primitive.INT;
+        boolean returnsLong = primitive == PrimitiveType.Primitive.LONG;
+        boolean countForm = returnsVoid || returnsBoolean || returnsInt || returnsLong;
+        boolean returnsOptional = isOptional(returnType) && returnType.kind() == Type.Kind.PARAMETERIZED_TYPE
+                && returnType.asParameterizedType().arguments().get(0).name().toString().equals(entityClassName);
+        boolean returnsEntity = returnType.name().toString().equals(entityClassName);
+
+        if (!countForm && !returnsOptional && !returnsEntity) {
+            throw new IllegalStateException("@AtomicUpdate on " + where + ": the return type " + returnType + " is not supported. void, boolean, int or long give the count form "
+                    + "(an update command), " + entityClassName + " or Optional<" + entityClassName + "> the find-and-modify form; collections, streams and everything else are refused");
+        }
+
+        String orderBySpec = buildOrderBySpec(method);
+
+        AtomicUpdateSpec spec = ann != null
+                ? new AtomicUpdateSpec(condition, set, setOnInsert, inc, upsert, many, de.caluga.morphium.query.ReturnDocument.valueOf(returns), orderBySpec, paramMapSpec.toString())
+                : DerivedUpdate.derive(method.name(), paramMapSpec.toString(), countForm, entityFields);
+        spec.validate(where, countForm ? AtomicUpdateSpec.Form.COUNT : AtomicUpdateSpec.Form.DOCUMENT, paramNames, entityFields);
+        String encoded = spec.encode();
+
+        String[] paramTypeNames = new String[method.parametersCount()];
+
+        for (int i = 0; i < method.parametersCount(); i++) {
+            paramTypeNames[i] = toDescriptorName(method.parameterType(i));
+        }
+
+        try (MethodCreator mc = cc.getMethodCreator(MethodDescriptor.ofMethod(cc.getClassName(), method.name(), toDescriptorName(returnType), paramTypeNames))) {
+            mc.setModifiers(Modifier.PUBLIC);
+            ResultHandle argsArray = mc.newArray(Object.class, mc.load(method.parametersCount()));
+
+            for (int i = 0; i < method.parametersCount(); i++) {
+                ResultHandle param = mc.getMethodParam(i);
+                Type paramType = method.parameterType(i);
+
+                if (paramType.kind() == Type.Kind.PRIMITIVE) {
+                    param = boxPrimitive(mc, param, paramType.asPrimitiveType());
+                }
+
+                mc.writeArrayValue(argsArray, i, param);
+            }
+
+            String bridge = returnsBoolean ? "executeAtomicBoolean" : returnsInt ? "executeAtomicInt" : countForm ? "executeAtomicCount" : returnsOptional ? "executeAtomicOptional" : "executeAtomicDocument";
+            Class<?> bridgeReturn = returnsBoolean ? boolean.class : returnsInt ? int.class : countForm ? long.class : returnsOptional ? java.util.Optional.class : Object.class;
+            ResultHandle result = mc.invokeStaticMethod(
+                    MethodDescriptor.ofMethod(JdqlMethodBridge.class, bridge, bridgeReturn, AbstractMorphiumRepository.class, String.class, Object[].class),
+                    repository(mc, entityClassName), mc.load(encoded), argsArray);
+
+            if (returnsVoid) {
+                mc.returnVoid();
+            } else {
+                mc.returnValue(result);
+            }
+        }
+
+        log.infof("Generated @AtomicUpdate method: %s (%s form)", where, countForm ? "count" : "find-and-modify");
+    }
+
+    /** the assignments of one attribute of {@code @AtomicUpdate} as {@code field=:param} / {@code field=literal}; {@link AtomicUpdateSpec#validate} checks them */
+    private List<String> atomicAssignments(AnnotationInstance ann, String attribute, String where) {
+        List<String> result = new ArrayList<>();
+
+        if (ann.value(attribute) == null) {
+            return result;
+        }
+
+        for (AnnotationInstance assign : ann.value(attribute).asNestedArray()) {
+            String param = assign.value("param") != null ? assign.value("param").asString() : "";
+            String value = assign.value("value") != null ? assign.value("value").asString() : "";
+
+            try {
+                result.add(AtomicUpdateSpec.assignment(assign.value("field").asString(), param, value));
+            } catch (IllegalArgumentException e) {
+                throw new IllegalStateException("@AtomicUpdate on " + where + ": " + attribute + ": " + e.getMessage(), e);
+            }
+        }
+
+        return result;
+    }
+
+    /**
+     * Generates a {@code @Query("DELETE FROM Entity [WHERE ...]")} (MOR-017) or {@code @Query("UPDATE Entity SET ... [WHERE ...]")} (MOR-018) method:
+     * one server-side command through {@link JdqlMethodBridge#executeJdqlDelete} or {@link JdqlMethodBridge#executeJdqlUpdate}. The return type is
+     * {@code void}, {@code int} or {@code long} (the number of deleted or matched documents, as Jakarta Data prescribes for {@code @Query} update and delete
+     * statements); anything else, a special parameter (Sort, Order, PageRequest, Limit), an entity name that is not the one of the repository and, for an
+     * UPDATE, a SET item that cannot be one update command fail the build.
+     */
+    private void generateJdqlWriteMethod(ClassCreator cc, MethodInfo method, String entityClassName, String jdql, boolean update) {
+        String statementKind = update ? "UPDATE" : "DELETE";
+        String where = method.declaringClass().name() + "." + method.name();
+        Type returnType = method.returnType();
+        boolean returnsVoid = returnType.kind() == Type.Kind.VOID;
+        boolean returnsInt = returnType.kind() == Type.Kind.PRIMITIVE && returnType.asPrimitiveType().primitive() == PrimitiveType.Primitive.INT;
+        boolean returnsLong = returnType.kind() == Type.Kind.PRIMITIVE && returnType.asPrimitiveType().primitive() == PrimitiveType.Primitive.LONG;
+        boolean returnsBoolean = returnType.kind() == Type.Kind.PRIMITIVE && returnType.asPrimitiveType().primitive() == PrimitiveType.Primitive.BOOLEAN;
+
+        if (!returnsVoid && !returnsInt && !returnsLong && !returnsBoolean) {
+            throw new IllegalStateException("@Query on " + where + ": a " + statementKind + " statement returns void, int, long (the number of "
+                    + (update ? "matched" : "deleted") + " documents) or boolean (at least one), not " + returnType + ": \"" + jdql + "\"");
+        }
+
+        String entityName;
+        String whereClause;
+
+        if (update) {
+            JdqlUpdate.Statement statement;
+
+            try {
+                statement = JdqlUpdate.parse(jdql);
+            } catch (IllegalArgumentException e) {
+                throw new IllegalStateException("@Query on " + where + ": " + e.getMessage(), e);
+            }
+
+            entityName = statement.entityName();
+            whereClause = statement.where();
+        } else {
+            entityName = JdqlDelete.entityName(jdql);
+            whereClause = JdqlDelete.whereClause(jdql);
+        }
+
+        String simpleName = entityClassName.substring(Math.max(entityClassName.lastIndexOf('.'), entityClassName.lastIndexOf('$')) + 1);
+
+        if (entityName != null && !entityName.equals(simpleName)) {
+            throw new IllegalStateException("@Query on " + where + (update ? " updates " : " deletes from ") + entityName + ", but the repository is for " + simpleName + ": \"" + jdql + "\"");
+        }
+
+        if (whereClause.toUpperCase(java.util.Locale.ROOT).matches(".*\\b(ORDER BY|GROUP BY|HAVING)\\b.*")) {
+            throw new IllegalStateException("@Query on " + where + ": a " + statementKind + " statement has no ORDER BY, GROUP BY or HAVING: \"" + jdql + "\"");
+        }
+
+        try {
+            String operandProblem = JdqlOperands.check(whereClause);
+
+            if (operandProblem != null) {
+                throw new IllegalStateException("@Query on " + where + ": the " + statementKind + " statement is not valid JDQL: " + operandProblem + ": \"" + jdql + "\"");
+            }
+        } catch (IllegalArgumentException e) {
+            throw new IllegalStateException("@Query on " + where + ": the " + statementKind + " statement is not valid JDQL: " + e.getMessage(), e);
+        }
+
+        StringBuilder paramMapSpec = new StringBuilder();
+        List<MethodParameterInfo> params = method.parameters();
+
+        for (int i = 0; i < method.parametersCount(); i++) {
+            DotName paramTypeName = method.parameterType(i).name();
+
+            if (isSortParameter(method.parameterType(i)) || paramTypeName.equals(ORDER_TYPE) || paramTypeName.equals(PAGE_REQUEST_TYPE) || paramTypeName.equals(LIMIT_TYPE)) {
+                throw new IllegalStateException("@Query on " + where + ": a " + statementKind + " statement takes no Sort, Order, PageRequest or Limit parameter");
+            }
+
+            AnnotationInstance paramAnn = params.get(i).annotation(PARAM_ANNOTATION);
+            String paramName = paramAnn != null ? paramAnn.value().asString() : params.get(i).name();
+
+            if (paramName != null) {
+                if (paramMapSpec.length() > 0) {
+                    paramMapSpec.append(",");
+                }
+
+                paramMapSpec.append(paramName).append(":").append(i);
+            }
+        }
+
+        String[] paramTypeNames = new String[method.parametersCount()];
+
+        for (int i = 0; i < method.parametersCount(); i++) {
+            paramTypeNames[i] = toDescriptorName(method.parameterType(i));
+        }
+
+        try (MethodCreator mc = cc.getMethodCreator(MethodDescriptor.ofMethod(cc.getClassName(), method.name(), toDescriptorName(returnType), paramTypeNames))) {
+            mc.setModifiers(Modifier.PUBLIC);
+            ResultHandle argsArray = mc.newArray(Object.class, mc.load(method.parametersCount()));
+
+            for (int i = 0; i < method.parametersCount(); i++) {
+                ResultHandle param = mc.getMethodParam(i);
+                Type paramType = method.parameterType(i);
+
+                if (paramType.kind() == Type.Kind.PRIMITIVE) {
+                    param = boxPrimitive(mc, param, paramType.asPrimitiveType());
+                }
+
+                mc.writeArrayValue(argsArray, i, param);
+            }
+
+            ResultHandle count = mc.invokeStaticMethod(
+                    MethodDescriptor.ofMethod(JdqlMethodBridge.class, update ? "executeJdqlUpdate" : "executeJdqlDelete", long.class,
+                            AbstractMorphiumRepository.class, String.class, String.class, Object[].class),
+                    repository(mc, entityClassName), mc.load(jdql), mc.load(paramMapSpec.toString()), argsArray);
+
+            if (returnsVoid) {
+                mc.returnVoid();
+            } else if (returnsInt) {
+                mc.returnValue(mc.invokeStaticMethod(MethodDescriptor.ofMethod(Math.class, "toIntExact", int.class, long.class), count));
+            } else if (returnsBoolean) {
+                mc.returnValue(mc.invokeStaticMethod(MethodDescriptor.ofMethod(JdqlMethodBridge.class, "atLeastOne", boolean.class, long.class), count));
+            } else {
+                mc.returnValue(count);
+            }
+        }
+
+        log.infof("Generated @Query %s method: %s → JDQL: %s", statementKind, where, jdql);
+    }
+
+    /**
      * Validates that a {@code @Query} annotation value uses JDQL syntax with named parameters
-     * ({@code :paramName}), not MongoDB JSON syntax or JPA-style positional parameters ({@code ?1}).
+     * ({@code :paramName}) or ordinal parameters ({@code ?1}), not MongoDB JSON syntax, and not both styles in one query.
      *
      * @throws IllegalStateException if the query uses unsupported syntax
      */
@@ -1872,13 +2113,27 @@ public class MorphiumDataProcessor {
                     + "Jakarta Data @Query requires JDQL syntax with named parameters (:paramName). "
                     + "Example: @Query(\"WHERE field = :param AND other >= :min\")");
         }
-        // Detect JPA-style positional parameters: ?1, ?2, etc.
-        if (trimmed.matches(".*\\?\\d+.*")) {
+        // Ordinal parameters (?1, ?2, ...) are supported (MOR-024), but not together with named ones
+        if (JdqlOrdinalParameters.mixesStyles(jdql)) {
             throw new IllegalStateException(
                     "@Query on " + method.declaringClass().name() + "." + method.name()
-                    + " uses positional parameters (?1, ?2, ...): \"" + jdql + "\". "
-                    + "Jakarta Data @Query requires named parameters (:paramName). "
-                    + "Example: @Query(\"WHERE field = :param\") with @Param(\"param\") on method parameters.");
+                    + " mixes named (:param) and ordinal (?1) parameters: \"" + jdql + "\". Use one style.");
+        }
+        int highest = JdqlOrdinalParameters.highest(jdql);
+        if (highest > 0) {
+            int queryParams = 0;
+            for (int i = 0; i < method.parametersCount(); i++) {
+                DotName type = method.parameterType(i).name();
+                if (!isSortParameter(method.parameterType(i)) && !type.equals(ORDER_TYPE) && !type.equals(PAGE_REQUEST_TYPE) && !type.equals(LIMIT_TYPE)) {
+                    queryParams++;
+                }
+            }
+            if (highest > queryParams) {
+                throw new IllegalStateException(
+                        "@Query on " + method.declaringClass().name() + "." + method.name()
+                        + " uses ?" + highest + " but the method has only " + queryParams
+                        + " query parameter(s) (Sort, Order, PageRequest and Limit are not counted): \"" + jdql + "\"");
+            }
         }
     }
 
@@ -1887,6 +2142,49 @@ public class MorphiumDataProcessor {
     // -----------------------------------------------------------------
 
     private record TypeParameters(DotName entityType, DotName idType) {}
+
+    /** the methods of the interface and of its custom super-interfaces */
+    private Collection<MethodInfo> allMethods(ClassInfo repoInterface, IndexView index) {
+        Map<String, MethodInfo> methodsBySignature = new LinkedHashMap<>();
+
+        for (MethodInfo m : repoInterface.methods()) {
+            methodsBySignature.put(methodSignatureKey(m), m);
+        }
+
+        Set<String> visitedInterfaces = new HashSet<>();
+        visitedInterfaces.add(repoInterface.name().toString());
+        collectInheritedCustomInterfaceMethods(repoInterface, index, visitedInterfaces, methodsBySignature);
+        return methodsBySignature.values();
+    }
+
+    /** MOR-077: entity and id type of a repository without type arguments, from its methods; null if no method names an entity */
+    private TypeParameters resolveFromMethods(ClassInfo repoClass, IndexView index) {
+        Collection<MethodInfo> methods = allMethods(repoClass, index);
+        DotName entity = JandexEntities.primaryFromLifecycle(methods, index);
+
+        if (entity == null) {
+            entity = JandexEntities.known(methods, null, index).values().stream().findFirst().map(DotName::createSimple).orElse(null);
+        }
+
+        if (entity == null) {
+            return null;
+        }
+
+        ClassInfo entityInfo = index.getClassByName(entity);
+        String idField = entityInfo == null ? null : findIdField(entityInfo, index);
+        DotName idType = DotName.createSimple("java.lang.Object");
+
+        for (ClassInfo c = entityInfo; c != null && idField != null; c = c.superName() == null ? null : index.getClassByName(c.superName())) {
+            FieldInfo f = c.field(idField);
+
+            if (f != null) {
+                idType = f.type().name();
+                break;
+            }
+        }
+
+        return new TypeParameters(entity, idType);
+    }
 
     private TypeParameters resolveEntityAndIdTypes(ClassInfo repoClass, IndexView index) {
         for (Type superInterface : repoClass.interfaceTypes()) {
@@ -2023,8 +2321,131 @@ public class MorphiumDataProcessor {
         return paramType.name().toString().equals(entityClassName);
     }
 
+    /** a {@code Sort} parameter, or a {@code Sort...} varargs parameter */
+    private boolean isSortParameter(Type type) {
+        return type.name().equals(SORT_TYPE)
+                || (type.kind() == Type.Kind.ARRAY && type.asArrayType().component().name().equals(SORT_TYPE));
+    }
+
+    /**
+     * The class of one result of a method: the type argument of a List, Stream, Optional, Page, CursoredPage or CompletionStage, the component of an array, or the type
+     * itself. Null for the entity itself, for primitives and for a type that cannot be told.
+     */
+    private static String resultElementClass(Type returnType, String entityClassName) {
+        Type type = returnType;
+
+        for (int depth = 0; depth < 3 && type != null; depth++) {
+            if (type.kind() == Type.Kind.PARAMETERIZED_TYPE) {
+                if (type.asParameterizedType().arguments().size() != 1) {
+                    return null;
+                }
+
+                type = type.asParameterizedType().arguments().get(0);
+            } else if (type.kind() == Type.Kind.ARRAY) {
+                type = type.asArrayType().constituent();
+            } else if (type.kind() == Type.Kind.CLASS) {
+                String name = type.name().toString();
+                return name.equals(entityClassName) ? null : name;
+            } else {
+                return null;
+            }
+        }
+
+        return null;
+    }
+
     private boolean isList(Type type) {
-        return type.name().toString().equals("java.util.List");
+        // an array of the entity is answered like a List and converted at the end (MOR-080)
+        return type.name().toString().equals("java.util.List") || type.kind() == Type.Kind.ARRAY;
+    }
+
+    /** the repository for the entity that a method works on: this one if it is the entity of the repository, otherwise a repository for the other entity (MOR-077) */
+    private ResultHandle repository(MethodCreator mc, String entityClassName) {
+        return mc.invokeVirtualMethod(MethodDescriptor.ofMethod(AbstractMorphiumRepository.class, "forEntity", AbstractMorphiumRepository.class, Class.class), mc.getThis(),
+                mc.loadClass(entityClassName));
+    }
+
+    /**
+     * Generates a lifecycle method: {@code @Insert}, {@code @Save}, {@code @Update}, or a {@code @Delete} that takes entities, under any name. The parameter is one entity, a list or collection,
+     * or an array or varargs; the result is nothing, the entity, a list or an array, or a boolean, int or long. {@link LifecycleBridge} does the work.
+     */
+    private void generateLifecycleMethod(ClassCreator cc, MethodInfo method) {
+        String where = method.declaringClass().name() + "." + method.name();
+
+        if (method.parametersCount() != 1) {
+            throw new IllegalStateException("Unsupported repository method " + where + "() -- a lifecycle method takes one parameter: an entity, entities or an array");
+        }
+
+        String kind = JandexEntities.lifecycleKind(method);
+        Type returnType = method.returnType();
+        Type parameter = method.parameterType(0);
+        boolean many = parameter.kind() == Type.Kind.ARRAY || isList(parameter) || parameter.name().toString().equals("java.util.Collection") || parameter.name().toString().equals("java.util.Set");
+        String shape = switch (returnType.kind()) {
+            case VOID -> "VOID";
+            case ARRAY -> "ARRAY";
+            case PRIMITIVE -> switch (returnType.asPrimitiveType().primitive()) {
+                case BOOLEAN -> "BOOLEAN";
+                case INT -> "INT";
+                case LONG -> "LONG";
+                default -> throw new IllegalStateException("Unsupported repository method " + where + "() -- a lifecycle method cannot return " + returnType);
+            };
+            default -> isList(returnType) || returnType.name().toString().equals("java.util.Collection") ? "LIST"
+                    : returnType.name().toString().equals("java.lang.Boolean") ? "BOOLEAN"
+                    : returnType.name().toString().equals("java.lang.Integer") ? "INT"
+                    : returnType.name().toString().equals("java.lang.Long") ? "LONG" : "ENTITY";
+        };
+
+        DotName parameterElement = JandexEntities.element(parameter);
+
+        if (shape.equals("ENTITY") && (many || returnType.kind() != Type.Kind.CLASS || !returnType.name().equals(parameterElement))) {
+            throw new IllegalStateException("Unsupported repository method " + where + "() -- a lifecycle method returns nothing, the entity (for one entity), a list or array of entities, or a boolean, "
+                    + "int or long; not " + returnType + (many ? " for several entities" : ""));
+        }
+
+        String[] paramTypeNames = new String[] {toDescriptorName(parameter)};
+
+        try (MethodCreator mc = cc.getMethodCreator(MethodDescriptor.ofMethod(cc.getClassName(), method.name(), toDescriptorName(returnType), paramTypeNames))) {
+            mc.setModifiers(Modifier.PUBLIC);
+            ResultHandle result = mc.invokeStaticMethod(
+                    MethodDescriptor.ofMethod(LifecycleBridge.class, "execute", Object.class, AbstractMorphiumRepository.class, String.class, Object.class, String.class),
+                    mc.getThis(), mc.load(kind), mc.getMethodParam(0), mc.load(shape));
+
+            if (returnType.kind() == Type.Kind.VOID) {
+                mc.returnVoid();
+            } else {
+                if (returnType.kind() == Type.Kind.PRIMITIVE) {
+                    result = unboxPrimitive(mc, result, returnType.asPrimitiveType());
+                }
+
+                mc.returnValue(adaptArrayResult(mc, result, returnType));
+            }
+        }
+
+        log.infof("Generated @%s method: %s", kind.charAt(0) + kind.substring(1).toLowerCase(Locale.ROOT), where);
+    }
+
+    /** {@code ResultShapes.toArray} for a method that returns an array; the result unchanged for every other return type */
+    private ResultHandle adaptArrayResult(MethodCreator mc, ResultHandle result, Type returnType) {
+        if (returnType.kind() != Type.Kind.ARRAY) {
+            return result;
+        }
+
+        Type componentType = returnType.asArrayType().component();
+        // Class.forName cannot load "int", so a primitive component is loaded by its class constant
+        ResultHandle componentClass = componentType.kind() == Type.Kind.PRIMITIVE
+                ? mc.loadClass(switch (componentType.asPrimitiveType().primitive()) {
+                    case BOOLEAN -> boolean.class;
+                    case BYTE -> byte.class;
+                    case SHORT -> short.class;
+                    case INT -> int.class;
+                    case LONG -> long.class;
+                    case FLOAT -> float.class;
+                    case DOUBLE -> double.class;
+                    case CHAR -> char.class;
+                })
+                : mc.loadClass(componentType.name().toString());
+        ResultHandle array = mc.invokeStaticMethod(MethodDescriptor.ofMethod(ResultShapes.class, "toArray", Object.class, Object.class, Class.class), result, componentClass);
+        return mc.checkCast(array, toDescriptorName(returnType));
     }
 
     private boolean isStream(Type type) {

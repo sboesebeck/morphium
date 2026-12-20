@@ -1,5 +1,8 @@
 # Quarkus Extension: CDI Integration for Morphium
 
+!!! success "Jakarta Data TCK: 73 of 73"
+    The repositories of this module run on `morphium-jakarta-data`, which passes all 73 tests of the standalone Jakarta Data 1.0 TCK suite (from 7.0) — see [Conformance](jakarta-data.md#conformance-jakarta-data-tck).
+
 `quarkus-morphium` is an **optional Morphium module** that integrates Morphium into
 [Quarkus](https://quarkus.io) applications via a CDI producer, type-safe
 `@ConfigMapping` configuration, declarative transactions, health checks, Dev Services,
@@ -18,7 +21,7 @@ reflection, no dynamic proxies.
 
 - **CDI producer** — `@Inject Morphium morphium;` anywhere in a Quarkus bean, backed by
   a single, application-scoped `Morphium` instance configured from
-  `application.properties`.
+  `application.properties`; more databases are [named instances](#named-instances).
 - **Type-safe configuration** — every setting lives under `quarkus.morphium.*` as a
   `@ConfigMapping`, validated at build time instead of failing at runtime on a typo.
 - **Declarative transactions** — `@MorphiumTransactional` on a CDI bean method wraps
@@ -36,6 +39,10 @@ reflection, no dynamic proxies.
 - **Health checks** — MicroProfile liveness (`/q/health/live`), readiness
   (`/q/health/ready`, with connection-pool metadata), and startup (`/q/health/started`)
   probes registered automatically via SmallRye Health.
+- **Micrometer metrics** — connection pool, cache and write-buffer gauges and counters
+  (`morphium.driver.*`, `morphium.cache.*`, `morphium.write_buffer.*`) and a timer for the
+  update operations (`morphium.operations.duration`). Active when Micrometer is on the
+  application's classpath; see [Metrics](#metrics).
 - **Dev Services** — a MongoDB container (optionally as a single-node replica set, so
   transactions and change streams work out of the box) starts automatically in dev and
   test mode when no explicit `quarkus.morphium.hosts` is configured — no Docker Compose,
@@ -47,7 +54,9 @@ reflection, no dynamic proxies.
   manual `reflect-config.json`.
 - **`MorphiumId` JSON serialization** — entities with `@Id MorphiumId id` serialize to
   a plain 24-character hex string over REST (both Jackson and JSON-B), and parse back
-  from one — no serializer to write by hand.
+  from one — no serializer to write by hand. The Jackson side is a `JsonMapperBuilderCustomizer`, so it applies to the Jackson 3 `JsonMapper` of Quarkus 4 only: a
+  Jackson 2 `ObjectMapper` that a library builds for itself in the same application writes `MorphiumId` as the `{pid, counter, ...}` structure again; register the
+  module there yourself.
 - **Migration runner** — a lightweight, MongoDB-backed schema/data migration mechanism
   (`quarkus.morphium.migration.*`) with a distributed lock, so multiple application
   instances don't race to apply the same migration.
@@ -67,6 +76,27 @@ with Morphium core; there is no separate version line to track. Building the rea
 (`mvn -pl quarkus-morphium -am verify`) builds this extension against the exact Morphium
 core version in the same build.
 
+### The SCRAM library: `scram-client` 3.3 or newer
+
+Morphium authenticates with SCRAM through `com.ongres.scram:scram-client` and manages version 3.4 (it fixes
+CVE-2025-59432, a timing attack, in 3.2, and CVE-2026-53712, a downgrade of channel binding, in 3.3). The BOM of the application wins over the
+version of a library: the Quarkus 4.0.1 platform BOM manages 3.3, which has both fixes, so an application on Quarkus 4 needs no pin. If your application pins an older version, or overrides the BOM, set the version in the `dependencyManagement` of the application (it wins over the imported Quarkus BOM):
+
+```xml
+<dependencyManagement>
+  <dependencies>
+    <dependency>
+      <groupId>com.ongres.scram</groupId>
+      <artifactId>scram-client</artifactId>
+      <version>3.4</version>
+    </dependency>
+  </dependencies>
+</dependencyManagement>
+```
+
+Morphium itself is not affected by CVE-2026-53712, because it authenticates with `ChannelBindingPolicy.DISABLE`, but a dependency scanner
+reports the old version. The tests of this repository and the [Quarkus Morphium Showcase](https://morphium.kopp-cloud.de/) run on 3.4.
+
 ## Configuration Reference
 
 All properties live under `quarkus.morphium.*`. This is not the complete list — see the
@@ -76,22 +106,23 @@ property — but covers the most commonly used ones, each verified directly agai
 
 | Property | Default | Description | Source |
 |---|---|---|---|
-| `quarkus.morphium.hosts` | `localhost:27017` | Comma-separated `host:port` list | `MorphiumRuntimeConfig.java:52` |
-| `quarkus.morphium.database` | *(required)* | MongoDB database name | `MorphiumRuntimeConfig.java:55` |
-| `quarkus.morphium.username` / `.password` | -- | Optional credentials | `MorphiumRuntimeConfig.java:58,61` |
-| `quarkus.morphium.auth-database` | `admin` | Authentication database | `MorphiumRuntimeConfig.java:65` |
-| `quarkus.morphium.read-preference` | `primary` | Read preference | `MorphiumRuntimeConfig.java:73` |
-| `quarkus.morphium.index-check` | `create-on-startup` | Index management strategy (`create-on-startup`, `warn-on-startup`, `create-on-write-new-col`, `no-check`) | `MorphiumRuntimeConfig.java:92` |
-| `quarkus.morphium.max-connections` | `250` | Connection pool size | `MorphiumRuntimeConfig.java:108` |
-| `quarkus.morphium.max-wait-time` | `2000` | Max wait time (ms) for a pooled connection | `MorphiumRuntimeConfig.java:118` |
-| `quarkus.morphium.default-query-timeout-ms` | `0` (disabled) | Server-side `maxTimeMS` applied to queries without an explicit per-query timeout | `MorphiumRuntimeConfig.java:133` |
-| `quarkus.morphium.atlas-url` | -- | MongoDB Atlas SRV connection string (overrides `hosts`) | `MorphiumRuntimeConfig.java:139` |
-| `quarkus.morphium.driver-name` | `PooledDriver` | `PooledDriver` (production) or `InMemDriver` (tests, no MongoDB needed) | `MorphiumRuntimeConfig.java:146` |
-| `quarkus.morphium.replica-set-name` | -- | MongoDB replica set name (required for transactions) | `MorphiumRuntimeConfig.java:153` |
-| `quarkus.morphium.connect-retries` | `5` | Connection attempts before giving up | `MorphiumRuntimeConfig.java:162` |
+| `quarkus.morphium.hosts` | `localhost:27017` | Comma-separated `host:port` list | `MorphiumConnectionConfig.java:35` |
+| `quarkus.morphium.database` | *(required)* | MongoDB database name | `MorphiumConnectionConfig.java:38` |
+| `quarkus.morphium.username` / `.password` | -- | Optional credentials | `MorphiumConnectionConfig.java:41,44` |
+| `quarkus.morphium.auth-database` | `admin` | Authentication database | `MorphiumConnectionConfig.java:48` |
+| `quarkus.morphium.read-preference` | `primary` | Read preference | `MorphiumConnectionConfig.java:56` |
+| `quarkus.morphium.index-check` | `create-on-startup` | Index management strategy (`create-on-startup`, `warn-on-startup`, `create-on-write-new-col`, `no-check`) | `MorphiumConnectionConfig.java:75` |
+| `quarkus.morphium.max-connections` | `250` | Connection pool size | `MorphiumConnectionConfig.java:91` |
+| `quarkus.morphium.max-wait-time` | `2000` | Max wait time (ms) for a pooled connection | `MorphiumConnectionConfig.java:101` |
+| `quarkus.morphium.default-query-timeout-ms` | `0` (disabled) | Server-side `maxTimeMS` applied to queries without an explicit per-query timeout | `MorphiumConnectionConfig.java:116` |
+| `quarkus.morphium.atlas-url` | -- | MongoDB Atlas SRV connection string (overrides `hosts`) | `MorphiumConnectionConfig.java:122` |
+| `quarkus.morphium.driver-name` | `PooledDriver` | `PooledDriver` (production) or `InMemDriver` (tests, no MongoDB needed) | `MorphiumConnectionConfig.java:129` |
+| `quarkus.morphium.replica-set-name` | -- | MongoDB replica set name (required for transactions) | `MorphiumConnectionConfig.java:136` |
+| `quarkus.morphium.connect-retries` | `5` | Connection attempts before giving up | `MorphiumConnectionConfig.java:145` |
 | `quarkus.morphium.cache.read-cache-enabled` | `true` | Enable query result cache | `CacheConfig.java:31` |
 | `quarkus.morphium.cache.global-valid-time` | `60000` | Cache TTL in milliseconds | `CacheConfig.java:27` |
-| `quarkus.morphium.use-bson-date-for-java-time` | -- | Store `Instant`, `LocalDate`, `LocalTime` and `LocalDateTime` as BSON `ISODate`. Unset leaves the previous per-type behaviour untouched. Mapper path only: maps you build yourself (raw driver commands, the update map of `findOneAndUpdate`) need `java.util.Date`, see [configuration reference](configuration-reference.md#usebsondateforjavatime-where-it-applies) | `MorphiumRuntimeConfig.java` |
+| `quarkus.morphium.use-bson-date-for-java-time` | -- | Store `Instant`, `LocalDate`, `LocalTime` and `LocalDateTime` as BSON `ISODate`. Unset leaves the previous per-type behaviour untouched. Mapper path only: maps you build yourself (raw driver commands, the update map of `findOneAndUpdate`) need `java.util.Date`, see [configuration reference](configuration-reference.md#usebsondateforjavatime-where-it-applies) | `MorphiumConnectionConfig.java` |
+| `quarkus.morphium.enum-type` | `STRING` | How an enum is stored in a field without `@Enumerated`: `STRING` (name) or `ORDINAL` (position, sorts in the order of the constants). See [Enums](configuration-reference.md#enums) | `MorphiumConnectionConfig.java` |
 | `quarkus.morphium.local-date-time.use-bson-date` | `true` | *Deprecated* (removal: 7.0), use `use-bson-date-for-java-time`; reaches `LocalDateTime` only | `LocalDateTimeConfig.java` |
 | `quarkus.morphium.ssl.enabled` | `false` | Enable TLS | `SslConfig.java:48` |
 | `quarkus.morphium.ssl.auth-mechanism` | -- | `MONGODB-X509` for client-certificate auth | `SslConfig.java:59` |
@@ -103,11 +134,84 @@ property — but covers the most commonly used ones, each verified directly agai
 | `quarkus.morphium.devservices.image-name` | `mongo:8` | Docker image for Dev Services | `MorphiumDevServicesBuildTimeConfig.java:52` |
 | `quarkus.morphium.devservices.database-name` | `morphium-dev` | Database name injected by Dev Services | `MorphiumDevServicesBuildTimeConfig.java:59` |
 | `quarkus.morphium.devservices.replica-set` | `true` | Start MongoDB as a single-node replica set (enables transactions) | `MorphiumDevServicesBuildTimeConfig.java:72` |
+| `quarkus.morphium.messaging.queue-name` / `.window-size` / `.poll-pause` / `.multithreaded` / `.use-change-stream` / `.sender-id` / `.auto-answer` | Morphium's defaults | Settings of the injected `MorphiumMessaging`, see [Messaging](#messaging) | `MorphiumMessagingConfig.java` |
 | `quarkus.morphium.health.enabled` | `true` | Enable liveness/readiness/startup health checks | `MorphiumHealthBuildTimeConfig.java:41` |
+| `quarkus.morphium.observability.enabled` | `true` | Register the Micrometer meters (only effective when Micrometer is on the classpath) | `MorphiumObservabilityConfig.java` |
+| `quarkus.morphium.observability.include-storage-listener-metrics` | `true` | Time the update operations (`morphium.operations.duration`); adds a storage listener to the Morphium instance | `MorphiumObservabilityConfig.java` |
 | `quarkus.morphium.migration.migrate-at-start` | `false` | Run pending migrations automatically on startup | `MorphiumMigrationConfig.java:40` |
 | `quarkus.morphium.migration.change-log-collection` | `morphiumChangeLog` | Collection tracking executed migrations | `MorphiumMigrationConfig.java:44` |
 | `quarkus.morphium.migration.lock-collection` | `morphiumMigrationLock` | Collection used for the distributed migration lock | `MorphiumMigrationConfig.java:48` |
 | `quarkus.morphium.migration.lock-ttl-seconds` | `60` | Migration-lock TTL in seconds | `MorphiumMigrationConfig.java:56` |
+
+## Named instances
+
+A second (third, ...) database needs no second application: configure it under `quarkus.morphium.named."name".*` and inject it with the `@MorphiumInstance("name")` qualifier (MOR-032).
+
+```properties
+quarkus.morphium.database=orders
+quarkus.morphium.hosts=mongo-a:27017
+
+quarkus.morphium.named."analytics".database=analytics
+quarkus.morphium.named."analytics".hosts=mongo-b:27017,mongo-c:27017
+quarkus.morphium.named."analytics".username=reader
+quarkus.morphium.named."analytics".password=...
+```
+
+```java
+@Inject Morphium orders;                                   // the default instance, as before
+@Inject @MorphiumInstance("analytics") Morphium analytics; // quarkus.morphium.named."analytics".*
+```
+
+A named instance takes the same settings as the default one (`hosts`, `database`, credentials, `driver-name`, `max-connections`, `cache.*`, `ssl.*`, `index-check`, ...), each with the
+same default. The names are read from the configuration keys at **build time**, because a qualifier needs a bean per name; the values can still change at run time, but a name cannot
+be added then. An instance is created on first use and closed on shutdown. The entities of the application are known to every instance (with `index-check=create-on-startup` the
+indexes of all entities are created in each database; set `no-check` for an instance that holds few of them). What belongs to the default instance only: migrations, Dev Services,
+Micrometer metrics, the Dev UI card and `@MorphiumTransactional`. The readiness check "Morphium named instances readiness check" covers every named instance.
+
+## Messaging
+
+Morphium's MongoDB-backed message queue is a CDI bean as well (MOR-033): inject `MorphiumMessaging`, or let a bean listen to a topic.
+
+```java
+@Inject MorphiumMessaging messaging;                      // on the default Morphium instance, created on first use
+
+messaging.sendMessage(new Msg("orders", "created", "4711"));
+
+@ApplicationScoped
+@MorphiumMessageListener(topic = "orders")                // topic = {"a", "b"} for several
+public class OrderListener implements MessageListener<Msg> {
+    @Override
+    public Msg onMessage(MorphiumMessaging messaging, Msg m) {
+        ...;
+        return null;                                      // or an answer
+    }
+}
+```
+
+The messaging is created from the default `Morphium` instance, started, given the beans that carry `@MorphiumMessageListener` (they keep their scope and are not removed as unused) and terminated when
+the application stops. A bean with the annotation makes the extension create the messaging at startup, so its messages are processed without anybody injecting the messaging. Settings, all
+optional and left to Morphium's own defaults when not set: `quarkus.morphium.messaging.queue-name`, `.window-size`, `.poll-pause` (ms), `.multithreaded`, `.use-change-stream`, `.sender-id`, `.auto-answer`.
+A message that the sender sends to itself is not delivered to its own listeners; use `sendMessageToSelf` for that. Messaging of named instances is not wired; create it from the injected
+instance with `analytics.createMessaging()`.
+
+## Metrics
+
+With Micrometer on the classpath (for example `quarkus-micrometer-registry-prometheus`) the extension
+registers these meters, all tagged with `database`:
+
+| Meter | Type | Meaning |
+|---|---|---|
+| `morphium.driver.connections.pool`, `.in_use` | gauge | connections in the pool / borrowed |
+| `morphium.driver.connections.borrowed`, `.released` | counter | cumulative |
+| `morphium.driver.threads.waiting` | gauge | threads waiting for a connection |
+| `morphium.driver.errors`, `.failovers` | counter | cumulative |
+| `morphium.cache.hit_ratio`, `.entries`, `morphium.write_buffer.entries` | gauge | cache and write buffer |
+| `morphium.operations.duration` | timer | update operations; tags `operation=update`, `update_type` (`set`, `inc`, `push`, ...) and `entity` |
+
+The timer covers every update that fires the storage-listener events: the writer path (`Query.set`, `inc`, `push`, `pull`, ..., the bulk
+context), the update builder (`Query.modify()`) and `findOneAndUpdate(Map)`, `updateOne` and `updateMany`. The `update_type` is the operator of the call
+(`set`, `inc`, `push`, ...), `custom` for an update with several operators. A write that fails is not timed, because no event follows it. A write that a
+buffered writer flushes on another thread is not timed either.
 
 ## Quick Example
 
@@ -160,6 +264,33 @@ quarkus.morphium.database=my-app-db
 `InMemDriver` is Morphium's in-memory MongoDB emulation — `@QuarkusTest` classes run
 against it with no container and no external MongoDB, exactly like the core Morphium
 test suite.
+
+## Testing against a real MongoDB
+
+The module `quarkus-morphium-testing` (test scope) has the helpers for application tests:
+
+```java
+@QuarkusTest
+@TestProfile(MongoMorphiumTestProfile.class)      // a real MongoDB, see below
+@ExtendWith(ResetMorphiumExtension.class)          // an empty database before each test
+class OrderServiceTest {
+    @Inject Morphium morphium;
+
+    @Test
+    void cancelsAnOrder() {
+        MorphiumTestSupport.load(morphium, order("o1"), order("o2"));   // fixtures, stored like the application stores
+        ...
+    }
+}
+```
+
+- `MongoMorphiumTestProfile` runs the test with the pooled driver against a MongoDB container that Dev Services starts. With
+  `MORPHIUM_TEST_HOSTS=host:27017` (environment variable or system property) it uses that server instead. The tests use their
+  own database (`morphium-test`, override `database()` in a subclass); a subclass can also ask for a replica set (`replicaSet()`),
+  which transactions need. `InMemMorphiumTestProfile` stays the choice for tests without a server.
+- `MorphiumTestSupport.reset(morphium)` removes the documents of all collections of the database and clears the cache. It deletes
+  instead of dropping, so the collections keep their indexes. `ResetMorphiumExtension` calls it before each test.
+- `MorphiumTestSupport.load(morphium, entities...)` stores the entities with `Morphium.store`.
 
 ## Full Documentation
 

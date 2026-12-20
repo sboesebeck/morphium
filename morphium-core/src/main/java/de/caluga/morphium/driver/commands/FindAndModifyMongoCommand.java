@@ -22,6 +22,8 @@ public class FindAndModifyMongoCommand extends WriteMongoCommand<FindAndModifyMo
     private Map<String, Object> collation;
     private Object hint;
     private Map<String, Object> let;
+    private List<Map<String, Object>> arrayFilters;
+    private Integer maxTimeMS;
 
     public FindAndModifyMongoCommand(MongoConnection d) {
         super(d);
@@ -108,6 +110,26 @@ public class FindAndModifyMongoCommand extends WriteMongoCommand<FindAndModifyMo
         return this;
     }
 
+    public List<Map<String, Object>> getArrayFilters() {
+        return arrayFilters;
+    }
+
+    /** the {@code arrayFilters} of the update, for {@code $[<identifier>]} paths; findAndModify supports them since MongoDB 3.6 */
+    public FindAndModifyMongoCommand setArrayFilters(List<Map<String, Object>> arrayFilters) {
+        this.arrayFilters = arrayFilters;
+        return this;
+    }
+
+    public Integer getMaxTimeMS() {
+        return maxTimeMS;
+    }
+
+    /** the server aborts the command after this many milliseconds (the InMemoryDriver ignores it) */
+    public FindAndModifyMongoCommand setMaxTimeMS(Integer maxTimeMS) {
+        this.maxTimeMS = maxTimeMS;
+        return this;
+    }
+
     public Map<String, Object> getCollation() {
         return collation;
     }
@@ -153,13 +175,28 @@ public class FindAndModifyMongoCommand extends WriteMongoCommand<FindAndModifyMo
 
     }
 
+    /**
+     * Runs the command and returns the matched or modified document ({@code value} of the reply), {@code null} if there is none. Use
+     * {@link #executeReply()} for the {@code lastErrorObject}, which tells whether an existing document was updated or one was inserted.
+     */
     @Override
     public Map<String, Object> execute() throws MorphiumDriverException {
+        @SuppressWarnings("unchecked")
+        Map<String, Object> value = (Map<String, Object>) executeReply().get("value");
+        return value;
+    }
+
+    /**
+     * Runs the command and returns the whole reply: {@code value} (the document, or {@code null}) and {@code lastErrorObject} with {@code updatedExisting},
+     * {@code n} and, if the upsert inserted a document, {@code upserted} (its {@code _id}). A {@code writeErrors} entry in the reply is thrown as in
+     * {@link #execute()}.
+     */
+    public Map<String, Object> executeReply() throws MorphiumDriverException {
         var writeResult = super.execute();
         if (writeResult.containsKey("writeErrors")) {
             @SuppressWarnings("unchecked")
             List<Map<String, Object>> writeErrors = (List<Map<String, Object>>) writeResult.get("writeErrors");
-            int success = (int) writeResult.get("n");
+            int success = writeResult.get("n") instanceof Number n ? n.intValue() : 0;
             StringBuilder msg = new StringBuilder();
             msg.append("Failed to write: ").append(writeErrors.size()).append(" - succeeded: ").append(success);
             for (Map<String, Object> err : writeErrors) {
@@ -169,8 +206,6 @@ public class FindAndModifyMongoCommand extends WriteMongoCommand<FindAndModifyMo
             ex.setWriteErrors(writeErrors);
             throw ex;
         }
-        @SuppressWarnings("unchecked")
-        Map<String, Object> value = (Map<String, Object>) writeResult.get("value");
-        return value;
+        return writeResult;
     }
 }

@@ -8,7 +8,6 @@ import jakarta.data.Limit;
 import jakarta.data.Order;
 import jakarta.data.Sort;
 import jakarta.data.page.PageRequest;
-import jakarta.data.page.impl.CursoredPageRecord;
 
 import java.lang.reflect.Constructor;
 import java.lang.reflect.RecordComponent;
@@ -62,6 +61,285 @@ public final class JdqlMethodBridge {
      * @param resultRecordClass  FQCN of a Java Record for GROUP BY result mapping, null otherwise
      * @return the query result
      */
+    /**
+     * Executes a {@code DELETE FROM Entity [WHERE ...]} statement (MOR-017) as one server-side delete and returns the number of removed documents. The
+     * conditions are the ones of a query, named or ordinal parameters alike. The entity name has to be the simple name of the entity of the repository.
+     * Like the derived {@code deleteBy}, the delete runs no lifecycle callbacks of the entities ({@code @PreRemove}, {@code @PostRemove}: there is no instance);
+     * the storage listeners get {@code preRemove(Query)} and {@code postRemove(Query)}.
+     *
+     * @param paramMapSpec encoded param name-to-index mapping, see {@link #executeJdql}
+     * @return the number of removed documents
+     * @throws IllegalArgumentException if the statement names another entity, has an ORDER BY, GROUP BY or HAVING, or is not valid
+     */
+    @SuppressWarnings({"unchecked", "rawtypes"})
+    public static long executeJdqlDelete(AbstractMorphiumRepository<?, ?> repo, String jdql, String paramMapSpec, Object[] args) {
+        Morphium morphium = repo.getMorphium();
+        Class entityClass = repo.getMetadata().entityClass();
+        String entityName = JdqlDelete.entityName(jdql);
+
+        if (entityName != null && !entityName.equalsIgnoreCase(entityClass.getSimpleName())) {
+            throw new IllegalArgumentException("The statement \"" + jdql + "\" deletes from " + entityName + ", but the repository is for " + entityClass.getSimpleName());
+        }
+
+        String where = JdqlDelete.whereClause(jdql);
+
+        if (JdqlDelete.hasForbiddenClause(where)) {
+            throw new IllegalArgumentException("A DELETE statement has no ORDER BY, GROUP BY or HAVING: \"" + jdql + "\"");
+        }
+
+        if (JdqlOrdinalParameters.has(where)) {
+            if (JdqlOrdinalParameters.mixesStyles(where)) {
+                throw new IllegalArgumentException("The statement \"" + jdql + "\" mixes named and ordinal parameters; use one style");
+            }
+
+            paramMapSpec = JdqlOrdinalParameters.paramMapSpec(where, args.length, -1, -1, -1, -1);
+            where = JdqlOrdinalParameters.rewrite(where);
+        }
+
+        JdqlQuery query = JdqlParser.parse(where);
+        Map<String, Object> paramValues = buildParamMap(paramMapSpec, args);
+        Query mQuery = morphium.createQueryFor(entityClass);
+        applyConditions(mQuery, query, paramValues, morphium, entityClass);
+        Map<String, Object> result = mQuery.delete();
+        Object n = result == null ? null : result.get("n");
+        return n instanceof Number num ? num.longValue() : 0L;
+    }
+
+    /**
+     * Executes an {@code UPDATE Entity SET ... [WHERE ...]} statement (MOR-018) as ONE {@code update} command, built with the update builder
+     * ({@link Query#modify()}), so field names are translated and values are marshalled like in the rest of the update path, and a {@code @Version} field
+     * is incremented. See {@link JdqlUpdate} for the SET items that map to a single command.
+     *
+     * @param paramMapSpec encoded param name-to-index mapping, see {@link #executeJdql}
+     * @return the number of MATCHED documents (not the number of modified ones)
+     * @throws IllegalArgumentException if the statement names another entity, has an ORDER BY, GROUP BY or HAVING, an item that is not one update command, or a
+     *                                  parameter without an argument or of the wrong type
+     */
+    @SuppressWarnings({"unchecked", "rawtypes"})
+    public static long executeJdqlUpdate(AbstractMorphiumRepository<?, ?> repo, String jdql, String paramMapSpec, Object[] args) {
+        Morphium morphium = repo.getMorphium();
+        Class entityClass = repo.getMetadata().entityClass();
+
+        if (JdqlOrdinalParameters.has(jdql)) {
+            if (JdqlOrdinalParameters.mixesStyles(jdql)) {
+                throw new IllegalArgumentException("The statement \"" + jdql + "\" mixes named and ordinal parameters; use one style");
+            }
+
+            paramMapSpec = JdqlOrdinalParameters.paramMapSpec(jdql, args.length, -1, -1, -1, -1);
+            jdql = JdqlOrdinalParameters.rewrite(jdql);
+        }
+
+        JdqlUpdate.Statement statement = JdqlUpdate.parse(jdql);
+
+        if (statement.entityName() != null && !statement.entityName().equalsIgnoreCase(entityClass.getSimpleName())) {
+            throw new IllegalArgumentException("The statement \"" + jdql + "\" updates " + statement.entityName() + ", but the repository is for " + entityClass.getSimpleName());
+        }
+
+        if (JdqlDelete.hasForbiddenClause(statement.where())) {
+            throw new IllegalArgumentException("An UPDATE statement has no ORDER BY, GROUP BY or HAVING: \"" + jdql + "\"");
+        }
+
+        Map<String, Object> paramValues = buildParamMap(paramMapSpec, args);
+        Query mQuery = morphium.createQueryFor(entityClass);
+        applyConditions(mQuery, JdqlParser.parse(statement.where()), paramValues, morphium, entityClass);
+        de.caluga.morphium.query.UpdateBuilder builder = mQuery.modify();
+
+        for (JdqlUpdate.Item item : statement.items()) {
+            switch (item.op()) {
+                case UNSET -> builder.unset(item.field());
+                case SET -> builder.set(item.field(), forField(morphium, entityClass, item.field(), updateValue(item, paramValues)));
+                case INC -> builder.inc(item.field(), updateNumber(item, paramValues, false));
+                case DEC -> builder.inc(item.field(), updateNumber(item, paramValues, true));
+                case MUL -> builder.mul(item.field(), updateNumber(item, paramValues, false));
+                case DIV -> builder.mul(item.field(), inverse(item, updateNumber(item, paramValues, false)));
+            }
+        }
+
+        return builder.updateMany().getMatchedCount();
+    }
+
+    /** a text for an enum field is the constant of that enum, which the update stores as the field says (MOR-093) */
+    private static Object forField(Morphium morphium, Class<?> entityClass, String fieldName, Object value) {
+        if (!(value instanceof String name)) {
+            return value;
+        }
+
+        Class<?> type = fieldType(morphium, entityClass, fieldName);
+        return type != null && type.isEnum() ? enumConstant(type, name) : value;
+    }
+
+    private static Object updateValue(JdqlUpdate.Item item, Map<String, Object> paramValues) {
+        if (item.value().startsWith(":")) {
+            String name = item.value().substring(1);
+
+            if (!paramValues.containsKey(name)) {
+                throw new IllegalArgumentException("No argument for the parameter :" + name + " of the SET item for " + item.field());
+            }
+
+            return paramValues.get(name);
+        }
+
+        return JdqlUpdate.literal(item.value());
+    }
+
+    /**
+     * The constant of an enum field for the name in a query: the enum itself, which the query then stores as the field says, name or ordinal (MOR-093). A name that is no constant stays the text:
+     * the query matches nothing, as it did.
+     */
+    @SuppressWarnings({"unchecked", "rawtypes"})
+    private static Object enumConstant(Class<?> enumType, String name) {
+        try {
+            return Enum.valueOf((Class<? extends Enum>) enumType, name);
+        } catch (IllegalArgumentException e) {
+            return name;
+        }
+    }
+
+    /** the result of a DELETE or UPDATE statement that returns {@code boolean}: whether at least one document was deleted or matched (MOR-077) */
+    public static boolean atLeastOne(long count) {
+        return count > 0;
+    }
+
+    /** the number to multiply by instead of dividing (MOR-077); a divisor of 0 is refused before anything is written */
+    private static Number inverse(JdqlUpdate.Item item, Number divisor) {
+        double d = divisor.doubleValue();
+
+        if (d == 0) {
+            throw new IllegalArgumentException("The SET item for " + item.field() + " divides by zero (" + item.value() + ")");
+        }
+
+        return 1.0 / d;
+    }
+
+    private static Number updateNumber(JdqlUpdate.Item item, Map<String, Object> paramValues, boolean negate) {
+        Object value = updateValue(item, paramValues);
+
+        if (!(value instanceof Number number)) {
+            throw new IllegalArgumentException("The SET item for " + item.field() + " needs a number, but " + item.value() + " is " + (value == null ? "null" : value.getClass().getName()));
+        }
+
+        if (!negate) {
+            return number;
+        }
+
+        if (number instanceof Integer i) {
+            return -i;
+        } else if (number instanceof Long l) {
+            return -l;
+        } else if (number instanceof Short sh) {
+            return -sh;
+        } else if (number instanceof Byte b) {
+            return -b;
+        } else if (number instanceof Float f) {
+            return -f;
+        } else if (number instanceof Double d) {
+            return -d;
+        }
+
+        return new java.math.BigDecimal(number.toString()).negate().doubleValue();
+    }
+
+    /**
+     * The count form of an {@link AtomicUpdate} (MOR-021): ONE {@code update} command, built with the update builder. The result is the number of documents that
+     * were matched or inserted by the upsert; a lost conditional upsert (duplicate key) is 0.
+     *
+     * @param encodedSpec the {@link AtomicUpdateSpec#encode() encoded} spec
+     */
+    @SuppressWarnings({"unchecked", "rawtypes"})
+    public static long executeAtomicCount(AbstractMorphiumRepository<?, ?> repo, String encodedSpec, Object[] args) {
+        AtomicUpdateSpec spec = AtomicUpdateSpec.decode(encodedSpec);
+        de.caluga.morphium.query.UpdateBuilder builder = atomicBuilder(repo, spec, args);
+
+        try {
+            de.caluga.morphium.query.UpdateResult result = spec.many() ? builder.updateMany() : builder.updateOne();
+            return result.getMatchedCount() + (result.getUpsertedId() != null ? 1 : 0);
+        } catch (de.caluga.morphium.driver.MorphiumDriverException e) {
+            if (spec.upsert() && e.isDuplicateKey()) {
+                return 0;
+            }
+
+            throw e;
+        }
+    }
+
+    /**
+     * The find-and-modify form of an {@link AtomicUpdate} (MOR-021): ONE {@code findAndModify} command. The result is the document as the spec says, or null if
+     * nothing matched, the conditional upsert was lost, or the upsert inserted and the state BEFORE was asked for.
+     *
+     * @param encodedSpec the {@link AtomicUpdateSpec#encode() encoded} spec
+     */
+    @SuppressWarnings({"unchecked", "rawtypes"})
+    public static Object executeAtomicDocument(AbstractMorphiumRepository<?, ?> repo, String encodedSpec, Object[] args) {
+        AtomicUpdateSpec spec = AtomicUpdateSpec.decode(encodedSpec);
+        de.caluga.morphium.query.UpdateBuilder builder = atomicBuilder(repo, spec, args);
+        de.caluga.morphium.query.UpdateOutcome outcome = builder.tryFindOneAndUpdate(spec.returns());
+
+        return switch (outcome.getKind()) {
+            case INSERTED, UPDATED -> outcome.getDocument();
+            default -> null;
+        };
+    }
+
+    /** {@link #executeAtomicCount} for a method that returns {@code boolean}: at least one document was matched or inserted */
+    public static boolean executeAtomicBoolean(AbstractMorphiumRepository<?, ?> repo, String encodedSpec, Object[] args) {
+        return executeAtomicCount(repo, encodedSpec, args) > 0;
+    }
+
+    /** {@link #executeAtomicCount} for a method that returns {@code int}; a count above {@code Integer.MAX_VALUE} fails */
+    public static int executeAtomicInt(AbstractMorphiumRepository<?, ?> repo, String encodedSpec, Object[] args) {
+        return Math.toIntExact(executeAtomicCount(repo, encodedSpec, args));
+    }
+
+    /** {@link #executeAtomicDocument} for a method that returns an {@code Optional} */
+    public static java.util.Optional<Object> executeAtomicOptional(AbstractMorphiumRepository<?, ?> repo, String encodedSpec, Object[] args) {
+        return java.util.Optional.ofNullable(executeAtomicDocument(repo, encodedSpec, args));
+    }
+
+    @SuppressWarnings({"unchecked", "rawtypes"})
+    private static de.caluga.morphium.query.UpdateBuilder atomicBuilder(AbstractMorphiumRepository<?, ?> repo, AtomicUpdateSpec spec, Object[] args) {
+        Morphium morphium = repo.getMorphium();
+        Class entityClass = repo.getMetadata().entityClass();
+        String where = spec.where().isBlank() ? "" : spec.where().strip();
+
+        if (!where.isEmpty() && !where.toUpperCase(java.util.Locale.ROOT).startsWith("WHERE ")) {
+            where = "WHERE " + where;
+        }
+
+        Map<String, Object> paramValues = buildParamMap(spec.paramMapSpec(), args);
+        Query mQuery = morphium.createQueryFor(entityClass);
+        applyConditions(mQuery, JdqlParser.parse(where), paramValues, morphium, entityClass);
+
+        if (spec.orderBy() != null && !spec.orderBy().isEmpty()) {
+            Map<String, Integer> sortMap = new LinkedHashMap<>();
+
+            for (String part : spec.orderBy().split(",")) {
+                String[] fieldAndDirection = part.split(":");
+                sortMap.put(resolveMongoField(morphium, entityClass, fieldAndDirection[0]), fieldAndDirection.length > 1 && fieldAndDirection[1].equals("DESC") ? -1 : 1);
+            }
+
+            mQuery.sort(sortMap);
+        }
+
+        de.caluga.morphium.query.UpdateBuilder builder = mQuery.modify();
+
+        for (String item : spec.set()) {
+            int eq = item.indexOf('=');
+            builder.set(item.substring(0, eq), forField(morphium, entityClass, item.substring(0, eq), updateValue(new JdqlUpdate.Item(item.substring(0, eq), JdqlUpdate.Op.SET, item.substring(eq + 1)), paramValues)));
+        }
+
+        for (String item : spec.setOnInsert()) {
+            int eq = item.indexOf('=');
+            builder.setOnInsert(item.substring(0, eq), forField(morphium, entityClass, item.substring(0, eq), updateValue(new JdqlUpdate.Item(item.substring(0, eq), JdqlUpdate.Op.SET, item.substring(eq + 1)), paramValues)));
+        }
+
+        for (String item : spec.inc()) {
+            int eq = item.indexOf('=');
+            builder.inc(item.substring(0, eq), updateNumber(new JdqlUpdate.Item(item.substring(0, eq), JdqlUpdate.Op.INC, item.substring(eq + 1)), paramValues, false));
+        }
+
+        return spec.upsert() ? builder.upsert() : builder;
+    }
+
     @SuppressWarnings({"unchecked", "rawtypes"})
     public static Object executeJdql(AbstractMorphiumRepository<?, ?> repo,
                                      String jdql,
@@ -81,6 +359,16 @@ public final class JdqlMethodBridge {
                                      String resultRecordClass) {
         Morphium morphium = repo.getMorphium();
         Class entityClass = repo.getMetadata().entityClass();
+
+        // ordinal parameters (?1): rewrite to names and bind them to the arguments (MOR-024)
+        if (JdqlOrdinalParameters.has(jdql)) {
+            if (JdqlOrdinalParameters.mixesStyles(jdql)) {
+                throw new IllegalArgumentException("The query \"" + jdql + "\" mixes named and ordinal parameters; use one style");
+            }
+
+            paramMapSpec = JdqlOrdinalParameters.paramMapSpec(jdql, args.length, sortParamIndex, orderParamIndex, pageRequestParamIndex, limitParamIndex);
+            jdql = JdqlOrdinalParameters.rewrite(jdql);
+        }
 
         // Parse JDQL (cached)
         JdqlQuery query = CACHE.computeIfAbsent(jdql, JdqlParser::parse);
@@ -102,38 +390,13 @@ public final class JdqlMethodBridge {
         // Apply conditions
         applyConditions(mQuery, query, paramValues, morphium, entityClass);
 
-        // Apply JDQL ORDER BY
-        if (!query.orderBy().isEmpty()) {
-            Map<String, Integer> sortMap = new LinkedHashMap<>();
-            for (JdqlQuery.OrderSpec spec : query.orderBy()) {
-                String mongoField = resolveMongoField(morphium, entityClass, spec.field());
-                sortMap.put(mongoField, spec.ascending() ? 1 : -1);
-            }
-            mQuery.sort(sortMap);
+        // The ORDER BY of the query first, then every dynamic Sort / Sort... / Order in the order of the parameters (MOR-081)
+        List<SortPlan.Entry> jdqlOrder = new ArrayList<>();
+        for (JdqlQuery.OrderSpec spec : query.orderBy()) {
+            jdqlOrder.add(new SortPlan.Entry(spec.field(), spec.ascending()));
         }
-
-        // Apply dynamic Sort<T> parameter
-        if (sortParamIndex >= 0 && args[sortParamIndex] != null) {
-            Sort sort = (Sort) args[sortParamIndex];
-            Map<String, Integer> sortMap = new LinkedHashMap<>();
-            String mongoField = resolveMongoField(morphium, entityClass, sort.property());
-            sortMap.put(mongoField, sort.isAscending() ? 1 : -1);
-            mQuery.sort(sortMap);
-        }
-
-        // Apply dynamic Order<T> parameter
-        if (orderParamIndex >= 0 && args[orderParamIndex] != null) {
-            Order order = (Order) args[orderParamIndex];
-            if (!order.sorts().isEmpty()) {
-                Map<String, Integer> sortMap = new LinkedHashMap<>();
-                for (Object s : order.sorts()) {
-                    Sort sort = (Sort) s;
-                    String mongoField = resolveMongoField(morphium, entityClass, sort.property());
-                    sortMap.put(mongoField, sort.isAscending() ? 1 : -1);
-                }
-                mQuery.sort(sortMap);
-            }
-        }
+        List<SortPlan.Entry> dynamicOrder = SortPlan.dynamic(args);
+        SortPlan.apply(mQuery, SortPlan.merge(jdqlOrder, dynamicOrder), morphium, entityClass);
 
         // Apply Limit
         if (limitParamIndex >= 0 && args[limitParamIndex] != null) {
@@ -156,7 +419,12 @@ public final class JdqlMethodBridge {
             PageRequest pageRequest = (PageRequest) args[pageRequestParamIndex];
 
             if (returnsCursoredPage) {
-                return executeCursoredJdql(mQuery, pageRequest, orderBySpec, query, paramValues,
+                if (valueClass(query, resultRecordClass, entityClass) != null) {
+                    throw new IllegalArgumentException("A CursoredPage of values is not supported: the cursor is made of the sort fields of the entity. Return CursoredPage<"
+                        + entityClass.getSimpleName() + "> or a Page of values instead: \"" + jdql + "\"");
+                }
+
+                return executeCursoredJdql(mQuery, pageRequest, orderBySpec, dynamicOrder, query, paramValues,
                         morphium, entityClass);
             }
 
@@ -172,7 +440,7 @@ public final class JdqlMethodBridge {
                 applyConditions(countQuery, query, paramValues, morphium, entityClass);
                 totalElements = countQuery.countAll();
             }
-            return new MorphiumPage<>(content, totalElements, pageRequest);
+            return projected(new MorphiumPage<>(content, totalElements, pageRequest), query, resultRecordClass, morphium, entityClass);
         }
 
         // Execute
@@ -183,90 +451,105 @@ public final class JdqlMethodBridge {
             return mQuery.countAll() > 0;
         }
         if (returnsOptional) {
-            return QueryResultHelper.optionalSingle(mQuery);
+            return projected(QueryResultHelper.optionalSingle(mQuery), query, resultRecordClass, morphium, entityClass);
         }
         if (returnsSingle) {
-            return QueryResultHelper.requireSingle(mQuery);
+            return projected(QueryResultHelper.requireSingle(mQuery), query, resultRecordClass, morphium, entityClass);
         }
         if (returnsStream) {
-            return mQuery.stream();
+            return projected(mQuery.stream(), query, resultRecordClass, morphium, entityClass);
         }
-        return mQuery.asList();
+        return projected(mQuery.asList(), query, resultRecordClass, morphium, entityClass);
+    }
+
+    /**
+     * {@code SELECT field}: when the method returns the values of the field (the caller passes the class of the element, which is neither the entity nor a record), the entities
+     * that were read with only that field are replaced by the values (MOR-083). The element may be a list entry, the content of a page, the value of an Optional, a stream entry or
+     * the result itself.
+     */
+    @SuppressWarnings({"unchecked", "rawtypes"})
+    private static Object projected(Object result, JdqlQuery query, String elementClassName, Morphium morphium, Class entityClass) {
+        Class<?> element = valueClass(query, elementClassName, entityClass);
+
+        if (element == null) {
+            return result;
+        }
+
+        String field = query.selectFields().get(0);
+        java.util.function.Function<Object, Object> value = entity -> convertValue(morphium.getARHelper().getValue(entity, field), element);
+
+        if (result instanceof MorphiumPage<?> page) {
+            List<Object> values = new ArrayList<>();
+            for (Object entity : page.content()) {
+                values.add(value.apply(entity));
+            }
+            return new MorphiumPage<>(values, page.hasTotals() ? page.totalElements() : -1, page.pageRequest());
+        }
+        if (result instanceof List<?> list) {
+            List<Object> values = new ArrayList<>(list.size());
+            for (Object entity : list) {
+                values.add(value.apply(entity));
+            }
+            return values;
+        }
+        if (result instanceof java.util.Optional<?> optional) {
+            return optional.map(value);
+        }
+        if (result instanceof java.util.stream.Stream<?> stream) {
+            return ((java.util.stream.Stream<Object>) stream).map(value);
+        }
+
+        return result == null ? null : value.apply(result);
+    }
+
+    /** the class of the values if the query selects ONE field and the method returns them, null if the method returns the entity, a record or the type is unknown */
+    private static Class<?> valueClass(JdqlQuery query, String elementClassName, Class<?> entityClass) {
+        if (elementClassName == null || elementClassName.isEmpty() || query.selectFields() == null || query.selectFields().size() != 1
+                || (query.aggregateFunctions() != null && !query.aggregateFunctions().isEmpty())) {
+            return null;
+        }
+
+        Class<?> element = loadClass(elementClassName);
+        return element.isAssignableFrom(entityClass) || element.isRecord() ? null : element;
+    }
+
+    private static Class<?> loadClass(String name) {
+        try {
+            return Thread.currentThread().getContextClassLoader().loadClass(name);
+        } catch (ClassNotFoundException | NullPointerException e) {
+            // the context classloader may not see the class (or may be null): fall back to the classloader of the bridge
+            try {
+                return JdqlMethodBridge.class.getClassLoader().loadClass(name);
+            } catch (ClassNotFoundException e2) {
+                throw new IllegalArgumentException("Result class not found: " + name, e2);
+            }
+        }
     }
 
     @SuppressWarnings({"unchecked", "rawtypes"})
     private static Object executeCursoredJdql(Query mQuery, PageRequest pageRequest,
-                                               String orderBySpec, JdqlQuery jdqlQuery,
+                                               String orderBySpec, List<SortPlan.Entry> dynamicOrder, JdqlQuery jdqlQuery,
                                                Map<String, Object> paramValues,
                                                Morphium morphium, Class entityClass) {
-        // The keyset for cursor pagination can come from two independent sources: the JDQL string's
-        // own ORDER BY clause (jdqlQuery.orderBy(), already applied to mQuery further up in
-        // executeJdql() for the non-cursor path) and the separate @OrderBy annotation
-        // (orderBySpec). Using only orderBySpec here (as before) silently dropped the JDQL ORDER BY
-        // whenever it was the only one present, leaving the cursor without a sort key at all.
-        // Decision: if the JDQL query itself specifies an ORDER BY, it wins — it is part of the
-        // explicit query text and takes precedence over the declarative @OrderBy annotation, which
-        // is only a fallback for methods that don't spell out their own ordering. We do not attempt
-        // to merge the two field lists (e.g. JDQL primary keys + @OrderBy tiebreakers) because that
-        // ordering combination is ambiguous and not defined by JDQL semantics; callers wanting both
-        // should express both fields in their ORDER BY clause directly.
-        List<CursorHelper.SortSpec> sortSpecs;
+        // The keyset: the ORDER BY of the query, or @OrderBy if the query has none (not merged: that combination is not defined), then every dynamic Sort, Sort... and
+        // Order in the order of the parameters (MOR-087).
+        List<SortPlan.Entry> staticOrder = new ArrayList<>();
         if (!jdqlQuery.orderBy().isEmpty()) {
-            sortSpecs = new ArrayList<>(jdqlQuery.orderBy().size());
             for (JdqlQuery.OrderSpec spec : jdqlQuery.orderBy()) {
-                sortSpecs.add(new CursorHelper.SortSpec(spec.field(), spec.ascending()));
+                staticOrder.add(new SortPlan.Entry(spec.field(), spec.ascending()));
             }
         } else {
-            sortSpecs = CursorHelper.parseSortSpecs(orderBySpec);
+            for (CursorHelper.SortSpec spec : CursorHelper.parseSortSpecs(orderBySpec)) {
+                staticOrder.add(new SortPlan.Entry(spec.javaField(), spec.ascending()));
+            }
         }
-        boolean isForward = pageRequest.mode() != PageRequest.Mode.CURSOR_PREVIOUS;
-        int requestedSize = pageRequest.size();
-
-        if (pageRequest.mode() != PageRequest.Mode.OFFSET) {
-            PageRequest.Cursor cursor = pageRequest.cursor()
-                    .orElseThrow(() -> new IllegalArgumentException(
-                            "PageRequest mode is " + pageRequest.mode() + " but no cursor provided"));
-            CursorHelper.applyCursorCondition(mQuery, cursor, sortSpecs, morphium, entityClass, isForward);
-        } else {
-            // CursoredPage requested in classic offset mode (PageRequest.Mode.OFFSET): no cursor
-            // condition applies, but we still need to skip to the requested page, exactly like the
-            // Page<T> branch above (mQuery.skip(skip).limit(size)) does for a normal offset page.
-            int skip = (int) ((pageRequest.page() - 1) * requestedSize);
-            mQuery.skip(skip);
-        }
-
-        CursorHelper.applySort(mQuery, sortSpecs, morphium, entityClass, isForward);
-        mQuery.limit(requestedSize + 1);
-
-        List content = mQuery.asList();
-        boolean hasMore = content.size() > requestedSize;
-        if (hasMore) {
-            content = new ArrayList(content.subList(0, requestedSize));
-        }
-        if (!isForward) {
-            Collections.reverse(content);
-        }
-
-        List<String> sortFields = sortSpecs.stream().map(CursorHelper.SortSpec::javaField).toList();
-        List<PageRequest.Cursor> cursors = CursorHelper.extractCursors(content, sortFields, morphium, entityClass);
-
-        long totalElements = -1;
-        if (pageRequest.requestTotal()) {
+        List<CursorHelper.SortSpec> sortSpecs = SortPlan.merge(staticOrder, dynamicOrder).stream()
+            .map(e -> new CursorHelper.SortSpec(e.property(), e.ascending())).toList();
+        return CursorHelper.page(mQuery, pageRequest, sortSpecs, () -> {
             Query countQuery = morphium.createQueryFor(entityClass);
             applyConditions(countQuery, jdqlQuery, paramValues, morphium, entityClass);
-            totalElements = countQuery.countAll();
-        }
-
-        boolean isFirstPage = pageRequest.mode() == PageRequest.Mode.OFFSET;
-        boolean isLastPage = !hasMore;
-
-        if (content.isEmpty()) {
-            return new CursoredPageRecord<>(content, cursors, totalElements, pageRequest,
-                    (PageRequest) null, (PageRequest) null);
-        }
-
-        return new CursoredPageRecord<>(content, cursors, totalElements, pageRequest,
-                isFirstPage, isLastPage);
+            return countQuery;
+        }, morphium, entityClass);
     }
 
     @SuppressWarnings({"unchecked", "rawtypes"})
@@ -284,7 +567,7 @@ public final class JdqlMethodBridge {
                 applyCondition(sub, cond, paramValues, morphium, entityClass);
                 orQueries.add(sub);
             }
-            mQuery.or(orQueries);
+            OrFilter.add(mQuery, orQueries);
         } else {
             for (JdqlQuery.JdqlCondition cond : query.conditions()) {
                 applyCondition(mQuery, cond, paramValues, morphium, entityClass);
@@ -321,7 +604,7 @@ public final class JdqlMethodBridge {
                     applyCondition(subQuery, sub, paramValues, morphium, entityClass);
                     orQueries.add(subQuery);
                 }
-                mQuery.or(orQueries);
+                OrFilter.add(mQuery, orQueries);
             } else {
                 for (JdqlQuery.JdqlCondition sub : cond.groupConditions()) {
                     applyCondition(mQuery, sub, paramValues, morphium, entityClass);
@@ -333,7 +616,8 @@ public final class JdqlMethodBridge {
         String mongoField = resolveMongoField(morphium, entityClass, cond.fieldName());
         var field = mQuery.f(mongoField);
 
-        Object value = resolveValue(cond.valueRef(), paramValues);
+        Class<?> fieldType = fieldType(morphium, entityClass, cond.fieldName());
+        Object value = resolveValue(cond.valueRef(), paramValues, fieldType);
 
         // Resolve the effective operator (invert if negated)
         JdqlQuery.Operator op = cond.negated() ? invertOperator(cond.operator()) : cond.operator();
@@ -358,7 +642,7 @@ public final class JdqlMethodBridge {
             case LT -> field.lt(value);
             case LTE -> field.lte(value);
             case BETWEEN -> {
-                Object value2 = resolveValue(cond.valueRef2(), paramValues);
+                Object value2 = resolveValue(cond.valueRef2(), paramValues, fieldType);
                 if (cond.negated()) {
                     // NOT BETWEEN a AND b → field < a OR field > b
                     List<Query> orQueries = new ArrayList<>();
@@ -368,7 +652,7 @@ public final class JdqlMethodBridge {
                     Query gtQuery = morphium.createQueryFor(entityClass);
                     gtQuery.f(mongoField).gt(value2);
                     orQueries.add(gtQuery);
-                    mQuery.or(orQueries);
+                    OrFilter.add(mQuery, orQueries);
                 } else {
                     field.gte(value);
                     mQuery.f(mongoField).lte(value2);
@@ -435,6 +719,14 @@ public final class JdqlMethodBridge {
     }
 
     private static Object resolveValue(String valueRef, Map<String, Object> paramValues) {
+        return resolveValue(valueRef, paramValues, null);
+    }
+
+    /**
+     * @param fieldType the type of the field of the condition, null if unknown: only for an enum is a qualified name ({@code com.example.Kind.PRIME}) the constant of that
+     *                  enum, and only for a {@code char} is a string literal of one character that character; otherwise a literal stays what it is
+     */
+    private static Object resolveValue(String valueRef, Map<String, Object> paramValues, Class<?> fieldType) {
         if (valueRef == null) return null;
         if (valueRef.startsWith(":")) {
             String paramName = valueRef.substring(1);
@@ -444,20 +736,59 @@ public final class JdqlMethodBridge {
             }
             return paramValues.get(paramName);
         }
-        // Try numeric literal
-        try {
-            if (valueRef.contains(".")) {
-                return Double.parseDouble(valueRef);
+        // a list of operands, as after IN: ('a', 'b', :p)
+        if (JdqlLiterals.isList(valueRef)) {
+            List<Object> items = new ArrayList<>();
+            for (String item : JdqlLiterals.splitList(valueRef)) {
+                Object value = resolveValue(item, paramValues, fieldType);
+                // a parameter inside the list that holds a collection contributes its elements
+                if (item.startsWith(":") && value instanceof Collection<?> c) {
+                    items.addAll(c);
+                } else {
+                    items.add(value);
+                }
             }
-            return Long.parseLong(valueRef);
-        } catch (NumberFormatException e) {
-            // Return as string literal (strip quotes if present)
-            if ((valueRef.startsWith("'") && valueRef.endsWith("'"))
-                    || (valueRef.startsWith("\"") && valueRef.endsWith("\""))) {
-                return valueRef.substring(1, valueRef.length() - 1);
-            }
-            return valueRef;
+            return items;
         }
+        if (JdqlLiterals.isStringLiteral(valueRef)) {
+            String text = JdqlLiterals.unquote(valueRef);
+
+            if (fieldType != null && fieldType.isEnum()) {
+                return enumConstant(fieldType, text);
+            }
+
+            return (fieldType == char.class || fieldType == Character.class) && text.length() == 1 ? (Object) text.charAt(0) : text;
+        }
+        if (JdqlLiterals.isNumber(valueRef)) {
+            return JdqlLiterals.number(valueRef);
+        }
+        if (valueRef.startsWith("\"") && valueRef.endsWith("\"") && valueRef.length() >= 2) {
+            return valueRef.substring(1, valueRef.length() - 1);
+        }
+        // the constant of an enum is stored by its name
+        if (fieldType != null && fieldType.isEnum() && JdqlLiterals.isQualifiedName(valueRef)) {
+            return enumConstant(fieldType, JdqlLiterals.constantName(valueRef));
+        }
+        // an unquoted name such as status = PENDING: the constant of the enum of the field, and nothing else (the parser let it pass because it does not know the field)
+        if (JdqlLiterals.isBareName(valueRef)) {
+            return bareEnumConstant(valueRef, fieldType);
+        }
+        return valueRef;
+    }
+
+    private static Object bareEnumConstant(String name, Class<?> fieldType) {
+        if (fieldType == null || !fieldType.isEnum()) {
+            throw new IllegalArgumentException("the operand " + name + " is neither a parameter (:name, ?1) nor a literal, and the field of the condition is "
+                    + (fieldType == null ? "not known" : "not an enum (" + fieldType.getName() + ")") + ": quote a string as '" + name + "'");
+        }
+
+        for (Object constant : fieldType.getEnumConstants()) {
+            if (((Enum<?>) constant).name().equals(name)) {
+                return constant;
+            }
+        }
+
+        throw new IllegalArgumentException("the operand " + name + " is not a constant of the enum " + fieldType.getName() + ", which has " + java.util.Arrays.toString(fieldType.getEnumConstants()));
     }
 
     private static Map<String, Object> buildParamMap(String paramMapSpec, Object[] args) {
@@ -667,7 +998,7 @@ public final class JdqlMethodBridge {
             throw new IllegalArgumentException("HAVING references invalid aggregate: " + aggFuncStr);
         }
         String funcName = aggMatcher.group(1).toUpperCase(Locale.ROOT);
-        String argName = aggMatcher.group(2);
+        String argName = JdqlParser.aggregateArgument(aggMatcher.group(2));
         JdqlQuery.AggregateType type = JdqlQuery.AggregateType.valueOf(funcName);
         for (int i = 0; i < query.aggregateFunctions().size(); i++) {
             JdqlQuery.AggregateFunction f = query.aggregateFunctions().get(i);
@@ -686,7 +1017,7 @@ public final class JdqlMethodBridge {
                 .matcher(orderField);
         if (aggMatcher.matches()) {
             String funcName = aggMatcher.group(1).toUpperCase(Locale.ROOT);
-            String argName = aggMatcher.group(2);
+            String argName = JdqlParser.aggregateArgument(aggMatcher.group(2));
             JdqlQuery.AggregateType type = JdqlQuery.AggregateType.valueOf(funcName);
             for (int i = 0; i < query.aggregateFunctions().size(); i++) {
                 JdqlQuery.AggregateFunction f = query.aggregateFunctions().get(i);
@@ -713,19 +1044,11 @@ public final class JdqlMethodBridge {
                     "Declare a Java record matching the SELECT clause.");
         }
 
-        Class<?> recordClass;
-        try {
-            recordClass = Thread.currentThread().getContextClassLoader().loadClass(resultRecordClass);
-        } catch (ClassNotFoundException | NullPointerException e) {
-            // The context classloader may not see the record class in modular/OSGi/framework
-            // environments where it differs from the classloader that loaded this bridge class
-            // (or may be null, e.g. in some embedded/native-image contexts). Fall back to the
-            // bridge's own classloader before giving up.
-            try {
-                recordClass = JdqlMethodBridge.class.getClassLoader().loadClass(resultRecordClass);
-            } catch (ClassNotFoundException e2) {
-                throw new IllegalArgumentException("Record class not found: " + resultRecordClass, e2);
-            }
+        Class<?> recordClass = loadClass(resultRecordClass);
+
+        if (!recordClass.isRecord()) {
+            throw new IllegalArgumentException(
+                    "GROUP BY queries must return List<RecordType>, not " + recordClass.getName() + ". Declare a Java record matching the SELECT clause.");
         }
 
         RecordComponent[] components = recordClass.getRecordComponents();
@@ -870,6 +1193,16 @@ public final class JdqlMethodBridge {
     }
 
     @SuppressWarnings("unchecked")
+    /** the type of the field, null if it cannot be found */
+    private static Class<?> fieldType(Morphium morphium, Class entityClass, String javaFieldName) {
+        try {
+            var field = morphium.getARHelper().getField(entityClass, javaFieldName);
+            return field == null ? null : field.getType();
+        } catch (Exception e) {
+            return null;
+        }
+    }
+
     private static String resolveMongoField(Morphium morphium, Class entityClass, String javaFieldName) {
         try {
             return morphium.getARHelper().getMongoFieldName(entityClass, javaFieldName);

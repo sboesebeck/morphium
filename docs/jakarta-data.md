@@ -6,6 +6,11 @@ Morphium's core query engine. It gives Morphium a standard, `@Repository`-based 
 access layer — query derivation from method names, JDQL, `@Find`/`@Delete` methods,
 pagination, and sorting — without depending on any particular application framework.
 
+!!! success "Jakarta Data TCK: 73 of 73"
+    The standalone entity tests of the Jakarta Data 1.0 TCK pass completely (from 7.0), on the in-memory driver and on a real MongoDB 8,
+    with no exclusions. The suite runs as a normal test of the Spring module; see [Conformance](#conformance-jakarta-data-tck)
+    for the command and for what it does not cover.
+
 ## What is Jakarta Data?
 
 Jakarta Data is a Jakarta EE specification that standardizes the repository pattern for
@@ -168,13 +173,44 @@ Return type overrides — a single-entity return type (`T`), `Optional<T>`, or
 bridge (`QueryMethodBridge.executeQuery`), which adjusts the effective `ReturnType`
 accordingly (`QueryMethodBridge.java:84-108`).
 
+`IgnoreCase` in front of an operator compares without case: `findByCodeIgnoreCaseBetween`, `findByStatusIgnoreCaseNotIn`, `findByNameIgnoreCaseContains`, `...IgnoreCaseGreaterThan`. It applies to its own
+condition only. Equality, `Not`, `In`, `NotIn`, `Like`, `Contains`, `StartsWith`, `EndsWith` and `Matches` use a regular expression with the option `i`; the ranges compare the lower-cased values
+(`$expr` with `$toLower`, so only ASCII letters are folded). `findByNameIgnoreCase` alone still means "equals, ignoring case".
+
 ## JDQL via `@Query`
 
 For queries that don't fit the method-name convention, annotate a method with
 `@jakarta.data.repository.Query("...")` using JDQL (Jakarta Data Query Language).
 `JdqlParser` parses the string into a `JdqlQuery`; `JdqlMethodBridge` executes it.
 
-The supported grammar, verified against `JdqlParser.java`:
+Parameters are named (`:min`, bound by `@Param` or the method parameter name) or ordinal (`?1`, `?2`), never both in one query. Ordinal
+*n* is the *n*-th method parameter that is not a `Sort`, `Order`, `PageRequest` or `Limit`, counting from one; the same ordinal may appear
+more than once. A query that uses an ordinal without a matching parameter, or mixes the two styles, fails when the application is built
+(Quarkus) or on the first call (Spring).
+
+A `DELETE FROM Entity [WHERE ...]` statement deletes in one server-side command. The method returns `void`, `int`, `long` or `boolean` (the number of
+deleted documents; `int` is checked, a count above `Integer.MAX_VALUE` fails; `boolean` says whether at least one document was deleted); other return types, a `Sort`, `Order`, `PageRequest` or `Limit`
+parameter, `ORDER BY`, `GROUP BY` and `HAVING` are refused (at build time in Quarkus, when the proxy is created in Spring). The entity name must be
+the simple name of the entity of the repository, or be left out (`DELETE FROM WHERE ...`). Like the derived `deleteBy`, the delete runs no entity
+lifecycle callbacks (`@PreRemove`, `@PostRemove`: there is no instance to call them on); the storage listeners get `preRemove(Query)` and
+`postRemove(Query)`.
+
+An `UPDATE Entity SET item, ... [WHERE ...]` statement is ONE `update` command, built with the update builder (so field names are translated, values are
+marshalled and a `@Version` field is incremented). The method returns `void`, `int`, `long` or `boolean` (at least one document matched), and the number is the number of MATCHED documents, not of
+modified ones. A SET item maps to a classic update operator:
+
+| item | operator |
+|---|---|
+| `f = :x`, `f = 5`, `f = 'text'`, `f = TRUE` | `$set` |
+| `f = NULL` | `$unset` (a query for `f IS NULL` finds the document, the field is not stored) |
+| `f = f + :n`, `f = f - :n` | `$inc` (with the negated operand for minus) |
+| `f = f * :n` | `$mul` |
+
+Everything else, among it a field on the right side that is not the field itself (`a = b + 1`), `||` and functions like `UPPER`, would need an
+aggregation pipeline update and is refused, at build time in Quarkus and when the proxy is created in Spring, with a message that names the item. The same rules
+for return types, special parameters, `ORDER BY` and the entity name as for `DELETE` apply.
+
+The supported grammar for queries, verified against `JdqlParser.java`:
 
 ```
 [SELECT field1, field2 [FROM EntityName]]
@@ -188,16 +224,23 @@ Condition grammar (`JdqlParser.java:14-33`):
 - `field = :param`, `field <> :param`, `field != :param`
 - `field > :param` / `>=` / `<` / `<=`
 - `field BETWEEN :min AND :max`
-- `field IN :param`
-- `field NOT IN :param`
-- `field LIKE :param`
+- `field IN :param`, `field IN (1, 'a', :param)` (a list of literals and parameters)
+- `field NOT IN :param` / `field NOT IN (...)`
+- `field LIKE :param`, `field NOT LIKE :param`; `field NOT BETWEEN :min AND :max`
 - `field IS NULL` / `field IS NOT NULL`
 - Boolean literals: `field = true` / `field = false`
-- Numeric literals: `field > 100`
-- String literals: `field = 'value'`
+- Numeric literals: `field > 100`, `-2.5`, `1e3`, and with the suffix of Java: `7L`, `0.0d`, `1.5f`
+- String literals: `field = 'value'`, with `''` for a quote inside (`'it''s'`); a keyword, an operator or a parenthesis inside a literal is text
+- The constant of an enum: `kind = com.example.Kind.PRIME` (the enum is stored by its name, so the part after the last dot is compared)
+- A bare constant of an enum: `kind = PRIME`, `kind IN (PRIME, ONE)` (only for an enum field that has the constant; a typo or a non-enum field fails when the query runs, the build cannot check it; `UPDATE ... SET` needs a parameter, a quoted name or the qualified form)
 - `NOT` prefix on any condition or parenthesized group: `NOT field = :param`,
   `NOT (cond1 OR cond2)`
-- Parenthesized groups with `AND`/`OR` nesting: `field1 = :a AND (field2 IS NULL OR field2 = '')`
+- Parenthesized groups with `AND`/`OR` nesting: `field1 = :a AND (field2 IS NULL OR field2 = '')`; `AND` binds stronger than `OR`
+  (`a OR b AND c` is `a OR (b AND c)`); keywords are case-insensitive
+
+`SELECT field` with ONE field answers the values of that field when the method returns them: `List<String>`, `Optional<Integer>`, `Stream<Long>`, `Page<String>` or a single
+`String` (the value is converted to the declared type). On a method that returns the entity, the entity is returned with only that field filled. Several fields need a record
+(`GROUP BY`).
 
 Not supported: JOINs, subqueries (documented explicitly in `JdqlParser.java:33`).
 
@@ -252,6 +295,105 @@ public interface ProductRepository extends MorphiumRepository<Product, MorphiumI
 `@Delete` with `@By` parameters loads matching entities and deletes them one by one via
 `morphium.delete(entity)` (`FindMethodBridge.java:251-254`) — unlike derived
 `deleteBy*` methods, which use a bulk `query.delete()`.
+
+Every parameter is bound as an equality, so the Jakarta Data 1.1 ways to say something else are refused instead of being run as an equality: a parameter with
+`@Is` (`@Is(AtLeast.class) int min` would become `price = min`), a parameter of a `jakarta.data.constraint` type or a `Restriction`, and a method with `@First`
+(also on `@Query`). The Quarkus build fails with a message that names the method; the Spring repository fails when its proxy is created. Use a derived query
+(`findByPriceGreaterThan`) or `@Query` instead. The check works on the names, so it needs no 1.1 API; support for these features is MOR-020.
+
+## Repositories without a primary entity, and lifecycle methods
+
+A repository does not have to extend `BasicRepository` or `CrudRepository`. A `@Repository` interface that extends nothing and declares `@Insert`, `@Save`, `@Update`, `@Delete` and query methods works too:
+
+```java
+@Repository
+public interface Library {
+    @Insert Book add(Book book);
+    @Insert Book[] addAll(Book... books);
+    @Update boolean change(List<Book> books);
+    @Delete void remove(Book book);
+    long countByAuthor(String author);
+    @Query("DELETE FROM Review WHERE bookId = ?1") long removeReviews(String bookId);
+}
+```
+
+- **Lifecycle methods** (`@Insert`, `@Save`, `@Update`, and a `@Delete` whose parameter is an entity) have any name. The parameter is one entity, a collection, or an array or varargs. The result is nothing, the entity (for one entity), a list or an array of entities, or for `@Update` and `@Delete` a `boolean`, `int` or `long` (the number of entities given, as `Morphium.delete()` does not tell whether a document was there). A result the method cannot give fails the build (Quarkus) or the creation of the repository (Spring).
+- **The primary entity** of such a repository is the entity of its lifecycle methods, if they all use the same one. With several entities there is none.
+- **Every method works on one entity:** a lifecycle method on the entity of its parameter, a JDQL statement on the entity it names (`DELETE FROM Review`, `UPDATE Book SET ...`), a query or find method on the entity it returns; otherwise on the primary entity. A method that names no entity, in a repository without a primary entity, fails the build or the creation of the repository. A `DELETE` or `UPDATE` that names an entity that is none of the repository fails too; the name after `FROM` of a `SELECT` is still ignored if it is unknown.
+
+## `@Update` and optimistic locking
+
+`@Update` replaces an entity that exists. If no entity with that id exists, or its `@Version` is not the one of the entity you pass,
+the call fails with `jakarta.data.exceptions.OptimisticLockingFailureException` and nothing is written.
+
+- With a `@Version` field the check is atomic: the id and the version are matched by the store itself, there is no extra lookup.
+- Without a version only the id can be matched. Morphium looks the id up first (`findById`), which is not atomic: an entity that is deleted
+  between the lookup and the store is inserted again. Give the entity a `@Version` where that matters.
+- `updateAll` rejects the whole list when an entity without a version is missing. A stale version is found by the store, so the entities
+  stored before it stay updated.
+
+## Atomic updates and find-and-modify: `@AtomicUpdate` (Morphium extension, not portable)
+
+The Jakarta Data specification has no upsert and no find-and-modify. `@AtomicUpdate` is a Morphium-specific annotation for exactly that, with structured
+assignments instead of a JSON string. Code that uses it does not run on another Jakarta Data provider.
+
+```java
+@Repository
+public interface Leases extends BasicRepository<Lease, String> {
+
+    @AtomicUpdate(where = "id = :id AND (expiresAt < :now OR owner = :owner)",
+                  set = {@Assign(field = "owner", param = "owner"), @Assign(field = "expiresAt", param = "until")},
+                  setOnInsert = @Assign(field = "createdBy", param = "owner"),
+                  inc = @Assign(field = "fencingToken", value = "1"),
+                  upsert = true)
+    Optional<Lease> tryAcquire(@Param("id") String id, @Param("owner") String owner, @Param("now") Date now, @Param("until") Date until);
+}
+```
+
+That is one atomic conditional upsert: it acquires a free lease, renews your own, takes over an expired one, and returns an empty `Optional` if somebody else holds it
+(the insert of the upsert collides with the document that the condition excluded; that is not an exception here).
+
+The return type chooses the form:
+
+| return type | command | result |
+|---|---|---|
+| `void`, `boolean`, `int`, `long` | `update` | the number of documents matched or inserted by the upsert (`boolean`: at least one); a lost conditional upsert is 0 / `false` |
+| the entity, `Optional<Entity>` | `findAndModify` | the document as `returns` says (`AFTER`, the default, or `BEFORE`); null / empty if nothing matched, the upsert was lost, or `BEFORE` was asked for an upsert that inserted |
+| anything else, collections and streams included | | fails the build |
+
+`where` is a JDQL condition over named parameters (with or without `WHERE`); `set`, `setOnInsert` and `inc` are lists of `@Assign`, each with a `field` of the entity
+and either the `param` that holds the value or a literal `value` (a number, a string in single quotes, `TRUE`, `FALSE`). `many = true` updates every match in the count
+form; an `@OrderBy` on the method chooses the document in the find-and-modify form. The values go through the update builder (`Query.modify()`), so field names are
+translated, values are marshalled, `@Version` is incremented and `@LastChange` is set.
+
+The build fails (Quarkus), or the repository cannot be created (Spring), for an unknown field, a parameter that the method does not have, a condition that is not
+valid JDQL (the operands must be parameters or literals), no assignment, `setOnInsert` without `upsert`, an increment by something that is not a number, `many` on the
+find-and-modify form, an `@OrderBy` on the count form, a `Sort`, `Order`, `PageRequest` or `Limit` parameter, and every return type not in the table.
+
+The same operand check now applies to the conditions of `DELETE` and `UPDATE` statements in `@Query`.
+
+### Derived updates: `updateBy...` (Morphium extension, not portable)
+
+The specification has no derived update either (its `UPDATE` is a statement of `@Query`). For the common case "set a few fields of the documents that match", the method name
+and the parameters are enough, as in Micronaut Data (MOR-022):
+
+```java
+@Repository
+public interface JobRepository extends BasicRepository<Job, String> {
+    long updateByStatus(String status, int priority, Instant seenAt);                 // WHERE status = :status, then $set priority and seenAt
+    boolean updateByStatusAndOwner(String status, String owner, boolean archived);
+    Optional<Job> updateByIdAndState(String id, String state, String owner);          // find-and-modify: the document after the update
+}
+```
+
+The part after `updateBy` is parsed like the one of a `deleteBy` method, and its conditions take the first parameters in order. **Every parameter after them is a value to set, and its
+name is the field that it sets** (the name of the parameter with `-parameters`, or `@Param("priority")`). One update command with one `$set` is issued, through the same path as
+`@AtomicUpdate`: field names are translated, values are marshalled, `@Version` is incremented and `@LastChange` is set. The return type chooses the form as for `@AtomicUpdate`: `void`,
+`boolean`, `int` and `long` update every matching document and give the count; the entity or an `Optional` of it changes one document and returns it as it is after the update.
+The conditions may be equality, comparisons, `Between`, `In`, `NotIn`, `Like`, `Null`, `NotNull`, `True`, `False`, combined with `And` or `Or`. The build fails (Quarkus), or the repository
+cannot be created (Spring), for a method without a value to set, a value parameter without a usable name, a field that the entity does not have, an `OrderBy` in the name, and for
+conditions that a JDQL `WHERE` cannot say (`StartsWith`, `IgnoreCase`, ...); use `@AtomicUpdate` or `@Query("UPDATE ...")` for those. The plain `update` is the lifecycle method of
+Jakarta Data and no derived update.
 
 ## Pagination
 
@@ -492,6 +634,23 @@ implementation that extends `AbstractMorphiumRepository`, call `setMorphium(...)
 `JdqlParser`/`JdqlMethodBridge`, and `FindMethodBridge` to interpret method names,
 `@Query` strings, and `@Find`/`@Delete`/`@By` annotations at runtime instead of
 generating bytecode.
+
+## Conformance (Jakarta Data TCK)
+
+The standalone entity tests of the Jakarta Data TCK 1.0.0 (`jakarta.data:jakarta.data-tck`) run against the repositories of the Spring module, without Arquillian, as
+`JakartaDataTckTest` in `spring-boot-morphium`. All 73 assertions pass, on the InMemoryDriver and on a real MongoDB 8. The test fails when a test that is not excluded fails and when an
+excluded test passes, so its list of exclusions (each with its reason) is always the truth.
+
+The TCK sorts an enum by the order of its constants, so the test sets `morphium.enum-type=ORDINAL`; with the default (the name) four of its tests would fail: `testOrderByHasPrecedenceOverSorts`,
+`testOrderByHasPrecedenceOverPageRequestSorts`, `testBasicRepository` and `testLimitedRange`. There are no other exclusions now.
+
+```bash
+cd spring-boot-morphium && mvn -nsu test -Dtest=JakartaDataTckTest
+# against a real MongoDB
+cd spring-boot-morphium && mvn -nsu test -Dtest=JakartaDataTckTest -Dmorphium.driver-name=PooledDriver -Dmorphium.hosts=localhost:27017 -Dmorphium.database=tck
+```
+
+`-Dtck.trace=<part of a test name>` prints the stack of a failing test. The CDI tests, the signature test and the web tests of the TCK need a Jakarta EE container and are not run.
 
 ## Limitations
 

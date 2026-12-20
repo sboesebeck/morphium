@@ -95,6 +95,30 @@ public final class QueryMethodBridge {
                                       int orderParamIndex,
                                       int pageRequestParamIndex,
                                       int limitParamIndex) {
+        return executeQuery(repo, methodName, args, returnsSingle, returnsOptional, returnsBoolean, returnsStream, orderBySpec, sortParamIndex, orderParamIndex, pageRequestParamIndex,
+                limitParamIndex, false);
+    }
+
+    /**
+     * {@link #executeQuery} for a method that may return a {@code CursoredPage} (MOR-086): the keyset is the order of the method name, then the {@code @OrderBy}, then every dynamic
+     * {@code Sort}, {@code Sort...} and {@code Order}.
+     *
+     * @param returnsCursoredPage whether the method returns {@code CursoredPage<T>}; it needs a {@code PageRequest} parameter
+     */
+    @SuppressWarnings({"unchecked", "rawtypes"})
+    public static Object executeQuery(AbstractMorphiumRepository<?, ?> repo,
+                                      String methodName,
+                                      Object[] args,
+                                      boolean returnsSingle,
+                                      boolean returnsOptional,
+                                      boolean returnsBoolean,
+                                      boolean returnsStream,
+                                      String orderBySpec,
+                                      int sortParamIndex,
+                                      int orderParamIndex,
+                                      int pageRequestParamIndex,
+                                      int limitParamIndex,
+                                      boolean returnsCursoredPage) {
         if (sortParamIndex < 0 && orderParamIndex < 0 && pageRequestParamIndex < 0 && limitParamIndex < 0) {
             // No dynamic parameter present -- identical to the simpler overload, avoids
             // building the query twice (once here, once inside QueryExecutor.execute).
@@ -109,8 +133,7 @@ public final class QueryMethodBridge {
             if (!orderBySpec.isEmpty()) {
                 var mergedOrderBy = new ArrayList<>(parsed.orderBy());
                 mergedOrderBy.addAll(parseOrderBySpec(orderBySpec));
-                return new QueryDescriptor(parsed.prefix(), parsed.conditions(),
-                        parsed.combinator(), mergedOrderBy, parsed.returnType());
+                return parsed.withOrderBy(mergedOrderBy);
             }
             return parsed;
         });
@@ -153,31 +176,19 @@ public final class QueryMethodBridge {
         Query query = morphium.createQueryFor(entityClass);
         QueryExecutor.applyConditions(query, descriptor, args, morphium, entityClass);
 
-        // Static (method-name-derived / @OrderBy) ordering first -- a dynamic Sort/Order
-        // argument below overrides it, same precedence as FindMethodBridge.executeFind.
-        if (descriptor.orderBy() != null && !descriptor.orderBy().isEmpty()) {
-            QueryExecutor.applySorting(query, descriptor.orderBy(), morphium, entityClass);
+        // The static order (method name, @OrderBy) first, then every dynamic Sort / Sort... / Order in the order of the parameters (MOR-081)
+        List<SortPlan.Entry> order = SortPlan.merge(SortPlan.fromOrderSpecs(descriptor.orderBy()), SortPlan.dynamic(args));
+        SortPlan.apply(query, order, morphium, entityClass);
+
+        // findFirstBy... / findFirst3By... has its own limit: the specification does not combine it with a Limit or PageRequest parameter
+        if (descriptor.limit() > 0) {
+            if (limitParamIndex >= 0 || pageRequestParamIndex >= 0) {
+                throw new IllegalArgumentException(methodName + ": findFirst... cannot be combined with a Limit or PageRequest parameter");
+            }
+
+            query.limit(descriptor.limit());
         }
 
-        if (sortParamIndex >= 0 && args[sortParamIndex] != null) {
-            Sort sort = (Sort) args[sortParamIndex];
-            Map<String, Integer> sortMap = new LinkedHashMap<>();
-            String mongoField = QueryExecutor.resolveMongoField(morphium, entityClass, sort.property());
-            sortMap.put(mongoField, sort.isAscending() ? 1 : -1);
-            query.sort(sortMap);
-        }
-        if (orderParamIndex >= 0 && args[orderParamIndex] != null) {
-            Order order = (Order) args[orderParamIndex];
-            if (!order.sorts().isEmpty()) {
-                Map<String, Integer> sortMap = new LinkedHashMap<>();
-                for (Object s : order.sorts()) {
-                    Sort sort = (Sort) s;
-                    String mongoField = QueryExecutor.resolveMongoField(morphium, entityClass, sort.property());
-                    sortMap.put(mongoField, sort.isAscending() ? 1 : -1);
-                }
-                query.sort(sortMap);
-            }
-        }
         if (limitParamIndex >= 0 && args[limitParamIndex] != null) {
             Limit limit = (Limit) args[limitParamIndex];
             query.skip((int) (limit.startAt() - 1));
@@ -185,6 +196,16 @@ public final class QueryMethodBridge {
         }
         if (pageRequestParamIndex >= 0 && args[pageRequestParamIndex] != null) {
             PageRequest pageRequest = (PageRequest) args[pageRequestParamIndex];
+
+            if (returnsCursoredPage) {
+                List<CursorHelper.SortSpec> keyset = order.stream().map(e -> new CursorHelper.SortSpec(e.property(), e.ascending())).toList();
+                return CursorHelper.page(query, pageRequest, keyset, () -> {
+                    Query countQuery = morphium.createQueryFor(entityClass);
+                    QueryExecutor.applyConditions(countQuery, descriptor, args, morphium, entityClass);
+                    return countQuery;
+                }, morphium, entityClass);
+            }
+
             int size = pageRequest.size();
             long page = pageRequest.page();
             int skip = (int) ((page - 1) * size);
@@ -201,10 +222,10 @@ public final class QueryMethodBridge {
         }
 
         if (returnsOptional) {
-            return QueryResultHelper.optionalSingle(query);
+            return descriptor.limit() > 0 ? QueryResultHelper.optionalFirst(query) : QueryResultHelper.optionalSingle(query);
         }
         if (returnsSingle) {
-            return QueryResultHelper.requireSingle(query);
+            return descriptor.limit() > 0 ? QueryResultHelper.requireFirst(query) : QueryResultHelper.requireSingle(query);
         }
         if (returnsStream) {
             return query.stream();
@@ -249,12 +270,7 @@ public final class QueryMethodBridge {
             if (!orderBySpec.isEmpty()) {
                 var mergedOrderBy = new ArrayList<>(parsed.orderBy());
                 mergedOrderBy.addAll(parseOrderBySpec(orderBySpec));
-                return new QueryDescriptor(
-                        parsed.prefix(),
-                        parsed.conditions(),
-                        parsed.combinator(),
-                        mergedOrderBy,
-                        parsed.returnType());
+                return parsed.withOrderBy(mergedOrderBy);
             }
             return parsed;
         });
@@ -262,26 +278,11 @@ public final class QueryMethodBridge {
         // Override return type if caller expects single, optional, or stream result
         if (descriptor.prefix() == QueryDescriptor.Prefix.FIND) {
             if (returnsOptional) {
-                descriptor = new QueryDescriptor(
-                        descriptor.prefix(),
-                        descriptor.conditions(),
-                        descriptor.combinator(),
-                        descriptor.orderBy(),
-                        QueryDescriptor.ReturnType.OPTIONAL);
+                descriptor = descriptor.withReturnType(QueryDescriptor.ReturnType.OPTIONAL);
             } else if (returnsSingle) {
-                descriptor = new QueryDescriptor(
-                        descriptor.prefix(),
-                        descriptor.conditions(),
-                        descriptor.combinator(),
-                        descriptor.orderBy(),
-                        QueryDescriptor.ReturnType.SINGLE);
+                descriptor = descriptor.withReturnType(QueryDescriptor.ReturnType.SINGLE);
             } else if (returnsStream) {
-                descriptor = new QueryDescriptor(
-                        descriptor.prefix(),
-                        descriptor.conditions(),
-                        descriptor.combinator(),
-                        descriptor.orderBy(),
-                        QueryDescriptor.ReturnType.STREAM);
+                descriptor = descriptor.withReturnType(QueryDescriptor.ReturnType.STREAM);
             }
         }
 
@@ -382,6 +383,26 @@ public final class QueryMethodBridge {
         return CompletableFuture.supplyAsync(
                 () -> executeQuery(repo, methodName, args, returnsSingle, returnsOptional, returnsBoolean, returnsStream,
                         orderBySpec, sortParamIndex, orderParamIndex, pageRequestParamIndex, limitParamIndex),
+                repo.getAsyncExecutor());
+    }
+
+    /** {@link #executeQuery} with the flag for a {@code CursoredPage} result, on the async executor (MOR-086) */
+    public static CompletionStage<Object> executeQueryAsync(AbstractMorphiumRepository<?, ?> repo,
+                                                             String methodName,
+                                                             Object[] args,
+                                                             boolean returnsSingle,
+                                                             boolean returnsOptional,
+                                                             boolean returnsBoolean,
+                                                             boolean returnsStream,
+                                                             String orderBySpec,
+                                                             int sortParamIndex,
+                                                             int orderParamIndex,
+                                                             int pageRequestParamIndex,
+                                                             int limitParamIndex,
+                                                             boolean returnsCursoredPage) {
+        return CompletableFuture.supplyAsync(
+                () -> executeQuery(repo, methodName, args, returnsSingle, returnsOptional, returnsBoolean, returnsStream,
+                        orderBySpec, sortParamIndex, orderParamIndex, pageRequestParamIndex, limitParamIndex, returnsCursoredPage),
                 repo.getAsyncExecutor());
     }
 

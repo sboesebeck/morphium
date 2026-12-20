@@ -15,25 +15,24 @@
  */
 package de.caluga.morphium.quarkus.json;
 
-import java.io.IOException;
-
-import com.fasterxml.jackson.core.JsonGenerator;
-import com.fasterxml.jackson.core.JsonParser;
-import com.fasterxml.jackson.databind.DeserializationContext;
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.SerializerProvider;
-import com.fasterxml.jackson.databind.deser.std.StdDeserializer;
-import com.fasterxml.jackson.databind.module.SimpleModule;
-import com.fasterxml.jackson.databind.ser.std.StdSerializer;
+import tools.jackson.core.JacksonException;
+import tools.jackson.core.JsonGenerator;
+import tools.jackson.core.JsonParser;
+import tools.jackson.databind.DeserializationContext;
+import tools.jackson.databind.SerializationContext;
+import tools.jackson.databind.deser.std.StdDeserializer;
+import tools.jackson.databind.json.JsonMapper;
+import tools.jackson.databind.module.SimpleModule;
+import tools.jackson.databind.ser.std.StdSerializer;
 
 import de.caluga.morphium.driver.MorphiumId;
 
-import io.quarkus.jackson.ObjectMapperCustomizer;
+import io.quarkus.jackson.JsonMapperBuilderCustomizer;
 
 import jakarta.inject.Singleton;
 
 /**
- * Registers a Jackson {@link com.fasterxml.jackson.databind.Module Module} that
+ * Registers a Jackson {@link tools.jackson.databind.JacksonModule JacksonModule} that
  * (de)serializes {@link MorphiumId} as its canonical 24-character hex string.
  *
  * <p><b>Why this exists.</b> Without a custom serializer Jackson walks the
@@ -58,16 +57,16 @@ import jakarta.inject.Singleton;
  * (e.g. {@code quarkus-rest-jackson}) is actually present.
  */
 @Singleton
-public class MorphiumIdJacksonModule implements ObjectMapperCustomizer {
+public class MorphiumIdJacksonModule implements JsonMapperBuilderCustomizer {
 
     @Override
-    public void customize(ObjectMapper mapper) {
+    public void customize(JsonMapper.Builder builder) {
         SimpleModule module = new SimpleModule("MorphiumIdModule");
 
         module.addSerializer(MorphiumId.class, new StdSerializer<>(MorphiumId.class) {
             @Override
-            public void serialize(MorphiumId value, JsonGenerator gen, SerializerProvider provider)
-                    throws IOException {
+            public void serialize(MorphiumId value, JsonGenerator gen, SerializationContext ctx)
+                    throws JacksonException {
                 gen.writeString(value.toString());
             }
         });
@@ -75,12 +74,12 @@ public class MorphiumIdJacksonModule implements ObjectMapperCustomizer {
         module.addDeserializer(MorphiumId.class, new StdDeserializer<>(MorphiumId.class) {
             @Override
             public MorphiumId deserialize(JsonParser parser, DeserializationContext ctx)
-                    throws IOException {
+                    throws JacksonException {
                 String hex = parser.getValueAsString();
                 return hex == null || hex.isBlank() ? null : new MorphiumId(hex);
             }
         });
 
-        mapper.registerModule(module);
+        builder.addModule(module);
     }
 }

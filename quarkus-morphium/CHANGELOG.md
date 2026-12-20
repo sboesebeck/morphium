@@ -9,6 +9,25 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+#### Testing module: a real MongoDB profile, a reset between tests and fixtures
+`quarkus-morphium-testing` had only `InMemMorphiumTestProfile`. `MongoMorphiumTestProfile` runs a `@QuarkusTest` against a real
+MongoDB: a container from Dev Services, or the server named by `MORPHIUM_TEST_HOSTS`. `MorphiumTestSupport.reset(Morphium)` empties
+all collections of the database and clears the cache, keeping the collections and their indexes; `ResetMorphiumExtension` runs it
+before each test. `MorphiumTestSupport.load(Morphium, entities...)` stores fixtures. See "Testing against a real MongoDB" in
+`docs/quarkus-extension.md`.
+
+#### Timer for the update operations: `morphium.operations.duration`
+The extension already exported the pool, cache and write-buffer meters. It now times the update
+operations of the writer path (`Query.set`, `inc`, `push`, `pull`, ..., the bulk context) as a
+Micrometer timer with the tags `database`, `operation`, `update_type` and `entity`, from the
+`preUpdate`/`postUpdate` events of `MorphiumStorageListener`. The new switch
+`quarkus.morphium.observability.include-storage-listener-metrics` (default `true`) turns it off; it
+adds one storage listener to the Morphium instance. A write that fails, and a write that a buffered
+writer flushes on another thread, are not timed.
+
+The builder (`Query.modify()`), `findOneAndUpdate(Map)`, `updateOne` and `updateMany` are timed too, since morphium-core fires the events for them
+(MOR-072). The meters are listed in `docs/quarkus-extension.md`.
+
 #### `quarkus.morphium.use-bson-date-for-java-time` reaches all four `java.time` types
 The extension could configure the on-disk format of exactly one of the four types the object
 mapper maps specially. `quarkus.morphium.local-date-time.use-bson-date` replaced the registered
@@ -50,6 +69,12 @@ same wave as the other `@Deprecated(since = "6.3", forRemoval = true)` members i
 
 ### Changed
 
+#### Built and tested against Quarkus 4.0.1; Quarkus 3.x is not supported (MOR-116)
+`quarkus.version` is 4.0.1 (it was 3.40.1, MOR-096). What had to change: the `MorphiumId` Jackson module is written for Jackson 3 (`tools.jackson`, `JsonMapperBuilderCustomizer` instead of `ObjectMapperCustomizer`), so the extension no longer works with the Jackson 2 setup of Quarkus 3; the Dev Services processor asks `DockerStatusBuildItem.isContainerRuntimeAvailable()` (`isDockerAvailable()` is gone); the deployment test is a `QuarkusExtensionTest` (was `QuarkusUnitTest`); the extension modules take `junit-jupiter-params` 6.1.3 from the Quarkus BOM, because Quarkus 4 tests run on JUnit 6 and the 5.9.0 pin of `morphium-parent` (core tests) wins otherwise (`NoClassDefFoundError: ParameterizedClass`). Nothing changed in the runtime code of the CDI producer, the transactional interceptor, the health checks, the migration runner, the Jakarta Data processor and the showcase. The Quarkus 4.0.1 BOM manages `jakarta.data-api` 1.1.0-M4; Morphium stays on 1.0.0 (the showcase has 1.0.0 in `lib/`), and the BOM manages `scram-client` 3.3, so the pin of `docs/quarkus-extension.md` is not needed. Tests against 4.0.1: runtime 88, deployment 52, integration 323, showcase 110, all pass (InMemoryDriver; the integration tests were run with `-Dquarkus.http.test-port=18081` because port 8081 was taken on the machine). Not verified: a real MongoDB, the Docker image, `quarkus:dev`, an application that was migrated from Quarkus 3.
+
+#### Built and tested against Quarkus 3.40.1 (MOR-096)
+The extension moved from Quarkus 3.32.3 to 3.40.1 and needed no code change. An application on Quarkus 3.32.3 still works with it: the integration tests and the showcase were run on both versions. Versions in between were not tested. The 3.40.1 platform BOM manages `scram-client` 3.3, so the pin described in `docs/quarkus-extension.md` is needed on 3.40.1 only if you want 3.4.
+
 #### Integrated into the Morphium reactor as an optional module
 `quarkus-morphium` moves from a standalone repository under the `io.quarkiverse.morphium`
 groupId into `sboesebeck/morphium` as an optional, four-submodule (`runtime`,
@@ -63,6 +88,11 @@ module — building the reactor with `-DskipExtensions` produces an unchanged co
 Distribution moves from the interim GitHub Packages registry to Morphium's regular
 Maven Central release pipeline; the standalone repository's own CI workflow, issue
 templates, and PR template are retired in favor of the main repository's.
+
+### Fixed
+
+#### The migration lock recognises a held lock by `isDuplicateKey()` (MOR-063)
+`acquireLock()` no longer looks for the text "duplicate key" in the message; it asks `MorphiumDriverException.isDuplicateKey()`. A write concern error while taking the lock (the lock IS written) lets the run go on and release the lock, instead of failing it with the lock held for its whole TTL.
 
 ## [1.2.0]
 

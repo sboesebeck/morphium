@@ -120,6 +120,19 @@ public class MultiDriverTestBase {
         return true;
     }
 
+    /**
+     * True when the data lives in the in-memory engine, either directly ({@code --driver inmem}) or behind PoppyDB,
+     * which runs the same engine and therefore shares its pinned deviations (see
+     * {@code docs/research/reproduction-results.md}). A guard that skips the InMemoryDriver has to skip a PoppyDB
+     * backend as well - otherwise the deviation comes back as a red test in the PoppyDB phases only.
+     */
+    protected static boolean isInMemoryBacked(Morphium m) {
+        // the instanceof branch is redundant today (InMemoryDriver.isPoppyDB() returns true by design, "always a
+        // PoppyDB-compatible backend"); it stays so the helper keeps meaning the engine and not the brand, should
+        // that ever change
+        return m.getDriver() instanceof InMemoryDriver || m.getDriver().isPoppyDB();
+    }
+
     public static Stream<Arguments> getMorphiumInstancesPooledOnly() {
         return getMorphiumAllInstances(false, false, true);
     }
@@ -136,12 +149,28 @@ public class MultiDriverTestBase {
         return getMorphiumAllInstances(false, true, false);
     }
 
+    /**
+     * In-memory instance regardless of {@code -Dmorphium.driver}: for tests that never touch a database and
+     * therefore must not care which driver the current phase runs. A filtered-out driver yields an empty
+     * {@code @MethodSource}, and JUnit does not read that as "skip": every {@code @ParameterizedTest} of the
+     * class errors with "You must configure at least one set of arguments". That is what made MOR-041's
+     * {@code UpdateDocumentMapperKeyTest} red with 12 errors in each of the four server phases while it was
+     * green under the in-memory driver (2026-11-12).
+     */
+    public static Stream<Arguments> getMorphiumInstanceForOfflineTests() {
+        return getMorphiumAllInstances(false, true, false, true);
+    }
+
     public static Stream<Arguments> getMorphiumInstancesNoInMem() {
         return getMorphiumAllInstances(true, false, true);
     }
 
+    /**
+     * Pooled and in-memory driver. With {@code -Dmorphium.includeSingle=true} (and {@code single} in {@code -Dmorphium.driver}) the {@code SingleMongoConnectDriver} is
+     * part of it, too: used to run a suite against that driver as well (MOR-036). Without the property nothing changes.
+     */
     public static Stream<Arguments> getMorphiumInstances() {
-        return getMorphiumAllInstances(false, true, true);
+        return getMorphiumAllInstances(Boolean.getBoolean("morphium.includeSingle"), true, true);
     }
 
     public static Stream<Arguments> getInMemInstanceOnly() {
@@ -149,6 +178,14 @@ public class MultiDriverTestBase {
     }
 
     public static Stream<Arguments> getMorphiumAllInstances(boolean includeSingle, boolean includeInMem, boolean includePooled) {
+        return getMorphiumAllInstances(includeSingle, includeInMem, includePooled, false);
+    }
+
+    /**
+     * @param forceInMemory create the in-memory instance even when the current run explicitly requested another
+     *                      driver - for database-free tests that must never see an empty method source.
+     */
+    public static Stream<Arguments> getMorphiumAllInstances(boolean includeSingle, boolean includeInMem, boolean includePooled, boolean forceInMemory) {
         init();
         List<Arguments> morphiums = new ArrayList<>();
         MorphiumConfig base = TestConfig.load();
@@ -209,7 +246,7 @@ public class MultiDriverTestBase {
         //        log.info("Running test with DB morphium_test_" + number.get() + " for " + mongoDriver.getDriverName());
         //
         //
-        if (includeInMem && allowed.contains(InMemoryDriver.driverName)) {
+        if (includeInMem && (forceInMemory || allowed.contains(InMemoryDriver.driverName))) {
             MorphiumConfig inMemCfg = MorphiumConfig.fromProperties(base.asProperties());
             // The base config may have been loaded for an external driver, where sharing defaults
             // to false. Tests commonly create additional Morphium instances from this config and

@@ -18,7 +18,7 @@ import java.util.regex.Pattern;
  * {@link QueryResultHelper}. This mirrors what {@link JdqlParser} does for {@code @Query}-annotated
  * methods, but derives the query purely from the method name instead of an explicit query string.
  * <p>
- * Supports prefixes: {@code findBy}, {@code countBy}, {@code existsBy}, {@code deleteBy}.
+ * Supports prefixes: {@code findBy} (also {@code findFirstBy} and {@code findFirst3By}), {@code countBy}, {@code existsBy}, {@code deleteBy}, and {@code countAll}.
  * Supports operators: Equals/Is, Not, GreaterThan, GreaterThanEqual, LessThan, LessThanEqual,
  * Between, In, NotIn, Like, StartsWith, EndsWith, Null/IsNull, NotNull/IsNotNull, True, False.
  * Supports combinators: And, Or.
@@ -40,8 +40,19 @@ public final class MethodNameParser {
 
     private MethodNameParser() {}
 
+    // findFirstBy... and findFirst3By... (MOR-079): only find has a limit keyword
     private static final Pattern PREFIX_PATTERN = Pattern.compile(
-            "^(find|count|exists|delete)By(.*)$");
+            "^(find|count|exists|delete)(?:First(\\d*))?By(.*)$");
+
+    private static final Pattern DERIVED_NAME = Pattern.compile("^((find|count|exists|delete)(First\\d*)?By.*|countAll)$");
+
+    /**
+     * Whether the method name is one that this parser handles ({@code findBy...}, {@code findFirstBy...}, {@code findFirst3By...}, {@code countBy...},
+     * {@code existsBy...}, {@code deleteBy...}, {@code countAll}): the Quarkus build and the Spring proxy use it to route a method to the derived-query code.
+     */
+    public static boolean isDerivedQueryName(String methodName) {
+        return DERIVED_NAME.matcher(methodName).matches();
+    }
 
     private static final Pattern ORDER_BY_SPLIT = Pattern.compile(
             "^(.+?)OrderBy(.+)$");
@@ -55,6 +66,11 @@ public final class MethodNameParser {
      * @throws IllegalArgumentException if the method name cannot be parsed
      */
     public static QueryDescriptor parse(String methodName, java.util.Set<String> entityFields) {
+        // countAll() has no condition and no By: it counts every entity (the Jakarta Data TCK declares it on its repositories)
+        if (methodName.equals("countAll")) {
+            return new QueryDescriptor(Prefix.COUNT, List.of(), Combinator.AND, List.of(), ReturnType.COUNT);
+        }
+
         Matcher m = PREFIX_PATTERN.matcher(methodName);
         if (!m.matches()) {
             throw new IllegalArgumentException(
@@ -63,7 +79,21 @@ public final class MethodNameParser {
         }
 
         String prefixStr = m.group(1);
-        String rest = m.group(2);
+        String firstStr = m.group(2);
+        String rest = m.group(3);
+        int limit = 0;
+
+        if (methodName.startsWith(prefixStr + "First")) {
+            if (!prefixStr.equals("find")) {
+                throw new IllegalArgumentException("Only findFirstBy... has a limit keyword: " + methodName);
+            }
+
+            limit = firstStr == null || firstStr.isEmpty() ? 1 : Integer.parseInt(firstStr);
+
+            if (limit < 1) {
+                throw new IllegalArgumentException("The number after First must be at least 1: " + methodName);
+            }
+        }
 
         Prefix prefix = switch (prefixStr) {
             case "find" -> Prefix.FIND;
@@ -82,7 +112,7 @@ public final class MethodNameParser {
 
         // No conditions after "By" → match all entities (e.g. countBy(), findBy(), deleteBy())
         if (rest.isEmpty()) {
-            return new QueryDescriptor(prefix, List.of(), Combinator.AND, List.of(), returnType);
+            return new QueryDescriptor(prefix, List.of(), Combinator.AND, List.of(), returnType, limit);
         }
 
         // Split off OrderBy clause
@@ -129,7 +159,7 @@ public final class MethodNameParser {
             paramIndex = pc.nextParamIndex;
         }
 
-        return new QueryDescriptor(prefix, conditions, combinator, orderSpecs, returnType);
+        return new QueryDescriptor(prefix, conditions, combinator, orderSpecs, returnType, limit);
     }
 
     // -- OrderBy parsing --
@@ -167,6 +197,8 @@ public final class MethodNameParser {
 
     // -- Condition parsing --
 
+    private static final String IGNORE_CASE = "IgnoreCase";
+
     private record ParsedCondition(Condition condition, int nextParamIndex) {}
 
     private static ParsedCondition parseCondition(String part, int paramIndex,
@@ -175,19 +207,26 @@ public final class MethodNameParser {
         for (OperatorMatch om : OPERATOR_MATCHES) {
             if (part.endsWith(om.suffix)) {
                 String fieldPart = part.substring(0, part.length() - om.suffix.length());
+                // IgnoreCase in front of the operator is a modifier of the property: CodeIgnoreCaseBetween (MOR-092); as the last word it is the operator "equals ignoring case"
+                boolean ignoreCase = om.operator != Operator.IGNORE_CASE && fieldPart.length() > IGNORE_CASE.length() && fieldPart.endsWith(IGNORE_CASE);
+
+                if (ignoreCase) {
+                    fieldPart = fieldPart.substring(0, fieldPart.length() - IGNORE_CASE.length());
+                }
+
                 String field = resolveFieldName(fieldPart, entityFields);
                 if (om.operator == Operator.BETWEEN) {
                     return new ParsedCondition(
-                            new Condition(field, om.operator, paramIndex, paramIndex + 1),
+                            new Condition(field, om.operator, paramIndex, paramIndex + 1, ignoreCase),
                             paramIndex + 2);
                 }
                 if (om.paramCount == 0) {
                     return new ParsedCondition(
-                            new Condition(field, om.operator, -1),
+                            new Condition(field, om.operator, -1, -1, false),
                             paramIndex);
                 }
                 return new ParsedCondition(
-                        new Condition(field, om.operator, paramIndex),
+                        new Condition(field, om.operator, paramIndex, -1, ignoreCase),
                         paramIndex + om.paramCount);
             }
         }

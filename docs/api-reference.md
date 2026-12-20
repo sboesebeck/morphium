@@ -249,6 +249,120 @@ morphium.createQueryFor(Measurement.class)
 each document defines one `$[<identifier>]` placeholder. Paths containing `$` bypass
 property-name translation, so write the MongoDB field names in the path.
 
+**Atomic update builder** (`Query.modify()`, incubating in 7.0):
+```java
+// lease: conditional upsert, a second contender gets a MorphiumDriverException with isDuplicateKey() == true
+Query<Lease> q = morphium.createQueryFor(Lease.class).f(Lease.Fields.id).eq(leaseId);
+q.or(morphium.createQueryFor(Lease.class).f(Lease.Fields.expiresAt).lt(now),
+     morphium.createQueryFor(Lease.class).f(Lease.Fields.ownerName).eq(me));
+try {
+    Lease l = q.modify()
+                .set(Lease.Fields.ownerName, me)           // Java names, stored names or dotted paths
+                .set(Lease.Fields.expiresAt, now.plus(ttl)) // values are marshalled: embedded objects, enums, java.time, collections
+                .setOnInsert(Lease.Fields.createdBy, me)
+                .upsert()
+                .findOneAndUpdate(ReturnDocument.AFTER);
+} catch (MorphiumDriverException e) {
+    if (e.isDuplicateKey()) { /* the lease is held */ } else { throw e; }
+}
+
+// counter
+long hits = morphium.createQueryFor(Counter.class).f("id").eq(key).modify().inc("hits", 1).upsert()
+                .findOneAndUpdate(ReturnDocument.AFTER).hits;
+```
+`set`, `setOnInsert`, `inc`, `unset`, `min`, `max`, `mul`, `rename`, `currentDate`, `push`, `pushEach`, `addToSet` and `addToSetEach` collect one update document; **nothing is written until `findOneAndUpdate(ReturnDocument)` is called**.
+Field names are always translated to the stored names, values are marshalled at the call, a path and its child (or two operators on one path) are
+rejected at the call, an empty update is rejected (it would replace the document), and an `@Version` field is incremented (an insert starts at 1) unless the
+update touches it. `ReturnDocument` has no default: an upsert that inserts returns `null` for `BEFORE`. `@LastChange` is set by every update that modifies a document and `@CreationTime` by an insert (MOR-009),
+the storage-listener update events (`preUpdate`, `postUpdate`) are fired once per call, skip, limit above 1, hint and projection are rejected. See the Javadoc of `UpdateBuilder` for the complete contract.
+
+**Field references.** Every operator takes the field as a `String` and as an enum constant (`set(F.label, ..)`, `rename(F.oldName, F.newName)`, `pushEach(F.tags, ..)`; `unset` and `currentDate` take several), and all spellings
+resolve to the same stored name. That covers the constants of Lombok's `@FieldNameConstants` in both forms (the `Fields` class of Strings and `asEnum = true`) and the `name()` of a static metamodel attribute
+(`_Lease.expiresAt.name()`, the Java name of the field), so no overload for a metamodel type is needed and the core stays free of `jakarta.data`. Renames through `@Property` and camel case translation are applied
+by the builder, not by the caller (MOR-012).
+
+The array and number operators, with the shape of the element that `store()` writes:
+```java
+query.modify()
+     .min("bestScore", 3).max("peak", 9).mul("factor", 2)             // BSON order, numbers by value; a missing field is seeded (min, max) or becomes 0 (mul)
+     .rename("legacyName", "fullName")                                  // both names are translated; the new name must not collide with another path
+     .currentDate("lastSeen")                                           // the date of the server
+     .push("lines", new Line("a", 1))                                   // one element, marshalled
+     .pushEach("scores", List.of(4, 5, 6), PushOptions.options().slice(-10).position(0).sortDescending())
+     .addToSetEach("tags", List.of("x", "y"))                           // each element once; documents are equal with the same field order
+     .findOneAndUpdate(ReturnDocument.AFTER);
+```
+`PushOptions` has `slice`, `position`, `sortAscending`, `sortDescending` and `sortBy(field, ascending)`; the sort field names are those of the stored elements and are used as given.
+A `$rename` target counts as a path of the update, so renaming onto a field that the update sets, or onto itself, is rejected at the call.
+
+`updateOne()` and `updateMany()` run the same update as one `update` command and return an `UpdateResult` (`getMatchedCount()`, `getModifiedCount()`, `getUpsertedId()`, `isAcknowledged()`):
+```java
+UpdateResult r = jobs.f("state").eq(PENDING).modify().set("state", RUNNING).unset("error").updateMany();
+```
+A lost conditional upsert raises a `MorphiumDriverException` with `isDuplicateKey()` on every driver; sort is rejected for the count terminals.
+
+`tryFindOneAndUpdate(ReturnDocument)` is `findOneAndUpdate` with a typed result, `UpdateOutcome<T>`, instead of a document that is `null` for different reasons:
+```java
+UpdateOutcome<Lease> o = leaseFilter.modify().set("owner", me).set("expiresAt", until).upsert().tryFindOneAndUpdate(ReturnDocument.AFTER);
+switch (o.getKind()) {
+    case INSERTED, UPDATED -> use(o.getDocument());   // INSERTED also has getUpsertedId(); the document is null for BEFORE
+    case DUPLICATE_KEY -> held();                     // the insert of the upsert collided with the existing document
+    case NOT_MATCHED -> missing();                    // no match, no upsert
+}
+```
+Only the duplicate key of an upsert is returned as a value (without `upsert()` it is thrown, a unique index on a modified field is not "held"); every other failure is thrown as by `findOneAndUpdate`.
+
+`FindAndModifyOptions` bundles the options of the atomic find-and-modify for the raw map path and the builder:
+```java
+Plain p = query.findOneAndUpdate(Map.of("$set", Map.of("state", "RUNNING")),
+        FindAndModifyOptions.options().upsert(true).returnDocument(ReturnDocument.AFTER).sort(Map.of("priority", -1)).projection(Map.of("state", 1)).hint("state_1"));
+Plain q = query.modify().inc("attempts", 1).findOneAndUpdate(FindAndModifyOptions.options().returnDocument(ReturnDocument.BEFORE).maxTime(Duration.ofSeconds(5)));
+```
+`returnDocument` is required; an upsert that inserts returns `null` for `BEFORE` (no pre-image, use `tryFindOneAndUpdate` to tell it from no match). The projection keys may be Java names; the returned
+entity is partial. The InMemoryDriver ignores `hint` and `maxTime` and does not support collations.
+
+### Rejected writes raise
+
+The `update` command reports a statement that the server rejects in its reply instead of failing. Morphium raises it (since 7.0, MOR-059): `Query.set/unset/inc/dec/push/pull/...`, the entity variants and the bulk context throw a
+`MorphiumDriverException` (`getMongoCode()`, `isDuplicateKey()`, `getWriteErrors()`), `WriteConcernNotSatisfiedException` if the write was applied but missed its write concern, `BulkWriteException` for a bulk
+(`getPartialResult()`, `getFailures()`).
+```java
+try {
+    jobs.f("id").eq(id).set("code", code);
+} catch (MorphiumDriverException e) {
+    if (e.isDuplicateKey()) { /* somebody else has this code */ }
+}
+jobs.f("id").eq(id).setRaiseOnWriteErrors(false).set("code", code);   // best effort: the reply is returned, nobody looks at it
+```
+`Query.remove()` and `Morphium.remove(...)` raise the same way (MOR-065) for a delete the server rejects (an unknown query operator, an invalid collation) and with `WriteConcernNotSatisfiedException` for a delete that is applied but misses its write concern.
+Documents that an ordered multi update changed before the error are not rolled back. There is no global switch: `Query.setRaiseOnWriteErrors(false)` is the override for one query.
+
+`LeaseManager<T>` packages the lease recipe (a job, a relay, a command that only one node may run):
+```java
+LeaseManager<Lease> leases = LeaseManager.of(morphium, Lease.class, "ownerName", "expiresAt");   // owner: String, deadline: Instant or Date
+LeaseResult<Lease> r = leases.tryAcquire("outbox-relay", nodeId, Duration.ofSeconds(30));         // acquires, takes over an expired lease, or renews
+if (r.isAcquired()) { /* r.getLease() has the new deadline and, with @Version, a fencing token */ }
+leases.release("outbox-relay", nodeId);                                                           // true if nodeId held it
+```
+One atomic conditional upsert on the `@Id`; `HELD` is the lost insert (duplicate key). The deadline is compared with the caller's clock (a lease is expired at its deadline), there is no heartbeat, and
+it must not be called inside a real MongoDB transaction (a duplicate key aborts it).
+
+A lease with a natural key, a generated `_id`, an acquisition time and a fencing token needs the builder (MOR-099):
+```java
+LeaseManager<JobLease> leases = LeaseManager.builder(morphium, JobLease.class)
+        .keyField("leaseName")                       // unique index required: @Index(options = "unique:true"), checked by build(); assumeUniqueKey() if it is created elsewhere
+        .ownerField("holder").expiresAtField("expiresAt")
+        .acquiredAtField("acquiredAt")               // set by every grant, not by a renewal
+        .fencingField("fencingToken")                // long or int; counted up by every grant
+        .idGenerator(() -> UUID.randomUUID().toString())   // the _id of a lease that is created
+        .build();
+LeaseResult<JobLease> r = leases.tryAcquire("outbox-relay", nodeId, ttl);   // ACQUIRED (r.getFencingToken()) or HELD
+LeaseResult<JobLease> k = leases.renew("outbox-relay", nodeId, r.getFencingToken(), ttl);   // ACQUIRED with the same token, or LOST
+```
+Every grant counts the token up: a new lease, a takeover, and the holder acquiring again. `renew` keeps the token and filters on it, so a lease that was taken over (or granted again) cannot be revived
+with an old token; an expired lease that nobody took over can still be renewed. `release` expires the lease and keeps the counter. `LeaseResult.Status` is `ACQUIRED`, `HELD` (acquire) or `LOST` (renew).
+The pattern behind this and its siblings (job claims, idempotency, optimistic locking, counters) is in [Conditional single-document writes](howtos/conditional-writes.md).
+
 ## Aggregation API
 
 ### Aggregator Interface
@@ -505,6 +619,20 @@ public static MorphiumConfig fromProperties(Properties props)
     translateCamelCase = true // Convert field names
 )
 ```
+
+**Records and value objects** (MOR-035). A `record` annotated with `@Embedded` is an embedded value in a field, a list or a map, and it is read, written, set and queried like any other embedded document. The
+final fields of a record are not set; the mapper collects the components and calls the canonical constructor, a component that is missing in the document is `null` (the zero of a primitive).
+A record is not an entity (it has no identity to write the generated `_id` back to; GitHub #116 stays open for that), and an `@Embedded` record is the case that works:
+```java
+@Embedded public record Money(String currency, long cents) {}
+@Embedded public record Line(String sku, int quantity, Money price) {}
+```
+A value object with a single component is stored as that scalar instead of `{value: ...}`: register `SingleValueMapper` for the record.
+```java
+public record Email(String value) {}
+morphium.getMapper().registerCustomMapperFor(Email.class, SingleValueMapper.of(Email.class));   // "a@example.org" in the document, also in queries and updates
+```
+A list of single-value objects is the case of GitHub #334 and still comes back wrapped.
 
 **@Id**
 ```java

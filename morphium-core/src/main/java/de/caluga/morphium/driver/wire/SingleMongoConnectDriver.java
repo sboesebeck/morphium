@@ -47,6 +47,7 @@ import de.caluga.morphium.driver.commands.KillCursorsCommand;
 import de.caluga.morphium.driver.commands.MongoCommand;
 import de.caluga.morphium.driver.commands.ReplicastStatusCommand;
 import de.caluga.morphium.driver.commands.UpdateMongoCommand;
+import de.caluga.morphium.driver.commands.WriteReplyErrors;
 import de.caluga.morphium.driver.commands.WatchCommand;
 import de.caluga.morphium.driver.wireprotocol.OpMsg;
 
@@ -311,10 +312,13 @@ public class SingleMongoConnectDriver extends DriverBase {
                     }
                 }
 
-                for (String hst : new ArrayList<String>(getHostSeed())) {
-                    if (!hst.equals(hello.getPrimary()) && !hello.getHosts().contains(hst)) {
-                        log.debug("Host {} from hostseed is not part of replicaset anymore", hst);
-                        removeFromHostSeed(hst);
+                // a standalone server answers hello without a list of hosts: there is no replica set to compare the host seed with (MOR-068)
+                if (hello.getHosts() != null) {
+                    for (String hst : new ArrayList<String>(getHostSeed())) {
+                        if (!hst.equals(hello.getPrimary()) && !hello.getHosts().contains(hst)) {
+                            log.debug("Host {} from hostseed is not part of replicaset anymore", hst);
+                            removeFromHostSeed(hst);
+                        }
                     }
                 }
 
@@ -766,23 +770,41 @@ public class SingleMongoConnectDriver extends DriverBase {
                 int insertCount = 0;
                 int modifiedCount = 0;
                 List<Object> upsertedIds = new ArrayList<>();
+                List<MorphiumDriverException> failures = new ArrayList<>();
 
                 try {
                     for (BulkRequest r : requests) {
+                        try {
                         if (r instanceof InsertBulkRequest) {
                             var c = getPrimaryConnection(wc);
                             InsertMongoCommand settings = new InsertMongoCommand(c);
-                            settings.setDb(db).setColl(collection).setComment("Bulk insert").setDocuments(((InsertBulkRequest) r).getToInsert());
-                            Map<String, Object> result = settings.execute();
-                            settings.releaseConnection();
+
+                            try {
+                                settings.setRetryNetworkErrors(false);
+                                settings.setDb(db).setColl(collection).setComment("Bulk insert").setDocuments(((InsertBulkRequest) r).getToInsert());
+                                settings.setWriteConcern(wc != null ? wc.asMap() : null);
+                                requireConfirmed(db, collection, settings.execute());
+                            } finally {
+                                // the one connection of this driver: a rejected insert throws from execute() and must not keep it claimed (MOR-068)
+                                settings.releaseConnection();
+                            }
+
                             insertCount += ((InsertBulkRequest) r).getToInsert().size();
                         } else if (r instanceof UpdateBulkRequest) {
                             UpdateBulkRequest up = (UpdateBulkRequest) r;
                             var c = getPrimaryConnection(wc);
                             UpdateMongoCommand upCmd = new UpdateMongoCommand(c);
-                            upCmd.setColl(collection).setDb(db).setUpdates(Arrays.asList(Doc.of("q", up.getQuery(), "u", up.getCmd(), "upsert", up.isUpsert(), "multi", up.isMultiple())));
-                            Map<String, Object> result = upCmd.execute();
-                            upCmd.releaseConnection();
+                            Map<String, Object> result;
+
+                            try {
+                                upCmd.setRetryNetworkErrors(false);
+                                upCmd.setWriteConcern(wc != null ? wc.asMap() : null);
+                                upCmd.setColl(collection).setDb(db).setUpdates(Arrays.asList(Doc.of("q", up.getQuery(), "u", up.getCmd(), "upsert", up.isUpsert(), "multi", up.isMultiple())));
+                                result = upCmd.execute();
+                            } finally {
+                                upCmd.releaseConnection();
+                            }
+
                             if (result.containsKey("n")) {
                                 matchedCount += ((Number) result.get("n")).intValue();
                             }
@@ -796,22 +818,39 @@ public class SingleMongoConnectDriver extends DriverBase {
                                     upsertedIds.add(u.get("_id"));
                                 }
                             }
+                            requireConfirmed(db, collection, result);
                         } else if (r instanceof DeleteBulkRequest) {
                             DeleteBulkRequest dbr = ((DeleteBulkRequest) r);
                             var c = getPrimaryConnection(wc);
                             DeleteMongoCommand del = new DeleteMongoCommand(c);
-                            del.setColl(collection).setDb(db).setDeletes(Arrays.asList(Doc.of("q", dbr.getQuery(), "limit", dbr.isMultiple() ? 0 : 1)));
-                            Map<String, Object> result = del.execute();
-                            del.releaseConnection();
+                            Map<String, Object> result;
+
+                            try {
+                                del.setRetryNetworkErrors(false);
+                                del.setWriteConcern(wc != null ? wc.asMap() : null);
+                                del.setColl(collection).setDb(db).setDeletes(Arrays.asList(Doc.of("q", dbr.getQuery(), "limit", dbr.isMultiple() ? 0 : 1)));
+                                result = del.execute();
+                            } finally {
+                                del.releaseConnection();
+                            }
+
                             if (result.containsKey("n")) {
                                 delCount += ((Number) result.get("n")).intValue();
                             }
+                            requireConfirmed(db, collection, result);
                         } else {
                             throw new RuntimeException("Unknown operation " + r.getClass().getName());
+                        }
+                        } catch (MorphiumDriverException e) {
+                            failures.add(e);
+                            if (ordered) {
+                                break;
+                            }
                         }
                     }
                 } catch (MorphiumDriverException e) {
                     log.error("Got exception: ", e);
+                    throw e;
                 }
 
                 // Build result document
@@ -827,6 +866,7 @@ public class SingleMongoConnectDriver extends DriverBase {
                     res.put("upsertedIds", upsertedIds);
                 }
 
+                raiseRejected(db, collection, ordered, requests.size(), res, failures);
                 return res;
             }
             public UpdateBulkRequest addUpdateBulkRequest() {

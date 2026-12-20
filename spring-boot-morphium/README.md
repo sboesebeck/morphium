@@ -1,5 +1,7 @@
 # Morphium Spring Boot Starter
 
+> **Jakarta Data TCK: 73 of 73.** The repositories of this starter run on `morphium-jakarta-data`, which passes all 73 tests of the standalone Jakarta Data 1.0 TCK suite (from 7.0) on the in-memory driver and on a real MongoDB 8. See the [Jakarta Data guide](../docs/jakarta-data.md#conformance-jakarta-data-tck).
+
 [![Build](https://github.com/Bardioc1977/spring-boot-morphium/actions/workflows/build.yml/badge.svg)](https://github.com/Bardioc1977/spring-boot-morphium/actions/workflows/build.yml)
 [![License](https://img.shields.io/badge/License-Apache%202.0-blue.svg)](LICENSE)
 [![Spring Boot](https://img.shields.io/badge/Spring%20Boot-3.4.13-brightgreen)](https://spring.io/projects/spring-boot)
@@ -176,6 +178,7 @@ directly against `MorphiumProperties.java`.
 | `morphium.password` | -- | MongoDB password | `MorphiumProperties.java:57` |
 | `morphium.auth-database` | `admin` | Authentication database (`authSource`) | `MorphiumProperties.java:64` |
 | `morphium.driver-name` | `PooledDriver` | `PooledDriver` (production) or `InMemDriver` (tests, no MongoDB needed) | `MorphiumProperties.java:71` |
+| `morphium.enum-type` | `STRING` | How an enum is stored in a field without `@Enumerated`: `STRING` (name) or `ORDINAL` (position, sorts in the order of the constants), see `docs/configuration-reference.md` | `MorphiumProperties.java` |
 | `morphium.read-preference` | `primary` | MongoDB read preference | `MorphiumProperties.java:77` |
 | `morphium.max-connections` | `250` | Connection pool size | `MorphiumProperties.java:82` |
 | `morphium.atlas-url` | -- | MongoDB Atlas SRV URL (overrides `morphium.hosts` when set) | `MorphiumProperties.java:89` |

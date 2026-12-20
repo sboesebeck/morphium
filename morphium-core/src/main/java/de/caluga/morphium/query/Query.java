@@ -28,6 +28,7 @@ import de.caluga.morphium.AnnotationAndReflectionHelper;
 import de.caluga.morphium.Collation;
 import de.caluga.morphium.FilterExpression;
 import de.caluga.morphium.Morphium;
+import de.caluga.morphium.MorphiumStorageListener;
 import de.caluga.morphium.MorphiumAccessVetoException;
 import de.caluga.morphium.StatisticKeys;
 import de.caluga.morphium.UtilsMap;
@@ -45,6 +46,7 @@ import de.caluga.morphium.async.AsyncOperationType;
 import de.caluga.morphium.driver.Doc;
 import de.caluga.morphium.driver.MorphiumCursor;
 import de.caluga.morphium.driver.MorphiumDriverException;
+import de.caluga.morphium.driver.commands.WriteReplyErrors;
 import de.caluga.morphium.driver.MorphiumId;
 import org.bson.types.ObjectId;
 import de.caluga.morphium.driver.commands.CountMongoCommand;
@@ -429,10 +431,81 @@ public class Query<T> implements Cloneable {
 
     @SuppressWarnings("ConstantConditions")
 
+    /**
+     * Starts an atomic, mapper-aware update of the document this query selects: {@code query.modify().set("ownerName", me).inc("hits", 1).upsert()
+     * .findOneAndUpdate(ReturnDocument.AFTER)}. <b>Nothing is written until the terminal is called.</b> The query is captured now: changing it afterwards does not
+     * change the update. See {@link UpdateBuilder} for what is translated, merged, versioned and rejected.
+     *
+     * @apiNote incubating in 7.0, may change in a later 7.x release
+     */
+    public UpdateBuilder<T> modify() {
+        return new UpdateBuilder<>(morphium, clone());
+    }
+
+    /** true if a projection (field list) is set; the update builder rejects it */
+    boolean hasProjection() {
+        return fieldList != null && !fieldList.isEmpty();
+    }
+
+    private Boolean raiseOnWriteErrors;
+
+    /**
+     * A rejected write of this query (set, unset, inc, dec, push, pull, ...) raises a {@code MorphiumDriverException} (MOR-059). {@code false} returns the reply of a
+     * rejected write instead and nobody looks at it, for example for a best-effort upsert that races on a unique index; {@code true} and {@code null} raise.
+     */
+    public Query<T> setRaiseOnWriteErrors(Boolean raise) {
+        this.raiseOnWriteErrors = raise;
+        return this;
+    }
+
+    /** the override set with {@link #setRaiseOnWriteErrors(Boolean)}, or null */
+    public Boolean getRaiseOnWriteErrors() {
+        return raiseOnWriteErrors;
+    }
+
+    /** whether a rejected write of this query raises: it does, unless {@link #setRaiseOnWriteErrors(Boolean)} was called with {@code false} */
+    public boolean isRaiseOnWriteErrors() {
+        return raiseOnWriteErrors == null || raiseOnWriteErrors;
+    }
+
+    private Boolean translateUpdateFieldNames;
+
+    /**
+     * Overrides {@code ObjectMappingSettings.translateUpdateFieldNames} for the update documents of this query:
+     * {@code true} translates the keys of the operator maps to the stored field names, {@code false} writes them as given (for example to
+     * remove a stray field that an earlier version created), {@code null} (default) follows the configuration. The update builder ({@link #modify()}) ignores this
+     * setting and always translates.
+     */
+    public Query<T> setTranslateUpdateFieldNames(Boolean translate) {
+        this.translateUpdateFieldNames = translate;
+        return this;
+    }
+
+    public Boolean getTranslateUpdateFieldNames() {
+        return translateUpdateFieldNames;
+    }
+
+    private UpdateDocumentMapper newUpdateMapper() {
+        boolean translate = translateUpdateFieldNames != null ? translateUpdateFieldNames : morphium.getConfig().objectMappingSettings().isTranslateUpdateFieldNames();
+        return new UpdateDocumentMapper(morphium, type, translate);
+    }
+
+    /**
+     * Atomic find-and-update (no upsert), returns the document as it was BEFORE the update.
+     * <p>
+     * The values of the operator maps in {@code update} are marshalled, see
+     * {@link #findOneAndUpdate(Map, boolean, boolean)}. A map without operators ({@code {"status": "done"}}) is an update of the fields it names ({@code $set}, MOR-013),
+     * not a replacement document: the fields that it does not name are kept.
+     */
     public T findOneAndUpdate(Map<String, Object> update) {
         // find-and-update always has a write side-effect - it must never be served
         // from the read cache (see #214)
         morphium.inc(StatisticKeys.NO_CACHED_READS);
+        // mapped before a connection is acquired: an invalid update must not leak one
+        update = newUpdateMapper().map(update);
+        MorphiumStorageListener.UpdateTypes eventType = updateTypeOf(update);
+        morphium.firePreUpdateEvent(morphium.getARHelper().getRealClass(type), eventType);
+        boolean sent = false;
         Map<String, Object> ret = null;
         MongoConnection con = null;
         FindAndModifyMongoCommand settings = null;
@@ -441,6 +514,10 @@ public class Query<T> implements Cloneable {
             var wc = getMorphium().getWriteConcernForClass(getType());
             con = morphium.getDriver().getPrimaryConnection(wc);
             settings = new FindAndModifyMongoCommand(con).setDb(getDB()).setColl(getCollectionName()).setQuery(Doc.of(toQueryObject())).setUpdate(Doc.of(update));
+            if (arrayFilters != null && !arrayFilters.isEmpty()) {
+                settings.setArrayFilters(arrayFilters);
+            }
+
             if (wc != null) {
                 settings.setWriteConcern(wc.asMap());
             }
@@ -450,6 +527,7 @@ public class Query<T> implements Cloneable {
             }
 
             ret = settings.execute();
+            sent = true;
             settings.releaseConnection();
             settings = null;
             con = null;
@@ -461,6 +539,11 @@ public class Query<T> implements Cloneable {
             } else if (con != null) {
                 morphium.getDriver().releaseConnection(con);
             }
+        }
+
+        if (sent) {
+            morphium.getCache().clearCacheIfNecessary(type);
+            morphium.firePostUpdateEvent(morphium.getARHelper().getRealClass(type), eventType);
         }
 
         if (ret == null) {
@@ -483,14 +566,130 @@ public class Query<T> implements Cloneable {
     /**
      * Atomic find-and-update with optional upsert semantics.
      *
+     * <p>
+     * The values of the operator maps ({@code $set}, {@code $setOnInsert}, {@code $push}, {@code $addToSet}, ...) are
+     * marshalled: entities and embedded objects become documents with {@code class_name} (an update does not know the declared type
+     * of the field; a single entity keeps its {@code _id}), enums become their constant name,
+     * {@code AtomicLong}/{@code BigInteger} and the java.time types are written by their type mapper, everything else is passed
+     * through. Documents which are already serialised are not changed again.
+     * <p>
+     * The keys of the operator maps are translated to the names the fields are stored under (Java name {@code expiresAt} to
+     * {@code expires_at}, {@code id} to {@code _id}, {@code @Property}/{@code @Reference} names, dotted keys through single embedded
+     * fields), for every operator including the key of {@code $unset} and key and target of {@code $rename}; stored names, {@code @Aliases},
+     * unknown, positional and {@code $}-prefixed keys stay as they are, see
+     * {@link de.caluga.morphium.AnnotationAndReflectionHelper#resolveFieldPath(Class, String)}. The configuration
+     * {@code ObjectMappingSettings.translateUpdateFieldNames} (default true) is the kill switch, {@link #setTranslateUpdateFieldNames(Boolean)}
+     * overrides it for this query. Two keys that denote the same field are merged if their values are equal and rejected otherwise.
+     * An update document without any {@code $}-operator is a {@code $set} of the fields it names (MOR-013), not a replacement document.
+     * An entity for a {@code @Reference} field and a write to an {@code @Encrypted} field are rejected with an {@link IllegalArgumentException}. The caller's map is
+     * not modified. {@code @LastChange}, {@code @CreationTime}, {@code @Version} and the store events are NOT applied.
+     *
      * @param update    the update document (may contain $set, $setOnInsert, $inc, ...)
      * @param upsert    if true, a new document is inserted when no document matches the query
      * @param returnNew if true, the document AFTER applying the update is returned; if false,
      *                  the document as it was BEFORE the update is returned (matches the
-     *                  behaviour of {@link #findOneAndUpdate(Map)})
+     *                  behaviour of {@link #findOneAndUpdate(Map)}); with {@code upsert} and no match this is {@code null}
      */
-    @SuppressWarnings("ConstantConditions")
     public T findOneAndUpdate(Map<String, Object> update, boolean upsert, boolean returnNew) {
+        // mapped before a connection is acquired: an invalid update must not leak one
+        return findOneAndUpdateMapped(newUpdateMapper().map(update), upsert, returnNew);
+    }
+
+    /**
+     * {@link #findOneAndUpdate(Map, boolean, boolean)} with the {@link FindAndModifyOptions}: upsert, which document to return (required), sort, projection, hint,
+     * collation, array filters and a maximum time. The update document is mapped as described there. An upsert that inserts returns {@code null} for
+     * {@link ReturnDocument#BEFORE} (an insert has no pre-image).
+     *
+     * @throws IllegalArgumentException if the options are null or have no {@code returnDocument}; nothing is sent then
+     */
+    public T findOneAndUpdate(Map<String, Object> update, FindAndModifyOptions options) {
+        requireReturnDocument(options);
+        return findOneAndUpdateMapped(newUpdateMapper().map(update), options.isUpsert(), options.getReturnDocument() == ReturnDocument.AFTER, options);
+    }
+
+    private static void requireReturnDocument(FindAndModifyOptions options) {
+        if (options == null || options.getReturnDocument() == null) {
+            throw new IllegalArgumentException("FindAndModifyOptions with a ReturnDocument are required (there is no default)");
+        }
+    }
+
+    /**
+     * The part of {@link #findOneAndUpdate(Map, boolean, boolean)} after the update document has been mapped. Package-private
+     * so that the update builder planned in MOR-006 can call it with an already mapped document.
+     */
+    T findOneAndUpdateMapped(Map<String, Object> update, boolean upsert, boolean returnNew) {
+        return findOneAndUpdateMapped(update, upsert, returnNew, null);
+    }
+
+    /** as above, with the options (sort, projection, hint, collation, array filters, max time) that are set; null means none */
+    T findOneAndUpdateMapped(Map<String, Object> update, boolean upsert, boolean returnNew, FindAndModifyOptions options) {
+        return unmarshallFindAndModifyValue(findAndModifyReply(update, upsert, returnNew, options).get("value"));
+    }
+
+    /**
+     * The type of the storage-listener update events for an update document: the type of the operator if it has exactly one, {@code CUSTOM} otherwise
+     * (several operators, {@code $setOnInsert}, {@code $bit}, ...).
+     */
+    private static MorphiumStorageListener.UpdateTypes updateTypeOf(Map<String, Object> update) {
+        if (update == null || update.size() != 1) {
+            return MorphiumStorageListener.UpdateTypes.CUSTOM;
+        }
+
+        return switch (update.keySet().iterator().next()) {
+            case "$set" -> MorphiumStorageListener.UpdateTypes.SET;
+            case "$unset" -> MorphiumStorageListener.UpdateTypes.UNSET;
+            case "$inc" -> MorphiumStorageListener.UpdateTypes.INC;
+            case "$mul" -> MorphiumStorageListener.UpdateTypes.MUL;
+            case "$min" -> MorphiumStorageListener.UpdateTypes.MIN;
+            case "$max" -> MorphiumStorageListener.UpdateTypes.MAX;
+            case "$rename" -> MorphiumStorageListener.UpdateTypes.RENAME;
+            case "$currentDate" -> MorphiumStorageListener.UpdateTypes.CURRENTDATE;
+            case "$push" -> MorphiumStorageListener.UpdateTypes.PUSH;
+            case "$pull", "$pullAll" -> MorphiumStorageListener.UpdateTypes.PULL;
+            case "$addToSet" -> MorphiumStorageListener.UpdateTypes.ADD_TO_SET;
+            case "$pop" -> MorphiumStorageListener.UpdateTypes.POP;
+            default -> MorphiumStorageListener.UpdateTypes.CUSTOM;
+        };
+    }
+
+    /**
+     * Like {@link #findOneAndUpdateMapped(Map, boolean, boolean)}, but the result says what the update did (inserted, updated, not matched) and a lost upsert
+     * ({@link MorphiumDriverException#isDuplicateKey()}) is returned as {@link UpdateOutcome.Kind#DUPLICATE_KEY}. Only an upsert can lose the insert of this call, so
+     * a duplicate key of an update without upsert (a unique index on a modified field) is thrown. Any other failure is thrown, too.
+     */
+    UpdateOutcome<T> findOneAndUpdateOutcome(Map<String, Object> update, boolean upsert, boolean returnNew) {
+        return findOneAndUpdateOutcome(update, upsert, returnNew, null);
+    }
+
+    /** as above, with the options that are set; null means none */
+    UpdateOutcome<T> findOneAndUpdateOutcome(Map<String, Object> update, boolean upsert, boolean returnNew, FindAndModifyOptions options) {
+        Map<String, Object> reply;
+
+        try {
+            reply = findAndModifyReply(update, upsert, returnNew, options);
+        } catch (MorphiumDriverException e) {
+            if (upsert && e.isDuplicateKey()) {
+                return UpdateOutcome.duplicateKey();
+            }
+
+            throw e;
+        }
+
+        T document = unmarshallFindAndModifyValue(reply.get("value"));
+        Object lastErrorObject = reply.get("lastErrorObject");
+        Object upserted = lastErrorObject instanceof Map<?, ?> m ? m.get("upserted") : null;
+
+        if (upserted != null) {
+            return new UpdateOutcome<>(UpdateOutcome.Kind.INSERTED, document, toIdType(upserted));
+        }
+
+        boolean updatedExisting = lastErrorObject instanceof Map<?, ?> m ? Boolean.TRUE.equals(m.get("updatedExisting")) : document != null;
+        return updatedExisting ? new UpdateOutcome<>(UpdateOutcome.Kind.UPDATED, document, null) : new UpdateOutcome<>(UpdateOutcome.Kind.NOT_MATCHED, null, null);
+    }
+
+    /** sends the findAndModify and returns the whole reply ({@code value}, {@code lastErrorObject}); clears the cache */
+    @SuppressWarnings("ConstantConditions")
+    private Map<String, Object> findAndModifyReply(Map<String, Object> update, boolean upsert, boolean returnNew, FindAndModifyOptions options) {
         // NOTE: unlike the legacy findOneAndUpdate(Map), this method NEVER serves from / writes to
         // the read cache. findOneAndUpdate always has a write side-effect (and, with upsert=true,
         // can insert a new document), so satisfying it from a stale read cache is never correct -
@@ -498,6 +697,9 @@ public class Query<T> implements Cloneable {
         // on a cache hit, which for an upsert would DELETE the matched document instead of upserting
         // it (silent data loss) - hence it is intentionally not replicated here.
         morphium.inc(StatisticKeys.NO_CACHED_READS);
+        // like the writer path: a listener can veto the update before anything is sent (MOR-072)
+        MorphiumStorageListener.UpdateTypes eventType = updateTypeOf(update);
+        morphium.firePreUpdateEvent(morphium.getARHelper().getRealClass(type), eventType);
 
         Map<String, Object> queryObject = toQueryObject();
         Map<String, Object> effectiveUpdate = update;
@@ -506,8 +708,7 @@ public class Query<T> implements Cloneable {
             effectiveUpdate = addGeneratedIdOnInsertIfNeeded(queryObject, update);
         }
 
-        long start = System.currentTimeMillis();
-        Map<String, Object> ret = null;
+        Map<String, Object> reply = null;
         MongoConnection con = null;
         FindAndModifyMongoCommand settings = null;
 
@@ -515,18 +716,42 @@ public class Query<T> implements Cloneable {
             var wc = getMorphium().getWriteConcernForClass(getType());
             con = morphium.getDriver().getPrimaryConnection(wc);
             settings = new FindAndModifyMongoCommand(con).setDb(getDB()).setColl(getCollectionName()).setQuery(Doc.of(queryObject)).setUpdate(Doc.of(effectiveUpdate)).setUpsert(upsert).setNewFlag(returnNew);
-            if (getSort() != null && !getSort().isEmpty()) {
+            if (options != null && options.getSort() != null) {
+                settings.setSort(translateKeys(options.getSort()));
+            } else if (getSort() != null && !getSort().isEmpty()) {
                 settings.setSort(new Doc(getSort()));
+            }
+
+            List<Map<String, Object>> effectiveArrayFilters = options != null && options.getArrayFilters() != null ? options.getArrayFilters() : arrayFilters;
+
+            if (effectiveArrayFilters != null && !effectiveArrayFilters.isEmpty()) {
+                settings.setArrayFilters(effectiveArrayFilters);
             }
             if (wc != null) {
                 settings.setWriteConcern(wc.asMap());
             }
 
-            if (collation != null) {
-                settings.setCollation(Doc.of(collation.toQueryObject()));
+            Collation effectiveCollation = options != null && options.getCollation() != null ? options.getCollation() : collation;
+
+            if (effectiveCollation != null) {
+                settings.setCollation(Doc.of(effectiveCollation.toQueryObject()));
             }
 
-            ret = settings.execute();
+            if (options != null) {
+                if (options.getProjection() != null) {
+                    settings.setFields(projectionForUpdate(options.getProjection()));
+                }
+
+                if (options.getHint() != null) {
+                    settings.setHint(options.getHint());
+                }
+
+                if (options.getMaxTimeMS() != null) {
+                    settings.setMaxTimeMS(options.getMaxTimeMS());
+                }
+            }
+
+            reply = settings.executeReply();
             settings.releaseConnection();
             settings = null;
             con = null;
@@ -549,13 +774,36 @@ public class Query<T> implements Cloneable {
             morphium.getCache().clearCacheIfNecessary(type);
         }
 
-        if (ret == null) {
+        morphium.firePostUpdateEvent(morphium.getARHelper().getRealClass(type), eventType);
+        return reply;
+    }
+
+    /** the keys of a sort or projection document as the stored names (Java names, aliases and dotted paths through embedded documents are translated) */
+    private Map<String, Object> translateKeys(Map<String, Object> source) {
+        Map<String, Object> ret = new Doc();
+        source.forEach((k, v) -> ret.put(getARHelper().resolveFieldPath(type, k), v));
+        return ret;
+    }
+
+    /** a projection for the findAndModify command: translated keys; an inclusion also keeps class_name, which a polymorphic entity needs to be read */
+    private Map<String, Object> projectionForUpdate(Map<String, Object> projection) {
+        Map<String, Object> ret = translateKeys(projection);
+        boolean inclusion = ret.entrySet().stream().anyMatch(e -> !"_id".equals(e.getKey()) && (e.getValue() instanceof Number n ? n.intValue() != 0 : !Boolean.FALSE.equals(e.getValue())));
+
+        if (inclusion) {
+            ret.putIfAbsent("class_name", 1);
+        }
+
+        return ret;
+    }
+
+    private T unmarshallFindAndModifyValue(Object value) {
+        if (value == null) {
             return null;
         }
 
-        long dur = System.currentTimeMillis() - start;
-        // morphium.fireProfilingReadEvent(this, dur, ReadAccessType.GET);
-        T unmarshall = morphium.getMapper().deserialize(type, ret);
+        @SuppressWarnings("unchecked")
+        T unmarshall = morphium.getMapper().deserialize(type, (Map<String, Object>) value);
 
         if (unmarshall != null) {
             morphium.firePostLoadEvent(unmarshall);
@@ -566,17 +814,119 @@ public class Query<T> implements Cloneable {
     }
 
     /**
+     * The count form of an update, for {@link UpdateBuilder#updateOne()} / {@link UpdateBuilder#updateMany()}: sends the already mapped update document as one
+     * {@code update} command (the only command with {@code multi}). Like {@link #findOneAndUpdateMapped(Map, boolean, boolean)} it adds a generated {@code _id}
+     * for an upsert, never uses the read cache and clears it after the write.
+     * <p>
+     * The update command REPORTS errors in its reply instead of throwing; this method turns them into exceptions, so a lost conditional upsert looks the same on a real
+     * MongoDB and on the InMemoryDriver: a {@code writeErrors} entry becomes a {@link MorphiumDriverException} whose {@code mongoCode} is the code of the first error
+     * (so {@code isDuplicateKey()} works) and which carries the write errors; the message names the counts of the reply, because documents may have been updated before
+     * the error (ordered multi updates stop at the first error and do not roll back). A {@code writeConcernError} (the write is applied, but not acknowledged as
+     * requested) is thrown, too, and the message says that the write was applied.
+     */
+    UpdateResult updateMapped(Map<String, Object> update, boolean upsert, boolean multiple) {
+        morphium.inc(StatisticKeys.NO_CACHED_READS);
+        MorphiumStorageListener.UpdateTypes eventType = updateTypeOf(update);
+        morphium.firePreUpdateEvent(morphium.getARHelper().getRealClass(type), eventType);
+        Map<String, Object> queryObject = toQueryObject();
+        Map<String, Object> effectiveUpdate = upsert ? addGeneratedIdOnInsertIfNeeded(queryObject, update) : update;
+        Map<String, Object> reply;
+        MongoConnection con = null;
+        UpdateMongoCommand cmd = null;
+
+        try {
+            var wc = getMorphium().getWriteConcernForClass(getType());
+            con = morphium.getDriver().getPrimaryConnection(wc);
+            cmd = new UpdateMongoCommand(con).setDb(getDB()).setColl(getCollectionName());
+
+            if (wc != null) {
+                cmd.setWriteConcern(wc.asMap());
+            }
+
+            cmd.addUpdate(Doc.of(queryObject), Doc.of(effectiveUpdate), null, upsert, multiple, collation, arrayFilters, null);
+            reply = cmd.execute();
+            cmd.releaseConnection();
+            cmd = null;
+            con = null;
+        } finally {
+            if (cmd != null) {
+                cmd.releaseConnection();
+            } else if (con != null) {
+                morphium.getDriver().releaseConnection(con);
+            }
+        }
+
+        morphium.inc(StatisticKeys.WRITES);
+
+        if (morphium.getCache() != null) {
+            morphium.getCache().clearCacheIfNecessary(type);
+        }
+
+        // fired before the reply is turned into an exception, like the writer path does for a rejected write
+        morphium.firePostUpdateEvent(morphium.getARHelper().getRealClass(type), eventType);
+        return toUpdateResult(reply);
+    }
+
+    @SuppressWarnings("unchecked")
+    private UpdateResult toUpdateResult(Map<String, Object> reply) {
+        if (reply == null) {
+            return UpdateResult.unacknowledged();
+        }
+
+        long n = reply.get("n") instanceof Number ? ((Number) reply.get("n")).longValue() : -1;
+        long modified = reply.get("nModified") instanceof Number ? ((Number) reply.get("nModified")).longValue() : 0;
+        List<Map<String, Object>> upserted = reply.get("upserted") instanceof List ? (List<Map<String, Object>>) reply.get("upserted") : List.of();
+
+        MorphiumDriverException rejection = WriteReplyErrors.rejectionOf(getDB(), getCollectionName(), reply);
+
+        if (rejection != null) {
+            throw rejection;
+        }
+
+        if (n < 0) {
+            return UpdateResult.unacknowledged();
+        }
+
+        Object upsertedId = upserted.isEmpty() ? null : toIdType(upserted.get(0).get("_id"));
+        return new UpdateResult(Math.max(0, n - upserted.size()), modified, upsertedId, true);
+    }
+
+    /** the id as the entity's {@code @Id} field holds it (the driver may hand out a MorphiumId for an ObjectId) */
+    private Object toIdType(Object id) {
+        if (id == null) {
+            return null;
+        }
+
+        try {
+            Class<?> idType = getARHelper().getIdField(type).getType();
+
+            if (idType.equals(String.class) && !(id instanceof String)) {
+                return id.toString();
+            }
+
+            if (idType.equals(ObjectId.class) && id instanceof MorphiumId) {
+                return new ObjectId(((MorphiumId) id).getBytes());
+            }
+        } catch (RuntimeException e) {
+            // an entity without a usable @Id field: return the id as it is
+        }
+
+        return id;
+    }
+
+    /**
      * When performing an upsert-style findOneAndUpdate, MongoDB would otherwise assign a
      * server-generated ObjectId to newly inserted documents. Morphium's store()-path always
      * assigns a client-side id first (see MorphiumWriterImpl#setIdIfNull) so that String @Id
      * fields end up with a MorphiumId-based UUID string rather than an ObjectId. This helper
      * mirrors that behaviour for the upsert-insert case by adding a generated id via
      * $setOnInsert - but ONLY if the caller has not already pinned down the id explicitly
-     * (via the query filter or via $set/$setOnInsert in the update document).
+     * (via the query filter or via $set/$setOnInsert in the update document). The filter pins the id if it has an
+     * {@code _id} key at top level or if the server seeds the id from it, see {@link UpsertFilterInspector}.
      */
     @SuppressWarnings("unchecked")
     private Map<String, Object> addGeneratedIdOnInsertIfNeeded(Map<String, Object> queryObject, Map<String, Object> update) {
-        if (queryObject.containsKey("_id")) {
+        if (UpsertFilterInspector.pinsId(queryObject)) {
             return update;
         }
 
@@ -967,7 +1317,7 @@ public class Query<T> implements Cloneable {
         String cf;
         Class<?> clz = type;
 
-        if (additionalDataPresent) {
+        if (additionalDataPresent && !f.contains(".")) {
             MongoField<T> fld = new MongoFieldImpl<>();
             fld.setFieldString(f);
             fld.setMapper(morphium.getMapper());
@@ -976,10 +1326,21 @@ public class Query<T> implements Cloneable {
             return fld;
         }
 
-        if (f.contains(".") && !additionalDataPresent) {
+        if (additionalDataPresent) {
+            // MOR-043: the entity takes free-form keys, so an unknown segment cannot be rejected; a known path is translated like an update does
+            MongoField<T> fld = new MongoFieldImpl<>();
+            fld.setFieldString(getARHelper().resolveFieldPath(type, f));
+            fld.setMapper(morphium.getMapper());
+            fld.setQuery(this);
+            return fld;
+        }
+
+        if (f.contains(".")) {
             String[] fieldNames = f.split("\\.");
+            int consumed = 0;
 
             for (String fieldName : fieldNames) {
+                consumed++;
                 String fieldNameInstance = getARHelper().getMongoFieldName(clz, fieldName);
                 Field field = getARHelper().getField(clz, fieldNameInstance);
 
@@ -1011,7 +1372,15 @@ public class Query<T> implements Cloneable {
             }
 
             if (clz.equals(Object.class)) {
-                cf = f;
+                // MOR-043: behind a List, a Map or an Object field the names are not known; the segments up to and including that field are translated (as
+                // resolveFieldPath does for an update), the rest is taken as written. It used to be the whole path as written, the leading segments included.
+                StringBuilder rest = new StringBuilder();
+
+                for (int i = consumed; i < fieldNames.length; i++) {
+                    rest.append('.').append(fieldNames[i]);
+                }
+
+                cf = fieldPath.length() == 0 ? f : fieldPath.substring(0, fieldPath.length() - 1) + rest;
             } else {
                 cf = fieldPath.substring(0, fieldPath.length() - 1);
             }
@@ -1321,6 +1690,9 @@ public class Query<T> implements Cloneable {
             }
         }
         if (!norQueries.isEmpty()) {
+            // MOR-067: the list of the or queries is already part of the result, the nor queries get their own
+            lst = new ArrayList<>();
+
             for (Query<T> ex : norQueries) {
                 lst.add(ex.toQueryObject());
             }
@@ -1670,21 +2042,26 @@ public class Query<T> implements Cloneable {
                     try {
                         con = getMorphium().getDriver().getPrimaryConnection(morphium.getWriteConcernForClass(getType()));
                         long currentTime = System.currentTimeMillis();
+                        // MOR-052: what is written to the document is what is set on the entity: a Date, the formatted text or the milliseconds, not always the milliseconds
+                        Object stored;
 
                         if (f.getType().equals(Date.class)) {
-                            f.set(unmarshall, new Date());
+                            stored = new Date(currentTime);
+                            f.set(unmarshall, stored);
                         } else if (f.getType().equals(String.class)) {
                             LastAccess ctField = f.getAnnotation(LastAccess.class);
                             SimpleDateFormat df = new SimpleDateFormat(ctField.dateFormat());
-                            f.set(unmarshall, df.format(currentTime));
+                            stored = df.format(currentTime);
+                            f.set(unmarshall, stored);
                         } else {
+                            stored = currentTime;
                             f.set(unmarshall, currentTime);
                         }
 
                         Object id = getARHelper().getId(unmarshall);
                         // Cannot use store, as this would trigger an update of last changed...
                         settings = new UpdateMongoCommand(con).setDb(getDB()).setColl(getCollectionName()).setUpdates(Arrays.asList(Doc.of("q", Doc.of("_id", id), "u",
-                            Doc.of("$set", Doc.of(ctf, currentTime)), "multi", false).addIfNotNull("collation", collation != null ? Doc.of(collation.toQueryObject()) : null)));
+                            Doc.of("$set", Doc.of(ctf, stored)), "multi", false).addIfNotNull("collation", collation != null ? Doc.of(collation.toQueryObject()) : null)));
                         settings.execute();
                         settings.releaseConnection();
                         settings = null;
@@ -1964,11 +2341,11 @@ public class Query<T> implements Cloneable {
     }
 
     public Map<String, Object> set(String field, Object value, boolean upsert, boolean multiple, AsyncOperationCallback<T> cb) {
-        return morphium.getWriterForClass(getType()).set(this, Map.of(field, value), upsert, multiple, cb);
+        return morphium.getWriterForClass(getType()).set(this, Doc.of(field, value), upsert, multiple, cb);
     }
 
     public Map<String, Object> set(Enum field, Object value, boolean upsert, boolean multiple, AsyncOperationCallback<T> cb) {
-        return morphium.getWriterForClass(getType()).set(this, Map.of(field.toString(), value), upsert, multiple, cb);
+        return morphium.getWriterForClass(getType()).set(this, Doc.of(field.name(), value), upsert, multiple, cb);
     }
 
     public Map<String, Object> setEnum(Map<Enum, Object> map, boolean upsert, boolean multiple, AsyncOperationCallback<T> cb) {
@@ -1990,7 +2367,7 @@ public class Query<T> implements Cloneable {
     }
 
     public Map<String, Object> set(Enum field, Object value, AsyncOperationCallback<T> cb) {
-        return morphium.getWriterForClass(getType()).set( this, Doc.of(field.toString(), value), false, false, cb);
+        return morphium.getWriterForClass(getType()).set( this, Doc.of(field.name(), value), false, false, cb);
     }
 
     public Map<String, Object> setEnum(Map<Enum, Object> map, AsyncOperationCallback<T> cb) {
@@ -2012,7 +2389,7 @@ public class Query<T> implements Cloneable {
     }
 
     public Map<String, Object> set(Enum field, Object value, boolean upsert, boolean multiple) {
-        return morphium.getWriterForClass(getType()).set(this, Doc.of(field.toString(), value), upsert, multiple, null);
+        return morphium.getWriterForClass(getType()).set(this, Doc.of(field.name(), value), upsert, multiple, null);
     }
 
     public Map<String, Object> setEnum(Map<Enum, Object> map, boolean upsert, boolean multiple) {
@@ -2034,7 +2411,7 @@ public class Query<T> implements Cloneable {
     }
 
     public Map<String, Object> set(Enum field, Object value) {
-        return morphium.getWriterForClass(getType()).set(this, Doc.of(field.toString(), value), false, false, null);
+        return morphium.getWriterForClass(getType()).set(this, Doc.of(field.name(), value), false, false, null);
     }
 
     public Map<String, Object> setEnum(Map<Enum, Object> map) {

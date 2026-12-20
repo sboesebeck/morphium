@@ -9,10 +9,8 @@ import jakarta.data.exceptions.EmptyResultException;
 import jakarta.data.exceptions.NonUniqueResultException;
 import jakarta.data.page.Page;
 import jakarta.data.page.PageRequest;
-import jakarta.data.page.impl.CursoredPageRecord;
 
 import java.util.ArrayList;
-import java.util.Collections;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -84,45 +82,14 @@ public final class FindMethodBridge {
             }
         }
 
-        // Apply static @OrderBy sorting
-        if (!orderBySpec.isEmpty()) {
-            Map<String, Integer> sortMap = new LinkedHashMap<>();
-            for (String part : orderBySpec.split(",")) {
-                String[] fieldAndDir = part.split(":");
-                String javaField = fieldAndDir[0];
-                String dir = fieldAndDir[1];
-                String mongoField = resolveMongoField(morphium, entityClass, javaField);
-                sortMap.put(mongoField, "DESC".equals(dir) ? -1 : 1);
-            }
-            query.sort(sortMap);
-        }
-
-        // Apply dynamic Sort<T> parameter
-        // Also record it as CursorHelper.SortSpec, in the same field:direction shape as orderBySpec,
-        // so that executeCursoredFind() can use it as the cursor keyset below — otherwise a dynamic
-        // Sort/Order argument would silently be dropped for CursoredPage methods (see Bug 2).
+        // The static @OrderBy first, then every dynamic Sort / Sort... / Order in the order of the parameters (MOR-081). The merged list is also the keyset of a CursoredPage.
+        List<SortPlan.Entry> dynamicEntries = SortPlan.dynamic(args);
+        List<SortPlan.Entry> allSorts = SortPlan.merge(SortPlan.fromSpec(orderBySpec), dynamicEntries);
+        SortPlan.apply(query, allSorts, morphium, entityClass);
         List<CursorHelper.SortSpec> dynamicSortSpecs = new ArrayList<>();
-        if (sortParamIndex >= 0 && args[sortParamIndex] != null) {
-            Sort sort = (Sort) args[sortParamIndex];
-            Map<String, Integer> sortMap = new LinkedHashMap<>();
-            String mongoField = resolveMongoField(morphium, entityClass, sort.property());
-            sortMap.put(mongoField, sort.isAscending() ? 1 : -1);
-            query.sort(sortMap);
-            dynamicSortSpecs.add(new CursorHelper.SortSpec(sort.property(), sort.isAscending()));
-        }
-
-        // Apply dynamic Order<T> parameter (contains multiple Sort entries)
-        if (orderParamIndex >= 0 && args[orderParamIndex] != null) {
-            Order order = (Order) args[orderParamIndex];
-            if (!order.sorts().isEmpty()) {
-                Map<String, Integer> sortMap = new LinkedHashMap<>();
-                for (Object s : order.sorts()) {
-                    Sort sort = (Sort) s;
-                    String mongoField = resolveMongoField(morphium, entityClass, sort.property());
-                    sortMap.put(mongoField, sort.isAscending() ? 1 : -1);
-                    dynamicSortSpecs.add(new CursorHelper.SortSpec(sort.property(), sort.isAscending()));
-                }
-                query.sort(sortMap);
+        if (!dynamicEntries.isEmpty()) {
+            for (SortPlan.Entry e : allSorts) {
+                dynamicSortSpecs.add(new CursorHelper.SortSpec(e.property(), e.ascending()));
             }
         }
 
@@ -210,43 +177,7 @@ public final class FindMethodBridge {
         List<CursorHelper.SortSpec> sortSpecs = !dynamicSortSpecs.isEmpty()
                 ? dynamicSortSpecs
                 : CursorHelper.parseSortSpecs(orderBySpec);
-        boolean isForward = pageRequest.mode() != PageRequest.Mode.CURSOR_PREVIOUS;
-        int requestedSize = pageRequest.size();
-
-        if (pageRequest.mode() != PageRequest.Mode.OFFSET) {
-            // Cursor-based: apply cursor condition and adjusted sort
-            PageRequest.Cursor cursor = pageRequest.cursor()
-                    .orElseThrow(() -> new IllegalArgumentException(
-                            "PageRequest mode is " + pageRequest.mode() + " but no cursor provided"));
-            CursorHelper.applyCursorCondition(query, cursor, sortSpecs, morphium, entityClass, isForward);
-        } else {
-            // CursoredPage requested in classic offset mode (PageRequest.Mode.OFFSET): no cursor
-            // condition applies, but we still need to skip to the requested page, exactly like the
-            // Page<T> branch above (query.skip(skip).limit(size)) does for a normal offset page.
-            int skip = (int) ((pageRequest.page() - 1) * requestedSize);
-            query.skip(skip);
-        }
-
-        // Apply sort (inverted for CURSOR_PREVIOUS)
-        CursorHelper.applySort(query, sortSpecs, morphium, entityClass, isForward);
-        // Fetch one extra to determine hasNext precisely
-        query.limit(requestedSize + 1);
-
-        List content = query.asList();
-        boolean hasMore = content.size() > requestedSize;
-        if (hasMore) {
-            content = new ArrayList(content.subList(0, requestedSize));
-        }
-        if (!isForward) {
-            Collections.reverse(content);
-        }
-
-        // Extract cursors for each row
-        List<String> sortFields = sortSpecs.stream().map(CursorHelper.SortSpec::javaField).toList();
-        List<PageRequest.Cursor> cursors = CursorHelper.extractCursors(content, sortFields, morphium, entityClass);
-
-        long totalElements = -1;
-        if (pageRequest.requestTotal()) {
+        return CursorHelper.page(query, pageRequest, sortSpecs, () -> {
             Query countQuery = morphium.createQueryFor(entityClass);
             if (!conditionsSpec.isEmpty()) {
                 for (String p : conditionsSpec.split(",")) {
@@ -255,19 +186,8 @@ public final class FindMethodBridge {
                     countQuery.f(mongoField).eq(args[Integer.parseInt(fieldAndIdx[1])]);
                 }
             }
-            totalElements = countQuery.countAll();
-        }
-
-        boolean isFirstPage = pageRequest.mode() == PageRequest.Mode.OFFSET;
-        boolean isLastPage = !hasMore;
-
-        if (content.isEmpty()) {
-            return new CursoredPageRecord<>(content, cursors, totalElements, pageRequest,
-                    (PageRequest) null, (PageRequest) null);
-        }
-
-        return new CursoredPageRecord<>(content, cursors, totalElements, pageRequest,
-                isFirstPage, isLastPage);
+            return countQuery;
+        }, morphium, entityClass);
     }
 
     /**

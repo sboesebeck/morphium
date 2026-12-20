@@ -55,11 +55,17 @@ public final class QueryExecutor {
             applySorting(query, descriptor.orderBy(), morphium, entityClass);
         }
 
+        // findFirstBy... / findFirst3By...
+        if (descriptor.limit() > 0) {
+            query.limit(descriptor.limit());
+        }
+
         // Execute based on prefix
         return switch (descriptor.prefix()) {
             case FIND -> switch (descriptor.returnType()) {
-                case SINGLE -> QueryResultHelper.requireSingle(query);
-                case OPTIONAL -> QueryResultHelper.optionalSingle(query);
+                // findFirstBy...: the first match, more matches are no error
+                case SINGLE -> descriptor.limit() > 0 ? QueryResultHelper.requireFirst(query) : QueryResultHelper.requireSingle(query);
+                case OPTIONAL -> descriptor.limit() > 0 ? QueryResultHelper.optionalFirst(query) : QueryResultHelper.optionalSingle(query);
                 case STREAM -> query.stream();
                 default -> query.asList();
             };
@@ -104,7 +110,7 @@ public final class QueryExecutor {
                 applyCondition(sub, cond, args, morphium, entityClass);
                 orQueries.add(sub);
             }
-            query.or(orQueries);
+            OrFilter.add(query, orQueries);
         } else {
             for (Condition cond : descriptor.conditions()) {
                 applyCondition(query, cond, args, morphium, entityClass);
@@ -119,6 +125,7 @@ public final class QueryExecutor {
                                Object[] args,
                                Morphium morphium,
                                Class entityClass) {
+        args = marshallEnums(args, cond, morphium, entityClass);
         String mongoField = resolveMongoField(morphium, entityClass, cond.field());
         List<String> aliases = resolveAliases(morphium, entityClass, cond.field());
 
@@ -189,12 +196,7 @@ public final class QueryExecutor {
                              List<OrderSpec> orderSpecs,
                              Morphium morphium,
                              Class entityClass) {
-        Map<String, Integer> sortMap = new LinkedHashMap<>();
-        for (OrderSpec spec : orderSpecs) {
-            String mongoField = resolveMongoField(morphium, entityClass, spec.field());
-            sortMap.put(mongoField, spec.direction() == Direction.ASC ? 1 : -1);
-        }
-        query.sort(sortMap);
+        SortPlan.apply(query, SortPlan.fromOrderSpecs(orderSpecs), morphium, entityClass);
     }
 
     @SuppressWarnings("unchecked")
@@ -238,6 +240,11 @@ public final class QueryExecutor {
                                                           Object[] args,
                                                           Morphium morphium) {
         Map<String, Object> result = new LinkedHashMap<>();
+
+        if (cond.ignoreCase() && buildIgnoreCaseCondition(fieldName, cond, args, result)) {
+            return result;
+        }
+
         switch (cond.operator()) {
             case EQ -> result.put(fieldName, mapValue(morphium, args[cond.paramIndex()]));
             case NE -> result.put(fieldName, nullSafeOp("$ne", mapValue(morphium, args[cond.paramIndex()])));
@@ -280,6 +287,97 @@ public final class QueryExecutor {
     }
 
     /**
+     * The arguments of the condition with the enums in them as the field stores them: the name or the ordinal (MOR-093). The array of the caller is not changed.
+     */
+    private static Object[] marshallEnums(Object[] args, Condition cond, Morphium morphium, Class<?> entityClass) {
+        java.lang.reflect.Field field = morphium.getARHelper().getFieldOrNull(entityClass, cond.field());
+
+        if (field == null) {
+            return args;
+        }
+
+        Object[] marshalled = args;
+
+        for (int index : new int[] {cond.paramIndex(), cond.paramIndex2()}) {
+            if (index >= 0 && index < args.length && args[index] != null) {
+                Object value = morphium.getMapper().marshallEnumsIn(args[index], field);
+
+                if (value != args[index]) {
+                    if (marshalled == args) {
+                        marshalled = args.clone();
+                    }
+
+                    marshalled[index] = value;
+                }
+            }
+        }
+
+        return marshalled;
+    }
+
+    /**
+     * The condition with the {@code IgnoreCase} modifier (MOR-092): a regular expression with the option {@code i} for the equality, the text operators, {@code In} and {@code NotIn} (an {@code $or}
+     * or {@code $nor} of them), and for the ranges a comparison of the lower-cased values with {@code $expr}.
+     *
+     * @return false if the operator has nothing to ignore (a check for null, for example); the caller builds the plain condition
+     */
+    private static boolean buildIgnoreCaseCondition(String fieldName, Condition cond, Object[] args, Map<String, Object> result) {
+        // a null has no case: the plain condition, which is null-safe, decides
+        if ((cond.paramIndex() >= 0 && args[cond.paramIndex()] == null) || (cond.paramIndex2() >= 0 && args[cond.paramIndex2()] == null)) {
+            return false;
+        }
+
+        switch (cond.operator()) {
+            case EQ -> result.put(fieldName, caseInsensitive("^" + Pattern.quote(text(args[cond.paramIndex()])) + "$"));
+            case NE -> result.put(fieldName, Map.of("$not", caseInsensitive("^" + Pattern.quote(text(args[cond.paramIndex()])) + "$")));
+            case LIKE -> result.put(fieldName, caseInsensitive(likeToRegex(text(args[cond.paramIndex()]))));
+            case STARTS_WITH -> result.put(fieldName, caseInsensitive("^" + Pattern.quote(text(args[cond.paramIndex()]))));
+            case ENDS_WITH -> result.put(fieldName, caseInsensitive(Pattern.quote(text(args[cond.paramIndex()])) + "$"));
+            case CONTAINS -> result.put(fieldName, caseInsensitive(Pattern.quote(text(args[cond.paramIndex()]))));
+            case NOT_CONTAINS -> result.put(fieldName, Map.of("$not", caseInsensitive(Pattern.quote(text(args[cond.paramIndex()])))));
+            case MATCHES -> result.put(fieldName, caseInsensitive(text(args[cond.paramIndex()])));
+            case IN, NIN -> {
+                List<Map<String, Object>> branches = new ArrayList<>();
+
+                for (Object value : (Collection<?>) args[cond.paramIndex()]) {
+                    branches.add(Map.of(fieldName, caseInsensitive("^" + Pattern.quote(text(value)) + "$")));
+                }
+
+                result.put(cond.operator() == Operator.IN ? "$or" : "$nor", branches);
+            }
+            case GT, GTE, LT, LTE -> result.put("$expr", Map.of(mongoComparison(cond.operator()), List.of(Map.of("$toLower", "$" + fieldName), text(args[cond.paramIndex()]).toLowerCase(Locale.ROOT))));
+            case BETWEEN -> result.put("$expr", Map.of("$and", List.of(
+                Map.of("$gte", List.of(Map.of("$toLower", "$" + fieldName), text(args[cond.paramIndex()]).toLowerCase(Locale.ROOT))),
+                Map.of("$lte", List.of(Map.of("$toLower", "$" + fieldName), text(args[cond.paramIndex2()]).toLowerCase(Locale.ROOT))))));
+            default -> {
+                return false;
+            }
+        }
+
+        return true;
+    }
+
+    private static Map<String, Object> caseInsensitive(String regex) {
+        Map<String, Object> m = new LinkedHashMap<>();
+        m.put("$regex", regex);
+        m.put("$options", "i");
+        return m;
+    }
+
+    private static String text(Object value) {
+        return String.valueOf(value);
+    }
+
+    private static String mongoComparison(Operator operator) {
+        return switch (operator) {
+            case GT -> "$gt";
+            case GTE -> "$gte";
+            case LT -> "$lt";
+            default -> "$lte";
+        };
+    }
+
+    /**
      * Creates a single-entry operator map that tolerates null values.
      * {@code Map.of()} throws NPE for null values; this does not.
      */
@@ -298,6 +396,11 @@ public final class QueryExecutor {
      * contract above.
      */
     private static Object mapValue(Morphium morphium, Object value) {
+        // an enum is stored by its name; a plain equality is encoded that way later, but a value inside {$ne: ...}, {$in: [...]} or {$gt: ...} is not (MOR-090)
+        if (value instanceof Enum<?> constant) {
+            return constant.name();
+        }
+
         return morphium.getMapper().marshallIfCustomMapped(value);
     }
 

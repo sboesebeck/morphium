@@ -1,6 +1,7 @@
 package de.caluga.morphium.spring.autoconfigure;
 
 import de.caluga.morphium.Morphium;
+import jakarta.data.Order;
 import jakarta.data.Sort;
 import jakarta.data.page.Page;
 import jakarta.data.page.PageRequest;
@@ -179,6 +180,238 @@ class MorphiumRepositoryProxyTest {
         // ... and the rows really are gone, not just counted.
         assertEquals(0, repository.findByStatus("active").size());
         assertEquals(1, repository.findByStatus("inactive").size());
+    }
+
+    // ---- MOR-024: ordinal parameters (?1) in @Query ----
+
+    @Test
+    void jdqlQueryWithOrdinalParametersBindsThemByPosition() {
+        repository.save(new TestEntity("a", "active", 1));
+        repository.save(new TestEntity("b", "active", 5));
+        repository.save(new TestEntity("c", "inactive", 9));
+
+        List<TestEntity> found = repository.queryOrdinal("active", 2);
+
+        assertEquals(1, found.size());
+        assertEquals("b", found.get(0).getName());
+    }
+
+    @Test
+    void jdqlQueryWithOrdinalParametersSkipsTheSortParameter() {
+        repository.save(new TestEntity("low", "active", 1));
+        repository.save(new TestEntity("high", "active", 9));
+
+        List<TestEntity> found = repository.queryOrdinalSorted("active", Sort.desc("priority"));
+
+        assertEquals(List.of("high", "low"), found.stream().map(TestEntity::getName).toList());
+    }
+
+    // ---- MOR-017: @Query("DELETE FROM ...") ----
+
+    @Test
+    void jdqlDeleteReturnsTheNumberOfDeletedDocuments() {
+        repository.save(new TestEntity("a", "active", 1));
+        repository.save(new TestEntity("b", "active", 5));
+        repository.save(new TestEntity("c", "inactive", 9));
+
+        assertEquals(2L, repository.deleteJdqlByStatus("active"));
+        assertEquals(1, repository.findByStatus("inactive").size());
+        assertEquals(0, repository.findByStatus("active").size());
+    }
+
+    @Test
+    void jdqlDeleteWithOrdinalParametersAndIntResult() {
+        repository.save(new TestEntity("a", "active", 1));
+        repository.save(new TestEntity("b", "active", 5));
+
+        assertEquals(1, repository.deleteJdqlOrdinal("active", 3));
+        assertEquals(List.of("b"), repository.findByStatus("active").stream().map(TestEntity::getName).toList());
+    }
+
+    @Test
+    void jdqlDeleteWithVoidResult() {
+        repository.save(new TestEntity("a", "active", 1));
+        repository.save(new TestEntity("b", "active", 5));
+
+        repository.deleteJdqlByName("a");
+
+        assertEquals(1, repository.findByStatus("active").size());
+    }
+
+    // ---- MOR-018: @Query("UPDATE ... SET ...") ----
+
+    @Test
+    void jdqlUpdateSetsAndIncrementsAndReturnsTheMatchedCount() {
+        repository.save(new TestEntity("a", "active", 1));
+        repository.save(new TestEntity("b", "active", 5));
+
+        assertEquals(1L, repository.updateJdql("inactive", "a"));
+        assertEquals(0L, repository.updateJdql("inactive", "nobody"));
+
+        List<TestEntity> inactive = repository.findByStatus("inactive");
+        assertEquals(1, inactive.size());
+        assertEquals(2, inactive.get(0).getPriority());
+    }
+
+    @Test
+    void jdqlUpdateWithOrdinalParametersAndIntResult() {
+        repository.save(new TestEntity("a", "active", 2));
+        repository.save(new TestEntity("b", "active", 3));
+        repository.save(new TestEntity("c", "inactive", 4));
+
+        assertEquals(2, repository.updateJdqlOrdinal("active", 10));
+        assertEquals(List.of(20, 30), repository.findByStatus("active").stream().map(TestEntity::getPriority).sorted().toList());
+        assertEquals(4, repository.findByStatus("inactive").get(0).getPriority());
+    }
+
+    @Test
+    void jdqlUpdateWithVoidResult() {
+        repository.save(new TestEntity("a", "active", 1));
+
+        repository.updateJdqlVoid("a");
+
+        assertEquals(1, repository.findByStatus("done").size());
+    }
+
+    // ---- MOR-021: @AtomicUpdate ----
+
+    @Test
+    void atomicUpdateUpsertsAndReturnsTheDocument() {
+        var first = repository.touch("job", "running");
+        assertTrue(first.isPresent());
+        assertEquals(1, first.get().getPriority());
+
+        var second = repository.touch("job", "again");
+        assertEquals(2, second.get().getPriority());
+        assertEquals("again", second.get().getStatus());
+        assertEquals(1, repository.findByStatus("again").size());
+    }
+
+    @Test
+    void atomicUpdateCountForms() {
+        repository.save(new TestEntity("a", "active", 1));
+        repository.save(new TestEntity("b", "active", 5));
+
+        assertEquals(2, repository.bumpAll("active", 10));
+        assertEquals(List.of(11, 15), repository.findByStatus("active").stream().map(TestEntity::getPriority).sorted().toList());
+        assertTrue(repository.finish("a"));
+        assertFalse(repository.finish("nobody"));
+    }
+
+    // ---- MOR-022: derived update ----
+
+    @Test
+    void derivedUpdateSetsTheParametersAfterTheCondition() {
+        repository.save(new TestEntity("a", "active", 1));
+        repository.save(new TestEntity("b", "active", 5));
+        repository.save(new TestEntity("c", "idle", 7));
+
+        assertEquals(2, repository.updateByStatus("active", 42));
+        assertEquals(List.of(42, 42), repository.findByStatus("active").stream().map(TestEntity::getPriority).toList());
+        assertEquals(7, repository.findByStatus("idle").get(0).getPriority());
+        assertEquals(0, repository.updateByStatus("nobody", 1));
+
+        var changed = repository.updateByName("c", "busy");
+        assertTrue(changed.isPresent());
+        assertEquals("busy", changed.get().getStatus());
+        assertEquals(7, changed.get().getPriority());
+        assertTrue(repository.updateByName("nobody", "x").isEmpty());
+    }
+
+    private void saveSortFixture() {
+        repository.save(new TestEntity("a", "x", 2));
+        repository.save(new TestEntity("b", "x", 1));
+        repository.save(new TestEntity("c", "x", 2));
+        repository.save(new TestEntity("d", "x", 1));
+    }
+
+    @Test
+    void severalSortParametersAreAppliedInTheOrderOfTheParameters() {
+        saveSortFixture();
+
+        assertEquals(List.of("d", "b", "c", "a"),
+                repository.findByStatus("x", Sort.asc("priority"), Sort.desc("name")).stream().map(TestEntity::getName).toList());
+        assertEquals(List.of("d", "b", "c", "a"),
+                repository.findByStatus("x", Sort.asc("priority"), Sort.desc("name"), Sort.asc("id")).stream().map(TestEntity::getName).toList());
+    }
+
+    @Test
+    void theStaticOrderComesFirstAndTheDynamicOrderBreaksTheTies() {
+        saveSortFixture();
+
+        assertEquals(List.of("d", "b", "c", "a"),
+                repository.findByStatusOrderByPriorityAsc("x", Order.by(Sort.desc("priority"), Sort.desc("name"))).stream().map(TestEntity::getName).toList());
+    }
+
+    @Test
+    void aMethodMayReturnAnArray() {
+        repository.save(new TestEntity("a", "active", 2));
+        repository.save(new TestEntity("b", "active", 1));
+
+        assertEquals(List.of("b", "a"), java.util.Arrays.stream(repository.findByStatusOrderByPriorityAsc("active")).map(TestEntity::getName).toList());
+        assertEquals(List.of("a", "b"), java.util.Arrays.stream(repository.arrayQueryByStatus("active")).map(TestEntity::getName).toList());
+        assertEquals(0, repository.findByStatusOrderByPriorityAsc("none").length);
+    }
+
+    @Test
+    void findFirstLimitsTheResult() {
+        repository.save(new TestEntity("a", "active", 1));
+        repository.save(new TestEntity("b", "active", 5));
+        repository.save(new TestEntity("c", "active", 3));
+
+        assertEquals("b", repository.findFirstByStatusOrderByPriorityDesc("active").get().getName());
+        assertEquals(List.of("a", "c"), repository.findFirst2ByStatusOrderByPriorityAsc("active").stream().map(TestEntity::getName).toList());
+    }
+
+    @Test
+    void selectFieldAnswersTheValuesWhenTheMethodReturnsThem() {
+        repository.save(new TestEntity("a", "active", 2));
+        repository.save(new TestEntity("b", "active", 1));
+        repository.save(new TestEntity("c", "inactive", 3));
+
+        assertEquals(List.of("b", "a"), repository.namesByStatus("active"));
+        assertEquals(1, repository.priorityOf("b").get());
+        assertTrue(repository.priorityOf("zzz").isEmpty());
+        assertEquals("c", repository.nameOf("c"));
+        assertEquals(List.of("b", "a"), repository.streamedNames("active").toList());
+
+        jakarta.data.page.Page<String> page = repository.pagedNames("active", PageRequest.ofPage(1).size(1).withTotal());
+        assertEquals(List.of("b"), page.content());
+        assertEquals(2, page.totalElements());
+    }
+
+    @Test
+    void aDerivedQueryMayReturnACursoredPage() {
+        for (int i = 1; i <= 5; i++) {
+            repository.save(new TestEntity("n" + i, "active", i));
+        }
+
+        jakarta.data.page.CursoredPage<TestEntity> first = repository.findByStatusOrderByPriorityAsc("active", PageRequest.ofSize(2));
+        assertEquals(List.of("n1", "n2"), first.content().stream().map(TestEntity::getName).toList());
+        assertTrue(first.hasNext());
+
+        jakarta.data.page.CursoredPage<TestEntity> second = repository.findByStatusOrderByPriorityAsc("active", first.nextPageRequest());
+        assertEquals(List.of("n3", "n4"), second.content().stream().map(TestEntity::getName).toList());
+
+        jakarta.data.page.CursoredPage<TestEntity> last = repository.findByStatusOrderByPriorityAsc("active", second.nextPageRequest());
+        assertEquals(List.of("n5"), last.content().stream().map(TestEntity::getName).toList());
+        assertFalse(last.hasNext());
+    }
+
+    @Test
+    void findFirstCannotBeCombinedWithALimitParameter() {
+        repository.save(new TestEntity("a", "active", 1));
+
+        IllegalArgumentException e = assertThrows(IllegalArgumentException.class, () -> repository.findFirst2ByStatus("active", jakarta.data.Limit.of(1)));
+        assertTrue(e.getMessage().contains("findFirst"), e.getMessage());
+    }
+
+    @Test
+    void countAllHasNoByAndCountsEveryDocument() {
+        repository.save(new TestEntity("a", "active", 1));
+        repository.save(new TestEntity("b", "inactive", 2));
+
+        assertEquals(2L, repository.countAll());
     }
 
     // ---- Review finding 3: @Query / @Find with CompletionStage ran synchronously ----

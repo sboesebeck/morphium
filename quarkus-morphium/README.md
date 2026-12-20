@@ -1,5 +1,7 @@
 # Quarkus Morphium Extension
 
+> **Jakarta Data TCK: 73 of 73.** The repositories of this extension run on `morphium-jakarta-data`, which passes all 73 tests of the standalone Jakarta Data 1.0 TCK suite (from 7.0) on the in-memory driver and on a real MongoDB 8. See the [Jakarta Data guide](../docs/jakarta-data.md#conformance-jakarta-data-tck).
+
 A [Quarkus](https://quarkus.io) CDI extension for [Morphium](https://github.com/sboesebeck/morphium),
 an actively maintained MongoDB ORM for Java — with full **Jakarta Data 1.0** support.
 
@@ -112,7 +114,8 @@ public class ProductService {
 | **CRUD** | `CrudRepository<T,K>`, `BasicRepository<T,K>`, `DataRepository<T,K>`, `MorphiumRepository<T,K>` — save, insert, update, delete, findById, findAll, existsById |
 | **Query derivation** | `findBy`, `countBy`, `existsBy`, `deleteBy` with operators: Equals, Not, GreaterThan, LessThan, Between, In, NotIn, Like, StartsWith, EndsWith, Null, NotNull, True, False — combined with And/Or |
 | **@Find + @By** | Explicit field binding via parameter annotations; each `@By`-bound parameter is applied as an equality condition |
-| **@Query (JDQL)** | Jakarta Data Query Language with WHERE, ORDER BY, named parameters (`:param`), comparison operators, BETWEEN, IN, LIKE, IS NULL, NOT, string literals, GROUP BY (single + multi-field), HAVING (AND/OR), aggregate functions (COUNT/SUM/AVG/MIN/MAX) |
+| **@Query (JDQL)** | Jakarta Data Query Language with WHERE, ORDER BY, named (`:param`) or ordinal (`?1`) parameters, comparison operators, BETWEEN, IN, LIKE, IS NULL, NOT, string literals, GROUP BY (single + multi-field), HAVING (AND/OR), aggregate functions (COUNT/SUM/AVG/MIN/MAX), `DELETE FROM Entity [WHERE ...]` and `UPDATE Entity SET ... [WHERE ...]` (one update command: assignment, `NULL`, `f = f + n`, `f = f * n`) returning void/int/long |
+| **@AtomicUpdate** | Morphium extension (not portable): one atomic conditional update or find-and-modify with structured `set`/`setOnInsert`/`inc` assignments and upsert, for example a lease in one command; see `docs/jakarta-data.md` |
 | **@OrderBy** | Static sort annotation on query methods |
 | **Pagination** | `Page<T>`, `PageRequest` with total counts, `Limit`, `CursoredPage<T>` (keyset pagination), `Page<Record>` for GROUP BY results |
 | **Sorting** | `Sort<T>`, `Order<T>` as method parameters |
@@ -124,7 +127,7 @@ public class ProductService {
 > **Note:** `@By` currently only supports equality conditions. Jakarta Data's `@Is(Operator)`
 > annotation for non-equality `@By` conditions (e.g. `@By("price") @Is(GreaterThanEqual)`)
 > requires Jakarta Data 1.1, which is not yet finalized (latest available artifact as of this
-> writing is the `1.1.0-M3` milestone) — this module targets the stable `jakarta.data-api:1.0.0`.
+> writing is the `1.1.0-M4` milestone) — this module targets the stable `jakarta.data-api:1.0.0`.
 > Support for `@Is` is a natural candidate once Jakarta Data 1.1 ships as a final release; for
 > non-equality conditions today, use query derivation (`findByPriceGreaterThan(...)`) or `@Query`
 > (JDQL) instead.
@@ -207,7 +210,7 @@ aggregation pipelines, bulk updates, and anything beyond standard CRUD.
 | Dependency | Minimum version |
 |---|---|
 | Java | 21 |
-| Quarkus | 3.32.3 |
+| Quarkus | 4.0 (built and tested against 4.0.1; Quarkus 3.x is not supported: the `MorphiumId` Jackson module needs Jackson 3) |
 | Morphium | released in lockstep with the [sboesebeck/morphium](https://github.com/sboesebeck/morphium) reactor |
 
 ## Installation
@@ -336,6 +339,7 @@ public List<Map<String, Object>> salesByCategory() {
 | `quarkus.morphium.cache.read-cache-enabled` | `true` | Enable query result cache |
 | `quarkus.morphium.cache.global-valid-time` | `60000` | Cache TTL in milliseconds |
 | `quarkus.morphium.use-bson-date-for-java-time` | -- | Store `Instant`, `LocalDate`, `LocalTime` and `LocalDateTime` as BSON `ISODate`. Unset leaves the previous per-type behaviour untouched. Setting it to `false` is not "keep things as they are" — `LocalDateTime` is `ISODate` by default today, so `false` flips it to the legacy format; see the [configuration guide](docs/modules/ROOT/pages/configuration.adoc) |
+| `quarkus.morphium.enum-type` | `STRING` | How an enum is stored in a field without `@Enumerated`: `STRING` (name) or `ORDINAL` (position, sorts in the order of the constants). See [Enums](../docs/configuration-reference.md#enums) | `MorphiumRuntimeConfig.java` |
 | `quarkus.morphium.local-date-time.use-bson-date` | `true` | **Deprecated** (removal: 7.0), use `use-bson-date-for-java-time`: reaches `LocalDateTime` only |
 | `quarkus.morphium.ssl.enabled` | `false` | Enable TLS |
 | `quarkus.morphium.ssl.auth-mechanism` | -- | `MONGODB-X509` for client-cert auth |

@@ -128,6 +128,7 @@ import de.caluga.morphium.driver.commands.ShutdownCommand;
 import de.caluga.morphium.driver.commands.StepDownCommand;
 import de.caluga.morphium.driver.commands.StoreMongoCommand;
 import de.caluga.morphium.driver.commands.UpdateMongoCommand;
+import de.caluga.morphium.driver.commands.WriteReplyErrors;
 import de.caluga.morphium.driver.commands.WatchCommand;
 import de.caluga.morphium.driver.commands.auth.CreateRoleAdminCommand;
 import de.caluga.morphium.driver.commands.auth.CreateUserAdminCommand;
@@ -815,7 +816,10 @@ public class InMemoryDriver implements MorphiumDriver, MongoConnection {
             // This avoids ClassGraph-based driver discovery, which may not work in some packaged runtimes.
             Morphium m = new Morphium();
             m.setDriver(this);
+            // setConfig tells the driver to follow the config of THIS Morphium, whose java.time setting is the default: it would switch the setting of the Morphium that owns the driver off
+            java.util.function.BooleanSupplier owner = javaTimeAsBsonDate;
             m.setConfig(cfg);
+            javaTimeAsBsonDate = owner;
             return m;
         });
     }
@@ -2245,9 +2249,26 @@ public class InMemoryDriver implements MorphiumDriver, MongoConnection {
         return crs.getBatch();
     }
 
+    private volatile java.util.function.BooleanSupplier javaTimeAsBsonDate = () -> false;
+
+    @Override
+    public boolean isJavaTimeAsBsonDate() {
+        return javaTimeAsBsonDate.getAsBoolean();
+    }
+
+    @Override
+    public void setJavaTimeAsBsonDate(java.util.function.BooleanSupplier supplier) {
+        this.javaTimeAsBsonDate = supplier == null ? () -> false : supplier;
+    }
+
     @Override
     public  int sendCommand(MongoCommand cmd) throws MorphiumDriverException {
         stats.get(DriverStatsKey.MSG_SENT).incrementAndGet();
+
+        // the wire driver does this in MongoCommand.asMap(); this driver dispatches on the fields of the command and never calls it
+        if (isJavaTimeAsBsonDate()) {
+            cmd.applyJavaTimeAsBsonDate();
+        }
 
         if (cmd.asMap().get("$db") == null) {
             throw new IllegalArgumentException("DB cannot be null");
@@ -4009,6 +4030,13 @@ public class InMemoryDriver implements MorphiumDriver, MongoConnection {
             log.debug("First update element type: {}", cmd.getUpdates().get(0).getClass());
         }
         int ret = commandNumber.incrementAndGet();
+
+        if (cmd.getUpdates() != null) {
+            for (var statement : cmd.getUpdates()) {
+                requireEncodableCommand(statement.get("q"), statement.get("u"), statement.get("arrayFilters"));
+            }
+        }
+
         Map<String, Object> stats = new HashMap<>();
         int totalMatched = 0;
         int totalModified = 0;
@@ -4054,9 +4082,20 @@ public class InMemoryDriver implements MorphiumDriver, MongoConnection {
                 throw new RuntimeException("Update document must be a Map, got: " + (updateObj != null ? updateObj.getClass() : "null"));
             }
 
-            var res = update(cmd.getDb(), cmd.getColl(), (Map<String, Object>) queryObj, null,
+            Map<String, Object> res;
+
+            try {
+                res = update(cmd.getDb(), cmd.getColl(), (Map<String, Object>) queryObj, null,
                              (Map<String, Object>) updateObj, multi, upsert, collation, cmd.getWriteConcern(),
                              arrayFilters);
+            } catch (MorphiumDriverException e) {
+                if (cmd.getOrdered() == null || cmd.getOrdered() || e.getMongoCode() == null) {
+                    throw e;
+                }
+
+                // an unordered update goes on after a rejected statement, like mongod: the error is reported in the reply with the index of the statement
+                res = Doc.of("n", 0, "nModified", 0, "writeErrors", List.of(Doc.of("code", e.getMongoCode(), "errmsg", e.getMessage())));
+            }
 
             // accumulate matched and modified
             Object m = res.get("n");
@@ -4076,6 +4115,8 @@ public class InMemoryDriver implements MorphiumDriver, MongoConnection {
             }
 
             // accumulate writeErrors with correct index
+            boolean statementFailed = false;
+
             if (res.containsKey("writeErrors") && res.get("writeErrors") instanceof List) {
                 @SuppressWarnings("unchecked")
                 List<Map<String, Object>> errors = (List<Map<String, Object>>) res.get("writeErrors");
@@ -4083,8 +4124,15 @@ public class InMemoryDriver implements MorphiumDriver, MongoConnection {
                     Map<String, Object> errorWithIndex = new HashMap<>(err);
                     errorWithIndex.put("index", updateIndex);
                     allWriteErrors.add(errorWithIndex);
+                    statementFailed = true;
                 }
             }
+
+            // like mongod: an ordered update (the default) stops at the first statement with an error, the statements before it stay applied
+            if (statementFailed && (cmd.getOrdered() == null || cmd.getOrdered())) {
+                break;
+            }
+
             updateIndex++;
         }
 
@@ -4203,6 +4251,7 @@ public class InMemoryDriver implements MorphiumDriver, MongoConnection {
         // log.info(cmd.getCommandName() + " - incoming (" +
         // cmd.getClass().getSimpleName() + ")");
         int ret = commandNumber.incrementAndGet();
+        requireEncodableCommand(cmd.getDocs());
         var stats = store(cmd.getDb(), cmd.getColl(), cmd.getDocs(), null);
         Map<String, Object> result = new HashMap<>();
         result.put("ok", 1.0);
@@ -4568,6 +4617,7 @@ public class InMemoryDriver implements MorphiumDriver, MongoConnection {
         // cmd.getClass().getSimpleName() + ")");
         int ret = commandNumber.incrementAndGet();
         boolean ordered = cmd.getOrdered() == null || cmd.getOrdered();
+        requireEncodableCommand(cmd.getDocuments());
         List<Map<String, Object>> writeErrors = insert(cmd.getDb(), cmd.getColl(), cmd.getDocuments(),
             cmd.getWriteConcern(), ordered);
         var m = prepareResult();
@@ -4770,6 +4820,7 @@ public class InMemoryDriver implements MorphiumDriver, MongoConnection {
         // log.info(cmd.getCommandName() + " - incoming (" +
         // cmd.getClass().getSimpleName() + ")");
         int ret = commandNumber.incrementAndGet();
+        requireEncodableCommand(cmd.getQuery(), cmd.getUpdate(), cmd.getSort(), cmd.getArrayFilters());
 
         if (cmd.isRemove()) {
             var list = find(cmd.getDb(), cmd.getColl(), cmd.getQuery(), cmd.getSort(), null, 0, 1);
@@ -4783,12 +4834,19 @@ public class InMemoryDriver implements MorphiumDriver, MongoConnection {
 
             var res = delete (cmd.getDb(), cmd.getColl(), Doc.of("_id", list.get(0).get("_id")), null, false, null,
                               null);
-            Map<String, Object> valueDoc = Doc.of("value", list.get(0));
+            Map<String, Object> valueDoc = Doc.of("value", list.get(0), "lastErrorObject", Doc.of("n", 1));
             addResult(ret, prepareResult(valueDoc));
         } else {
-            var res = findAndOneAndUpdate(cmd.getDb(), cmd.getColl(), cmd.getQuery(), cmd.getUpdate(), cmd.getSort(),
-                                          cmd.getCollation(), cmd.isUpsert(), cmd.isNewFlag());
-            addResult(ret, prepareResult(Doc.of("value", res)));
+            var res = findAndModifyUpdate(cmd.getDb(), cmd.getColl(), cmd.getQuery(), cmd.getUpdate(), cmd.getSort(),
+                                          cmd.getCollation(), cmd.isUpsert(), cmd.isNewFlag(), cmd.getArrayFilters());
+            // like mongod: updatedExisting tells an update of a document from an insert or no match, upserted carries the _id of an insert
+            Map<String, Object> lastErrorObject = Doc.of("updatedExisting", res.updatedExisting(), "n", res.updatedExisting() || res.upsertedId() != null ? 1 : 0);
+
+            if (res.upsertedId() != null) {
+                lastErrorObject.put("upserted", res.upsertedId());
+            }
+
+            addResult(ret, prepareResult(Doc.of("value", projectFindAndModifyValue(res.value(), cmd.getFields()), "lastErrorObject", lastErrorObject)));
         }
 
         return ret;
@@ -4985,6 +5043,8 @@ public class InMemoryDriver implements MorphiumDriver, MongoConnection {
 
         // del.addDelete(Doc.of("q", new HashMap<>(), "limit", 0));
         int totalDeleted = 0;
+        List<Map<String, Object>> writeErrors = new ArrayList<>();
+        int index = 0;
 
         for (var del : cmd.getDeletes()) {
             boolean multi = true;
@@ -4995,16 +5055,31 @@ public class InMemoryDriver implements MorphiumDriver, MongoConnection {
             if (del.get("collation") instanceof Map) {
                 collation = (Map<String, Object>) del.get("collation");
             }
-            Map<String, Object> deleteStats = delete (cmd.getDb(), cmd.getColl(), (Map) del.get("q"), null, multi,
-                                              collation, null);
+            Map<String, Object> deleteStats;
+
+            try {
+                deleteStats = delete (cmd.getDb(), cmd.getColl(), (Map) del.get("q"), null, multi,
+                                      collation, null);
+            } catch (IllegalArgumentException e) {
+                // a statement that mongod refuses at parse time (an unknown operator, ...) is reported in the reply as BadValue, and an ordered delete stops there
+                writeErrors.add(Doc.of("index", index, "code", 2, "errmsg", String.valueOf(e.getMessage())));
+                break;
+            }
             if (deleteStats.get("n") instanceof Number n) {
                 totalDeleted += n.intValue();
             }
+
+            index++;
         }
 
         Map<String, Object> result = prepareResult();
         result.put("ok", 1.0);
         result.put("n", totalDeleted);
+
+        if (!writeErrors.isEmpty()) {
+            result.put("writeErrors", writeErrors);
+        }
+
         addResult(ret, result);
         return ret;
     }
@@ -5237,6 +5312,258 @@ public class InMemoryDriver implements MorphiumDriver, MongoConnection {
         }
 
         return ((Comparable) v1).compareTo(v2);
+    }
+
+    /**
+     * The sum of two numbers with the result type of mongod: int and int stay an int and widen to a long on overflow, a long that overflows becomes a double, anything with a
+     * double is a double (a float stays a float if the other side is no double: the InMemoryDriver keeps what was stored). MOR-055.
+     */
+    static Number addNumbers(Number a, Number b) {
+        if (a instanceof Double || b instanceof Double) {
+            return a.doubleValue() + b.doubleValue();
+        }
+
+        if (a instanceof Float || b instanceof Float) {
+            return a.floatValue() + b.floatValue();
+        }
+
+        if (isIntegralNumber(a) && isIntegralNumber(b)) {
+            boolean bothInt = a instanceof Integer && b instanceof Integer;
+
+            try {
+                long sum = Math.addExact(a.longValue(), b.longValue());
+
+                if (bothInt && sum >= Integer.MIN_VALUE && sum <= Integer.MAX_VALUE) {
+                    return (int) sum;
+                }
+
+                return sum;
+            } catch (ArithmeticException e) {
+                return a.doubleValue() + b.doubleValue();
+            }
+        }
+
+        return a.doubleValue() + b.doubleValue();
+    }
+
+    /** as {@link #addNumbers(Number, Number)} for {@code $mul}. */
+    static Number multiplyNumbers(Number a, Number b) {
+        if (a instanceof Double || b instanceof Double) {
+            return a.doubleValue() * b.doubleValue();
+        }
+
+        if (a instanceof Float || b instanceof Float) {
+            return a.floatValue() * b.floatValue();
+        }
+
+        if (isIntegralNumber(a) && isIntegralNumber(b)) {
+            boolean bothInt = a instanceof Integer && b instanceof Integer;
+
+            try {
+                long product = Math.multiplyExact(a.longValue(), b.longValue());
+
+                if (bothInt && product >= Integer.MIN_VALUE && product <= Integer.MAX_VALUE) {
+                    return (int) product;
+                }
+
+                return product;
+            } catch (ArithmeticException e) {
+                return a.doubleValue() * b.doubleValue();
+            }
+        }
+
+        return a.doubleValue() * b.doubleValue();
+    }
+
+    /** the zero a {@code $mul} creates for a missing field: of the type of the factor */
+    private static Number zeroOfTypeOf(Object factor) {
+        if (factor instanceof Double) {
+            return 0.0d;
+        }
+
+        if (factor instanceof Float) {
+            return 0.0f;
+        }
+
+        if (factor instanceof Long) {
+            return 0L;
+        }
+
+        return 0;
+    }
+
+    /** the position of a value in the BSON comparison order of its type: null, numbers, strings, documents, arrays, binary data, ids, booleans, dates, regular expressions */
+    private static int bsonTypeRank(Object o) {
+        if (o == null) {
+            return 1;
+        }
+
+        if (o instanceof Number) {
+            return 2;
+        }
+
+        if (o instanceof CharSequence || o instanceof Character || o instanceof Enum) {
+            return 3;
+        }
+
+        if (o instanceof Map) {
+            return 4;
+        }
+
+        if (o instanceof Collection || o.getClass().isArray() && !(o instanceof byte[])) {
+            return 5;
+        }
+
+        if (o instanceof byte[]) {
+            return 6;
+        }
+
+        if (o instanceof ObjectId || o instanceof MorphiumId || o instanceof UUID) {
+            return 7;
+        }
+
+        if (o instanceof Boolean) {
+            return 8;
+        }
+
+        if (o instanceof Date || o instanceof java.time.Instant || o instanceof java.time.temporal.TemporalAccessor) {
+            return 9;
+        }
+
+        if (o instanceof java.util.regex.Pattern) {
+            return 11;
+        }
+
+        return 12;
+    }
+
+    /**
+     * Compares two values the way mongod does for {@code $min} and {@code $max}: first by the BSON type order, numbers by value across number types, documents field by field
+     * in order, arrays element by element. MOR-055.
+     */
+    @SuppressWarnings({"unchecked", "rawtypes"})
+    static int compareBson(Object a, Object b) {
+        int ra = bsonTypeRank(a);
+        int rb = bsonTypeRank(b);
+
+        if (ra != rb) {
+            return Integer.compare(ra, rb);
+        }
+
+        switch (ra) {
+            case 1:
+                return 0;
+
+            case 2:
+                return compareSortValues(a, b);
+
+            case 3:
+                return a.toString().compareTo(b.toString());
+
+            case 4: {
+                Iterator<Map.Entry> ia = ((Map) a).entrySet().iterator();
+                Iterator<Map.Entry> ib = ((Map) b).entrySet().iterator();
+
+                while (ia.hasNext() && ib.hasNext()) {
+                    Map.Entry ea = ia.next();
+                    Map.Entry eb = ib.next();
+                    int c = String.valueOf(ea.getKey()).compareTo(String.valueOf(eb.getKey()));
+
+                    if (c != 0) {
+                        return c;
+                    }
+
+                    c = compareBson(ea.getValue(), eb.getValue());
+
+                    if (c != 0) {
+                        return c;
+                    }
+                }
+
+                return Boolean.compare(ia.hasNext(), ib.hasNext());
+            }
+
+            case 5: {
+                List la = a instanceof Collection ? new ArrayList((Collection) a) : Arrays.asList((Object[]) a);
+                List lb = b instanceof Collection ? new ArrayList((Collection) b) : Arrays.asList((Object[]) b);
+                int n = Math.min(la.size(), lb.size());
+
+                for (int i = 0; i < n; i++) {
+                    int c = compareBson(la.get(i), lb.get(i));
+
+                    if (c != 0) {
+                        return c;
+                    }
+                }
+
+                return Integer.compare(la.size(), lb.size());
+            }
+
+            default:
+                if (a instanceof Comparable && a.getClass().equals(b.getClass())) {
+                    return ((Comparable) a).compareTo(b);
+                }
+
+                return String.valueOf(a).compareTo(String.valueOf(b));
+        }
+    }
+
+    /** BSON equality for {@code $addToSet}: numbers by value across number types, documents with the same fields in the same order, arrays element by element */
+    @SuppressWarnings({"unchecked", "rawtypes"})
+    static boolean bsonEquals(Object a, Object b) {
+        if (a == b) {
+            return true;
+        }
+
+        if (a == null || b == null) {
+            return false;
+        }
+
+        if (a instanceof Number && b instanceof Number) {
+            return compareSortValues(a, b) == 0;
+        }
+
+        if (a instanceof Map && b instanceof Map) {
+            Map ma = (Map) a;
+            Map mb = (Map) b;
+
+            if (ma.size() != mb.size()) {
+                return false;
+            }
+
+            Iterator<Map.Entry> ia = ma.entrySet().iterator();
+            Iterator<Map.Entry> ib = mb.entrySet().iterator();
+
+            while (ia.hasNext()) {
+                Map.Entry ea = ia.next();
+                Map.Entry eb = ib.next();
+
+                if (!Objects.equals(ea.getKey(), eb.getKey()) || !bsonEquals(ea.getValue(), eb.getValue())) {
+                    return false;
+                }
+            }
+
+            return true;
+        }
+
+        if (a instanceof List && b instanceof List) {
+            List la = (List) a;
+            List lb = (List) b;
+
+            if (la.size() != lb.size()) {
+                return false;
+            }
+
+            for (int i = 0; i < la.size(); i++) {
+                if (!bsonEquals(la.get(i), lb.get(i))) {
+                    return false;
+                }
+            }
+
+            return true;
+        }
+
+        return a.equals(b);
     }
 
     private static boolean isIntegralNumber(Number n) {
@@ -5635,6 +5962,32 @@ public class InMemoryDriver implements MorphiumDriver, MongoConnection {
         }
 
         this.maxBsonObjectSize = maxBsonObjectSize;
+    }
+
+    /**
+     * MOR-029: a wire driver encodes the command before it sends it and fails on a value the encoder cannot encode (a POJO, in a List, a Set, an array, a Map, or alone) with a
+     * MorphiumDriverException "Error sending Request: " caused by {@code RuntimeException "Unhandled Data type: ..."}; nothing has reached the server then. The InMemoryDriver does the
+     * same check on the parts of a command, before it changes anything, instead of storing live Java objects (or failing with a ClassCastException after a partial write).
+     * Each part is a document, a list of documents, or null.
+     */
+    private static void requireEncodableCommand(Object... parts) throws MorphiumDriverException {
+        try {
+            for (Object part : parts) {
+                if (part instanceof Map<?, ?> doc) {
+                    @SuppressWarnings("unchecked") Map<String, Object> typed = (Map<String, Object>) doc;
+                    de.caluga.morphium.driver.bson.BsonEncoder.requireEncodable(typed);
+                } else if (part instanceof Collection<?> docs) {
+                    for (Object d : docs) {
+                        if (d instanceof Map<?, ?> doc) {
+                            @SuppressWarnings("unchecked") Map<String, Object> typed = (Map<String, Object>) doc;
+                            de.caluga.morphium.driver.bson.BsonEncoder.requireEncodable(typed);
+                        }
+                    }
+                }
+            }
+        } catch (RuntimeException e) {
+            throw new MorphiumDriverException("Error sending Request: ", e);
+        }
     }
 
     // mongod's BSONObjMaxUserSize; update RESULTS get mongod's additional 16KB internal
@@ -6870,12 +7223,15 @@ public class InMemoryDriver implements MorphiumDriver, MongoConnection {
                     continue;
                 }
 
+                // a missing value or null is smaller than any value: first when ascending, last when descending (as mongod does, MOR-085)
+                int direction = sort.get(f) instanceof Number dir && dir.intValue() < 0 ? -1 : 1;
+
                 if (o1.get(f) == null && o2.get(f) != null) {
-                    return -1;
+                    return -direction;
                 }
 
                 if (o1.get(f) != null && o2.get(f) == null) {
-                    return 1;
+                    return direction;
                 }
 
                 if (sort.get(f) instanceof Integer) {
@@ -7232,6 +7588,38 @@ public class InMemoryDriver implements MorphiumDriver, MongoConnection {
             cur = (Map) n;
         }
         cur.remove(parts[parts.length - 1]);
+    }
+
+    /** a deep copy of a document that keeps the order of its fields (the stored copy of an insert, MOR-057) */
+    @SuppressWarnings("unchecked")
+    private static Map<String, Object> copyOrdered(Map<String, Object> src) {
+        Map<String, Object> out = new LinkedHashMap<>((int) (src.size() / 0.75) + 1);
+
+        for (var e : src.entrySet()) {
+            out.put(e.getKey(), copyOrderedValue(e.getValue()));
+        }
+
+        return out;
+    }
+
+    @SuppressWarnings("unchecked")
+    private static Object copyOrderedValue(Object v) {
+        if (v instanceof Map) {
+            return copyOrdered((Map<String, Object>) v);
+        }
+
+        if (v instanceof List) {
+            List<Object> out = new ArrayList<>(((List<?>) v).size());
+
+            for (Object item : (List<?>) v) {
+                out.add(copyOrderedValue(item));
+            }
+
+            return out;
+        }
+
+        // numbers, strings, dates, ids and the like are immutable
+        return v;
     }
 
     @SuppressWarnings("unchecked")
@@ -8255,7 +8643,15 @@ public class InMemoryDriver implements MorphiumDriver, MongoConnection {
         try {
             markCollectionTouched(db, collection);
             int errors = 0;
-            objs = new ArrayList<>(objs);
+            // MOR-057: the collection keeps its own copy. A wire driver serialises the document, so a later update (or a change of the caller's map) cannot reach the other side;
+            // the stored map used to be the caller's. The field order is kept, $addToSet compares documents with it.
+            List<Map<String, Object>> ownCopies = new ArrayList<>(objs.size());
+
+            for (Map<String, Object> original : objs) {
+                ownCopies.add(copyOrdered(original));
+            }
+
+            objs = ownCopies;
             writeErrors = new ArrayList<>();
             // Original batch position of each working-list entry, kept aligned with objs across
             // every removal below. writeErrors.index must refer to the CLIENT's batch - indexing
@@ -8719,10 +9115,11 @@ public class InMemoryDriver implements MorphiumDriver, MongoConnection {
                                     arrayFilters, query, pendingNotifications);
         } finally {
             lock.writeLock().unlock();
-        }
-        // Notify watchers AFTER releasing the write lock to prevent deadlocks
-        for (PendingNotification notification : pendingNotifications) {
-            notifyWatchers(notification);
+            // Notify watchers AFTER releasing the write lock to prevent deadlocks. Also if a later document of a multi update failed: the
+            // documents that were changed before stay changed, and their change stream events must not get lost.
+            for (PendingNotification notification : pendingNotifications) {
+                notifyWatchers(notification);
+            }
         }
         return result;
     }
@@ -8741,10 +9138,9 @@ public class InMemoryDriver implements MorphiumDriver, MongoConnection {
      * <p><strong>Known divergences from the real server</strong> (acceptable for an in-memory
      * test driver, documented so the parity claim above is not overstated):
      * <ul>
-     *   <li>{@code $or}/{@code $nor} are skipped unconditionally. The real server seeds a
-     *       single-branch {@code $or} (e.g. {@code {$or:[{f:9}]}} → {@code f:9}), because its
-     *       optimizer collapses it to the child; multi-branch {@code $or} and any {@code $nor}
-     *       are never seeded. We do not special-case the single-branch collapse.</li>
+     *   <li>A single-branch {@code $or} (e.g. {@code {$or:[{f:9}]}} → {@code f:9}) is seeded like
+     *       the server does, because its optimizer collapses it to the child (MOR-056);
+     *       multi-branch {@code $or} and any {@code $nor} are never seeded, here as there.</li>
      *   <li>Null equality ({@code {f:null}} / {@code {f:{$eq:null}}}) is dropped here, whereas
      *       the real server seeds a literal {@code null} — see {@link #seedField}.</li>
      * </ul>
@@ -8763,9 +9159,11 @@ public class InMemoryDriver implements MorphiumDriver, MongoConnection {
 
             if (isAndOperator(field)) {
                 collectFromAndBranches(predicate, target);
+            } else if ("$or".equals(field) && predicate instanceof List<?> orBranches && orBranches.size() == 1) {
+                // MOR-056: the server collapses a $or with ONE branch to that branch, so its equalities seed the document like those of an $and
+                collectFromAndBranches(predicate, target);
             } else if (isOperatorKey(field)) {
-                // Logical/operator keys ($or, $nor, $expr, ...) are not seeded. NB: the real
-                // server does seed a single-branch $or; we deliberately do not (see Javadoc).
+                // Other logical/operator keys ($or with several branches, $nor, $expr, ...) are not seeded
                 continue;
             } else {
                 seedField(field, predicate, target);
@@ -9122,7 +9520,7 @@ public class InMemoryDriver implements MorphiumDriver, MongoConnection {
         return value;
     }
 
-    private boolean isArrayIndex(String value) {
+    private static boolean isArrayIndex(String value) {
         if (value == null || value.isEmpty()) {
             return false;
         }
@@ -9607,8 +10005,8 @@ public class InMemoryDriver implements MorphiumDriver, MongoConnection {
 
                     if (filter == null) {
                         // normally caught by the up-front validation; kept as a safety net
-                        throw new MorphiumDriverException(
-                                        "No array filter found for identifier '" + id + "' in path '" + key + "'");
+                        throw updateError(2, // BadValue
+                                          "No array filter found for identifier '" + id + "' in path '" + key + "'");
                     }
 
                     if (!(cur instanceof List)) {
@@ -9647,8 +10045,241 @@ public class InMemoryDriver implements MorphiumDriver, MongoConnection {
     }
 
     private MorphiumDriverException pathMustExist(String path) {
-        return new MorphiumDriverException(
-                       "The path '" + path + "' must exist in the document in order to apply array updates");
+        return updateError(2, // BadValue
+                           "The path '" + path + "' must exist in the document in order to apply array updates");
+    }
+
+    /** the update operators of mongod, plus {@code $pushAll}, which was removed from mongod but is still accepted here */
+    private static final Set<String> UPDATE_OPERATORS = Set.of("$set", "$setOnInsert", "$unset", "$inc", "$currentDate", "$mul", "$rename",
+            "$min", "$max", "$pull", "$pullAll", "$pop", "$addToSet", "$push", "$pushAll", "$bit");
+
+    /** a rejected update statement, carrying the error code of mongod */
+    private static MorphiumDriverException updateError(int code, String message) {
+        MorphiumDriverException ex = new MorphiumDriverException(message);
+        ex.setMongoCode(code);
+        return ex;
+    }
+
+    /** the name of the BSON type of a value, for error messages */
+    private static String bsonTypeName(Object value) {
+        if (value == null) {
+            return "null";
+        } else if (value instanceof String) {
+            return "string";
+        } else if (value instanceof Boolean) {
+            return "bool";
+        } else if (value instanceof Integer || value instanceof Short || value instanceof Byte) {
+            return "int";
+        } else if (value instanceof Long) {
+            return "long";
+        } else if (value instanceof Number) {
+            return "double";
+        } else if (value instanceof List || value instanceof Object[]) {
+            return "array";
+        } else if (value instanceof Map) {
+            return "object";
+        } else if (value instanceof Date) {
+            return "date";
+        } else if (value instanceof MorphiumId || value instanceof ObjectId) {
+            return "objectId";
+        }
+
+        return value.getClass().getSimpleName();
+    }
+
+    /**
+     * The checks that mongod makes while it parses an update document, before it reads or changes a document - so also when nothing matches:
+     * unknown operators and operators mixed with fields (9, a field in front of an operator is a replacement with an operator in it, 52), a
+     * modifier that is no document (9), empty field names (56), {@code $inc} and {@code $mul} with a non-numeric operand (14), {@code $pop} with an
+     * operand other than 1 or -1 (9), {@code $rename} onto itself, onto a path of its own or with a target that is no string (2), and paths of the
+     * statement that conflict (40, see {@link UpdatePaths}).
+     * A replacement document (no operator at all) is not checked here.
+     */
+    private static void validateUpdate(Map<String, Object> op) {
+        if (op.keySet().stream().noneMatch(k -> k.startsWith("$"))) {
+            return;
+        }
+
+        String first = op.keySet().iterator().next();
+
+        if (!first.startsWith("$")) {
+            String operator = op.keySet().stream().filter(k -> k.startsWith("$")).findFirst().orElseThrow();
+            throw updateError(52, "The dollar ($) prefixed field '" + operator + "' in '" + operator
+                              + "' is not allowed in the context of an update's replacement document.");
+        }
+
+        UpdatePaths paths = new UpdatePaths();
+
+        for (Map.Entry<String, Object> modifier : op.entrySet()) {
+            String operator = modifier.getKey();
+
+            if (!operator.startsWith("$") || !UPDATE_OPERATORS.contains(operator)) {
+                throw updateError(9, "Unknown modifier: " + operator + ". Expected a valid update modifier or pipeline-style update specified as an array");
+            }
+
+            if (!(modifier.getValue() instanceof Map<?, ?> fields)) {
+                throw updateError(9, "Modifiers operate on fields but we found type " + bsonTypeName(modifier.getValue())
+                                  + " instead. For example: {$mod: {<field>: ...}} not {" + operator + ": " + modifier.getValue() + "}");
+            }
+
+            for (Map.Entry<?, ?> field : fields.entrySet()) {
+                String path = String.valueOf(field.getKey());
+                Object value = field.getValue();
+                paths.add(path);
+
+                if (operator.equals("$pop") && !(value instanceof Number n && n.doubleValue() == Math.rint(n.doubleValue()) && Math.abs(n.doubleValue()) == 1)) {
+                    throw updateError(9, "$pop expects 1 or -1, found: " + value);
+                }
+
+                if (operator.equals("$inc") && !(value instanceof Number)) {
+                    throw updateError(14, "Cannot increment with non-numeric argument: {" + path + ": " + value + "}");
+                }
+
+                if (operator.equals("$mul") && !(value instanceof Number)) {
+                    throw updateError(14, "Cannot multiply with non-numeric argument: {" + path + ": " + value + "}");
+                }
+
+                if (operator.equals("$rename")) {
+                    if (!(value instanceof String target)) {
+                        throw updateError(2, "The 'to' field for $rename must be a string: " + path + ": " + value);
+                    }
+
+                    if (target.equals(path)) {
+                        throw updateError(2, "The source and target field for $rename must differ: " + path + ": \"" + target + "\"");
+                    }
+
+                    if (target.startsWith(path + ".") || path.startsWith(target + ".")) {
+                        throw updateError(2, "The source and target field for $rename must not be on the same path: " + path + ": \"" + target + "\"");
+                    }
+
+                    paths.add(target);
+                }
+            }
+        }
+    }
+
+    /**
+     * The paths that an update statement changes, to find the conflicts that mongod rejects with code 40: a path that is registered already, has a
+     * registered path as its parent or is the parent of one, and an index of an array ({@code a.0}) next to a positional {@code $[]} / {@code $[id]}
+     * of the same array ({@code a.$[]}). Two positional paths of one array do not conflict, nor does {@code $} against an index.
+     */
+    private static final class UpdatePaths {
+        private final Set<String> paths = new HashSet<>();
+        private final Set<String> parents = new HashSet<>();
+        private final Set<String> wildcardArrays = new HashSet<>(); // arrays with a $[...] segment below them
+        private final Set<String> indexedArrays = new HashSet<>(); // arrays with a numeric segment below them
+
+        void add(String path) {
+            if (path.isEmpty() || path.startsWith(".") || path.endsWith(".") || path.contains("..")) {
+                throw updateError(56, "The update path '" + path + "' contains an empty field name, which is not allowed.");
+            }
+
+            String[] segments = path.split("\\.");
+            String[] upTo = new String[segments.length]; // upTo[i]: the path up to and including segment i
+            upTo[0] = segments[0];
+
+            for (int i = 1; i < segments.length; i++) {
+                upTo[i] = upTo[i - 1] + "." + segments[i];
+            }
+
+            for (int i = 0; i < segments.length - 1; i++) {
+                if (paths.contains(upTo[i])) {
+                    throw conflict(path, upTo[i]);
+                }
+            }
+
+            for (int i = 1; i < segments.length; i++) {
+                if (segments[i].startsWith("$[") && indexedArrays.contains(upTo[i - 1]) || isArrayIndex(segments[i]) && wildcardArrays.contains(upTo[i - 1])) {
+                    throw conflict(path, upTo[i - 1]);
+                }
+            }
+
+            if (paths.contains(path) || parents.contains(path)) {
+                throw conflict(path, path);
+            }
+
+            paths.add(path);
+
+            for (int i = 0; i < segments.length - 1; i++) {
+                parents.add(upTo[i]);
+            }
+
+            for (int i = 1; i < segments.length; i++) {
+                if (segments[i].startsWith("$[")) {
+                    wildcardArrays.add(upTo[i - 1]);
+                } else if (isArrayIndex(segments[i])) {
+                    indexedArrays.add(upTo[i - 1]);
+                }
+            }
+        }
+
+        private static MorphiumDriverException conflict(String path, String at) {
+            return updateError(40, "Updating the path '" + path + "' would create a conflict at '" + at + "'");
+        }
+    }
+
+    /** true if the path exists in the document, also with the value null - which {@link #readPathValue} cannot tell from a missing path */
+    private boolean pathPresent(Map<String, Object> obj, String key) {
+        if (key.indexOf('.') < 0 || obj.containsKey(key)) {
+            return obj.containsKey(key);
+        }
+
+        return getByPathArrayAware(obj, key) != null || isExplicitNullAtPath(obj, key);
+    }
+
+    /** the error of mongod for $push and $addToSet on a field that is not an array */
+    private MorphiumDriverException notAnArray(String operator, Map<String, Object> obj, String field, Object value) {
+        return updateError(2, // BadValue
+                           "Cannot apply " + operator + " to non-array field '" + field + "' - field has non-array type " + bsonTypeName(value)
+                           + " in document {_id: " + obj.get("_id") + "}");
+    }
+
+    /**
+     * mongod rejects an update below a value that is no document and no array (PathNotViable, 28: "Cannot create field 'sub' in element {a: 7}"), where
+     * {@link #applySetFields} does the same for $set. A missing field on the way is created by the write, so it is fine; an explicit null is a value.
+     */
+    @SuppressWarnings("unchecked")
+    private static void requireViablePath(Map<String, Object> obj, String key) {
+        if (key.indexOf('.') < 0 || obj.containsKey(key)) {
+            return;
+        }
+
+        String[] path = key.split("\\.");
+        Object current = obj;
+
+        for (int i = 0; i < path.length - 1; i++) {
+            String p = path[i];
+            Object next;
+            boolean present;
+
+            if (current instanceof Map) {
+                present = ((Map<String, Object>) current).containsKey(p);
+                next = ((Map<String, Object>) current).get(p);
+            } else if (current instanceof List && isArrayIndex(p)) {
+                List<Object> l = (List<Object>) current;
+                int idx = Integer.parseInt(p);
+                present = idx < l.size();
+                next = present ? l.get(idx) : null;
+            } else {
+                return;
+            }
+
+            if (!present) {
+                return;
+            }
+
+            if (!(next instanceof Map) && !(next instanceof List)) {
+                throw updateError(28, "Cannot create field '" + path[i + 1] + "' in element {" + p + ": " + next + "}");
+            }
+
+            current = next;
+        }
+    }
+
+    /** the error of mongod for $inc and $mul on a field that is not a number */
+    private MorphiumDriverException nonNumericField(String operator, Map<String, Object> obj, String field, Object value) {
+        return updateError(14, "Cannot apply " + operator + " to a value of non-numeric type. {_id: " + obj.get("_id") + "} has the field '" + field
+                           + "' of non-numeric type " + bsonTypeName(value));
     }
 
     @SuppressWarnings({"ConstantConditions", "unchecked"})
@@ -9677,6 +10308,7 @@ public class InMemoryDriver implements MorphiumDriver, MongoConnection {
         // This method is called with the write lock already held (either by update() or
         // findAndOneAndUpdate())
         {
+            validateUpdate(op);
             List<Map<String, Object>> writeErrors = new ArrayList<>();
             List<Map<String, Object>> lst = find(db, collection, query, sort, null, collation, 0, multiple ? 0 : 1,
                                                  true);
@@ -9755,14 +10387,14 @@ public class InMemoryDriver implements MorphiumDriver, MongoConnection {
                 filtersById = parseArrayFilters(arrayFilters);
                 for (String id : usedFilterIds) {
                     if (!filtersById.containsKey(id)) {
-                        throw new MorphiumDriverException(
-                                        "No array filter found for identifier '" + id + "' in the update");
+                        throw updateError(2, // BadValue
+                                          "No array filter found for identifier '" + id + "' in the update");
                     }
                 }
                 for (String id : filtersById.keySet()) {
                     if (!usedFilterIds.contains(id)) {
-                        throw new MorphiumDriverException(
-                                        "The array filter for identifier '" + id + "' was not used in the update");
+                        throw updateError(9, // FailedToParse
+                                          "The array filter for identifier '" + id + "' was not used in the update");
                     }
                 }
             }
@@ -9801,6 +10433,13 @@ public class InMemoryDriver implements MorphiumDriver, MongoConnection {
                 // Handle replacement document: replace entire document except _id
                 if (isReplacement) {
                     Object idValue = obj.get("_id");
+
+                    // an upsert that inserts has an _id only if the filter named it
+                    if ((!insert || idValue != null) && op.containsKey("_id") && !Objects.equals(op.get("_id"), idValue)) {
+                        throw updateError(66, // ImmutableField
+                                          "After applying the update, the (immutable) field '_id' was found to have been altered to _id: " + op.get("_id"));
+                    }
+
                     obj.clear();
                     if (idValue != null) {
                         obj.put("_id", idValue);
@@ -9872,596 +10511,593 @@ public class InMemoryDriver implements MorphiumDriver, MongoConnection {
                                             ? resolvePositionalPaths(op, obj, positionalQuery, filtersById)
                                             : op;
 
-                for (String operand : docOp.keySet()) {
-                    @SuppressWarnings("unchecked")
-                    Map<String, Object> cmd = (Map<String, Object>) docOp.get(operand);
+                // A statement is atomic per document: whatever fails below - an exception or a write error - restores the document, so that it
+                // is changed completely or not at all. The documents of a multi update that were done before stay changed, like on a real MongoDB.
+                int writeErrorsBefore = writeErrors.size();
+                try {
+                    for (String operand : docOp.keySet()) {
+                        @SuppressWarnings("unchecked")
+                        Map<String, Object> cmd = (Map<String, Object>) docOp.get(operand);
 
-                    // A filtered positional path matching no array element expands to nothing —
-                    // MongoDB treats that as a successful no-op, not an error.
-                    if (cmd != null && cmd.isEmpty()) {
-                        continue;
-                    }
+                        // A filtered positional path matching no array element expands to nothing —
+                        // MongoDB treats that as a successful no-op, not an error.
+                        if (cmd != null && cmd.isEmpty()) {
+                            continue;
+                        }
 
-                    switch (operand) {
-                        case "$set":
+                        switch (operand) {
+                            case "$set":
 
-                            // $set:{"field":"value", "other_field": 123}
-                            applySetFields(obj, cmd, writeErrors);
-
-                            break;
-
-                        case "$setOnInsert":
-
-                            // $setOnInsert applies its fields ONLY when the upsert results in an
-                            // insert. On a pure update (the document already existed) it is a no-op,
-                            // matching MongoDB semantics. This lets callers seed insert-only fields
-                            // such as a String _id, an initial @Version value or a creationSource
-                            // without overwriting them on subsequent updates.
-                            if (insert) {
+                                // $set:{"field":"value", "other_field": 123}
                                 applySetFields(obj, cmd, writeErrors);
-                            }
 
-                            break;
+                                break;
 
-                        case "$unset":
+                            case "$setOnInsert":
 
-                            // $unset: { <field1>: "", ... } - supports dotted paths into nested documents
-                            for (Map.Entry<String, Object> entry : cmd.entrySet()) {
-                                unsetField(obj, entry.getKey());
-                            }
-
-                            break;
-
-                        case "$inc":
-
-                            // $inc: { <field1>: <amount1>, <field2>: <amount2>, ... }
-                            for (Map.Entry<String, Object> entry : cmd.entrySet()) {
-                                Object value = readPathValue(obj, entry.getKey());
-
-                                if (value == null)
-                                    value = 0;
-
-                                if (value instanceof Integer) {
-                                    if (entry.getValue() instanceof Integer) {
-                                        value = (Integer) value + ((Integer) entry.getValue());
-                                    } else if (entry.getValue() instanceof Float) {
-                                        value = (Integer) value + ((Float) entry.getValue());
-                                    } else if (entry.getValue() instanceof Double) {
-                                        value = (Integer) value + ((Double) entry.getValue());
-                                    } else if (entry.getValue() instanceof Long) {
-                                        value = (Integer) value + ((Long) entry.getValue());
-                                    }
-                                } else if (value instanceof Double) {
-                                    if (entry.getValue() instanceof Integer) {
-                                        value = (Double) value + ((Integer) entry.getValue());
-                                    } else if (entry.getValue() instanceof Float) {
-                                        value = (Double) value + ((Float) entry.getValue());
-                                    } else if (entry.getValue() instanceof Double) {
-                                        value = (Double) value + ((Double) entry.getValue());
-                                    } else if (entry.getValue() instanceof Long) {
-                                        value = (Double) value + ((Long) entry.getValue());
-                                    }
-                                } else if (value instanceof Float) {
-                                    if (entry.getValue() instanceof Integer) {
-                                        value = (Float) value + ((Integer) entry.getValue());
-                                    } else if (entry.getValue() instanceof Float) {
-                                        value = (Float) value + ((Float) entry.getValue());
-                                    } else if (entry.getValue() instanceof Double) {
-                                        value = (Float) value + ((Double) entry.getValue());
-                                    } else if (entry.getValue() instanceof Long) {
-                                        value = (Float) value + ((Long) entry.getValue());
-                                    }
-                                } else if (value instanceof Long) {
-                                    if (entry.getValue() instanceof Integer) {
-                                        value = (Long) value + ((Integer) entry.getValue());
-                                    } else if (entry.getValue() instanceof Float) {
-                                        value = (Long) value + ((Float) entry.getValue());
-                                    } else if (entry.getValue() instanceof Double) {
-                                        value = (Long) value + ((Double) entry.getValue());
-                                    } else if (entry.getValue() instanceof Long) {
-                                        value = (Long) value + ((Long) entry.getValue());
-                                    }
+                                // $setOnInsert applies its fields ONLY when the upsert results in an
+                                // insert. On a pure update (the document already existed) it is a no-op,
+                                // matching MongoDB semantics. This lets callers seed insert-only fields
+                                // such as a String _id, an initial @Version value or a creationSource
+                                // without overwriting them on subsequent updates.
+                                if (insert) {
+                                    applySetFields(obj, cmd, writeErrors);
                                 }
 
-                                Object currentValue = readPathValue(obj, entry.getKey());
-                                if (!Objects.equals(currentValue, value)) {
-                                    modified.add(obj.get("_id"));
-                                }
+                                break;
 
-                                if (value != null) {
-                                    writePathValue(obj, entry.getKey(), value);
-                                } else {
+                            case "$unset":
+
+                                // $unset: { <field1>: "", ... } - supports dotted paths into nested documents
+                                for (Map.Entry<String, Object> entry : cmd.entrySet()) {
                                     unsetField(obj, entry.getKey());
                                 }
-                            }
 
-                            break;
+                                break;
 
-                        case "$currentDate":
+                            case "$inc":
 
-                            // $currentDate: { <field1>: <typeSpecification1>, ... }
-                            // Previously only cmd.keySet().toArray()[0] was written, so every field
-                            // beyond the first was silently dropped (#249). Note: {$type:"timestamp"}
-                            // is accepted but stored as a java.util.Date - the in-memory driver has no
-                            // distinct BSON Timestamp representation. writePathValue (not setByPath) so
-                            // concrete numeric paths from positional resolution descend into arrays.
-                            for (Map.Entry<String, Object> entry : cmd.entrySet()) {
-                                writePathValue(obj, entry.getKey(), new Date());
-                                modified.add(obj.get("_id"));
-                            }
+                                // $inc: { <field1>: <amount1>, <field2>: <amount2>, ... }
+                                for (Map.Entry<String, Object> entry : cmd.entrySet()) {
+                                    requireViablePath(obj, entry.getKey());
+                                    Object value = readPathValue(obj, entry.getKey());
 
-                            break;
+                                    if (value == null) {
+                                        // a missing field is created, an explicit null is no number (mongod 14)
+                                        if (pathPresent(obj, entry.getKey())) {
+                                            throw nonNumericField("$inc", obj, entry.getKey(), null);
+                                        }
 
-                        case "$mul":
-
-                            // $mul: { <field1>: <number1>, ... }
-                            for (Map.Entry<String, Object> entry : cmd.entrySet()) {
-                                Object value = readPathValue(obj, entry.getKey());
-
-                                if (value == null) {
-                                    // MongoDB creates a missing $mul target as 0 rather than treating
-                                    // the whole operation as a no-op (#249). Written directly (not via
-                                    // the multiply branches below) so a non-Integer multiplier cannot
-                                    // provoke a cast mismatch.
-                                    writePathValue(obj, entry.getKey(), 0);
-                                    modified.add(obj.get("_id"));
-                                    continue;
-                                }
-
-                                if (value instanceof Integer) {
-                                    value = (Integer) value * ((Integer) entry.getValue());
-                                } else if (value instanceof Double) {
-                                    value = (Double) value * ((Double) entry.getValue());
-                                } else if (value instanceof Float) {
-                                    value = (Float) value * ((Float) entry.getValue());
-                                } else if (value instanceof Long) {
-                                    value = (Long) value * ((Long) entry.getValue());
-                                }
-
-                                Object currentValue = readPathValue(obj, entry.getKey());
-                                if (!Objects.equals(currentValue, value)) {
-                                    modified.add(obj.get("_id"));
-                                }
-
-                                if (value != null) {
-                                    writePathValue(obj, entry.getKey(), value);
-                                } else {
-                                    unsetField(obj, entry.getKey());
-                                }
-                            }
-
-                            break;
-
-                        case "$rename":
-
-                            // $rename: { <field1>: <newName1>, <field2>: <newName2>, ... }
-                            // Previously this used flat Map.get/put/remove against the literal key, so a
-                            // dotted source ("a.b") never resolved and the code destructively removed the
-                            // TARGET field instead (#249). Source and target are now both resolved as
-                            // paths, and a $rename whose source does not exist is a no-op, as in MongoDB.
-                            for (Map.Entry<String, Object> entry : cmd.entrySet()) {
-                                String source = entry.getKey();
-                                String targetName = String.valueOf(entry.getValue());
-
-                                if (!containsByPath(obj, source)) {
-                                    continue;
-                                }
-
-                                Object renamedValue = getByPath(obj, source);
-                                unsetField(obj, source);
-                                setByPath(obj, targetName, renamedValue);
-                                modified.add(obj.get("_id"));
-                            }
-
-                            break;
-
-                        case "$min":
-
-                            // $min: { <field1>: <value1>, ... }
-                            for (Map.Entry<String, Object> entry : cmd.entrySet()) {
-                                if (entry.getValue() == null) {
-                                    continue;
-                                }
-
-                                Comparable value = (Comparable) readPathValue(obj, entry.getKey());
-
-                                // An absent field is seeded with the incoming value (MongoDB semantics);
-                                // the old code called compareTo on null and threw an NPE (#249).
-                                if (value == null) {
-                                    writePathValue(obj, entry.getKey(), entry.getValue());
-                                    modified.add(obj.get("_id"));
-                                    continue;
-                                }
-
-                                // noinspection unchecked
-                                if (value.compareTo(entry.getValue()) > 0) {
-                                    modified.add(obj.get("_id"));
-                                    writePathValue(obj, entry.getKey(), entry.getValue());
-                                }
-                            }
-
-                            break;
-
-                        case "$max":
-
-                            // $max: { <field1>: <value1>, ... }
-                            for (Map.Entry<String, Object> entry : cmd.entrySet()) {
-                                if (entry.getValue() == null) {
-                                    continue;
-                                }
-
-                                Comparable value = (Comparable) readPathValue(obj, entry.getKey());
-
-                                // Absent field: seed with the incoming value instead of NPE'ing (#249).
-                                if (value == null) {
-                                    writePathValue(obj, entry.getKey(), entry.getValue());
-                                    modified.add(obj.get("_id"));
-                                    continue;
-                                }
-
-                                // noinspection unchecked
-                                if (value.compareTo(entry.getValue()) < 0) {
-                                    writePathValue(obj, entry.getKey(), entry.getValue());
-                                    modified.add(obj.get("_id"));
-                                }
-                            }
-
-                            break;
-
-                        case "$pull":
-
-                            // $pull: { <field1>: <value|condition>, <field2>: <value|condition>, ... }
-                            // Examples:
-                            // $pull: { fruits: { $in: [ "apples", "oranges" ] }, vegetables: "carrots" }
-                            // $pull: { votes: { $gte: 6 } }
-                            // $pull: { results: {$elemMatch: { score: 8 , item: "B" } }}
-                            // $pull: { results: { answers: { $elemMatch: { q: 2, a: { $gte: 8 } } } } }
-                            for (Map.Entry<String, Object> entry : cmd.entrySet()) {
-                                Object rawArray = readPathValue(obj, entry.getKey());
-
-                                if (!(rawArray instanceof List)) {
-                                    // Nothing to pull from (absent or non-array field) - the old code
-                                    // wrapped this in new ArrayList((List) null) and threw an NPE.
-                                    continue;
-                                }
-
-                                List values = new ArrayList((List) rawArray);
-                                Object condition = entry.getValue();
-                                // $elemMatch applies its criteria to each array ELEMENT (a sub-document)
-                                // directly. The old code wrapped each element as a single-field pseudo-
-                                // document, which made QueryHelper's $elemMatch List-type check fail for
-                                // every element - so $pull with $elemMatch never removed anything (#249).
-                                Map<String, Object> elemMatchCriteria = null;
-
-                                if (condition instanceof Map && ((Map<?, ?>) condition).size() == 1
-                                        && ((Map<?, ?>) condition).containsKey("$elemMatch")
-                                        && ((Map<?, ?>) condition).get("$elemMatch") instanceof Map) {
-                                    elemMatchCriteria = (Map<String, Object>) ((Map<?, ?>) condition).get("$elemMatch");
-                                }
-
-                                // dotted keys (e.g. positional-resolved "items.0.tags") cannot serve as
-                                // the synthetic field name — QueryHelper would interpret the dots as a
-                                // path into the synthetic doc
-                                String matchField = entry.getKey().indexOf('.') < 0 ? entry.getKey() : "v";
-                                Map<String, Object> subquery = Doc.of(matchField, condition);
-                                List filteredValues = new ArrayList();
-
-                                for (Object value : values) {
-                                    boolean matches;
-
-                                    if (elemMatchCriteria != null) {
-                                        matches = value instanceof Map
-                                                  && QueryHelper.matchesQuery(elemMatchCriteria, (Map<String, Object>) value, null);
-                                    } else {
-                                        matches = QueryHelper.matchesQuery(subquery, Doc.of(matchField, value), null);
+                                        value = 0;
+                                    } else if (!(value instanceof Number)) {
+                                        throw nonNumericField("$inc", obj, entry.getKey(), value);
                                     }
 
-                                    if (!matches) {
-                                        filteredValues.add(value);
-                                    }
-                                }
+                                    value = addNumbers((Number) value, (Number) entry.getValue());
 
-                                boolean valueIsChanged = !filteredValues.containsAll(values)
-                                                         || !values.containsAll(filteredValues);
-
-                                if (valueIsChanged) {
-                                    modified.add(obj.get("_id"));
-                                }
-
-                                writePathValue(obj, entry.getKey(), filteredValues);
-                            }
-
-                            break;
-
-                        case "$pullAll":
-
-                            // $pullAll: { <field1>: [ <value1>, <value2> ... ], ... }
-                            // Examples:
-                            // $pullAll: { scores: [ 0, 5 ] }
-                            for (Map.Entry<String, Object> entry : cmd.entrySet()) {
-                                Object rawList = readPathValue(obj, entry.getKey());
-
-                                if (rawList == null) {
-                                    // missing field: $pullAll is a no-op in MongoDB
-                                    continue;
-                                }
-
-                                List v = new ArrayList((List) rawList);
-                                List objectsToBeDeleted = (List) entry.getValue();
-                                boolean valueIsChanged = objectsToBeDeleted.stream()
-                                                         .anyMatch(object -> v.contains(object));
-
-                                if (valueIsChanged) {
-                                    modified.add(obj.get("_id"));
-                                }
-
-                                v.removeAll(objectsToBeDeleted);
-                                writePathValue(obj, entry.getKey(), v);
-                            }
-
-                            break;
-
-                        case "$pop":
-
-                            // $pop: { <field1>: <-1 | 1>, <field2>: <-1 | 1>, ... }
-                            // -1 removes first element, 1 removes last element
-                            // Examples:
-                            // $pop: { scores: 1 } // removes last element
-                            // $pop: { scores: -1 } // removes first element
-                            for (Map.Entry<String, Object> entry : cmd.entrySet()) {
-                                String field = entry.getKey();
-                                Object existing;
-
-                                if (field.contains(".")) {
-                                    existing = getByPathArrayAware(obj, field);
-                                } else {
-                                    existing = obj.get(field);
-                                }
-
-                                if (existing instanceof List) {
-                                    List originalList = (List) existing;
-                                    if (!originalList.isEmpty()) {
-                                        // Create a mutable copy in case the list is immutable
-                                        List v = new ArrayList(originalList);
-                                        int position = ((Number) entry.getValue()).intValue();
-                                        if (position < 0) {
-                                            // Remove first element
-                                            v.remove(0);
-                                        } else {
-                                            // Remove last element
-                                            v.remove(v.size() - 1);
-                                        }
-                                        // Update the document with the modified list
-                                        if (field.contains(".")) {
-                                            setByPathArrayAware(obj, field, v);
-                                        } else {
-                                            obj.put(field, v);
-                                        }
+                                    Object currentValue = readPathValue(obj, entry.getKey());
+                                    if (!Objects.equals(currentValue, value)) {
                                         modified.add(obj.get("_id"));
                                     }
-                                } else if (existing != null) {
-                                    throw new MorphiumDriverException(
-                                                    "Cannot apply $pop to non-array field '" + field + "'");
-                                }
-                            }
 
-                            break;
-
-                        case "$addToSet":
-                        case "$push":
-                        case "$pushAll":
-
-                            // $addToSet: { <field1>: <value1>, ... }
-                            // $push:{"field":"value"}
-                            // $pushAll:{"field":["value","value",...]}
-                            for (Map.Entry<String, Object> entry : cmd.entrySet()) {
-                                String field = entry.getKey();
-                                List v;
-                                boolean created = false;
-
-                                // mongod parity (#291): a MISSING field gets the array created, but a
-                                // field explicitly stored as null is a non-array value and must fail
-                                // ("Cannot apply $addToSet to non-array field ... has non-array type
-                                // null"). Legacy/foreign writers produce such documents; treating them
-                                // like missing hid exactly the failure mode messaging trips over.
-                                if (field.contains(".")) {
-                                    Object existing = getByPathArrayAware(obj, field);
-
-                                    if (existing == null) {
-                                        if (isExplicitNullAtPath(obj, field)) {
-                                            throw new MorphiumDriverException("Cannot apply " + operand
-                                                            + " to non-array field '" + field + "' - field has non-array type null");
-                                        }
-                                        v = new ArrayList<>();
-                                        setByPathArrayAware(obj, field, v);
-                                        created = true;
-                                    } else if (existing instanceof List) {
-                                        v = (List) existing;
+                                    if (value != null) {
+                                        writePathValue(obj, entry.getKey(), value);
                                     } else {
-                                        throw new MorphiumDriverException(
-                                                        "Cannot apply " + operand + " to non-array field '" + field + "'");
-                                    }
-                                } else {
-                                    Object existing = obj.get(field);
-
-                                    if (existing == null) {
-                                        if (obj.containsKey(field)) {
-                                            throw new MorphiumDriverException("Cannot apply " + operand
-                                                            + " to non-array field '" + field + "' - field has non-array type null");
-                                        }
-                                        v = new ArrayList<>();
-                                        obj.put(field, v);
-                                        created = true;
-                                    } else if (existing instanceof List) {
-                                        v = (List) existing;
-                                    } else {
-                                        throw new MorphiumDriverException(
-                                                        "Cannot apply " + operand + " to non-array field '" + field + "'");
+                                        unsetField(obj, entry.getKey());
                                     }
                                 }
 
-                                boolean changed = created;
-                                Object rawValue = entry.getValue();
+                                break;
 
-                                List<Object> valuesToAdd = new ArrayList<>();
-                                Integer position = null;
-                                Integer slice = null;
-                                Object sortSpec = null;
+                            case "$currentDate":
 
-                                if (rawValue instanceof Map valueMap && valueMap.containsKey("$each")) {
-                                    Object eachVal = valueMap.get("$each");
-
-                                    if (!(eachVal instanceof List)) {
-                                        throw new MorphiumDriverException("$each requires an array value");
-                                    }
-
-                                    valuesToAdd.addAll((List<Object>) eachVal);
-
-                                    if (valueMap.containsKey("$position")
-                                            && valueMap.get("$position") instanceof Number) {
-                                        position = ((Number) valueMap.get("$position")).intValue();
-                                    }
-
-                                    if (valueMap.containsKey("$slice") && valueMap.get("$slice") instanceof Number) {
-                                        slice = ((Number) valueMap.get("$slice")).intValue();
-                                    }
-
-                                    // $sort was previously not referenced at all - any $sort modifier was
-                                    // silently ignored and the array kept insertion order (#249).
-                                    if (valueMap.containsKey("$sort")) {
-                                        sortSpec = valueMap.get("$sort");
-                                    }
-                                } else if (operand.equals("$pushAll") && rawValue instanceof List) {
-                                    valuesToAdd.addAll((List<Object>) rawValue);
-                                } else {
-                                    valuesToAdd.add(rawValue);
+                                // $currentDate: { <field1>: <typeSpecification1>, ... }
+                                // Previously only cmd.keySet().toArray()[0] was written, so every field
+                                // beyond the first was silently dropped (#249). Note: {$type:"timestamp"}
+                                // is accepted but stored as a java.util.Date - the in-memory driver has no
+                                // distinct BSON Timestamp representation. writePathValue (not setByPath) so
+                                // concrete numeric paths from positional resolution descend into arrays.
+                                for (Map.Entry<String, Object> entry : cmd.entrySet()) {
+                                    requireViablePath(obj, entry.getKey());
+                                    writePathValue(obj, entry.getKey(), new Date());
+                                    modified.add(obj.get("_id"));
                                 }
 
-                                if (operand.equals("$addToSet")) {
-                                    for (Object elem : valuesToAdd) {
-                                        if (!v.contains(elem)) {
-                                            v.add(elem);
-                                            changed = true;
+                                break;
+
+                            case "$mul":
+
+                                // $mul: { <field1>: <number1>, ... }
+                                for (Map.Entry<String, Object> entry : cmd.entrySet()) {
+                                    requireViablePath(obj, entry.getKey());
+                                    Object value = readPathValue(obj, entry.getKey());
+
+                                    if (value == null) {
+                                        // an explicit null is no number (mongod 14)
+                                        if (pathPresent(obj, entry.getKey())) {
+                                            throw nonNumericField("$mul", obj, entry.getKey(), null);
                                         }
+
+                                        // MongoDB creates a missing $mul target as 0 rather than treating
+                                        // the whole operation as a no-op (#249). Written directly (not via
+                                        // the multiply branches below) so a non-Integer multiplier cannot
+                                        // provoke a cast mismatch.
+                                        writePathValue(obj, entry.getKey(), zeroOfTypeOf(entry.getValue()));
+                                        modified.add(obj.get("_id"));
+                                        continue;
                                     }
-                                } else {
-                                    if (position != null) {
-                                        int insertAt = Math.min(Math.max(position, 0), v.size());
-                                        for (Object elem : valuesToAdd) {
-                                            v.add(insertAt++, elem);
-                                        }
+
+                                    if (!(value instanceof Number)) {
+                                        throw nonNumericField("$mul", obj, entry.getKey(), value);
+                                    }
+
+                                    value = multiplyNumbers((Number) value, (Number) entry.getValue());
+
+                                    Object currentValue = readPathValue(obj, entry.getKey());
+                                    if (!Objects.equals(currentValue, value)) {
+                                        modified.add(obj.get("_id"));
+                                    }
+
+                                    if (value != null) {
+                                        writePathValue(obj, entry.getKey(), value);
                                     } else {
-                                        v.addAll(valuesToAdd);
+                                        unsetField(obj, entry.getKey());
+                                    }
+                                }
+
+                                break;
+
+                            case "$rename":
+
+                                // $rename: { <field1>: <newName1>, <field2>: <newName2>, ... }
+                                // Previously this used flat Map.get/put/remove against the literal key, so a
+                                // dotted source ("a.b") never resolved and the code destructively removed the
+                                // TARGET field instead (#249). Source and target are now both resolved as
+                                // paths, and a $rename whose source does not exist is a no-op, as in MongoDB.
+                                for (Map.Entry<String, Object> entry : cmd.entrySet()) {
+                                    String source = entry.getKey();
+                                    String targetName = String.valueOf(entry.getValue());
+
+                                    if (!containsByPath(obj, source)) {
+                                        continue;
                                     }
 
-                                    if (!valuesToAdd.isEmpty()) {
-                                        changed = true;
+                                    Object renamedValue = getByPath(obj, source);
+                                    unsetField(obj, source);
+                                    setByPath(obj, targetName, renamedValue);
+                                    modified.add(obj.get("_id"));
+                                }
+
+                                break;
+
+                            case "$min":
+
+                                // $min: { <field1>: <value1>, ... }
+                                for (Map.Entry<String, Object> entry : cmd.entrySet()) {
+                                    if (entry.getValue() == null) {
+                                        continue;
                                     }
 
-                                    // MongoDB applies the modifiers in the order $each -> $sort -> $slice.
-                                    if (sortSpec != null) {
-                                        sortPushedArray(v, sortSpec);
-                                        changed = true;
+                                    Object value = readPathValue(obj, entry.getKey());
+
+                                    // An absent field is seeded with the incoming value (MongoDB semantics);
+                                    // the old code called compareTo on null and threw an NPE (#249).
+                                    if (value == null) {
+                                        writePathValue(obj, entry.getKey(), entry.getValue());
+                                        modified.add(obj.get("_id"));
+                                        continue;
                                     }
 
-                                    if (slice != null) {
-                                        if (slice >= 0) {
-                                            while (v.size() > slice) {
+                                    // BSON comparison order across types, numbers by value (MOR-055)
+                                    if (compareBson(value, entry.getValue()) > 0) {
+                                        modified.add(obj.get("_id"));
+                                        writePathValue(obj, entry.getKey(), entry.getValue());
+                                    }
+                                }
+
+                                break;
+
+                            case "$max":
+
+                                // $max: { <field1>: <value1>, ... }
+                                for (Map.Entry<String, Object> entry : cmd.entrySet()) {
+                                    if (entry.getValue() == null) {
+                                        continue;
+                                    }
+
+                                    Object value = readPathValue(obj, entry.getKey());
+
+                                    // Absent field: seed with the incoming value instead of NPE'ing (#249).
+                                    if (value == null) {
+                                        writePathValue(obj, entry.getKey(), entry.getValue());
+                                        modified.add(obj.get("_id"));
+                                        continue;
+                                    }
+
+                                    // BSON comparison order across types, numbers by value (MOR-055)
+                                    if (compareBson(value, entry.getValue()) < 0) {
+                                        writePathValue(obj, entry.getKey(), entry.getValue());
+                                        modified.add(obj.get("_id"));
+                                    }
+                                }
+
+                                break;
+
+                            case "$pull":
+
+                                // $pull: { <field1>: <value|condition>, <field2>: <value|condition>, ... }
+                                // Examples:
+                                // $pull: { fruits: { $in: [ "apples", "oranges" ] }, vegetables: "carrots" }
+                                // $pull: { votes: { $gte: 6 } }
+                                // $pull: { results: {$elemMatch: { score: 8 , item: "B" } }}
+                                // $pull: { results: { answers: { $elemMatch: { q: 2, a: { $gte: 8 } } } } }
+                                for (Map.Entry<String, Object> entry : cmd.entrySet()) {
+                                    Object rawArray = readPathValue(obj, entry.getKey());
+
+                                    if (!(rawArray instanceof List)) {
+                                        // a missing field is nothing to pull from, any other value is no array (mongod 2)
+                                        if (pathPresent(obj, entry.getKey())) {
+                                            throw updateError(2, // BadValue
+                                                              "Cannot apply $pull to a non-array value");
+                                        }
+
+                                        continue;
+                                    }
+
+                                    List values = new ArrayList((List) rawArray);
+                                    Object condition = entry.getValue();
+                                    // $elemMatch applies its criteria to each array ELEMENT (a sub-document)
+                                    // directly. The old code wrapped each element as a single-field pseudo-
+                                    // document, which made QueryHelper's $elemMatch List-type check fail for
+                                    // every element - so $pull with $elemMatch never removed anything (#249).
+                                    Map<String, Object> elemMatchCriteria = null;
+
+                                    if (condition instanceof Map && ((Map<?, ?>) condition).size() == 1
+                                            && ((Map<?, ?>) condition).containsKey("$elemMatch")
+                                            && ((Map<?, ?>) condition).get("$elemMatch") instanceof Map) {
+                                        elemMatchCriteria = (Map<String, Object>) ((Map<?, ?>) condition).get("$elemMatch");
+                                    }
+
+                                    // dotted keys (e.g. positional-resolved "items.0.tags") cannot serve as
+                                    // the synthetic field name — QueryHelper would interpret the dots as a
+                                    // path into the synthetic doc
+                                    String matchField = entry.getKey().indexOf('.') < 0 ? entry.getKey() : "v";
+                                    Map<String, Object> subquery = Doc.of(matchField, condition);
+                                    List filteredValues = new ArrayList();
+
+                                    for (Object value : values) {
+                                        boolean matches;
+
+                                        if (elemMatchCriteria != null) {
+                                            matches = value instanceof Map
+                                                      && QueryHelper.matchesQuery(elemMatchCriteria, (Map<String, Object>) value, null);
+                                        } else {
+                                            matches = QueryHelper.matchesQuery(subquery, Doc.of(matchField, value), null);
+                                        }
+
+                                        if (!matches) {
+                                            filteredValues.add(value);
+                                        }
+                                    }
+
+                                    boolean valueIsChanged = !filteredValues.containsAll(values)
+                                                             || !values.containsAll(filteredValues);
+
+                                    if (valueIsChanged) {
+                                        modified.add(obj.get("_id"));
+                                    }
+
+                                    writePathValue(obj, entry.getKey(), filteredValues);
+                                }
+
+                                break;
+
+                            case "$pullAll":
+
+                                // $pullAll: { <field1>: [ <value1>, <value2> ... ], ... }
+                                // Examples:
+                                // $pullAll: { scores: [ 0, 5 ] }
+                                for (Map.Entry<String, Object> entry : cmd.entrySet()) {
+                                    Object rawList = readPathValue(obj, entry.getKey());
+
+                                    if (rawList == null) {
+                                        // missing field: $pullAll is a no-op in MongoDB
+                                        continue;
+                                    }
+
+                                    List v = new ArrayList((List) rawList);
+                                    List objectsToBeDeleted = (List) entry.getValue();
+                                    boolean valueIsChanged = objectsToBeDeleted.stream()
+                                                             .anyMatch(object -> v.contains(object));
+
+                                    if (valueIsChanged) {
+                                        modified.add(obj.get("_id"));
+                                    }
+
+                                    v.removeAll(objectsToBeDeleted);
+                                    writePathValue(obj, entry.getKey(), v);
+                                }
+
+                                break;
+
+                            case "$pop":
+
+                                // $pop: { <field1>: <-1 | 1>, <field2>: <-1 | 1>, ... }
+                                // -1 removes first element, 1 removes last element
+                                // Examples:
+                                // $pop: { scores: 1 } // removes last element
+                                // $pop: { scores: -1 } // removes first element
+                                for (Map.Entry<String, Object> entry : cmd.entrySet()) {
+                                    String field = entry.getKey();
+                                    Object existing;
+
+                                    if (field.contains(".")) {
+                                        existing = getByPathArrayAware(obj, field);
+                                    } else {
+                                        existing = obj.get(field);
+                                    }
+
+                                    if (existing instanceof List) {
+                                        List originalList = (List) existing;
+                                        if (!originalList.isEmpty()) {
+                                            // Create a mutable copy in case the list is immutable
+                                            List v = new ArrayList(originalList);
+                                            int position = ((Number) entry.getValue()).intValue();
+                                            if (position < 0) {
+                                                // Remove first element
+                                                v.remove(0);
+                                            } else {
+                                                // Remove last element
                                                 v.remove(v.size() - 1);
                                             }
+                                            // Update the document with the modified list
+                                            if (field.contains(".")) {
+                                                setByPathArrayAware(obj, field, v);
+                                            } else {
+                                                obj.put(field, v);
+                                            }
+                                            modified.add(obj.get("_id"));
+                                        }
+                                    } else if (pathPresent(obj, field)) {
+                                        throw updateError(14, // TypeMismatch
+                                                          "Path '" + field + "' contains an element of non-array type '" + bsonTypeName(existing) + "'");
+                                    }
+                                }
+
+                                break;
+
+                            case "$addToSet":
+                            case "$push":
+                            case "$pushAll":
+
+                                // $addToSet: { <field1>: <value1>, ... }
+                                // $push:{"field":"value"}
+                                // $pushAll:{"field":["value","value",...]}
+                                for (Map.Entry<String, Object> entry : cmd.entrySet()) {
+                                    String field = entry.getKey();
+                                    List v;
+                                    boolean created = false;
+
+                                    // mongod parity (#291): a MISSING field gets the array created, but a
+                                    // field explicitly stored as null is a non-array value and must fail
+                                    // ("Cannot apply $addToSet to non-array field ... has non-array type
+                                    // null"). Legacy/foreign writers produce such documents; treating them
+                                    // like missing hid exactly the failure mode messaging trips over.
+                                    if (field.contains(".")) {
+                                        Object existing = getByPathArrayAware(obj, field);
+
+                                        if (existing == null) {
+                                            if (isExplicitNullAtPath(obj, field)) {
+                                                throw notAnArray(operand, obj, field, null);
+                                            }
+                                            v = new ArrayList<>();
+                                            setByPathArrayAware(obj, field, v);
+                                            created = true;
+                                        } else if (existing instanceof List) {
+                                            v = (List) existing;
                                         } else {
-                                            while (v.size() > Math.abs(slice)) {
-                                                v.remove(0);
+                                            throw notAnArray(operand, obj, field, existing);
+                                        }
+                                    } else {
+                                        Object existing = obj.get(field);
+
+                                        if (existing == null) {
+                                            if (obj.containsKey(field)) {
+                                                throw notAnArray(operand, obj, field, null);
+                                            }
+                                            v = new ArrayList<>();
+                                            obj.put(field, v);
+                                            created = true;
+                                        } else if (existing instanceof List) {
+                                            v = (List) existing;
+                                        } else {
+                                            throw notAnArray(operand, obj, field, existing);
+                                        }
+                                    }
+
+                                    boolean changed = created;
+                                    Object rawValue = entry.getValue();
+
+                                    List<Object> valuesToAdd = new ArrayList<>();
+                                    Integer position = null;
+                                    Integer slice = null;
+                                    Object sortSpec = null;
+
+                                    if (rawValue instanceof Map valueMap && valueMap.containsKey("$each")) {
+                                        Object eachVal = valueMap.get("$each");
+
+                                        if (!(eachVal instanceof List)) {
+                                            throw updateError(2, // BadValue
+                                                              "The argument to $each in " + operand + " must be an array but it was of type: " + bsonTypeName(eachVal));
+                                        }
+
+                                        valuesToAdd.addAll((List<Object>) eachVal);
+
+                                        if (valueMap.containsKey("$position")
+                                                && valueMap.get("$position") instanceof Number) {
+                                            position = ((Number) valueMap.get("$position")).intValue();
+                                        }
+
+                                        if (valueMap.containsKey("$slice") && valueMap.get("$slice") instanceof Number) {
+                                            slice = ((Number) valueMap.get("$slice")).intValue();
+                                        }
+
+                                        // $sort was previously not referenced at all - any $sort modifier was
+                                        // silently ignored and the array kept insertion order (#249).
+                                        if (valueMap.containsKey("$sort")) {
+                                            sortSpec = valueMap.get("$sort");
+                                        }
+                                    } else if (operand.equals("$pushAll") && rawValue instanceof List) {
+                                        valuesToAdd.addAll((List<Object>) rawValue);
+                                    } else {
+                                        valuesToAdd.add(rawValue);
+                                    }
+
+                                    if (operand.equals("$addToSet")) {
+                                        for (Object elem : valuesToAdd) {
+                                            // BSON equality (MOR-055): 1 and 1.0 are the same value, a document is the same only with the same field order
+                                            if (v.stream().noneMatch(existingElem -> bsonEquals(existingElem, elem))) {
+                                                v.add(elem);
+                                                changed = true;
+                                            }
+                                        }
+                                    } else {
+                                        if (position != null) {
+                                            int insertAt = Math.min(Math.max(position, 0), v.size());
+                                            for (Object elem : valuesToAdd) {
+                                                v.add(insertAt++, elem);
+                                            }
+                                        } else {
+                                            v.addAll(valuesToAdd);
+                                        }
+
+                                        if (!valuesToAdd.isEmpty()) {
+                                            changed = true;
+                                        }
+
+                                        // MongoDB applies the modifiers in the order $each -> $sort -> $slice.
+                                        if (sortSpec != null) {
+                                            sortPushedArray(v, sortSpec);
+                                            changed = true;
+                                        }
+
+                                        if (slice != null) {
+                                            if (slice >= 0) {
+                                                while (v.size() > slice) {
+                                                    v.remove(v.size() - 1);
+                                                }
+                                            } else {
+                                                while (v.size() > Math.abs(slice)) {
+                                                    v.remove(0);
+                                                }
                                             }
                                         }
                                     }
+
+                                    if (changed) {
+                                        modified.add(obj.get("_id"));
+                                    }
                                 }
 
-                                if (changed) {
-                                    modified.add(obj.get("_id"));
-                                }
-                            }
+                                break;
 
-                            break;
+                            case "$bit":
 
-                        case "$bit":
+                                // $bit: { <field>: { <and|or|xor>: <int|long> } }
+                                for (Map.Entry<String, Object> entry : cmd.entrySet()) {
+                                    String field = entry.getKey();
 
-                            // $bit: { <field>: { <and|or|xor>: <int|long> } }
-                            for (Map.Entry<String, Object> entry : cmd.entrySet()) {
-                                String field = entry.getKey();
-
-                                if (!(entry.getValue() instanceof Map)) {
-                                    throw new MorphiumDriverException(
-                                                    "The $bit modifier requires an embedded document: {$bit: {field: {and/or/xor: #}}}");
-                                }
-
-                                Map<String, Object> spec = (Map<String, Object>) entry.getValue();
-
-                                if (spec.isEmpty()) {
-                                    throw new MorphiumDriverException(
-                                                    "You must pass in at least one bit operation to $bit");
-                                }
-
-                                Object current = readPathValue(obj, field);
-
-                                // MongoDB treats a missing field as int 0 and creates it
-                                if (current == null) {
-                                    current = 0;
-                                }
-
-                                if (!(current instanceof Integer) && !(current instanceof Long)) {
-                                    throw new MorphiumDriverException(
-                                                    "Cannot apply $bit to a value of non-integral type: field '" + field + "'");
-                                }
-
-                                for (Map.Entry<String, Object> bitOp : spec.entrySet()) {
-                                    Object operandVal = bitOp.getValue();
-
-                                    if (!(operandVal instanceof Integer) && !(operandVal instanceof Long)) {
+                                    if (!(entry.getValue() instanceof Map)) {
                                         throw new MorphiumDriverException(
-                                                        "The $bit modifier field must be an Integer(32/64 bit integer)");
+                                                        "The $bit modifier requires an embedded document: {$bit: {field: {and/or/xor: #}}}");
                                     }
 
-                                    // any long involved (field or operand) promotes the result to long
-                                    boolean asLong = current instanceof Long || operandVal instanceof Long;
-                                    long cur = ((Number) current).longValue();
-                                    long arg = ((Number) operandVal).longValue();
-                                    long result;
+                                    Map<String, Object> spec = (Map<String, Object>) entry.getValue();
 
-                                    switch (bitOp.getKey()) {
-                                        case "and":
-                                            result = cur & arg;
-                                            break;
+                                    if (spec.isEmpty()) {
+                                        throw new MorphiumDriverException(
+                                                        "You must pass in at least one bit operation to $bit");
+                                    }
 
-                                        case "or":
-                                            result = cur | arg;
-                                            break;
+                                    Object current = readPathValue(obj, field);
 
-                                        case "xor":
-                                            result = cur ^ arg;
-                                            break;
+                                    // MongoDB treats a missing field as int 0 and creates it
+                                    if (current == null) {
+                                        current = 0;
+                                    }
 
-                                        default:
+                                    if (!(current instanceof Integer) && !(current instanceof Long)) {
+                                        throw new MorphiumDriverException(
+                                                        "Cannot apply $bit to a value of non-integral type: field '" + field + "'");
+                                    }
+
+                                    for (Map.Entry<String, Object> bitOp : spec.entrySet()) {
+                                        Object operandVal = bitOp.getValue();
+
+                                        if (!(operandVal instanceof Integer) && !(operandVal instanceof Long)) {
                                             throw new MorphiumDriverException(
-                                                            "The $bit modifier only supports 'and', 'or', and 'xor', not: '"
-                                                            + bitOp.getKey() + "'");
+                                                            "The $bit modifier field must be an Integer(32/64 bit integer)");
+                                        }
+
+                                        // any long involved (field or operand) promotes the result to long
+                                        boolean asLong = current instanceof Long || operandVal instanceof Long;
+                                        long cur = ((Number) current).longValue();
+                                        long arg = ((Number) operandVal).longValue();
+                                        long result;
+
+                                        switch (bitOp.getKey()) {
+                                            case "and":
+                                                result = cur & arg;
+                                                break;
+
+                                            case "or":
+                                                result = cur | arg;
+                                                break;
+
+                                            case "xor":
+                                                result = cur ^ arg;
+                                                break;
+
+                                            default:
+                                                throw new MorphiumDriverException(
+                                                                "The $bit modifier only supports 'and', 'or', and 'xor', not: '"
+                                                                + bitOp.getKey() + "'");
+                                        }
+
+                                        current = asLong ? (Object) result : (Object) (int) result;
                                     }
 
-                                    current = asLong ? (Object) result : (Object) (int) result;
+                                    Object before = readPathValue(obj, field);
+                                    if (!Objects.equals(before, current)) {
+                                        modified.add(obj.get("_id"));
+                                    }
+                                    writePathValue(obj, field, current);
                                 }
 
-                                Object before = readPathValue(obj, field);
-                                if (!Objects.equals(before, current)) {
-                                    modified.add(obj.get("_id"));
-                                }
-                                writePathValue(obj, field, current);
-                            }
+                                break;
 
-                            break;
-
-                        default:
-                            throw new RuntimeException("unknown operand " + operand);
+                            default:
+                                throw updateError(9, "Unknown modifier: " + operand);
+                        }
                     }
+
+                    // the _id is immutable: any operator that changes or removes it fails, after the fact (mongod 66). An upsert that inserts
+                    // is bound to the _id that the filter named, if it did.
+                    if ((!insert || original.containsKey("_id")) && !Objects.equals(original.get("_id"), obj.get("_id"))) {
+                        throw updateError(66, // ImmutableField
+                                          "After applying the update, the (immutable) field '_id' was found to have been altered to _id: " + obj.get("_id"));
+                    }
+                } catch (RuntimeException ex) {
+                    obj.clear();
+                    obj.putAll(original);
+                    throw ex;
+                }
+
+                if (writeErrors.size() > writeErrorsBefore) {
+                    // a write error (path below a scalar, dollar-prefixed name) fails the whole statement; a multi update stops here
+                    obj.clear();
+                    obj.putAll(original);
+                    break;
                 }
 
                 // determine if this document has actually changed
@@ -10517,7 +11153,21 @@ public class InMemoryDriver implements MorphiumDriver, MongoConnection {
                                              removedList, original, originalIsExclusiveDeepCopy));
                 }
             }
-            if (insert) {
+            if (insert && writeErrors.isEmpty()) {
+                // The document of an upsert that matched nothing is INSERTED. storeInternal() has save() semantics - it replaces a document with the same
+                // _id - which silently overwrote a document that the filter did not match (a held lease taken over by a second contender, MOR-030). A real MongoDB
+                // answers with E11000, so do we; nothing has been written at this point.
+                for (Map<String, Object> d : lst) {
+                    Object newId = d.get("_id");
+
+                    if (newId != null && !indexStore.equalityLookup(CollectionIndexStore.ID_INDEX_NAME, IndexKey.of(java.util.Collections.singletonList(newId))).isEmpty()) {
+                        MorphiumDriverException dup = new MorphiumDriverException("E11000 duplicate key error collection: " + db + "." + collection
+                                + " index: _id_ dup key: { _id: " + newId + " }");
+                        dup.setMongoCode(11000);
+                        throw dup;
+                    }
+                }
+
                 storeInternal(db, collection, lst, wc, pendingNotifications);
                 // collect upserted ids (single upsert typical)
                 for (Map<String, Object> d : lst) {
@@ -12933,18 +13583,84 @@ public class InMemoryDriver implements MorphiumDriver, MongoConnection {
             Map<String, Object> update, Map<String, Object> sort, Map<String, Object> collation,
             boolean upsert, boolean newFlag)
     throws MorphiumDriverException {
+        return findAndOneAndUpdate(db, col, query, update, sort, collation, upsert, newFlag, null);
+    }
+
+    /** as above, with the {@code arrayFilters} of the update statement for {@code $[<identifier>]} paths */
+    public Map<String, Object> findAndOneAndUpdate(String db, String col, Map<String, Object> query,
+            Map<String, Object> update, Map<String, Object> sort, Map<String, Object> collation,
+            boolean upsert, boolean newFlag, List<Map<String, Object>> arrayFilters)
+    throws MorphiumDriverException {
+        return findAndModifyUpdate(db, col, query, update, sort, collation, upsert, newFlag, arrayFilters).value();
+    }
+
+    /**
+     * The {@code fields} (projection) of a findAndModify applied to the returned document: inclusion keeps the listed (dotted) fields and {@code _id} unless it is
+     * excluded, exclusion removes the listed fields. {@code $slice}, {@code $elemMatch} and the other projection operators are not supported here. {@code null} or an
+     * empty projection returns the document as it is.
+     */
+    private Map<String, Object> projectFindAndModifyValue(Map<String, Object> doc, Map<String, Object> projection) {
+        if (doc == null || projection == null || projection.isEmpty()) {
+            return doc;
+        }
+
+        Map<String, Object> projected = new HashMap<>();
+        boolean inclusion = projection.entrySet().stream().anyMatch(e -> !"_id".equals(e.getKey()) && truthy(e.getValue()));
+
+        if (inclusion) {
+            for (var e : projection.entrySet()) {
+                if (!"_id".equals(e.getKey()) && truthy(e.getValue()) && containsByPath(doc, e.getKey())) {
+                    setByPath(projected, e.getKey(), deepCopyValue(getByPath(doc, e.getKey())));
+                }
+            }
+
+            if ((!projection.containsKey("_id") || truthy(projection.get("_id"))) && doc.containsKey("_id")) {
+                projected.put("_id", doc.get("_id"));
+            }
+
+            return projected;
+        }
+
+        Set<String> excluded = new HashSet<>();
+        Set<String> nested = new HashSet<>();
+
+        for (var e : projection.entrySet()) {
+            if (!truthy(e.getValue())) {
+                (e.getKey().contains(".") ? nested : excluded).add(e.getKey());
+            }
+        }
+
+        return deepCopyDocExcluding(doc, excluded, nested);
+    }
+
+    /**
+     * What a findAndModify update did: the {@code value} of the reply and the facts of the {@code lastErrorObject}. {@code upsertedId} is non-null only if
+     * the upsert inserted a document.
+     */
+    private record FindAndModifyUpdateResult(Map<String, Object> value, boolean updatedExisting, Object upsertedId) {
+    }
+
+    /** the implementation of {@link #findAndOneAndUpdate(String, String, Map, Map, Map, Map, boolean, boolean, List)}, which also tells what happened */
+    private FindAndModifyUpdateResult findAndModifyUpdate(String db, String col, Map<String, Object> query,
+            Map<String, Object> update, Map<String, Object> sort, Map<String, Object> collation,
+            boolean upsert, boolean newFlag, List<Map<String, Object>> arrayFilters)
+    throws MorphiumDriverException {
         // NOTE: In MongoDB, findAndModify is atomic. We implement this by holding the
         // write lock for both find and update.
         java.util.concurrent.locks.ReadWriteLock lock = getCollectionLock(db, col);
         lock.writeLock().lock();
         List<PendingNotification> pendingNotifications = new ArrayList<>();
         Map<String, Object> result;
+        Object insertedId = null;
+        boolean updatedExisting = false;
         try {
             markCollectionTouched(db, col);
             // Use internal flag to skip lock acquisition in find() and update()
             List<Map<String, Object>> ret = find(db, col, query, sort, null, collation, 0, 1, true);
             if (ret.isEmpty() && !upsert) {
-                return null;
+                // like mongod, reject a statement that cannot be applied even if it would not change anything
+                validateUpdate(update);
+                return new FindAndModifyUpdateResult(null, false, null);
             }
             // Pre-update snapshot for an existing document (used when newFlag == false)
             Map<String, Object> before = ret.isEmpty() ? null : deepClone(ret.get(0));
@@ -12961,22 +13677,35 @@ public class InMemoryDriver implements MorphiumDriver, MongoConnection {
             // Pass the caller's original query as positionalQuery: the pinned _id query carries no
             // array predicate, so positional-$ updates would otherwise fail to find their match.
             var updateResult = updateInternal(db, col, updateQuery, null, update, false, upsert, collation, null,
-                                              null, query, pendingNotifications);
+                                              arrayFilters, query, pendingNotifications);
+
+            // updateInternal reports a write error in its result, like the update command. findAndModify has no such reply: it fails, and the document
+            // is left as it was (updateInternal restored it, and did not insert)
+            @SuppressWarnings("unchecked")
+            List<Map<String, Object>> writeErrors = (List<Map<String, Object>>) updateResult.get("writeErrors");
+
+            if (writeErrors != null && !writeErrors.isEmpty()) {
+                MorphiumDriverException ex = new MorphiumDriverException(String.valueOf(writeErrors.get(0).get("errmsg")));
+                ex.setMongoCode(writeErrors.get(0).get("code"));
+                ex.setWriteErrors(writeErrors);
+                throw ex;
+            }
 
             // Determine which document to return. Every branch returns a deepClone (or null) so a
             // caller mutating the result cannot corrupt the stored map.
             if (matchedId == null) {
                 // Insert case: no pre-image exists. newFlag=false returns null (MongoDB semantics);
                 // newFlag=true returns the freshly inserted document.
-                Object insertedId = null;
                 if (updateResult.get("upsertedIds") instanceof List<?> ids && !ids.isEmpty()) {
                     insertedId = ids.get(0);
                 }
                 result = (newFlag && insertedId != null) ? findByIdClone(db, col, insertedId, collation) : null;
             } else if (newFlag) {
+                updatedExisting = true;
                 // Return the post-update state.
                 result = findByIdClone(db, col, matchedId, collation);
             } else {
+                updatedExisting = true;
                 // Return the pre-update snapshot (already a deepClone).
                 result = before;
             }
@@ -12987,7 +13716,7 @@ public class InMemoryDriver implements MorphiumDriver, MongoConnection {
         for (PendingNotification notification : pendingNotifications) {
             notifyWatchers(notification);
         }
-        return result;
+        return new FindAndModifyUpdateResult(result, updatedExisting, insertedId);
     }
 
     /**
@@ -13152,12 +13881,30 @@ public class InMemoryDriver implements MorphiumDriver, MongoConnection {
                 int insertCount = 0;
                 int modifiedCount = 0;
                 List<Object> upsertedIds = new ArrayList<>();
+                List<MorphiumDriverException> failures = new ArrayList<>();
 
                 try {
                     for (BulkRequest r : requests) {
+                        try {
+                        // MOR-029: refused like a wire driver refuses it, as the failure of this request
+                        if (r instanceof InsertBulkRequest ibrCheck) {
+                            requireEncodableCommand(ibrCheck.getToInsert());
+                        } else if (r instanceof UpdateBulkRequest upCheck) {
+                            requireEncodableCommand(upCheck.getQuery(), upCheck.getCmd());
+                        } else if (r instanceof DeleteBulkRequest delCheck) {
+                            requireEncodableCommand(delCheck.getQuery());
+                        }
+
                         if (r instanceof InsertBulkRequest) {
                             InsertBulkRequest ibr = (InsertBulkRequest) r;
-                            insert(db, collection, ibr.getToInsert(), null);
+                            // the list holds the write errors of the rejected documents (empty if all were inserted)
+                            List<Map<String, Object>> insertErrors = insert(db, collection, ibr.getToInsert(), null);
+                            MorphiumDriverException insertRejected = WriteReplyErrors.rejectionOf(db, collection, Doc.of("n", 0, "writeErrors", insertErrors));
+
+                            if (insertRejected != null) {
+                                throw insertRejected;
+                            }
+
                             insertCount += ibr.getToInsert().size();
                         } else if (r instanceof UpdateBulkRequest) {
                             UpdateBulkRequest up = (UpdateBulkRequest) r;
@@ -13177,18 +13924,37 @@ public class InMemoryDriver implements MorphiumDriver, MongoConnection {
                                 List<Object> ids = (List<Object>) updateResult.get("upsertedIds");
                                 upsertedIds.addAll(ids);
                             }
+
+                            MorphiumDriverException updateRejected = WriteReplyErrors.rejectionOf(db, collection, updateResult);
+
+                            if (updateRejected != null) {
+                                throw updateRejected;
+                            }
                         } else if (r instanceof DeleteBulkRequest) {
                             Map<String, Object> delResult = delete (db, collection, ((DeleteBulkRequest) r).getQuery(),
                                                                     null, ((DeleteBulkRequest) r).isMultiple(), null, null);
                             if (delResult.containsKey("n")) {
                                 delCount += ((Number) delResult.get("n")).intValue();
                             }
+
+                            MorphiumDriverException deleteRejected = WriteReplyErrors.rejectionOf(db, collection, delResult);
+
+                            if (deleteRejected != null) {
+                                throw deleteRejected;
+                            }
                         } else {
                             throw new RuntimeException("Unknown operation " + r.getClass().getName());
+                        }
+                        } catch (MorphiumDriverException e) {
+                            failures.add(e);
+                            if (ordered) {
+                                break;
+                            }
                         }
                     }
                 } catch (MorphiumDriverException e) {
                     log.error("Got exception: ", e);
+                    throw e;
                 }
 
                 // Build result document
@@ -13203,6 +13969,7 @@ public class InMemoryDriver implements MorphiumDriver, MongoConnection {
                     res.put("upsertedIds", upsertedIds);
                 }
 
+                raiseRejected(db, collection, ordered, requests.size(), res, failures);
                 return res;
             }
 

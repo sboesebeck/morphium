@@ -50,6 +50,7 @@ import de.caluga.morphium.config.CollectionCheckSettings.IndexCheck;
 import de.caluga.morphium.driver.CommandStatus;
 import de.caluga.morphium.driver.Doc;
 import de.caluga.morphium.driver.MorphiumDriverException;
+import de.caluga.morphium.driver.WriteConcernNotSatisfiedException;
 import de.caluga.morphium.driver.MorphiumId;
 import de.caluga.morphium.driver.WriteConcern;
 import de.caluga.morphium.driver.bulk.BulkRequestContext;
@@ -63,8 +64,10 @@ import de.caluga.morphium.driver.commands.InsertMongoCommand;
 import de.caluga.morphium.driver.commands.ListCollectionsCommand;
 import de.caluga.morphium.driver.commands.StoreMongoCommand;
 import de.caluga.morphium.driver.commands.UpdateMongoCommand;
+import de.caluga.morphium.driver.commands.WriteReplyErrors;
 import de.caluga.morphium.driver.wire.MongoConnection;
 import de.caluga.morphium.query.Query;
+import de.caluga.morphium.query.UpdateFieldGuards;
 
 /**
  * User: Stephan Bösebeck Date: 30.08.12 Time: 14:38
@@ -625,6 +628,13 @@ public class MorphiumWriterImpl implements MorphiumWriter, ShutdownListener {
                                         // reference BEFORE any branching, so the finally block and the
                                         // next loop iteration use the correct connection.
                                         con = upd.getConnection();
+                                        MorphiumDriverException rejected = entityRejectionOf(coll, result);
+
+                                        if (rejected != null) {
+                                            // a unique index violation is not a version mismatch (n is 0 in the reply of a rejected statement)
+                                            throw rejected;
+                                        }
+
                                         int matched = result.get("n") instanceof Number n ? n.intValue() : 0;
 
                                         if (matched == 0) {
@@ -678,6 +688,18 @@ public class MorphiumWriterImpl implements MorphiumWriter, ShutdownListener {
                                     Map<String, Object> ret = settings.execute();
                                     // Track potential connection swap from retry logic
                                     con = settings.getConnection();
+                                    MorphiumDriverException rejected = entityRejectionOf(coll, ret);
+
+                                    if (rejected != null) {
+                                        // MOR-064: the update of an existing entity was rejected (unique index, ...); the documents before it may be applied
+                                        var rejectedCache = morphium.getCache();
+
+                                        if (rejectedCache != null) {
+                                            rejectedCache.clearCacheIfNecessary(c);
+                                        }
+
+                                        throw rejected;
+                                    }
                                 }
 
                                 var cache = morphium.getCache();
@@ -867,6 +889,7 @@ public class MorphiumWriterImpl implements MorphiumWriter, ShutdownListener {
         Map<Class, List<Map<String, Object>>> newElementsToInsert = new HashMap<>();
         Map<Class, List<Map<String, Object>>> toUpdate = new HashMap<>();
         Map<Class, List<ClassifiedEntity>> toVersionedUpdate = new HashMap<>();
+        Map<Class, List<ClassifiedEntity>> toUpdateEntities = new HashMap<>(); // the entities of toUpdate, in the same order (MOR-064)
         // Track failed entity identities (identity-based) for excluding from firePostStore
         Set<Object> failedEntities = new HashSet<>();
 
@@ -889,6 +912,7 @@ public class MorphiumWriterImpl implements MorphiumWriter, ShutdownListener {
             } else {
                 toUpdate.computeIfAbsent(ce.entity().getClass(), k -> new ArrayList<>())
                     .add(morphium.getMapper().serialize(ce.entity()));
+                toUpdateEntities.computeIfAbsent(ce.entity().getClass(), k -> new ArrayList<>()).add(ce);
             }
         }
 
@@ -943,6 +967,12 @@ public class MorphiumWriterImpl implements MorphiumWriter, ShutdownListener {
                     // so the finally block releases the correct connection.
                     con = upd.getConnection();
 
+                    MorphiumDriverException rejected = entityRejectionOf(coll, result);
+
+                    if (rejected != null) {
+                        throw rejected; // a unique index violation is not a version mismatch; with continueOnError the catch below records it
+                    }
+
                     int matched = result.get("n") instanceof Number n ? n.intValue() : 0;
                     if (matched == 0) {
                         var ex = new VersionMismatchException(entityId, currentVersion, listIndex);
@@ -985,21 +1015,46 @@ public class MorphiumWriterImpl implements MorphiumWriter, ShutdownListener {
             MongoConnection con = null;
             StoreMongoCommand settings = null;
             List<Map<String, Object>> batch = new ArrayList<>(es.getValue());
+            List<ClassifiedEntity> batchEntities = toUpdateEntities.getOrDefault(c, List.of());
+            int offset = 0; // position of the first document of the current batch in batchEntities
             try {
                 con = morphium.getDriver().getPrimaryConnection(wc);
                 while (!batch.isEmpty()) {
                     settings = new StoreMongoCommand(con).setDb(morphium.getConfig().connectionSettings().getDatabase()).setColl(coll);
-                    if (batch.size() > morphium.getConfig().getCursorBatchSize()) {
-                        settings.setDocuments(batch.subList(0, morphium.getConfig().getCursorBatchSize()));
-                        batch = batch.subList(morphium.getConfig().getCursorBatchSize(), batch.size());
-                    } else {
-                        settings.setDocuments(batch);
-                        batch = new ArrayList<>();
-                    }
+                    int batchSize = Math.min(batch.size(), morphium.getConfig().getCursorBatchSize());
+                    settings.setDocuments(batch.subList(0, batchSize));
+                    batch = batchSize == batch.size() ? new ArrayList<>() : batch.subList(batchSize, batch.size());
                     if (wc != null) {
                         settings.setWriteConcern(wc.asMap());
                     }
-                    settings.execute();
+                    if (continueOnError) {
+                        settings.setOrdered(false); // MOR-064: the entities after a rejected one are stored, too
+                    }
+                    Map<String, Object> reply = settings.execute();
+                    MorphiumDriverException rejected = entityRejectionOf(coll, reply);
+
+                    if (rejected != null) {
+                        var rejectedCache = morphium.getCache();
+
+                        if (rejectedCache != null) {
+                            rejectedCache.clearCacheIfNecessary(c);
+                        }
+
+                        if (!continueOnError || rejected instanceof WriteConcernNotSatisfiedException || rejected.getWriteErrors() == null) {
+                            throw rejected;
+                        }
+
+                        // one FailedStore per rejected entity; the index of a write error is the position in this batch
+                        for (Map<String, Object> err : rejected.getWriteErrors()) {
+                            int position = offset + (err.get("index") instanceof Number idx ? idx.intValue() : 0);
+                            ClassifiedEntity ce = batchEntities.get(position);
+                            MorphiumDriverException perEntity = WriteReplyErrors.rejectionOf(morphium.getConfig().connectionSettings().getDatabase(), coll, Doc.of("n", 0, "writeErrors", List.of(err)));
+                            failures.add(new FailedStore<>(ce.originalIndex(), (T) ce.entity(), perEntity));
+                            failedEntities.add(ce.entity());
+                        }
+                    }
+
+                    offset += batchSize;
                 }
                 var cache = morphium.getCache();
                 if (cache != null) {
@@ -1470,7 +1525,7 @@ public class MorphiumWriterImpl implements MorphiumWriter, ShutdownListener {
                             // }
                         }
 
-                        update.put(f, value);
+                        update.put(f, morphium.getMapper().marshallEnumsIn(value, morphium.getARHelper().getFieldOrNull(ent.getClass(), f)));
                     } catch (Exception e) {
                         throw new RuntimeException(e);
                     }
@@ -1532,6 +1587,12 @@ public class MorphiumWriterImpl implements MorphiumWriter, ShutdownListener {
                         if (ret != null) {
                             if (CommandStatus.of(ret).isFailure()) {
                                 throw new MorphiumDriverException("Error: " + ret.get("code") + " - " + ret.get("errmsg"));
+                            }
+
+                            MorphiumDriverException rejection = entityRejectionOf(collectionName, ret);
+
+                            if (rejection != null) {
+                                throw rejection;
                             }
 
                             if (!Integer.valueOf(1).equals(ret.get("nModified"))) {
@@ -1698,6 +1759,7 @@ public class MorphiumWriterImpl implements MorphiumWriter, ShutdownListener {
 
                     ret = settings.execute();
                     settings.releaseConnection();
+                    MorphiumDriverException rejection = rejectionOf(q, collectionName, ret); // MOR-065
                     long dur = System.currentTimeMillis() - start;
                     // morphium.fireProfilingWriteEvent(
                     // q.getType(),
@@ -1708,6 +1770,10 @@ public class MorphiumWriterImpl implements MorphiumWriter, ShutdownListener {
                     morphium.inc(StatisticKeys.WRITES);
                     morphium.getCache().clearCacheIfNecessary(q.getType());
                     morphium.firePostRemoveEvent(q);
+
+                    if (rejection != null) {
+                        throw rejection;
+                    }
 
                     if (callback != null) {
                         callback.onOperationSucceeded(AsyncOperationType.REMOVE, q, System.currentTimeMillis() - start, null, null);
@@ -1799,8 +1865,8 @@ public class MorphiumWriterImpl implements MorphiumWriter, ShutdownListener {
                         settings.setWriteConcern(wc.asMap());
                     }
 
-                    //var res = settings.execute();
-                    settings.execute();
+                    var res = settings.execute();
+                    MorphiumDriverException rejection = entityRejectionOf(settings.getColl(), res); // MOR-065
                     settings.releaseConnection();
                     settings = null;
                     con = null;
@@ -1808,6 +1874,10 @@ public class MorphiumWriterImpl implements MorphiumWriter, ShutdownListener {
                     morphium.clearCachefor(o.getClass());
                     morphium.inc(StatisticKeys.WRITES);
                     morphium.firePostRemoveEvent(o);
+
+                    if (rejection != null) {
+                        throw rejection;
+                    }
 
                     if (callback != null) {
                         callback.onOperationSucceeded(AsyncOperationType.REMOVE, null, System.currentTimeMillis() - start, null, o);
@@ -1905,6 +1975,13 @@ public class MorphiumWriterImpl implements MorphiumWriter, ShutdownListener {
                         throw new MorphiumDriverException("Error: " + ret.get("code") + " - " + ret.get("errmsg"));
                     }
 
+                    MorphiumDriverException rejection = entityRejectionOf(coll, ret);
+
+                    if (rejection != null) {
+                        morphium.getCache().clearCacheIfNecessary(cls);
+                        throw rejection;
+                    }
+
                     if (!Integer.valueOf(1).equals(ret.get("nModified"))) {
                         throw new MorphiumDriverException("Update failed");
                     }
@@ -1999,6 +2076,28 @@ public class MorphiumWriterImpl implements MorphiumWriter, ShutdownListener {
         }
     }
 
+    /**
+     * MOR-059: the exception for a rejected write (the {@code writeErrors} / {@code writeConcernError} of an update reply), or null if there is none or raising is
+     * switched off for the query ({@code Query.setRaiseOnWriteErrors(false)}). It is returned, not thrown: the caller clears the
+     * caches and fires the events for what was applied before it throws.
+     */
+    private MorphiumDriverException rejectionOf(Query<?> query, String coll, Map<String, Object> reply) {
+        return query.isRaiseOnWriteErrors() ? WriteReplyErrors.rejectionOf(getDbName(), coll, reply) : null;
+    }
+
+    /** as {@link #rejectionOf(Query, String, Map)} for the writes that start from an entity and have no query to carry an override: they always raise */
+    private MorphiumDriverException entityRejectionOf(String coll, Map<String, Object> reply) {
+        return WriteReplyErrors.rejectionOf(getDbName(), coll, reply);
+    }
+
+    /**
+     * The stored name of a field for an update: a single name is resolved as before, a dotted path is resolved segment by segment through the embedded documents
+     * ({@link de.caluga.morphium.AnnotationAndReflectionHelper#resolveFieldPath(Class, String)}; stored names, positional and unknown segments stay as they are).
+     */
+    private String storedName(Class<?> cls, String field) {
+        return field.indexOf('.') >= 0 ? morphium.getARHelper().resolveFieldPath(cls, field) : morphium.getARHelper().getMongoFieldName(cls, field);
+    }
+
     @Override
     public <T> Map<String, Object> inc(final Query<T> query, final Map<String, Number> fieldsToInc, final boolean upsert, final boolean multiple, AsyncOperationCallback<T> callback) {
         WriterTask r = new WriterTask() {
@@ -2023,9 +2122,8 @@ public class MorphiumWriterImpl implements MorphiumWriter, ShutdownListener {
                 morphium.firePreUpdateEvent(morphium.getARHelper().getRealClass(cls), MorphiumStorageListener.UpdateTypes.INC);
                 String coll = query.getCollectionName();
                 Map<String, Object> update = new HashMap<>();
-                // the Map variants of inc/dec used to write the Java field names into $inc (MOR-060)
                 Map<String, Object> incs = new LinkedHashMap<>();
-                fieldsToInc.forEach((k, v) -> incs.put(morphium.getARHelper().getMongoFieldName(cls, k), v));
+                fieldsToInc.forEach((k, v) -> incs.put(storedName(cls, k), v));
                 update.put("$inc", incs);
                 handleLastChange((Class <? extends T > ) cls, update);
                 Map<String, Object> qobj = query.toQueryObject();
@@ -2069,6 +2167,7 @@ public class MorphiumWriterImpl implements MorphiumWriter, ShutdownListener {
                     );
                     ret = settings.execute();
                     settings.releaseConnection();
+                    MorphiumDriverException rejection = rejectionOf(query, coll, ret);
                     long dur = System.currentTimeMillis() - start;
                     // morphium.fireProfilingWriteEvent(
                     // cls,
@@ -2080,6 +2179,10 @@ public class MorphiumWriterImpl implements MorphiumWriter, ShutdownListener {
                     // : WriteAccessType.SINGLE_UPDATE);
                     morphium.getCache().clearCacheIfNecessary(cls);
                     morphium.firePostUpdateEvent(morphium.getARHelper().getRealClass(cls), MorphiumStorageListener.UpdateTypes.INC);
+
+                    if (rejection != null) {
+                        throw rejection;
+                    }
 
                     if (callback != null) {
                         callback.onOperationSucceeded(AsyncOperationType.INC, query, System.currentTimeMillis() - start, null, null, fieldsToInc, ret);
@@ -2107,6 +2210,9 @@ public class MorphiumWriterImpl implements MorphiumWriter, ShutdownListener {
     }
 
     /**
+     * Sets the {@code @LastChange} fields of the type with the update, as {@code store()} and the update builder do: the annotation on the field is enough, the one on the
+     * type is not required (MOR-071). A value that the caller sets for the field itself is kept. {@code @Version} is not maintained by the writer methods.
+     *
      * @param cls
      * @param update: Content will be changed!!!!!
      * @param <T>
@@ -2116,26 +2222,22 @@ public class MorphiumWriterImpl implements MorphiumWriter, ShutdownListener {
             return;
         }
 
-        LastChange lc = morphium.getARHelper().getAnnotationFromHierarchy(cls, LastChange.class);
+        List<String> latChangeFlds = morphium.getARHelper().getFields(cls, LastChange.class);
 
-        if (lc != null) {
-            List<String> latChangeFlds = morphium.getARHelper().getFields(cls, LastChange.class);
+        if (latChangeFlds != null && !latChangeFlds.isEmpty()) {
+            for (String fL : latChangeFlds) {
+                Field fld = morphium.getARHelper().getField(cls, fL);
+                Class<?> type = fld.getType();
+                update.putIfAbsent("$set", new HashMap<>());
 
-            if (latChangeFlds != null && !latChangeFlds.isEmpty()) {
-                for (String fL : latChangeFlds) {
-                    Field fld = morphium.getARHelper().getField(cls, fL);
-                    Class<?> type = fld.getType();
-                    update.putIfAbsent("$set", new HashMap<>());
-
-                    if (type.equals(Long.class) || type.equals(long.class)) {
-                        ((Map) update.get("$set")).put(morphium.getARHelper().getMongoFieldName(cls, fld.getName()), System.currentTimeMillis());
-                    } else if (type.equals(Date.class)) {
-                        ((Map) update.get("$set")).put(morphium.getARHelper().getMongoFieldName(cls, fld.getName()), new Date());
-                    } else if (type.equals(String.class)) {
-                        ((Map) update.get("$set")).put(morphium.getARHelper().getMongoFieldName(cls, fld.getName()), new Date().toString());
-                    } else {
-                        ((Map) update.get("$set")).put(morphium.getARHelper().getMongoFieldName(cls, fld.getName()), System.currentTimeMillis());
-                    }
+                if (type.equals(Long.class) || type.equals(long.class)) {
+                    ((Map) update.get("$set")).putIfAbsent(morphium.getARHelper().getMongoFieldName(cls, fld.getName()), System.currentTimeMillis());
+                } else if (type.equals(Date.class)) {
+                    ((Map) update.get("$set")).putIfAbsent(morphium.getARHelper().getMongoFieldName(cls, fld.getName()), new Date());
+                } else if (type.equals(String.class)) {
+                    ((Map) update.get("$set")).putIfAbsent(morphium.getARHelper().getMongoFieldName(cls, fld.getName()), new Date().toString());
+                } else {
+                    ((Map) update.get("$set")).putIfAbsent(morphium.getARHelper().getMongoFieldName(cls, fld.getName()), System.currentTimeMillis());
                 }
             }
         }
@@ -2160,7 +2262,7 @@ public class MorphiumWriterImpl implements MorphiumWriter, ShutdownListener {
                 Class cls = query.getType();
                 morphium.firePreUpdateEvent(morphium.getARHelper().getRealClass(cls), MorphiumStorageListener.UpdateTypes.INC);
                 String coll = query.getCollectionName();
-                String fieldName = morphium.getARHelper().getMongoFieldName(cls, field);
+                String fieldName = storedName(cls, field);
                 Map<String, Object> update = UtilsMap.of("$inc", UtilsMap.of(fieldName, amount));
                 Map<String, Object> qobj = query.toQueryObject();
 
@@ -2198,6 +2300,8 @@ public class MorphiumWriterImpl implements MorphiumWriter, ShutdownListener {
                     .setColl(coll)
                     .setWriteConcern(wc != null ? wc.asMap() : null);
 
+                    MorphiumDriverException rejection = null;
+
                     if (query.getLimit() > 0 && multiple) {
                         for (int i = 0; i < query.getLimit(); i++) {
                             settings.addUpdate(Doc.of(qobj), Doc.of(update), null, upsert, false, query.getCollation(), query.getArrayFilters(), null);
@@ -2207,6 +2311,11 @@ public class MorphiumWriterImpl implements MorphiumWriter, ShutdownListener {
                                 var result = settings.execute();
                                 sumUp(result, ret);
                                 settings.getUpdates().clear();
+                                rejection = rejectionOf(query, coll, result);
+
+                                if (rejection != null) {
+                                    break;
+                                }
                             }
                         }
                     } else {
@@ -2224,9 +2333,10 @@ public class MorphiumWriterImpl implements MorphiumWriter, ShutdownListener {
                         // settings.releaseConnection();
                     }
 
-                    if (settings != null && settings.getUpdates().size() != 0) {
+                    if (rejection == null && settings != null && settings.getUpdates().size() != 0) {
                         var result = settings.execute();
                         sumUp(result, ret);
+                        rejection = rejectionOf(query, coll, result);
                     }
 
                     settings.releaseConnection();
@@ -2246,6 +2356,10 @@ public class MorphiumWriterImpl implements MorphiumWriter, ShutdownListener {
                     // : WriteAccessType.SINGLE_UPDATE);
                     morphium.getCache().clearCacheIfNecessary(cls);
                     morphium.firePostUpdateEvent(morphium.getARHelper().getRealClass(cls), MorphiumStorageListener.UpdateTypes.INC);
+
+                    if (rejection != null) {
+                        throw rejection;
+                    }
 
                     if (callback != null) {
                         callback.onOperationSucceeded(AsyncOperationType.INC, query, System.currentTimeMillis() - start, null, null, field, amount, ret);
@@ -2354,6 +2468,16 @@ public class MorphiumWriterImpl implements MorphiumWriter, ShutdownListener {
      */
     @Override
     public <T> Map<String, Object> set(final Query<T> query, final Map<String, Object> values, final boolean upsert, final boolean multiple, AsyncOperationCallback<T> callback) {
+        // the values are marshalled on the calling thread: an invalid value is thrown to the caller, and a collection the caller changes after
+        // the call is not seen by the (possibly asynchronous) write
+        final Map<String, Object> marshalled = new LinkedHashMap<>();
+
+        for (Map.Entry<String, Object> ef : values.entrySet()) {
+            final java.lang.reflect.Field target = morphium.getARHelper().getFieldOrNull(query.getType(), ef.getKey());
+            UpdateFieldGuards.guardWriterUpdate(morphium.getARHelper(), query.getType(), target, ef.getKey(), MorphiumStorageListener.UpdateTypes.SET, ef.getValue());
+            marshalled.put(ef.getKey(), morphium.getMapper().marshallUpdateValue(ef.getValue(), target));
+        }
+
         return submitAndBlockIfNecessary(callback, new WriterTask() {
             private AsyncOperationCallback<T> callback;
             private Map<String, Object> ret = new HashMap<>();
@@ -2376,18 +2500,17 @@ public class MorphiumWriterImpl implements MorphiumWriter, ShutdownListener {
                 // not a field of $set (MOR-004: currentDate used to send {$set: {$currentDate: ...}}, which the server rejects)
                 Map<String, Object> operators = new LinkedHashMap<>();
 
-                for (Map.Entry<String, Object> ef : values.entrySet()) {
+                for (Map.Entry<String, Object> ef : marshalled.entrySet()) {
                     if (ef.getKey().startsWith("$") && ef.getValue() instanceof Map) {
                         Map<String, Object> fields = new LinkedHashMap<>();
 
                         for (Map.Entry<?, ?> f : ((Map<?, ?>) ef.getValue()).entrySet()) {
-                            fields.put(morphium.getARHelper().getMongoFieldName(cls, String.valueOf(f.getKey())), marshallIfNecessary(f.getValue()));
+                            fields.put(storedName(cls, String.valueOf(f.getKey())), (Object) f.getValue());
                         }
 
                         operators.put(ef.getKey(), fields);
                     } else {
-                        String fieldName = morphium.getARHelper().getMongoFieldName(cls, ef.getKey());
-                        toSet.put(fieldName, marshallIfNecessary(ef.getValue()));
+                        toSet.put(storedName(cls, ef.getKey()), ef.getValue());
                     }
                 }
 
@@ -2429,6 +2552,8 @@ public class MorphiumWriterImpl implements MorphiumWriter, ShutdownListener {
                     con = morphium.getDriver().getPrimaryConnection(wc);
                     settings = new UpdateMongoCommand(con).setDb(getDbName()).setColl(coll).setWriteConcern(wc != null ? wc.asMap() : null);
 
+                    MorphiumDriverException rejection = null;
+
                     if (multiple && query.getLimit() > 0) {
                         for (int i = 0; i < query.getLimit(); i++) {
                             settings.addUpdate(Doc.of(qobj), Doc.of(update), null, false, false, query.getCollation(), query.getArrayFilters(), null);
@@ -2436,21 +2561,32 @@ public class MorphiumWriterImpl implements MorphiumWriter, ShutdownListener {
                             if (settings.getUpdates().size() >= morphium.getConfig().getCursorBatchSize()) {
                                 var daa = settings.execute();
                                 sumUp(daa, ret);
+                                settings.getUpdates().clear(); // the statements of a sent batch must not be sent again
+                                rejection = rejectionOf(query, coll, daa);
+
+                                if (rejection != null) {
+                                    break;
+                                }
                             }
                         }
                     } else {
                         settings.addUpdate(Doc.of(qobj), Doc.of(update), null, upsert, multiple, query.getCollation(), query.getArrayFilters(), null);
                     }
 
-                    if (settings.getUpdates().size() != 0) {
+                    if (rejection == null && settings.getUpdates().size() != 0) {
                         Map<String, Object> daa = settings.execute();
                         sumUp(daa, ret);
+                        rejection = rejectionOf(query, coll, daa);
                     }
 
                     settings.releaseConnection();
                     morphium.inc(StatisticKeys.WRITES);
                     morphium.getCache().clearCacheIfNecessary(cls);
                     morphium.firePostUpdateEvent(morphium.getARHelper().getRealClass(cls), MorphiumStorageListener.UpdateTypes.SET);
+
+                    if (rejection != null) {
+                        throw rejection;
+                    }
 
                     if (callback != null) {
                         callback.onOperationSucceeded(AsyncOperationType.SET, query, System.currentTimeMillis() - start, null, null, values, upsert, multiple, ret);
@@ -2509,7 +2645,7 @@ public class MorphiumWriterImpl implements MorphiumWriter, ShutdownListener {
                 Map<String, String> toSet = new HashMap<>();
 
                 for (String f : fields) {
-                    toSet.put(morphium.getARHelper().getMongoFieldName(cls, f), "");    // value is ignored
+                    toSet.put(storedName(cls, f), "");    // value is ignored
                 }
 
                 Map<String, Object> update = UtilsMap.of("$unset", toSet);
@@ -2532,6 +2668,8 @@ public class MorphiumWriterImpl implements MorphiumWriter, ShutdownListener {
                         settings.setWriteConcern(wc.asMap());
                     }
 
+                    MorphiumDriverException rejection = null;
+
                     if (multiple && query.getLimit() > 0) {
                         for (int i = 0; i < query.getLimit(); i++) {
                             settings.addUpdate(Doc.of(qobj), Doc.of(update), null, false, false, query.getCollation(), query.getArrayFilters(), null);
@@ -2540,21 +2678,31 @@ public class MorphiumWriterImpl implements MorphiumWriter, ShutdownListener {
                                 var r = settings.execute();
                                 sumUp(r, ret);
                                 settings.getUpdates().clear();
+                                rejection = rejectionOf(query, coll, r);
+
+                                if (rejection != null) {
+                                    break;
+                                }
                             }
                         }
                     } else {
                         settings.addUpdate(Doc.of(qobj), Doc.of(update), null, false, multiple, query.getCollation(), query.getArrayFilters(), null);
                     }
 
-                    if (settings.getUpdates().size() != 0) {
+                    if (rejection == null && settings.getUpdates().size() != 0) {
                         var r = settings.execute();
                         sumUp(r, ret);
+                        rejection = rejectionOf(query, coll, r);
                     }
 
                     settings.releaseConnection();
                     // long dur = System.currentTimeMillis() - start;
                     morphium.getCache().clearCacheIfNecessary(cls);
                     morphium.firePostUpdateEvent(morphium.getARHelper().getRealClass(cls), MorphiumStorageListener.UpdateTypes.SET);
+
+                    if (rejection != null) {
+                        throw rejection;
+                    }
 
                     if (callback != null) {
                         callback.onOperationSucceeded(AsyncOperationType.SET, query, System.currentTimeMillis() - start, null, null, fields, false, multiple);
@@ -2678,6 +2826,10 @@ public class MorphiumWriterImpl implements MorphiumWriter, ShutdownListener {
     @Override
     public <T> Map<String, Object> pushPull(final MorphiumStorageListener.UpdateTypes type, final Query<T> query, final String field, final Object value, final boolean upsert, final boolean multiple,
                                             AsyncOperationCallback<T> callback) {
+        // marshalled on the calling thread, see set()
+        final java.lang.reflect.Field target = morphium.getARHelper().getFieldOrNull(query.getType(), field);
+        UpdateFieldGuards.guardWriterUpdate(morphium.getARHelper(), query.getType(), target, field, type, value);
+        final Object marshalledValue = type == MorphiumStorageListener.UpdateTypes.PULL ? morphium.getMapper().marshallUpdatePullOperand(value, target) : morphium.getMapper().marshallUpdateElement(value, target);
         WriterTask r = new WriterTask() {
             private AsyncOperationCallback<T> callback;
             private Map<String, Object> ret = new HashMap<>();
@@ -2699,12 +2851,9 @@ public class MorphiumWriterImpl implements MorphiumWriter, ShutdownListener {
                 if (upsert) {
                     qobj = morphium.simplifyQueryObject(qobj);
                 }
-                // push/pull/addToSet address a single ARRAY ELEMENT - it must carry the exact
-                // shape store() writes for elements of that position (#335), not the whole-field
-                // shape a scalar field would get
-                Object v = marshallElement(value);
-                String fieldName = morphium.getARHelper().getMongoFieldName(cls, field);
-                Map<String, Object> set = Doc.of(fieldName, v instanceof Enum ? ((Enum) v).name() : v);
+
+                String fieldName = storedName(cls, field);
+                Map<String, Object> set = Doc.of(fieldName, marshalledValue);
                 Map<String, Object> update = null;
 
                 switch (type) {
@@ -2728,19 +2877,17 @@ public class MorphiumWriterImpl implements MorphiumWriter, ShutdownListener {
                 long start = System.currentTimeMillis();
 
                 try {
-                    boolean push = type.equals(MorphiumStorageListener.UpdateTypes.PUSH) || type.equals(MorphiumStorageListener.UpdateTypes.ADD_TO_SET);
-
                     if (query.getLimit() != 0) {
                         LoggerFactory.getLogger(MorphiumWriterImpl.class).warn("Limit on push/pull queries not useful!");
                     }
 
-                    ret = pushIt(push, upsert, multiple, cls, coll, qobj, update, query.getCollation(), query.getArrayFilters());
+                    ret = pushIt(type, upsert, multiple, cls, coll, qobj, update, query.getCollation(), query.getArrayFilters(), query.isRaiseOnWriteErrors());
 
                     if (CommandStatus.of(ret).isFailure()) {
                         throw new RuntimeException("Error: " + ret.get("code") + " - " + ret.get("errmsg"));
                     }
 
-                    morphium.firePostUpdateEvent(query.getType(), MorphiumStorageListener.UpdateTypes.PUSH);
+                    // the post event is fired by pushIt, with the type of the call
 
                     if (callback != null) {
                         callback.onOperationSucceeded(AsyncOperationType.PUSH, query, System.currentTimeMillis() - start, null, null, field, value, upsert, multiple);
@@ -2762,125 +2909,35 @@ public class MorphiumWriterImpl implements MorphiumWriter, ShutdownListener {
     }
 
     /**
-     * Marshalls a WHOLE-FIELD value for the update APIs ({@code set()}): the result must have
-     * exactly the on-disk shape {@code store()} writes for that field (#335) - a custom-mapped
-     * scalar field stores the bare mapper output, a container field routes its elements through
-     * {@link #marshallElement}, entities/enums as before.
+     * Marshals the value of a WHOLE FIELD for the update APIs ({@code set()}, and the operators {@code $set}, {@code $setOnInsert}, {@code $inc}, {@code $min}, ...)
+     * with the update-value walk of the mapper: the result has the shape {@code store()} writes for a field of that value. An entity or embedded value is a document
+     * with {@code class_name} (an entity keeps its {@code _id}), a custom-mapped scalar the bare mapper output, enums are written by name, Lists, Sets, arrays and
+     * Maps are copied and marshalled recursively (their members in the element form, see {@link #marshallElement}), a {@code MorphiumId} inside a container becomes
+     * an {@code ObjectId}. Called on the calling thread before the write is submitted; a Map with a key that is not a String or an enum is rejected with an
+     * {@link IllegalArgumentException}. Overridable.
      */
     public Object marshallIfNecessary(Object value) {
-        if (value != null) {
-            if (value instanceof Enum) {
-                return ((Enum) value).name();
-            }
-
-            // Order matters and mirrors ObjectMapperImpl's field serializer: Entity/Embedded
-            // BEFORE custom-mapper. Geo and friends are BOTH (@Embedded + BsonGeoMapper), and
-            // store() runs them through serialize(), whose map-shaped output carries class_name -
-            // the exact thing a polymorphic field declaration needs to pick the subclass. Taking
-            // the bare-mapper path for them would re-open the very shape split #335 fixes.
-            if (morphium.getARHelper().isAnnotationPresentInHierarchy(value.getClass(), Entity.class) || morphium.getARHelper().isAnnotationPresentInHierarchy(value.getClass(), Embedded.class)) {
-                // need to serialize...
-                Map<String, Object> marshall = morphium.getMapper().serialize(value);
-                marshall.put("class_name", morphium.getARHelper().getTypeIdForClass(value.getClass()));
-                value = marshall;
-            } else if (morphium.getMapper().isCustomMapped(value.getClass())) {
-                // #335: a custom-mapped FIELD stores the bare mapper output - no {"value"}
-                // wrapper, no class_name (ObjectMapperImpl's entity-field serializer calls
-                // marshall() directly). The mappers honor useBsonDateForJavaTime dynamically,
-                // so this also keeps set() agreeing with store() when the flag is on.
-                return morphium.getMapper().marshallIfCustomMapped(value);
-            } else if (List.class.isAssignableFrom(value.getClass())) {
-                List lst = new ArrayList();
-
-                for (Object o : (List) value) {
-                    lst.add(marshallElement(o));
-                }
-
-                value = lst;
-            } else if (Map.class.isAssignableFrom(value.getClass())) {
-                value = new LinkedHashMap((Map) value);
-
-                for (Object e : ((Map) value).entrySet()) {
-                    Map.Entry en = (Map.Entry) e;
-
-                    if (!String.class.isAssignableFrom(((Map.Entry) e).getKey().getClass())) {
-                        throw new IllegalArgumentException("Can't push maps with Key not of type String!");
-                    }
-
-                    ((Map) value).put(en.getKey(), marshallElement(en.getValue()));
-                }
-            }
-        }
-
-        return value;
+        return morphium.getMapper().marshallUpdateValue(value);
     }
 
     /**
-     * Marshalls a single CONTAINER ELEMENT for the update APIs ({@code push()} /
-     * {@code addToSet()} / {@code pull()} / {@code $each}): it must land in the array with
-     * exactly the shape {@code store()} gives elements of that position (#335), or queries
-     * matching store()-written documents will miss update-written ones.
-     *
-     * <p>For custom-mapped types that shape is what {@code serialize()} produces: a
-     * scalar-returning mapper is wrapped as {@code {"value": scalar}}, a map-returning one gets
-     * class_name added to its map - identical to ObjectMapperImpl#serializeIterable's routing.
+     * Marshals a CONTAINER ELEMENT for the update APIs ({@code push()}, {@code addToSet()}, {@code pull()}, {@code pullAll()} and the {@code $each} members): the
+     * element form of the update-value walk, i.e. the shape {@code store()} gives elements of an array. A custom-mapped scalar is wrapped as {@code {"value": scalar}},
+     * a map-returning mapper gets {@code class_name}, entities and embedded values carry {@code class_name}. Called on the calling thread. Overridable.
      */
-    private Object marshallElement(Object o) {
-        if (o == null) {
-            return null;
-        }
+    protected Object marshallElement(Object o) {
+        return morphium.getMapper().marshallUpdateElement(o);
+    }
 
-        if (o instanceof Enum) {
-            return ((Enum) o).name();
-        }
-
-        if (morphium.getARHelper().isAnnotationPresentInHierarchy(o.getClass(), Entity.class)
-                || morphium.getARHelper().isAnnotationPresentInHierarchy(o.getClass(), Embedded.class)) {
-            Map<String, Object> marshall = morphium.getMapper().serialize(o);
-            marshall.put("class_name", morphium.getARHelper().getTypeIdForClass(o.getClass()));
-            return marshall;
-        }
-
-        if (morphium.getMapper().isCustomMapped(o.getClass())) {
-            // serialize() produces exactly store()'s element shape (scalar-returning mappers
-            // wrapped as {"value": scalar}, map-shaped output gets class_name) and invokes the
-            // mapper exactly once - unlike marshall-then-serialize, which would run it twice.
-            return morphium.getMapper().serialize(o);
-        }
-
-        if (List.class.isAssignableFrom(o.getClass())) {
-            List lst = new ArrayList();
-
-            for (Object el : (List) o) {
-                lst.add(marshallElement(el));
-            }
-
-            return lst;
-        }
-
-        if (Map.class.isAssignableFrom(o.getClass())) {
-            Map out = new LinkedHashMap((Map) o);
-
-            for (Object e : out.entrySet()) {
-                Map.Entry en = (Map.Entry) e;
-
-                if (!String.class.isAssignableFrom(en.getKey().getClass())) {
-                    throw new IllegalArgumentException("Can't push maps with Key not of type String!");
-                }
-
-                out.put(en.getKey(), marshallElement(en.getValue()));
-            }
-
-            return out;
-        }
-
-        return o;
+    /** the operand of {@code pull()}: an element, or a condition on the elements or on the fields of embedded documents, see {@code MorphiumObjectMapper#marshallUpdatePullOperand} */
+    protected Object marshallPullOperand(Object o) {
+        return morphium.getMapper().marshallUpdatePullOperand(o);
     }
 
     @SuppressWarnings("CommentedOutCode")
-    private Map<String, Object> pushIt(boolean push, boolean upsert, boolean multiple, Class<?> cls, String coll, Map<String, Object> qobj, Map<String, Object> update, Collation collation,
-                                       List<Map<String, Object>> arrayFilters) {
-        morphium.firePreUpdateEvent(morphium.getARHelper().getRealClass(cls), push ? MorphiumStorageListener.UpdateTypes.PUSH : MorphiumStorageListener.UpdateTypes.PULL);
+    private Map<String, Object> pushIt(MorphiumStorageListener.UpdateTypes type, boolean upsert, boolean multiple, Class<?> cls, String coll, Map<String, Object> qobj, Map<String, Object> update, Collation collation,
+                                       List<Map<String, Object>> arrayFilters, boolean raise) {
+        // the pre event is fired by pushPull, once
         Entity en = morphium.getARHelper().getAnnotationFromHierarchy(cls, Entity.class);
 
         if (coll == null) {
@@ -2894,6 +2951,7 @@ public class MorphiumWriterImpl implements MorphiumWriter, ShutdownListener {
         MongoConnection con = null;
         Map<String, Object> result = new HashMap<>();
         UpdateMongoCommand settings = null;
+        MorphiumDriverException rejection = null;
 
         try {
             checkIndexAndCaps(cls, coll, null);
@@ -2903,6 +2961,7 @@ public class MorphiumWriterImpl implements MorphiumWriter, ShutdownListener {
             var r = settings.execute();
             settings.releaseConnection();
             sumUp(r, result);
+            rejection = raise ? WriteReplyErrors.rejectionOf(getDbName(), coll, r) : null;
 
             if (CommandStatus.of(result).isFailure()) {
                 throw new MorphiumDriverException("Error: " + result.get("code") + " - " + result.get("errmsg"));
@@ -2925,13 +2984,32 @@ public class MorphiumWriterImpl implements MorphiumWriter, ShutdownListener {
         // upsert,
         // multiple ? WriteAccessType.BULK_UPDATE : WriteAccessType.SINGLE_UPDATE);
         morphium.getCache().clearCacheIfNecessary(cls);
-        morphium.firePostUpdateEvent(morphium.getARHelper().getRealClass(cls), push ? MorphiumStorageListener.UpdateTypes.PUSH : MorphiumStorageListener.UpdateTypes.PULL);
+        morphium.firePostUpdateEvent(morphium.getARHelper().getRealClass(cls), type);
+
+        if (rejection != null) {
+            throw rejection;
+        }
+
         return result;
     }
 
     @Override
     public <T> Map<String, Object> pushPullAll(final MorphiumStorageListener.UpdateTypes type, final Query<T> query, final String f, final List<?> v, final boolean upsert, final boolean multiple,
             AsyncOperationCallback<T> callback) {
+        if (v == null) {
+            throw new IllegalArgumentException("The list of values to " + type.name().toLowerCase() + " must not be null");
+        }
+
+        // marshalled on the calling thread, see set()
+        final List<Object> marshalledValues = new ArrayList<>(v.size());
+
+        final java.lang.reflect.Field target = morphium.getARHelper().getFieldOrNull(query.getType(), f);
+        UpdateFieldGuards.guardWriterUpdate(morphium.getARHelper(), query.getType(), target, f, type, v);
+
+        for (Object o : v) {
+            marshalledValues.add(morphium.getMapper().marshallUpdateElement(o, target));
+        }
+
         WriterTask r = new WriterTask() {
             private AsyncOperationCallback<T> callback;
             private Map<String, Object> ret = new HashMap<>();
@@ -2946,13 +3024,12 @@ public class MorphiumWriterImpl implements MorphiumWriter, ShutdownListener {
             @SuppressWarnings("CommentedOutCode")
             @Override
             public void run() {
-                List<?> value = v;
+                List<?> value = marshalledValues;
                 String field = f;
                 Class<?> cls = query.getType();
                 String coll = query.getCollectionName();
                 morphium.firePreUpdateEvent(morphium.getARHelper().getRealClass(cls), type);
                 long start = System.currentTimeMillis();
-                value = value.stream().map(o -> marshallElement(o)).collect(Collectors.toList());
 
                 try {
                     Map<String, Object> qobj = query.toQueryObject();
@@ -2965,7 +3042,7 @@ public class MorphiumWriterImpl implements MorphiumWriter, ShutdownListener {
                         logger.warn("Sort is not supported for updates!!!");
                     }
 
-                    field = morphium.getARHelper().getMongoFieldName(cls, field);
+                    field = storedName(cls, field);
                     Map<String, Object> update;
 
                     switch (type) {
@@ -2992,6 +3069,7 @@ public class MorphiumWriterImpl implements MorphiumWriter, ShutdownListener {
                     WriteConcern wc = morphium.getWriteConcernForClass(cls);
                     MongoConnection con = null;
                     UpdateMongoCommand settings = null;
+                    MorphiumDriverException rejection = null;
 
                     try {
                         if (upsert) {
@@ -3013,15 +3091,21 @@ public class MorphiumWriterImpl implements MorphiumWriter, ShutdownListener {
                                     var r = settings.execute();
                                     sumUp(r, ret);
                                     settings.getUpdates().clear();
+                                    rejection = rejectionOf(query, coll, r);
+
+                                    if (rejection != null) {
+                                        break;
+                                    }
                                 }
                             }
                         } else {
                             settings.addUpdate(Doc.of(qobj), Doc.of(update), null, upsert, multiple, query.getCollation(), query.getArrayFilters(), null);
                         }
 
-                        if (settings != null && settings.getUpdates() != null && settings.getUpdates().size() != 0) {
+                        if (rejection == null && settings != null && settings.getUpdates() != null && settings.getUpdates().size() != 0) {
                             var r = settings.execute();
                             sumUp(r, ret);
+                            rejection = rejectionOf(query, coll, r);
                         }
 
                         settings.releaseConnection();
@@ -3049,7 +3133,11 @@ public class MorphiumWriterImpl implements MorphiumWriter, ShutdownListener {
                     // ? WriteAccessType.BULK_UPDATE
                     // : WriteAccessType.SINGLE_UPDATE);
                     morphium.getCache().clearCacheIfNecessary(cls);
-                    morphium.firePostUpdateEvent(query.getType(), MorphiumStorageListener.UpdateTypes.PUSH);
+                    morphium.firePostUpdateEvent(query.getType(), type);
+
+                    if (rejection != null) {
+                        throw rejection;
+                    }
 
                     if (callback != null) {
                         callback.onOperationSucceeded(type.equals(MorphiumStorageListener.UpdateTypes.PULL) ? AsyncOperationType.PULL : AsyncOperationType.PUSH, query,
@@ -3277,8 +3365,9 @@ public class MorphiumWriterImpl implements MorphiumWriter, ShutdownListener {
                     settings.setWriteConcern(wc.asMap());
                 }
 
-                settings.execute();
+                var reply = settings.execute();
                 settings.releaseConnection();
+                MorphiumDriverException rejection = entityRejectionOf(coll, reply);
                 morphium.inc(StatisticKeys.WRITES);
                 handleLastChange(cls, update);
                 long dur = System.currentTimeMillis() - start;
@@ -3291,6 +3380,10 @@ public class MorphiumWriterImpl implements MorphiumWriter, ShutdownListener {
                 // This preserves the MongoDB behavior where unset removes field completely
 
                 morphium.firePostUpdateEvent(morphium.getARHelper().getRealClass(cls), MorphiumStorageListener.UpdateTypes.UNSET);
+
+                if (rejection != null) {
+                    throw rejection;
+                }
 
                 if (callback != null) {
                     callback.onOperationSucceeded(AsyncOperationType.UNSET, null, System.currentTimeMillis() - start, null, toSet, field);

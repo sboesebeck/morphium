@@ -86,6 +86,66 @@ public interface OrderRepository extends BasicRepository<OrderEntity, String> {
     @Query("WHERE customerId IS NOT NULL ORDER BY customerId ASC")
     List<OrderEntity> queryAllWithCustomerId();
 
+    /** several Sort parameters, a Sort... parameter and a static order that comes first (MOR-081) */
+    List<OrderEntity> findByStatus(String status, Sort<OrderEntity> first, Sort<OrderEntity> second);
+
+    List<OrderEntity> findByStatus(String status, Sort<OrderEntity>... sorts);
+
+    List<OrderEntity> findByStatusOrderByCustomerIdAsc(String status, jakarta.data.Order<OrderEntity> order);
+
+    /** an array of the entity as the result (MOR-080): derived, @Find and @Query */
+    OrderEntity[] findByStatusOrderByAmountAsc(String status);
+
+    @Find
+    OrderEntity[] arrayByStatus(@By("status") String status);
+
+    @Query("WHERE status = :status ORDER BY amount DESC")
+    OrderEntity[] arrayQueryByStatus(@Param("status") String status);
+
+    /** findFirstBy and findFirstNBy (MOR-079) */
+    Optional<OrderEntity> findFirstByStatusOrderByAmountDesc(String status);
+
+    List<OrderEntity> findFirst2ByStatusOrderByAmountAsc(String status);
+
+    /** a derived query without By (MOR-076) */
+    long countAll();
+
+    // -- ordinal parameters (?1), MOR-024 --
+
+    @Query("WHERE status = ?1 AND amount > ?2 ORDER BY amount ASC")
+    List<OrderEntity> queryOrdinal(String status, double minAmount);
+
+    @Query("WHERE amount BETWEEN ?1 AND ?2 ORDER BY amount DESC")
+    List<OrderEntity> queryOrdinalRange(double min, double max);
+
+    @Query("WHERE status = ?1")
+    List<OrderEntity> queryOrdinalSorted(String status, Sort<OrderEntity> sort);
+
+    @Query("WHERE status = ?2 AND amount >= ?1")
+    long countOrdinalReversed(double minAmount, String status);
+
+    // -- DELETE FROM, MOR-017 --
+
+    @Query("DELETE FROM OrderEntity WHERE status = :status")
+    long deleteJdqlByStatus(@Param("status") String status);
+
+    @Query("DELETE FROM OrderEntity WHERE status = ?1 AND amount < ?2")
+    int deleteJdqlOrdinal(String status, double maxAmount);
+
+    @Query("DELETE FROM OrderEntity WHERE customerId = :cid")
+    void deleteJdqlByCustomer(@Param("cid") String customerId);
+
+    // -- UPDATE ... SET, MOR-018 --
+
+    @Query("UPDATE OrderEntity SET status = :status, amount = amount + 1 WHERE customerId = :cid")
+    long updateJdqlStatusAndAmount(@Param("status") String status, @Param("cid") String customerId);
+
+    @Query("UPDATE OrderEntity SET amount = amount * ?2 WHERE status = ?1")
+    int updateJdqlScaleByStatus(String status, double factor);
+
+    @Query("UPDATE OrderEntity SET status = 'ARCHIVED', customerId = NULL WHERE status = :s")
+    void updateJdqlArchive(@Param("s") String status);
+
     @Query("WHERE status = :s1 OR status = :s2")
     List<OrderEntity> queryByEitherStatus(@Param("s1") String status1,
                                            @Param("s2") String status2);
@@ -329,6 +389,27 @@ public interface OrderRepository extends BasicRepository<OrderEntity, String> {
     // given entity via doDelete(entity), not silently match nothing via a bogus {order: <entity>}
     // condition query. Method name deliberately does NOT start with deleteBy/findBy/countBy/
     // existsBy, since MethodNameParser would otherwise try to parse it as a derived query. ---
+
+    // --- IgnoreCase in front of the operator (MOR-092) ---
+
+    List<OrderEntity> findByCustomerIdIgnoreCaseBetween(String from, String to);
+
+    List<OrderEntity> findByStatusIgnoreCaseNotIn(java.util.Set<String> statuses);
+
+    // --- a derived query may return a CursoredPage (MOR-086) ---
+
+    jakarta.data.page.CursoredPage<OrderEntity> findByStatusOrderByAmountAsc(String status, jakarta.data.page.PageRequest pageRequest);
+
+    // --- SELECT field answers the values of the field when the method returns them (MOR-083) ---
+
+    @Query("SELECT customerId WHERE status = :status ORDER BY amount")
+    List<String> customersByStatus(@Param("status") String status);
+
+    @Query("SELECT amount WHERE customerId = ?1")
+    java.util.Optional<Double> amountOf(String customerId);
+
+    @Query("SELECT customerId WHERE customerId = ?1")
+    String customerOf(String customerId);
 
     @Delete
     void remove(OrderEntity order);

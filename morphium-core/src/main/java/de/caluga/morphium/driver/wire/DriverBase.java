@@ -571,6 +571,18 @@ public abstract class DriverBase implements MorphiumDriver {
         return batchSize;
     }
 
+    private volatile java.util.function.BooleanSupplier javaTimeAsBsonDate = () -> false;
+
+    @Override
+    public boolean isJavaTimeAsBsonDate() {
+        return javaTimeAsBsonDate.getAsBoolean();
+    }
+
+    @Override
+    public void setJavaTimeAsBsonDate(java.util.function.BooleanSupplier supplier) {
+        this.javaTimeAsBsonDate = supplier == null ? () -> false : supplier;
+    }
+
     @Override
     public void setDefaultBatchSize(int defaultBatchSize) {
         this.batchSize = defaultBatchSize;

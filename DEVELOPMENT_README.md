@@ -78,6 +78,25 @@ Tests are organized into different categories using JUnit tags. This allows for 
 *   `cache`: Caching functionality tests.
 *   `driver`: Wire protocol driver tests.
 
+### The value parity matrix
+
+`ValueParityMatrixTest` writes every value type (java.time, enums, UUID, BigDecimal, byte[], lists, maps, ...) with every way that writes (`store`, `Query.set`, the update builder,
+`findOneAndUpdate(Map)`, a raw update, a raw insert) and asks for it with every way that compares (`f().eq/in/range`, `rawQuery`, a raw find, `Aggregator.match`, a raw `$match`),
+with `useBsonDateForJavaTime` off and on, and reads it back. MongoDB compares different types without an error, so a value that one way writes in one form and the next way asks for
+in another is found by nobody and nothing says so.
+
+```bash
+./runtests.sh ValueParityMatrixTest                                                    # InMemoryDriver
+./runtests.sh --driver pooled --uri mongodb://localhost:27017/matrix ValueParityMatrixTest   # real MongoDB: the one that counts for the stored form
+```
+
+- `src/test/resources/value-parity/expectations-<driver>.tsv` pins what every cell does. When a change of yours moves a cell the test lists the cells with the old and the new answer;
+  if it is intended, copy `morphium-core/target/value-parity/<driver>.tsv` over the expectation **on both drivers** and let the diff be reviewed: a change of a stored shape is a change
+  for the users who have data in that shape.
+- `known-gaps.tsv` explains every cell that is wrong (written, and not found by a way, or not read back as written). Each line names a ledger task. A wrong cell without a line fails
+  (a new defect), a line without a cell fails (the defect is fixed: remove the line). Do not add a line to make a run green; add a ledger task first.
+- A pull request that makes the parser, the mapper or a driver refuse an input that was accepted should show the list "accepted before, refused now" in its description.
+
 ### Developer Scripts
 
 The `./scripts` directory contains several helpful scripts for developers. These scripts are designed to be run from the root of the project.
@@ -90,3 +109,31 @@ The `./scripts` directory contains several helpful scripts for developers. These
 *   `./scripts/rerunSingleFailed.sh`: Interactively select and rerun a single failed test from the logs using `fzf`.
 *   `./scripts/showlog.sh`: Interactively view test logs using `fzf` and `bat`.
 *   `./scripts/viewTestlogs.sh`: View the logs of currently running tests in parallel using `multitail`.
+
+## Task ledger
+
+Planned work (defects, API gaps, analyses, documentation) is tracked in a small file-based ledger:
+
+*   `docs/tasks/ledger.yaml` is the **single source of truth**. Add, change and close tasks there.
+*   `docs/tasks/ledger.md` is the readable view. It is **generated** from the YAML file; **never edit it by hand**.
+*   Task ids have the form `MOR-NNN` and are never reused. Get the next free one with
+    `python3 scripts/ledger/ledger_md.py --next-id`.
+*   A task has `id`, `title`, `type`, `priority` (1 first, 3 later), `status` (`open`, `in_progress`, `blocked`,
+    `done`) and usually `effort` (S/M/L), `description`, `acceptance`, `depends_on` and `source`. A `done` task needs
+    `evidence`, a `blocked` task needs `blocked_by`; the generator refuses the ledger otherwise.
+
+```bash
+# Regenerate docs/tasks/ledger.md after editing ledger.yaml
+python3 scripts/ledger/ledger_md.py
+
+# Verify that ledger.md is up to date (exit code 1 if not), writes nothing
+python3 scripts/ledger/ledger_md.py --check
+
+# Unit tests of the generator
+python3 -m unittest scripts/ledger/test_ledger_md.py
+```
+
+The scripts need Python 3 and **PyYAML** (`python3 -m pip install pyyaml`). The `--check` command and the unit tests
+also run in the GitHub `Build` workflow. With Claude Code, use the `ledger` skill or the `/ledger` command; they keep
+YAML and Markdown in sync. The tooling (file formats, status and type vocabularies, validation rules) is shared with
+other projects, so keep it compatible. `docs/tasks/` and `docs/research/` are excluded from the published MkDocs site.

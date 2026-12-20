@@ -7,11 +7,479 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+#### Test: the value parity matrix (MOR-121)
+`ValueParityMatrixTest` crosses 31 value cases with six ways of writing and eight ways of comparing, on the InMemoryDriver and on MongoDB, with `useBsonDateForJavaTime` off and on (372 cells per driver), and pins the answer of every cell in `morphium-core/src/test/resources/value-parity/`. A wrong cell (a value that is written and not found, or not read back as written) must be explained by a line in `known-gaps.tsv` that names a ledger task, and a line that explains nothing fails: the matrix lists today's gaps (MOR-122 to MOR-127: BigDecimal, enum ordinal and `toString()`, `java.sql.Timestamp`, custom-mapped values in lists and maps, `@Embedded`/`BigInteger`/`Calendar`, the InMemoryDriver keeping live Java objects) instead of blessing them. It finds the order dependent defect that the tests of MOR-120 did not (a raw aggregate switched the setting off). Test code only; how to run and update it: `DEVELOPMENT_README.md`.
+
+
+#### The showcase application is an optional module: `quarkus-morphium-showcase` (MOR-113)
+The Quarkus + Qute demo of all Morphium features, until now the separate repository `Bardioc1977/quarkus-morphium-showcase`, is a module of this repository, with its history. It is behind the Maven profile `showcase` and not part of the default build: `mvn -Pshowcase -pl quarkus-morphium/deployment,quarkus-morphium-showcase -am install -DskipTests`, run with `quarkus:dev`, or as an image (`docker build -f quarkus-morphium-showcase/Dockerfile .` from the repository root). It uses the Morphium and Quarkus versions of `morphium-parent`, so it is built against what is in the checkout and not against a release. Its 92 tests pass against 7.0.0-SNAPSHOT. The docs hub shows `docs/` of the repository (copied at build time, no second copy; relative links and admonitions are rendered), including the new page `docs/howtos/migration-v6-to-v7.md`; the README and the pages say what holds for 7.0 and there is a page "Atomic Updates" (update builder, `LeaseManager`, derived `updateBy...` methods, a rejected write) (MOR-115). Not done yet (MOR-114): a CI job for the profile, the old repository.
+
+
+#### Mapper: `@Embedded` records and `SingleValueMapper` for value objects (MOR-035)
+A `record` annotated with `@Embedded` is an embedded value in a field, a list or a map: written through its components, read back through the canonical constructor (the mapper collects the component values, because the final fields of a record cannot be set; a missing component is `null`, a primitive is zero), and set, pushed and queried like any other embedded document. The deserialization of every other class is unchanged. `SingleValueMapper.of(Email.class)` is a custom mapper for a record with one component that stores the scalar instead of `{value: ...}`, in the field, in queries and in updates. Not covered: records as entities (no identity to write the generated `_id` back to, GitHub #116 stays open for it) and lists of single-value objects (GitHub #334). Tests: `RecordMappingTest` (InMemoryDriver and MongoDB 8).
+
+
+#### `KeyRename`: rename the keys inside embedded documents that are already stored (MOR-016)
+`KeyRename.in(morphium, Owner.class).at("children").snakeToCamel().apply()` renames the keys of an embedded document, or of every document of an embedded list, in the stored collection (also in the levels below; `rename(from, to)` names single keys; `_id` and `class_name` are kept) and returns the number of changed documents. It is the migration that goes with a change of the names an `@Embedded` class stores. A rename that would overwrite a key throws before anything is written. The howto `docs/howtos/embedded-key-migration.md` shows it as a `@MorphiumChangeUnit`. Tests: `KeyRenameTest` (InMemoryDriver and MongoDB 8).
+
+
+#### Quarkus: `MorphiumMessaging` as a CDI bean and `@MorphiumMessageListener` (MOR-033)
+`@Inject MorphiumMessaging messaging;` is the message queue of the default `Morphium` instance: created on first use, configured by the optional `quarkus.morphium.messaging.*` (`queue-name`, `window-size`, `poll-pause`, `multithreaded`, `use-change-stream`, `sender-id`, `auto-answer`; unset means Morphium's default), started, and terminated when the application stops. A CDI bean that implements `MessageListener` and carries `@MorphiumMessageListener(topic = "orders")` is registered as the listener of its topic(s) when the messaging is created, keeps its scope and is not removed as unused; such a bean makes the extension create the messaging at startup, so nobody has to inject it for the messages to be processed. Named instances (MOR-032) have no messaging bean: create it from the injected instance. Tests: `AbstractMorphiumMessagingCdiTest` with `MorphiumMessagingCdiInMemTest` and `MorphiumMessagingCdiRealMongoTest`.
+
+
+#### Quarkus: named Morphium instances, `quarkus.morphium.named."name".*` and `@MorphiumInstance("name")` (MOR-032)
+A second database no longer needs a second application. `quarkus.morphium.named."analytics".database=...` (with the same settings as the default instance: hosts, credentials, driver, pool, cache, ssl, index check, ...) is injected with `@Inject @MorphiumInstance("analytics") Morphium analytics;`; a plain `@Inject Morphium` stays the default instance. The names are read from the configuration keys at build time (one synthetic bean per name), an instance is created on first use by the same code as the default one and closed on shutdown. Migrations, Dev Services, the Micrometer metrics, the Dev UI card and `@MorphiumTransactional` stay with the default instance; the new readiness check "Morphium named instances readiness check" covers every named one. The settings of an instance are now the interface `MorphiumConnectionConfig`, which `MorphiumRuntimeConfig` extends: the properties and their keys are unchanged. Tests: `MorphiumNamedInstancesTest` (two instances with different databases, programmatic lookup, readiness), `NamedInstanceNamesTest`.
+
+
+#### Jakarta Data: derived update methods `updateBy...` (MOR-022, Morphium extension)
+`long updateByStatus(String status, int priority, Instant seenAt)` updates the documents with the status and sets `priority` and `seenAt`: the conditions of the name take the first parameters (the part after `updateBy` is parsed like a `deleteBy`), every parameter after them is a value to set and its name (the parameter name with `-parameters`, or `@Param`) is the field it sets. The method becomes one `@AtomicUpdate` (`DerivedUpdate` builds its spec), so field names are translated, values marshalled, `@Version` incremented and `@LastChange` set. `void`, `boolean`, `int` and `long` update every match and give the count; the entity or an `Optional` of it changes one document and returns it after the update. Equality, comparisons, `Between`, `In`, `NotIn`, `Like`, `Null`, `NotNull`, `True`, `False` with `And`/`Or` are supported; a method without a value to set, a value parameter without a name, an unknown field, `OrderBy` and conditions that a JDQL `WHERE` cannot say fail the Quarkus build or the creation of the Spring repository. The plain `update` stays the lifecycle method. Tests: `DerivedUpdateTest` (InMemoryDriver and MongoDB 8), `MorphiumRepositoryProxyTest` (Spring), `AbstractMorphiumAtomicUpdateTest` (Quarkus, InMemoryDriver and MongoDB 8).
+
+
+#### Update builder: every operator takes an enum constant, a metamodel attribute name resolves like a String (MOR-012)
+The builder had enum overloads for most operators; `rename(Enum, Enum)`, `pushEach(Enum, Collection[, PushOptions])` and `addToSetEach(Enum, Collection)` were missing and are added. All spellings of a field, a String, an enum constant (Lombok's `@FieldNameConstants(asEnum = true)`), the String constants of its class form and the `name()` of a Jakarta Data static metamodel attribute, resolve to the same stored name (`@Property`, camel case translation); documented in `docs/api-reference.md`. No overload for a metamodel type: `name()` is the Java name of the field, and the core stays free of `jakarta.data`. `rename` has no mixed `(Enum, String)` overloads: they would make `rename(null, "x")` ambiguous. Tests: `FieldReferenceTest` (InMemoryDriver and MongoDB 8), `MetamodelAttributeFieldReferenceTest` (with the attribute records of Jakarta Data 1.0).
+
+
+#### `LeaseManager`: a key other than the `@Id`, a fencing token, a generated `_id` and `renew` (MOR-099, incubating)
+`LeaseManager.builder(morphium, JobLease.class)` with `keyField`, `ownerField`, `expiresAtField`, `acquiredAtField`, `fencingField`, `idGenerator` and `assumeUniqueKey()`; `LeaseManager.of(...)` is unchanged. A key field other than the `@Id` needs a declared unique index (`build()` refuses it otherwise): the unique index is what makes the second contender lose. Every grant (a new lease, a takeover, the holder acquiring again) counts the fencing token up, `LeaseResult.getFencingToken()` returns it. `renew(key, owner, token, ttl)` only moves the deadline, keeps the token and the acquisition time, filters on the token and returns the new status `LeaseResult.Status.LOST` if the lease was taken over; `release` keeps the counter. A lease is now expired at its deadline (`expiresAt <= now`, it was `<`). New page: [Conditional single-document writes](docs/howtos/conditional-writes.md), the pattern behind leases, job claims, idempotency keys and optimistic locks.
+
+#### Enums can be stored by their ordinal: `@Enumerated` and `objectMappingSettings().setEnumType(...)` (MOR-093)
+An enum is stored by the name of its constant, as before. `@Enumerated(EnumType.ORDINAL)` on a field (also for the enums in a `List`, `Set` or `Map` value) stores the ordinal, and the setting
+`objectMappingSettings().setEnumType(EnumType.ORDINAL)` (`morphium.enum-type` in Spring, `quarkus.morphium.enum-type` in Quarkus) does it for every field without the annotation; the annotation wins.
+As an ordinal an enum sorts and compares in the order of its constants. Queries (`eq`, `in`, `gt`, ...), updates (`modify()`, `set()`, `push()`, the bulk and buffered writers, the partial store), JDQL and the
+derived queries write the form that the field stores. Reading accepts both forms whatever is configured; an ordinal that is no constant fails with a message that names the field. Existing documents are not
+rewritten: switch the setting together with a migration of the data. With `morphium.enum-type=ORDINAL` the Jakarta Data TCK passes all 73 tests.
+
+#### Jakarta Data: `IgnoreCase` in front of an operator (MOR-092)
+`findByCodeIgnoreCaseBetween`, `findByStatusIgnoreCaseNotIn`, `findByNameIgnoreCaseContains`, `...IgnoreCaseGreaterThan` compare without case, for their own condition only. `IgnoreCase` was only read as the last word of a condition
+("equals ignoring case"); in front of an operator the field name was wrong and the query matched nothing.
+
+#### Jakarta Data: repositories without a primary entity, lifecycle methods under any name (MOR-077)
+A `@Repository` interface can extend nothing. Its `@Insert`, `@Save`, `@Update` and entity-taking `@Delete` methods have any name (the Spring module only knew `insert`, `save` and the like) and take one entity, a
+collection, or an array or varargs; they return nothing, the entity, a list or an array, or a `boolean`, `int` or `long`. The primary entity is the entity of the lifecycle methods; a repository with several
+entities works per method: a JDQL statement on the entity it names (`DELETE FROM Box`), a lifecycle method on the entity it takes, a query or find method on the entity it returns
+(`AbstractMorphiumRepository.forEntity`). The Spring registrar picks up such repositories and `BasicRepository` ones, which it skipped. Also: `UPDATE ... SET f = f / n` (the multiplication by the inverse),
+`boolean` as the result of a `DELETE` or `UPDATE` statement, and numeric literals with the suffix of Java and an exponent (`0.0d`, `7L`, `1e3`) in `@Query`.
+
+#### Jakarta Data: a repository method may return an array of the entity (MOR-080)
+`Product[] findByStatus(String status)`, `@Find` and `@Query` methods can return an array of the entity. The Quarkus build and the Spring proxy treat an array like a `List` and convert the
+result with `ResultShapes.toArray`. Before, the method got a single entity or failed with a `ClassCastException`.
+
+#### Jakarta Data: `findFirstBy...` and `findFirst3By...` (MOR-079)
+A derived query can ask for the first result or the first n: `findFirstByStatusOrderByAmountDesc` returns the first match in the order of the name, `findFirst3By...` at most three.
+For a single entity or an `Optional` more matches are no error, the first one is returned. `First` belongs to `find` only; `countFirstBy` and `findFirst0By` are refused.
+
+#### Jakarta Data: `@AtomicUpdate`, one atomic update or find-and-modify with structured assignments (MOR-021, Morphium extension)
+A repository method can be one atomic conditional update or upsert, without the driver API: `@AtomicUpdate(where = "...", set = ..., setOnInsert = ..., inc = ...,
+upsert = true)` with `@Assign(field, param | value)`. The return type chooses the form: `void`/`boolean`/`int`/`long` is an `update` command and returns the number of
+documents matched or inserted, the entity or an `Optional` of it is a `findAndModify` that returns the document (`returns = AFTER | BEFORE`, `@OrderBy` picks one). A lost
+conditional upsert (a lease held by somebody else) is 0 / `false` / empty, not an exception. Values go through the update builder. Wrong fields, parameters, conditions and
+return types fail the build in Quarkus and the creation of the repository in Spring. This is not portable Jakarta Data; it is documented as such in `docs/jakarta-data.md`.
+
+The conditions of `DELETE` and `UPDATE` statements in `@Query` get a check that `JdqlParser` does not make: an operand must be a parameter or a literal. `WHERE id == :id`
+is refused instead of becoming the condition `id = "= :id"`, which matches nothing without a word.
+
+#### Jakarta Data: `@Query("UPDATE Entity SET ... [WHERE ...]")` as one update command (MOR-018)
+A JDQL `UPDATE` statement works in `@Query` methods of the Quarkus and the Spring Boot module. It is one `update` command, built with the update builder, and the
+result (`void`, `int`, `long`) is the number of matched documents. The SET items that map to a classic operator are supported: `f = value` (`$set`), `f = NULL`
+(`$unset`), `f = f + n` / `f = f - n` (`$inc`) and `f = f * n` (`$mul`), with named or ordinal parameters or literals. Division, another field on the right side,
+`||` and functions would need an aggregation pipeline update and fail the build (Quarkus) or the creation of the proxy (Spring), naming the item.
+
+#### Jakarta Data: `@Query("DELETE FROM Entity [WHERE ...]")` (MOR-017)
+A JDQL `DELETE` statement works in `@Query` methods of the Quarkus and the Spring Boot module. It runs as one server-side delete and returns the number of
+deleted documents as `void`, `int` or `long`; the `WHERE` clause is the one of a query, with named or ordinal parameters. Another return type, a
+`Sort`, `Order`, `PageRequest` or `Limit` parameter, `ORDER BY`, `GROUP BY`, `HAVING` and another entity name are refused. No entity lifecycle callbacks run
+(there is no instance), the storage listeners get `preRemove(Query)` and `postRemove(Query)`. `UPDATE` is still not supported (MOR-018).
+
+#### Jakarta Data: ordinal parameters (`?1`) in `@Query` (MOR-024)
+A JDQL `@Query` can use ordinal parameters instead of named ones, as the specification allows. `?n` is the *n*-th method parameter that is not a
+`Sort`, `Order`, `PageRequest` or `Limit`. `JdqlMethodBridge` rewrites the query to named parameters, so the Quarkus and the Spring Boot module both
+get it. Mixing the two styles in one query, or an ordinal without a parameter, is rejected: at build time in Quarkus, on the first call in Spring.
+Before, the Quarkus build refused every `@Query` with `?1`.
+
+#### `Query.modify()`: a mapper-aware builder for one atomic update (MOR-006, incubating)
+`query.modify().set("ownerName", me).set("expiresAt", at).inc("hits", 1).setOnInsert(...).unset(...).upsert().findOneAndUpdate(ReturnDocument.AFTER)` replaces the hand-built
+`FindAndModifyMongoCommand` with raw `Map` updates for leases, counters and create-if-absent. New public types in `de.caluga.morphium.query`: `UpdateBuilder`, `ReturnDocument`.
+**Nothing is written until the terminal `findOneAndUpdate(ReturnDocument)` is called.** Field names (Java names, stored names, dotted paths through single embedded fields) are always translated
+to the stored names, independent of `translateUpdateFieldNames`; values are marshalled at the call (embedded objects and entities with `class_name`, enums by name, java.time by its mapper, collections copied);
+an entity for a `@Reference` field and a write to an `@Encrypted` field are rejected at the call. The same field twice is merged if the values are equal and rejected otherwise, a path and its child
+or one path in two operators are rejected (MongoDB answers such a document with error 40), `inc` of a field twice is rejected. An `@Version` field is incremented (an insert starts at 1; a `setOnInsert`-only update
+sets it to 1 on insert and leaves an existing document alone) unless the update touches it, so a `store()` of an entity loaded before a builder write is rejected with a `VersionMismatchException`
+and a `store()` after a builder upsert does not hit a duplicate key; `Query.disableAutoValues()` turns that off; an `@Version(fieldName=...)` works since MOR-044.
+An empty builder (it would replace the document), `setOnInsert` without `upsert()`, skip, a limit above 1, a hint, a projection and entities with `@WriteBuffer` are rejected.
+`@LastChange` is set by every update that modifies a document (and by an insert), `@CreationTime` only when the update inserts (`$setOnInsert`), with the types `store()` writes (long/Long milliseconds, `Date`, `LocalDateTime`, `String` with the `dateFormat` of the annotation) and `Instant`; a setOnInsert-only update sets the last change on insert and leaves an existing document alone, a field that the update touches itself is not overwritten, `Query.disableAutoValues()` and the thread switch turn it off, and any other field type is rejected (`store()` would write null). The storage-listener update events are fired (MOR-072); an upsert that inserts returns `null` for `ReturnDocument.BEFORE`.
+`MorphiumDriverException.isDuplicateKey()` tells a lost conditional upsert (a held lease) from other errors on both drivers.
+`updateOne()` and `updateMany()` run the same update as one `update` command and return an `UpdateResult` (final class: `getMatchedCount()` - an inserted document is not counted -, `getModifiedCount()`, `getUpsertedId()` converted to the type of the entity's `@Id`, `wasUpserted()`, `isAcknowledged()`); a sort, any limit on `updateMany` and a limit above 1 on `updateOne` are rejected. The update command reports errors in its reply instead of throwing, and a real MongoDB and the InMemoryDriver differ in how: the builder turns a `writeErrors` entry into a `MorphiumDriverException` with the code of the first error (so `isDuplicateKey()` works on every driver; the message names the counts of the reply, documents before the error stay updated) and a `writeConcernError` into an exception whose message says that the write was applied.
+`tryFindOneAndUpdate(ReturnDocument)` is the typed form of `findOneAndUpdate`: it returns an `UpdateOutcome` (final class) whose `getKind()` is `INSERTED` (with `getUpsertedId()`; the document is `null` for `BEFORE`), `UPDATED`, `NOT_MATCHED` or `DUPLICATE_KEY` - the lost conditional upsert, "held by somebody else" -, so a caller no longer has to tell a `null` for an insert from a `null` for no match, nor classify an exception by its code. Only the duplicate key of an upsert becomes a value, every other failure is still thrown. `FindAndModifyMongoCommand.executeReply()` returns the whole reply including the `lastErrorObject` (`execute()` still returns only the value) and the InMemoryDriver now reports `lastErrorObject.updatedExisting` / `upserted` like mongod.
+`LeaseManager<T>` is the lease recipe as a small typed primitive on top of it: `LeaseManager.of(morphium, Lease.class, "ownerName", "expiresAt")`, `tryAcquire(leaseId, owner, ttl[, now])` takes a free or expired lease and renews one the owner holds in one conditional upsert and returns a `LeaseResult` (`ACQUIRED` with the lease document - the `@Version` is a fencing token -, or `HELD`), `release(leaseId, owner)` expires the lease of the owner at once. The lease id is the `@Id`; the deadline is compared with the caller's clock.
+`FindAndModifyOptions` is the options object of an atomic find-and-modify: `upsert`, `returnDocument` (required, no default), `sort`, `projection` (Java names are translated), `hint` (index name or key document), `collation`, `arrayFilters` and `maxTime`. `Query.findOneAndUpdate(Map, FindAndModifyOptions)` takes it on the raw map path (the `(Map, boolean, boolean)` overload delegates and is unchanged), `UpdateBuilder.findOneAndUpdate(FindAndModifyOptions)` and `tryFindOneAndUpdate(FindAndModifyOptions)` on the builder, where `upsert` is the OR of `upsert()` and the option. An unset option leaves what the query carries (sort, collation, array filters); the projection and the hint of the query itself stay ignored (rejected by the builder). `FindAndModifyMongoCommand` has a `maxTimeMS`; the InMemoryDriver applies the projection to the returned document and ignores the hint and `maxTimeMS`. An upsert that inserts returns `null` for `BEFORE` (no pre-image), now documented on `ReturnDocument` and the options.
+
+#### `arrayFilters` for `findAndModify`
+`FindAndModifyMongoCommand` has an `arrayFilters` field, both `Query.findOneAndUpdate` overloads pass the array filters of the query, and the InMemoryDriver applies them. An update with a
+`$[identifier]` path used to fail with "No array filter found" (the one-argument overload returned `null`).
+
+### Changed
+
+#### Behaviour change: `java.time` values in hand-built maps follow `useBsonDateForJavaTime` (MOR-120)
+**Who is affected:** applications that set `useBsonDateForJavaTime = true` (`quarkus.morphium.use-bson-date-for-java-time=true`) AND put an `Instant`, `LocalDateTime`, `LocalDate` or `LocalTime` into a map of a driver command or into `Query#rawQuery(Map)`. Applications without the flag see no change. With the flag on, such a value is now sent as the BSON date that `store()` and the update builder write for the same value; before it was a sub-document (`Instant`, `LocalDateTime`) or a long (`LocalDate`, `LocalTime`), and a `$lt`/`$ne`/`$max`/`$setOnInsert` or an equality against dates written by the mapper compared a document with a date: no error, an empty result. It covers `FindAndModify`, `Find`, `Count`, `Distinct`, `Insert`, `Update`, `Delete` and `Aggregate` commands, in `$set`, `$setOnInsert`, `$max`, `$min`, `$push`, the comparison operators, `$in`, `$or` and `$and`, on the wire driver and on the InMemoryDriver; the maps of the caller are not changed.
+**What to do:** nothing, if you wrapped the values by hand (`Date.from(instant)`): a `java.util.Date` is sent as it is, and you can drop the wrapping. If you wrote raw maps with `java.time` values under the flag, the documents that were written as sub-documents or longs are still read, but are no longer matched by a raw filter with that value (as they never were by `createQueryFor(...)`): set the field again for them. The precision is that of a BSON date (milliseconds, the rest is cut off, as in the mapper; a comparison value is cut the same way) and an `Instant` outside of its range is refused with an `IllegalArgumentException`. Elements of a raw list are bare dates, not `{"value": ...}` as `store()` writes a container field. Decision and limits: `docs/research/serialisation-decision.md`, `docs/configuration-reference.md`, `docs/howtos/update-pitfalls.md`. Tests: `RawJavaTimeFollowsMapperTest`, `RawWriteJavaTimeRepositoryTest` (a raw command writes and the mapper or a repository finds, and the other way round; real MongoDB 8 and the InMemoryDriver).
+
+
+#### Behaviour change: Morphium instances that share a driver must agree on `useBsonDateForJavaTime` (MOR-128)
+**Who is affected:** applications that start several `Morphium` instances on one shared driver (`driverSettings().setSharedConnectionPool(true)` or `setInMemorySharedDatabases(true)`, same hosts and database) with DIFFERENT values of `useBsonDateForJavaTime`. Since MOR-120 the instance that was created last silently decided for all of them how a `java.time` value in a hand-built command map is sent; now the instance that disagrees with those already using the driver is refused at start with an `IllegalStateException` that names the setting.
+**What to do:** give every instance that shares a driver the same value, or do not share the driver. Closing one instance does not change what the others send. Changing the flag at runtime on one instance of a shared driver is not supported.
+
+#### The writer methods set a `@LastChange` that is declared on the field only; `@Version` stays the business of `store()` and the builder (MOR-071)
+`Query.set`, `inc`, `unset`, `push`, `pull`, `pop` and their `Morphium` variants (synchronous writer) set the `@LastChange` fields of the type only when the class carried `@LastChange` as well; a field-only annotation, which `store()` and the update builder accept, was ignored. The annotation on the field is enough now, and a value that the call sets for the field itself is kept. `@Version` is not touched by the writer methods: that is the documented contract of the writer path (`docs/howtos/update-pitfalls.md`, section 7), as is the fact that `findOneAndUpdate(Map)` maintains neither annotation. Use `modify()` where the version has to move. Tests: `UpdateEntryPointsLifecycleTest` (six cases, InMemoryDriver and MongoDB 8).
+
+
+#### Breaking: `Query.set`, `push`, `pushAll` and `pull` refuse an entity for a `@Reference` field and a plaintext value for an `@Encrypted` field (MOR-049)
+`findOneAndUpdate(Map)` and the update builder already refused both; the writer path (`Query.set`, `push`, `pushAll`, `pull`, `addToSet` and their entity and `Morphium` variants, synchronous and buffered) accepted them: an entity was embedded as a full document into a `@Reference` field, and a plaintext value was written into an `@Encrypted` field, where the encryption provider cannot read it back. Both are an `IllegalArgumentException` that names the field and the operator now, thrown on the calling thread before anything is written. The ids of referenced entities, `MorphiumReference`s and every other field are written as before. The rules sit in one place, `UpdateFieldGuards`, which the update document mapper uses as well. Code that relied on the embedding must write the id of the referenced entity; an encrypted field is written by `store()`. Tests: `WriterPathGuardTest` (InMemoryDriver and MongoDB 8).
+
+
+#### Breaking: a map without operators in `findOneAndUpdate(Map)` is a `$set`, not a replacement document (MOR-013)
+A map whose keys do not start with `$` (`{"status": "done"}`) was handed to the server as it was, which makes it a replacement document: every field that the map did not name was gone, and nothing marshalled its values. `Query.findOneAndUpdate(Map)`, its `upsert`/`returnNew` and `FindAndModifyOptions` overloads and `findOneAndUpdateEnums(Map)` wrap such a map in `$set` now, as Spring Data and Panache do, and marshal the values like those of `$set` (keys are translated, an `Instant` is a date, an embedded object an embedded document, a String id of a `MorphiumId` entity an id). A map with an operator at the top level is unchanged, mixed or not; an empty map stays as it is. Code that relied on the replacement (it had to name every field) must name the fields it wants to keep or use `store()`. Tests: `PlainMapUpdateTest` (InMemoryDriver and MongoDB 8).
+
+
+#### Quarkus extension is built and tested against Quarkus 4.0.1; Quarkus 3.x is not supported (MOR-116)
+`quarkus.version` is 4.0.1 (it was 3.40.1, MOR-096). What had to change: the `MorphiumId` Jackson module is written for Jackson 3 (`tools.jackson`, `JsonMapperBuilderCustomizer` instead of `ObjectMapperCustomizer`), so the extension no longer works with the Jackson 2 setup of Quarkus 3; the Dev Services processor asks `DockerStatusBuildItem.isContainerRuntimeAvailable()` (`isDockerAvailable()` is gone); the deployment test is a `QuarkusExtensionTest` (was `QuarkusUnitTest`); the extension modules take `junit-jupiter-params` 6.1.3 from the Quarkus BOM, because Quarkus 4 tests run on JUnit 6 and the 5.9.0 pin of `morphium-parent` (core tests) wins otherwise (`NoClassDefFoundError: ParameterizedClass`). Nothing changed in the runtime code of the CDI producer, the transactional interceptor, the health checks, the migration runner, the Jakarta Data processor and the showcase. The Quarkus 4.0.1 BOM manages `jakarta.data-api` 1.1.0-M4; Morphium stays on 1.0.0 (the showcase has 1.0.0 in `lib/`), and the BOM manages `scram-client` 3.3, so the pin of `docs/quarkus-extension.md` is not needed. Tests against 4.0.1: runtime 88, deployment 52, integration 323, showcase 110, all pass (InMemoryDriver; the integration tests were run with `-Dquarkus.http.test-port=18081` because port 8081 was taken on the machine). Not verified: a real MongoDB, the Docker image, `quarkus:dev`, an application that was migrated from Quarkus 3.
+
+#### Quarkus extension is built and tested against Quarkus 3.40.1 (MOR-096)
+The extension moved from Quarkus 3.32.3 to 3.40.1 (`quarkus.version` in the parent pom). Nothing in the extension had to change, and an application on Quarkus 3.32.3 still works with it (integration tests and the showcase were run on 3.32.3 and on 3.40.1): it compiles, and the 313 integration tests pass (the first full run had two failures in `MorphiumMigrationTest`, the lock heartbeat tests; they pass alone on 3.32.3 and on 3.40.1 and passed in the second full run, so they look load dependent: see MOR-074). The Quarkus 3.40 platform BOM manages `scram-client` 3.3, so an application on it no longer needs the `scram-client` pin (CVE-2026-53712 is fixed in 3.3). `quarkus update` does not apply to an extension (it migrates applications); it made no change.
+
+#### `SingleMongoConnectDriver`: connects to a standalone server, releases its connection after a rejected bulk request (MOR-068)
+Two defects of the driver that has one connection. `connect()` compared its host seed with the `hosts` of the answer to `hello`, which a standalone server does not send: a `NullPointerException`, reported as "max retries exceeded", so the driver could not be used with a standalone `mongod` at all (it worked with a replica set). And the bulk context claimed the connection per request and gave it back only on success: a rejected request throws from `execute()`, the connection stayed claimed, and the next call of the driver waited until its timeout. The bulk context releases the connection in a `finally` now, as the `PooledDriver` does. `MultiDriverTestBase.getMorphiumInstances()` takes the `SingleMongoConnectDriver` into the run with `-Dmorphium.includeSingle=true` (and `single` in `-Dmorphium.driver`), which is how both were found.
+
+#### Warning for an `@Embedded` class that translates camel case inside a class that does not (MOR-014)
+An `@Embedded` class with the default `translateCamelCase=true` that sits in an `@Entity(translateCamelCase=false)` (or in an `@Embedded(translateCamelCase=false)`) is stored in snake_case (`file_name`) while its owner keeps its names (`ownerName`). It reads back correctly, which is why it stays unnoticed until a raw query or an update uses the wrong name. The mapper now looks at an entity class once, the first time it is used (Morphium does that for every entity class it finds at startup), and logs a warning that names the owner, the field and the embedded class. Fields behind a List, Set, Map or array are included; `transient`, `@Transient` and `@Reference` fields are not. Nothing about the stored data changes. `ObjectMappingSettings.strictEmbeddedNaming` (default `false`) turns the warning into an `IllegalStateException`. New helper `StoredDocumentKeys.snakeCaseKeys(document)` lists the snake_case keys of a raw document, for tests. To keep camelCase keys, set `translateCamelCase=false` on the embedded class; that changes the stored keys of existing data, so it is not done by the check.
+
+#### `Query.modify()`: `min`, `max`, `mul`, `rename`, `currentDate`, `push` and `addToSet` with `$each` (MOR-007)
+The update builder knows the remaining everyday update operators now, with the same rules as `set` and `inc`: Java names are translated, values are marshalled (a pushed element has the shape `store()` writes for an element), a path and its child or one path in two operators are rejected at the call, and `@Version` and `@LastChange` follow every operator but `setOnInsert` (a `min`, `max`, `push` or `rename` only update is a modification and bumps the version).
+- `min(field, value)`, `max(field, value)`: BSON order, numbers by value; `mul(field, factor)`: Integer, Long and Double like `inc`, a missing field becomes 0.
+- `rename(from, to)`: both names are translated to the stored names; the new name counts as a path of the update, so renaming onto a field that the update sets, onto a child or parent path, or onto itself is rejected at the call.
+- `currentDate(fields...)`: the date of the server as a BSON date.
+- `push(field, element)`, `pushEach(field, elements[, PushOptions])` and `addToSet(field, element)`, `addToSetEach(field, elements)`. New public type `PushOptions` with `slice`, `position`, `sortAscending`, `sortDescending` and `sortBy(field, ascending)`; the sort field names are those of the stored elements and are used as given.
+`$mul` on a field that holds an explicit `null` is refused by MongoDB (code 14), and by the InMemoryDriver since MOR-051; `store()` writes the null of an `Integer` field, so use `unset` first.
+
+#### InMemoryDriver: a command with a value the encoder cannot encode fails like a wire driver (MOR-029)
+A raw `update`, `findAndModify`, `insert` or `store` command with a POJO in it (alone, in a List, a Set, an array or a Map) failed on a real MongoDB with `Unhandled Data type` before anything was sent. The InMemoryDriver stored the live Java objects, or, for a Set or a single value, stored them and then failed with a `ClassCastException` out of the driver, which left a half-written document. It refuses the command now, before it changes anything, with the same exception: a `MorphiumDriverException` "Error sending Request: " whose cause is the `RuntimeException` "Unhandled Data type: <class>". The bulk context reports it as the failure of the rejected request. The check asks the `BsonEncoder` itself (`BsonEncoder.requireEncodable`), once per class, so it accepts exactly what the encoder accepts. Everything that Morphium writes goes through the mapper and is not affected; hand-built commands and test fixtures that put a POJO into a document are, and have to serialise it (`mapper.serialize`) as they have to against a real MongoDB.
+
+#### `Query` with `or()` and `nor()` builds the right query object (MOR-067)
+`Query.toQueryObject` built the `$or` list and the `$nor` list in the same list variable. A query with `or(A)` and `nor(B)` became `{$or: [A, B], $nor: [A, B]}`, which matches nothing, instead of `{$or: [A], $nor: [B]}`; with an `$and` condition the two lists inside the `$and` were the same list as well. The `$nor` queries get their own list now. A query with only `or()` or only `nor()` was not affected.
+
+#### A repeated operator key no longer drops a predicate when an upsert flattens its `$and` (MOR-037)
+`Morphium.simplifyQueryObject` turns a query that consists of one `$and` into a single map, so that the equalities can seed the document of an upsert (used by `Query.inc`, `push`, `pull` and their variants with `upsert`). It merged the branches with `putAll`, so a key that two branches share, such as two `$or` or two conditions on one field (`{k: {$gt: 1}}` and `{k: {$lt: 5}}`), replaced the earlier predicate and the update matched more than the query asked for. Branches that share a key with different predicates keep the `$and` now; branches with different keys, or with the same predicate, are flattened as before.
+
+#### InMemoryDriver: an upsert seeds a single-branch `$or`, and an insert keeps its own copy of the document (MOR-056, MOR-057)
+A real MongoDB collapses a `$or` with one branch to that branch, so its equalities seed the document of an upsert like those of an `$and`; the InMemoryDriver ignored it and inserted a document without the field. It seeds them now, also inside an `$and`. A `$or` with several branches and a `$nor` still seed nothing, as on a real MongoDB. The InMemoryDriver also stored the map that the caller passed to an insert: a later update through the driver changed the caller's own map, and a change of the caller's map changed the stored document. A wire driver serialises the document and can do neither. The collection keeps a copy now (with the order of the fields) and the generated `_id` is no longer written into the caller's map. `Morphium.store()` is not affected, the mapper creates a new map per call; raw command users and test fixtures are. With these two tasks the update contract suite has no pinned deviation of the InMemoryDriver left.
+
+#### InMemoryDriver: `$inc`, `$mul`, `$min`, `$max` and `$addToSet` follow the number and comparison rules of mongod (MOR-055)
+The update contract suite showed five differences that were silent or failed with an exception from the driver: `$inc` of an int that overflows wrapped around to a negative int (a real MongoDB widens to a long, and to a double if a long overflows), `$mul` of an int by a double failed with a `ClassCastException`, `$min` and `$max` across types (a number against a string) and against an equal number of another type failed with a `ClassCastException`, and `$addToSet` treated 1 and 1.0 as different values and a document with another field order as the same one. Now `$inc` and `$mul` give the result type of mongod (int stays int and widens to long on overflow, anything with a double is a double), a missing `$mul` target becomes zero of the type of the factor, `$min` and `$max` compare in the BSON type order with numbers by value across number types (an equal value of another number type keeps the old one), and `$addToSet` compares numbers by value and documents with their field order. A counter that wrapped silently in a test cannot do so any more. The pins of these cases are removed from the contract suite.
+
+#### `Query.f`: a dotted path is translated up to a List, Map or Object field (MOR-043)
+`Query.f("lineItems.label")` took the whole path as written as soon as a segment was a List, a Map or an `Object` field, the translated leading segment included, so the filter looked for `lineItems.label` while the field is stored as `line_items` and an update with `resolveFieldPath` had written `line_items.0.label`. The segments up to and including that field are translated now, the rest is taken as written, so a filter and an update on the same path address the same stored field. An entity with `@AdditionalData` took every path as written; a dotted path is translated now as far as it is known and the free-form rest is kept (a single name was translated before by the field operators and is unchanged). An unknown first segment of an entity without `@AdditionalData` is still rejected.
+
+#### Bulk context: the update requests marshal their values (MOR-047)
+The `add*Request` methods of `MorphiumBulkContext` handed their values to the driver as they were, so an embedded object, a Set or an enum in a bulk `set`, `min`, `max` or `push` failed on a real MongoDB with `Unhandled Data type` (the bulk was rejected), and the InMemoryDriver stored the live Java object or failed with a `ClassCastException`. `$set`, `$min` and `$max` take the shape of a whole field, `$push` the shape of an element, as `Query.set` and `Query.push` do, so custom-mapped values such as `java.time` are written like there, too. The numbers of `$inc` and `$mul`, `$unset`, `$currentDate`, `$pop` and `$rename` are unchanged. `addCustomUpdateRequest` still sends the command map as it is.
+
+#### Buffered writer: `set`, `push`, `pushAll`, `addToSet` and `pull` marshal their values, `pullAll` pulls (MOR-046)
+For an entity with `@WriteBuffer` on a real MongoDB the buffered writer handed the values of `Query.set`, `push`, `pushAll`, `addToSet` and `pull` to the driver as they were, so an embedded object or a Set failed with `Unhandled Data type` (the bulk of the flush was rejected) and enums and custom-mapped values were stored differently from the synchronous writer. `pullAll` sent a `$push` of every element instead of one `$pullAll`, which grew the list. The values are marshalled on the calling thread with the same update-value walk as the synchronous writer, and the field name is resolved to the stored name, dotted paths included (the buffered writer used the Java name for `push`, `pull` and `addToSet`). The `@WriteBuffer` entity stores what a synchronous one stores. `setInEntity` and the other entity variants of the buffered writer are not changed.
+
+#### `Query.remove` and `Morphium.remove` raise a rejected delete (MOR-065)
+The `delete` command reports a statement that the server rejects (an unknown query operator, an invalid collation) in the `writeErrors` of its reply, and a delete that is applied but misses its write concern in `writeConcernError`, exactly like `update`. `Query.remove()`, `Morphium.remove(Query)`, `remove(entity)` and `remove(List)` did not look at the reply. They throw the `MorphiumDriverException` (`getMongoCode()`, `getWriteErrors()`) or the `WriteConcernNotSatisfiedException` now, after the cache was cleared and the post-remove event fired for what was applied; an async callback gets `onOperationError`. The switch `WriterSettings.raiseOnWriteErrors` and `Query.setRaiseOnWriteErrors(Boolean)` apply here, too. The InMemoryDriver reports a query it cannot parse (an unknown operator) in the reply of a `delete` command as code 2, as `mongod` does, instead of throwing an `IllegalArgumentException` out of the driver.
+
+#### `store()` and `storeList()` of an existing entity raise a rejected update (MOR-064)
+`store()` of an entity that already exists is an update (a `$set` upsert by `_id`). A rejected one - a violated unique index - was ignored like the other writes of MOR-059; it throws the `MorphiumDriverException` (`isDuplicateKey()`) now, after the cache was cleared. `storeList(list, collection, true)` (continue on error) sends the update unordered and reports every rejected entity as a `FailedStore` (index in the original list, the exception of that entity), the others are stored and get their `postStore` event. `StoreMongoCommand` has an `ordered` flag; the InMemoryDriver reports a rejected statement of an unordered `update` command in the reply (with its index) and goes on, like `mongod`. The switch `WriterSettings.raiseOnWriteErrors` applies here, too.
+
+#### A rejected write is no longer silent (MOR-059)
+The `update` command reports a statement that the server rejects (duplicate key, a path below a scalar, `$pull` on a non-array, ...) in its reply and does not fail. Morphium ignored that reply, so `query.set(...)` that violated a unique index returned as if the write had happened. Now `Query.set/unset/inc/dec/push/pushAll/pull/pullAll`, `Morphium.addToSet/currentDate/inc/dec` (also the `Map` variants), `setInEntity/unsetInEntity/push(entity)/inc(entity)/dec(entity)/updateUsingFields`, the versioned `store()` paths and the bulk context throw a `MorphiumDriverException`: `getMongoCode()` is the code of the first error (`isDuplicateKey()` works), `getWriteErrors()` has all of them, and the message names the counts of the reply. Documents that an ordered multi update changed before the error are **not rolled back**. A write that was applied but did not satisfy the write concern throws the new `WriteConcernNotSatisfiedException` (do not retry a non-idempotent update because of it; GitHub #408). Caches are cleared and the post-update events are fired for what was applied before the exception is thrown. Async variants call `onOperationError` (once, never `onOperationSucceeded`).
+- A unique index violation on the `store()` of a versioned entity used to surface as a `VersionMismatchException`; it is the `MorphiumDriverException` now. `inc(entity)` no longer says "Update failed" for it.
+- The bulk context used to log the rejected request and return a result. Ordered contexts now stop at the first rejected request, unordered ones run every request; then one `BulkWriteException` (`getPartialResult()` has `num_matched`, `num_modified`, ..., `getFailures()` one exception per rejected request) is thrown. The post events fire in any case. The buffered writer reports the error to the callbacks of the failed collection and still writes the others; a buffered write without a write buffer (`size=0`) raises to the caller now.
+- **Migration.** There is no global switch: `Query.setRaiseOnWriteErrors(false)` overrides raising for one query (a best-effort upsert that races on a unique index). Callers of `ThrowOnError.throwOnWriteError(reply)` catch `IllegalStateException`; the write methods throw `MorphiumDriverException` themselves now, so `throwOnWriteError` is only needed with the per-query override and for the expectation checks. Internal best-effort writes (the `deleteAt` mark of processed messages) do not raise. Applications that rely on a racing upsert being silent have to handle the exception or ask for the override.
+- The InMemoryDriver stops an ordered `update` command at the first statement with a write error, like `mongod`.
+
+#### Writer path and `findOneAndUpdate`: one convention for values (MOR-042)
+- A single `@Embedded` value in `findOneAndUpdate` now carries `class_name` and a single `@Entity` keeps its `_id`, like on the writer path (the first version of the
+  update-value walk left both out); the declared type of the field is not known to an update, so it always writes `class_name`. That is what makes the members of a `List<Object>` or `Map<String, Object>` read back typed, as they do after `store()`; a single `Object` field reads back as a Map after an update as after `store()`, the `class_name` is not used for it.
+- Values are marshalled on the calling thread, before the write is submitted. An invalid value (a map key that is neither a `String` nor an enum, at any depth) throws an `IllegalArgumentException` from
+  the call itself (it used to arrive wrapped in a `RuntimeException` from the writer task, or at the callback), fires no update event and is not retried; a collection the caller changes after
+  the call (also with a callback or the async writer) is not seen by the write. `@WriteBuffer` entities use the buffered writer on a real MongoDB, which still does not marshal values.
+- Enum constants inside Lists and Maps are written by `name()` (they were written by `toString()`, constants with a body failed); this differs only if `toString()` is overridden.
+  Typed enum fields are unaffected; for `Object`-typed and `@AdditionalData` values the walk writes the plain name like the top-level enum did before, `store()` writes `{class_name, name}`.
+- `null` elements in a list are kept (a `NullPointerException` before), Enum map keys are accepted, nested map keys that are not Strings are rejected on both drivers
+  (the InMemoryDriver accepted them, a real MongoDB failed in the encoder).
+- A `MorphiumId` inside a container, or as a single value, becomes an `ObjectId` (wire-identical on MongoDB; visible on the InMemoryDriver, where `$addToSet`/`$pull` now match the elements `store()` writes).
+- `Set`, other collections and non-primitive arrays reach the InMemoryDriver as lists. `AtomicBoolean`/`AtomicInteger`/`AtomicLong`/`BigInteger` are written by their type mapper.
+- `MorphiumWriterImpl.marshallIfNecessary` stays public and overridable and is used by `set`, `pushPull` and `pushPullAll`.
+
+#### `Query.findOneAndUpdate`: the keys of the operator maps are translated to the stored field names (MOR-041)
+`Query.f(...)` has always translated Java names, but the update side wrote the key as given: `{"$set": {"expiresAt": d}}` on an entity with
+camel case translation created a stray field `expiresAt` next to the real `expires_at`, which is never read back, and `$unset` or `$rename`
+on the Java name did nothing to the real field. All operators now resolve their keys (`$set`, `$setOnInsert`, `$inc`, `$mul`, `$min`, `$max`,
+`$push`, `$addToSet`, `$pull`, `$pullAll`, `$pop`, `$currentDate`, `$bit`, and also the key of `$unset` and key and target of `$rename`) with the
+new `AnnotationAndReflectionHelper.resolveFieldPath(Class, String)` / `resolveStoredFieldName(Class, String)`: a Java name becomes the stored name
+(`expiresAt` to `expires_at`, `id` to `_id`, `@Property(fieldName)`/`@Reference(fieldName)` names), a name that is already a stored name stays,
+and dotted keys are resolved segment by segment through single `@Embedded`/`@Entity` fields with the naming of each class. Never translated:
+`@Aliases` names, unknown keys, positional keys (`$`, `$[]`, `$[x]`, numeric segments), keys starting with `$`, and everything behind a
+collection, map, `Object` or `@Reference` segment. Two keys that denote the same field are merged if their values are equal and rejected with an
+`IllegalArgumentException` otherwise. A write to an `@Encrypted` field is rejected (a plaintext value would bypass the encryption and break every
+read); `$unset` and `$rename` are allowed. Enum constants are accepted as keys.
+
+Kill switch: `ObjectMappingSettings.translateUpdateFieldNames` (default `true`; `false` writes the keys as given), per query
+`Query.setTranslateUpdateFieldNames(Boolean)`; the override `false` is also the way to remove a stray field that an earlier version created.
+Existing stray fields are not touched and stay in the documents. Consequences to be aware of: `{"$setOnInsert": {"id": x}}` now sets `_id` (and pins the id for an
+upsert, so no generated `_id` is added); a `String` for the `_id` of an entity with a `MorphiumId` is not converted; `Query.f` still falls back to the raw string behind
+a collection or map segment and for entities with `@AdditionalData`, so a filter and an update on such a path can differ; `Query.set`, `push` and the bulk
+context keep their own key handling.
+
+#### `AnnotationAndReflectionHelper`: the default constructor uses a thread safe `realClassCache`
+`getRealClass` writes that map on the first use of a class from any thread; it was a plain `HashMap`.
+
+### Removed
+
+#### `WriterSettings.raiseOnWriteErrors` and its enable/disable methods (MOR-102)
+The switch that restored the silent behaviour of rejected writes was introduced with MOR-059 as a temporary migration aid and was announced for removal in 7.0. It is removed before it was ever released: a rejected write raises a `MorphiumDriverException` (or `WriteConcernNotSatisfiedException`, `BulkWriteException`), always. `Query.setRaiseOnWriteErrors(false)` stays as the per-query override for a best-effort write. The property `writerSettings.raiseOnWriteErrors` of a configuration is not read any more.
+
 ### Fixed
+
+#### Tests: `UpdateDocumentMapperKeyTest` and `WriterMarshallingDifferentialTest` no longer error in every server phase (MOR-041)
+Both classes extend `MultiDriverTestBase` but never touch a database - it hands operator maps to `UpdateDocumentMapper` and checks the keys it produced. It was parameterised by `getMorphiumInstancesInMemOnly`, which returns an EMPTY stream whenever the run requested another driver, and JUnit does not read an empty `@MethodSource` as "skip": all 12 methods fail with `Configuration error: You must configure at least one set of arguments for this @ParameterizedTest`. Green under `--driver inmem`, 12 errors in each of the four server phases (`--driver pooled`, `--driver single`, MongoDB and PoppyDB) - the "it is green locally" trap, and the reason the four server runs of 2026-11-12 were red in one class while `inmem` was clean. `MultiDriverTestBase.getMorphiumInstanceForOfflineTests()` creates the in-memory instance regardless of the requested driver, so the classes run once per phase without a backend (the differential test had the same empty source, 4 errors per server phase). Reproduced with `mvn -pl morphium-core surefire:test -Dtest=UpdateDocumentMapperKeyTest -Dmorphium.driver=single` (12 errors before, 12 green after).
+
+#### Write concern: `j:true` is dropped for a backend without a journal (MOR-111)
+`MsgLock` is annotated `@WriteSafety(waitForJournalCommit = true, level = MAJORITY)`, so every lock write of an exclusive message asked for `j:true`. PoppyDB - and the InMemoryDriver, which is the same engine - has no journal and answers such a write with a `writeConcernError` (code 2, BadValue) *after* applying it, the way mongod does on its in-memory storage engine. Since MOR-065 an update or delete raises that concern, so `SingleCollectionMessaging.deleteLock` threw a `WriteConcernNotSatisfiedException` on every lock release although the lock document was gone (`ExclusiveOnceReproTest` in both PoppyDB phases of the run of 2026-11-12). `Morphium.getWriteConcernForClass` drops the journal flag when the backend reports no journal (`MorphiumDriver.hasJournal()`, false for PoppyDB and the InMemoryDriver; a mongod on its own in-memory storage engine reports no journal either, but its handshake carries no such flag and it is not detected yet), with one warning per Morphium instance and only when the annotation asked for it; the `w` of the annotation is untouched (a standalone still downgrades it, as before). Pinned by `JournalWriteConcernTest` (embedded PoppyDB, store and delete of a `MsgLock`) and two cases in `WriteConcernStandaloneTest`.
+
+
+#### Tests: a guard for a pinned InMemoryDriver deviation covers PoppyDB too (MOR-066, MOR-110)
+PoppyDB runs the in-memory engine behind the wire protocol, so it shares the deviations pinned in `docs/research/reproduction-results.md` - but the tests guarded on `m.getDriver() instanceof InMemoryDriver`, and a PoppyDB backend reaches them as `PooledDriver` or `SingleMongoConnectDriver`. Two guards were no-ops in the PoppyDB phases of the run of 2026-11-12: `ModifyOptionsTest.anUnknownHintIsRejectedByAMongoDB` (PoppyDB reads `hint` on no path and accepts an unknown one) and `UpdateValueShapeParityTest.pullRemovesAnElementAndMatchesConditions` (the `$pull` operator condition of the pinned deviation MOR-066). New `MultiDriverTestBase.isInMemoryBacked(m)` is true for the InMemoryDriver and for a PoppyDB server, so such a guard skips both. The hint gap itself is not fixed here - it is ledger task MOR-110; the collation guard of `ModifyOptionsTest` stays on the InMemoryDriver only because PoppyDB passes that case.
+
+
+#### Update documents: an `Expr` as a value is replaced by what it describes, and the values inside are marshalled (MOR-038)
+An `Expr` in the operand of an update (`{"$set": {"inner": Expr.parse(pojo)}}`) reached the encoder as a Java object: a document expression (`Expr.mapExpr`) was stored as nothing and a POJO inside an `Expr` failed with `Unhandled Data type`. The update-value walk replaces an `Expr` by its `toQueryObject()` and marshals the result like every other value (embedded objects with `class_name`, enums, `java.time`). The other two paths of the task are covered by MOR-013: a map without operators is a `$set` and goes through the same walk, and so does `findOneAndUpdateEnums`. Tests: `ExprValueUpdateTest` (InMemoryDriver and MongoDB 8).
+
+
+#### Update documents: a String id for an entity with a `MorphiumId` is an id (MOR-045)
+The key `id` of a `findOneAndUpdate(Map)` update becomes `_id`. A String value for an entity whose `@Id` is a `MorphiumId` (or an `ObjectId`) was written as a String `_id`, which the mapper cannot read back. A String of 24 hexadecimal digits becomes the id now (`$set`, `$setOnInsert`); any other String is refused with an `IllegalArgumentException` that names the value, before anything is written. Ids of other types and values that already are ids are left alone.
+
+
+#### `@Version(fieldName = ...)`: store, filter and update builder use the same stored name (MOR-044)
+`getFields` honoured only the field names of `@Reference` and `@Property`, so `store()` wrote a `@Version(fieldName = "rev")` field under its Java name (`revision`) while `getMongoFieldName` and the filters used `rev`. `getFields` and `getField` honour `@Version(fieldName)` now: the version is stored under `rev`, read back from it and found by a filter on the Java name. The update builder, which rejected such an entity because of this, increments the field under its stored name (an insert starts at 1). Documents of an entity with `@Version(fieldName)` that were stored under the Java name before keep that name: they read back with a version of 0 and are not found by a filter on the stored name; migrate them (rename the field) or remove the `fieldName`.
+
+
+#### `Morphium.setEnum` stores the value of each entry (MOR-048)
+`setEnum(query, Map<Enum, Object>, upsert, multiple)` built the update map with `values.get(est.getValue())`: the value of an entry was looked up in the map as if it were a key, so every field was set to `null`. Each value is stored under the name of its constant now.
+
+
+#### The access time is stored in the type of the field (MOR-052)
+`@LastAccess` is written by a second update command after a read. It wrote the milliseconds into the document whatever the type of the field was: a `Date` field held a number in the document and a `String` field with a `dateFormat` too, while the entity that was read carried the date and the text. The document gets what the entity gets now: a date, the formatted text or the milliseconds. (The name was already the stored name; the ledger had assumed the Java name.)
+
+
+#### PoppyDB: the delete fast path answers a rejected delete with writeErrors and honours ordered (MOR-070)
+`processDeleteDirect` caught every exception of the driver, logged a warning and answered `ok` with the count of what was deleted: a delete with a query that mongod refuses (an unknown operator) looked like a delete of nothing to the client. It answers a `writeErrors` entry with the code of the driver (BadValue, 2, for an unknown operator) now; an ordered delete (the default) stops at the first rejected statement, `ordered: false` goes on.
+
+
+#### Jakarta Data: the JDQL parser refuses an operand that is neither a parameter nor a literal (MOR-075)
+`WHERE id == :id` was the condition `id = "= :id"`, `WHERE price >> 5` was `price > "> 5"` and `WHERE id = :id garbage` an operand `id garbage`: each matched nothing and nobody told, a `SELECT` returned an empty list. `JdqlParser.parse` throws an `IllegalArgumentException` with the position and the operand now (also for `BETWEEN`, `IN` and `LIKE`); the build-time check of `@AtomicUpdate`, `DELETE` and `UPDATE` reports the same message.
+
+
+#### Jakarta Data: an unquoted enum constant in a condition, `status = PENDING` (MOR-119)
+MOR-075 made the parser refuse every operand that is no parameter and no literal, which includes the unquoted constant of an enum: `WHERE status = PENDING` failed with "neither a parameter nor a literal" where 6.x read it as the text `PENDING`, and with an enum field matched. A single unquoted name is accepted by the parser again, and bound when the query runs: for an enum field it is the constant of that enum (also in `IN (PENDING, SENT)`, next to parameters and quoted names), for a name that the enum does not have, and for a field that is not an enum, the call fails with a message that names the operand and the constants (or says to quote a string); it is never taken as text. What the parser refuses is unchanged (`==`, `>>`, `:id garbage`, `two words`). The build-time check of `@Query`, `@AtomicUpdate`, `DELETE` and `UPDATE` cannot know the field, so it lets a bare name pass; `UPDATE ... SET status = SENT` still needs a parameter, a quoted name or the qualified constant. Tests: `JdqlBareEnumConstantTest`.
+
+
+#### InMemoryDriver: a unique index on an array field is unique per element (MOR-098)
+The index store filed an array as ONE key, so a unique index on an array field only rejected a second document with the very same array. Like on mongod, an element that another document holds (in its array or as a scalar) is a duplicate key (11000) now for an insert, a store, an index build over existing documents and an update (`$push`, `$addToSet`, `$each`), and the update changes nothing. The same value twice in one document is allowed. This covers an array of sub documents on the way of a dotted path (`items.sku`), sparse and partial unique indexes, and compound unique indexes (the product of the elements). It affects unique indexes only; lookups, ordered scans and the planner are unchanged (an index that holds an array is still left out of query planning).
+
+#### InMemoryDriver: `$inc`, `$mul` and `$currentDate` below a scalar value are rejected (MOR-097)
+`{$inc: {"a.sub": 1}}` on a document whose `a` is the number 7 turned `a` into a sub document; `$set` was rejected already. mongod answers PathNotViable (28, "Cannot create field 'sub' in element {a: 7}") and changes nothing, and so does the InMemoryDriver (and PoppyDB) now. A missing field on the path is still created; a field that is stored as an explicit null is a value, too: `{$inc: {"a.sub": 1}}` on `{a: null}` is rejected like on mongod (an application that relied on the silent overwrite on the InMemoryDriver sees the error that a real MongoDB gives).
+
+#### PoppyDB: the update fast path keeps the code of the driver and an ordered update stops at the first error (MOR-069)
+`processUpdateDirect` answered every rejected statement with the code 11000 (duplicate key), although the driver sets the code of mongod (2, 9, 14, 40, 52, 56, 66, ...), and it applied the statements behind a rejected one also for an ordered update (the default). It reports the code of the driver now (a failure without a code is a BadValue, 2), and an ordered update stops at the first rejected statement, `ordered: false` goes on, like mongod.
+
+#### Quarkus: the migration lock recognises a held lock by `isDuplicateKey()`, a write concern error no longer aborts the run with the lock held (MOR-063)
+`MorphiumMigrationRunner.acquireLock()` took a lost upsert for a held lock only when the message contained the text "duplicate key". It asks `MorphiumDriverException.isDuplicateKey()` now (the code of the exception or of one of its write errors), so the wording of the message does not matter. A `WriteConcernNotSatisfiedException` while taking the lock means the lock document IS written: the run goes on (and releases the lock at its end) instead of failing with the lock held for its whole TTL. Any other failure of the write is thrown as before.
+
+#### Jakarta Data: several ORs in one query narrow each other (MOR-091)
+`Query.or(...)` adds its branches to the one list of or-queries of the query. So `(a OR b) AND (c OR d)`, an OR group next to `NOT BETWEEN`, and the condition that continues after a cursor on
+a query with an OR (`WHERE a = 1 OR b = 2` as `a OR b OR (cursor branches)`) all became ONE OR of every branch: the result was wider than the query and a next page showed rows of earlier pages
+again. Every OR is a filter of its own now (`OrFilter`), ANDed with the rest.
+
+#### Jakarta Data: an enum in `Not`, `In`, `NotIn` and range operators of a derived query (MOR-090)
+`findByKindNot(Kind.PRIME)` returned every document and `findByKindIn(Set.of(...))` none: only a plain equality encoded the enum by its name, a value inside `{$ne: ...}`, `{$in: [...]}` or
+`{$gt: ...}` was not converted. The derived-query conditions convert an enum to its name in every operator.
+
+#### Jakarta Data: a one-character string literal compares with a `char` field as the character (MOR-089)
+`letter = 'b'`, `letter IN ('a', 'c')` and `letter BETWEEN 'a' AND 'b'` compared the text with the number that a character is stored as and matched nothing, so `NOT IN ('E', 'G')` excluded nothing.
+The literal is read by the type of the field: a `char` or `Character` field gets the character, every other field keeps the text.
+
+#### Jakarta Data: `COUNT(THIS)` in upper case (MOR-088)
+Only the lower case `this` was the keyword in an aggregate: `SELECT COUNT(THIS) WHERE ...` counted a field named `THIS`, which no document has, and answered 0. The keyword is case-insensitive in the
+`SELECT` and in `HAVING`.
+
+#### Jakarta Data: the keyset of a `@Query` that returns a `CursoredPage` includes the dynamic sorts (MOR-087)
+The cursor of a `@Query` method was made from the `ORDER BY` of the query (or `@OrderBy`) only, so a query without `ORDER BY` and with an `Order` or `Sort` parameter had no keyset and failed with
+"No values were provided". The keyset is the `ORDER BY` of the query (or `@OrderBy`), then every dynamic `Sort`, `Sort...` and `Order`.
+
+#### Jakarta Data: a derived query may return a `CursoredPage` (MOR-086)
+`findByStatusOrderByAmountAsc(String status, PageRequest request)` with a `CursoredPage` return type answered an offset `Page`, which the generated code could not cast. The keyset is the order of
+the method name, then `@OrderBy`, then every dynamic `Sort`, `Sort...` and `Order`; a cursor request without any order fails with a message. The three places that built a cursored page
+(`@Find`, `@Query`, derived) share one implementation now (`CursorHelper.page`).
+
+#### A `short` or `Short` field is stored as a number (MOR-084)
+`ShortMapper` existed but was never registered, so a `short` or `Short` field was written as a Base64 Java-serialization blob (`{_b64data: ...}`): the database could not compare, sort or
+increment it. It is written as a number like an int now; documents that were written as a blob are still read (the blob may only hold a `Short`, any other class is refused).
+
+#### InMemoryDriver: a missing value or null sorts last when descending (MOR-085)
+MongoDB sorts a missing value or null before every number, so it comes first in an ascending sort and last in a descending one; the InMemoryDriver put it first in both. Found by the TCK of
+the Jakarta Data module.
+
+#### A `short` or `Short` field is stored as a number (MOR-084)
+`ShortMapper` existed but was never registered, so a `short` or `Short` field was written as a Base64 Java-serialization blob (`{_b64data: ...}`): the database could not compare, sort or
+increment it. It is written as a number like an int now; documents that were written as a blob are still read (the blob may only hold a `Short`, any other class is refused).
+
+#### Jakarta Data: `SELECT field` answers the values when the method returns them (MOR-083)
+`@Query("SELECT name WHERE ...")` on a method that returns `List<String>`, `Optional<Integer>`, `Stream<...>`, `Page<...>` or a single `String` answered partly filled entities, so the caller got a
+`ClassCastException`. The Quarkus build and the Spring proxy now pass the class of one result to the bridge; when it is neither the entity nor a record, the values of the selected field are
+returned (converted to the declared type). The Spring proxy also passes a record for `GROUP BY` queries now, which it did not before. A method that returns the entity still gets the entity.
+
+#### Jakarta Data: JDQL, AND binds stronger than OR, literals are text, NOT before BETWEEN/IN/LIKE, IN lists of literals (MOR-082)
+`a OR b AND c` was split at the OR and the part `b AND c` was parsed as one condition, so it failed or matched nothing; AND now binds stronger than OR, also inside parentheses. The keywords
+and operators were searched in the raw text, so an `ORDER BY`, an `IN`, a comma or a parenthesis inside a string literal broke the query (`'it''s'` was read as `'it'` and `'s'`); they are searched
+with the content of the literals masked now, and `''` is a quote. `field NOT BETWEEN` and `field NOT LIKE` are read as the negated operator, `IN` and `NOT IN` take a list of literals and parameters
+(`IN ('a', 'b', :p)`), and the qualified constant of an enum (`kind = com.example.Kind.PRIME`) compares by the name of the constant when the field is an enum. The write statements accept the same operands.
+
+#### Jakarta Data: the static order stays, several `Sort` parameters and `Sort...` count (MOR-081)
+A dynamic `Sort` or `Order` replaced the order of the method name or of `@OrderBy`, and of several `Sort` parameters only the last one counted; a `Sort...` varargs parameter was bound as a
+condition. The order is now the static one first, then every dynamic sort in the order of the parameters (`Sort`, several `Sort`, `Sort...`, `Order`); a property that is sorted by already keeps its
+first position. The same list is the keyset of a `CursoredPage`. A method that relied on the dynamic sort replacing the static one sorts by both now.
+
+#### A `char` or `Character` field is read back (MOR-078)
+A character is written as its number, as `store()` always did, but reading it back into a `char` field failed with "Field has type char got type class java.lang.Integer": an entity
+with a `char` could be written and not read. The number is converted to the character now, also after an update.
+
+#### Jakarta Data: `@Is`, `Restriction` and `@First` are refused instead of being run as an equality (MOR-019)
+Every parameter of a `@Find` or `@Delete` method is bound as an equality condition. With Jakarta Data 1.1 on the classpath, `@Is(AtLeast.class) int min` would have
+run as `price = min`, and a `Restriction` parameter as a field of that name. The Quarkus build now fails for a parameter with `@Is`, for a parameter of a
+`jakarta.data.constraint` type or a `Restriction`, and for `@First` on a `@Find`, `@Delete` or `@Query` method, naming the method; the Spring repository fails when
+its proxy is created. Use a derived query or `@Query` instead. The check works on class names and needs no 1.1 API.
+
+#### The update builder, `findOneAndUpdate(Map)`, `updateOne` and `updateMany` fire the storage-listener update events (MOR-072)
+`MorphiumStorageListener.preUpdate` and `postUpdate` were fired by the writer path (`Query.set`, `inc`, `push`, ...), the bulk context and the buffered
+writer, but not by `Query.modify()`, `findOneAndUpdate(Map)`, `updateOne` and `updateMany`. They fire them now, one pair per call, with the type of the operator
+(`SET`, `INC`, `PUSH`, ...) or `CUSTOM` for an update with several operators; `postUpdate` comes after the cache was cleared, `preUpdate` before anything is sent.
+
+This changes what listeners see: a listener that vetoes `preUpdate` with a `MorphiumAccessVetoException` now blocks these updates too, and
+the `MessagingCacheSynchronizer`, which clears the caches of the other nodes in `postUpdate`, now does so for them (before, a builder update left the
+caches of the other nodes stale). The Quarkus timer `morphium.operations.duration` includes them.
+
+#### Jakarta Data `@Update`: `OptimisticLockingFailureException` for a missing entity and a stale version (MOR-025)
+`@Update` threw an `IllegalStateException` when the entity did not exist, and the `VersionMismatchException` of Morphium when its version was
+stale. Both are now `jakarta.data.exceptions.OptimisticLockingFailureException`, as the specification says. An entity with a `@Version` field is
+written by the versioned `store()` alone, so the check is atomic and the extra `findById` is gone; an entity without a version is still looked up
+first. Code that caught `IllegalStateException` or `VersionMismatchException` around an `@Update` has to catch the new exception.
+
+#### `Query.push`, `pull`, `addToSet` and `pullAll` fire their update events once, with the type of the call (MOR-073)
+`push`, `pull` and `addToSet` fired `preUpdate` and `postUpdate` twice, and the `postUpdate` of `pull`, `addToSet` and `pullAll` was always
+`PUSH`. A `MorphiumStorageListener` counted every push twice and could not pair a pull with its end. Each call fires one `preUpdate` and one
+`postUpdate`, both with `PUSH`, `PULL` or `ADD_TO_SET` as called. A listener that relied on the extra events or on `PUSH` after a pull sees the
+change.
+
+#### Update values take the shape `store()` writes at their position (reconciles #335)
+Upstream 6.3.10 made `Query.set/push/addToSet` write custom-mapped values (`java.time`, `BigDecimal`, `Character`, `Timestamp`, `Atomic*`, `BigInteger`) in the shape `store()` writes: the bare
+mapper output for a whole field, `serialize()`'s shape for a member of a container (`{"value": scalar}` for a scalar mapper, a map with `class_name` for a map-returning one). The update paths
+of this release (`Query.findOneAndUpdate(Map)`, the update builder, the writer path) use that rule through ONE update-value walk of the mapper
+(`MorphiumObjectMapper.marshallUpdateValue` for a whole field, `marshallUpdateElement` for an element, `marshallUpdatePullOperand` for the operand of `$pull`):
+- the position follows the operator (`$push`, `$addToSet`, `$pullAll`: element; `$set`, `$setOnInsert`, `$inc`, `$min`, `$max`, ...: whole field) and a positional target (`list.$`, `list.0`, `list.$[x]`: element);
+- the members of Lists, Sets, arrays and Maps are elements; types the mapper writes natively (`String`, numbers, `Date`, `UUID`, ...) are not mapped, an entity/embedded value is a document with `class_name`
+  (an entity keeps its `_id`): an update does not know the declared type of the field, so - unlike `store()` - a non-polymorphic single embedded value carries `class_name` too;
+- `$pull` of an element removes it in the flat shape that older versions and update paths before this release wrote AND in the wrapped shape; a `$pull` condition on the elements of a container of mapped scalars
+  (`{$gte: date}`) is rewritten to `{"value": {$gte: ...}}` so that it matches, a condition on the fields of embedded documents keeps its values as fields.
+
+Behaviour changes: `BigDecimal` is written as a double and `Character` as an int, as `store()` does (the wire encoder wrote Decimal128 and a string), `Timestamp` as a long; the output of `findOneAndUpdate(Map)`
+for a `List<LocalDate>` and friends changes from flat elements to wrapped ones. Documents written flat by an earlier version are not read back typed until they are stored once with `store()`
+(a flat element reaches a `List<LocalDate>` as a raw number), and `$addToSet` does not recognise a flat element as equal to a wrapped one. `useBsonDateForJavaTime` now reaches `findOneAndUpdate(Map)` and the builder, which
+supersedes the note "Documented: `useBsonDateForJavaTime` does not reach maps you build yourself" of 6.3.14 for these two methods (a map handed to a driver command is still not mapped).
+#### Write paths: Map variants of `inc`/`dec`, dotted paths and `dec` amounts (MOR-060, MOR-061, MOR-062)
+`Morphium.inc(Query, Map)`, `inc(Map<Enum,Number>, Query)` and `dec(Query, Map)` wrote the Java names of the map into `$inc` (a field `counterValue` next to the stored `counter_value`); the keys are now translated.
+`Query.set`, `Query.inc`, `Query.unset`, `push`/`pushAll` and `Morphium.currentDate` translated only the first segment of a dotted path through an `@Embedded` document (`box.innerValue` was written next to the
+stored `box.inner_value`); the whole path is resolved now, as the update builder does. `dec(Query, Map)` and `dec(Map<Enum,Number>, Query)` added the amounts instead of subtracting them. `dec` with a
+`Number` amount (`Query.dec(field, Integer)` resolves to it) turned an int or long field into a double; the amount keeps its type now, as with `inc`.
+
+#### java.time values in update documents (MOR-006)
+An `Instant`, `LocalDateTime`, `LocalDate` or `LocalTime` in a `findOneAndUpdate` or `Query.set` document was stored as the live object by the InMemoryDriver, which then could not read it back
+(the mapper expects the Map shape `store()` writes). They are now written by their registered type mapper. On a real MongoDB with the default configuration the stored shape is unchanged; with a
+mapper configured with `useBsonDate` the update now stores what `store()` stores.
+
+#### InMemoryDriver: update statements are rejected like mongod does, and a rejected statement changes nothing (MOR-051, MOR-053, MOR-054, MOR-058)
+The update contract suite (MOR-028) found statements that mongo:8 refuses and the InMemoryDriver applied, ignored or failed with an exception without an error code. Raw `update` and
+`findAndModify` statements now raise a `MorphiumDriverException` with the code of mongod, before any document is changed where mongod checks at parse time (also if nothing matches):
+unknown operator or an operator mixed with fields (9; a field in front of an operator 52), a modifier that is not a document (9), an empty field name (56), `$inc`/`$mul` with a
+non-numeric operand (14), `$rename` onto itself, onto a path of its own or with a target that is no string (2), an `arrayFilters` identifier the update does not use (9), and two paths of
+one statement where one is the other or its parent, in one or in two operators, `$rename` source and target included, or an index of an array next to a `$[]` / `$[id]` of it (40);
+`$pop` with an operand other than 1 or -1 (9). While the statement is applied: `$inc`/`$mul` on a string
+or null (14), `$push`/`$addToSet` on a field that is not an array, `null` included (2), `$pull` on a non-array (2), `$pop` on a non-array (14), and a change of the `_id` by an operator or a
+replacement document (66; an upsert that inserts is bound to the `_id` its filter names). A statement is atomic per document: whatever fails restores the document, where the operators before the failing one used to stay applied. A multi update stops
+at the first error and keeps the documents it changed before, like mongod, and their change stream events are delivered. `findAndModify` on the InMemoryDriver now raises the errors the
+`update` command reports in its result (a field name with a leading dollar sign 52, a field below a scalar or below an array with a non-numeric segment 28) instead of reporting success,
+and an upsert with such an error inserts nothing. Behaviour change for raw maps: `$inc` and `$mul` on a field that is explicitly `null` used to treat it as 0 and now fail, as on a real
+MongoDB.
+
+#### InMemoryDriver: an upsert that matches nothing raises E11000 instead of replacing an existing document (MOR-030)
+The document of an upsert whose filter matched nothing is inserted. The InMemoryDriver did that with the `store()` logic, which replaces a document with the same `_id`: when the
+`_id` came from the filter (an equality on `_id`) or from `$setOnInsert`, a conditional upsert such as `_id = X AND (expiresAt < now OR owner = me)` silently took over a document
+that the filter did not match, so a second contender "stole" a held lease in every InMemoryDriver test. It now throws a `MorphiumDriverException` with the numeric Mongo code 11000
+(`E11000 duplicate key error collection: db.coll index: _id_ dup key: { _id: ... }`) before anything is written, exactly like `findAndModify` on a real MongoDB, and the
+existing document is untouched. A filter that matches updates in place, a filter that seeds no `_id` still inserts a new document with a generated id, and `store()` of an existing
+`_id` still replaces. Divergence that remains: the update command path (`Query.set` with `upsert`) throws on the InMemoryDriver (as it already did for unique index violations),
+a real MongoDB reports `writeErrors` with code 11000 in the returned map there.
+
+#### `Morphium.currentDate` sets the date (MOR-004)
+`currentDate(query, field, ...)` delegated to `set(query, {"$currentDate": {field: 1}})`, so the operator ended up INSIDE a `$set` (`{"$set": {"$currentDate": {...}}}`).
+A real MongoDB rejected that with code 52 in `writeErrors` of the returned map (no exception, the field stayed unchanged), and the InMemoryDriver reported
+`n=1, nModified=1` without changing anything. `Query.set` now treats a map entry whose key starts with `$` and whose value is a map as an update operator of its own
+(it can be mixed with plain fields and is not sent as an empty `$set` if it is the only entry), and `currentDate` sends `true` instead of `1` (MongoDB rejects an int).
+The InMemoryDriver now rejects a `$`-prefixed field name under `$set` with code 52 like MongoDB (it counts the matched document in `n`, MongoDB reports `n=0`).
+
+#### Writer path: `Query.set`, `push`, `pushAll`, `addToSet`, `addAllToSet`, `pull`, `pullAll` marshal nested values (MOR-042)
+A `Set`, an array, a `Map` inside a `Map` or a `List` inside a `List` that contained `@Embedded`/`@Entity` values failed on a real MongoDB with
+`Unhandled Data type`, and the InMemoryDriver stored the live Java objects or failed with a `ClassCastException` after a partial write; a `$each`
+map with embedded values failed the same way. The writer now uses the update-value walk of `findOneAndUpdate`
+(`MorphiumObjectMapper.marshallUpdateElement(Object)`, new default method; `push`/`addToSet`/`pull`/`pullAll` marshal their elements, `set` the whole field). Output that worked before is unchanged (verified by a differential test
+against the previous implementation): a single embedded value and a single entity still carry `class_name` (an entity keeps its `_id`), keys keep the strict
+`getMongoFieldName` handling, `currentDate` is unchanged.
+
+Also fixed in the same change: `Query.pullAll(String, List)` (and the `Enum` and `Morphium.pullAll(Query, String/Enum, List, upsert, multiple)` variants) sent `$pull`
+of the list as ONE element instead of `$pullAll`; `Query.set(String, null, ...)` threw a `NullPointerException`; `Query.set(Enum, ...)` used `toString()` of the constant as the field name
+instead of `name()`; a `Class` value was treated as an entity by the update-value walk.
+
+#### `Query.findOneAndUpdate`: embedded objects, entities and enums in update documents (MOR-002)
+The update document was handed to the driver as it was, so an `@Embedded`/`@Entity` object in a `List`, `Set`, array,
+single value or `Map` of a `$set`, `$setOnInsert`, `$push` or `$addToSet` failed on a real MongoDB with
+`Unhandled Data type` (and the legacy one-argument overload swallowed the error and returned `null`), while the
+InMemoryDriver stored live Java objects or failed with a `ClassCastException` after a partial write. Both overloads now
+marshal the values of every operator map (new `MorphiumObjectMapper.marshallUpdateValue(Object)` and `marshallUpdateElement(Object)`):
+entities and embedded objects become documents carrying `class_name` (an update does not know the declared type of the field; a single
+entity keeps its `_id`), enums become their constant name (`name()`, not `toString()`), a `MorphiumId` becomes an `ObjectId`,
+and custom-mapped values (`java.time`, `BigDecimal`, `Character`, `Timestamp`, `AtomicBoolean`/`AtomicInteger`/`AtomicLong`, `BigInteger`) take the shape `store()` writes at their position, see
+"Update values take the shape `store()` writes" below. Sets and
+non-primitive arrays reach the InMemoryDriver as lists, like on a real MongoDB. Documents which are already serialised
+are not changed again, the caller's map is never modified and an update document without a `$`-operator (a replacement
+document) is sent as it is. An entity for a `@Reference` field is rejected with an
+`IllegalArgumentException` instead of being embedded. A map key that is neither a `String` nor an enum is rejected.
+Not covered: `Expr` values and `findOneAndUpdateEnums` (a replacement document). The writer path (`Query.set`, `push`, ...) is covered by the next entry.
+
+#### `Query.findOneAndUpdate` upsert: `_id` inside `$and` no longer collides with a generated id (MOR-003)
+A filter such as `_id = X AND (expiresAt < now OR owner = me)` is wrapped in `$and`; the generated `$setOnInsert._id`
+that is added for upserts without a pinned id then contradicted the `_id` the server seeds from the filter, and MongoDB
+rejected the insert with code 66 (immutable field `_id`). The id now counts as pinned if it is reachable by an equality
+(plain value, `$eq`, one-element `$in`) through `$and` or a single-branch `$or`, or by a dotted `_id.x` key; shapes the
+server does not seed from (multi-valued `$in`, several `$or` branches, range operators, regex, `$nor`) still get the
+generated id. A top-level `_id` key is pinned as before. A held document now raises a duplicate key error on the InMemoryDriver, too (MOR-030, see below).
+
+#### `AnnotationAndReflectionHelper`: field-name cache is thread safe (MOR-040)
+The per-class inner map of the field-name cache was a plain `HashMap` inside a `ConcurrentHashMap`.
 
 #### MorphiumConfig: `driverClass` / `driver_class` selects that driver instead of silently using the PooledDriver
 A properties based config with `<prefix>.driverClass=de.caluga.morphium.driver.inmem.InMemoryDriver` called the driver's `getName()` statically via reflection. On every bundled driver `getName()` is an instance method, so this always failed, logged "Cannot set driver class - using default driver instead!" and used the `PooledDriver` - a config meant to run in memory then tried to reach a real MongoDB. The driver name is now read from the class's `public static String driverName` (or a static `getName()`). An explicit `driverName`/`driver_name` is now looked up with the config's prefix, so a driver name meant for another prefix no longer overrides `driverClass`. Pinned in `MorphiumConfigDriverClassTest`.
-
 
 ## [6.3.18] - 2026-12-14
 

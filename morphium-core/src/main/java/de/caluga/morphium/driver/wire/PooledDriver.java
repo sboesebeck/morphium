@@ -49,6 +49,7 @@ import de.caluga.morphium.driver.commands.KillCursorsCommand;
 import de.caluga.morphium.driver.commands.ListCollectionsCommand;
 import de.caluga.morphium.driver.commands.ReplicastStatusCommand;
 import de.caluga.morphium.driver.commands.UpdateMongoCommand;
+import de.caluga.morphium.driver.commands.WriteReplyErrors;
 import de.caluga.morphium.driver.commands.WatchCommand;
 import de.caluga.morphium.driver.wireprotocol.OpMsg;
 
@@ -2674,6 +2675,7 @@ public class PooledDriver extends DriverBase {
                 int insertCount = 0;
                 int modifiedCount = 0;
                 List<Object> upsertedIds = new ArrayList<>();
+                List<MorphiumDriverException> failures = new ArrayList<>();
 
                 try {
                     if (requests.isEmpty()) {
@@ -2687,6 +2689,7 @@ public class PooledDriver extends DriverBase {
                     }
 
                     for (BulkRequest r : requests) {
+                        try {
                         switch (r) {
                             case InsertBulkRequest insert -> {
                                     if (insert.getToInsert() == null || insert.getToInsert().isEmpty()) {
@@ -2698,10 +2701,12 @@ public class PooledDriver extends DriverBase {
                                     try {
                                         con = getPrimaryConnection(wc);
                                         settings = new InsertMongoCommand(con);
+                                        settings.setRetryNetworkErrors(false);
                                         settings.setDb(db).setColl(collection).setComment("Bulk insert")
                                                 .setDocuments(insert.getToInsert())
                                                 .setWriteConcern(wc != null ? wc.asMap() : null);
                                         Map<String, Object> result = settings.execute();
+                                        requireConfirmed(db, collection, result);
                                         settings.releaseConnection();
                                         settings = null;
                                         con = null;
@@ -2720,6 +2725,7 @@ public class PooledDriver extends DriverBase {
                                     try {
                                         con = getPrimaryConnection(wc);
                                         upCmd = new UpdateMongoCommand(con);
+                                        upCmd.setRetryNetworkErrors(false);
                                         upCmd.setColl(collection).setDb(db).setUpdates(Arrays.asList(Doc.of("q", update.getQuery(), "u",
                                                 update.getCmd(), "upsert", update.isUpsert(), "multi", update.isMultiple())))
                                              .setWriteConcern(wc != null ? wc.asMap() : null);
@@ -2740,6 +2746,7 @@ public class PooledDriver extends DriverBase {
                                                 upsertedIds.add(u.get("_id"));
                                             }
                                         }
+                                        requireConfirmed(db, collection, result);
                                     } finally {
                                         if (upCmd != null) {
                                             upCmd.releaseConnection();
@@ -2754,6 +2761,7 @@ public class PooledDriver extends DriverBase {
                                     try {
                                         con = getPrimaryConnection(wc);
                                         del = new DeleteMongoCommand(con);
+                                        del.setRetryNetworkErrors(false);
                                         del.setColl(collection).setDb(db).setDeletes(
                                                            Arrays.asList(Doc.of("q", delete.getQuery(), "limit", delete.isMultiple() ? 0 : 1)))
                                            .setWriteConcern(wc != null ? wc.asMap() : null);
@@ -2764,6 +2772,7 @@ public class PooledDriver extends DriverBase {
                                         if (result.containsKey("n")) {
                                             delCount += ((Number) result.get("n")).intValue();
                                         }
+                                        requireConfirmed(db, collection, result);
                                     } finally {
                                         if (del != null) {
                                             del.releaseConnection();
@@ -2774,10 +2783,17 @@ public class PooledDriver extends DriverBase {
                                 }
                                 default -> throw new RuntimeException("Unknown operation " + r.getClass().getName());
                         }
+                        } catch (MorphiumDriverException e) {
+                            failures.add(e);
+                            if (ordered) {
+                                break;
+                            }
+                        }
                     }
                 } catch (MorphiumDriverException e) {
                     log.error("Got exception: ", e);
                     stats.get(DriverStatsKey.ERRORS).incrementAndGet();
+                    throw e;
                 }
 
                 // Build result document
@@ -2793,6 +2809,7 @@ public class PooledDriver extends DriverBase {
                     res.put("upsertedIds", upsertedIds);
                 }
 
+                raiseRejected(db, collection, ordered, requests.size(), res, failures);
                 return res;
             }
 

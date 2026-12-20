@@ -1234,8 +1234,7 @@ public abstract class MorphiumBase {
         HashMap<String, Object> toSet = new HashMap<>();
 
         for (Map.Entry<Enum, Object> est : values.entrySet()) {
-            // noinspection SuspiciousMethodCalls
-            toSet.put(est.getKey().name(), values.get(est.getValue()));
+            toSet.put(est.getKey().name(), est.getValue());
         }
 
         return set(query, toSet, upsert, multiple);
@@ -1322,7 +1321,7 @@ public abstract class MorphiumBase {
 
     @SuppressWarnings({"UnusedDeclaration"})
     public Map<String, Object> pullAll(Query<?> query, String field, List<Object> value, boolean upsert, boolean multiple) {
-        // $pullAll: remove every element of the list (pull would try to remove the list as ONE element and match nothing)
+        // $pullAll: remove every element of the list (pull would remove the list as ONE element)
         return pullAll(query, field, value, upsert, multiple, null);
     }
 

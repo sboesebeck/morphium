@@ -12,6 +12,7 @@ import org.junit.jupiter.params.provider.MethodSource;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
@@ -48,11 +49,13 @@ public class BufferedWriterUpdateValuesTest extends MultiDriverTestBase {
         public Item single;
         public Mode mode;
         public List<Item> items = new ArrayList<>();
+        public Set<String> flags;
         public List<String> tags = new ArrayList<>();
     }
 
     private Buffered fresh(Morphium m) {
-        m.dropCollection(Buffered.class);
+        // no dropCollection: for a @WriteBuffer entity it is queued with the other writes and runs asynchronously, so it can arrive after the store below and delete the
+        // document. The database of the Morphium instance is dropped when the instance is created, the collection is empty.
         Buffered b = new Buffered();
         b.id = "b";
         b.tags = new ArrayList<>(List.of("a", "b", "c"));
@@ -67,15 +70,15 @@ public class BufferedWriterUpdateValuesTest extends MultiDriverTestBase {
 
     @ParameterizedTest
     @MethodSource("getMorphiumInstances")
-    public void setStoresEmbeddedValuesAndEnums(Morphium m) throws Exception {
+    public void setStoresEmbeddedValuesSetsAndEnums(Morphium m) throws Exception {
         try (m) {
             fresh(m);
-            // a Set value is not part of this port (the update-value walk of MOR-002 handles any Iterable; the 6.x writer handles List and Map)
-            m.createQueryFor(Buffered.class).f("id").eq("b").set(Map.of("single", new Item("one", 1), "mode", Mode.B), false, false);
+            m.createQueryFor(Buffered.class).f("id").eq("b").set(Map.of("single", new Item("one", 1), "mode", Mode.B, "flags", Set.of("x")), false, false);
             TestUtils.waitForConditionToBecomeTrue(30000, "the set was not written", () -> load(m).single != null);
             Buffered b = load(m);
             assertEquals("one", b.single.name);
             assertEquals(Mode.B, b.mode);
+            assertEquals(Set.of("x"), b.flags);
         }
     }
 

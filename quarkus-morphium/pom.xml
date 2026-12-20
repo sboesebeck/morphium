@@ -5,7 +5,7 @@
   <parent>
     <groupId>de.caluga</groupId>
     <artifactId>morphium-parent</artifactId>
-    <version>6.3.19-SNAPSHOT</version>
+    <version>7.0.0-SNAPSHOT</version>
   </parent>
 
   <artifactId>quarkus-morphium-parent</artifactId>
@@ -44,6 +44,14 @@
         <groupId>org.assertj</groupId>
         <artifactId>assertj-core</artifactId>
         <version>3.27.7</version>
+        <scope>test</scope>
+      </dependency>
+      <!-- Quarkus 4 runs its tests on JUnit 6 (ParameterizedClass etc.); morphium-parent pins junit-jupiter-params to 5.9.0 for the core tests, which would win over the BOM
+           and fail QuarkusExtensionTest with NoClassDefFoundError. quarkus.junit.version (morphium-parent, next to quarkus.version) must be the junit-jupiter version of quarkus-bom. -->
+      <dependency>
+        <groupId>org.junit.jupiter</groupId>
+        <artifactId>junit-jupiter-params</artifactId>
+        <version>${quarkus.junit.version}</version>
         <scope>test</scope>
       </dependency>
     </dependencies>

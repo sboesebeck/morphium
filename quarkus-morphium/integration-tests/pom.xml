@@ -5,7 +5,7 @@
   <parent>
     <groupId>de.caluga</groupId>
     <artifactId>quarkus-morphium-parent</artifactId>
-    <version>6.3.19-SNAPSHOT</version>
+    <version>7.0.0-SNAPSHOT</version>
   </parent>
 
   <artifactId>quarkus-morphium-integration-tests</artifactId>
@@ -27,6 +27,13 @@
     <dependency>
       <groupId>io.quarkus</groupId>
       <artifactId>quarkus-smallrye-health</artifactId>
+    </dependency>
+
+    <!-- Micrometer with the Prometheus registry: the extension registers its meters when Micrometer
+         is present, and /q/metrics is where they are read (MorphiumMetricsEndpointTest). -->
+    <dependency>
+      <groupId>io.quarkus</groupId>
+      <artifactId>quarkus-micrometer-registry-prometheus</artifactId>
     </dependency>
 
     <!-- REST layer (for endpoint smoke tests) -->
