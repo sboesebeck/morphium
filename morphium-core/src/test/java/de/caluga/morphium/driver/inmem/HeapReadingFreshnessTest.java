@@ -270,14 +270,36 @@ public class HeapReadingFreshnessTest {
         return res;
     }
 
-    /** Asks for a full collection and returns the reading it produced, in percent of max heap. */
+    /**
+     * Asks for a full collection and returns the reading it produced, in percent of max heap.
+     *
+     * <p>The notification of a collection the JVM started on its own (a young one, triggered by the
+     * filling) can arrive in the same moment and satisfy the wait first; its reading is an upper
+     * bound because the old generation's garbage stays in place. A watermark derived from such a
+     * reading sits above the real live set, the full collection that follows reports less, and the
+     * insert that should be refused goes through - observed on gandalf as "27.3% live with the
+     * watermark at 26%" with nothing thrown. A full collection is the tight bound, so repeat until
+     * two of them report the same value.
+     */
     private double readingAfterFullGc() throws Exception {
-        long before = System.currentTimeMillis();
-        Thread.sleep(2); // so the reading's timestamp is strictly newer than `before`
-        System.gc();
-        assertTrue(awaitReading(before, 10_000), "no GC notification arrived within 10s of System.gc() - "
-                   + "is explicit GC disabled on this JVM?");
-        return drv.heapUsedAfterGcPercent();
+        double previous = Double.NaN;
+
+        for (int attempt = 0; attempt < 10; attempt++) {
+            long before = System.currentTimeMillis();
+            Thread.sleep(2); // so the reading's timestamp is strictly newer than `before`
+            System.gc();
+            assertTrue(awaitReading(before, 10_000), "no GC notification arrived within 10s of System.gc() - "
+                       + "is explicit GC disabled on this JVM?");
+            double reading = drv.heapUsedAfterGcPercent();
+
+            if (!Double.isNaN(previous) && Math.abs(reading - previous) < 0.5) {
+                return reading;
+            }
+
+            previous = reading;
+        }
+
+        return previous;
     }
 
     /**
