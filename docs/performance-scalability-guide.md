@@ -39,7 +39,7 @@ cfg.connectionSettings().setMaxConnectionsPerHost(200);
 cfg.connectionSettings().setMinConnectionsPerHost(50);
 cfg.connectionSettings().setMaxWaitTime(3000); // Fail fast
 cfg.connectionSettings().setRetriesOnNetworkError(10);
-cfg.connectionSettings().setSleepBetweenErrorRetries(100);
+cfg.connectionSettings().setSleepBetweenNetworkErrorRetries(100);   // reaches the driver (#394)
 cfg.cacheSettings().setGlobalCacheValidTime(600000); // 10 minute cache
 cfg.messagingSettings().setMessagingWindowSize(500);
 cfg.messagingSettings().setMessagingMultithreadded(true);

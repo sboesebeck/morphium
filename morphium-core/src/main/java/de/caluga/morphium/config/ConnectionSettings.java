@@ -17,8 +17,17 @@ public class ConnectionSettings extends Settings {
     private int maxConnections = 250;
     private int minConnections = 1;
     private String database;
-    private int retriesOnNetworkError = 1;
-    private int sleepBetweenNetworkErrorRetries = 1000;
+    // #394: one pair of retry settings, applied to the driver when it is constructed from this
+    // config (Morphium.java), so cfg.connectionSettings().setRetriesOnNetworkError(10) reaches
+    // the driver retries instead of only the ChangeStreamMonitor/SequenceGenerator pause.
+    // 5/100 ms are the defaults the driver had, so no installation silently changes its retry
+    // behaviour; the ChangeStreamMonitor's re-registration pause is its own setting below.
+    private int retriesOnNetworkError = 5;
+    private int sleepBetweenNetworkErrorRetries = 100;
+    /** Pause before the ChangeStreamMonitor re-registers a watch after a transient failure -
+     *  a different thing from a network retry sleep and it wants a different default (1 s).
+     *  Was the only reader of {@link #sleepBetweenNetworkErrorRetries} before #394. */
+    private int changeStreamReRegistrationPause = 1000;
     private boolean useSSL = false;
     @Transient
     private SSLContext sslContext;
@@ -100,6 +109,21 @@ public class ConnectionSettings extends Settings {
 
     public ConnectionSettings setSleepBetweenNetworkErrorRetries(int sleepBetweenNetworkErrorRetries) {
         this.sleepBetweenNetworkErrorRetries = sleepBetweenNetworkErrorRetries;
+        return this;
+    }
+
+    /**
+     * Pause before the ChangeStreamMonitor re-registers a watch after a transient failure
+     * (history lost, connection closed, unclassified). #394 split it off from
+     * {@link #sleepBetweenNetworkErrorRetries}: a watch re-registration is not a network retry
+     * and wants its own, longer default (1 s vs. the driver's 100 ms retry pause).
+     */
+    public int getChangeStreamReRegistrationPause() {
+        return changeStreamReRegistrationPause;
+    }
+
+    public ConnectionSettings setChangeStreamReRegistrationPause(int changeStreamReRegistrationPause) {
+        this.changeStreamReRegistrationPause = changeStreamReRegistrationPause;
         return this;
     }
 

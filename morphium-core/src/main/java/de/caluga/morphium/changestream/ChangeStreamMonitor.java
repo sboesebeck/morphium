@@ -365,7 +365,9 @@ public class ChangeStreamMonitor implements Runnable, ShutdownListener {
             return;
         }
         try {
-            Thread.sleep(morphium.getConfig().connectionSettings().getSleepBetweenNetworkErrorRetries());
+            // #394: the re-registration pause is its own setting now - a watch re-registering
+            // after history-lost is not a network retry and must not follow the retry sleep
+            Thread.sleep(morphium.getConfig().connectionSettings().getChangeStreamReRegistrationPause());
         } catch (InterruptedException ex) {
             Thread.currentThread().interrupt();
         }
@@ -434,7 +436,7 @@ public class ChangeStreamMonitor implements Runnable, ShutdownListener {
                     log.debug("Driver not available, will retry");
                     // Wait before retrying to avoid tight loop
                     try {
-                        Thread.sleep(morphium.getConfig().connectionSettings().getSleepBetweenNetworkErrorRetries());
+                        Thread.sleep(morphium.getConfig().connectionSettings().getChangeStreamReRegistrationPause());
                     } catch (InterruptedException e) {
                         if (!running) break;
                     }
@@ -454,7 +456,7 @@ public class ChangeStreamMonitor implements Runnable, ShutdownListener {
                     activeConnection = null;
                     // Wait before retrying to avoid tight loop
                     try {
-                        Thread.sleep(morphium.getConfig().connectionSettings().getSleepBetweenNetworkErrorRetries());
+                        Thread.sleep(morphium.getConfig().connectionSettings().getChangeStreamReRegistrationPause());
                     } catch (InterruptedException e) {
                         if (!running) break;
                     }

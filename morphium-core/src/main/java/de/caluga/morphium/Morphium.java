@@ -510,6 +510,12 @@ public class Morphium extends MorphiumBase implements AutoCloseable {
         morphiumDriver.setMaxConnectionIdleTime(getConfig().driverSettings().getMaxConnectionIdleTime());
         morphiumDriver.setMaxConnectionLifetime(getConfig().driverSettings().getMaxConnectionLifeTime());
         morphiumDriver.setMaxWaitTime(getConfig().connectionSettings().getMaxWaitTime());
+        // #394: the retry pair of the config now reaches the driver - one pair of settings,
+        // applied at construction, with the driver's own 5/100 ms as the defaults (the config
+        // pair used to be read only by the ChangeStreamMonitor and the SequenceGenerator, so
+        // cfg.connectionSettings().setRetriesOnNetworkError(10) silently left the driver at 5).
+        morphiumDriver.setRetriesOnNetworkError(getConfig().connectionSettings().getRetriesOnNetworkError());
+        morphiumDriver.setSleepBetweenErrorRetries(getConfig().connectionSettings().getSleepBetweenNetworkErrorRetries());
         morphiumDriver.setIdleSleepTime(getConfig().driverSettings().getIdleSleepTime());
         morphiumDriver.setCompression(getConfig().driverSettings().getCompressionType().getCode());
         morphiumDriver.setDefaultBatchSize(getConfig().driverSettings().getCursorBatchSize());

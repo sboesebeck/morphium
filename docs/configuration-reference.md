@@ -34,8 +34,9 @@ cfg.connectionSettings()
 | `setMaxConnections(int)` | 250 | Maximum connections |
 | `setMaxWaitTime(int)` | 2000 | Max wait time for connection from pool (ms) |
 | `setHeartbeatFrequency(int)` | 1000 | Heartbeat frequency in milliseconds |
-| `setRetriesOnNetworkError(int)` | 1 | Number of retries on network error |
-| `setSleepBetweenNetworkErrorRetries(int)` | 1000 | Sleep between network error retries (ms) |
+| `setRetriesOnNetworkError(int)` | 5 | Number of retries on network error - copied to the driver when it is constructed from this config (#394) |
+| `setSleepBetweenNetworkErrorRetries(int)` | 100 | Sleep between network error retries (ms) - copied to the driver (#394) |
+| `setChangeStreamReRegistrationPause(int)` | 1000 | Pause before the ChangeStreamMonitor re-registers a watch after a transient failure (#394) |
 | `setUseSSL(boolean)` | false | Enable SSL/TLS connections |
 | `setSslContext(SSLContext)` | null | Custom SSL context |
 | `setSslInvalidHostNameAllowed(boolean)` | false | Allow invalid host names (self-signed certs) |
@@ -292,8 +293,8 @@ cfg.connectionSettings()
 
 | Method | Default | Description |
 |--------|---------|-------------|
-| `setRetriesOnNetworkError(int)` | 5 | Number of retries on network errors |
-| `setSleepBetweenErrorRetries(int)` | 100 | Sleep between error retries (ms) |
+| `setRetriesOnNetworkError(int)` | 5 | Number of retries on network errors - the same setting as `connectionSettings().setRetriesOnNetworkError`, the pair is single-sourced since #394 |
+| `setSleepBetweenErrorRetries(int)` | 100 | Sleep between error retries (ms) - the same setting as `connectionSettings().setSleepBetweenNetworkErrorRetries` |
 
 ## Configuration Sources
 
@@ -394,8 +395,8 @@ cfg.clusterSettings().setHeartbeatFrequency(1000);
 
 ### High Availability
 ```java
-cfg.connectionSettings().setRetriesOnNetworkError(10);
-cfg.connectionSettings().setSleepBetweenErrorRetries(200);
+cfg.connectionSettings().setRetriesOnNetworkError(10);      // reaches the driver (#394)
+cfg.connectionSettings().setSleepBetweenNetworkErrorRetries(200);
 cfg.clusterSettings().setServerSelectionTimeout(5000);
 cfg.connectionSettings().setMaxConnectionIdleTime(300000);
 ```

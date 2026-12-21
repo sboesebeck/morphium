@@ -88,7 +88,7 @@ MorphiumConfig createStagingConfig() {
     cfg.clusterSettings().addHostToSeed("staging-mongo1", 27017);
     cfg.clusterSettings().addHostToSeed("staging-mongo2", 27017);
     cfg.connectionSettings().setMaxConnectionsPerHost(25);  // Moderate load
-    cfg.connectionSettings().setRetriesOnNetworkError(5);
+    cfg.connectionSettings().setRetriesOnNetworkError(5);   // reaches the driver (#394)
     cfg.authSettings().setMongoLogin(System.getenv("MONGO_USERNAME"));
     cfg.authSettings().setMongoPassword(System.getenv("MONGO_PASSWORD"));
     return cfg;
@@ -111,8 +111,8 @@ MorphiumConfig createProductionConfig() {
     cfg.connectionSettings().setMaxConnectionsPerHost(50);
     cfg.connectionSettings().setMinConnectionsPerHost(10);
     cfg.connectionSettings().setMaxWaitTime(3000); // Fail fast
-    cfg.connectionSettings().setRetriesOnNetworkError(10);
-    cfg.connectionSettings().setSleepBetweenErrorRetries(200);
+    cfg.connectionSettings().setRetriesOnNetworkError(10);      // reaches the driver (#394)
+    cfg.connectionSettings().setSleepBetweenNetworkErrorRetries(200);
     
     // Longer connection lifecycles for stability
     cfg.connectionSettings().setMaxConnectionIdleTime(300000);  // 5 minutes
@@ -592,8 +592,8 @@ cfg.connectionSettings().setMaxConnectionIdleTime(180000); // 3 minutes
 **Solution:**
 ```java
 // Increase retry tolerance
-cfg.connectionSettings().setRetriesOnNetworkError(15);
-cfg.connectionSettings().setSleepBetweenErrorRetries(500);
+cfg.connectionSettings().setRetriesOnNetworkError(15);          // reaches the driver (#394)
+cfg.connectionSettings().setSleepBetweenNetworkErrorRetries(500);
 cfg.clusterSettings().setServerSelectionTimeout(10000);
 ```
 
