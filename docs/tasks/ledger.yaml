@@ -2650,10 +2650,11 @@ tasks:
   - 'docs/research/value-parity-handover.md (MOR-140, MOR-122)'
   - 'docs/research/value-parity-and-tightening-options.md G4, question 1'
   - 'morphium-core/src/main/java/de/caluga/morphium/objectmapping/BigDecimalMapper.java'
+  evidence: 'docs/research/plan-mor-122.md: defect confirmed (200 values, 191 changed), option chosen (decimal128 write path, both read forms, switch pattern), edge cases decided.'
 - id: MOR-141
   title: 'Decide: may the InMemoryDriver change what it stores inside 7.x (blocks MOR-127)'
   type: clarification
-  status: open
+  status: done
   priority: 2
   effort: S
   description: 'DECIDED (2026-12-21, maintainer): yes, inside 7.x, with a switch that is on by default and can be turned off for one release. The 5 microseconds a 626-byte roundtrip costs do not matter; MongoDB parity is the product. MOR-127 sends every command of the InMemoryDriver through BsonEncoder and BsonDecoder, so tests that pass today because the driver keeps a Java object will fail. Executed prototype (a hook at the start of InMemoryDriver.sendCommand): InMemoryWireShapeParityTest without @Disabled turns green; of 360 matrix cells 116 still differ between the drivers instead of 174; the core tag of morphium-core on the InMemoryDriver has 6 failures in 1591 tests with the prototype and 0 without (UnencodableValuesTest 5, WriterPathMarshallingTest 1). The switch covers those two tests: they may either go through the encoder or stay behind a setting. Not run with the prototype: morphium-jakarta-data, quarkus-morphium, spring-boot-morphium, poppydb.'
@@ -2664,6 +2665,7 @@ tasks:
   - 'docs/research/value-parity-handover.md (MOR-141, MOR-127)'
   - 'docs/research/value-parity-and-tightening-options.md option C, section 4.4, question 3'
   - 'GitHub #336'
+  evidence: 'docs/tasks/ledger.yaml (decision text in MOR-141), GitHub #336 comment 2026-12-21: switch on by default, off for one release; the 5 microsecond roundtrip cost is not an argument.'
 - id: MOR-142
   title: 'InMemoryDriver: a sub-document is equal whatever its key order, and ranges on sub-documents differ from mongod'
   type: defect

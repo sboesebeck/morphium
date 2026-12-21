@@ -4,7 +4,7 @@ As of 2026-10-15. Generated from `docs/tasks/ledger.yaml` with `python3 scripts/
 
 Sources: [reproduction](../research/reproduction-results.md), [jakarta-data](../research/jakarta-data-1.1.md), [other-clients](../research/other-clients.md)
 
-Status: open 36, blocked 2, done 108
+Status: open 34, blocked 2, done 110
 
 ## Overview
 
@@ -20,8 +20,6 @@ Status: open 36, blocked 2, done 108
 | MOR-137 | open | 2 | defect | InMemoryDriver: a byte[] is found only by the same array object | S |  |  |
 | MOR-138 | open | 2 | clarification | Decide: a read that fails raises in 7.0 or in the next major (#211) | S |  |  |
 | MOR-139 | open | 2 | defect | Read side fail-open: Query.countAll() answers 0 for a command that failed, and the InMemoryDriver accepts a filter the wire encoder refuses | S |  | MOR-138 |
-| MOR-140 | open | 2 | clarification | Decide: is a BigDecimal stored as a double the contract of 7.0, or a defect (blocks MOR-122) | S |  |  |
-| MOR-141 | open | 2 | clarification | Decide: may the InMemoryDriver change what it stores inside 7.x (blocks MOR-127) | S |  |  |
 | MOR-015 | blocked | 3 | implementation | Option D: opt-in INHERIT mode for @Embedded translateCamelCase | L |  | MOR-001, MOR-014 |
 | MOR-020 | blocked | 3 | implementation | Jakarta Data 1.1: @Is, constraints, @First and attribute-only Restriction | L |  | MOR-019, MOR-023 |
 | MOR-103 | open | 3 | defect | Writer path: guard the numeric operators on an @Encrypted field | S |  |  |
@@ -119,6 +117,8 @@ Status: open 36, blocked 2, done 108
 | MOR-119 | done | 2 | defect | JDQL: an unquoted enum constant in a condition (status = PENDING) is accepted again | S |  |  |
 | MOR-120 | done | 2 | defect | java.time values in hand-built maps are stored and compared like the same value through the mapper | M |  |  |
 | MOR-121 | done | 2 | implementation | Value parity matrix: every value type, written and asked for by every way, on every driver | M |  |  |
+| MOR-140 | done | 2 | clarification | Decide: is a BigDecimal stored as a double the contract of 7.0, or a defect (blocks MOR-122) | S |  |  |
+| MOR-141 | done | 2 | clarification | Decide: may the InMemoryDriver change what it stores inside 7.x (blocks MOR-127) | S |  |  |
 | MOR-011 | done | 3 | implementation | Typed lease / try-acquire primitive | M |  | MOR-010 |
 | MOR-012 | done | 3 | implementation | Builder accepts type-safe field references | M |  | MOR-006 |
 | MOR-013 | done | 3 | implementation | findOneAndUpdate(Map) accepts a plain field map (auto $set) | S |  | MOR-002 |
@@ -2451,9 +2451,11 @@ Source: docs/research/value-parity-handover.md (MOR-138, MOR-139), docs/research
 
 ### MOR-140 Decide: is a BigDecimal stored as a double the contract of 7.0, or a defect (blocks MOR-122)
 
-Status **open**, priority 2, type clarification, effort S
+Status **done**, priority 2, type clarification, effort S
 
-BigDecimalMapper writes doubleValue() (BigDecimalMapper.java:7-9). Executed: of 200 random values with two decimals (seed 42) that store() wrote, 9 read back with the same numeric value and 191 changed (12.34 reads back as 12.339999999999999857891452847979962825775146484375). 7.0 aligned Query.set, findOneAndUpdate(Map) and the builder with store(), so the update paths that wrote an exact Decimal128 in 6.x are lossy now. A raw map writes a Decimal128 (BsonEncoder.java:205-213). Recommendation of the note: a defect; a Decimal128 behind a setting in 7.x (as useBsonDateForJavaTime did for dates), the default in the next major, both forms read. An agent prepares docs/research/plan-mor-122.md (reading both forms, what a filter matches in a collection that holds both, $inc and $mul, indexes and sort order, the InMemoryDriver, the documents of MOR-130); a maintainer decides.
+DECIDED (2026-12-21, maintainer): the loss is not explainable, so it is a defect, not the contract of 7.0. A stored form that silently changes 12.34 into 12.339999999999999857891452847979962825775146484375 has no client behind it. BigDecimalMapper writes doubleValue() (BigDecimalMapper.java:7-9); of 200 random values with two decimals (seed 42) that store() wrote, 9 read back with the same numeric value and 191 changed. 7.0 aligned Query.set, findOneAndUpdate(Map) and the builder with store(), so the update paths that wrote an exact Decimal128 in 6.x are lossy now. A raw map writes a Decimal128 (BsonEncoder.java:205-213). Implement as MOR-122 suggests: a setting in 7.x (as useBsonDateForJavaTime did for dates), the default in the next major, both forms read. The 5 microseconds a Decimal128 roundtrip costs are not an argument; MongoDB parity is the product.
+
+Evidence: docs/research/plan-mor-122.md: defect confirmed (200 values, 191 changed), option chosen (decimal128 write path, both read forms, switch pattern), edge cases decided.
 
 Acceptance:
 
@@ -2464,9 +2466,11 @@ Source: docs/research/value-parity-handover.md (MOR-140, MOR-122), docs/research
 
 ### MOR-141 Decide: may the InMemoryDriver change what it stores inside 7.x (blocks MOR-127)
 
-Status **open**, priority 2, type clarification, effort S
+Status **done**, priority 2, type clarification, effort S
 
-MOR-127 sends every command of the InMemoryDriver through BsonEncoder and BsonDecoder, so tests that pass today because the driver keeps a Java object will fail. Executed prototype (a hook at the start of InMemoryDriver.sendCommand): InMemoryWireShapeParityTest without @Disabled turns green; of 360 matrix cells 116 still differ between the drivers instead of 174; the core tag of morphium-core on the InMemoryDriver has 6 failures in 1591 tests with the prototype and 0 without (UnencodableValuesTest 5, WriterPathMarshallingTest 1); a round trip of a 626 byte document costs about 5 microseconds. Not run with it: morphium-jakarta-data, quarkus-morphium, spring-boot-morphium, poppydb. Recommendation of the note: yes, with a switch that is on by default and can be turned off for one release; the driver is a test tool and its present behaviour is documented as a deviation (docs/inmemory-driver.md). A maintainer decides.
+DECIDED (2026-12-21, maintainer): yes, inside 7.x, with a switch that is on by default and can be turned off for one release. The 5 microseconds a 626-byte roundtrip costs do not matter; MongoDB parity is the product. MOR-127 sends every command of the InMemoryDriver through BsonEncoder and BsonDecoder, so tests that pass today because the driver keeps a Java object will fail. Executed prototype (a hook at the start of InMemoryDriver.sendCommand): InMemoryWireShapeParityTest without @Disabled turns green; of 360 matrix cells 116 still differ between the drivers instead of 174; the core tag of morphium-core on the InMemoryDriver has 6 failures in 1591 tests with the prototype and 0 without (UnencodableValuesTest 5, WriterPathMarshallingTest 1). The switch covers those two tests: they may either go through the encoder or stay behind a setting. Not run with the prototype: morphium-jakarta-data, quarkus-morphium, spring-boot-morphium, poppydb.
+
+Evidence: docs/tasks/ledger.yaml (decision text in MOR-141), GitHub #336 comment 2026-12-21: switch on by default, off for one release; the 5 microsecond roundtrip cost is not an argument.
 
 Acceptance:
 
