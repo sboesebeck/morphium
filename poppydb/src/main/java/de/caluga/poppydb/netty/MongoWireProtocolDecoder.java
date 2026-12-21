@@ -98,6 +98,15 @@ public class MongoWireProtocolDecoder extends ByteToMessageDecoder {
 
             log.debug("Decoded {} message, id={}, size={}", code.name(), requestId, messageSize);
             out.add(message);
+        } catch (de.caluga.morphium.driver.wireprotocol.OpMsgChecksumException e) {
+            // #504: a CRC-32C mismatch means the sender and we disagree about bytes that are
+            // already on the wire - the stream cannot be trusted, and per the OP_MSG spec the
+            // connection must be abandoned without answering (SERVER-28964: mongod closes,
+            // it does not reply with an error). An error reply would itself be a message
+            // built on an untrusted stream.
+            log.error("OP_MSG checksum mismatch (requestId={}, size={}): {} — closing connection",
+                    requestId, messageSize, e.getMessage());
+            ctx.close();
         } catch (Exception e) {
             log.error("Failed to parse {} message (requestId={}, size={}): {} — rejecting",
                     code.name(), requestId, messageSize, e.getMessage());

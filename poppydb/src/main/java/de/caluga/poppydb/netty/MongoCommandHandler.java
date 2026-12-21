@@ -303,6 +303,13 @@ public class MongoCommandHandler extends ChannelInboundHandlerAdapter {
                 inner.parsePayload(decompressed, 0);
                 log.debug("Unwrapped OpCompressed (compressor={}) -> {}", compressed.getCompressorId(), inner.getClass().getSimpleName());
                 processMessage(ctx, inner);
+            } catch (de.caluga.morphium.driver.wireprotocol.OpMsgChecksumException e) {
+                // #504: a CRC-32C mismatch on the unwrapped message means the bytes we
+                // decompressed are not the bytes the sender checksummed - the stream is
+                // untrusted and the OP_MSG spec says to abandon the connection, not to reply.
+                log.error("OP_MSG checksum mismatch inside OP_COMPRESSED (requestId={}): {} — closing connection",
+                        compressed.getMessageId(), e.getMessage());
+                ctx.close();
             } catch (Exception e) {
                 log.error("Failed to unwrap compressed message: {}", e.getMessage(), e);
                 sendError(ctx, compressed.getMessageId(), "Failed to decompress message: " + e.getMessage());

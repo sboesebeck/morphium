@@ -101,10 +101,20 @@ public abstract class WireProtocolMessage {
             try {
                 message.parsePayload(buf, 0);
                 return message;
+            } catch (OpMsgChecksumException e) {
+                // #504: a CRC-32C mismatch is a protocol violation the caller has to see as
+                // itself - wrapping it in a generic network error would hide that the message
+                // was rejected on purpose (the connection must be closed, not retried).
+                throw e;
             } catch (Exception e) {
                 throw new MorphiumDriverNetworkException("could not read from socket", e);
             }
 
+        } catch (OpMsgChecksumException e) {
+            // #504: a checksum mismatch is a protocol violation, not an I/O error - propagate
+            // it as itself instead of wrapping it (the outer generic catch would otherwise
+            // re-wrap the rethrow from the inner handler).
+            throw e;
         } catch (java.net.SocketTimeoutException ste) {
             if (consumed > 0) {
                 // Half-read message abandoned - the stream is no longer message-aligned.
@@ -201,7 +211,7 @@ public abstract class WireProtocolMessage {
         this.responseTo = responseTo;
     }
 
-    public void writeInt(int value, OutputStream to) throws IOException {
+    public static void writeInt(int value, OutputStream to) throws IOException {
         to.write(((byte)((value) & 0xff)));
         to.write(((byte)((value >> 8) & 0xff)));
         to.write(((byte)((value >> 16) & 0xff)));

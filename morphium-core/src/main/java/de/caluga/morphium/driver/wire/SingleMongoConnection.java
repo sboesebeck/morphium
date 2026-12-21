@@ -658,6 +658,10 @@ public class SingleMongoConnection implements MongoConnection {
                 var opc = new OpCompressed();
                 opc.setOriginalOpCode(OpMsg.OP_CODE);
                 opc.setCompressorId(driver.getCompression());
+                // #504: the OP_MSG checksum must not survive the OP_COMPRESSED wrap (the
+                // compressedMessage excludes the header a header-covering crc32c covers, and
+                // the receiver would have nothing to verify against). Clearing the flags
+                // drops it together with the other bits - they were 0 here anyway.
                 q.setFlags(0);
                 byte[] data = q.getPayload();
                 opc.setCompressedMessage(data);

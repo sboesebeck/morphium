@@ -129,11 +129,48 @@ public class OpMsg extends WireProtocolMessage {
             }
         }
         if ((getFlags() & CHECKSUM_PRESENT) != 0) {
-            int crc = readInt(bytes, idx);
+            // #504: the checksum covers the WHOLE message - the 16-byte header plus every byte
+            // before the trailing 4 - as mongod computes it (SERVER-28679: crc32c over
+            // singleData(), i.e. from the start of the buffer, message.size() - kCrc32Size
+            // bytes). parsePayload() only receives the payload, so the header is reconstructed
+            // from the fields the decoder already set (size, message id, response to, opcode).
+            int stored = readInt(bytes, idx);
+            byte[] header = headerForChecksum(len + 4 - offset + 16);
             CRC32C c = new CRC32C();
+            c.update(header, 0, header.length);
             c.update(bytes, offset, len - offset);
-            assert (crc == ((int) c.getValue()));
+            int computed = (int) c.getValue();
+            if (stored != computed) {
+                // A mismatch means the sender and this receiver disagree about bytes that are
+                // already on the wire - the stream cannot be trusted any more. Never a silent
+                // acceptance (the old check was a Java assert, which is off by default) and
+                // never an assert that tests can switch off: throw, so the connection is
+                // closed on both the driver and the PoppyDB side.
+                throw new OpMsgChecksumException(String.format(
+                    "OP_MSG checksum mismatch: stored 0x%08x != computed 0x%08x "
+                    + "(crc32c over header+body, messageLength=%d, requestId=%d, responseTo=%d)",
+                    stored, computed, len + 4 - offset + 16, getMessageId(), getResponseTo()));
+            }
         }
+    }
+
+    /**
+     * The 16-byte standard message header of this message, little endian, for the CRC-32C
+     * checksum (MOR-#504): messageLength, requestId, responseTo, opcode - the same four ints
+     * {@link WireProtocolMessage#bytes()} writes, so a message that arrives checksummed is
+     * covered over exactly the bytes it was covered over when it was sent.
+     */
+    private byte[] headerForChecksum(int messageLength) {
+        ByteArrayOutputStream out = new ByteArrayOutputStream(16);
+        try {
+            writeInt(messageLength, out);
+            writeInt(getMessageId(), out);
+            writeInt(getResponseTo(), out);
+            writeInt(getOpCode(), out);
+        } catch (IOException e) {
+            throw new IllegalStateException("cannot build the OP_MSG header", e);
+        }
+        return out.toByteArray();
     }
 
     public byte[] getPayload() throws IOException {
@@ -157,9 +194,13 @@ public class OpMsg extends WireProtocolMessage {
         }
         byte[] ret = out.toByteArray();
         if ((getFlags() & CHECKSUM_PRESENT) != 0) {
-            //CRC32 checksum
+            // #504: mongod covers the whole message (header + everything before the checksum),
+            // not only the payload - write the same bytes the reader verifies.
+            int messageLength = ret.length + 16 + 4;
             CRC32C crc = new CRC32C();
-            crc.update(ret);
+            byte[] header = headerForChecksum(messageLength);
+            crc.update(header, 0, header.length);
+            crc.update(ret, 0, ret.length);
             writeInt((int) crc.getValue(), out);
             ret = out.toByteArray();
         }

@@ -38,6 +38,15 @@ public class MongoWireProtocolEncoder extends MessageToByteEncoder<WireProtocolM
             compressed.setCompressorId(compressorId);
             compressed.setOriginalOpCode(msg.getOpCode());
 
+            // #504: a message wrapped in OP_COMPRESSED must not carry its own OP_MSG checksum
+            // (the compressedMessage excludes the MsgHeader, so a header-covering crc32c could
+            // not be recomputed by the receiver anyway). Drop the flag before the payload is
+            // built; compression already protects the bytes.
+            if (msg instanceof de.caluga.morphium.driver.wireprotocol.OpMsg om
+                    && (om.getFlags() & de.caluga.morphium.driver.wireprotocol.OpMsg.CHECKSUM_PRESENT) != 0) {
+                om.setFlags(om.getFlags() & ~de.caluga.morphium.driver.wireprotocol.OpMsg.CHECKSUM_PRESENT);
+            }
+
             byte[] originalPayload = msg.getPayload();
             compressed.setUncompressedSize(originalPayload.length);
             compressed.setCompressedMessage(originalPayload);
