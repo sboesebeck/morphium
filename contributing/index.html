@@ -23,7 +23,7 @@
       
       
       <link rel="icon" href="../assets/brand/morphium-mark.svg">
-      <meta name="generator" content="mkdocs-1.6.1, mkdocs-material-9.8.2">
+      <meta name="generator" content="mkdocs-1.6.1, mkdocs-material-9.8.3">
     
     
       
@@ -53,7 +53,7 @@
       
     
     
-    <script>__md_scope=new URL("..",location),__md_hash=e=>[...e].reduce(((e,_)=>(e<<5)-e+_.charCodeAt(0)),0),__md_get=(e,_=localStorage,t=__md_scope)=>JSON.parse(_.getItem(t.pathname+"."+e)),__md_set=(e,_,t=localStorage,a=__md_scope)=>{try{t.setItem(a.pathname+"."+e,JSON.stringify(_))}catch(e){}}</script>
+    <script>__md_scope=new URL("..",location),__md_hash=e=>[...e].reduce((e,_)=>(e<<5)-e+_.charCodeAt(0),0),__md_get=(e,_=localStorage,t=__md_scope)=>JSON.parse(_.getItem(t.pathname+"."+e)),__md_set=(e,_,t=localStorage,a=__md_scope)=>{try{t.setItem(a.pathname+"."+e,JSON.stringify(_))}catch(e){}}</script>
     
       
 
@@ -309,7 +309,7 @@
     
     
       <li class="md-tabs__item">
-        <a href="../howtos/migration-v6_2-to-v6_3/" class="md-tabs__link">
+        <a href="../howtos/migration-v6-to-v7/" class="md-tabs__link">
           
   
   
@@ -1157,6 +1157,34 @@
   
   
     <li class="md-nav__item">
+      <a href="../howtos/migration-v6-to-v7/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Upgrade v6→v7
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
       <a href="../howtos/migration-v6_2-to-v6_3/" class="md-nav__link">
         
   
@@ -1361,6 +1389,90 @@
     
   
     Optimistic Locking
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../howtos/update-pitfalls/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Update Pitfalls
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../howtos/embedded-key-migration/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Migrating Embedded Key Names
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../howtos/conditional-writes/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Conditional Writes
   
 
     
@@ -2330,6 +2442,17 @@
   
 </li>
       
+        <li class="md-nav__item">
+  <a href="#task-ledger" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Task ledger
+      
+    </span>
+  </a>
+  
+</li>
+      
     </ul>
   
 </nav>
@@ -2527,6 +2650,17 @@
   
 </li>
       
+        <li class="md-nav__item">
+  <a href="#task-ledger" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Task ledger
+      
+    </span>
+  </a>
+  
+</li>
+      
     </ul>
   
 </nav>
@@ -2658,6 +2792,12 @@
 3. Use consistent heading levels (H1 for title, H2 for sections)
 4. Add code examples where applicable
 5. Test locally before committing</p>
+<h2 id="task-ledger">Task ledger<a class="headerlink" href="#task-ledger" title="Permanent link">&para;</a></h2>
+<p>Planned work is tracked in <code>docs/tasks/ledger.yaml</code> (single source of truth). The Markdown view
+<code>docs/tasks/ledger.md</code> is generated with <code>python3 scripts/ledger/ledger_md.py</code>, verified with
+<code>python3 scripts/ledger/ledger_md.py --check</code>, and must never be edited by hand. See the "Task ledger" section of
+<code>DEVELOPMENT_README.md</code> for the task format and the PyYAML requirement. The ledger itself is not part of the
+published site.</p>
 
 
 

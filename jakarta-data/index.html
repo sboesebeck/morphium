@@ -25,7 +25,7 @@
       
       
       <link rel="icon" href="../assets/brand/morphium-mark.svg">
-      <meta name="generator" content="mkdocs-1.6.1, mkdocs-material-9.8.2">
+      <meta name="generator" content="mkdocs-1.6.1, mkdocs-material-9.8.3">
     
     
       
@@ -55,7 +55,7 @@
       
     
     
-    <script>__md_scope=new URL("..",location),__md_hash=e=>[...e].reduce(((e,_)=>(e<<5)-e+_.charCodeAt(0)),0),__md_get=(e,_=localStorage,t=__md_scope)=>JSON.parse(_.getItem(t.pathname+"."+e)),__md_set=(e,_,t=localStorage,a=__md_scope)=>{try{t.setItem(a.pathname+"."+e,JSON.stringify(_))}catch(e){}}</script>
+    <script>__md_scope=new URL("..",location),__md_hash=e=>[...e].reduce((e,_)=>(e<<5)-e+_.charCodeAt(0),0),__md_get=(e,_=localStorage,t=__md_scope)=>JSON.parse(_.getItem(t.pathname+"."+e)),__md_set=(e,_,t=localStorage,a=__md_scope)=>{try{t.setItem(a.pathname+"."+e,JSON.stringify(_))}catch(e){}}</script>
     
       
 
@@ -311,7 +311,7 @@
     
     
       <li class="md-tabs__item">
-        <a href="../howtos/migration-v6_2-to-v6_3/" class="md-tabs__link">
+        <a href="../howtos/migration-v6-to-v7/" class="md-tabs__link">
           
   
   
@@ -1159,6 +1159,34 @@
   
   
     <li class="md-nav__item">
+      <a href="../howtos/migration-v6-to-v7/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Upgrade v6→v7
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
       <a href="../howtos/migration-v6_2-to-v6_3/" class="md-nav__link">
         
   
@@ -1363,6 +1391,90 @@
     
   
     Optimistic Locking
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../howtos/update-pitfalls/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Update Pitfalls
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../howtos/embedded-key-migration/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Migrating Embedded Key Names
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../howtos/conditional-writes/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Conditional Writes
   
 
     
@@ -1832,6 +1944,56 @@
 </li>
       
         <li class="md-nav__item">
+  <a href="#repositories-without-a-primary-entity-and-lifecycle-methods" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Repositories without a primary entity, and lifecycle methods
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#update-and-optimistic-locking" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        @Update and optimistic locking
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#atomic-updates-and-find-and-modify-atomicupdate-morphium-extension-not-portable" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Atomic updates and find-and-modify: @AtomicUpdate (Morphium extension, not portable)
+      
+    </span>
+  </a>
+  
+    <nav class="md-nav" aria-label="Atomic updates and find-and-modify: @AtomicUpdate (Morphium extension, not portable)">
+      <ul class="md-nav__list">
+        
+          <li class="md-nav__item">
+  <a href="#derived-updates-updateby-morphium-extension-not-portable" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Derived updates: updateBy... (Morphium extension, not portable)
+      
+    </span>
+  </a>
+  
+</li>
+        
+      </ul>
+    </nav>
+  
+</li>
+      
+        <li class="md-nav__item">
   <a href="#pagination" class="md-nav__link">
     <span class="md-ellipsis">
       
@@ -1869,6 +2031,17 @@
     <span class="md-ellipsis">
       
         Building Your Own Framework Integration
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#conformance-jakarta-data-tck" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Conformance (Jakarta Data TCK)
       
     </span>
   </a>
@@ -2510,6 +2683,56 @@
 </li>
       
         <li class="md-nav__item">
+  <a href="#repositories-without-a-primary-entity-and-lifecycle-methods" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Repositories without a primary entity, and lifecycle methods
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#update-and-optimistic-locking" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        @Update and optimistic locking
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#atomic-updates-and-find-and-modify-atomicupdate-morphium-extension-not-portable" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Atomic updates and find-and-modify: @AtomicUpdate (Morphium extension, not portable)
+      
+    </span>
+  </a>
+  
+    <nav class="md-nav" aria-label="Atomic updates and find-and-modify: @AtomicUpdate (Morphium extension, not portable)">
+      <ul class="md-nav__list">
+        
+          <li class="md-nav__item">
+  <a href="#derived-updates-updateby-morphium-extension-not-portable" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Derived updates: updateBy... (Morphium extension, not portable)
+      
+    </span>
+  </a>
+  
+</li>
+        
+      </ul>
+    </nav>
+  
+</li>
+      
+        <li class="md-nav__item">
   <a href="#pagination" class="md-nav__link">
     <span class="md-ellipsis">
       
@@ -2554,6 +2777,17 @@
 </li>
       
         <li class="md-nav__item">
+  <a href="#conformance-jakarta-data-tck" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Conformance (Jakarta Data TCK)
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
   <a href="#limitations" class="md-nav__link">
     <span class="md-ellipsis">
       
@@ -2590,6 +2824,12 @@
 Morphium's core query engine. It gives Morphium a standard, <code>@Repository</code>-based data
 access layer — query derivation from method names, JDQL, <code>@Find</code>/<code>@Delete</code> methods,
 pagination, and sorting — without depending on any particular application framework.</p>
+<div class="admonition success">
+<p class="admonition-title">Jakarta Data TCK: 73 of 73</p>
+<p>The standalone entity tests of the Jakarta Data 1.0 TCK pass completely (from 7.0), on the in-memory driver and on a real MongoDB 8,
+with no exclusions. The suite runs as a normal test of the Spring module; see <a href="#conformance-jakarta-data-tck">Conformance</a>
+for the command and for what it does not cover.</p>
+</div>
 <h2 id="what-is-jakarta-data">What is Jakarta Data?<a class="headerlink" href="#what-is-jakarta-data" title="Permanent link">&para;</a></h2>
 <p>Jakarta Data is a Jakarta EE specification that standardizes the repository pattern for
 Java persistence: you declare an interface such as <code>CrudRepository&lt;Product, String&gt;</code>,
@@ -2791,11 +3031,56 @@ explicit equality suffixes.</p>
 <code>Stream&lt;T&gt;</code> — are detected by the build-time code generator and passed to the runtime
 bridge (<code>QueryMethodBridge.executeQuery</code>), which adjusts the effective <code>ReturnType</code>
 accordingly (<code>QueryMethodBridge.java:84-108</code>).</p>
+<p><code>IgnoreCase</code> in front of an operator compares without case: <code>findByCodeIgnoreCaseBetween</code>, <code>findByStatusIgnoreCaseNotIn</code>, <code>findByNameIgnoreCaseContains</code>, <code>...IgnoreCaseGreaterThan</code>. It applies to its own
+condition only. Equality, <code>Not</code>, <code>In</code>, <code>NotIn</code>, <code>Like</code>, <code>Contains</code>, <code>StartsWith</code>, <code>EndsWith</code> and <code>Matches</code> use a regular expression with the option <code>i</code>; the ranges compare the lower-cased values
+(<code>$expr</code> with <code>$toLower</code>, so only ASCII letters are folded). <code>findByNameIgnoreCase</code> alone still means "equals, ignoring case".</p>
 <h2 id="jdql-via-query">JDQL via <code>@Query</code><a class="headerlink" href="#jdql-via-query" title="Permanent link">&para;</a></h2>
 <p>For queries that don't fit the method-name convention, annotate a method with
 <code>@jakarta.data.repository.Query("...")</code> using JDQL (Jakarta Data Query Language).
 <code>JdqlParser</code> parses the string into a <code>JdqlQuery</code>; <code>JdqlMethodBridge</code> executes it.</p>
-<p>The supported grammar, verified against <code>JdqlParser.java</code>:</p>
+<p>Parameters are named (<code>:min</code>, bound by <code>@Param</code> or the method parameter name) or ordinal (<code>?1</code>, <code>?2</code>), never both in one query. Ordinal
+<em>n</em> is the <em>n</em>-th method parameter that is not a <code>Sort</code>, <code>Order</code>, <code>PageRequest</code> or <code>Limit</code>, counting from one; the same ordinal may appear
+more than once. A query that uses an ordinal without a matching parameter, or mixes the two styles, fails when the application is built
+(Quarkus) or on the first call (Spring).</p>
+<p>A <code>DELETE FROM Entity [WHERE ...]</code> statement deletes in one server-side command. The method returns <code>void</code>, <code>int</code>, <code>long</code> or <code>boolean</code> (the number of
+deleted documents; <code>int</code> is checked, a count above <code>Integer.MAX_VALUE</code> fails; <code>boolean</code> says whether at least one document was deleted); other return types, a <code>Sort</code>, <code>Order</code>, <code>PageRequest</code> or <code>Limit</code>
+parameter, <code>ORDER BY</code>, <code>GROUP BY</code> and <code>HAVING</code> are refused (at build time in Quarkus, when the proxy is created in Spring). The entity name must be
+the simple name of the entity of the repository, or be left out (<code>DELETE FROM WHERE ...</code>). Like the derived <code>deleteBy</code>, the delete runs no entity
+lifecycle callbacks (<code>@PreRemove</code>, <code>@PostRemove</code>: there is no instance to call them on); the storage listeners get <code>preRemove(Query)</code> and
+<code>postRemove(Query)</code>.</p>
+<p>An <code>UPDATE Entity SET item, ... [WHERE ...]</code> statement is ONE <code>update</code> command, built with the update builder (so field names are translated, values are
+marshalled and a <code>@Version</code> field is incremented). The method returns <code>void</code>, <code>int</code>, <code>long</code> or <code>boolean</code> (at least one document matched), and the number is the number of MATCHED documents, not of
+modified ones. A SET item maps to a classic update operator:</p>
+<table>
+<thead>
+<tr>
+<th>item</th>
+<th>operator</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>f = :x</code>, <code>f = 5</code>, <code>f = 'text'</code>, <code>f = TRUE</code></td>
+<td><code>$set</code></td>
+</tr>
+<tr>
+<td><code>f = NULL</code></td>
+<td><code>$unset</code> (a query for <code>f IS NULL</code> finds the document, the field is not stored)</td>
+</tr>
+<tr>
+<td><code>f = f + :n</code>, <code>f = f - :n</code></td>
+<td><code>$inc</code> (with the negated operand for minus)</td>
+</tr>
+<tr>
+<td><code>f = f * :n</code></td>
+<td><code>$mul</code></td>
+</tr>
+</tbody>
+</table>
+<p>Everything else, among it a field on the right side that is not the field itself (<code>a = b + 1</code>), <code>||</code> and functions like <code>UPPER</code>, would need an
+aggregation pipeline update and is refused, at build time in Quarkus and when the proxy is created in Spring, with a message that names the item. The same rules
+for return types, special parameters, <code>ORDER BY</code> and the entity name as for <code>DELETE</code> apply.</p>
+<p>The supported grammar for queries, verified against <code>JdqlParser.java</code>:</p>
 <div class="language-text highlight"><pre><span></span><code><span id="__span-3-1"><a id="__codelineno-3-1" name="__codelineno-3-1" href="#__codelineno-3-1"></a>[SELECT field1, field2 [FROM EntityName]]
 </span><span id="__span-3-2"><a id="__codelineno-3-2" name="__codelineno-3-2" href="#__codelineno-3-2"></a>[WHERE condition [AND|OR condition ...]]
 </span><span id="__span-3-3"><a id="__codelineno-3-3" name="__codelineno-3-3" href="#__codelineno-3-3"></a>[GROUP BY field1, field2 [HAVING aggregateCondition [AND|OR ...]]]
@@ -2806,17 +3091,23 @@ accordingly (<code>QueryMethodBridge.java:84-108</code>).</p>
 <li><code>field = :param</code>, <code>field &lt;&gt; :param</code>, <code>field != :param</code></li>
 <li><code>field &gt; :param</code> / <code>&gt;=</code> / <code>&lt;</code> / <code>&lt;=</code></li>
 <li><code>field BETWEEN :min AND :max</code></li>
-<li><code>field IN :param</code></li>
-<li><code>field NOT IN :param</code></li>
-<li><code>field LIKE :param</code></li>
+<li><code>field IN :param</code>, <code>field IN (1, 'a', :param)</code> (a list of literals and parameters)</li>
+<li><code>field NOT IN :param</code> / <code>field NOT IN (...)</code></li>
+<li><code>field LIKE :param</code>, <code>field NOT LIKE :param</code>; <code>field NOT BETWEEN :min AND :max</code></li>
 <li><code>field IS NULL</code> / <code>field IS NOT NULL</code></li>
 <li>Boolean literals: <code>field = true</code> / <code>field = false</code></li>
-<li>Numeric literals: <code>field &gt; 100</code></li>
-<li>String literals: <code>field = 'value'</code></li>
+<li>Numeric literals: <code>field &gt; 100</code>, <code>-2.5</code>, <code>1e3</code>, and with the suffix of Java: <code>7L</code>, <code>0.0d</code>, <code>1.5f</code></li>
+<li>String literals: <code>field = 'value'</code>, with <code>''</code> for a quote inside (<code>'it''s'</code>); a keyword, an operator or a parenthesis inside a literal is text</li>
+<li>The constant of an enum: <code>kind = com.example.Kind.PRIME</code> (the enum is stored by its name, so the part after the last dot is compared)</li>
+<li>A bare constant of an enum: <code>kind = PRIME</code>, <code>kind IN (PRIME, ONE)</code> (only for an enum field that has the constant; a typo or a non-enum field fails when the query runs, the build cannot check it; <code>UPDATE ... SET</code> needs a parameter, a quoted name or the qualified form)</li>
 <li><code>NOT</code> prefix on any condition or parenthesized group: <code>NOT field = :param</code>,
   <code>NOT (cond1 OR cond2)</code></li>
-<li>Parenthesized groups with <code>AND</code>/<code>OR</code> nesting: <code>field1 = :a AND (field2 IS NULL OR field2 = '')</code></li>
+<li>Parenthesized groups with <code>AND</code>/<code>OR</code> nesting: <code>field1 = :a AND (field2 IS NULL OR field2 = '')</code>; <code>AND</code> binds stronger than <code>OR</code>
+  (<code>a OR b AND c</code> is <code>a OR (b AND c)</code>); keywords are case-insensitive</li>
 </ul>
+<p><code>SELECT field</code> with ONE field answers the values of that field when the method returns them: <code>List&lt;String&gt;</code>, <code>Optional&lt;Integer&gt;</code>, <code>Stream&lt;Long&gt;</code>, <code>Page&lt;String&gt;</code> or a single
+<code>String</code> (the value is converted to the declared type). On a method that returns the entity, the entity is returned with only that field filled. Several fields need a record
+(<code>GROUP BY</code>).</p>
 <p>Not supported: JOINs, subqueries (documented explicitly in <code>JdqlParser.java:33</code>).</p>
 <p>Aggregate/grouping support (<code>JdqlQuery.java:25-33</code>, <code>JdqlMethodBridge.java:443-620</code>):
 <code>SELECT COUNT(this)</code>, <code>SUM(field)</code>, <code>AVG(field)</code>, <code>MIN(field)</code>, <code>MAX(field)</code> are
@@ -2861,6 +3152,106 @@ dynamic <code>Sort</code>/<code>Order</code>/<code>Limit</code>/<code>PageReques
 <p><code>@Delete</code> with <code>@By</code> parameters loads matching entities and deletes them one by one via
 <code>morphium.delete(entity)</code> (<code>FindMethodBridge.java:251-254</code>) — unlike derived
 <code>deleteBy*</code> methods, which use a bulk <code>query.delete()</code>.</p>
+<p>Every parameter is bound as an equality, so the Jakarta Data 1.1 ways to say something else are refused instead of being run as an equality: a parameter with
+<code>@Is</code> (<code>@Is(AtLeast.class) int min</code> would become <code>price = min</code>), a parameter of a <code>jakarta.data.constraint</code> type or a <code>Restriction</code>, and a method with <code>@First</code>
+(also on <code>@Query</code>). The Quarkus build fails with a message that names the method; the Spring repository fails when its proxy is created. Use a derived query
+(<code>findByPriceGreaterThan</code>) or <code>@Query</code> instead. The check works on the names, so it needs no 1.1 API; support for these features is MOR-020.</p>
+<h2 id="repositories-without-a-primary-entity-and-lifecycle-methods">Repositories without a primary entity, and lifecycle methods<a class="headerlink" href="#repositories-without-a-primary-entity-and-lifecycle-methods" title="Permanent link">&para;</a></h2>
+<p>A repository does not have to extend <code>BasicRepository</code> or <code>CrudRepository</code>. A <code>@Repository</code> interface that extends nothing and declares <code>@Insert</code>, <code>@Save</code>, <code>@Update</code>, <code>@Delete</code> and query methods works too:</p>
+<div class="language-java highlight"><pre><span></span><code><span id="__span-6-1"><a id="__codelineno-6-1" name="__codelineno-6-1" href="#__codelineno-6-1"></a><span class="nd">@Repository</span>
+</span><span id="__span-6-2"><a id="__codelineno-6-2" name="__codelineno-6-2" href="#__codelineno-6-2"></a><span class="kd">public</span><span class="w"> </span><span class="kd">interface</span> <span class="nc">Library</span><span class="w"> </span><span class="p">{</span>
+</span><span id="__span-6-3"><a id="__codelineno-6-3" name="__codelineno-6-3" href="#__codelineno-6-3"></a><span class="w">    </span><span class="nd">@Insert</span><span class="w"> </span><span class="n">Book</span><span class="w"> </span><span class="nf">add</span><span class="p">(</span><span class="n">Book</span><span class="w"> </span><span class="n">book</span><span class="p">);</span>
+</span><span id="__span-6-4"><a id="__codelineno-6-4" name="__codelineno-6-4" href="#__codelineno-6-4"></a><span class="w">    </span><span class="nd">@Insert</span><span class="w"> </span><span class="n">Book</span><span class="o">[]</span><span class="w"> </span><span class="nf">addAll</span><span class="p">(</span><span class="n">Book</span><span class="p">...</span><span class="w"> </span><span class="n">books</span><span class="p">);</span>
+</span><span id="__span-6-5"><a id="__codelineno-6-5" name="__codelineno-6-5" href="#__codelineno-6-5"></a><span class="w">    </span><span class="nd">@Update</span><span class="w"> </span><span class="kt">boolean</span><span class="w"> </span><span class="nf">change</span><span class="p">(</span><span class="n">List</span><span class="o">&lt;</span><span class="n">Book</span><span class="o">&gt;</span><span class="w"> </span><span class="n">books</span><span class="p">);</span>
+</span><span id="__span-6-6"><a id="__codelineno-6-6" name="__codelineno-6-6" href="#__codelineno-6-6"></a><span class="w">    </span><span class="nd">@Delete</span><span class="w"> </span><span class="kt">void</span><span class="w"> </span><span class="nf">remove</span><span class="p">(</span><span class="n">Book</span><span class="w"> </span><span class="n">book</span><span class="p">);</span>
+</span><span id="__span-6-7"><a id="__codelineno-6-7" name="__codelineno-6-7" href="#__codelineno-6-7"></a><span class="w">    </span><span class="kt">long</span><span class="w"> </span><span class="nf">countByAuthor</span><span class="p">(</span><span class="n">String</span><span class="w"> </span><span class="n">author</span><span class="p">);</span>
+</span><span id="__span-6-8"><a id="__codelineno-6-8" name="__codelineno-6-8" href="#__codelineno-6-8"></a><span class="w">    </span><span class="nd">@Query</span><span class="p">(</span><span class="s">"DELETE FROM Review WHERE bookId = ?1"</span><span class="p">)</span><span class="w"> </span><span class="kt">long</span><span class="w"> </span><span class="nf">removeReviews</span><span class="p">(</span><span class="n">String</span><span class="w"> </span><span class="n">bookId</span><span class="p">);</span>
+</span><span id="__span-6-9"><a id="__codelineno-6-9" name="__codelineno-6-9" href="#__codelineno-6-9"></a><span class="p">}</span>
+</span></code></pre></div>
+<ul>
+<li><strong>Lifecycle methods</strong> (<code>@Insert</code>, <code>@Save</code>, <code>@Update</code>, and a <code>@Delete</code> whose parameter is an entity) have any name. The parameter is one entity, a collection, or an array or varargs. The result is nothing, the entity (for one entity), a list or an array of entities, or for <code>@Update</code> and <code>@Delete</code> a <code>boolean</code>, <code>int</code> or <code>long</code> (the number of entities given, as <code>Morphium.delete()</code> does not tell whether a document was there). A result the method cannot give fails the build (Quarkus) or the creation of the repository (Spring).</li>
+<li><strong>The primary entity</strong> of such a repository is the entity of its lifecycle methods, if they all use the same one. With several entities there is none.</li>
+<li><strong>Every method works on one entity:</strong> a lifecycle method on the entity of its parameter, a JDQL statement on the entity it names (<code>DELETE FROM Review</code>, <code>UPDATE Book SET ...</code>), a query or find method on the entity it returns; otherwise on the primary entity. A method that names no entity, in a repository without a primary entity, fails the build or the creation of the repository. A <code>DELETE</code> or <code>UPDATE</code> that names an entity that is none of the repository fails too; the name after <code>FROM</code> of a <code>SELECT</code> is still ignored if it is unknown.</li>
+</ul>
+<h2 id="update-and-optimistic-locking"><code>@Update</code> and optimistic locking<a class="headerlink" href="#update-and-optimistic-locking" title="Permanent link">&para;</a></h2>
+<p><code>@Update</code> replaces an entity that exists. If no entity with that id exists, or its <code>@Version</code> is not the one of the entity you pass,
+the call fails with <code>jakarta.data.exceptions.OptimisticLockingFailureException</code> and nothing is written.</p>
+<ul>
+<li>With a <code>@Version</code> field the check is atomic: the id and the version are matched by the store itself, there is no extra lookup.</li>
+<li>Without a version only the id can be matched. Morphium looks the id up first (<code>findById</code>), which is not atomic: an entity that is deleted
+  between the lookup and the store is inserted again. Give the entity a <code>@Version</code> where that matters.</li>
+<li><code>updateAll</code> rejects the whole list when an entity without a version is missing. A stale version is found by the store, so the entities
+  stored before it stay updated.</li>
+</ul>
+<h2 id="atomic-updates-and-find-and-modify-atomicupdate-morphium-extension-not-portable">Atomic updates and find-and-modify: <code>@AtomicUpdate</code> (Morphium extension, not portable)<a class="headerlink" href="#atomic-updates-and-find-and-modify-atomicupdate-morphium-extension-not-portable" title="Permanent link">&para;</a></h2>
+<p>The Jakarta Data specification has no upsert and no find-and-modify. <code>@AtomicUpdate</code> is a Morphium-specific annotation for exactly that, with structured
+assignments instead of a JSON string. Code that uses it does not run on another Jakarta Data provider.</p>
+<div class="language-java highlight"><pre><span></span><code><span id="__span-7-1"><a id="__codelineno-7-1" name="__codelineno-7-1" href="#__codelineno-7-1"></a><span class="nd">@Repository</span>
+</span><span id="__span-7-2"><a id="__codelineno-7-2" name="__codelineno-7-2" href="#__codelineno-7-2"></a><span class="kd">public</span><span class="w"> </span><span class="kd">interface</span> <span class="nc">Leases</span><span class="w"> </span><span class="kd">extends</span><span class="w"> </span><span class="n">BasicRepository</span><span class="o">&lt;</span><span class="n">Lease</span><span class="p">,</span><span class="w"> </span><span class="n">String</span><span class="o">&gt;</span><span class="w"> </span><span class="p">{</span>
+</span><span id="__span-7-3"><a id="__codelineno-7-3" name="__codelineno-7-3" href="#__codelineno-7-3"></a>
+</span><span id="__span-7-4"><a id="__codelineno-7-4" name="__codelineno-7-4" href="#__codelineno-7-4"></a><span class="w">    </span><span class="nd">@AtomicUpdate</span><span class="p">(</span><span class="n">where</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="s">"id = :id AND (expiresAt &lt; :now OR owner = :owner)"</span><span class="p">,</span>
+</span><span id="__span-7-5"><a id="__codelineno-7-5" name="__codelineno-7-5" href="#__codelineno-7-5"></a><span class="w">                  </span><span class="n">set</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="p">{</span><span class="nd">@Assign</span><span class="p">(</span><span class="n">field</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="s">"owner"</span><span class="p">,</span><span class="w"> </span><span class="n">param</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="s">"owner"</span><span class="p">),</span><span class="w"> </span><span class="nd">@Assign</span><span class="p">(</span><span class="n">field</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="s">"expiresAt"</span><span class="p">,</span><span class="w"> </span><span class="n">param</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="s">"until"</span><span class="p">)},</span>
+</span><span id="__span-7-6"><a id="__codelineno-7-6" name="__codelineno-7-6" href="#__codelineno-7-6"></a><span class="w">                  </span><span class="n">setOnInsert</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="nd">@Assign</span><span class="p">(</span><span class="n">field</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="s">"createdBy"</span><span class="p">,</span><span class="w"> </span><span class="n">param</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="s">"owner"</span><span class="p">),</span>
+</span><span id="__span-7-7"><a id="__codelineno-7-7" name="__codelineno-7-7" href="#__codelineno-7-7"></a><span class="w">                  </span><span class="n">inc</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="nd">@Assign</span><span class="p">(</span><span class="n">field</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="s">"fencingToken"</span><span class="p">,</span><span class="w"> </span><span class="n">value</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="s">"1"</span><span class="p">),</span>
+</span><span id="__span-7-8"><a id="__codelineno-7-8" name="__codelineno-7-8" href="#__codelineno-7-8"></a><span class="w">                  </span><span class="n">upsert</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="kc">true</span><span class="p">)</span>
+</span><span id="__span-7-9"><a id="__codelineno-7-9" name="__codelineno-7-9" href="#__codelineno-7-9"></a><span class="w">    </span><span class="n">Optional</span><span class="o">&lt;</span><span class="n">Lease</span><span class="o">&gt;</span><span class="w"> </span><span class="nf">tryAcquire</span><span class="p">(</span><span class="nd">@Param</span><span class="p">(</span><span class="s">"id"</span><span class="p">)</span><span class="w"> </span><span class="n">String</span><span class="w"> </span><span class="n">id</span><span class="p">,</span><span class="w"> </span><span class="nd">@Param</span><span class="p">(</span><span class="s">"owner"</span><span class="p">)</span><span class="w"> </span><span class="n">String</span><span class="w"> </span><span class="n">owner</span><span class="p">,</span><span class="w"> </span><span class="nd">@Param</span><span class="p">(</span><span class="s">"now"</span><span class="p">)</span><span class="w"> </span><span class="n">Date</span><span class="w"> </span><span class="n">now</span><span class="p">,</span><span class="w"> </span><span class="nd">@Param</span><span class="p">(</span><span class="s">"until"</span><span class="p">)</span><span class="w"> </span><span class="n">Date</span><span class="w"> </span><span class="n">until</span><span class="p">);</span>
+</span><span id="__span-7-10"><a id="__codelineno-7-10" name="__codelineno-7-10" href="#__codelineno-7-10"></a><span class="p">}</span>
+</span></code></pre></div>
+<p>That is one atomic conditional upsert: it acquires a free lease, renews your own, takes over an expired one, and returns an empty <code>Optional</code> if somebody else holds it
+(the insert of the upsert collides with the document that the condition excluded; that is not an exception here).</p>
+<p>The return type chooses the form:</p>
+<table>
+<thead>
+<tr>
+<th>return type</th>
+<th>command</th>
+<th>result</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>void</code>, <code>boolean</code>, <code>int</code>, <code>long</code></td>
+<td><code>update</code></td>
+<td>the number of documents matched or inserted by the upsert (<code>boolean</code>: at least one); a lost conditional upsert is 0 / <code>false</code></td>
+</tr>
+<tr>
+<td>the entity, <code>Optional&lt;Entity&gt;</code></td>
+<td><code>findAndModify</code></td>
+<td>the document as <code>returns</code> says (<code>AFTER</code>, the default, or <code>BEFORE</code>); null / empty if nothing matched, the upsert was lost, or <code>BEFORE</code> was asked for an upsert that inserted</td>
+</tr>
+<tr>
+<td>anything else, collections and streams included</td>
+<td></td>
+<td>fails the build</td>
+</tr>
+</tbody>
+</table>
+<p><code>where</code> is a JDQL condition over named parameters (with or without <code>WHERE</code>); <code>set</code>, <code>setOnInsert</code> and <code>inc</code> are lists of <code>@Assign</code>, each with a <code>field</code> of the entity
+and either the <code>param</code> that holds the value or a literal <code>value</code> (a number, a string in single quotes, <code>TRUE</code>, <code>FALSE</code>). <code>many = true</code> updates every match in the count
+form; an <code>@OrderBy</code> on the method chooses the document in the find-and-modify form. The values go through the update builder (<code>Query.modify()</code>), so field names are
+translated, values are marshalled, <code>@Version</code> is incremented and <code>@LastChange</code> is set.</p>
+<p>The build fails (Quarkus), or the repository cannot be created (Spring), for an unknown field, a parameter that the method does not have, a condition that is not
+valid JDQL (the operands must be parameters or literals), no assignment, <code>setOnInsert</code> without <code>upsert</code>, an increment by something that is not a number, <code>many</code> on the
+find-and-modify form, an <code>@OrderBy</code> on the count form, a <code>Sort</code>, <code>Order</code>, <code>PageRequest</code> or <code>Limit</code> parameter, and every return type not in the table.</p>
+<p>The same operand check now applies to the conditions of <code>DELETE</code> and <code>UPDATE</code> statements in <code>@Query</code>.</p>
+<h3 id="derived-updates-updateby-morphium-extension-not-portable">Derived updates: <code>updateBy...</code> (Morphium extension, not portable)<a class="headerlink" href="#derived-updates-updateby-morphium-extension-not-portable" title="Permanent link">&para;</a></h3>
+<p>The specification has no derived update either (its <code>UPDATE</code> is a statement of <code>@Query</code>). For the common case "set a few fields of the documents that match", the method name
+and the parameters are enough, as in Micronaut Data (MOR-022):</p>
+<div class="language-java highlight"><pre><span></span><code><span id="__span-8-1"><a id="__codelineno-8-1" name="__codelineno-8-1" href="#__codelineno-8-1"></a><span class="nd">@Repository</span>
+</span><span id="__span-8-2"><a id="__codelineno-8-2" name="__codelineno-8-2" href="#__codelineno-8-2"></a><span class="kd">public</span><span class="w"> </span><span class="kd">interface</span> <span class="nc">JobRepository</span><span class="w"> </span><span class="kd">extends</span><span class="w"> </span><span class="n">BasicRepository</span><span class="o">&lt;</span><span class="n">Job</span><span class="p">,</span><span class="w"> </span><span class="n">String</span><span class="o">&gt;</span><span class="w"> </span><span class="p">{</span>
+</span><span id="__span-8-3"><a id="__codelineno-8-3" name="__codelineno-8-3" href="#__codelineno-8-3"></a><span class="w">    </span><span class="kt">long</span><span class="w"> </span><span class="nf">updateByStatus</span><span class="p">(</span><span class="n">String</span><span class="w"> </span><span class="n">status</span><span class="p">,</span><span class="w"> </span><span class="kt">int</span><span class="w"> </span><span class="n">priority</span><span class="p">,</span><span class="w"> </span><span class="n">Instant</span><span class="w"> </span><span class="n">seenAt</span><span class="p">);</span><span class="w">                 </span><span class="c1">// WHERE status = :status, then $set priority and seenAt</span>
+</span><span id="__span-8-4"><a id="__codelineno-8-4" name="__codelineno-8-4" href="#__codelineno-8-4"></a><span class="w">    </span><span class="kt">boolean</span><span class="w"> </span><span class="nf">updateByStatusAndOwner</span><span class="p">(</span><span class="n">String</span><span class="w"> </span><span class="n">status</span><span class="p">,</span><span class="w"> </span><span class="n">String</span><span class="w"> </span><span class="n">owner</span><span class="p">,</span><span class="w"> </span><span class="kt">boolean</span><span class="w"> </span><span class="n">archived</span><span class="p">);</span>
+</span><span id="__span-8-5"><a id="__codelineno-8-5" name="__codelineno-8-5" href="#__codelineno-8-5"></a><span class="w">    </span><span class="n">Optional</span><span class="o">&lt;</span><span class="n">Job</span><span class="o">&gt;</span><span class="w"> </span><span class="nf">updateByIdAndState</span><span class="p">(</span><span class="n">String</span><span class="w"> </span><span class="n">id</span><span class="p">,</span><span class="w"> </span><span class="n">String</span><span class="w"> </span><span class="n">state</span><span class="p">,</span><span class="w"> </span><span class="n">String</span><span class="w"> </span><span class="n">owner</span><span class="p">);</span><span class="w">          </span><span class="c1">// find-and-modify: the document after the update</span>
+</span><span id="__span-8-6"><a id="__codelineno-8-6" name="__codelineno-8-6" href="#__codelineno-8-6"></a><span class="p">}</span>
+</span></code></pre></div>
+<p>The part after <code>updateBy</code> is parsed like the one of a <code>deleteBy</code> method, and its conditions take the first parameters in order. <strong>Every parameter after them is a value to set, and its
+name is the field that it sets</strong> (the name of the parameter with <code>-parameters</code>, or <code>@Param("priority")</code>). One update command with one <code>$set</code> is issued, through the same path as
+<code>@AtomicUpdate</code>: field names are translated, values are marshalled, <code>@Version</code> is incremented and <code>@LastChange</code> is set. The return type chooses the form as for <code>@AtomicUpdate</code>: <code>void</code>,
+<code>boolean</code>, <code>int</code> and <code>long</code> update every matching document and give the count; the entity or an <code>Optional</code> of it changes one document and returns it as it is after the update.
+The conditions may be equality, comparisons, <code>Between</code>, <code>In</code>, <code>NotIn</code>, <code>Like</code>, <code>Null</code>, <code>NotNull</code>, <code>True</code>, <code>False</code>, combined with <code>And</code> or <code>Or</code>. The build fails (Quarkus), or the repository
+cannot be created (Spring), for a method without a value to set, a value parameter without a usable name, a field that the entity does not have, an <code>OrderBy</code> in the name, and for
+conditions that a JDQL <code>WHERE</code> cannot say (<code>StartsWith</code>, <code>IgnoreCase</code>, ...); use <code>@AtomicUpdate</code> or <code>@Query("UPDATE ...")</code> for those. The plain <code>update</code> is the lifecycle method of
+Jakarta Data and no derived update.</p>
 <h2 id="pagination">Pagination<a class="headerlink" href="#pagination" title="Permanent link">&para;</a></h2>
 <p>Three types cover pagination: <code>jakarta.data.page.Page&lt;T&gt;</code>,
 <code>jakarta.data.page.CursoredPage&lt;T&gt;</code>, and <code>jakarta.data.page.PageRequest</code>.</p>
@@ -2875,16 +3266,16 @@ dynamic <code>Sort</code>/<code>Order</code>/<code>Limit</code>/<code>PageReques
   sort-key values and fetches one extra row to determine <code>hasNext</code>/<code>hasPrevious</code>
   (<code>AbstractMorphiumRepository.java:102-153</code>, <code>CursorHelper.java</code>).</li>
 </ul>
-<div class="language-java highlight"><pre><span></span><code><span id="__span-6-1"><a id="__codelineno-6-1" name="__codelineno-6-1" href="#__codelineno-6-1"></a><span class="c1">// Offset pagination</span>
-</span><span id="__span-6-2"><a id="__codelineno-6-2" name="__codelineno-6-2" href="#__codelineno-6-2"></a><span class="n">PageRequest</span><span class="w"> </span><span class="n">request</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="n">PageRequest</span><span class="p">.</span><span class="na">ofPage</span><span class="p">(</span><span class="mi">1</span><span class="p">,</span><span class="w"> </span><span class="mi">20</span><span class="p">,</span><span class="w"> </span><span class="kc">true</span><span class="p">);</span>
-</span><span id="__span-6-3"><a id="__codelineno-6-3" name="__codelineno-6-3" href="#__codelineno-6-3"></a><span class="n">Page</span><span class="o">&lt;</span><span class="n">Product</span><span class="o">&gt;</span><span class="w"> </span><span class="n">page</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="n">productRepository</span><span class="p">.</span><span class="na">findAll</span><span class="p">(</span><span class="n">request</span><span class="p">,</span><span class="w"> </span><span class="n">Order</span><span class="p">.</span><span class="na">by</span><span class="p">(</span><span class="n">Sort</span><span class="p">.</span><span class="na">asc</span><span class="p">(</span><span class="s">"name"</span><span class="p">)));</span>
-</span><span id="__span-6-4"><a id="__codelineno-6-4" name="__codelineno-6-4" href="#__codelineno-6-4"></a><span class="kt">long</span><span class="w"> </span><span class="n">total</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="n">page</span><span class="p">.</span><span class="na">totalElements</span><span class="p">();</span>
-</span><span id="__span-6-5"><a id="__codelineno-6-5" name="__codelineno-6-5" href="#__codelineno-6-5"></a><span class="n">Page</span><span class="o">&lt;</span><span class="n">Product</span><span class="o">&gt;</span><span class="w"> </span><span class="n">next</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="n">productRepository</span><span class="p">.</span><span class="na">findAll</span><span class="p">(</span><span class="n">page</span><span class="p">.</span><span class="na">nextPageRequest</span><span class="p">(),</span><span class="w"> </span><span class="n">Order</span><span class="p">.</span><span class="na">by</span><span class="p">(</span><span class="n">Sort</span><span class="p">.</span><span class="na">asc</span><span class="p">(</span><span class="s">"name"</span><span class="p">)));</span>
-</span><span id="__span-6-6"><a id="__codelineno-6-6" name="__codelineno-6-6" href="#__codelineno-6-6"></a>
-</span><span id="__span-6-7"><a id="__codelineno-6-7" name="__codelineno-6-7" href="#__codelineno-6-7"></a><span class="c1">// Cursor pagination via @Find + PageRequest parameter</span>
-</span><span id="__span-6-8"><a id="__codelineno-6-8" name="__codelineno-6-8" href="#__codelineno-6-8"></a><span class="nd">@Find</span>
-</span><span id="__span-6-9"><a id="__codelineno-6-9" name="__codelineno-6-9" href="#__codelineno-6-9"></a><span class="nd">@OrderBy</span><span class="p">(</span><span class="s">"createdAt"</span><span class="p">)</span>
-</span><span id="__span-6-10"><a id="__codelineno-6-10" name="__codelineno-6-10" href="#__codelineno-6-10"></a><span class="n">CursoredPage</span><span class="o">&lt;</span><span class="n">Product</span><span class="o">&gt;</span><span class="w"> </span><span class="nf">allOrderedByCreation</span><span class="p">(</span><span class="n">PageRequest</span><span class="w"> </span><span class="n">pageRequest</span><span class="p">);</span>
+<div class="language-java highlight"><pre><span></span><code><span id="__span-9-1"><a id="__codelineno-9-1" name="__codelineno-9-1" href="#__codelineno-9-1"></a><span class="c1">// Offset pagination</span>
+</span><span id="__span-9-2"><a id="__codelineno-9-2" name="__codelineno-9-2" href="#__codelineno-9-2"></a><span class="n">PageRequest</span><span class="w"> </span><span class="n">request</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="n">PageRequest</span><span class="p">.</span><span class="na">ofPage</span><span class="p">(</span><span class="mi">1</span><span class="p">,</span><span class="w"> </span><span class="mi">20</span><span class="p">,</span><span class="w"> </span><span class="kc">true</span><span class="p">);</span>
+</span><span id="__span-9-3"><a id="__codelineno-9-3" name="__codelineno-9-3" href="#__codelineno-9-3"></a><span class="n">Page</span><span class="o">&lt;</span><span class="n">Product</span><span class="o">&gt;</span><span class="w"> </span><span class="n">page</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="n">productRepository</span><span class="p">.</span><span class="na">findAll</span><span class="p">(</span><span class="n">request</span><span class="p">,</span><span class="w"> </span><span class="n">Order</span><span class="p">.</span><span class="na">by</span><span class="p">(</span><span class="n">Sort</span><span class="p">.</span><span class="na">asc</span><span class="p">(</span><span class="s">"name"</span><span class="p">)));</span>
+</span><span id="__span-9-4"><a id="__codelineno-9-4" name="__codelineno-9-4" href="#__codelineno-9-4"></a><span class="kt">long</span><span class="w"> </span><span class="n">total</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="n">page</span><span class="p">.</span><span class="na">totalElements</span><span class="p">();</span>
+</span><span id="__span-9-5"><a id="__codelineno-9-5" name="__codelineno-9-5" href="#__codelineno-9-5"></a><span class="n">Page</span><span class="o">&lt;</span><span class="n">Product</span><span class="o">&gt;</span><span class="w"> </span><span class="n">next</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="n">productRepository</span><span class="p">.</span><span class="na">findAll</span><span class="p">(</span><span class="n">page</span><span class="p">.</span><span class="na">nextPageRequest</span><span class="p">(),</span><span class="w"> </span><span class="n">Order</span><span class="p">.</span><span class="na">by</span><span class="p">(</span><span class="n">Sort</span><span class="p">.</span><span class="na">asc</span><span class="p">(</span><span class="s">"name"</span><span class="p">)));</span>
+</span><span id="__span-9-6"><a id="__codelineno-9-6" name="__codelineno-9-6" href="#__codelineno-9-6"></a>
+</span><span id="__span-9-7"><a id="__codelineno-9-7" name="__codelineno-9-7" href="#__codelineno-9-7"></a><span class="c1">// Cursor pagination via @Find + PageRequest parameter</span>
+</span><span id="__span-9-8"><a id="__codelineno-9-8" name="__codelineno-9-8" href="#__codelineno-9-8"></a><span class="nd">@Find</span>
+</span><span id="__span-9-9"><a id="__codelineno-9-9" name="__codelineno-9-9" href="#__codelineno-9-9"></a><span class="nd">@OrderBy</span><span class="p">(</span><span class="s">"createdAt"</span><span class="p">)</span>
+</span><span id="__span-9-10"><a id="__codelineno-9-10" name="__codelineno-9-10" href="#__codelineno-9-10"></a><span class="n">CursoredPage</span><span class="o">&lt;</span><span class="n">Product</span><span class="o">&gt;</span><span class="w"> </span><span class="nf">allOrderedByCreation</span><span class="p">(</span><span class="n">PageRequest</span><span class="w"> </span><span class="n">pageRequest</span><span class="p">);</span>
 </span></code></pre></div>
 <div class="admonition note">
 <p class="admonition-title">When to prefer cursor pagination over offset pagination</p>
@@ -2912,15 +3303,15 @@ large; keep <code>Page&lt;T&gt;</code> for small, mostly-static datasets or when
 <li><code>OrderBy&lt;Field&gt;[Asc|Desc]</code> suffix on derived query method names, e.g.
   <code>findByStatusOrderByCreatedAtDesc</code> (<code>MethodNameParser.java:103-132</code>).</li>
 </ul>
-<div class="language-java highlight"><pre><span></span><code><span id="__span-7-1"><a id="__codelineno-7-1" name="__codelineno-7-1" href="#__codelineno-7-1"></a><span class="nd">@Find</span>
-</span><span id="__span-7-2"><a id="__codelineno-7-2" name="__codelineno-7-2" href="#__codelineno-7-2"></a><span class="nd">@OrderBy</span><span class="p">(</span><span class="n">value</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="s">"price"</span><span class="p">,</span><span class="w"> </span><span class="n">descending</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="kc">true</span><span class="p">)</span>
-</span><span id="__span-7-3"><a id="__codelineno-7-3" name="__codelineno-7-3" href="#__codelineno-7-3"></a><span class="n">List</span><span class="o">&lt;</span><span class="n">Product</span><span class="o">&gt;</span><span class="w"> </span><span class="nf">allSortedByPriceDesc</span><span class="p">();</span>
-</span><span id="__span-7-4"><a id="__codelineno-7-4" name="__codelineno-7-4" href="#__codelineno-7-4"></a>
-</span><span id="__span-7-5"><a id="__codelineno-7-5" name="__codelineno-7-5" href="#__codelineno-7-5"></a><span class="c1">// Dynamic sort parameter</span>
-</span><span id="__span-7-6"><a id="__codelineno-7-6" name="__codelineno-7-6" href="#__codelineno-7-6"></a><span class="n">List</span><span class="o">&lt;</span><span class="n">Product</span><span class="o">&gt;</span><span class="w"> </span><span class="n">found</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="n">productRepository</span><span class="p">.</span><span class="na">query</span><span class="p">()</span>
-</span><span id="__span-7-7"><a id="__codelineno-7-7" name="__codelineno-7-7" href="#__codelineno-7-7"></a><span class="w">    </span><span class="p">.</span><span class="na">f</span><span class="p">(</span><span class="s">"category"</span><span class="p">).</span><span class="na">eq</span><span class="p">(</span><span class="s">"electronics"</span><span class="p">)</span>
-</span><span id="__span-7-8"><a id="__codelineno-7-8" name="__codelineno-7-8" href="#__codelineno-7-8"></a><span class="w">    </span><span class="p">.</span><span class="na">sort</span><span class="p">(</span><span class="n">Map</span><span class="p">.</span><span class="na">of</span><span class="p">(</span><span class="s">"price"</span><span class="p">,</span><span class="w"> </span><span class="mi">1</span><span class="p">))</span>
-</span><span id="__span-7-9"><a id="__codelineno-7-9" name="__codelineno-7-9" href="#__codelineno-7-9"></a><span class="w">    </span><span class="p">.</span><span class="na">asList</span><span class="p">();</span>
+<div class="language-java highlight"><pre><span></span><code><span id="__span-10-1"><a id="__codelineno-10-1" name="__codelineno-10-1" href="#__codelineno-10-1"></a><span class="nd">@Find</span>
+</span><span id="__span-10-2"><a id="__codelineno-10-2" name="__codelineno-10-2" href="#__codelineno-10-2"></a><span class="nd">@OrderBy</span><span class="p">(</span><span class="n">value</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="s">"price"</span><span class="p">,</span><span class="w"> </span><span class="n">descending</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="kc">true</span><span class="p">)</span>
+</span><span id="__span-10-3"><a id="__codelineno-10-3" name="__codelineno-10-3" href="#__codelineno-10-3"></a><span class="n">List</span><span class="o">&lt;</span><span class="n">Product</span><span class="o">&gt;</span><span class="w"> </span><span class="nf">allSortedByPriceDesc</span><span class="p">();</span>
+</span><span id="__span-10-4"><a id="__codelineno-10-4" name="__codelineno-10-4" href="#__codelineno-10-4"></a>
+</span><span id="__span-10-5"><a id="__codelineno-10-5" name="__codelineno-10-5" href="#__codelineno-10-5"></a><span class="c1">// Dynamic sort parameter</span>
+</span><span id="__span-10-6"><a id="__codelineno-10-6" name="__codelineno-10-6" href="#__codelineno-10-6"></a><span class="n">List</span><span class="o">&lt;</span><span class="n">Product</span><span class="o">&gt;</span><span class="w"> </span><span class="n">found</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="n">productRepository</span><span class="p">.</span><span class="na">query</span><span class="p">()</span>
+</span><span id="__span-10-7"><a id="__codelineno-10-7" name="__codelineno-10-7" href="#__codelineno-10-7"></a><span class="w">    </span><span class="p">.</span><span class="na">f</span><span class="p">(</span><span class="s">"category"</span><span class="p">).</span><span class="na">eq</span><span class="p">(</span><span class="s">"electronics"</span><span class="p">)</span>
+</span><span id="__span-10-8"><a id="__codelineno-10-8" name="__codelineno-10-8" href="#__codelineno-10-8"></a><span class="w">    </span><span class="p">.</span><span class="na">sort</span><span class="p">(</span><span class="n">Map</span><span class="p">.</span><span class="na">of</span><span class="p">(</span><span class="s">"price"</span><span class="p">,</span><span class="w"> </span><span class="mi">1</span><span class="p">))</span>
+</span><span id="__span-10-9"><a id="__codelineno-10-9" name="__codelineno-10-9" href="#__codelineno-10-9"></a><span class="w">    </span><span class="p">.</span><span class="na">asList</span><span class="p">();</span>
 </span></code></pre></div>
 <h2 id="return-types">Return Types<a class="headerlink" href="#return-types" title="Permanent link">&para;</a></h2>
 <p><code>QueryResultHelper</code> enforces Jakarta Data's single-result semantics for the two
@@ -3011,121 +3402,121 @@ by hand, without any bytecode generation or dynamic proxy. <code>MorphiumReposit
 <code>CrudRepository</code> which extends <code>BasicRepository</code>, so a full implementation covers all
 three interfaces' methods; every one of them delegates directly to a <code>doXxx()</code> method
 already provided by <code>AbstractMorphiumRepository</code>:</p>
-<div class="language-java highlight"><pre><span></span><code><span id="__span-8-1"><a id="__codelineno-8-1" name="__codelineno-8-1" href="#__codelineno-8-1"></a><span class="kn">import</span><span class="w"> </span><span class="nn">de.caluga.morphium.Morphium</span><span class="p">;</span>
-</span><span id="__span-8-2"><a id="__codelineno-8-2" name="__codelineno-8-2" href="#__codelineno-8-2"></a><span class="kn">import</span><span class="w"> </span><span class="nn">de.caluga.morphium.data.AbstractMorphiumRepository</span><span class="p">;</span>
-</span><span id="__span-8-3"><a id="__codelineno-8-3" name="__codelineno-8-3" href="#__codelineno-8-3"></a><span class="kn">import</span><span class="w"> </span><span class="nn">de.caluga.morphium.data.MorphiumRepository</span><span class="p">;</span>
-</span><span id="__span-8-4"><a id="__codelineno-8-4" name="__codelineno-8-4" href="#__codelineno-8-4"></a><span class="kn">import</span><span class="w"> </span><span class="nn">de.caluga.morphium.data.RepositoryMetadata</span><span class="p">;</span>
-</span><span id="__span-8-5"><a id="__codelineno-8-5" name="__codelineno-8-5" href="#__codelineno-8-5"></a><span class="kn">import</span><span class="w"> </span><span class="nn">de.caluga.morphium.driver.MorphiumId</span><span class="p">;</span>
-</span><span id="__span-8-6"><a id="__codelineno-8-6" name="__codelineno-8-6" href="#__codelineno-8-6"></a><span class="kn">import</span><span class="w"> </span><span class="nn">de.caluga.morphium.query.Query</span><span class="p">;</span>
-</span><span id="__span-8-7"><a id="__codelineno-8-7" name="__codelineno-8-7" href="#__codelineno-8-7"></a><span class="kn">import</span><span class="w"> </span><span class="nn">jakarta.data.Order</span><span class="p">;</span>
-</span><span id="__span-8-8"><a id="__codelineno-8-8" name="__codelineno-8-8" href="#__codelineno-8-8"></a><span class="kn">import</span><span class="w"> </span><span class="nn">jakarta.data.page.Page</span><span class="p">;</span>
-</span><span id="__span-8-9"><a id="__codelineno-8-9" name="__codelineno-8-9" href="#__codelineno-8-9"></a><span class="kn">import</span><span class="w"> </span><span class="nn">jakarta.data.page.PageRequest</span><span class="p">;</span>
-</span><span id="__span-8-10"><a id="__codelineno-8-10" name="__codelineno-8-10" href="#__codelineno-8-10"></a>
-</span><span id="__span-8-11"><a id="__codelineno-8-11" name="__codelineno-8-11" href="#__codelineno-8-11"></a><span class="kn">import</span><span class="w"> </span><span class="nn">java.util.List</span><span class="p">;</span>
-</span><span id="__span-8-12"><a id="__codelineno-8-12" name="__codelineno-8-12" href="#__codelineno-8-12"></a><span class="kn">import</span><span class="w"> </span><span class="nn">java.util.Optional</span><span class="p">;</span>
-</span><span id="__span-8-13"><a id="__codelineno-8-13" name="__codelineno-8-13" href="#__codelineno-8-13"></a><span class="kn">import</span><span class="w"> </span><span class="nn">java.util.stream.Stream</span><span class="p">;</span>
-</span><span id="__span-8-14"><a id="__codelineno-8-14" name="__codelineno-8-14" href="#__codelineno-8-14"></a>
-</span><span id="__span-8-15"><a id="__codelineno-8-15" name="__codelineno-8-15" href="#__codelineno-8-15"></a><span class="kd">public</span><span class="w"> </span><span class="kd">class</span> <span class="nc">ProductRepositoryImpl</span>
-</span><span id="__span-8-16"><a id="__codelineno-8-16" name="__codelineno-8-16" href="#__codelineno-8-16"></a><span class="w">        </span><span class="kd">extends</span><span class="w"> </span><span class="n">AbstractMorphiumRepository</span><span class="o">&lt;</span><span class="n">Product</span><span class="p">,</span><span class="w"> </span><span class="n">MorphiumId</span><span class="o">&gt;</span>
-</span><span id="__span-8-17"><a id="__codelineno-8-17" name="__codelineno-8-17" href="#__codelineno-8-17"></a><span class="w">        </span><span class="kd">implements</span><span class="w"> </span><span class="n">MorphiumRepository</span><span class="o">&lt;</span><span class="n">Product</span><span class="p">,</span><span class="w"> </span><span class="n">MorphiumId</span><span class="o">&gt;</span><span class="w"> </span><span class="p">{</span>
-</span><span id="__span-8-18"><a id="__codelineno-8-18" name="__codelineno-8-18" href="#__codelineno-8-18"></a>
-</span><span id="__span-8-19"><a id="__codelineno-8-19" name="__codelineno-8-19" href="#__codelineno-8-19"></a><span class="w">    </span><span class="kd">public</span><span class="w"> </span><span class="nf">ProductRepositoryImpl</span><span class="p">(</span><span class="n">Morphium</span><span class="w"> </span><span class="n">morphium</span><span class="p">)</span><span class="w"> </span><span class="p">{</span>
-</span><span id="__span-8-20"><a id="__codelineno-8-20" name="__codelineno-8-20" href="#__codelineno-8-20"></a><span class="w">        </span><span class="kd">super</span><span class="p">(</span><span class="k">new</span><span class="w"> </span><span class="n">RepositoryMetadata</span><span class="p">(</span><span class="n">Product</span><span class="p">.</span><span class="na">class</span><span class="p">,</span><span class="w"> </span><span class="n">MorphiumId</span><span class="p">.</span><span class="na">class</span><span class="p">,</span><span class="w"> </span><span class="s">"id"</span><span class="p">));</span>
-</span><span id="__span-8-21"><a id="__codelineno-8-21" name="__codelineno-8-21" href="#__codelineno-8-21"></a><span class="w">        </span><span class="n">setMorphium</span><span class="p">(</span><span class="n">morphium</span><span class="p">);</span><span class="w"> </span><span class="c1">// wires the Morphium instance for all doXxx() calls</span>
-</span><span id="__span-8-22"><a id="__codelineno-8-22" name="__codelineno-8-22" href="#__codelineno-8-22"></a><span class="w">    </span><span class="p">}</span>
-</span><span id="__span-8-23"><a id="__codelineno-8-23" name="__codelineno-8-23" href="#__codelineno-8-23"></a>
-</span><span id="__span-8-24"><a id="__codelineno-8-24" name="__codelineno-8-24" href="#__codelineno-8-24"></a><span class="w">    </span><span class="c1">// -- BasicRepository&lt;Product, MorphiumId&gt; --</span>
-</span><span id="__span-8-25"><a id="__codelineno-8-25" name="__codelineno-8-25" href="#__codelineno-8-25"></a>
-</span><span id="__span-8-26"><a id="__codelineno-8-26" name="__codelineno-8-26" href="#__codelineno-8-26"></a><span class="w">    </span><span class="nd">@Override</span>
-</span><span id="__span-8-27"><a id="__codelineno-8-27" name="__codelineno-8-27" href="#__codelineno-8-27"></a><span class="w">    </span><span class="kd">public</span><span class="w"> </span><span class="o">&lt;</span><span class="n">S</span><span class="w"> </span><span class="kd">extends</span><span class="w"> </span><span class="n">Product</span><span class="o">&gt;</span><span class="w"> </span><span class="n">S</span><span class="w"> </span><span class="nf">save</span><span class="p">(</span><span class="n">S</span><span class="w"> </span><span class="n">entity</span><span class="p">)</span><span class="w"> </span><span class="p">{</span>
-</span><span id="__span-8-28"><a id="__codelineno-8-28" name="__codelineno-8-28" href="#__codelineno-8-28"></a><span class="w">        </span><span class="k">return</span><span class="w"> </span><span class="p">(</span><span class="n">S</span><span class="p">)</span><span class="w"> </span><span class="n">doSave</span><span class="p">(</span><span class="n">entity</span><span class="p">);</span>
-</span><span id="__span-8-29"><a id="__codelineno-8-29" name="__codelineno-8-29" href="#__codelineno-8-29"></a><span class="w">    </span><span class="p">}</span>
-</span><span id="__span-8-30"><a id="__codelineno-8-30" name="__codelineno-8-30" href="#__codelineno-8-30"></a>
-</span><span id="__span-8-31"><a id="__codelineno-8-31" name="__codelineno-8-31" href="#__codelineno-8-31"></a><span class="w">    </span><span class="nd">@Override</span>
-</span><span id="__span-8-32"><a id="__codelineno-8-32" name="__codelineno-8-32" href="#__codelineno-8-32"></a><span class="w">    </span><span class="nd">@SuppressWarnings</span><span class="p">(</span><span class="s">"unchecked"</span><span class="p">)</span>
-</span><span id="__span-8-33"><a id="__codelineno-8-33" name="__codelineno-8-33" href="#__codelineno-8-33"></a><span class="w">    </span><span class="kd">public</span><span class="w"> </span><span class="o">&lt;</span><span class="n">S</span><span class="w"> </span><span class="kd">extends</span><span class="w"> </span><span class="n">Product</span><span class="o">&gt;</span><span class="w"> </span><span class="n">List</span><span class="o">&lt;</span><span class="n">S</span><span class="o">&gt;</span><span class="w"> </span><span class="nf">saveAll</span><span class="p">(</span><span class="n">List</span><span class="o">&lt;</span><span class="n">S</span><span class="o">&gt;</span><span class="w"> </span><span class="n">entities</span><span class="p">)</span><span class="w"> </span><span class="p">{</span>
-</span><span id="__span-8-34"><a id="__codelineno-8-34" name="__codelineno-8-34" href="#__codelineno-8-34"></a><span class="w">        </span><span class="k">return</span><span class="w"> </span><span class="p">(</span><span class="n">List</span><span class="o">&lt;</span><span class="n">S</span><span class="o">&gt;</span><span class="p">)</span><span class="w"> </span><span class="p">(</span><span class="n">List</span><span class="o">&lt;?&gt;</span><span class="p">)</span><span class="w"> </span><span class="n">doSaveAll</span><span class="p">(</span><span class="n">entities</span><span class="p">);</span>
-</span><span id="__span-8-35"><a id="__codelineno-8-35" name="__codelineno-8-35" href="#__codelineno-8-35"></a><span class="w">    </span><span class="p">}</span>
-</span><span id="__span-8-36"><a id="__codelineno-8-36" name="__codelineno-8-36" href="#__codelineno-8-36"></a>
-</span><span id="__span-8-37"><a id="__codelineno-8-37" name="__codelineno-8-37" href="#__codelineno-8-37"></a><span class="w">    </span><span class="nd">@Override</span>
-</span><span id="__span-8-38"><a id="__codelineno-8-38" name="__codelineno-8-38" href="#__codelineno-8-38"></a><span class="w">    </span><span class="kd">public</span><span class="w"> </span><span class="n">Optional</span><span class="o">&lt;</span><span class="n">Product</span><span class="o">&gt;</span><span class="w"> </span><span class="nf">findById</span><span class="p">(</span><span class="n">MorphiumId</span><span class="w"> </span><span class="n">id</span><span class="p">)</span><span class="w"> </span><span class="p">{</span>
-</span><span id="__span-8-39"><a id="__codelineno-8-39" name="__codelineno-8-39" href="#__codelineno-8-39"></a><span class="w">        </span><span class="k">return</span><span class="w"> </span><span class="n">doFindById</span><span class="p">(</span><span class="n">id</span><span class="p">);</span>
-</span><span id="__span-8-40"><a id="__codelineno-8-40" name="__codelineno-8-40" href="#__codelineno-8-40"></a><span class="w">    </span><span class="p">}</span>
-</span><span id="__span-8-41"><a id="__codelineno-8-41" name="__codelineno-8-41" href="#__codelineno-8-41"></a>
-</span><span id="__span-8-42"><a id="__codelineno-8-42" name="__codelineno-8-42" href="#__codelineno-8-42"></a><span class="w">    </span><span class="nd">@Override</span>
-</span><span id="__span-8-43"><a id="__codelineno-8-43" name="__codelineno-8-43" href="#__codelineno-8-43"></a><span class="w">    </span><span class="kd">public</span><span class="w"> </span><span class="n">Stream</span><span class="o">&lt;</span><span class="n">Product</span><span class="o">&gt;</span><span class="w"> </span><span class="nf">findAll</span><span class="p">()</span><span class="w"> </span><span class="p">{</span>
-</span><span id="__span-8-44"><a id="__codelineno-8-44" name="__codelineno-8-44" href="#__codelineno-8-44"></a><span class="w">        </span><span class="k">return</span><span class="w"> </span><span class="n">doFindAll</span><span class="p">();</span>
-</span><span id="__span-8-45"><a id="__codelineno-8-45" name="__codelineno-8-45" href="#__codelineno-8-45"></a><span class="w">    </span><span class="p">}</span>
-</span><span id="__span-8-46"><a id="__codelineno-8-46" name="__codelineno-8-46" href="#__codelineno-8-46"></a>
-</span><span id="__span-8-47"><a id="__codelineno-8-47" name="__codelineno-8-47" href="#__codelineno-8-47"></a><span class="w">    </span><span class="nd">@Override</span>
-</span><span id="__span-8-48"><a id="__codelineno-8-48" name="__codelineno-8-48" href="#__codelineno-8-48"></a><span class="w">    </span><span class="kd">public</span><span class="w"> </span><span class="n">Page</span><span class="o">&lt;</span><span class="n">Product</span><span class="o">&gt;</span><span class="w"> </span><span class="nf">findAll</span><span class="p">(</span><span class="n">PageRequest</span><span class="w"> </span><span class="n">pageRequest</span><span class="p">,</span><span class="w"> </span><span class="n">Order</span><span class="o">&lt;</span><span class="n">Product</span><span class="o">&gt;</span><span class="w"> </span><span class="n">sortBy</span><span class="p">)</span><span class="w"> </span><span class="p">{</span>
-</span><span id="__span-8-49"><a id="__codelineno-8-49" name="__codelineno-8-49" href="#__codelineno-8-49"></a><span class="w">        </span><span class="k">return</span><span class="w"> </span><span class="n">doFindAllPaged</span><span class="p">(</span><span class="n">pageRequest</span><span class="p">,</span><span class="w"> </span><span class="n">sortBy</span><span class="p">);</span>
-</span><span id="__span-8-50"><a id="__codelineno-8-50" name="__codelineno-8-50" href="#__codelineno-8-50"></a><span class="w">    </span><span class="p">}</span>
-</span><span id="__span-8-51"><a id="__codelineno-8-51" name="__codelineno-8-51" href="#__codelineno-8-51"></a>
-</span><span id="__span-8-52"><a id="__codelineno-8-52" name="__codelineno-8-52" href="#__codelineno-8-52"></a><span class="w">    </span><span class="nd">@Override</span>
-</span><span id="__span-8-53"><a id="__codelineno-8-53" name="__codelineno-8-53" href="#__codelineno-8-53"></a><span class="w">    </span><span class="kd">public</span><span class="w"> </span><span class="kt">void</span><span class="w"> </span><span class="nf">deleteById</span><span class="p">(</span><span class="n">MorphiumId</span><span class="w"> </span><span class="n">id</span><span class="p">)</span><span class="w"> </span><span class="p">{</span>
-</span><span id="__span-8-54"><a id="__codelineno-8-54" name="__codelineno-8-54" href="#__codelineno-8-54"></a><span class="w">        </span><span class="n">doDeleteById</span><span class="p">(</span><span class="n">id</span><span class="p">);</span>
-</span><span id="__span-8-55"><a id="__codelineno-8-55" name="__codelineno-8-55" href="#__codelineno-8-55"></a><span class="w">    </span><span class="p">}</span>
-</span><span id="__span-8-56"><a id="__codelineno-8-56" name="__codelineno-8-56" href="#__codelineno-8-56"></a>
-</span><span id="__span-8-57"><a id="__codelineno-8-57" name="__codelineno-8-57" href="#__codelineno-8-57"></a><span class="w">    </span><span class="nd">@Override</span>
-</span><span id="__span-8-58"><a id="__codelineno-8-58" name="__codelineno-8-58" href="#__codelineno-8-58"></a><span class="w">    </span><span class="kd">public</span><span class="w"> </span><span class="kt">void</span><span class="w"> </span><span class="nf">delete</span><span class="p">(</span><span class="n">Product</span><span class="w"> </span><span class="n">entity</span><span class="p">)</span><span class="w"> </span><span class="p">{</span>
-</span><span id="__span-8-59"><a id="__codelineno-8-59" name="__codelineno-8-59" href="#__codelineno-8-59"></a><span class="w">        </span><span class="n">doDelete</span><span class="p">(</span><span class="n">entity</span><span class="p">);</span>
-</span><span id="__span-8-60"><a id="__codelineno-8-60" name="__codelineno-8-60" href="#__codelineno-8-60"></a><span class="w">    </span><span class="p">}</span>
-</span><span id="__span-8-61"><a id="__codelineno-8-61" name="__codelineno-8-61" href="#__codelineno-8-61"></a>
-</span><span id="__span-8-62"><a id="__codelineno-8-62" name="__codelineno-8-62" href="#__codelineno-8-62"></a><span class="w">    </span><span class="nd">@Override</span>
-</span><span id="__span-8-63"><a id="__codelineno-8-63" name="__codelineno-8-63" href="#__codelineno-8-63"></a><span class="w">    </span><span class="kd">public</span><span class="w"> </span><span class="kt">void</span><span class="w"> </span><span class="nf">deleteAll</span><span class="p">(</span><span class="n">List</span><span class="o">&lt;?</span><span class="w"> </span><span class="kd">extends</span><span class="w"> </span><span class="n">Product</span><span class="o">&gt;</span><span class="w"> </span><span class="n">entities</span><span class="p">)</span><span class="w"> </span><span class="p">{</span>
-</span><span id="__span-8-64"><a id="__codelineno-8-64" name="__codelineno-8-64" href="#__codelineno-8-64"></a><span class="w">        </span><span class="n">doDeleteAll</span><span class="p">(</span><span class="n">entities</span><span class="p">);</span>
-</span><span id="__span-8-65"><a id="__codelineno-8-65" name="__codelineno-8-65" href="#__codelineno-8-65"></a><span class="w">    </span><span class="p">}</span>
-</span><span id="__span-8-66"><a id="__codelineno-8-66" name="__codelineno-8-66" href="#__codelineno-8-66"></a>
-</span><span id="__span-8-67"><a id="__codelineno-8-67" name="__codelineno-8-67" href="#__codelineno-8-67"></a><span class="w">    </span><span class="c1">// -- CrudRepository&lt;Product, MorphiumId&gt; --</span>
-</span><span id="__span-8-68"><a id="__codelineno-8-68" name="__codelineno-8-68" href="#__codelineno-8-68"></a>
-</span><span id="__span-8-69"><a id="__codelineno-8-69" name="__codelineno-8-69" href="#__codelineno-8-69"></a><span class="w">    </span><span class="nd">@Override</span>
-</span><span id="__span-8-70"><a id="__codelineno-8-70" name="__codelineno-8-70" href="#__codelineno-8-70"></a><span class="w">    </span><span class="kd">public</span><span class="w"> </span><span class="o">&lt;</span><span class="n">S</span><span class="w"> </span><span class="kd">extends</span><span class="w"> </span><span class="n">Product</span><span class="o">&gt;</span><span class="w"> </span><span class="n">S</span><span class="w"> </span><span class="nf">insert</span><span class="p">(</span><span class="n">S</span><span class="w"> </span><span class="n">entity</span><span class="p">)</span><span class="w"> </span><span class="p">{</span>
-</span><span id="__span-8-71"><a id="__codelineno-8-71" name="__codelineno-8-71" href="#__codelineno-8-71"></a><span class="w">        </span><span class="k">return</span><span class="w"> </span><span class="p">(</span><span class="n">S</span><span class="p">)</span><span class="w"> </span><span class="n">doInsert</span><span class="p">(</span><span class="n">entity</span><span class="p">);</span>
-</span><span id="__span-8-72"><a id="__codelineno-8-72" name="__codelineno-8-72" href="#__codelineno-8-72"></a><span class="w">    </span><span class="p">}</span>
-</span><span id="__span-8-73"><a id="__codelineno-8-73" name="__codelineno-8-73" href="#__codelineno-8-73"></a>
-</span><span id="__span-8-74"><a id="__codelineno-8-74" name="__codelineno-8-74" href="#__codelineno-8-74"></a><span class="w">    </span><span class="nd">@Override</span>
-</span><span id="__span-8-75"><a id="__codelineno-8-75" name="__codelineno-8-75" href="#__codelineno-8-75"></a><span class="w">    </span><span class="nd">@SuppressWarnings</span><span class="p">(</span><span class="s">"unchecked"</span><span class="p">)</span>
-</span><span id="__span-8-76"><a id="__codelineno-8-76" name="__codelineno-8-76" href="#__codelineno-8-76"></a><span class="w">    </span><span class="kd">public</span><span class="w"> </span><span class="o">&lt;</span><span class="n">S</span><span class="w"> </span><span class="kd">extends</span><span class="w"> </span><span class="n">Product</span><span class="o">&gt;</span><span class="w"> </span><span class="n">List</span><span class="o">&lt;</span><span class="n">S</span><span class="o">&gt;</span><span class="w"> </span><span class="nf">insertAll</span><span class="p">(</span><span class="n">List</span><span class="o">&lt;</span><span class="n">S</span><span class="o">&gt;</span><span class="w"> </span><span class="n">entities</span><span class="p">)</span><span class="w"> </span><span class="p">{</span>
-</span><span id="__span-8-77"><a id="__codelineno-8-77" name="__codelineno-8-77" href="#__codelineno-8-77"></a><span class="w">        </span><span class="k">return</span><span class="w"> </span><span class="p">(</span><span class="n">List</span><span class="o">&lt;</span><span class="n">S</span><span class="o">&gt;</span><span class="p">)</span><span class="w"> </span><span class="p">(</span><span class="n">List</span><span class="o">&lt;?&gt;</span><span class="p">)</span><span class="w"> </span><span class="n">doInsertAll</span><span class="p">(</span><span class="n">entities</span><span class="p">);</span>
-</span><span id="__span-8-78"><a id="__codelineno-8-78" name="__codelineno-8-78" href="#__codelineno-8-78"></a><span class="w">    </span><span class="p">}</span>
-</span><span id="__span-8-79"><a id="__codelineno-8-79" name="__codelineno-8-79" href="#__codelineno-8-79"></a>
-</span><span id="__span-8-80"><a id="__codelineno-8-80" name="__codelineno-8-80" href="#__codelineno-8-80"></a><span class="w">    </span><span class="nd">@Override</span>
-</span><span id="__span-8-81"><a id="__codelineno-8-81" name="__codelineno-8-81" href="#__codelineno-8-81"></a><span class="w">    </span><span class="kd">public</span><span class="w"> </span><span class="o">&lt;</span><span class="n">S</span><span class="w"> </span><span class="kd">extends</span><span class="w"> </span><span class="n">Product</span><span class="o">&gt;</span><span class="w"> </span><span class="n">S</span><span class="w"> </span><span class="nf">update</span><span class="p">(</span><span class="n">S</span><span class="w"> </span><span class="n">entity</span><span class="p">)</span><span class="w"> </span><span class="p">{</span>
-</span><span id="__span-8-82"><a id="__codelineno-8-82" name="__codelineno-8-82" href="#__codelineno-8-82"></a><span class="w">        </span><span class="k">return</span><span class="w"> </span><span class="p">(</span><span class="n">S</span><span class="p">)</span><span class="w"> </span><span class="n">doUpdate</span><span class="p">(</span><span class="n">entity</span><span class="p">);</span>
-</span><span id="__span-8-83"><a id="__codelineno-8-83" name="__codelineno-8-83" href="#__codelineno-8-83"></a><span class="w">    </span><span class="p">}</span>
-</span><span id="__span-8-84"><a id="__codelineno-8-84" name="__codelineno-8-84" href="#__codelineno-8-84"></a>
-</span><span id="__span-8-85"><a id="__codelineno-8-85" name="__codelineno-8-85" href="#__codelineno-8-85"></a><span class="w">    </span><span class="nd">@Override</span>
-</span><span id="__span-8-86"><a id="__codelineno-8-86" name="__codelineno-8-86" href="#__codelineno-8-86"></a><span class="w">    </span><span class="nd">@SuppressWarnings</span><span class="p">(</span><span class="s">"unchecked"</span><span class="p">)</span>
-</span><span id="__span-8-87"><a id="__codelineno-8-87" name="__codelineno-8-87" href="#__codelineno-8-87"></a><span class="w">    </span><span class="kd">public</span><span class="w"> </span><span class="o">&lt;</span><span class="n">S</span><span class="w"> </span><span class="kd">extends</span><span class="w"> </span><span class="n">Product</span><span class="o">&gt;</span><span class="w"> </span><span class="n">List</span><span class="o">&lt;</span><span class="n">S</span><span class="o">&gt;</span><span class="w"> </span><span class="nf">updateAll</span><span class="p">(</span><span class="n">List</span><span class="o">&lt;</span><span class="n">S</span><span class="o">&gt;</span><span class="w"> </span><span class="n">entities</span><span class="p">)</span><span class="w"> </span><span class="p">{</span>
-</span><span id="__span-8-88"><a id="__codelineno-8-88" name="__codelineno-8-88" href="#__codelineno-8-88"></a><span class="w">        </span><span class="k">return</span><span class="w"> </span><span class="p">(</span><span class="n">List</span><span class="o">&lt;</span><span class="n">S</span><span class="o">&gt;</span><span class="p">)</span><span class="w"> </span><span class="p">(</span><span class="n">List</span><span class="o">&lt;?&gt;</span><span class="p">)</span><span class="w"> </span><span class="n">doUpdateAll</span><span class="p">(</span><span class="n">entities</span><span class="p">);</span>
-</span><span id="__span-8-89"><a id="__codelineno-8-89" name="__codelineno-8-89" href="#__codelineno-8-89"></a><span class="w">    </span><span class="p">}</span>
-</span><span id="__span-8-90"><a id="__codelineno-8-90" name="__codelineno-8-90" href="#__codelineno-8-90"></a>
-</span><span id="__span-8-91"><a id="__codelineno-8-91" name="__codelineno-8-91" href="#__codelineno-8-91"></a><span class="w">    </span><span class="c1">// -- MorphiumRepository&lt;Product, MorphiumId&gt; extensions --</span>
-</span><span id="__span-8-92"><a id="__codelineno-8-92" name="__codelineno-8-92" href="#__codelineno-8-92"></a>
-</span><span id="__span-8-93"><a id="__codelineno-8-93" name="__codelineno-8-93" href="#__codelineno-8-93"></a><span class="w">    </span><span class="nd">@Override</span>
-</span><span id="__span-8-94"><a id="__codelineno-8-94" name="__codelineno-8-94" href="#__codelineno-8-94"></a><span class="w">    </span><span class="kd">public</span><span class="w"> </span><span class="n">List</span><span class="o">&lt;</span><span class="n">Object</span><span class="o">&gt;</span><span class="w"> </span><span class="nf">distinct</span><span class="p">(</span><span class="n">String</span><span class="w"> </span><span class="n">fieldName</span><span class="p">)</span><span class="w"> </span><span class="p">{</span>
-</span><span id="__span-8-95"><a id="__codelineno-8-95" name="__codelineno-8-95" href="#__codelineno-8-95"></a><span class="w">        </span><span class="k">return</span><span class="w"> </span><span class="n">doDistinct</span><span class="p">(</span><span class="n">fieldName</span><span class="p">);</span>
-</span><span id="__span-8-96"><a id="__codelineno-8-96" name="__codelineno-8-96" href="#__codelineno-8-96"></a><span class="w">    </span><span class="p">}</span>
-</span><span id="__span-8-97"><a id="__codelineno-8-97" name="__codelineno-8-97" href="#__codelineno-8-97"></a>
-</span><span id="__span-8-98"><a id="__codelineno-8-98" name="__codelineno-8-98" href="#__codelineno-8-98"></a><span class="w">    </span><span class="nd">@Override</span>
-</span><span id="__span-8-99"><a id="__codelineno-8-99" name="__codelineno-8-99" href="#__codelineno-8-99"></a><span class="w">    </span><span class="kd">public</span><span class="w"> </span><span class="n">Morphium</span><span class="w"> </span><span class="nf">morphium</span><span class="p">()</span><span class="w"> </span><span class="p">{</span>
-</span><span id="__span-8-100"><a id="__codelineno-8-100" name="__codelineno-8-100" href="#__codelineno-8-100"></a><span class="w">        </span><span class="k">return</span><span class="w"> </span><span class="n">doMorphium</span><span class="p">();</span>
-</span><span id="__span-8-101"><a id="__codelineno-8-101" name="__codelineno-8-101" href="#__codelineno-8-101"></a><span class="w">    </span><span class="p">}</span>
-</span><span id="__span-8-102"><a id="__codelineno-8-102" name="__codelineno-8-102" href="#__codelineno-8-102"></a>
-</span><span id="__span-8-103"><a id="__codelineno-8-103" name="__codelineno-8-103" href="#__codelineno-8-103"></a><span class="w">    </span><span class="nd">@Override</span>
-</span><span id="__span-8-104"><a id="__codelineno-8-104" name="__codelineno-8-104" href="#__codelineno-8-104"></a><span class="w">    </span><span class="kd">public</span><span class="w"> </span><span class="n">Query</span><span class="o">&lt;</span><span class="n">Product</span><span class="o">&gt;</span><span class="w"> </span><span class="nf">query</span><span class="p">()</span><span class="w"> </span><span class="p">{</span>
-</span><span id="__span-8-105"><a id="__codelineno-8-105" name="__codelineno-8-105" href="#__codelineno-8-105"></a><span class="w">        </span><span class="k">return</span><span class="w"> </span><span class="n">doQuery</span><span class="p">();</span>
-</span><span id="__span-8-106"><a id="__codelineno-8-106" name="__codelineno-8-106" href="#__codelineno-8-106"></a><span class="w">    </span><span class="p">}</span>
-</span><span id="__span-8-107"><a id="__codelineno-8-107" name="__codelineno-8-107" href="#__codelineno-8-107"></a>
-</span><span id="__span-8-108"><a id="__codelineno-8-108" name="__codelineno-8-108" href="#__codelineno-8-108"></a><span class="w">    </span><span class="c1">// -- A hand-written derived query, without any code generation --</span>
-</span><span id="__span-8-109"><a id="__codelineno-8-109" name="__codelineno-8-109" href="#__codelineno-8-109"></a>
-</span><span id="__span-8-110"><a id="__codelineno-8-110" name="__codelineno-8-110" href="#__codelineno-8-110"></a><span class="w">    </span><span class="kd">public</span><span class="w"> </span><span class="n">List</span><span class="o">&lt;</span><span class="n">Product</span><span class="o">&gt;</span><span class="w"> </span><span class="nf">findByCategory</span><span class="p">(</span><span class="n">String</span><span class="w"> </span><span class="n">category</span><span class="p">)</span><span class="w"> </span><span class="p">{</span>
-</span><span id="__span-8-111"><a id="__codelineno-8-111" name="__codelineno-8-111" href="#__codelineno-8-111"></a><span class="w">        </span><span class="k">return</span><span class="w"> </span><span class="n">morphium</span><span class="p">().</span><span class="na">createQueryFor</span><span class="p">(</span><span class="n">Product</span><span class="p">.</span><span class="na">class</span><span class="p">)</span>
-</span><span id="__span-8-112"><a id="__codelineno-8-112" name="__codelineno-8-112" href="#__codelineno-8-112"></a><span class="w">                </span><span class="p">.</span><span class="na">f</span><span class="p">(</span><span class="s">"category"</span><span class="p">).</span><span class="na">eq</span><span class="p">(</span><span class="n">category</span><span class="p">)</span>
-</span><span id="__span-8-113"><a id="__codelineno-8-113" name="__codelineno-8-113" href="#__codelineno-8-113"></a><span class="w">                </span><span class="p">.</span><span class="na">asList</span><span class="p">();</span>
-</span><span id="__span-8-114"><a id="__codelineno-8-114" name="__codelineno-8-114" href="#__codelineno-8-114"></a><span class="w">    </span><span class="p">}</span>
-</span><span id="__span-8-115"><a id="__codelineno-8-115" name="__codelineno-8-115" href="#__codelineno-8-115"></a><span class="p">}</span>
+<div class="language-java highlight"><pre><span></span><code><span id="__span-11-1"><a id="__codelineno-11-1" name="__codelineno-11-1" href="#__codelineno-11-1"></a><span class="kn">import</span><span class="w"> </span><span class="nn">de.caluga.morphium.Morphium</span><span class="p">;</span>
+</span><span id="__span-11-2"><a id="__codelineno-11-2" name="__codelineno-11-2" href="#__codelineno-11-2"></a><span class="kn">import</span><span class="w"> </span><span class="nn">de.caluga.morphium.data.AbstractMorphiumRepository</span><span class="p">;</span>
+</span><span id="__span-11-3"><a id="__codelineno-11-3" name="__codelineno-11-3" href="#__codelineno-11-3"></a><span class="kn">import</span><span class="w"> </span><span class="nn">de.caluga.morphium.data.MorphiumRepository</span><span class="p">;</span>
+</span><span id="__span-11-4"><a id="__codelineno-11-4" name="__codelineno-11-4" href="#__codelineno-11-4"></a><span class="kn">import</span><span class="w"> </span><span class="nn">de.caluga.morphium.data.RepositoryMetadata</span><span class="p">;</span>
+</span><span id="__span-11-5"><a id="__codelineno-11-5" name="__codelineno-11-5" href="#__codelineno-11-5"></a><span class="kn">import</span><span class="w"> </span><span class="nn">de.caluga.morphium.driver.MorphiumId</span><span class="p">;</span>
+</span><span id="__span-11-6"><a id="__codelineno-11-6" name="__codelineno-11-6" href="#__codelineno-11-6"></a><span class="kn">import</span><span class="w"> </span><span class="nn">de.caluga.morphium.query.Query</span><span class="p">;</span>
+</span><span id="__span-11-7"><a id="__codelineno-11-7" name="__codelineno-11-7" href="#__codelineno-11-7"></a><span class="kn">import</span><span class="w"> </span><span class="nn">jakarta.data.Order</span><span class="p">;</span>
+</span><span id="__span-11-8"><a id="__codelineno-11-8" name="__codelineno-11-8" href="#__codelineno-11-8"></a><span class="kn">import</span><span class="w"> </span><span class="nn">jakarta.data.page.Page</span><span class="p">;</span>
+</span><span id="__span-11-9"><a id="__codelineno-11-9" name="__codelineno-11-9" href="#__codelineno-11-9"></a><span class="kn">import</span><span class="w"> </span><span class="nn">jakarta.data.page.PageRequest</span><span class="p">;</span>
+</span><span id="__span-11-10"><a id="__codelineno-11-10" name="__codelineno-11-10" href="#__codelineno-11-10"></a>
+</span><span id="__span-11-11"><a id="__codelineno-11-11" name="__codelineno-11-11" href="#__codelineno-11-11"></a><span class="kn">import</span><span class="w"> </span><span class="nn">java.util.List</span><span class="p">;</span>
+</span><span id="__span-11-12"><a id="__codelineno-11-12" name="__codelineno-11-12" href="#__codelineno-11-12"></a><span class="kn">import</span><span class="w"> </span><span class="nn">java.util.Optional</span><span class="p">;</span>
+</span><span id="__span-11-13"><a id="__codelineno-11-13" name="__codelineno-11-13" href="#__codelineno-11-13"></a><span class="kn">import</span><span class="w"> </span><span class="nn">java.util.stream.Stream</span><span class="p">;</span>
+</span><span id="__span-11-14"><a id="__codelineno-11-14" name="__codelineno-11-14" href="#__codelineno-11-14"></a>
+</span><span id="__span-11-15"><a id="__codelineno-11-15" name="__codelineno-11-15" href="#__codelineno-11-15"></a><span class="kd">public</span><span class="w"> </span><span class="kd">class</span> <span class="nc">ProductRepositoryImpl</span>
+</span><span id="__span-11-16"><a id="__codelineno-11-16" name="__codelineno-11-16" href="#__codelineno-11-16"></a><span class="w">        </span><span class="kd">extends</span><span class="w"> </span><span class="n">AbstractMorphiumRepository</span><span class="o">&lt;</span><span class="n">Product</span><span class="p">,</span><span class="w"> </span><span class="n">MorphiumId</span><span class="o">&gt;</span>
+</span><span id="__span-11-17"><a id="__codelineno-11-17" name="__codelineno-11-17" href="#__codelineno-11-17"></a><span class="w">        </span><span class="kd">implements</span><span class="w"> </span><span class="n">MorphiumRepository</span><span class="o">&lt;</span><span class="n">Product</span><span class="p">,</span><span class="w"> </span><span class="n">MorphiumId</span><span class="o">&gt;</span><span class="w"> </span><span class="p">{</span>
+</span><span id="__span-11-18"><a id="__codelineno-11-18" name="__codelineno-11-18" href="#__codelineno-11-18"></a>
+</span><span id="__span-11-19"><a id="__codelineno-11-19" name="__codelineno-11-19" href="#__codelineno-11-19"></a><span class="w">    </span><span class="kd">public</span><span class="w"> </span><span class="nf">ProductRepositoryImpl</span><span class="p">(</span><span class="n">Morphium</span><span class="w"> </span><span class="n">morphium</span><span class="p">)</span><span class="w"> </span><span class="p">{</span>
+</span><span id="__span-11-20"><a id="__codelineno-11-20" name="__codelineno-11-20" href="#__codelineno-11-20"></a><span class="w">        </span><span class="kd">super</span><span class="p">(</span><span class="k">new</span><span class="w"> </span><span class="n">RepositoryMetadata</span><span class="p">(</span><span class="n">Product</span><span class="p">.</span><span class="na">class</span><span class="p">,</span><span class="w"> </span><span class="n">MorphiumId</span><span class="p">.</span><span class="na">class</span><span class="p">,</span><span class="w"> </span><span class="s">"id"</span><span class="p">));</span>
+</span><span id="__span-11-21"><a id="__codelineno-11-21" name="__codelineno-11-21" href="#__codelineno-11-21"></a><span class="w">        </span><span class="n">setMorphium</span><span class="p">(</span><span class="n">morphium</span><span class="p">);</span><span class="w"> </span><span class="c1">// wires the Morphium instance for all doXxx() calls</span>
+</span><span id="__span-11-22"><a id="__codelineno-11-22" name="__codelineno-11-22" href="#__codelineno-11-22"></a><span class="w">    </span><span class="p">}</span>
+</span><span id="__span-11-23"><a id="__codelineno-11-23" name="__codelineno-11-23" href="#__codelineno-11-23"></a>
+</span><span id="__span-11-24"><a id="__codelineno-11-24" name="__codelineno-11-24" href="#__codelineno-11-24"></a><span class="w">    </span><span class="c1">// -- BasicRepository&lt;Product, MorphiumId&gt; --</span>
+</span><span id="__span-11-25"><a id="__codelineno-11-25" name="__codelineno-11-25" href="#__codelineno-11-25"></a>
+</span><span id="__span-11-26"><a id="__codelineno-11-26" name="__codelineno-11-26" href="#__codelineno-11-26"></a><span class="w">    </span><span class="nd">@Override</span>
+</span><span id="__span-11-27"><a id="__codelineno-11-27" name="__codelineno-11-27" href="#__codelineno-11-27"></a><span class="w">    </span><span class="kd">public</span><span class="w"> </span><span class="o">&lt;</span><span class="n">S</span><span class="w"> </span><span class="kd">extends</span><span class="w"> </span><span class="n">Product</span><span class="o">&gt;</span><span class="w"> </span><span class="n">S</span><span class="w"> </span><span class="nf">save</span><span class="p">(</span><span class="n">S</span><span class="w"> </span><span class="n">entity</span><span class="p">)</span><span class="w"> </span><span class="p">{</span>
+</span><span id="__span-11-28"><a id="__codelineno-11-28" name="__codelineno-11-28" href="#__codelineno-11-28"></a><span class="w">        </span><span class="k">return</span><span class="w"> </span><span class="p">(</span><span class="n">S</span><span class="p">)</span><span class="w"> </span><span class="n">doSave</span><span class="p">(</span><span class="n">entity</span><span class="p">);</span>
+</span><span id="__span-11-29"><a id="__codelineno-11-29" name="__codelineno-11-29" href="#__codelineno-11-29"></a><span class="w">    </span><span class="p">}</span>
+</span><span id="__span-11-30"><a id="__codelineno-11-30" name="__codelineno-11-30" href="#__codelineno-11-30"></a>
+</span><span id="__span-11-31"><a id="__codelineno-11-31" name="__codelineno-11-31" href="#__codelineno-11-31"></a><span class="w">    </span><span class="nd">@Override</span>
+</span><span id="__span-11-32"><a id="__codelineno-11-32" name="__codelineno-11-32" href="#__codelineno-11-32"></a><span class="w">    </span><span class="nd">@SuppressWarnings</span><span class="p">(</span><span class="s">"unchecked"</span><span class="p">)</span>
+</span><span id="__span-11-33"><a id="__codelineno-11-33" name="__codelineno-11-33" href="#__codelineno-11-33"></a><span class="w">    </span><span class="kd">public</span><span class="w"> </span><span class="o">&lt;</span><span class="n">S</span><span class="w"> </span><span class="kd">extends</span><span class="w"> </span><span class="n">Product</span><span class="o">&gt;</span><span class="w"> </span><span class="n">List</span><span class="o">&lt;</span><span class="n">S</span><span class="o">&gt;</span><span class="w"> </span><span class="nf">saveAll</span><span class="p">(</span><span class="n">List</span><span class="o">&lt;</span><span class="n">S</span><span class="o">&gt;</span><span class="w"> </span><span class="n">entities</span><span class="p">)</span><span class="w"> </span><span class="p">{</span>
+</span><span id="__span-11-34"><a id="__codelineno-11-34" name="__codelineno-11-34" href="#__codelineno-11-34"></a><span class="w">        </span><span class="k">return</span><span class="w"> </span><span class="p">(</span><span class="n">List</span><span class="o">&lt;</span><span class="n">S</span><span class="o">&gt;</span><span class="p">)</span><span class="w"> </span><span class="p">(</span><span class="n">List</span><span class="o">&lt;?&gt;</span><span class="p">)</span><span class="w"> </span><span class="n">doSaveAll</span><span class="p">(</span><span class="n">entities</span><span class="p">);</span>
+</span><span id="__span-11-35"><a id="__codelineno-11-35" name="__codelineno-11-35" href="#__codelineno-11-35"></a><span class="w">    </span><span class="p">}</span>
+</span><span id="__span-11-36"><a id="__codelineno-11-36" name="__codelineno-11-36" href="#__codelineno-11-36"></a>
+</span><span id="__span-11-37"><a id="__codelineno-11-37" name="__codelineno-11-37" href="#__codelineno-11-37"></a><span class="w">    </span><span class="nd">@Override</span>
+</span><span id="__span-11-38"><a id="__codelineno-11-38" name="__codelineno-11-38" href="#__codelineno-11-38"></a><span class="w">    </span><span class="kd">public</span><span class="w"> </span><span class="n">Optional</span><span class="o">&lt;</span><span class="n">Product</span><span class="o">&gt;</span><span class="w"> </span><span class="nf">findById</span><span class="p">(</span><span class="n">MorphiumId</span><span class="w"> </span><span class="n">id</span><span class="p">)</span><span class="w"> </span><span class="p">{</span>
+</span><span id="__span-11-39"><a id="__codelineno-11-39" name="__codelineno-11-39" href="#__codelineno-11-39"></a><span class="w">        </span><span class="k">return</span><span class="w"> </span><span class="n">doFindById</span><span class="p">(</span><span class="n">id</span><span class="p">);</span>
+</span><span id="__span-11-40"><a id="__codelineno-11-40" name="__codelineno-11-40" href="#__codelineno-11-40"></a><span class="w">    </span><span class="p">}</span>
+</span><span id="__span-11-41"><a id="__codelineno-11-41" name="__codelineno-11-41" href="#__codelineno-11-41"></a>
+</span><span id="__span-11-42"><a id="__codelineno-11-42" name="__codelineno-11-42" href="#__codelineno-11-42"></a><span class="w">    </span><span class="nd">@Override</span>
+</span><span id="__span-11-43"><a id="__codelineno-11-43" name="__codelineno-11-43" href="#__codelineno-11-43"></a><span class="w">    </span><span class="kd">public</span><span class="w"> </span><span class="n">Stream</span><span class="o">&lt;</span><span class="n">Product</span><span class="o">&gt;</span><span class="w"> </span><span class="nf">findAll</span><span class="p">()</span><span class="w"> </span><span class="p">{</span>
+</span><span id="__span-11-44"><a id="__codelineno-11-44" name="__codelineno-11-44" href="#__codelineno-11-44"></a><span class="w">        </span><span class="k">return</span><span class="w"> </span><span class="n">doFindAll</span><span class="p">();</span>
+</span><span id="__span-11-45"><a id="__codelineno-11-45" name="__codelineno-11-45" href="#__codelineno-11-45"></a><span class="w">    </span><span class="p">}</span>
+</span><span id="__span-11-46"><a id="__codelineno-11-46" name="__codelineno-11-46" href="#__codelineno-11-46"></a>
+</span><span id="__span-11-47"><a id="__codelineno-11-47" name="__codelineno-11-47" href="#__codelineno-11-47"></a><span class="w">    </span><span class="nd">@Override</span>
+</span><span id="__span-11-48"><a id="__codelineno-11-48" name="__codelineno-11-48" href="#__codelineno-11-48"></a><span class="w">    </span><span class="kd">public</span><span class="w"> </span><span class="n">Page</span><span class="o">&lt;</span><span class="n">Product</span><span class="o">&gt;</span><span class="w"> </span><span class="nf">findAll</span><span class="p">(</span><span class="n">PageRequest</span><span class="w"> </span><span class="n">pageRequest</span><span class="p">,</span><span class="w"> </span><span class="n">Order</span><span class="o">&lt;</span><span class="n">Product</span><span class="o">&gt;</span><span class="w"> </span><span class="n">sortBy</span><span class="p">)</span><span class="w"> </span><span class="p">{</span>
+</span><span id="__span-11-49"><a id="__codelineno-11-49" name="__codelineno-11-49" href="#__codelineno-11-49"></a><span class="w">        </span><span class="k">return</span><span class="w"> </span><span class="n">doFindAllPaged</span><span class="p">(</span><span class="n">pageRequest</span><span class="p">,</span><span class="w"> </span><span class="n">sortBy</span><span class="p">);</span>
+</span><span id="__span-11-50"><a id="__codelineno-11-50" name="__codelineno-11-50" href="#__codelineno-11-50"></a><span class="w">    </span><span class="p">}</span>
+</span><span id="__span-11-51"><a id="__codelineno-11-51" name="__codelineno-11-51" href="#__codelineno-11-51"></a>
+</span><span id="__span-11-52"><a id="__codelineno-11-52" name="__codelineno-11-52" href="#__codelineno-11-52"></a><span class="w">    </span><span class="nd">@Override</span>
+</span><span id="__span-11-53"><a id="__codelineno-11-53" name="__codelineno-11-53" href="#__codelineno-11-53"></a><span class="w">    </span><span class="kd">public</span><span class="w"> </span><span class="kt">void</span><span class="w"> </span><span class="nf">deleteById</span><span class="p">(</span><span class="n">MorphiumId</span><span class="w"> </span><span class="n">id</span><span class="p">)</span><span class="w"> </span><span class="p">{</span>
+</span><span id="__span-11-54"><a id="__codelineno-11-54" name="__codelineno-11-54" href="#__codelineno-11-54"></a><span class="w">        </span><span class="n">doDeleteById</span><span class="p">(</span><span class="n">id</span><span class="p">);</span>
+</span><span id="__span-11-55"><a id="__codelineno-11-55" name="__codelineno-11-55" href="#__codelineno-11-55"></a><span class="w">    </span><span class="p">}</span>
+</span><span id="__span-11-56"><a id="__codelineno-11-56" name="__codelineno-11-56" href="#__codelineno-11-56"></a>
+</span><span id="__span-11-57"><a id="__codelineno-11-57" name="__codelineno-11-57" href="#__codelineno-11-57"></a><span class="w">    </span><span class="nd">@Override</span>
+</span><span id="__span-11-58"><a id="__codelineno-11-58" name="__codelineno-11-58" href="#__codelineno-11-58"></a><span class="w">    </span><span class="kd">public</span><span class="w"> </span><span class="kt">void</span><span class="w"> </span><span class="nf">delete</span><span class="p">(</span><span class="n">Product</span><span class="w"> </span><span class="n">entity</span><span class="p">)</span><span class="w"> </span><span class="p">{</span>
+</span><span id="__span-11-59"><a id="__codelineno-11-59" name="__codelineno-11-59" href="#__codelineno-11-59"></a><span class="w">        </span><span class="n">doDelete</span><span class="p">(</span><span class="n">entity</span><span class="p">);</span>
+</span><span id="__span-11-60"><a id="__codelineno-11-60" name="__codelineno-11-60" href="#__codelineno-11-60"></a><span class="w">    </span><span class="p">}</span>
+</span><span id="__span-11-61"><a id="__codelineno-11-61" name="__codelineno-11-61" href="#__codelineno-11-61"></a>
+</span><span id="__span-11-62"><a id="__codelineno-11-62" name="__codelineno-11-62" href="#__codelineno-11-62"></a><span class="w">    </span><span class="nd">@Override</span>
+</span><span id="__span-11-63"><a id="__codelineno-11-63" name="__codelineno-11-63" href="#__codelineno-11-63"></a><span class="w">    </span><span class="kd">public</span><span class="w"> </span><span class="kt">void</span><span class="w"> </span><span class="nf">deleteAll</span><span class="p">(</span><span class="n">List</span><span class="o">&lt;?</span><span class="w"> </span><span class="kd">extends</span><span class="w"> </span><span class="n">Product</span><span class="o">&gt;</span><span class="w"> </span><span class="n">entities</span><span class="p">)</span><span class="w"> </span><span class="p">{</span>
+</span><span id="__span-11-64"><a id="__codelineno-11-64" name="__codelineno-11-64" href="#__codelineno-11-64"></a><span class="w">        </span><span class="n">doDeleteAll</span><span class="p">(</span><span class="n">entities</span><span class="p">);</span>
+</span><span id="__span-11-65"><a id="__codelineno-11-65" name="__codelineno-11-65" href="#__codelineno-11-65"></a><span class="w">    </span><span class="p">}</span>
+</span><span id="__span-11-66"><a id="__codelineno-11-66" name="__codelineno-11-66" href="#__codelineno-11-66"></a>
+</span><span id="__span-11-67"><a id="__codelineno-11-67" name="__codelineno-11-67" href="#__codelineno-11-67"></a><span class="w">    </span><span class="c1">// -- CrudRepository&lt;Product, MorphiumId&gt; --</span>
+</span><span id="__span-11-68"><a id="__codelineno-11-68" name="__codelineno-11-68" href="#__codelineno-11-68"></a>
+</span><span id="__span-11-69"><a id="__codelineno-11-69" name="__codelineno-11-69" href="#__codelineno-11-69"></a><span class="w">    </span><span class="nd">@Override</span>
+</span><span id="__span-11-70"><a id="__codelineno-11-70" name="__codelineno-11-70" href="#__codelineno-11-70"></a><span class="w">    </span><span class="kd">public</span><span class="w"> </span><span class="o">&lt;</span><span class="n">S</span><span class="w"> </span><span class="kd">extends</span><span class="w"> </span><span class="n">Product</span><span class="o">&gt;</span><span class="w"> </span><span class="n">S</span><span class="w"> </span><span class="nf">insert</span><span class="p">(</span><span class="n">S</span><span class="w"> </span><span class="n">entity</span><span class="p">)</span><span class="w"> </span><span class="p">{</span>
+</span><span id="__span-11-71"><a id="__codelineno-11-71" name="__codelineno-11-71" href="#__codelineno-11-71"></a><span class="w">        </span><span class="k">return</span><span class="w"> </span><span class="p">(</span><span class="n">S</span><span class="p">)</span><span class="w"> </span><span class="n">doInsert</span><span class="p">(</span><span class="n">entity</span><span class="p">);</span>
+</span><span id="__span-11-72"><a id="__codelineno-11-72" name="__codelineno-11-72" href="#__codelineno-11-72"></a><span class="w">    </span><span class="p">}</span>
+</span><span id="__span-11-73"><a id="__codelineno-11-73" name="__codelineno-11-73" href="#__codelineno-11-73"></a>
+</span><span id="__span-11-74"><a id="__codelineno-11-74" name="__codelineno-11-74" href="#__codelineno-11-74"></a><span class="w">    </span><span class="nd">@Override</span>
+</span><span id="__span-11-75"><a id="__codelineno-11-75" name="__codelineno-11-75" href="#__codelineno-11-75"></a><span class="w">    </span><span class="nd">@SuppressWarnings</span><span class="p">(</span><span class="s">"unchecked"</span><span class="p">)</span>
+</span><span id="__span-11-76"><a id="__codelineno-11-76" name="__codelineno-11-76" href="#__codelineno-11-76"></a><span class="w">    </span><span class="kd">public</span><span class="w"> </span><span class="o">&lt;</span><span class="n">S</span><span class="w"> </span><span class="kd">extends</span><span class="w"> </span><span class="n">Product</span><span class="o">&gt;</span><span class="w"> </span><span class="n">List</span><span class="o">&lt;</span><span class="n">S</span><span class="o">&gt;</span><span class="w"> </span><span class="nf">insertAll</span><span class="p">(</span><span class="n">List</span><span class="o">&lt;</span><span class="n">S</span><span class="o">&gt;</span><span class="w"> </span><span class="n">entities</span><span class="p">)</span><span class="w"> </span><span class="p">{</span>
+</span><span id="__span-11-77"><a id="__codelineno-11-77" name="__codelineno-11-77" href="#__codelineno-11-77"></a><span class="w">        </span><span class="k">return</span><span class="w"> </span><span class="p">(</span><span class="n">List</span><span class="o">&lt;</span><span class="n">S</span><span class="o">&gt;</span><span class="p">)</span><span class="w"> </span><span class="p">(</span><span class="n">List</span><span class="o">&lt;?&gt;</span><span class="p">)</span><span class="w"> </span><span class="n">doInsertAll</span><span class="p">(</span><span class="n">entities</span><span class="p">);</span>
+</span><span id="__span-11-78"><a id="__codelineno-11-78" name="__codelineno-11-78" href="#__codelineno-11-78"></a><span class="w">    </span><span class="p">}</span>
+</span><span id="__span-11-79"><a id="__codelineno-11-79" name="__codelineno-11-79" href="#__codelineno-11-79"></a>
+</span><span id="__span-11-80"><a id="__codelineno-11-80" name="__codelineno-11-80" href="#__codelineno-11-80"></a><span class="w">    </span><span class="nd">@Override</span>
+</span><span id="__span-11-81"><a id="__codelineno-11-81" name="__codelineno-11-81" href="#__codelineno-11-81"></a><span class="w">    </span><span class="kd">public</span><span class="w"> </span><span class="o">&lt;</span><span class="n">S</span><span class="w"> </span><span class="kd">extends</span><span class="w"> </span><span class="n">Product</span><span class="o">&gt;</span><span class="w"> </span><span class="n">S</span><span class="w"> </span><span class="nf">update</span><span class="p">(</span><span class="n">S</span><span class="w"> </span><span class="n">entity</span><span class="p">)</span><span class="w"> </span><span class="p">{</span>
+</span><span id="__span-11-82"><a id="__codelineno-11-82" name="__codelineno-11-82" href="#__codelineno-11-82"></a><span class="w">        </span><span class="k">return</span><span class="w"> </span><span class="p">(</span><span class="n">S</span><span class="p">)</span><span class="w"> </span><span class="n">doUpdate</span><span class="p">(</span><span class="n">entity</span><span class="p">);</span>
+</span><span id="__span-11-83"><a id="__codelineno-11-83" name="__codelineno-11-83" href="#__codelineno-11-83"></a><span class="w">    </span><span class="p">}</span>
+</span><span id="__span-11-84"><a id="__codelineno-11-84" name="__codelineno-11-84" href="#__codelineno-11-84"></a>
+</span><span id="__span-11-85"><a id="__codelineno-11-85" name="__codelineno-11-85" href="#__codelineno-11-85"></a><span class="w">    </span><span class="nd">@Override</span>
+</span><span id="__span-11-86"><a id="__codelineno-11-86" name="__codelineno-11-86" href="#__codelineno-11-86"></a><span class="w">    </span><span class="nd">@SuppressWarnings</span><span class="p">(</span><span class="s">"unchecked"</span><span class="p">)</span>
+</span><span id="__span-11-87"><a id="__codelineno-11-87" name="__codelineno-11-87" href="#__codelineno-11-87"></a><span class="w">    </span><span class="kd">public</span><span class="w"> </span><span class="o">&lt;</span><span class="n">S</span><span class="w"> </span><span class="kd">extends</span><span class="w"> </span><span class="n">Product</span><span class="o">&gt;</span><span class="w"> </span><span class="n">List</span><span class="o">&lt;</span><span class="n">S</span><span class="o">&gt;</span><span class="w"> </span><span class="nf">updateAll</span><span class="p">(</span><span class="n">List</span><span class="o">&lt;</span><span class="n">S</span><span class="o">&gt;</span><span class="w"> </span><span class="n">entities</span><span class="p">)</span><span class="w"> </span><span class="p">{</span>
+</span><span id="__span-11-88"><a id="__codelineno-11-88" name="__codelineno-11-88" href="#__codelineno-11-88"></a><span class="w">        </span><span class="k">return</span><span class="w"> </span><span class="p">(</span><span class="n">List</span><span class="o">&lt;</span><span class="n">S</span><span class="o">&gt;</span><span class="p">)</span><span class="w"> </span><span class="p">(</span><span class="n">List</span><span class="o">&lt;?&gt;</span><span class="p">)</span><span class="w"> </span><span class="n">doUpdateAll</span><span class="p">(</span><span class="n">entities</span><span class="p">);</span>
+</span><span id="__span-11-89"><a id="__codelineno-11-89" name="__codelineno-11-89" href="#__codelineno-11-89"></a><span class="w">    </span><span class="p">}</span>
+</span><span id="__span-11-90"><a id="__codelineno-11-90" name="__codelineno-11-90" href="#__codelineno-11-90"></a>
+</span><span id="__span-11-91"><a id="__codelineno-11-91" name="__codelineno-11-91" href="#__codelineno-11-91"></a><span class="w">    </span><span class="c1">// -- MorphiumRepository&lt;Product, MorphiumId&gt; extensions --</span>
+</span><span id="__span-11-92"><a id="__codelineno-11-92" name="__codelineno-11-92" href="#__codelineno-11-92"></a>
+</span><span id="__span-11-93"><a id="__codelineno-11-93" name="__codelineno-11-93" href="#__codelineno-11-93"></a><span class="w">    </span><span class="nd">@Override</span>
+</span><span id="__span-11-94"><a id="__codelineno-11-94" name="__codelineno-11-94" href="#__codelineno-11-94"></a><span class="w">    </span><span class="kd">public</span><span class="w"> </span><span class="n">List</span><span class="o">&lt;</span><span class="n">Object</span><span class="o">&gt;</span><span class="w"> </span><span class="nf">distinct</span><span class="p">(</span><span class="n">String</span><span class="w"> </span><span class="n">fieldName</span><span class="p">)</span><span class="w"> </span><span class="p">{</span>
+</span><span id="__span-11-95"><a id="__codelineno-11-95" name="__codelineno-11-95" href="#__codelineno-11-95"></a><span class="w">        </span><span class="k">return</span><span class="w"> </span><span class="n">doDistinct</span><span class="p">(</span><span class="n">fieldName</span><span class="p">);</span>
+</span><span id="__span-11-96"><a id="__codelineno-11-96" name="__codelineno-11-96" href="#__codelineno-11-96"></a><span class="w">    </span><span class="p">}</span>
+</span><span id="__span-11-97"><a id="__codelineno-11-97" name="__codelineno-11-97" href="#__codelineno-11-97"></a>
+</span><span id="__span-11-98"><a id="__codelineno-11-98" name="__codelineno-11-98" href="#__codelineno-11-98"></a><span class="w">    </span><span class="nd">@Override</span>
+</span><span id="__span-11-99"><a id="__codelineno-11-99" name="__codelineno-11-99" href="#__codelineno-11-99"></a><span class="w">    </span><span class="kd">public</span><span class="w"> </span><span class="n">Morphium</span><span class="w"> </span><span class="nf">morphium</span><span class="p">()</span><span class="w"> </span><span class="p">{</span>
+</span><span id="__span-11-100"><a id="__codelineno-11-100" name="__codelineno-11-100" href="#__codelineno-11-100"></a><span class="w">        </span><span class="k">return</span><span class="w"> </span><span class="n">doMorphium</span><span class="p">();</span>
+</span><span id="__span-11-101"><a id="__codelineno-11-101" name="__codelineno-11-101" href="#__codelineno-11-101"></a><span class="w">    </span><span class="p">}</span>
+</span><span id="__span-11-102"><a id="__codelineno-11-102" name="__codelineno-11-102" href="#__codelineno-11-102"></a>
+</span><span id="__span-11-103"><a id="__codelineno-11-103" name="__codelineno-11-103" href="#__codelineno-11-103"></a><span class="w">    </span><span class="nd">@Override</span>
+</span><span id="__span-11-104"><a id="__codelineno-11-104" name="__codelineno-11-104" href="#__codelineno-11-104"></a><span class="w">    </span><span class="kd">public</span><span class="w"> </span><span class="n">Query</span><span class="o">&lt;</span><span class="n">Product</span><span class="o">&gt;</span><span class="w"> </span><span class="nf">query</span><span class="p">()</span><span class="w"> </span><span class="p">{</span>
+</span><span id="__span-11-105"><a id="__codelineno-11-105" name="__codelineno-11-105" href="#__codelineno-11-105"></a><span class="w">        </span><span class="k">return</span><span class="w"> </span><span class="n">doQuery</span><span class="p">();</span>
+</span><span id="__span-11-106"><a id="__codelineno-11-106" name="__codelineno-11-106" href="#__codelineno-11-106"></a><span class="w">    </span><span class="p">}</span>
+</span><span id="__span-11-107"><a id="__codelineno-11-107" name="__codelineno-11-107" href="#__codelineno-11-107"></a>
+</span><span id="__span-11-108"><a id="__codelineno-11-108" name="__codelineno-11-108" href="#__codelineno-11-108"></a><span class="w">    </span><span class="c1">// -- A hand-written derived query, without any code generation --</span>
+</span><span id="__span-11-109"><a id="__codelineno-11-109" name="__codelineno-11-109" href="#__codelineno-11-109"></a>
+</span><span id="__span-11-110"><a id="__codelineno-11-110" name="__codelineno-11-110" href="#__codelineno-11-110"></a><span class="w">    </span><span class="kd">public</span><span class="w"> </span><span class="n">List</span><span class="o">&lt;</span><span class="n">Product</span><span class="o">&gt;</span><span class="w"> </span><span class="nf">findByCategory</span><span class="p">(</span><span class="n">String</span><span class="w"> </span><span class="n">category</span><span class="p">)</span><span class="w"> </span><span class="p">{</span>
+</span><span id="__span-11-111"><a id="__codelineno-11-111" name="__codelineno-11-111" href="#__codelineno-11-111"></a><span class="w">        </span><span class="k">return</span><span class="w"> </span><span class="n">morphium</span><span class="p">().</span><span class="na">createQueryFor</span><span class="p">(</span><span class="n">Product</span><span class="p">.</span><span class="na">class</span><span class="p">)</span>
+</span><span id="__span-11-112"><a id="__codelineno-11-112" name="__codelineno-11-112" href="#__codelineno-11-112"></a><span class="w">                </span><span class="p">.</span><span class="na">f</span><span class="p">(</span><span class="s">"category"</span><span class="p">).</span><span class="na">eq</span><span class="p">(</span><span class="n">category</span><span class="p">)</span>
+</span><span id="__span-11-113"><a id="__codelineno-11-113" name="__codelineno-11-113" href="#__codelineno-11-113"></a><span class="w">                </span><span class="p">.</span><span class="na">asList</span><span class="p">();</span>
+</span><span id="__span-11-114"><a id="__codelineno-11-114" name="__codelineno-11-114" href="#__codelineno-11-114"></a><span class="w">    </span><span class="p">}</span>
+</span><span id="__span-11-115"><a id="__codelineno-11-115" name="__codelineno-11-115" href="#__codelineno-11-115"></a><span class="p">}</span>
 </span></code></pre></div>
 <p>Quarkus and Spring Boot differ only in <em>how</em> they call <code>setMorphium(...)</code> and how they
 generate the repository interface implementation:</p>
@@ -3144,6 +3535,17 @@ implementation that extends <code>AbstractMorphiumRepository</code>, call <code>
 <code>JdqlParser</code>/<code>JdqlMethodBridge</code>, and <code>FindMethodBridge</code> to interpret method names,
 <code>@Query</code> strings, and <code>@Find</code>/<code>@Delete</code>/<code>@By</code> annotations at runtime instead of
 generating bytecode.</p>
+<h2 id="conformance-jakarta-data-tck">Conformance (Jakarta Data TCK)<a class="headerlink" href="#conformance-jakarta-data-tck" title="Permanent link">&para;</a></h2>
+<p>The standalone entity tests of the Jakarta Data TCK 1.0.0 (<code>jakarta.data:jakarta.data-tck</code>) run against the repositories of the Spring module, without Arquillian, as
+<code>JakartaDataTckTest</code> in <code>spring-boot-morphium</code>. All 73 assertions pass, on the InMemoryDriver and on a real MongoDB 8. The test fails when a test that is not excluded fails and when an
+excluded test passes, so its list of exclusions (each with its reason) is always the truth.</p>
+<p>The TCK sorts an enum by the order of its constants, so the test sets <code>morphium.enum-type=ORDINAL</code>; with the default (the name) four of its tests would fail: <code>testOrderByHasPrecedenceOverSorts</code>,
+<code>testOrderByHasPrecedenceOverPageRequestSorts</code>, <code>testBasicRepository</code> and <code>testLimitedRange</code>. There are no other exclusions now.</p>
+<div class="language-bash highlight"><pre><span></span><code><span id="__span-12-1"><a id="__codelineno-12-1" name="__codelineno-12-1" href="#__codelineno-12-1"></a><span class="nb">cd</span><span class="w"> </span>spring-boot-morphium<span class="w"> </span><span class="o">&amp;&amp;</span><span class="w"> </span>mvn<span class="w"> </span>-nsu<span class="w"> </span><span class="nb">test</span><span class="w"> </span>-Dtest<span class="o">=</span>JakartaDataTckTest
+</span><span id="__span-12-2"><a id="__codelineno-12-2" name="__codelineno-12-2" href="#__codelineno-12-2"></a><span class="c1"># against a real MongoDB</span>
+</span><span id="__span-12-3"><a id="__codelineno-12-3" name="__codelineno-12-3" href="#__codelineno-12-3"></a><span class="nb">cd</span><span class="w"> </span>spring-boot-morphium<span class="w"> </span><span class="o">&amp;&amp;</span><span class="w"> </span>mvn<span class="w"> </span>-nsu<span class="w"> </span><span class="nb">test</span><span class="w"> </span>-Dtest<span class="o">=</span>JakartaDataTckTest<span class="w"> </span>-Dmorphium.driver-name<span class="o">=</span>PooledDriver<span class="w"> </span>-Dmorphium.hosts<span class="o">=</span>localhost:27017<span class="w"> </span>-Dmorphium.database<span class="o">=</span>tck
+</span></code></pre></div>
+<p><code>-Dtck.trace=&lt;part of a test name&gt;</code> prints the stack of a failing test. The CDI tests, the signature test and the web tests of the TCK need a Jakarta EE container and are not run.</p>
 <h2 id="limitations">Limitations<a class="headerlink" href="#limitations" title="Permanent link">&para;</a></h2>
 <p>Jakarta Data 1.0, as implemented by this module, does <strong>not</strong> cover every Morphium
 capability. Fall back to <code>MorphiumRepository.query()</code> (or <code>MorphiumRepository.morphium()</code>

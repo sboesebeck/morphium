@@ -25,7 +25,7 @@
       
       
       <link rel="icon" href="../assets/brand/morphium-mark.svg">
-      <meta name="generator" content="mkdocs-1.6.1, mkdocs-material-9.8.2">
+      <meta name="generator" content="mkdocs-1.6.1, mkdocs-material-9.8.3">
     
     
       
@@ -55,7 +55,7 @@
       
     
     
-    <script>__md_scope=new URL("..",location),__md_hash=e=>[...e].reduce(((e,_)=>(e<<5)-e+_.charCodeAt(0)),0),__md_get=(e,_=localStorage,t=__md_scope)=>JSON.parse(_.getItem(t.pathname+"."+e)),__md_set=(e,_,t=localStorage,a=__md_scope)=>{try{t.setItem(a.pathname+"."+e,JSON.stringify(_))}catch(e){}}</script>
+    <script>__md_scope=new URL("..",location),__md_hash=e=>[...e].reduce((e,_)=>(e<<5)-e+_.charCodeAt(0),0),__md_get=(e,_=localStorage,t=__md_scope)=>JSON.parse(_.getItem(t.pathname+"."+e)),__md_set=(e,_,t=localStorage,a=__md_scope)=>{try{t.setItem(a.pathname+"."+e,JSON.stringify(_))}catch(e){}}</script>
     
       
 
@@ -313,7 +313,7 @@
     
     
       <li class="md-tabs__item">
-        <a href="../howtos/migration-v6_2-to-v6_3/" class="md-tabs__link">
+        <a href="../howtos/migration-v6-to-v7/" class="md-tabs__link">
           
   
   
@@ -1050,6 +1050,17 @@
   
 </li>
         
+          <li class="md-nav__item">
+  <a href="#update-contract-suite" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Update contract suite
+      
+    </span>
+  </a>
+  
+</li>
+        
       </ul>
     </nav>
   
@@ -1593,6 +1604,34 @@
   
   
     <li class="md-nav__item">
+      <a href="../howtos/migration-v6-to-v7/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Upgrade v6→v7
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
       <a href="../howtos/migration-v6_2-to-v6_3/" class="md-nav__link">
         
   
@@ -1797,6 +1836,90 @@
     
   
     Optimistic Locking
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../howtos/update-pitfalls/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Update Pitfalls
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../howtos/embedded-key-migration/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Migrating Embedded Key Names
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../howtos/conditional-writes/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Conditional Writes
   
 
     
@@ -2681,6 +2804,17 @@
   
 </li>
         
+          <li class="md-nav__item">
+  <a href="#update-contract-suite" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Update contract suite
+      
+    </span>
+  </a>
+  
+</li>
+        
       </ul>
     </nav>
   
@@ -3172,18 +3306,26 @@
 </span><span id="__span-3-16"><a id="__codelineno-3-16" name="__codelineno-3-16" href="#__codelineno-3-16"></a><span class="na">morphium.readTimeout</span><span class="o">=</span><span class="s">10000</span>
 </span><span id="__span-3-17"><a id="__codelineno-3-17" name="__codelineno-3-17" href="#__codelineno-3-17"></a><span class="na">morphium.serverSelectionTimeout</span><span class="o">=</span><span class="s">15000</span>
 </span></code></pre></div>
+<h3 id="update-contract-suite">Update contract suite<a class="headerlink" href="#update-contract-suite" title="Permanent link">&para;</a></h3>
+<p><code>de.caluga.test.mongo.suite.contract</code> holds a table of raw update statements with the result of a real MongoDB (<code>UpdateContract</code>), run as <code>update</code> and as <code>findAndModify</code>
+on every driver of <code>getMorphiumInstances()</code>. Where the InMemoryDriver deviates, the case pins what it does today and names the ledger task that removes the deviation
+(<code>Case.inMem("MOR-nnn", result)</code>); <code>UpdateContractLedgerTest</code> fails when such a task is done or unknown, so a fixed deviation cannot stay pinned. To check a change of the
+InMemoryDriver update code against a real MongoDB, run the suite on both drivers:</p>
+<div class="language-bash highlight"><pre><span></span><code><span id="__span-4-1"><a id="__codelineno-4-1" name="__codelineno-4-1" href="#__codelineno-4-1"></a>mvn<span class="w"> </span>-pl<span class="w"> </span>morphium-core<span class="w"> </span><span class="nb">test</span><span class="w"> </span>-Pexternal<span class="w"> </span>-Dmorphium.driver<span class="o">=</span>pooled,inmem<span class="w"> </span><span class="se">\</span>
+</span><span id="__span-4-2"><a id="__codelineno-4-2" name="__codelineno-4-2" href="#__codelineno-4-2"></a><span class="w">    </span>-Dmorphium.uri<span class="o">=</span>mongodb://127.0.0.1:27017/morphium_contract<span class="w"> </span>-Dtest<span class="o">=</span><span class="s1">'*ContractTest,UpdateContractLedgerTest'</span>
+</span></code></pre></div>
 <h2 id="runtestssh-script">runtests.sh Script<a class="headerlink" href="#runtestssh-script" title="Permanent link">&para;</a></h2>
 <p>The <code>runtests.sh</code> script provides a convenient wrapper around Maven with additional features.</p>
 <h3 id="command-line-options">Command Line Options<a class="headerlink" href="#command-line-options" title="Permanent link">&para;</a></h3>
 <h4 id="driver-selection">Driver Selection<a class="headerlink" href="#driver-selection" title="Permanent link">&para;</a></h4>
-<div class="language-bash highlight"><pre><span></span><code><span id="__span-4-1"><a id="__codelineno-4-1" name="__codelineno-4-1" href="#__codelineno-4-1"></a>--driver<span class="w"> </span>NAME<span class="w">       </span><span class="c1"># pooled|single|inmem (default: inmem if no external)</span>
-</span><span id="__span-4-2"><a id="__codelineno-4-2" name="__codelineno-4-2" href="#__codelineno-4-2"></a>--external<span class="w">          </span><span class="c1"># Enable external MongoDB tests</span>
+<div class="language-bash highlight"><pre><span></span><code><span id="__span-5-1"><a id="__codelineno-5-1" name="__codelineno-5-1" href="#__codelineno-5-1"></a>--driver<span class="w"> </span>NAME<span class="w">       </span><span class="c1"># pooled|single|inmem (default: inmem if no external)</span>
+</span><span id="__span-5-2"><a id="__codelineno-5-2" name="__codelineno-5-2" href="#__codelineno-5-2"></a>--external<span class="w">          </span><span class="c1"># Enable external MongoDB tests</span>
 </span></code></pre></div>
 <h4 id="test-selection">Test Selection<a class="headerlink" href="#test-selection" title="Permanent link">&para;</a></h4>
-<div class="language-bash highlight"><pre><span></span><code><span id="__span-5-1"><a id="__codelineno-5-1" name="__codelineno-5-1" href="#__codelineno-5-1"></a>--test<span class="w"> </span>PATTERN<span class="w">      </span><span class="c1"># Run only matching test classes</span>
-</span><span id="__span-5-2"><a id="__codelineno-5-2" name="__codelineno-5-2" href="#__codelineno-5-2"></a>--tags<span class="w"> </span>LIST<span class="w">         </span><span class="c1"># Include JUnit 5 tags (comma-separated)</span>
-</span><span id="__span-5-3"><a id="__codelineno-5-3" name="__codelineno-5-3" href="#__codelineno-5-3"></a>--exclude-tags<span class="w"> </span>LIST<span class="w"> </span><span class="c1"># Exclude JUnit 5 tags</span>
-</span><span id="__span-5-4"><a id="__codelineno-5-4" name="__codelineno-5-4" href="#__codelineno-5-4"></a>--rerunfailed<span class="w">       </span><span class="c1"># Rerun only previously failed tests</span>
+<div class="language-bash highlight"><pre><span></span><code><span id="__span-6-1"><a id="__codelineno-6-1" name="__codelineno-6-1" href="#__codelineno-6-1"></a>--test<span class="w"> </span>PATTERN<span class="w">      </span><span class="c1"># Run only matching test classes</span>
+</span><span id="__span-6-2"><a id="__codelineno-6-2" name="__codelineno-6-2" href="#__codelineno-6-2"></a>--tags<span class="w"> </span>LIST<span class="w">         </span><span class="c1"># Include JUnit 5 tags (comma-separated)</span>
+</span><span id="__span-6-3"><a id="__codelineno-6-3" name="__codelineno-6-3" href="#__codelineno-6-3"></a>--exclude-tags<span class="w"> </span>LIST<span class="w"> </span><span class="c1"># Exclude JUnit 5 tags</span>
+</span><span id="__span-6-4"><a id="__codelineno-6-4" name="__codelineno-6-4" href="#__codelineno-6-4"></a>--rerunfailed<span class="w">       </span><span class="c1"># Rerun only previously failed tests</span>
 </span></code></pre></div>
 <p>Available tags: <code>core</code>, <code>messaging</code>, <code>driver</code>, <code>inmemory</code>, <code>aggregation</code>, <code>cache</code>, <code>admin</code>, <code>performance</code>, <code>encryption</code>, <code>jms</code>, <code>geo</code>, <code>util</code>, <code>external</code>, <code>manual</code>, <code>failover</code>, <code>wire-failover</code></p>
 <p>Two tags have special semantics:</p>
@@ -3194,41 +3336,41 @@
 <p><code>wire-failover</code> is different: it marks <code>DriverFailoverProxyTest</code>, which reproduces failover behaviour (clean stepdown, hard kill, frozen socket, and the resulting read/write/messaging recovery) through a reusable wire-level fault-injection proxy instead of controlling a real replica set process. It needs no hardcoded local setup and kills nothing, so it <strong>does run in the normal matrix</strong> — against both MongoDB and PoppyDB replica sets — and is not excluded by <code>runtests.sh</code> or any Maven profile.</p>
 <p>The proxy behind that test (<code>WireProxy</code>, package <code>de.caluga.test.morphium.testutil.proxy</code>) is a general-purpose test utility, not failover-specific: runtime-switchable fault modes (freeze/reset/close), wire-level frame observation/logging, and response rewriting up to deliberately injecting invalid replies. See <a href="../wire-proxy/">Wire Proxy — Fault Injection &amp; Wire-Level Monitoring</a> for the full guide.</p>
 <h4 id="poppydb-options">PoppyDB Options<a class="headerlink" href="#poppydb-options" title="Permanent link">&para;</a></h4>
-<div class="language-bash highlight"><pre><span></span><code><span id="__span-6-1"><a id="__codelineno-6-1" name="__codelineno-6-1" href="#__codelineno-6-1"></a>--poppydb<span class="w">                      </span><span class="c1"># Start single-node PoppyDB (recommended)</span>
-</span><span id="__span-6-2"><a id="__codelineno-6-2" name="__codelineno-6-2" href="#__codelineno-6-2"></a>--poppydb-replicaset<span class="w">           </span><span class="c1"># Start 3-node replica set (ports 27017-27019)</span>
-</span><span id="__span-6-3"><a id="__codelineno-6-3" name="__codelineno-6-3" href="#__codelineno-6-3"></a><span class="c1"># Deprecated aliases: --morphium-server, --morphium-server-replicaset</span>
+<div class="language-bash highlight"><pre><span></span><code><span id="__span-7-1"><a id="__codelineno-7-1" name="__codelineno-7-1" href="#__codelineno-7-1"></a>--poppydb<span class="w">                      </span><span class="c1"># Start single-node PoppyDB (recommended)</span>
+</span><span id="__span-7-2"><a id="__codelineno-7-2" name="__codelineno-7-2" href="#__codelineno-7-2"></a>--poppydb-replicaset<span class="w">           </span><span class="c1"># Start 3-node replica set (ports 27017-27019)</span>
+</span><span id="__span-7-3"><a id="__codelineno-7-3" name="__codelineno-7-3" href="#__codelineno-7-3"></a><span class="c1"># Deprecated aliases: --morphium-server, --morphium-server-replicaset</span>
 </span></code></pre></div>
 <h4 id="execution-control">Execution Control<a class="headerlink" href="#execution-control" title="Permanent link">&para;</a></h4>
-<div class="language-bash highlight"><pre><span></span><code><span id="__span-7-1"><a id="__codelineno-7-1" name="__codelineno-7-1" href="#__codelineno-7-1"></a>--parallel<span class="w"> </span>N<span class="w">        </span><span class="c1"># Run tests in N parallel slots (1-16)</span>
-</span><span id="__span-7-2"><a id="__codelineno-7-2" name="__codelineno-7-2" href="#__codelineno-7-2"></a>--retry<span class="w"> </span>N<span class="w">           </span><span class="c1"># Retry failed tests N times</span>
-</span><span id="__span-7-3"><a id="__codelineno-7-3" name="__codelineno-7-3" href="#__codelineno-7-3"></a>--restart<span class="w">           </span><span class="c1"># Clear logs and start fresh</span>
-</span><span id="__span-7-4"><a id="__codelineno-7-4" name="__codelineno-7-4" href="#__codelineno-7-4"></a>--skip<span class="w">              </span><span class="c1"># Skip already-run tests (continue mode)</span>
+<div class="language-bash highlight"><pre><span></span><code><span id="__span-8-1"><a id="__codelineno-8-1" name="__codelineno-8-1" href="#__codelineno-8-1"></a>--parallel<span class="w"> </span>N<span class="w">        </span><span class="c1"># Run tests in N parallel slots (1-16)</span>
+</span><span id="__span-8-2"><a id="__codelineno-8-2" name="__codelineno-8-2" href="#__codelineno-8-2"></a>--retry<span class="w"> </span>N<span class="w">           </span><span class="c1"># Retry failed tests N times</span>
+</span><span id="__span-8-3"><a id="__codelineno-8-3" name="__codelineno-8-3" href="#__codelineno-8-3"></a>--restart<span class="w">           </span><span class="c1"># Clear logs and start fresh</span>
+</span><span id="__span-8-4"><a id="__codelineno-8-4" name="__codelineno-8-4" href="#__codelineno-8-4"></a>--skip<span class="w">              </span><span class="c1"># Skip already-run tests (continue mode)</span>
 </span></code></pre></div>
 <h4 id="output-control">Output Control<a class="headerlink" href="#output-control" title="Permanent link">&para;</a></h4>
-<div class="language-bash highlight"><pre><span></span><code><span id="__span-8-1"><a id="__codelineno-8-1" name="__codelineno-8-1" href="#__codelineno-8-1"></a>--logs<span class="w"> </span>NUM<span class="w">          </span><span class="c1"># Number of log lines to show</span>
-</span><span id="__span-8-2"><a id="__codelineno-8-2" name="__codelineno-8-2" href="#__codelineno-8-2"></a>--refresh<span class="w"> </span>NUM<span class="w">       </span><span class="c1"># Refresh display every NUM seconds</span>
-</span><span id="__span-8-3"><a id="__codelineno-8-3" name="__codelineno-8-3" href="#__codelineno-8-3"></a>--stats<span class="w">             </span><span class="c1"># Show test statistics</span>
-</span><span id="__span-8-4"><a id="__codelineno-8-4" name="__codelineno-8-4" href="#__codelineno-8-4"></a>--verbose<span class="w">           </span><span class="c1"># Enable verbose test output</span>
+<div class="language-bash highlight"><pre><span></span><code><span id="__span-9-1"><a id="__codelineno-9-1" name="__codelineno-9-1" href="#__codelineno-9-1"></a>--logs<span class="w"> </span>NUM<span class="w">          </span><span class="c1"># Number of log lines to show</span>
+</span><span id="__span-9-2"><a id="__codelineno-9-2" name="__codelineno-9-2" href="#__codelineno-9-2"></a>--refresh<span class="w"> </span>NUM<span class="w">       </span><span class="c1"># Refresh display every NUM seconds</span>
+</span><span id="__span-9-3"><a id="__codelineno-9-3" name="__codelineno-9-3" href="#__codelineno-9-3"></a>--stats<span class="w">             </span><span class="c1"># Show test statistics</span>
+</span><span id="__span-9-4"><a id="__codelineno-9-4" name="__codelineno-9-4" href="#__codelineno-9-4"></a>--verbose<span class="w">           </span><span class="c1"># Enable verbose test output</span>
 </span></code></pre></div>
 <h3 id="examples">Examples<a class="headerlink" href="#examples" title="Permanent link">&para;</a></h3>
-<div class="language-bash highlight"><pre><span></span><code><span id="__span-9-1"><a id="__codelineno-9-1" name="__codelineno-9-1" href="#__codelineno-9-1"></a><span class="c1"># Fast development cycle - InMemory only</span>
-</span><span id="__span-9-2"><a id="__codelineno-9-2" name="__codelineno-9-2" href="#__codelineno-9-2"></a>./runtests.sh<span class="w"> </span>--driver<span class="w"> </span>inmem<span class="w"> </span>--test<span class="w"> </span>MyNewTest<span class="w"> </span>--restart
-</span><span id="__span-9-3"><a id="__codelineno-9-3" name="__codelineno-9-3" href="#__codelineno-9-3"></a>
-</span><span id="__span-9-4"><a id="__codelineno-9-4" name="__codelineno-9-4" href="#__codelineno-9-4"></a><span class="c1"># Full test against PoppyDB single node</span>
-</span><span id="__span-9-5"><a id="__codelineno-9-5" name="__codelineno-9-5" href="#__codelineno-9-5"></a>./runtests.sh<span class="w"> </span>--poppydb<span class="w"> </span>--driver<span class="w"> </span>pooled<span class="w"> </span>--restart
-</span><span id="__span-9-6"><a id="__codelineno-9-6" name="__codelineno-9-6" href="#__codelineno-9-6"></a>
-</span><span id="__span-9-7"><a id="__codelineno-9-7" name="__codelineno-9-7" href="#__codelineno-9-7"></a><span class="c1"># Parallel testing for speed</span>
-</span><span id="__span-9-8"><a id="__codelineno-9-8" name="__codelineno-9-8" href="#__codelineno-9-8"></a>./runtests.sh<span class="w"> </span>--driver<span class="w"> </span>inmem<span class="w"> </span>--parallel<span class="w"> </span><span class="m">4</span><span class="w"> </span>--restart
-</span><span id="__span-9-9"><a id="__codelineno-9-9" name="__codelineno-9-9" href="#__codelineno-9-9"></a>
-</span><span id="__span-9-10"><a id="__codelineno-9-10" name="__codelineno-9-10" href="#__codelineno-9-10"></a><span class="c1"># Test specific tags</span>
-</span><span id="__span-9-11"><a id="__codelineno-9-11" name="__codelineno-9-11" href="#__codelineno-9-11"></a>./runtests.sh<span class="w"> </span>--driver<span class="w"> </span>inmem<span class="w"> </span>--tags<span class="w"> </span>core,messaging<span class="w"> </span>--restart
-</span><span id="__span-9-12"><a id="__codelineno-9-12" name="__codelineno-9-12" href="#__codelineno-9-12"></a>
-</span><span id="__span-9-13"><a id="__codelineno-9-13" name="__codelineno-9-13" href="#__codelineno-9-13"></a><span class="c1"># Rerun failed tests with retries</span>
-</span><span id="__span-9-14"><a id="__codelineno-9-14" name="__codelineno-9-14" href="#__codelineno-9-14"></a>./runtests.sh<span class="w"> </span>--rerunfailed<span class="w"> </span>--retry<span class="w"> </span><span class="m">3</span>
-</span><span id="__span-9-15"><a id="__codelineno-9-15" name="__codelineno-9-15" href="#__codelineno-9-15"></a>
-</span><span id="__span-9-16"><a id="__codelineno-9-16" name="__codelineno-9-16" href="#__codelineno-9-16"></a><span class="c1"># External MongoDB with authentication</span>
-</span><span id="__span-9-17"><a id="__codelineno-9-17" name="__codelineno-9-17" href="#__codelineno-9-17"></a>./runtests.sh<span class="w"> </span>--external<span class="w"> </span>--driver<span class="w"> </span>pooled<span class="w"> </span><span class="se">\</span>
-</span><span id="__span-9-18"><a id="__codelineno-9-18" name="__codelineno-9-18" href="#__codelineno-9-18"></a><span class="w">    </span>--uri<span class="w"> </span>mongodb://user:pass@mongo1:27017/test?authSource<span class="o">=</span>admin
+<div class="language-bash highlight"><pre><span></span><code><span id="__span-10-1"><a id="__codelineno-10-1" name="__codelineno-10-1" href="#__codelineno-10-1"></a><span class="c1"># Fast development cycle - InMemory only</span>
+</span><span id="__span-10-2"><a id="__codelineno-10-2" name="__codelineno-10-2" href="#__codelineno-10-2"></a>./runtests.sh<span class="w"> </span>--driver<span class="w"> </span>inmem<span class="w"> </span>--test<span class="w"> </span>MyNewTest<span class="w"> </span>--restart
+</span><span id="__span-10-3"><a id="__codelineno-10-3" name="__codelineno-10-3" href="#__codelineno-10-3"></a>
+</span><span id="__span-10-4"><a id="__codelineno-10-4" name="__codelineno-10-4" href="#__codelineno-10-4"></a><span class="c1"># Full test against PoppyDB single node</span>
+</span><span id="__span-10-5"><a id="__codelineno-10-5" name="__codelineno-10-5" href="#__codelineno-10-5"></a>./runtests.sh<span class="w"> </span>--poppydb<span class="w"> </span>--driver<span class="w"> </span>pooled<span class="w"> </span>--restart
+</span><span id="__span-10-6"><a id="__codelineno-10-6" name="__codelineno-10-6" href="#__codelineno-10-6"></a>
+</span><span id="__span-10-7"><a id="__codelineno-10-7" name="__codelineno-10-7" href="#__codelineno-10-7"></a><span class="c1"># Parallel testing for speed</span>
+</span><span id="__span-10-8"><a id="__codelineno-10-8" name="__codelineno-10-8" href="#__codelineno-10-8"></a>./runtests.sh<span class="w"> </span>--driver<span class="w"> </span>inmem<span class="w"> </span>--parallel<span class="w"> </span><span class="m">4</span><span class="w"> </span>--restart
+</span><span id="__span-10-9"><a id="__codelineno-10-9" name="__codelineno-10-9" href="#__codelineno-10-9"></a>
+</span><span id="__span-10-10"><a id="__codelineno-10-10" name="__codelineno-10-10" href="#__codelineno-10-10"></a><span class="c1"># Test specific tags</span>
+</span><span id="__span-10-11"><a id="__codelineno-10-11" name="__codelineno-10-11" href="#__codelineno-10-11"></a>./runtests.sh<span class="w"> </span>--driver<span class="w"> </span>inmem<span class="w"> </span>--tags<span class="w"> </span>core,messaging<span class="w"> </span>--restart
+</span><span id="__span-10-12"><a id="__codelineno-10-12" name="__codelineno-10-12" href="#__codelineno-10-12"></a>
+</span><span id="__span-10-13"><a id="__codelineno-10-13" name="__codelineno-10-13" href="#__codelineno-10-13"></a><span class="c1"># Rerun failed tests with retries</span>
+</span><span id="__span-10-14"><a id="__codelineno-10-14" name="__codelineno-10-14" href="#__codelineno-10-14"></a>./runtests.sh<span class="w"> </span>--rerunfailed<span class="w"> </span>--retry<span class="w"> </span><span class="m">3</span>
+</span><span id="__span-10-15"><a id="__codelineno-10-15" name="__codelineno-10-15" href="#__codelineno-10-15"></a>
+</span><span id="__span-10-16"><a id="__codelineno-10-16" name="__codelineno-10-16" href="#__codelineno-10-16"></a><span class="c1"># External MongoDB with authentication</span>
+</span><span id="__span-10-17"><a id="__codelineno-10-17" name="__codelineno-10-17" href="#__codelineno-10-17"></a>./runtests.sh<span class="w"> </span>--external<span class="w"> </span>--driver<span class="w"> </span>pooled<span class="w"> </span><span class="se">\</span>
+</span><span id="__span-10-18"><a id="__codelineno-10-18" name="__codelineno-10-18" href="#__codelineno-10-18"></a><span class="w">    </span>--uri<span class="w"> </span>mongodb://user:pass@mongo1:27017/test?authSource<span class="o">=</span>admin
 </span></code></pre></div>
 <h3 id="log-files">Log Files<a class="headerlink" href="#log-files" title="Permanent link">&para;</a></h3>
 <ul>
@@ -3239,7 +3381,7 @@
 </ul>
 <h2 id="best-practices">Best Practices<a class="headerlink" href="#best-practices" title="Permanent link">&para;</a></h2>
 <h3 id="1-use-inmemorydriver-for-development">1. Use InMemoryDriver for Development<a class="headerlink" href="#1-use-inmemorydriver-for-development" title="Permanent link">&para;</a></h3>
-<div class="language-bash highlight"><pre><span></span><code><span id="__span-10-1"><a id="__codelineno-10-1" name="__codelineno-10-1" href="#__codelineno-10-1"></a>./runtests.sh<span class="w"> </span>--driver<span class="w"> </span>inmem<span class="w"> </span>--test<span class="w"> </span>YourTest
+<div class="language-bash highlight"><pre><span></span><code><span id="__span-11-1"><a id="__codelineno-11-1" name="__codelineno-11-1" href="#__codelineno-11-1"></a>./runtests.sh<span class="w"> </span>--driver<span class="w"> </span>inmem<span class="w"> </span>--test<span class="w"> </span>YourTest
 </span></code></pre></div>
 <ul>
 <li>No external dependencies</li>
@@ -3247,45 +3389,45 @@
 <li>Full feature parity for most operations</li>
 </ul>
 <h3 id="2-use-try-with-resources">2. Use try-with-resources<a class="headerlink" href="#2-use-try-with-resources" title="Permanent link">&para;</a></h3>
-<div class="language-java highlight"><pre><span></span><code><span id="__span-11-1"><a id="__codelineno-11-1" name="__codelineno-11-1" href="#__codelineno-11-1"></a><span class="nd">@ParameterizedTest</span>
-</span><span id="__span-11-2"><a id="__codelineno-11-2" name="__codelineno-11-2" href="#__codelineno-11-2"></a><span class="nd">@MethodSource</span><span class="p">(</span><span class="s">"getMorphiumInstances"</span><span class="p">)</span>
-</span><span id="__span-11-3"><a id="__codelineno-11-3" name="__codelineno-11-3" href="#__codelineno-11-3"></a><span class="kd">public</span><span class="w"> </span><span class="kt">void</span><span class="w"> </span><span class="nf">myTest</span><span class="p">(</span><span class="n">Morphium</span><span class="w"> </span><span class="n">morphium</span><span class="p">)</span><span class="w"> </span><span class="kd">throws</span><span class="w"> </span><span class="n">Exception</span><span class="w"> </span><span class="p">{</span>
-</span><span id="__span-11-4"><a id="__codelineno-11-4" name="__codelineno-11-4" href="#__codelineno-11-4"></a><span class="w">    </span><span class="k">try</span><span class="w"> </span><span class="p">(</span><span class="n">morphium</span><span class="p">)</span><span class="w"> </span><span class="p">{</span><span class="w">  </span><span class="c1">// Ensures cleanup</span>
-</span><span id="__span-11-5"><a id="__codelineno-11-5" name="__codelineno-11-5" href="#__codelineno-11-5"></a><span class="w">        </span><span class="c1">// test code</span>
-</span><span id="__span-11-6"><a id="__codelineno-11-6" name="__codelineno-11-6" href="#__codelineno-11-6"></a><span class="w">    </span><span class="p">}</span>
-</span><span id="__span-11-7"><a id="__codelineno-11-7" name="__codelineno-11-7" href="#__codelineno-11-7"></a><span class="p">}</span>
+<div class="language-java highlight"><pre><span></span><code><span id="__span-12-1"><a id="__codelineno-12-1" name="__codelineno-12-1" href="#__codelineno-12-1"></a><span class="nd">@ParameterizedTest</span>
+</span><span id="__span-12-2"><a id="__codelineno-12-2" name="__codelineno-12-2" href="#__codelineno-12-2"></a><span class="nd">@MethodSource</span><span class="p">(</span><span class="s">"getMorphiumInstances"</span><span class="p">)</span>
+</span><span id="__span-12-3"><a id="__codelineno-12-3" name="__codelineno-12-3" href="#__codelineno-12-3"></a><span class="kd">public</span><span class="w"> </span><span class="kt">void</span><span class="w"> </span><span class="nf">myTest</span><span class="p">(</span><span class="n">Morphium</span><span class="w"> </span><span class="n">morphium</span><span class="p">)</span><span class="w"> </span><span class="kd">throws</span><span class="w"> </span><span class="n">Exception</span><span class="w"> </span><span class="p">{</span>
+</span><span id="__span-12-4"><a id="__codelineno-12-4" name="__codelineno-12-4" href="#__codelineno-12-4"></a><span class="w">    </span><span class="k">try</span><span class="w"> </span><span class="p">(</span><span class="n">morphium</span><span class="p">)</span><span class="w"> </span><span class="p">{</span><span class="w">  </span><span class="c1">// Ensures cleanup</span>
+</span><span id="__span-12-5"><a id="__codelineno-12-5" name="__codelineno-12-5" href="#__codelineno-12-5"></a><span class="w">        </span><span class="c1">// test code</span>
+</span><span id="__span-12-6"><a id="__codelineno-12-6" name="__codelineno-12-6" href="#__codelineno-12-6"></a><span class="w">    </span><span class="p">}</span>
+</span><span id="__span-12-7"><a id="__codelineno-12-7" name="__codelineno-12-7" href="#__codelineno-12-7"></a><span class="p">}</span>
 </span></code></pre></div>
 <h3 id="3-wait-for-async-operations">3. Wait for Async Operations<a class="headerlink" href="#3-wait-for-async-operations" title="Permanent link">&para;</a></h3>
-<div class="language-java highlight"><pre><span></span><code><span id="__span-12-1"><a id="__codelineno-12-1" name="__codelineno-12-1" href="#__codelineno-12-1"></a><span class="c1">// Use TestUtils for waiting</span>
-</span><span id="__span-12-2"><a id="__codelineno-12-2" name="__codelineno-12-2" href="#__codelineno-12-2"></a><span class="n">TestUtils</span><span class="p">.</span><span class="na">waitForConditionToBecomeTrue</span><span class="p">(</span><span class="mi">5000</span><span class="p">,</span><span class="w"> </span><span class="s">"Data not stored"</span><span class="p">,</span>
-</span><span id="__span-12-3"><a id="__codelineno-12-3" name="__codelineno-12-3" href="#__codelineno-12-3"></a><span class="w">    </span><span class="p">()</span><span class="w"> </span><span class="o">-&gt;</span><span class="w"> </span><span class="n">morphium</span><span class="p">.</span><span class="na">createQueryFor</span><span class="p">(</span><span class="n">MyClass</span><span class="p">.</span><span class="na">class</span><span class="p">).</span><span class="na">countAll</span><span class="p">()</span><span class="w"> </span><span class="o">==</span><span class="w"> </span><span class="n">expectedCount</span><span class="p">);</span>
+<div class="language-java highlight"><pre><span></span><code><span id="__span-13-1"><a id="__codelineno-13-1" name="__codelineno-13-1" href="#__codelineno-13-1"></a><span class="c1">// Use TestUtils for waiting</span>
+</span><span id="__span-13-2"><a id="__codelineno-13-2" name="__codelineno-13-2" href="#__codelineno-13-2"></a><span class="n">TestUtils</span><span class="p">.</span><span class="na">waitForConditionToBecomeTrue</span><span class="p">(</span><span class="mi">5000</span><span class="p">,</span><span class="w"> </span><span class="s">"Data not stored"</span><span class="p">,</span>
+</span><span id="__span-13-3"><a id="__codelineno-13-3" name="__codelineno-13-3" href="#__codelineno-13-3"></a><span class="w">    </span><span class="p">()</span><span class="w"> </span><span class="o">-&gt;</span><span class="w"> </span><span class="n">morphium</span><span class="p">.</span><span class="na">createQueryFor</span><span class="p">(</span><span class="n">MyClass</span><span class="p">.</span><span class="na">class</span><span class="p">).</span><span class="na">countAll</span><span class="p">()</span><span class="w"> </span><span class="o">==</span><span class="w"> </span><span class="n">expectedCount</span><span class="p">);</span>
 </span></code></pre></div>
 <h3 id="4-handle-replica-set-timing">4. Handle Replica Set Timing<a class="headerlink" href="#4-handle-replica-set-timing" title="Permanent link">&para;</a></h3>
 <p>When testing against replica sets (PoppyDB or MongoDB), data replication takes time:</p>
-<div class="language-java highlight"><pre><span></span><code><span id="__span-13-1"><a id="__codelineno-13-1" name="__codelineno-13-1" href="#__codelineno-13-1"></a><span class="c1">// Allow time for replication (increase timeout for replica sets)</span>
-</span><span id="__span-13-2"><a id="__codelineno-13-2" name="__codelineno-13-2" href="#__codelineno-13-2"></a><span class="n">TestUtils</span><span class="p">.</span><span class="na">waitForConditionToBecomeTrue</span><span class="p">(</span><span class="mi">5000</span><span class="p">,</span><span class="w"> </span><span class="s">"Replication timeout"</span><span class="p">,</span>
-</span><span id="__span-13-3"><a id="__codelineno-13-3" name="__codelineno-13-3" href="#__codelineno-13-3"></a><span class="w">    </span><span class="p">()</span><span class="w"> </span><span class="o">-&gt;</span><span class="w"> </span><span class="n">query</span><span class="p">.</span><span class="na">countAll</span><span class="p">()</span><span class="w"> </span><span class="o">==</span><span class="w"> </span><span class="n">expected</span><span class="p">);</span>
+<div class="language-java highlight"><pre><span></span><code><span id="__span-14-1"><a id="__codelineno-14-1" name="__codelineno-14-1" href="#__codelineno-14-1"></a><span class="c1">// Allow time for replication (increase timeout for replica sets)</span>
+</span><span id="__span-14-2"><a id="__codelineno-14-2" name="__codelineno-14-2" href="#__codelineno-14-2"></a><span class="n">TestUtils</span><span class="p">.</span><span class="na">waitForConditionToBecomeTrue</span><span class="p">(</span><span class="mi">5000</span><span class="p">,</span><span class="w"> </span><span class="s">"Replication timeout"</span><span class="p">,</span>
+</span><span id="__span-14-3"><a id="__codelineno-14-3" name="__codelineno-14-3" href="#__codelineno-14-3"></a><span class="w">    </span><span class="p">()</span><span class="w"> </span><span class="o">-&gt;</span><span class="w"> </span><span class="n">query</span><span class="p">.</span><span class="na">countAll</span><span class="p">()</span><span class="w"> </span><span class="o">==</span><span class="w"> </span><span class="n">expected</span><span class="p">);</span>
 </span></code></pre></div>
 <h3 id="5-clean-test-data">5. Clean Test Data<a class="headerlink" href="#5-clean-test-data" title="Permanent link">&para;</a></h3>
 <p><code>MultiDriverTestBase</code> automatically drops test databases before each test run. For additional cleanup within tests:</p>
-<div class="language-java highlight"><pre><span></span><code><span id="__span-14-1"><a id="__codelineno-14-1" name="__codelineno-14-1" href="#__codelineno-14-1"></a><span class="n">morphium</span><span class="p">.</span><span class="na">dropCollection</span><span class="p">(</span><span class="n">MyClass</span><span class="p">.</span><span class="na">class</span><span class="p">);</span>
+<div class="language-java highlight"><pre><span></span><code><span id="__span-15-1"><a id="__codelineno-15-1" name="__codelineno-15-1" href="#__codelineno-15-1"></a><span class="n">morphium</span><span class="p">.</span><span class="na">dropCollection</span><span class="p">(</span><span class="n">MyClass</span><span class="p">.</span><span class="na">class</span><span class="p">);</span>
 </span></code></pre></div>
 <h3 id="6-tag-your-tests-appropriately">6. Tag Your Tests Appropriately<a class="headerlink" href="#6-tag-your-tests-appropriately" title="Permanent link">&para;</a></h3>
-<div class="language-java highlight"><pre><span></span><code><span id="__span-15-1"><a id="__codelineno-15-1" name="__codelineno-15-1" href="#__codelineno-15-1"></a><span class="nd">@Tag</span><span class="p">(</span><span class="s">"core"</span><span class="p">)</span><span class="w">        </span><span class="c1">// Core functionality</span>
-</span><span id="__span-15-2"><a id="__codelineno-15-2" name="__codelineno-15-2" href="#__codelineno-15-2"></a><span class="nd">@Tag</span><span class="p">(</span><span class="s">"messaging"</span><span class="p">)</span><span class="w">   </span><span class="c1">// Messaging tests</span>
-</span><span id="__span-15-3"><a id="__codelineno-15-3" name="__codelineno-15-3" href="#__codelineno-15-3"></a><span class="nd">@Tag</span><span class="p">(</span><span class="s">"performance"</span><span class="p">)</span><span class="w"> </span><span class="c1">// Slow performance tests</span>
-</span><span id="__span-15-4"><a id="__codelineno-15-4" name="__codelineno-15-4" href="#__codelineno-15-4"></a><span class="nd">@Tag</span><span class="p">(</span><span class="s">"external"</span><span class="p">)</span><span class="w">    </span><span class="c1">// Requires external MongoDB</span>
-</span><span id="__span-15-5"><a id="__codelineno-15-5" name="__codelineno-15-5" href="#__codelineno-15-5"></a><span class="nd">@Tag</span><span class="p">(</span><span class="s">"inmemory"</span><span class="p">)</span><span class="w">    </span><span class="c1">// InMemory-specific tests</span>
+<div class="language-java highlight"><pre><span></span><code><span id="__span-16-1"><a id="__codelineno-16-1" name="__codelineno-16-1" href="#__codelineno-16-1"></a><span class="nd">@Tag</span><span class="p">(</span><span class="s">"core"</span><span class="p">)</span><span class="w">        </span><span class="c1">// Core functionality</span>
+</span><span id="__span-16-2"><a id="__codelineno-16-2" name="__codelineno-16-2" href="#__codelineno-16-2"></a><span class="nd">@Tag</span><span class="p">(</span><span class="s">"messaging"</span><span class="p">)</span><span class="w">   </span><span class="c1">// Messaging tests</span>
+</span><span id="__span-16-3"><a id="__codelineno-16-3" name="__codelineno-16-3" href="#__codelineno-16-3"></a><span class="nd">@Tag</span><span class="p">(</span><span class="s">"performance"</span><span class="p">)</span><span class="w"> </span><span class="c1">// Slow performance tests</span>
+</span><span id="__span-16-4"><a id="__codelineno-16-4" name="__codelineno-16-4" href="#__codelineno-16-4"></a><span class="nd">@Tag</span><span class="p">(</span><span class="s">"external"</span><span class="p">)</span><span class="w">    </span><span class="c1">// Requires external MongoDB</span>
+</span><span id="__span-16-5"><a id="__codelineno-16-5" name="__codelineno-16-5" href="#__codelineno-16-5"></a><span class="nd">@Tag</span><span class="p">(</span><span class="s">"inmemory"</span><span class="p">)</span><span class="w">    </span><span class="c1">// InMemory-specific tests</span>
 </span></code></pre></div>
 <h3 id="7-use-appropriate-method-sources">7. Use Appropriate Method Sources<a class="headerlink" href="#7-use-appropriate-method-sources" title="Permanent link">&para;</a></h3>
-<div class="language-java highlight"><pre><span></span><code><span id="__span-16-1"><a id="__codelineno-16-1" name="__codelineno-16-1" href="#__codelineno-16-1"></a><span class="c1">// For tests that work with any driver</span>
-</span><span id="__span-16-2"><a id="__codelineno-16-2" name="__codelineno-16-2" href="#__codelineno-16-2"></a><span class="nd">@MethodSource</span><span class="p">(</span><span class="s">"getMorphiumInstances"</span><span class="p">)</span>
-</span><span id="__span-16-3"><a id="__codelineno-16-3" name="__codelineno-16-3" href="#__codelineno-16-3"></a>
-</span><span id="__span-16-4"><a id="__codelineno-16-4" name="__codelineno-16-4" href="#__codelineno-16-4"></a><span class="c1">// For tests requiring real MongoDB features</span>
-</span><span id="__span-16-5"><a id="__codelineno-16-5" name="__codelineno-16-5" href="#__codelineno-16-5"></a><span class="nd">@MethodSource</span><span class="p">(</span><span class="s">"getMorphiumInstancesNoInMem"</span><span class="p">)</span>
-</span><span id="__span-16-6"><a id="__codelineno-16-6" name="__codelineno-16-6" href="#__codelineno-16-6"></a>
-</span><span id="__span-16-7"><a id="__codelineno-16-7" name="__codelineno-16-7" href="#__codelineno-16-7"></a><span class="c1">// For InMemory-specific behavior tests</span>
-</span><span id="__span-16-8"><a id="__codelineno-16-8" name="__codelineno-16-8" href="#__codelineno-16-8"></a><span class="nd">@MethodSource</span><span class="p">(</span><span class="s">"getMorphiumInstancesInMemOnly"</span><span class="p">)</span>
+<div class="language-java highlight"><pre><span></span><code><span id="__span-17-1"><a id="__codelineno-17-1" name="__codelineno-17-1" href="#__codelineno-17-1"></a><span class="c1">// For tests that work with any driver</span>
+</span><span id="__span-17-2"><a id="__codelineno-17-2" name="__codelineno-17-2" href="#__codelineno-17-2"></a><span class="nd">@MethodSource</span><span class="p">(</span><span class="s">"getMorphiumInstances"</span><span class="p">)</span>
+</span><span id="__span-17-3"><a id="__codelineno-17-3" name="__codelineno-17-3" href="#__codelineno-17-3"></a>
+</span><span id="__span-17-4"><a id="__codelineno-17-4" name="__codelineno-17-4" href="#__codelineno-17-4"></a><span class="c1">// For tests requiring real MongoDB features</span>
+</span><span id="__span-17-5"><a id="__codelineno-17-5" name="__codelineno-17-5" href="#__codelineno-17-5"></a><span class="nd">@MethodSource</span><span class="p">(</span><span class="s">"getMorphiumInstancesNoInMem"</span><span class="p">)</span>
+</span><span id="__span-17-6"><a id="__codelineno-17-6" name="__codelineno-17-6" href="#__codelineno-17-6"></a>
+</span><span id="__span-17-7"><a id="__codelineno-17-7" name="__codelineno-17-7" href="#__codelineno-17-7"></a><span class="c1">// For InMemory-specific behavior tests</span>
+</span><span id="__span-17-8"><a id="__codelineno-17-8" name="__codelineno-17-8" href="#__codelineno-17-8"></a><span class="nd">@MethodSource</span><span class="p">(</span><span class="s">"getMorphiumInstancesInMemOnly"</span><span class="p">)</span>
 </span></code></pre></div>
 <h2 id="troubleshooting">Troubleshooting<a class="headerlink" href="#troubleshooting" title="Permanent link">&para;</a></h2>
 <h3 id="test-hangs">Test Hangs<a class="headerlink" href="#test-hangs" title="Permanent link">&para;</a></h3>
@@ -3309,24 +3451,24 @@
 <li>Verify tests close their Morphium instances properly</li>
 </ol>
 <h3 id="view-test-statistics">View Test Statistics<a class="headerlink" href="#view-test-statistics" title="Permanent link">&para;</a></h3>
-<div class="language-bash highlight"><pre><span></span><code><span id="__span-17-1"><a id="__codelineno-17-1" name="__codelineno-17-1" href="#__codelineno-17-1"></a>./runtests.sh<span class="w"> </span>--stats<span class="w">           </span><span class="c1"># Full statistics</span>
-</span><span id="__span-17-2"><a id="__codelineno-17-2" name="__codelineno-17-2" href="#__codelineno-17-2"></a>./runtests.sh<span class="w"> </span>--stats<span class="w"> </span>--noreason<span class="w"> </span><span class="c1"># Just test names</span>
-</span><span id="__span-17-3"><a id="__codelineno-17-3" name="__codelineno-17-3" href="#__codelineno-17-3"></a>cat<span class="w"> </span>failed.txt<span class="w">                   </span><span class="c1"># List of failed tests</span>
+<div class="language-bash highlight"><pre><span></span><code><span id="__span-18-1"><a id="__codelineno-18-1" name="__codelineno-18-1" href="#__codelineno-18-1"></a>./runtests.sh<span class="w"> </span>--stats<span class="w">           </span><span class="c1"># Full statistics</span>
+</span><span id="__span-18-2"><a id="__codelineno-18-2" name="__codelineno-18-2" href="#__codelineno-18-2"></a>./runtests.sh<span class="w"> </span>--stats<span class="w"> </span>--noreason<span class="w"> </span><span class="c1"># Just test names</span>
+</span><span id="__span-18-3"><a id="__codelineno-18-3" name="__codelineno-18-3" href="#__codelineno-18-3"></a>cat<span class="w"> </span>failed.txt<span class="w">                   </span><span class="c1"># List of failed tests</span>
 </span></code></pre></div>
 <h2 id="running-with-maven-directly">Running with Maven Directly<a class="headerlink" href="#running-with-maven-directly" title="Permanent link">&para;</a></h2>
 <p>For IDE integration or CI pipelines:</p>
-<div class="language-bash highlight"><pre><span></span><code><span id="__span-18-1"><a id="__codelineno-18-1" name="__codelineno-18-1" href="#__codelineno-18-1"></a><span class="c1"># InMemory (default, no external MongoDB needed)</span>
-</span><span id="__span-18-2"><a id="__codelineno-18-2" name="__codelineno-18-2" href="#__codelineno-18-2"></a>mvn<span class="w"> </span><span class="nb">test</span><span class="w"> </span>-Dmorphium.test.driver<span class="o">=</span>inmem
-</span><span id="__span-18-3"><a id="__codelineno-18-3" name="__codelineno-18-3" href="#__codelineno-18-3"></a>
-</span><span id="__span-18-4"><a id="__codelineno-18-4" name="__codelineno-18-4" href="#__codelineno-18-4"></a><span class="c1"># External MongoDB</span>
-</span><span id="__span-18-5"><a id="__codelineno-18-5" name="__codelineno-18-5" href="#__codelineno-18-5"></a>mvn<span class="w"> </span><span class="nb">test</span><span class="w"> </span>-Pexternal<span class="w"> </span>-Dmorphium.driver<span class="o">=</span>pooled<span class="w"> </span><span class="se">\</span>
-</span><span id="__span-18-6"><a id="__codelineno-18-6" name="__codelineno-18-6" href="#__codelineno-18-6"></a><span class="w">    </span>-Dmorphium.uri<span class="o">=</span>mongodb://localhost:27017/test
-</span><span id="__span-18-7"><a id="__codelineno-18-7" name="__codelineno-18-7" href="#__codelineno-18-7"></a>
-</span><span id="__span-18-8"><a id="__codelineno-18-8" name="__codelineno-18-8" href="#__codelineno-18-8"></a><span class="c1"># Specific test</span>
-</span><span id="__span-18-9"><a id="__codelineno-18-9" name="__codelineno-18-9" href="#__codelineno-18-9"></a>mvn<span class="w"> </span><span class="nb">test</span><span class="w"> </span>-Dtest<span class="o">=</span>BasicFunctionalityTest<span class="w"> </span>-Dmorphium.test.driver<span class="o">=</span>inmem
-</span><span id="__span-18-10"><a id="__codelineno-18-10" name="__codelineno-18-10" href="#__codelineno-18-10"></a>
-</span><span id="__span-18-11"><a id="__codelineno-18-11" name="__codelineno-18-11" href="#__codelineno-18-11"></a><span class="c1"># With tags</span>
-</span><span id="__span-18-12"><a id="__codelineno-18-12" name="__codelineno-18-12" href="#__codelineno-18-12"></a>mvn<span class="w"> </span><span class="nb">test</span><span class="w"> </span>-Dgroups<span class="o">=</span>core,messaging<span class="w"> </span>-DexcludedGroups<span class="o">=</span>performance
+<div class="language-bash highlight"><pre><span></span><code><span id="__span-19-1"><a id="__codelineno-19-1" name="__codelineno-19-1" href="#__codelineno-19-1"></a><span class="c1"># InMemory (default, no external MongoDB needed)</span>
+</span><span id="__span-19-2"><a id="__codelineno-19-2" name="__codelineno-19-2" href="#__codelineno-19-2"></a>mvn<span class="w"> </span><span class="nb">test</span><span class="w"> </span>-Dmorphium.test.driver<span class="o">=</span>inmem
+</span><span id="__span-19-3"><a id="__codelineno-19-3" name="__codelineno-19-3" href="#__codelineno-19-3"></a>
+</span><span id="__span-19-4"><a id="__codelineno-19-4" name="__codelineno-19-4" href="#__codelineno-19-4"></a><span class="c1"># External MongoDB</span>
+</span><span id="__span-19-5"><a id="__codelineno-19-5" name="__codelineno-19-5" href="#__codelineno-19-5"></a>mvn<span class="w"> </span><span class="nb">test</span><span class="w"> </span>-Pexternal<span class="w"> </span>-Dmorphium.driver<span class="o">=</span>pooled<span class="w"> </span><span class="se">\</span>
+</span><span id="__span-19-6"><a id="__codelineno-19-6" name="__codelineno-19-6" href="#__codelineno-19-6"></a><span class="w">    </span>-Dmorphium.uri<span class="o">=</span>mongodb://localhost:27017/test
+</span><span id="__span-19-7"><a id="__codelineno-19-7" name="__codelineno-19-7" href="#__codelineno-19-7"></a>
+</span><span id="__span-19-8"><a id="__codelineno-19-8" name="__codelineno-19-8" href="#__codelineno-19-8"></a><span class="c1"># Specific test</span>
+</span><span id="__span-19-9"><a id="__codelineno-19-9" name="__codelineno-19-9" href="#__codelineno-19-9"></a>mvn<span class="w"> </span><span class="nb">test</span><span class="w"> </span>-Dtest<span class="o">=</span>BasicFunctionalityTest<span class="w"> </span>-Dmorphium.test.driver<span class="o">=</span>inmem
+</span><span id="__span-19-10"><a id="__codelineno-19-10" name="__codelineno-19-10" href="#__codelineno-19-10"></a>
+</span><span id="__span-19-11"><a id="__codelineno-19-11" name="__codelineno-19-11" href="#__codelineno-19-11"></a><span class="c1"># With tags</span>
+</span><span id="__span-19-12"><a id="__codelineno-19-12" name="__codelineno-19-12" href="#__codelineno-19-12"></a>mvn<span class="w"> </span><span class="nb">test</span><span class="w"> </span>-Dgroups<span class="o">=</span>core,messaging<span class="w"> </span>-DexcludedGroups<span class="o">=</span>performance
 </span></code></pre></div>
 <h2 id="see-also">See Also<a class="headerlink" href="#see-also" title="Permanent link">&para;</a></h2>
 <ul>

@@ -25,7 +25,7 @@
       
       
       <link rel="icon" href="../assets/brand/morphium-mark.svg">
-      <meta name="generator" content="mkdocs-1.6.1, mkdocs-material-9.8.2">
+      <meta name="generator" content="mkdocs-1.6.1, mkdocs-material-9.8.3">
     
     
       
@@ -55,7 +55,7 @@
       
     
     
-    <script>__md_scope=new URL("..",location),__md_hash=e=>[...e].reduce(((e,_)=>(e<<5)-e+_.charCodeAt(0)),0),__md_get=(e,_=localStorage,t=__md_scope)=>JSON.parse(_.getItem(t.pathname+"."+e)),__md_set=(e,_,t=localStorage,a=__md_scope)=>{try{t.setItem(a.pathname+"."+e,JSON.stringify(_))}catch(e){}}</script>
+    <script>__md_scope=new URL("..",location),__md_hash=e=>[...e].reduce((e,_)=>(e<<5)-e+_.charCodeAt(0),0),__md_get=(e,_=localStorage,t=__md_scope)=>JSON.parse(_.getItem(t.pathname+"."+e)),__md_set=(e,_,t=localStorage,a=__md_scope)=>{try{t.setItem(a.pathname+"."+e,JSON.stringify(_))}catch(e){}}</script>
     
       
 
@@ -311,7 +311,7 @@
     
     
       <li class="md-tabs__item">
-        <a href="../howtos/migration-v6_2-to-v6_3/" class="md-tabs__link">
+        <a href="../howtos/migration-v6-to-v7/" class="md-tabs__link">
           
   
   
@@ -1159,6 +1159,34 @@
   
   
     <li class="md-nav__item">
+      <a href="../howtos/migration-v6-to-v7/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Upgrade v6→v7
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
       <a href="../howtos/migration-v6_2-to-v6_3/" class="md-nav__link">
         
   
@@ -1363,6 +1391,90 @@
     
   
     Optimistic Locking
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../howtos/update-pitfalls/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Update Pitfalls
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../howtos/embedded-key-migration/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Migrating Embedded Key Names
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../howtos/conditional-writes/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Conditional Writes
   
 
     
@@ -1757,6 +1869,23 @@
     </span>
   </a>
   
+    <nav class="md-nav" aria-label="Installation">
+      <ul class="md-nav__list">
+        
+          <li class="md-nav__item">
+  <a href="#the-scram-library-scram-client-33-or-newer" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        The SCRAM library: scram-client 3.3 or newer
+      
+    </span>
+  </a>
+  
+</li>
+        
+      </ul>
+    </nav>
+  
 </li>
       
         <li class="md-nav__item">
@@ -1764,6 +1893,39 @@
     <span class="md-ellipsis">
       
         Configuration Reference
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#named-instances" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Named instances
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#messaging" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Messaging
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#metrics" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Metrics
       
     </span>
   </a>
@@ -1786,6 +1948,17 @@
     <span class="md-ellipsis">
       
         Testing without Docker
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#testing-against-a-real-mongodb" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Testing against a real MongoDB
       
     </span>
   </a>
@@ -2296,6 +2469,23 @@
     </span>
   </a>
   
+    <nav class="md-nav" aria-label="Installation">
+      <ul class="md-nav__list">
+        
+          <li class="md-nav__item">
+  <a href="#the-scram-library-scram-client-33-or-newer" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        The SCRAM library: scram-client 3.3 or newer
+      
+    </span>
+  </a>
+  
+</li>
+        
+      </ul>
+    </nav>
+  
 </li>
       
         <li class="md-nav__item">
@@ -2303,6 +2493,39 @@
     <span class="md-ellipsis">
       
         Configuration Reference
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#named-instances" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Named instances
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#messaging" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Messaging
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#metrics" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Metrics
       
     </span>
   </a>
@@ -2325,6 +2548,17 @@
     <span class="md-ellipsis">
       
         Testing without Docker
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#testing-against-a-real-mongodb" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Testing against a real MongoDB
       
     </span>
   </a>
@@ -2363,6 +2597,10 @@
 
 
 <h1 id="quarkus-extension-cdi-integration-for-morphium">Quarkus Extension: CDI Integration for Morphium<a class="headerlink" href="#quarkus-extension-cdi-integration-for-morphium" title="Permanent link">&para;</a></h1>
+<div class="admonition success">
+<p class="admonition-title">Jakarta Data TCK: 73 of 73</p>
+<p>The repositories of this module run on <code>morphium-jakarta-data</code>, which passes all 73 tests of the standalone Jakarta Data 1.0 TCK suite (from 7.0) — see <a href="../jakarta-data/#conformance-jakarta-data-tck">Conformance</a>.</p>
+</div>
 <p><code>quarkus-morphium</code> is an <strong>optional Morphium module</strong> that integrates Morphium into
 <a href="https://quarkus.io">Quarkus</a> applications via a CDI producer, type-safe
 <code>@ConfigMapping</code> configuration, declarative transactions, health checks, Dev Services,
@@ -2381,7 +2619,7 @@ you are building a Quarkus application against MongoDB via Morphium.</p>
 <ul>
 <li><strong>CDI producer</strong> — <code>@Inject Morphium morphium;</code> anywhere in a Quarkus bean, backed by
   a single, application-scoped <code>Morphium</code> instance configured from
-  <code>application.properties</code>.</li>
+  <code>application.properties</code>; more databases are <a href="#named-instances">named instances</a>.</li>
 <li><strong>Type-safe configuration</strong> — every setting lives under <code>quarkus.morphium.*</code> as a
   <code>@ConfigMapping</code>, validated at build time instead of failing at runtime on a typo.</li>
 <li><strong>Declarative transactions</strong> — <code>@MorphiumTransactional</code> on a CDI bean method wraps
@@ -2399,6 +2637,10 @@ you are building a Quarkus application against MongoDB via Morphium.</p>
 <li><strong>Health checks</strong> — MicroProfile liveness (<code>/q/health/live</code>), readiness
   (<code>/q/health/ready</code>, with connection-pool metadata), and startup (<code>/q/health/started</code>)
   probes registered automatically via SmallRye Health.</li>
+<li><strong>Micrometer metrics</strong> — connection pool, cache and write-buffer gauges and counters
+  (<code>morphium.driver.*</code>, <code>morphium.cache.*</code>, <code>morphium.write_buffer.*</code>) and a timer for the
+  update operations (<code>morphium.operations.duration</code>). Active when Micrometer is on the
+  application's classpath; see <a href="#metrics">Metrics</a>.</li>
 <li><strong>Dev Services</strong> — a MongoDB container (optionally as a single-node replica set, so
   transactions and change streams work out of the box) starts automatically in dev and
   test mode when no explicit <code>quarkus.morphium.hosts</code> is configured — no Docker Compose,
@@ -2410,7 +2652,9 @@ you are building a Quarkus application against MongoDB via Morphium.</p>
   manual <code>reflect-config.json</code>.</li>
 <li><strong><code>MorphiumId</code> JSON serialization</strong> — entities with <code>@Id MorphiumId id</code> serialize to
   a plain 24-character hex string over REST (both Jackson and JSON-B), and parse back
-  from one — no serializer to write by hand.</li>
+  from one — no serializer to write by hand. The Jackson side is a <code>JsonMapperBuilderCustomizer</code>, so it applies to the Jackson 3 <code>JsonMapper</code> of Quarkus 4 only: a
+  Jackson 2 <code>ObjectMapper</code> that a library builds for itself in the same application writes <code>MorphiumId</code> as the <code>{pid, counter, ...}</code> structure again; register the
+  module there yourself.</li>
 <li><strong>Migration runner</strong> — a lightweight, MongoDB-backed schema/data migration mechanism
   (<code>quarkus.morphium.migration.*</code>) with a distributed lock, so multiple application
   instances don't race to apply the same migration.</li>
@@ -2426,6 +2670,22 @@ you are building a Quarkus application against MongoDB via Morphium.</p>
 with Morphium core; there is no separate version line to track. Building the reactor
 (<code>mvn -pl quarkus-morphium -am verify</code>) builds this extension against the exact Morphium
 core version in the same build.</p>
+<h3 id="the-scram-library-scram-client-33-or-newer">The SCRAM library: <code>scram-client</code> 3.3 or newer<a class="headerlink" href="#the-scram-library-scram-client-33-or-newer" title="Permanent link">&para;</a></h3>
+<p>Morphium authenticates with SCRAM through <code>com.ongres.scram:scram-client</code> and manages version 3.4 (it fixes
+CVE-2025-59432, a timing attack, in 3.2, and CVE-2026-53712, a downgrade of channel binding, in 3.3). The BOM of the application wins over the
+version of a library: the Quarkus 4.0.1 platform BOM manages 3.3, which has both fixes, so an application on Quarkus 4 needs no pin. If your application pins an older version, or overrides the BOM, set the version in the <code>dependencyManagement</code> of the application (it wins over the imported Quarkus BOM):</p>
+<div class="language-xml highlight"><pre><span></span><code><span id="__span-1-1"><a id="__codelineno-1-1" name="__codelineno-1-1" href="#__codelineno-1-1"></a><span class="nt">&lt;dependencyManagement&gt;</span>
+</span><span id="__span-1-2"><a id="__codelineno-1-2" name="__codelineno-1-2" href="#__codelineno-1-2"></a><span class="w">  </span><span class="nt">&lt;dependencies&gt;</span>
+</span><span id="__span-1-3"><a id="__codelineno-1-3" name="__codelineno-1-3" href="#__codelineno-1-3"></a><span class="w">    </span><span class="nt">&lt;dependency&gt;</span>
+</span><span id="__span-1-4"><a id="__codelineno-1-4" name="__codelineno-1-4" href="#__codelineno-1-4"></a><span class="w">      </span><span class="nt">&lt;groupId&gt;</span>com.ongres.scram<span class="nt">&lt;/groupId&gt;</span>
+</span><span id="__span-1-5"><a id="__codelineno-1-5" name="__codelineno-1-5" href="#__codelineno-1-5"></a><span class="w">      </span><span class="nt">&lt;artifactId&gt;</span>scram-client<span class="nt">&lt;/artifactId&gt;</span>
+</span><span id="__span-1-6"><a id="__codelineno-1-6" name="__codelineno-1-6" href="#__codelineno-1-6"></a><span class="w">      </span><span class="nt">&lt;version&gt;</span>3.4<span class="nt">&lt;/version&gt;</span>
+</span><span id="__span-1-7"><a id="__codelineno-1-7" name="__codelineno-1-7" href="#__codelineno-1-7"></a><span class="w">    </span><span class="nt">&lt;/dependency&gt;</span>
+</span><span id="__span-1-8"><a id="__codelineno-1-8" name="__codelineno-1-8" href="#__codelineno-1-8"></a><span class="w">  </span><span class="nt">&lt;/dependencies&gt;</span>
+</span><span id="__span-1-9"><a id="__codelineno-1-9" name="__codelineno-1-9" href="#__codelineno-1-9"></a><span class="nt">&lt;/dependencyManagement&gt;</span>
+</span></code></pre></div>
+<p>Morphium itself is not affected by CVE-2026-53712, because it authenticates with <code>ChannelBindingPolicy.DISABLE</code>, but a dependency scanner
+reports the old version. The tests of this repository and the <a href="https://morphium.kopp-cloud.de/">Quarkus Morphium Showcase</a> run on 3.4.</p>
 <h2 id="configuration-reference">Configuration Reference<a class="headerlink" href="#configuration-reference" title="Permanent link">&para;</a></h2>
 <p>All properties live under <code>quarkus.morphium.*</code>. This is not the complete list — see the
 Antora documentation in the module directory (<code>quarkus-morphium/docs/</code>) for every
@@ -2445,79 +2705,79 @@ property — but covers the most commonly used ones, each verified directly agai
 <td><code>quarkus.morphium.hosts</code></td>
 <td><code>localhost:27017</code></td>
 <td>Comma-separated <code>host:port</code> list</td>
-<td><code>MorphiumRuntimeConfig.java:52</code></td>
+<td><code>MorphiumConnectionConfig.java:35</code></td>
 </tr>
 <tr>
 <td><code>quarkus.morphium.database</code></td>
 <td><em>(required)</em></td>
 <td>MongoDB database name</td>
-<td><code>MorphiumRuntimeConfig.java:55</code></td>
+<td><code>MorphiumConnectionConfig.java:38</code></td>
 </tr>
 <tr>
 <td><code>quarkus.morphium.username</code> / <code>.password</code></td>
 <td>--</td>
 <td>Optional credentials</td>
-<td><code>MorphiumRuntimeConfig.java:58,61</code></td>
+<td><code>MorphiumConnectionConfig.java:41,44</code></td>
 </tr>
 <tr>
 <td><code>quarkus.morphium.auth-database</code></td>
 <td><code>admin</code></td>
 <td>Authentication database</td>
-<td><code>MorphiumRuntimeConfig.java:65</code></td>
+<td><code>MorphiumConnectionConfig.java:48</code></td>
 </tr>
 <tr>
 <td><code>quarkus.morphium.read-preference</code></td>
 <td><code>primary</code></td>
 <td>Read preference</td>
-<td><code>MorphiumRuntimeConfig.java:73</code></td>
+<td><code>MorphiumConnectionConfig.java:56</code></td>
 </tr>
 <tr>
 <td><code>quarkus.morphium.index-check</code></td>
 <td><code>create-on-startup</code></td>
 <td>Index management strategy (<code>create-on-startup</code>, <code>warn-on-startup</code>, <code>create-on-write-new-col</code>, <code>no-check</code>)</td>
-<td><code>MorphiumRuntimeConfig.java:92</code></td>
+<td><code>MorphiumConnectionConfig.java:75</code></td>
 </tr>
 <tr>
 <td><code>quarkus.morphium.max-connections</code></td>
 <td><code>250</code></td>
 <td>Connection pool size</td>
-<td><code>MorphiumRuntimeConfig.java:108</code></td>
+<td><code>MorphiumConnectionConfig.java:91</code></td>
 </tr>
 <tr>
 <td><code>quarkus.morphium.max-wait-time</code></td>
 <td><code>2000</code></td>
 <td>Max wait time (ms) for a pooled connection</td>
-<td><code>MorphiumRuntimeConfig.java:118</code></td>
+<td><code>MorphiumConnectionConfig.java:101</code></td>
 </tr>
 <tr>
 <td><code>quarkus.morphium.default-query-timeout-ms</code></td>
 <td><code>0</code> (disabled)</td>
 <td>Server-side <code>maxTimeMS</code> applied to queries without an explicit per-query timeout</td>
-<td><code>MorphiumRuntimeConfig.java:133</code></td>
+<td><code>MorphiumConnectionConfig.java:116</code></td>
 </tr>
 <tr>
 <td><code>quarkus.morphium.atlas-url</code></td>
 <td>--</td>
 <td>MongoDB Atlas SRV connection string (overrides <code>hosts</code>)</td>
-<td><code>MorphiumRuntimeConfig.java:139</code></td>
+<td><code>MorphiumConnectionConfig.java:122</code></td>
 </tr>
 <tr>
 <td><code>quarkus.morphium.driver-name</code></td>
 <td><code>PooledDriver</code></td>
 <td><code>PooledDriver</code> (production) or <code>InMemDriver</code> (tests, no MongoDB needed)</td>
-<td><code>MorphiumRuntimeConfig.java:146</code></td>
+<td><code>MorphiumConnectionConfig.java:129</code></td>
 </tr>
 <tr>
 <td><code>quarkus.morphium.replica-set-name</code></td>
 <td>--</td>
 <td>MongoDB replica set name (required for transactions)</td>
-<td><code>MorphiumRuntimeConfig.java:153</code></td>
+<td><code>MorphiumConnectionConfig.java:136</code></td>
 </tr>
 <tr>
 <td><code>quarkus.morphium.connect-retries</code></td>
 <td><code>5</code></td>
 <td>Connection attempts before giving up</td>
-<td><code>MorphiumRuntimeConfig.java:162</code></td>
+<td><code>MorphiumConnectionConfig.java:145</code></td>
 </tr>
 <tr>
 <td><code>quarkus.morphium.cache.read-cache-enabled</code></td>
@@ -2535,7 +2795,13 @@ property — but covers the most commonly used ones, each verified directly agai
 <td><code>quarkus.morphium.use-bson-date-for-java-time</code></td>
 <td>--</td>
 <td>Store <code>Instant</code>, <code>LocalDate</code>, <code>LocalTime</code> and <code>LocalDateTime</code> as BSON <code>ISODate</code>. Unset leaves the previous per-type behaviour untouched. Mapper path only: maps you build yourself (raw driver commands, the update map of <code>findOneAndUpdate</code>) need <code>java.util.Date</code>, see <a href="../configuration-reference/#usebsondateforjavatime-where-it-applies">configuration reference</a></td>
-<td><code>MorphiumRuntimeConfig.java</code></td>
+<td><code>MorphiumConnectionConfig.java</code></td>
+</tr>
+<tr>
+<td><code>quarkus.morphium.enum-type</code></td>
+<td><code>STRING</code></td>
+<td>How an enum is stored in a field without <code>@Enumerated</code>: <code>STRING</code> (name) or <code>ORDINAL</code> (position, sorts in the order of the constants). See <a href="../configuration-reference/#enums">Enums</a></td>
+<td><code>MorphiumConnectionConfig.java</code></td>
 </tr>
 <tr>
 <td><code>quarkus.morphium.local-date-time.use-bson-date</code></td>
@@ -2604,10 +2870,28 @@ property — but covers the most commonly used ones, each verified directly agai
 <td><code>MorphiumDevServicesBuildTimeConfig.java:72</code></td>
 </tr>
 <tr>
+<td><code>quarkus.morphium.messaging.queue-name</code> / <code>.window-size</code> / <code>.poll-pause</code> / <code>.multithreaded</code> / <code>.use-change-stream</code> / <code>.sender-id</code> / <code>.auto-answer</code></td>
+<td>Morphium's defaults</td>
+<td>Settings of the injected <code>MorphiumMessaging</code>, see <a href="#messaging">Messaging</a></td>
+<td><code>MorphiumMessagingConfig.java</code></td>
+</tr>
+<tr>
 <td><code>quarkus.morphium.health.enabled</code></td>
 <td><code>true</code></td>
 <td>Enable liveness/readiness/startup health checks</td>
 <td><code>MorphiumHealthBuildTimeConfig.java:41</code></td>
+</tr>
+<tr>
+<td><code>quarkus.morphium.observability.enabled</code></td>
+<td><code>true</code></td>
+<td>Register the Micrometer meters (only effective when Micrometer is on the classpath)</td>
+<td><code>MorphiumObservabilityConfig.java</code></td>
+</tr>
+<tr>
+<td><code>quarkus.morphium.observability.include-storage-listener-metrics</code></td>
+<td><code>true</code></td>
+<td>Time the update operations (<code>morphium.operations.duration</code>); adds a storage listener to the Morphium instance</td>
+<td><code>MorphiumObservabilityConfig.java</code></td>
 </tr>
 <tr>
 <td><code>quarkus.morphium.migration.migrate-at-start</code></td>
@@ -2635,49 +2919,160 @@ property — but covers the most commonly used ones, each verified directly agai
 </tr>
 </tbody>
 </table>
-<h2 id="quick-example">Quick Example<a class="headerlink" href="#quick-example" title="Permanent link">&para;</a></h2>
-<div class="language-java highlight"><pre><span></span><code><span id="__span-1-1"><a id="__codelineno-1-1" name="__codelineno-1-1" href="#__codelineno-1-1"></a><span class="nd">@Entity</span><span class="p">(</span><span class="n">collectionName</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="s">"products"</span><span class="p">)</span>
-</span><span id="__span-1-2"><a id="__codelineno-1-2" name="__codelineno-1-2" href="#__codelineno-1-2"></a><span class="kd">public</span><span class="w"> </span><span class="kd">class</span> <span class="nc">Product</span><span class="w"> </span><span class="p">{</span>
-</span><span id="__span-1-3"><a id="__codelineno-1-3" name="__codelineno-1-3" href="#__codelineno-1-3"></a><span class="w">    </span><span class="nd">@Id</span><span class="w"> </span><span class="kd">private</span><span class="w"> </span><span class="n">MorphiumId</span><span class="w"> </span><span class="n">id</span><span class="p">;</span>
-</span><span id="__span-1-4"><a id="__codelineno-1-4" name="__codelineno-1-4" href="#__codelineno-1-4"></a><span class="w">    </span><span class="kd">private</span><span class="w"> </span><span class="n">String</span><span class="w"> </span><span class="n">name</span><span class="p">;</span>
-</span><span id="__span-1-5"><a id="__codelineno-1-5" name="__codelineno-1-5" href="#__codelineno-1-5"></a><span class="w">    </span><span class="kd">private</span><span class="w"> </span><span class="kt">double</span><span class="w"> </span><span class="n">price</span><span class="p">;</span>
-</span><span id="__span-1-6"><a id="__codelineno-1-6" name="__codelineno-1-6" href="#__codelineno-1-6"></a><span class="w">    </span><span class="kd">private</span><span class="w"> </span><span class="n">String</span><span class="w"> </span><span class="n">category</span><span class="p">;</span>
-</span><span id="__span-1-7"><a id="__codelineno-1-7" name="__codelineno-1-7" href="#__codelineno-1-7"></a><span class="w">    </span><span class="nd">@Version</span><span class="w"> </span><span class="kd">private</span><span class="w"> </span><span class="kt">long</span><span class="w"> </span><span class="n">version</span><span class="p">;</span>
-</span><span id="__span-1-8"><a id="__codelineno-1-8" name="__codelineno-1-8" href="#__codelineno-1-8"></a><span class="w">    </span><span class="c1">// getters/setters omitted</span>
-</span><span id="__span-1-9"><a id="__codelineno-1-9" name="__codelineno-1-9" href="#__codelineno-1-9"></a><span class="p">}</span>
-</span><span id="__span-1-10"><a id="__codelineno-1-10" name="__codelineno-1-10" href="#__codelineno-1-10"></a>
-</span><span id="__span-1-11"><a id="__codelineno-1-11" name="__codelineno-1-11" href="#__codelineno-1-11"></a><span class="nd">@Repository</span>
-</span><span id="__span-1-12"><a id="__codelineno-1-12" name="__codelineno-1-12" href="#__codelineno-1-12"></a><span class="kd">public</span><span class="w"> </span><span class="kd">interface</span> <span class="nc">ProductRepository</span><span class="w"> </span><span class="kd">extends</span><span class="w"> </span><span class="n">MorphiumRepository</span><span class="o">&lt;</span><span class="n">Product</span><span class="p">,</span><span class="w"> </span><span class="n">MorphiumId</span><span class="o">&gt;</span><span class="w"> </span><span class="p">{</span>
-</span><span id="__span-1-13"><a id="__codelineno-1-13" name="__codelineno-1-13" href="#__codelineno-1-13"></a><span class="w">    </span><span class="n">List</span><span class="o">&lt;</span><span class="n">Product</span><span class="o">&gt;</span><span class="w"> </span><span class="nf">findByCategory</span><span class="p">(</span><span class="n">String</span><span class="w"> </span><span class="n">category</span><span class="p">);</span>
-</span><span id="__span-1-14"><a id="__codelineno-1-14" name="__codelineno-1-14" href="#__codelineno-1-14"></a>
-</span><span id="__span-1-15"><a id="__codelineno-1-15" name="__codelineno-1-15" href="#__codelineno-1-15"></a><span class="w">    </span><span class="nd">@OrderBy</span><span class="p">(</span><span class="s">"price"</span><span class="p">)</span>
-</span><span id="__span-1-16"><a id="__codelineno-1-16" name="__codelineno-1-16" href="#__codelineno-1-16"></a><span class="w">    </span><span class="n">List</span><span class="o">&lt;</span><span class="n">Product</span><span class="o">&gt;</span><span class="w"> </span><span class="nf">findByPriceGreaterThan</span><span class="p">(</span><span class="kt">double</span><span class="w"> </span><span class="n">minPrice</span><span class="p">);</span>
-</span><span id="__span-1-17"><a id="__codelineno-1-17" name="__codelineno-1-17" href="#__codelineno-1-17"></a><span class="p">}</span>
-</span><span id="__span-1-18"><a id="__codelineno-1-18" name="__codelineno-1-18" href="#__codelineno-1-18"></a>
-</span><span id="__span-1-19"><a id="__codelineno-1-19" name="__codelineno-1-19" href="#__codelineno-1-19"></a><span class="nd">@ApplicationScoped</span>
-</span><span id="__span-1-20"><a id="__codelineno-1-20" name="__codelineno-1-20" href="#__codelineno-1-20"></a><span class="kd">public</span><span class="w"> </span><span class="kd">class</span> <span class="nc">ProductService</span><span class="w"> </span><span class="p">{</span>
-</span><span id="__span-1-21"><a id="__codelineno-1-21" name="__codelineno-1-21" href="#__codelineno-1-21"></a><span class="w">    </span><span class="nd">@Inject</span><span class="w"> </span><span class="n">ProductRepository</span><span class="w"> </span><span class="n">products</span><span class="p">;</span>
-</span><span id="__span-1-22"><a id="__codelineno-1-22" name="__codelineno-1-22" href="#__codelineno-1-22"></a>
-</span><span id="__span-1-23"><a id="__codelineno-1-23" name="__codelineno-1-23" href="#__codelineno-1-23"></a><span class="w">    </span><span class="nd">@MorphiumTransactional</span>
-</span><span id="__span-1-24"><a id="__codelineno-1-24" name="__codelineno-1-24" href="#__codelineno-1-24"></a><span class="w">    </span><span class="kd">public</span><span class="w"> </span><span class="n">Product</span><span class="w"> </span><span class="nf">create</span><span class="p">(</span><span class="n">String</span><span class="w"> </span><span class="n">name</span><span class="p">,</span><span class="w"> </span><span class="kt">double</span><span class="w"> </span><span class="n">price</span><span class="p">,</span><span class="w"> </span><span class="n">String</span><span class="w"> </span><span class="n">category</span><span class="p">)</span><span class="w"> </span><span class="p">{</span>
-</span><span id="__span-1-25"><a id="__codelineno-1-25" name="__codelineno-1-25" href="#__codelineno-1-25"></a><span class="w">        </span><span class="kd">var</span><span class="w"> </span><span class="n">p</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="k">new</span><span class="w"> </span><span class="n">Product</span><span class="p">();</span>
-</span><span id="__span-1-26"><a id="__codelineno-1-26" name="__codelineno-1-26" href="#__codelineno-1-26"></a><span class="w">        </span><span class="n">p</span><span class="p">.</span><span class="na">setName</span><span class="p">(</span><span class="n">name</span><span class="p">);</span>
-</span><span id="__span-1-27"><a id="__codelineno-1-27" name="__codelineno-1-27" href="#__codelineno-1-27"></a><span class="w">        </span><span class="n">p</span><span class="p">.</span><span class="na">setPrice</span><span class="p">(</span><span class="n">price</span><span class="p">);</span>
-</span><span id="__span-1-28"><a id="__codelineno-1-28" name="__codelineno-1-28" href="#__codelineno-1-28"></a><span class="w">        </span><span class="n">p</span><span class="p">.</span><span class="na">setCategory</span><span class="p">(</span><span class="n">category</span><span class="p">);</span>
-</span><span id="__span-1-29"><a id="__codelineno-1-29" name="__codelineno-1-29" href="#__codelineno-1-29"></a><span class="w">        </span><span class="k">return</span><span class="w"> </span><span class="n">products</span><span class="p">.</span><span class="na">insert</span><span class="p">(</span><span class="n">p</span><span class="p">);</span>
-</span><span id="__span-1-30"><a id="__codelineno-1-30" name="__codelineno-1-30" href="#__codelineno-1-30"></a><span class="w">    </span><span class="p">}</span>
-</span><span id="__span-1-31"><a id="__codelineno-1-31" name="__codelineno-1-31" href="#__codelineno-1-31"></a><span class="p">}</span>
+<h2 id="named-instances">Named instances<a class="headerlink" href="#named-instances" title="Permanent link">&para;</a></h2>
+<p>A second (third, ...) database needs no second application: configure it under <code>quarkus.morphium.named."name".*</code> and inject it with the <code>@MorphiumInstance("name")</code> qualifier (MOR-032).</p>
+<div class="language-properties highlight"><pre><span></span><code><span id="__span-2-1"><a id="__codelineno-2-1" name="__codelineno-2-1" href="#__codelineno-2-1"></a><span class="na">quarkus.morphium.database</span><span class="o">=</span><span class="s">orders</span>
+</span><span id="__span-2-2"><a id="__codelineno-2-2" name="__codelineno-2-2" href="#__codelineno-2-2"></a><span class="na">quarkus.morphium.hosts</span><span class="o">=</span><span class="s">mongo-a:27017</span>
+</span><span id="__span-2-3"><a id="__codelineno-2-3" name="__codelineno-2-3" href="#__codelineno-2-3"></a>
+</span><span id="__span-2-4"><a id="__codelineno-2-4" name="__codelineno-2-4" href="#__codelineno-2-4"></a><span class="na">quarkus.morphium.named."analytics".database</span><span class="o">=</span><span class="s">analytics</span>
+</span><span id="__span-2-5"><a id="__codelineno-2-5" name="__codelineno-2-5" href="#__codelineno-2-5"></a><span class="na">quarkus.morphium.named."analytics".hosts</span><span class="o">=</span><span class="s">mongo-b:27017,mongo-c:27017</span>
+</span><span id="__span-2-6"><a id="__codelineno-2-6" name="__codelineno-2-6" href="#__codelineno-2-6"></a><span class="na">quarkus.morphium.named."analytics".username</span><span class="o">=</span><span class="s">reader</span>
+</span><span id="__span-2-7"><a id="__codelineno-2-7" name="__codelineno-2-7" href="#__codelineno-2-7"></a><span class="na">quarkus.morphium.named."analytics".password</span><span class="o">=</span><span class="s">...</span>
 </span></code></pre></div>
-<div class="language-properties highlight"><pre><span></span><code><span id="__span-2-1"><a id="__codelineno-2-1" name="__codelineno-2-1" href="#__codelineno-2-1"></a><span class="na">quarkus.morphium.database</span><span class="o">=</span><span class="s">my-app-db</span>
-</span><span id="__span-2-2"><a id="__codelineno-2-2" name="__codelineno-2-2" href="#__codelineno-2-2"></a><span class="c1"># Dev Services starts MongoDB automatically — no further config needed in dev/test.</span>
+<div class="language-java highlight"><pre><span></span><code><span id="__span-3-1"><a id="__codelineno-3-1" name="__codelineno-3-1" href="#__codelineno-3-1"></a><span class="nd">@Inject</span><span class="w"> </span><span class="n">Morphium</span><span class="w"> </span><span class="n">orders</span><span class="p">;</span><span class="w">                                   </span><span class="c1">// the default instance, as before</span>
+</span><span id="__span-3-2"><a id="__codelineno-3-2" name="__codelineno-3-2" href="#__codelineno-3-2"></a><span class="nd">@Inject</span><span class="w"> </span><span class="nd">@MorphiumInstance</span><span class="p">(</span><span class="s">"analytics"</span><span class="p">)</span><span class="w"> </span><span class="n">Morphium</span><span class="w"> </span><span class="n">analytics</span><span class="p">;</span><span class="w"> </span><span class="c1">// quarkus.morphium.named."analytics".*</span>
+</span></code></pre></div>
+<p>A named instance takes the same settings as the default one (<code>hosts</code>, <code>database</code>, credentials, <code>driver-name</code>, <code>max-connections</code>, <code>cache.*</code>, <code>ssl.*</code>, <code>index-check</code>, ...), each with the
+same default. The names are read from the configuration keys at <strong>build time</strong>, because a qualifier needs a bean per name; the values can still change at run time, but a name cannot
+be added then. An instance is created on first use and closed on shutdown. The entities of the application are known to every instance (with <code>index-check=create-on-startup</code> the
+indexes of all entities are created in each database; set <code>no-check</code> for an instance that holds few of them). What belongs to the default instance only: migrations, Dev Services,
+Micrometer metrics, the Dev UI card and <code>@MorphiumTransactional</code>. The readiness check "Morphium named instances readiness check" covers every named instance.</p>
+<h2 id="messaging">Messaging<a class="headerlink" href="#messaging" title="Permanent link">&para;</a></h2>
+<p>Morphium's MongoDB-backed message queue is a CDI bean as well (MOR-033): inject <code>MorphiumMessaging</code>, or let a bean listen to a topic.</p>
+<div class="language-java highlight"><pre><span></span><code><span id="__span-4-1"><a id="__codelineno-4-1" name="__codelineno-4-1" href="#__codelineno-4-1"></a><span class="nd">@Inject</span><span class="w"> </span><span class="n">MorphiumMessaging</span><span class="w"> </span><span class="n">messaging</span><span class="p">;</span><span class="w">                      </span><span class="c1">// on the default Morphium instance, created on first use</span>
+</span><span id="__span-4-2"><a id="__codelineno-4-2" name="__codelineno-4-2" href="#__codelineno-4-2"></a>
+</span><span id="__span-4-3"><a id="__codelineno-4-3" name="__codelineno-4-3" href="#__codelineno-4-3"></a><span class="n">messaging</span><span class="p">.</span><span class="na">sendMessage</span><span class="p">(</span><span class="k">new</span><span class="w"> </span><span class="n">Msg</span><span class="p">(</span><span class="s">"orders"</span><span class="p">,</span><span class="w"> </span><span class="s">"created"</span><span class="p">,</span><span class="w"> </span><span class="s">"4711"</span><span class="p">));</span>
+</span><span id="__span-4-4"><a id="__codelineno-4-4" name="__codelineno-4-4" href="#__codelineno-4-4"></a>
+</span><span id="__span-4-5"><a id="__codelineno-4-5" name="__codelineno-4-5" href="#__codelineno-4-5"></a><span class="nd">@ApplicationScoped</span>
+</span><span id="__span-4-6"><a id="__codelineno-4-6" name="__codelineno-4-6" href="#__codelineno-4-6"></a><span class="nd">@MorphiumMessageListener</span><span class="p">(</span><span class="n">topic</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="s">"orders"</span><span class="p">)</span><span class="w">                </span><span class="c1">// topic = {"a", "b"} for several</span>
+</span><span id="__span-4-7"><a id="__codelineno-4-7" name="__codelineno-4-7" href="#__codelineno-4-7"></a><span class="kd">public</span><span class="w"> </span><span class="kd">class</span> <span class="nc">OrderListener</span><span class="w"> </span><span class="kd">implements</span><span class="w"> </span><span class="n">MessageListener</span><span class="o">&lt;</span><span class="n">Msg</span><span class="o">&gt;</span><span class="w"> </span><span class="p">{</span>
+</span><span id="__span-4-8"><a id="__codelineno-4-8" name="__codelineno-4-8" href="#__codelineno-4-8"></a><span class="w">    </span><span class="nd">@Override</span>
+</span><span id="__span-4-9"><a id="__codelineno-4-9" name="__codelineno-4-9" href="#__codelineno-4-9"></a><span class="w">    </span><span class="kd">public</span><span class="w"> </span><span class="n">Msg</span><span class="w"> </span><span class="nf">onMessage</span><span class="p">(</span><span class="n">MorphiumMessaging</span><span class="w"> </span><span class="n">messaging</span><span class="p">,</span><span class="w"> </span><span class="n">Msg</span><span class="w"> </span><span class="n">m</span><span class="p">)</span><span class="w"> </span><span class="p">{</span>
+</span><span id="__span-4-10"><a id="__codelineno-4-10" name="__codelineno-4-10" href="#__codelineno-4-10"></a><span class="w">        </span><span class="p">...;</span>
+</span><span id="__span-4-11"><a id="__codelineno-4-11" name="__codelineno-4-11" href="#__codelineno-4-11"></a><span class="w">        </span><span class="k">return</span><span class="w"> </span><span class="kc">null</span><span class="p">;</span><span class="w">                                      </span><span class="c1">// or an answer</span>
+</span><span id="__span-4-12"><a id="__codelineno-4-12" name="__codelineno-4-12" href="#__codelineno-4-12"></a><span class="w">    </span><span class="p">}</span>
+</span><span id="__span-4-13"><a id="__codelineno-4-13" name="__codelineno-4-13" href="#__codelineno-4-13"></a><span class="p">}</span>
+</span></code></pre></div>
+<p>The messaging is created from the default <code>Morphium</code> instance, started, given the beans that carry <code>@MorphiumMessageListener</code> (they keep their scope and are not removed as unused) and terminated when
+the application stops. A bean with the annotation makes the extension create the messaging at startup, so its messages are processed without anybody injecting the messaging. Settings, all
+optional and left to Morphium's own defaults when not set: <code>quarkus.morphium.messaging.queue-name</code>, <code>.window-size</code>, <code>.poll-pause</code> (ms), <code>.multithreaded</code>, <code>.use-change-stream</code>, <code>.sender-id</code>, <code>.auto-answer</code>.
+A message that the sender sends to itself is not delivered to its own listeners; use <code>sendMessageToSelf</code> for that. Messaging of named instances is not wired; create it from the injected
+instance with <code>analytics.createMessaging()</code>.</p>
+<h2 id="metrics">Metrics<a class="headerlink" href="#metrics" title="Permanent link">&para;</a></h2>
+<p>With Micrometer on the classpath (for example <code>quarkus-micrometer-registry-prometheus</code>) the extension
+registers these meters, all tagged with <code>database</code>:</p>
+<table>
+<thead>
+<tr>
+<th>Meter</th>
+<th>Type</th>
+<th>Meaning</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>morphium.driver.connections.pool</code>, <code>.in_use</code></td>
+<td>gauge</td>
+<td>connections in the pool / borrowed</td>
+</tr>
+<tr>
+<td><code>morphium.driver.connections.borrowed</code>, <code>.released</code></td>
+<td>counter</td>
+<td>cumulative</td>
+</tr>
+<tr>
+<td><code>morphium.driver.threads.waiting</code></td>
+<td>gauge</td>
+<td>threads waiting for a connection</td>
+</tr>
+<tr>
+<td><code>morphium.driver.errors</code>, <code>.failovers</code></td>
+<td>counter</td>
+<td>cumulative</td>
+</tr>
+<tr>
+<td><code>morphium.cache.hit_ratio</code>, <code>.entries</code>, <code>morphium.write_buffer.entries</code></td>
+<td>gauge</td>
+<td>cache and write buffer</td>
+</tr>
+<tr>
+<td><code>morphium.operations.duration</code></td>
+<td>timer</td>
+<td>update operations; tags <code>operation=update</code>, <code>update_type</code> (<code>set</code>, <code>inc</code>, <code>push</code>, ...) and <code>entity</code></td>
+</tr>
+</tbody>
+</table>
+<p>The timer covers every update that fires the storage-listener events: the writer path (<code>Query.set</code>, <code>inc</code>, <code>push</code>, <code>pull</code>, ..., the bulk
+context), the update builder (<code>Query.modify()</code>) and <code>findOneAndUpdate(Map)</code>, <code>updateOne</code> and <code>updateMany</code>. The <code>update_type</code> is the operator of the call
+(<code>set</code>, <code>inc</code>, <code>push</code>, ...), <code>custom</code> for an update with several operators. A write that fails is not timed, because no event follows it. A write that a
+buffered writer flushes on another thread is not timed either.</p>
+<h2 id="quick-example">Quick Example<a class="headerlink" href="#quick-example" title="Permanent link">&para;</a></h2>
+<div class="language-java highlight"><pre><span></span><code><span id="__span-5-1"><a id="__codelineno-5-1" name="__codelineno-5-1" href="#__codelineno-5-1"></a><span class="nd">@Entity</span><span class="p">(</span><span class="n">collectionName</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="s">"products"</span><span class="p">)</span>
+</span><span id="__span-5-2"><a id="__codelineno-5-2" name="__codelineno-5-2" href="#__codelineno-5-2"></a><span class="kd">public</span><span class="w"> </span><span class="kd">class</span> <span class="nc">Product</span><span class="w"> </span><span class="p">{</span>
+</span><span id="__span-5-3"><a id="__codelineno-5-3" name="__codelineno-5-3" href="#__codelineno-5-3"></a><span class="w">    </span><span class="nd">@Id</span><span class="w"> </span><span class="kd">private</span><span class="w"> </span><span class="n">MorphiumId</span><span class="w"> </span><span class="n">id</span><span class="p">;</span>
+</span><span id="__span-5-4"><a id="__codelineno-5-4" name="__codelineno-5-4" href="#__codelineno-5-4"></a><span class="w">    </span><span class="kd">private</span><span class="w"> </span><span class="n">String</span><span class="w"> </span><span class="n">name</span><span class="p">;</span>
+</span><span id="__span-5-5"><a id="__codelineno-5-5" name="__codelineno-5-5" href="#__codelineno-5-5"></a><span class="w">    </span><span class="kd">private</span><span class="w"> </span><span class="kt">double</span><span class="w"> </span><span class="n">price</span><span class="p">;</span>
+</span><span id="__span-5-6"><a id="__codelineno-5-6" name="__codelineno-5-6" href="#__codelineno-5-6"></a><span class="w">    </span><span class="kd">private</span><span class="w"> </span><span class="n">String</span><span class="w"> </span><span class="n">category</span><span class="p">;</span>
+</span><span id="__span-5-7"><a id="__codelineno-5-7" name="__codelineno-5-7" href="#__codelineno-5-7"></a><span class="w">    </span><span class="nd">@Version</span><span class="w"> </span><span class="kd">private</span><span class="w"> </span><span class="kt">long</span><span class="w"> </span><span class="n">version</span><span class="p">;</span>
+</span><span id="__span-5-8"><a id="__codelineno-5-8" name="__codelineno-5-8" href="#__codelineno-5-8"></a><span class="w">    </span><span class="c1">// getters/setters omitted</span>
+</span><span id="__span-5-9"><a id="__codelineno-5-9" name="__codelineno-5-9" href="#__codelineno-5-9"></a><span class="p">}</span>
+</span><span id="__span-5-10"><a id="__codelineno-5-10" name="__codelineno-5-10" href="#__codelineno-5-10"></a>
+</span><span id="__span-5-11"><a id="__codelineno-5-11" name="__codelineno-5-11" href="#__codelineno-5-11"></a><span class="nd">@Repository</span>
+</span><span id="__span-5-12"><a id="__codelineno-5-12" name="__codelineno-5-12" href="#__codelineno-5-12"></a><span class="kd">public</span><span class="w"> </span><span class="kd">interface</span> <span class="nc">ProductRepository</span><span class="w"> </span><span class="kd">extends</span><span class="w"> </span><span class="n">MorphiumRepository</span><span class="o">&lt;</span><span class="n">Product</span><span class="p">,</span><span class="w"> </span><span class="n">MorphiumId</span><span class="o">&gt;</span><span class="w"> </span><span class="p">{</span>
+</span><span id="__span-5-13"><a id="__codelineno-5-13" name="__codelineno-5-13" href="#__codelineno-5-13"></a><span class="w">    </span><span class="n">List</span><span class="o">&lt;</span><span class="n">Product</span><span class="o">&gt;</span><span class="w"> </span><span class="nf">findByCategory</span><span class="p">(</span><span class="n">String</span><span class="w"> </span><span class="n">category</span><span class="p">);</span>
+</span><span id="__span-5-14"><a id="__codelineno-5-14" name="__codelineno-5-14" href="#__codelineno-5-14"></a>
+</span><span id="__span-5-15"><a id="__codelineno-5-15" name="__codelineno-5-15" href="#__codelineno-5-15"></a><span class="w">    </span><span class="nd">@OrderBy</span><span class="p">(</span><span class="s">"price"</span><span class="p">)</span>
+</span><span id="__span-5-16"><a id="__codelineno-5-16" name="__codelineno-5-16" href="#__codelineno-5-16"></a><span class="w">    </span><span class="n">List</span><span class="o">&lt;</span><span class="n">Product</span><span class="o">&gt;</span><span class="w"> </span><span class="nf">findByPriceGreaterThan</span><span class="p">(</span><span class="kt">double</span><span class="w"> </span><span class="n">minPrice</span><span class="p">);</span>
+</span><span id="__span-5-17"><a id="__codelineno-5-17" name="__codelineno-5-17" href="#__codelineno-5-17"></a><span class="p">}</span>
+</span><span id="__span-5-18"><a id="__codelineno-5-18" name="__codelineno-5-18" href="#__codelineno-5-18"></a>
+</span><span id="__span-5-19"><a id="__codelineno-5-19" name="__codelineno-5-19" href="#__codelineno-5-19"></a><span class="nd">@ApplicationScoped</span>
+</span><span id="__span-5-20"><a id="__codelineno-5-20" name="__codelineno-5-20" href="#__codelineno-5-20"></a><span class="kd">public</span><span class="w"> </span><span class="kd">class</span> <span class="nc">ProductService</span><span class="w"> </span><span class="p">{</span>
+</span><span id="__span-5-21"><a id="__codelineno-5-21" name="__codelineno-5-21" href="#__codelineno-5-21"></a><span class="w">    </span><span class="nd">@Inject</span><span class="w"> </span><span class="n">ProductRepository</span><span class="w"> </span><span class="n">products</span><span class="p">;</span>
+</span><span id="__span-5-22"><a id="__codelineno-5-22" name="__codelineno-5-22" href="#__codelineno-5-22"></a>
+</span><span id="__span-5-23"><a id="__codelineno-5-23" name="__codelineno-5-23" href="#__codelineno-5-23"></a><span class="w">    </span><span class="nd">@MorphiumTransactional</span>
+</span><span id="__span-5-24"><a id="__codelineno-5-24" name="__codelineno-5-24" href="#__codelineno-5-24"></a><span class="w">    </span><span class="kd">public</span><span class="w"> </span><span class="n">Product</span><span class="w"> </span><span class="nf">create</span><span class="p">(</span><span class="n">String</span><span class="w"> </span><span class="n">name</span><span class="p">,</span><span class="w"> </span><span class="kt">double</span><span class="w"> </span><span class="n">price</span><span class="p">,</span><span class="w"> </span><span class="n">String</span><span class="w"> </span><span class="n">category</span><span class="p">)</span><span class="w"> </span><span class="p">{</span>
+</span><span id="__span-5-25"><a id="__codelineno-5-25" name="__codelineno-5-25" href="#__codelineno-5-25"></a><span class="w">        </span><span class="kd">var</span><span class="w"> </span><span class="n">p</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="k">new</span><span class="w"> </span><span class="n">Product</span><span class="p">();</span>
+</span><span id="__span-5-26"><a id="__codelineno-5-26" name="__codelineno-5-26" href="#__codelineno-5-26"></a><span class="w">        </span><span class="n">p</span><span class="p">.</span><span class="na">setName</span><span class="p">(</span><span class="n">name</span><span class="p">);</span>
+</span><span id="__span-5-27"><a id="__codelineno-5-27" name="__codelineno-5-27" href="#__codelineno-5-27"></a><span class="w">        </span><span class="n">p</span><span class="p">.</span><span class="na">setPrice</span><span class="p">(</span><span class="n">price</span><span class="p">);</span>
+</span><span id="__span-5-28"><a id="__codelineno-5-28" name="__codelineno-5-28" href="#__codelineno-5-28"></a><span class="w">        </span><span class="n">p</span><span class="p">.</span><span class="na">setCategory</span><span class="p">(</span><span class="n">category</span><span class="p">);</span>
+</span><span id="__span-5-29"><a id="__codelineno-5-29" name="__codelineno-5-29" href="#__codelineno-5-29"></a><span class="w">        </span><span class="k">return</span><span class="w"> </span><span class="n">products</span><span class="p">.</span><span class="na">insert</span><span class="p">(</span><span class="n">p</span><span class="p">);</span>
+</span><span id="__span-5-30"><a id="__codelineno-5-30" name="__codelineno-5-30" href="#__codelineno-5-30"></a><span class="w">    </span><span class="p">}</span>
+</span><span id="__span-5-31"><a id="__codelineno-5-31" name="__codelineno-5-31" href="#__codelineno-5-31"></a><span class="p">}</span>
+</span></code></pre></div>
+<div class="language-properties highlight"><pre><span></span><code><span id="__span-6-1"><a id="__codelineno-6-1" name="__codelineno-6-1" href="#__codelineno-6-1"></a><span class="na">quarkus.morphium.database</span><span class="o">=</span><span class="s">my-app-db</span>
+</span><span id="__span-6-2"><a id="__codelineno-6-2" name="__codelineno-6-2" href="#__codelineno-6-2"></a><span class="c1"># Dev Services starts MongoDB automatically — no further config needed in dev/test.</span>
 </span></code></pre></div>
 <h2 id="testing-without-docker">Testing without Docker<a class="headerlink" href="#testing-without-docker" title="Permanent link">&para;</a></h2>
-<div class="language-properties highlight"><pre><span></span><code><span id="__span-3-1"><a id="__codelineno-3-1" name="__codelineno-3-1" href="#__codelineno-3-1"></a><span class="na">%test.quarkus.morphium.driver-name</span><span class="o">=</span><span class="s">InMemDriver</span>
-</span><span id="__span-3-2"><a id="__codelineno-3-2" name="__codelineno-3-2" href="#__codelineno-3-2"></a><span class="na">%test.quarkus.morphium.database</span><span class="o">=</span><span class="s">test-db</span>
+<div class="language-properties highlight"><pre><span></span><code><span id="__span-7-1"><a id="__codelineno-7-1" name="__codelineno-7-1" href="#__codelineno-7-1"></a><span class="na">%test.quarkus.morphium.driver-name</span><span class="o">=</span><span class="s">InMemDriver</span>
+</span><span id="__span-7-2"><a id="__codelineno-7-2" name="__codelineno-7-2" href="#__codelineno-7-2"></a><span class="na">%test.quarkus.morphium.database</span><span class="o">=</span><span class="s">test-db</span>
 </span></code></pre></div>
 <p><code>InMemDriver</code> is Morphium's in-memory MongoDB emulation — <code>@QuarkusTest</code> classes run
 against it with no container and no external MongoDB, exactly like the core Morphium
 test suite.</p>
+<h2 id="testing-against-a-real-mongodb">Testing against a real MongoDB<a class="headerlink" href="#testing-against-a-real-mongodb" title="Permanent link">&para;</a></h2>
+<p>The module <code>quarkus-morphium-testing</code> (test scope) has the helpers for application tests:</p>
+<div class="language-java highlight"><pre><span></span><code><span id="__span-8-1"><a id="__codelineno-8-1" name="__codelineno-8-1" href="#__codelineno-8-1"></a><span class="nd">@QuarkusTest</span>
+</span><span id="__span-8-2"><a id="__codelineno-8-2" name="__codelineno-8-2" href="#__codelineno-8-2"></a><span class="nd">@TestProfile</span><span class="p">(</span><span class="n">MongoMorphiumTestProfile</span><span class="p">.</span><span class="na">class</span><span class="p">)</span><span class="w">      </span><span class="c1">// a real MongoDB, see below</span>
+</span><span id="__span-8-3"><a id="__codelineno-8-3" name="__codelineno-8-3" href="#__codelineno-8-3"></a><span class="nd">@ExtendWith</span><span class="p">(</span><span class="n">ResetMorphiumExtension</span><span class="p">.</span><span class="na">class</span><span class="p">)</span><span class="w">          </span><span class="c1">// an empty database before each test</span>
+</span><span id="__span-8-4"><a id="__codelineno-8-4" name="__codelineno-8-4" href="#__codelineno-8-4"></a><span class="kd">class</span> <span class="nc">OrderServiceTest</span><span class="w"> </span><span class="p">{</span>
+</span><span id="__span-8-5"><a id="__codelineno-8-5" name="__codelineno-8-5" href="#__codelineno-8-5"></a><span class="w">    </span><span class="nd">@Inject</span><span class="w"> </span><span class="n">Morphium</span><span class="w"> </span><span class="n">morphium</span><span class="p">;</span>
+</span><span id="__span-8-6"><a id="__codelineno-8-6" name="__codelineno-8-6" href="#__codelineno-8-6"></a>
+</span><span id="__span-8-7"><a id="__codelineno-8-7" name="__codelineno-8-7" href="#__codelineno-8-7"></a><span class="w">    </span><span class="nd">@Test</span>
+</span><span id="__span-8-8"><a id="__codelineno-8-8" name="__codelineno-8-8" href="#__codelineno-8-8"></a><span class="w">    </span><span class="kt">void</span><span class="w"> </span><span class="nf">cancelsAnOrder</span><span class="p">()</span><span class="w"> </span><span class="p">{</span>
+</span><span id="__span-8-9"><a id="__codelineno-8-9" name="__codelineno-8-9" href="#__codelineno-8-9"></a><span class="w">        </span><span class="n">MorphiumTestSupport</span><span class="p">.</span><span class="na">load</span><span class="p">(</span><span class="n">morphium</span><span class="p">,</span><span class="w"> </span><span class="n">order</span><span class="p">(</span><span class="s">"o1"</span><span class="p">),</span><span class="w"> </span><span class="n">order</span><span class="p">(</span><span class="s">"o2"</span><span class="p">));</span><span class="w">   </span><span class="c1">// fixtures, stored like the application stores</span>
+</span><span id="__span-8-10"><a id="__codelineno-8-10" name="__codelineno-8-10" href="#__codelineno-8-10"></a><span class="w">        </span><span class="p">...</span>
+</span><span id="__span-8-11"><a id="__codelineno-8-11" name="__codelineno-8-11" href="#__codelineno-8-11"></a><span class="w">    </span><span class="p">}</span>
+</span><span id="__span-8-12"><a id="__codelineno-8-12" name="__codelineno-8-12" href="#__codelineno-8-12"></a><span class="p">}</span>
+</span></code></pre></div>
+<ul>
+<li><code>MongoMorphiumTestProfile</code> runs the test with the pooled driver against a MongoDB container that Dev Services starts. With
+  <code>MORPHIUM_TEST_HOSTS=host:27017</code> (environment variable or system property) it uses that server instead. The tests use their
+  own database (<code>morphium-test</code>, override <code>database()</code> in a subclass); a subclass can also ask for a replica set (<code>replicaSet()</code>),
+  which transactions need. <code>InMemMorphiumTestProfile</code> stays the choice for tests without a server.</li>
+<li><code>MorphiumTestSupport.reset(morphium)</code> removes the documents of all collections of the database and clears the cache. It deletes
+  instead of dropping, so the collections keep their indexes. <code>ResetMorphiumExtension</code> calls it before each test.</li>
+<li><code>MorphiumTestSupport.load(morphium, entities...)</code> stores the entities with <code>Morphium.store</code>.</li>
+</ul>
 <h2 id="full-documentation">Full Documentation<a class="headerlink" href="#full-documentation" title="Permanent link">&para;</a></h2>
 <p>This page is an overview. The complete documentation — getting started, entity
 mapping, configuration reference, transactions, health checks, Dev Services, Jakarta

@@ -25,7 +25,7 @@
       
       
       <link rel="icon" href="../assets/brand/morphium-mark.svg">
-      <meta name="generator" content="mkdocs-1.6.1, mkdocs-material-9.8.2">
+      <meta name="generator" content="mkdocs-1.6.1, mkdocs-material-9.8.3">
     
     
       
@@ -55,7 +55,7 @@
       
     
     
-    <script>__md_scope=new URL("..",location),__md_hash=e=>[...e].reduce(((e,_)=>(e<<5)-e+_.charCodeAt(0)),0),__md_get=(e,_=localStorage,t=__md_scope)=>JSON.parse(_.getItem(t.pathname+"."+e)),__md_set=(e,_,t=localStorage,a=__md_scope)=>{try{t.setItem(a.pathname+"."+e,JSON.stringify(_))}catch(e){}}</script>
+    <script>__md_scope=new URL("..",location),__md_hash=e=>[...e].reduce((e,_)=>(e<<5)-e+_.charCodeAt(0),0),__md_get=(e,_=localStorage,t=__md_scope)=>JSON.parse(_.getItem(t.pathname+"."+e)),__md_set=(e,_,t=localStorage,a=__md_scope)=>{try{t.setItem(a.pathname+"."+e,JSON.stringify(_))}catch(e){}}</script>
     
       
 
@@ -313,7 +313,7 @@
     
     
       <li class="md-tabs__item">
-        <a href="../howtos/migration-v6_2-to-v6_3/" class="md-tabs__link">
+        <a href="../howtos/migration-v6-to-v7/" class="md-tabs__link">
           
   
   
@@ -1355,6 +1355,34 @@
   
   
     <li class="md-nav__item">
+      <a href="../howtos/migration-v6-to-v7/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Upgrade v6→v7
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
       <a href="../howtos/migration-v6_2-to-v6_3/" class="md-nav__link">
         
   
@@ -1559,6 +1587,90 @@
     
   
     Optimistic Locking
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../howtos/update-pitfalls/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Update Pitfalls
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../howtos/embedded-key-migration/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Migrating Embedded Key Names
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../howtos/conditional-writes/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Conditional Writes
   
 
     
@@ -3723,7 +3835,16 @@ supports, so clients and tooling can adapt instead of discovering gaps at runtim
   issue #293.)</li>
 <li><strong><code>j: true</code> write concerns fail honestly</strong> with <code>writeConcernError</code> code 2 (<code>BadValue</code>),
   like mongod running without journaling: PoppyDB persists via periodic snapshots, there is
-  no journal to wait for. The write itself is still executed.</li>
+  no journal to wait for. The write itself is still executed. Morphium's own client does not
+  send the flag: an entity annotated <code>@WriteSafety(waitForJournalCommit = true)</code> (e.g.
+  <code>MsgLock</code>, the lock of an exclusive message) gets its write concern without <code>j</code>, with one
+  warning per <code>Morphium</code> instance (MOR-111). For exactly-once messaging that is acceptable:
+  a lock is a lease with a TTL and its correctness does not depend on a journal. A crash
+  before the next snapshot can still lose the lock document, and with it the
+  "already processed" bookkeeping of that window - the reason a phase that checks exactly-once
+  messaging belongs on a real MongoDB. Only the <code>@WriteSafety</code> path is covered: a write concern you
+  build yourself (<code>WriteConcern.getWc(w, true, timeout)</code>) is sent as given, so <code>j:true</code> still fails
+  a delete or update with <code>WriteConcernNotSatisfiedException</code>.</li>
 <li><strong>Reads on a secondary require an explicit read preference.</strong> MongoDB's default read
   preference is <code>primary</code>, so a read without <code>$readPreference</code> is rejected on a secondary
   with <code>NotPrimaryNoSecondaryOk</code> (13435) — the same way mongod treats a direct secondary

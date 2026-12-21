@@ -25,7 +25,7 @@
       
       
       <link rel="icon" href="../assets/brand/morphium-mark.svg">
-      <meta name="generator" content="mkdocs-1.6.1, mkdocs-material-9.8.2">
+      <meta name="generator" content="mkdocs-1.6.1, mkdocs-material-9.8.3">
     
     
       
@@ -55,7 +55,7 @@
       
     
     
-    <script>__md_scope=new URL("..",location),__md_hash=e=>[...e].reduce(((e,_)=>(e<<5)-e+_.charCodeAt(0)),0),__md_get=(e,_=localStorage,t=__md_scope)=>JSON.parse(_.getItem(t.pathname+"."+e)),__md_set=(e,_,t=localStorage,a=__md_scope)=>{try{t.setItem(a.pathname+"."+e,JSON.stringify(_))}catch(e){}}</script>
+    <script>__md_scope=new URL("..",location),__md_hash=e=>[...e].reduce((e,_)=>(e<<5)-e+_.charCodeAt(0),0),__md_get=(e,_=localStorage,t=__md_scope)=>JSON.parse(_.getItem(t.pathname+"."+e)),__md_set=(e,_,t=localStorage,a=__md_scope)=>{try{t.setItem(a.pathname+"."+e,JSON.stringify(_))}catch(e){}}</script>
     
       
 
@@ -311,7 +311,7 @@
     
     
       <li class="md-tabs__item">
-        <a href="../howtos/migration-v6_2-to-v6_3/" class="md-tabs__link">
+        <a href="../howtos/migration-v6-to-v7/" class="md-tabs__link">
           
   
   
@@ -1159,6 +1159,34 @@
   
   
     <li class="md-nav__item">
+      <a href="../howtos/migration-v6-to-v7/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Upgrade v6→v7
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
       <a href="../howtos/migration-v6_2-to-v6_3/" class="md-nav__link">
         
   
@@ -1363,6 +1391,90 @@
     
   
     Optimistic Locking
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../howtos/update-pitfalls/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Update Pitfalls
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../howtos/embedded-key-migration/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Migrating Embedded Key Names
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../howtos/conditional-writes/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Conditional Writes
   
 
     
@@ -2067,6 +2179,17 @@
       <ul class="md-nav__list">
         
           <li class="md-nav__item">
+  <a href="#enums" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Enums
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
   <a href="#usebsondateforjavatime-where-it-applies" class="md-nav__link">
     <span class="md-ellipsis">
       
@@ -2754,6 +2877,17 @@
   
     <nav class="md-nav" aria-label="Object Mapping Settings">
       <ul class="md-nav__list">
+        
+          <li class="md-nav__item">
+  <a href="#enums" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Enums
+      
+    </span>
+  </a>
+  
+</li>
         
           <li class="md-nav__item">
   <a href="#usebsondateforjavatime-where-it-applies" class="md-nav__link">
@@ -3482,37 +3616,57 @@ before <code>start()</code>; an unset monitor inherits <code>driverSettings().ge
 <td>false</td>
 <td>Store <code>Instant</code>, <code>LocalDate</code>, <code>LocalTime</code> and <code>LocalDateTime</code> as native BSON Date instead of Morphium's legacy formats. Mapper path only, see below</td>
 </tr>
+<tr>
+<td><code>setTranslateAggregationFieldNames(boolean)</code></td>
+<td>false</td>
+<td>Translate Java property names in aggregation stages to stored field names (overridable per aggregator)</td>
+</tr>
+<tr>
+<td><code>objectMappingSettings().setEnumType(EnumType)</code></td>
+<td><code>STRING</code></td>
+<td>How an enum is stored in a field without <code>@Enumerated</code>: <code>STRING</code> (the name of the constant) or <code>ORDINAL</code> (its position, so a sort and a range query follow the order of the constants). Existing documents are not rewritten, reading takes both forms. The ordinal changes when a constant is inserted or moved: add new constants at the end. See "Enums" below</td>
+</tr>
+<tr>
+<td><code>setTranslateUpdateFieldNames(boolean)</code></td>
+<td>true</td>
+<td>Translate the field names in the operator maps of <code>Query.findOneAndUpdate</code> (<code>$set</code>, <code>$unset</code>, <code>$rename</code>, ... incl. dotted keys through single embedded fields) to the names the fields are stored under. Kill switch: <code>false</code> writes the keys exactly as given. Overridable per query with <code>Query.setTranslateUpdateFieldNames(Boolean)</code>. Aliases, unknown, positional and <code>$</code>-prefixed keys are never translated</td>
+</tr>
+<tr>
+<td><code>setStrictEmbeddedNaming(boolean)</code></td>
+<td>false</td>
+<td>An <code>@Embedded</code> class with the default <code>translateCamelCase=true</code> inside a class with <code>translateCamelCase=false</code> is stored in snake_case while its owner keeps its names. The mapper logs a warning once per entity class that names owner, field and embedded class; with <code>true</code> it throws an <code>IllegalStateException</code> at the first use of the entity instead. The stored data is the same either way. Set <code>translateCamelCase=false</code> on the embedded class if camelCase keys are intended</td>
+</tr>
 </tbody>
 </table>
+<h3 id="enums">Enums<a class="headerlink" href="#enums" title="Permanent link">&para;</a></h3>
+<p>An enum is stored by the name of its constant. Two ways to store the ordinal instead:</p>
+<ul>
+<li><code>@Enumerated(EnumType.ORDINAL)</code> on a field (also for a <code>List</code> or <code>Set</code> of enums and the values of a <code>Map</code>), like <code>@Enumerated</code> of JPA. <code>@Enumerated(EnumType.STRING)</code> keeps a field on the name when the setting says otherwise.</li>
+<li><code>objectMappingSettings().setEnumType(EnumType.ORDINAL)</code> (<code>morphium.enum-type</code> in Spring, <code>quarkus.morphium.enum-type</code> in Quarkus) for all fields without the annotation.</li>
+</ul>
+<p>As an ordinal an enum sorts and compares in the order of its constants (<code>sort</code>, <code>gt</code>, <code>lte</code>, <code>BETWEEN</code>); stored by name it sorts alphabetically. Queries, updates (<code>modify()</code>, <code>set()</code>, <code>push()</code>, JDQL <code>UPDATE</code>)
+and the derived and JDQL queries of the Jakarta Data module write the form that the field stores. Reading accepts both forms whatever is configured, so the setting can be changed without a migration, but
+the documents that were written before keep their form, and a query finds only the form it writes: change the setting together with a migration of the data. The keys of a map are always names.</p>
 <h3 id="usebsondateforjavatime-where-it-applies"><code>useBsonDateForJavaTime</code>: where it applies<a class="headerlink" href="#usebsondateforjavatime-where-it-applies" title="Permanent link">&para;</a></h3>
-<p>The flag is evaluated by the <code>java.time</code> custom mappers, so it applies wherever a value passes
-through the object mapper:</p>
+<p>With the flag on, a <code>java.time</code> value is a BSON date wherever it is written or compared, whichever way it gets there:</p>
 <ul>
-<li>entity persistence (<code>store()</code>),</li>
-<li>filters built with the type-safe query API (<code>query.f("field").lt(instant)</code>),</li>
-<li>the update APIs (<code>set()</code>, <code>push()</code>, <code>addToSet()</code> and friends).</li>
+<li>through the object mapper: entity persistence (<code>store()</code>), filters of the type-safe query API (<code>query.f("field").lt(instant)</code>), the update APIs (<code>set()</code>, <code>push()</code>, <code>addToSet()</code>, <code>Query#findOneAndUpdate(Map)</code>, the update builder <code>Query#modify()</code>), derived and JDQL queries of Jakarta Data repositories;</li>
+<li>in the maps of <strong>driver commands that you build yourself</strong> (since MOR-120): <code>FindAndModifyMongoCommand#setQuery</code> / <code>#setUpdate</code>, <code>FindCommand#setFilter</code>, <code>CountMongoCommand</code>, <code>DistinctMongoCommand</code>, <code>InsertMongoCommand</code>, <code>UpdateMongoCommand</code>, <code>DeleteMongoCommand</code>, <code>AggregateMongoCommand</code>, and a filter set with <code>Query#rawQuery(Map)</code>. The driver converts <code>Instant</code>, <code>LocalDateTime</code>, <code>LocalDate</code> and <code>LocalTime</code> with the same mappers before it sends the command (the InMemoryDriver before it runs it). Your map is not changed.</li>
 </ul>
-<p>It does <strong>not</strong> apply to maps you build yourself. Those reach <code>BsonEncoder</code> without passing a
-mapper, and the encoder writes <code>java.time</code> values in the legacy format regardless of the flag
-(<code>Instant</code> and <code>LocalDateTime</code> as sub-documents, <code>LocalDate</code>/<code>LocalTime</code> as longs). This affects:</p>
-<ul>
-<li>query and update maps passed to driver commands directly, e.g.
-  <code>FindAndModifyMongoCommand#setQuery</code> / <code>#setUpdate</code>,</li>
-<li>the update map of <code>Query#findOneAndUpdate(Map)</code> and
-  <code>Query#findOneAndUpdate(Map, boolean, boolean)</code> (the filter built via <code>f(...)</code> is mapped, the
-  update map is not),</li>
-<li>a filter set via <code>Query#rawQuery(Map)</code>.</li>
-</ul>
-<p>A <code>$lt</code>/<code>$lte</code> against such a value compares a sub-document, not a date, and does not match
-fields written as native dates. Put a <code>java.util.Date</code> into the map instead:</p>
-<div class="language-java highlight"><pre><span></span><code><span id="__span-14-1"><a id="__codelineno-14-1" name="__codelineno-14-1" href="#__codelineno-14-1"></a><span class="kd">var</span><span class="w"> </span><span class="n">now</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="n">Instant</span><span class="p">.</span><span class="na">now</span><span class="p">();</span>
-</span><span id="__span-14-2"><a id="__codelineno-14-2" name="__codelineno-14-2" href="#__codelineno-14-2"></a><span class="kd">var</span><span class="w"> </span><span class="n">query</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="n">Map</span><span class="p">.</span><span class="o">&lt;</span><span class="n">String</span><span class="p">,</span><span class="w"> </span><span class="n">Object</span><span class="o">&gt;</span><span class="n">of</span><span class="p">(</span><span class="s">"expiresAt"</span><span class="p">,</span><span class="w"> </span><span class="n">Map</span><span class="p">.</span><span class="na">of</span><span class="p">(</span><span class="s">"$lte"</span><span class="p">,</span><span class="w"> </span><span class="n">Date</span><span class="p">.</span><span class="na">from</span><span class="p">(</span><span class="n">now</span><span class="p">)));</span>
-</span><span id="__span-14-3"><a id="__codelineno-14-3" name="__codelineno-14-3" href="#__codelineno-14-3"></a><span class="kd">var</span><span class="w"> </span><span class="n">update</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="n">Map</span><span class="p">.</span><span class="o">&lt;</span><span class="n">String</span><span class="p">,</span><span class="w"> </span><span class="n">Object</span><span class="o">&gt;</span><span class="n">of</span><span class="p">(</span><span class="s">"$set"</span><span class="p">,</span><span class="w"> </span><span class="n">Map</span><span class="p">.</span><span class="na">of</span><span class="p">(</span><span class="s">"expiresAt"</span><span class="p">,</span><span class="w"> </span><span class="n">Date</span><span class="p">.</span><span class="na">from</span><span class="p">(</span><span class="n">now</span><span class="p">.</span><span class="na">plus</span><span class="p">(</span><span class="n">leaseDuration</span><span class="p">))));</span>
+<div class="language-java highlight"><pre><span></span><code><span id="__span-14-1"><a id="__codelineno-14-1" name="__codelineno-14-1" href="#__codelineno-14-1"></a><span class="kd">var</span><span class="w"> </span><span class="n">query</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="n">Map</span><span class="p">.</span><span class="o">&lt;</span><span class="n">String</span><span class="p">,</span><span class="w"> </span><span class="n">Object</span><span class="o">&gt;</span><span class="n">of</span><span class="p">(</span><span class="s">"expiresAt"</span><span class="p">,</span><span class="w"> </span><span class="n">Map</span><span class="p">.</span><span class="na">of</span><span class="p">(</span><span class="s">"$lte"</span><span class="p">,</span><span class="w"> </span><span class="n">Instant</span><span class="p">.</span><span class="na">now</span><span class="p">()));</span>
+</span><span id="__span-14-2"><a id="__codelineno-14-2" name="__codelineno-14-2" href="#__codelineno-14-2"></a><span class="kd">var</span><span class="w"> </span><span class="n">update</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="n">Map</span><span class="p">.</span><span class="o">&lt;</span><span class="n">String</span><span class="p">,</span><span class="w"> </span><span class="n">Object</span><span class="o">&gt;</span><span class="n">of</span><span class="p">(</span><span class="s">"$set"</span><span class="p">,</span><span class="w"> </span><span class="n">Map</span><span class="p">.</span><span class="na">of</span><span class="p">(</span><span class="s">"expiresAt"</span><span class="p">,</span><span class="w"> </span><span class="n">Instant</span><span class="p">.</span><span class="na">now</span><span class="p">().</span><span class="na">plus</span><span class="p">(</span><span class="n">leaseDuration</span><span class="p">)));</span>
 </span></code></pre></div>
-<p><code>BsonEncoder</code> always writes a <code>Date</code> as BSON type <code>0x09</code>, and every <code>java.time</code> mapper reads a
-<code>Date</code> back, so the entity field can stay an <code>Instant</code>. Precision is milliseconds, the same as
-with the flag. <code>morphium.getMapper().marshallIfCustomMapped(value)</code> also produces a <code>Date</code>, but
-only while the flag is on; with the flag off it produces the legacy shape again.</p>
+<p><strong>Shared drivers.</strong> The rule for the maps above belongs to the driver. Instances that share a driver (<code>sharedConnectionPool</code>, <code>inMemorySharedDatabases</code>) must use the same value of <code>useBsonDateForJavaTime</code>: an instance that starts with another value than the instances that already use the driver is refused with an <code>IllegalStateException</code>. Set the flag in the configuration of every instance, and do not change it at runtime on one of them.</p>
+<p>With the flag off (the default) a raw map stays raw: <code>Instant</code> and <code>LocalDateTime</code> are sub-documents, <code>LocalDate</code> and <code>LocalTime</code> longs, as before. The flag is read for every command, so it can be changed at runtime.</p>
+<p>What the conversion does and does not do:</p>
+<ul>
+<li><strong>Precision.</strong> A BSON date has milliseconds, an <code>Instant</code> nanoseconds. The rest is cut off (towards the past), as in the mapper, for a value that is written and for a comparison value. A comparison with the cut value can therefore match a stored date that is a fraction of a millisecond before the <code>Instant</code>: <code>$gte 10:00:00.123456789</code> matches a stored <code>10:00:00.123</code> (the mapper's <code>query.f(...).gte(...)</code> does the same).</li>
+<li><strong>Range.</strong> An <code>Instant</code> outside of the range of a BSON date (<code>Instant.MAX</code>) is refused with an <code>IllegalArgumentException</code> before anything is sent, like in the mapper.</li>
+<li><strong>Lists and maps.</strong> In a raw map an element of a list (<code>$push</code>, <code>$in</code>, a list value) is a bare BSON date. <code>store()</code> writes the elements of a <strong>list or map field</strong> of an entity as <code>{"value": &lt;date&gt;}</code>; a raw <code>$push</code> does not, so a native date query on <code>list</code> finds the raw elements and one on <code>list.value</code> finds the mapper's. Reading is not affected: the mapper reads both.</li>
+<li><strong>Documents in the old shape</strong> (written without the flag, or by 6.x) are read as before, and are <strong>not</strong> found by a query with a date, by a raw filter as little as by <code>query.f(...)</code>: mongod compares a sub-document with a sub-document. Set the field again (an update that writes the value, or a one-off migration that reads and stores the documents) before you switch the flag on for a collection that holds them.</li>
+<li><strong><code>java.util.Date</code></strong> in a raw map is sent as it is. <code>morphium.getMapper().marshallIfCustomMapped(value)</code> still produces a <code>Date</code> only while the flag is on.</li>
+<li><strong>Everything else stays raw.</strong> Only the four <code>java.time</code> types are converted; POJOs, enums and key names in a raw map are not (see <a href="../howtos/update-pitfalls/">Updates: pitfalls</a>).</li>
+</ul>
 <h2 id="error-handling-settings">Error Handling Settings<a class="headerlink" href="#error-handling-settings" title="Permanent link">&para;</a></h2>
 <p>Configure retry and error handling behavior.</p>
 <div class="language-java highlight"><pre><span></span><code><span id="__span-15-1"><a id="__codelineno-15-1" name="__codelineno-15-1" href="#__codelineno-15-1"></a><span class="n">cfg</span><span class="p">.</span><span class="na">connectionSettings</span><span class="p">()</span>
