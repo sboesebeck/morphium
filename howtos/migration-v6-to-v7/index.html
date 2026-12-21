@@ -2669,7 +2669,7 @@ Every item names what changed, how to find the code that is affected, and what t
 <tr>
 <td>1</td>
 <td>A rejected write raises</td>
-<td>a unique index, <code>$pull</code> on a non-array or a path below a scalar was ignored before</td>
+<td>a unique index, <code>$pull</code> on a non-array or a path below a scalar was ignored before; <code>findOneAndUpdate(Map)</code> or <code>findOneAndDelete()</code> returned <code>null</code> for a failed command</td>
 <td>catch <code>MorphiumDriverException</code>, or <code>query.setRaiseOnWriteErrors(false)</code></td>
 </tr>
 <tr>
@@ -2733,6 +2733,10 @@ Every item names what changed, how to find the code that is affected, and what t
 <code>update</code> command and does not fail. Morphium used to ignore that reply, so <code>query.set(...)</code> that violated a unique index returned as if it had written.
 In 7 these throw a <code>MorphiumDriverException</code>: <code>Query.set/unset/inc/dec/push/pushAll/pull/pullAll</code>, <code>Morphium.addToSet/currentDate/inc/dec</code>, the entity variants,
 the versioned <code>store()</code> paths, <code>store()</code> of an existing entity, <code>Query.remove()</code> and the bulk context.</p>
+<p>Two more raise that were forgotten when the rest was changed (MOR-129): <code>Query.findOneAndUpdate(Map)</code> with <strong>one</strong> argument and <code>Query.findOneAndDelete()</code> caught the failure of the
+command, logged it and returned <code>null</code>, so a refused update (<code>$inc</code> on a text field) looked like "no document matched". They raise the <code>MorphiumDriverException</code> now, as
+<code>findOneAndUpdate(Map, boolean, boolean)</code> always did (on a real MongoDB <code>get()</code> raises for a query that the server refuses, too); <code>null</code> still means that no document matched. A caller that read <code>null</code> as "it did not work" and went on has to catch the
+exception instead.</p>
 <ul>
 <li><code>getMongoCode()</code> is the code of the first error, <code>isDuplicateKey()</code> tells the common case, <code>getWriteErrors()</code> has all of them.</li>
 <li>A write that was applied but missed the write concern throws <code>WriteConcernNotSatisfiedException</code>. A bulk context throws one <code>BulkWriteException</code>
