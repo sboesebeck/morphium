@@ -184,7 +184,12 @@ public class OpTests {
     // off outside tests. A changed byte anywhere in that range must fail the parse; a message
     // whose checksum a reference implementation (mongod, SERVER-28679) wrote must be accepted.
 
-    /** A checksummed message written by this encoder parses with assertions off (-da). */
+    /**
+     * A checksummed message written by this encoder parses. The check no longer uses a Java
+     * assert, so it holds with assertions on or off; the -da variant (run manually with
+     * {@code -DargLine="-da"}) used to be the only difference between production silently
+     * accepting a corrupt message and a test noticing it.
+     */
     @Test
     public void checksummedOpMsgParsesWithAssertionsOff() throws Exception {
         OpMsg op = new OpMsg();
@@ -201,7 +206,11 @@ public class OpTests {
         assertEquals("admin", parsed.getFirstDoc().get("$db"));
     }
 
-    /** A changed byte in the BODY (past the header, before the checksum) fails the parse. */
+    /**
+     * A changed byte in the BODY (past the header, before the checksum) fails the parse. Note
+     * this passes with a payload-only crc as well - the header test below is the one that
+     * pins the covered range; this one pins that the check throws at all.
+     */
     @Test
     public void checksumMismatchInTheBodyFailsTheParse() throws Exception {
         OpMsg op = new OpMsg();
