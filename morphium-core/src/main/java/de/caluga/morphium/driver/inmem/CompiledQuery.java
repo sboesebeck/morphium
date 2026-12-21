@@ -461,7 +461,7 @@ public final class CompiledQuery {
     private static Node compileStandardFieldCondition(String key, Map<String, Object> query, Ctx ctx) {
         Object value = query.get(key);
 
-        if (!(value instanceof Map)) {
+        if (!(value instanceof Map) || !QueryHelper.isOperatorMap((Map<?, ?>) value)) {
             return compileEqLiteral(key, query, ctx);
         }
 
@@ -1093,11 +1093,10 @@ public final class CompiledQuery {
                 }
                 // #342: contains() is equals-based - integral wrappers compare numerically,
                 // mirroring the interpreted matcher's multikey branch. #344: Double too.
-                if (QueryHelper.isNumericWrapper(expected)) {
-                    for (Object element : lst) {
-                        if (QueryHelper.numericEquals(element, expected)) {
-                            return true;
-                        }
+                // MOR-137/143: byte[] content and BigDecimal exact value via valueEquals.
+                for (Object element : lst) {
+                    if (QueryHelper.valueEquals(element, expected)) {
+                        return true;
                     }
                 }
                 return false;
@@ -1110,8 +1109,8 @@ public final class CompiledQuery {
             }
 
             // #342/#344: equals() alone misses cross-wrapper numeric matches - mirroring the
-            // interpreted matcher's direct-equality path.
-            return docValue.equals(expected) || QueryHelper.numericEquals(docValue, expected);
+            // interpreted matcher's direct-equality path (MOR-137/143 include byte[] and BigDecimal).
+            return QueryHelper.valueEquals(docValue, expected);
         };
     }
 }

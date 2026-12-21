@@ -570,7 +570,7 @@ public class QueryHelper {
                                                   Map<String, Object> toCheck,
                                                   Map<String, Object> collation) {
                     // field check
-                    if (query.get(keyQuery) instanceof Map) {
+                    if (query.get(keyQuery) instanceof Map && isOperatorMap((Map<?, ?>) query.get(keyQuery))) {
                         // probably a query operand
                         @SuppressWarnings("unchecked")
                         Map<String, Object> commandMap = (Map<String, Object>) query.get(keyQuery);
@@ -1563,10 +1563,11 @@ public class QueryHelper {
                             }
                             // #342: contains() is equals-based - a Long element never equals an
                             // Integer probe. Integral wrappers compare numerically; #344 adds
-                            // Double, exactly (see numericEquals).
-                            if (isNumericWrapper(qv)) {
+                            // Double, exactly (see numericEquals); MOR-137 content bytes and
+                            // MOR-143 BigDecimal round-trip through valueEquals.
+                            if (isNumericWrapper(qv) || qv instanceof byte[] || isDecimalWrapper(qv)) {
                                 for (Object element : lst) {
-                                    if (numericEquals(element, qv)) {
+                                    if (valueEquals(element, qv)) {
                                         return true;
                                     }
                                 }
@@ -1587,8 +1588,22 @@ public class QueryHelper {
                         // operator path already said yes, this direct path said no.
                         Object docVal = toCheck.get(keyQuery);
                         Object queryVal = query.get(keyQuery);
-                        return docVal != null && (docVal.equals(queryVal) || numericEquals(docVal, queryVal));
+                        return docVal != null && valueEquals(docVal, queryVal);
                     }
+    }
+
+    /**
+     * True when the map holds query operators ($in, $gte, ...). A map WITHOUT any $-prefixed key
+     * is a literal document value on mongodb: {@code {field: {a: 1}}} matches a document (or an
+     * array element) equal to it, not an operator expression.
+     */
+    static boolean isOperatorMap(Map<?, ?> m) {
+        for (Object k : m.keySet()) {
+            if (k instanceof String ks && ks.startsWith("$")) {
+                return true;
+            }
+        }
+        return false;
     }
 
     static boolean matchesJsonSchema(Map<String, Object> schema, Map<String, Object> document) {
@@ -2792,7 +2807,138 @@ public class QueryHelper {
         if (b instanceof Double && isIntegralWrapper(a)) {
             return doubleEqualsLong((Double) b, ((Number) a).longValue());
         }
+        // MOR-143: a BigDecimal compares against every other number by its exact value, as mongod
+        // does (2.5 == 2.5d, but 0.1 != 0.1d - the double is the nearest binary approximation).
+        if (isDecimalWrapper(a) || isDecimalWrapper(b)) {
+            if (a instanceof Number && b instanceof Number) {
+                return compareNumbers((Number) a, (Number) b) == 0;
+            }
+        }
         return false;
+    }
+
+    private static boolean isDecimalWrapper(Object o) {
+        return o instanceof BigDecimal || o instanceof BigInteger || o instanceof org.bson.types.Decimal128;
+    }
+
+    /**
+     * Exact mathematical value of a number as a BigDecimal: a {@code Double} widens via
+     * {@code new BigDecimal(double)} (the exact binary value, NOT {@code valueOf} which would
+     * round 0.1 to the decimal 0.1), an integral wrapper exactly. {@code null} for NaN and the
+     * infinities, which have no BigDecimal counterpart.
+     */
+    private static BigDecimal exactDecimal(Object n) {
+        if (n instanceof BigDecimal bd) {
+            return bd;
+        }
+        if (n instanceof BigInteger bi) {
+            return new BigDecimal(bi);
+        }
+        if (n instanceof org.bson.types.Decimal128 d) {
+            try {
+                return d.bigDecimalValue();
+            } catch (ArithmeticException e) {
+                return null;
+            }
+        }
+        if (isIntegralWrapper(n)) {
+            return BigDecimal.valueOf(((Number) n).longValue());
+        }
+        if (n instanceof Double || n instanceof Float) {
+            double d = ((Number) n).doubleValue();
+            if (Double.isNaN(d) || Double.isInfinite(d)) {
+                return null;
+            }
+            return new BigDecimal(d);
+        }
+        return null;
+    }
+
+    /** Exact comparison whenever a BigDecimal/BigInteger takes part (MOR-143); null if not applicable. */
+    private static Integer compareDecimals(Number a, Number b) {
+        BigDecimal da = exactDecimal(a);
+        BigDecimal db = exactDecimal(b);
+        if (da == null || db == null) {
+            return null;
+        }
+        return Integer.signum(da.compareTo(db));
+    }
+
+    private static int compareBytes(byte[] a, byte[] b) {
+        int c = Integer.compare(a.length, b.length);
+        if (c != 0) {
+            return c;
+        }
+        for (int i = 0; i < a.length; i++) {
+            int d = (a[i] & 0xff) - (b[i] & 0xff);
+            if (d != 0) {
+                return d < 0 ? -1 : 1;
+            }
+        }
+        return 0;
+    }
+
+    /**
+     * BSON document comparison for the range operators (MOR-142): fields in document order, first
+     * the field name, then its value; a document that is a prefix of the other is smaller. Equal
+     * documents (in any key order) compare 0.
+     */
+    static int compareDocuments(Map<?, ?> a, Map<?, ?> b) {
+        if (a.equals(b)) {
+            return 0;
+        }
+        java.util.Iterator<? extends Map.Entry<?, ?>> ia = a.entrySet().iterator();
+        java.util.Iterator<? extends Map.Entry<?, ?>> ib = b.entrySet().iterator();
+        while (ia.hasNext() && ib.hasNext()) {
+            Map.Entry<?, ?> ea = ia.next();
+            Map.Entry<?, ?> eb = ib.next();
+            int c = String.valueOf(ea.getKey()).compareTo(String.valueOf(eb.getKey()));
+            if (c != 0) {
+                return c < 0 ? -1 : 1;
+            }
+            c = compareDocumentValues(ea.getValue(), eb.getValue());
+            if (c != 0) {
+                return c;
+            }
+        }
+        if (ia.hasNext()) {
+            return 1;
+        }
+        return ib.hasNext() ? -1 : 0;
+    }
+
+    private static int compareDocumentValues(Object a, Object b) {
+        if (a == null || b == null) {
+            return a == b ? 0 : (a == null ? -1 : 1);
+        }
+        if (a instanceof Number na && b instanceof Number nb) {
+            return compareNumbers(na, nb);
+        }
+        if (a instanceof byte[] x && b instanceof byte[] y) {
+            return compareBytes(x, y);
+        }
+        if (a instanceof Map<?, ?> ma && b instanceof Map<?, ?> mb) {
+            return compareDocuments(ma, mb);
+        }
+        if (a instanceof java.util.List<?> la && b instanceof java.util.List<?> lb) {
+            int n = Math.min(la.size(), lb.size());
+            for (int i = 0; i < n; i++) {
+                int c = compareDocumentValues(la.get(i), lb.get(i));
+                if (c != 0) {
+                    return c;
+                }
+            }
+            return Integer.compare(la.size(), lb.size());
+        }
+        if (a instanceof Comparable && b instanceof Comparable) {
+            try {
+                //noinspection unchecked
+                return Integer.signum(((Comparable<Object>) a).compareTo(b));
+            } catch (ClassCastException ignored) {
+                // fall through
+            }
+        }
+        return a.getClass().getName().compareTo(b.getClass().getName());
     }
 
     private static boolean doubleEqualsLong(double d, long l) {
@@ -2811,6 +2957,29 @@ public class QueryHelper {
         if (v instanceof Double) {
             double d = (Double) v;
             return isExactLong(d) ? Long.valueOf((long) d) : v;
+        }
+        if (v instanceof byte[] b) {
+            // content-based key for hash lookups ($in/$nin/$all, index buckets): a byte[] hashes
+            // by identity, so a stored array would never equal an equal query array (MOR-137)
+            return java.nio.ByteBuffer.wrap(b);
+        }
+        if (v instanceof BigDecimal bd) {
+            // MOR-143: a BigDecimal that equals a Double/Long exactly must hash to the same key
+            // (2.5 -> 2.5d); one that does not (0.1) stays apart, keeping the hash lookup
+            // consistent with compareNumbers/numericEquals.
+            BigDecimal s = bd.stripTrailingZeros();
+            if (s.scale() <= 0) {
+                try {
+                    return Long.valueOf(s.longValueExact());
+                } catch (ArithmeticException ignored) {
+                    // too large for a long - fall through
+                }
+            }
+            double d = s.doubleValue();
+            if (!Double.isNaN(d) && !Double.isInfinite(d) && new BigDecimal(d).compareTo(s) == 0) {
+                return normalizeNumeric(d);
+            }
+            return s;
         }
 
         return normalizeIntegral(v);
@@ -2848,6 +3017,12 @@ public class QueryHelper {
      * values inexactly.
      */
     public static int compareNumbers(Number a, Number b) {
+        if (isDecimalWrapper(a) || isDecimalWrapper(b)) {
+            Integer exact = compareDecimals(a, b);
+            if (exact != null) {
+                return exact;
+            }
+        }
         boolean aIntegral = isIntegralWrapper(a);
         boolean bIntegral = isIntegralWrapper(b);
 
@@ -2903,12 +3078,24 @@ public class QueryHelper {
         return fraction < 0 ? 1 : 0;
     }
 
+    /** content equality for byte arrays, equality/numeric equality for scalars (MOR-137/143) */
+    static boolean valueEquals(Object a, Object b) {
+        if (a instanceof byte[] x && b instanceof byte[] y) {
+            return Arrays.equals(x, y);
+        }
+        return a.equals(b) || numericEquals(a, b);
+    }
+
     static boolean compareValues(Object left, Object right, Collator coll) {
         Object normalizedLeft = normalizeId(left);
         Object normalizedRight = normalizeId(right);
 
         if (normalizedLeft == null || normalizedRight == null) {
             return normalizedLeft == null && normalizedRight == null;
+        }
+
+        if (normalizedLeft instanceof byte[] x && normalizedRight instanceof byte[] y) {
+            return Arrays.equals(x, y);
         }
 
         if (normalizedLeft instanceof String && normalizedRight instanceof String && coll != null) {
@@ -2947,6 +3134,10 @@ public class QueryHelper {
     static Object normalizeId(Object value) {
         if (value instanceof MorphiumId || value instanceof ObjectId) {
             return value == null ? null : value.toString();
+        }
+        if (value instanceof byte[] b) {
+            // content-based hash key (MOR-137), see normalizeNumeric
+            return java.nio.ByteBuffer.wrap(b);
         }
 
         return value;
@@ -3019,6 +3210,18 @@ public class QueryHelper {
             return compareNumbers((Number) left, (Number) right) <= offset;
         }
 
+        if (left instanceof byte[] x && right instanceof byte[] y) {
+            return compareBytes(x, y) <= offset;
+        }
+
+        // MOR-142: two documents compare field by field, as mongod does - not chronologically,
+        // so a stored {seconds,type,nanos,class_name} no longer equals a query without the
+        // extra key. Only a raw java.time value against its Map-encoded form takes the temporal
+        // path below.
+        if (left instanceof Map<?, ?> ma && right instanceof Map<?, ?> mb) {
+            return compareDocuments(ma, mb) <= offset;
+        }
+
         // Temporal types: normalise both sides to a comparable Long.
         // Handles mixed forms: raw java.time objects (query filters) vs
         // Map/Long-encoded values (stored documents).
@@ -3053,6 +3256,15 @@ public class QueryHelper {
         if (left instanceof Number && right instanceof Number) {
             // #379: exact ordering across wrapper types, see compareNumbers.
             return compareNumbers((Number) left, (Number) right) >= offset;
+        }
+
+        if (left instanceof byte[] x && right instanceof byte[] y) {
+            return compareBytes(x, y) >= offset;
+        }
+
+        // MOR-142: two documents compare field by field, as mongod does
+        if (left instanceof Map<?, ?> ma && right instanceof Map<?, ?> mb) {
+            return compareDocuments(ma, mb) >= offset;
         }
 
         // Temporal types: normalise both sides to a comparable Long.
