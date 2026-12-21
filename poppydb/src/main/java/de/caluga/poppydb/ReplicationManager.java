@@ -1494,11 +1494,12 @@ public class ReplicationManager {
 
             primaryMorphium = new Morphium(config);
             primaryMorphium.getDriver();  // Force connection
-            // The connectionSettings pair above feeds the ChangeStreamMonitor and the
-            // SequenceGenerator, not the driver - the driver has its own (5 retries, 100 ms).
-            // The reads this manager sends (initial sync, index sync, watch registration) are
-            // retried by the driver on a not-primary answer (#393); against a source that has
-            // stepped down that is wasted work, so the budget is set where it counts (#364).
+            // #394: the connectionSettings pair above now reaches the driver too (5/100 by
+            // default), so this explicit set is no longer the only way the budget gets in -
+            // it is kept because the reads this manager sends (initial sync, index sync, watch
+            // registration) are retried by the driver on a not-primary answer (#393) and,
+            // against a source that has stepped down, that is wasted work: the budget is set
+            // where it counts (#364), on top of whatever the config says.
             primaryMorphium.getDriver().setRetriesOnNetworkError(3).setSleepBetweenErrorRetries(500);
 
             connected.set(true);

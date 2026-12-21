@@ -293,8 +293,9 @@ cfg.connectionSettings()
 
 | Method | Default | Description |
 |--------|---------|-------------|
-| `setRetriesOnNetworkError(int)` | 5 | Number of retries on network errors - the same setting as `connectionSettings().setRetriesOnNetworkError`, the pair is single-sourced since #394 |
-| `setSleepBetweenErrorRetries(int)` | 100 | Sleep between error retries (ms) - the same setting as `connectionSettings().setSleepBetweenNetworkErrorRetries` |
+| `setRetriesOnNetworkError(int)` | 5 | Number of retries on network errors - copied to the driver when the Morphium instance constructs it (#394) |
+| `setSleepBetweenNetworkErrorRetries(int)` | 100 | Sleep between error retries (ms) - copied to the driver (#394) |
+| `setChangeStreamReRegistrationPause(int)` | 1000 | Pause before the ChangeStreamMonitor re-registers a watch after a transient failure (#394) |
 
 ## Configuration Sources
 

@@ -28,7 +28,10 @@ public class ChangeStreamMonitorErrorHandlingTest {
         MorphiumConfig cfg = new MorphiumConfig();
         cfg.driverSettings().setDriverName("InMemDriver");
         cfg.connectionSettings().setDatabase("csm_error_test");
-        cfg.connectionSettings().setSleepBetweenNetworkErrorRetries(1);
+        // #394: the monitor's re-registration pause is its own setting since the retry pair
+        // went to the driver - this used to be setSleepBetweenNetworkErrorRetries(1), which
+        // no longer reaches the monitor and left every handleWatchError sleep at 1000 ms
+        cfg.connectionSettings().setChangeStreamReRegistrationPause(1);
         cfg.clusterSettings().setHostSeed(new ArrayList<>());
         morphium = new Morphium(cfg);
         monitor = new ChangeStreamMonitor(morphium, "some_collection", false);
