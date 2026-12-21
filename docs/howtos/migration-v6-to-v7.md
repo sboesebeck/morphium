@@ -14,12 +14,13 @@ Come from 6.2 or older? Do [6.2 to 6.3](migration-v6_2-to-v6_3.md) first.
 | 2 | `WriterSettings.raiseOnWriteErrors` does not exist | you used it in a snapshot build of the 7.0 work | drop it |
 | 3 | A map without operators in `findOneAndUpdate(Map)` is a `$set` | you passed a whole document to replace | name the fields to keep, or `store()` |
 | 4 | `Query.set/push/pushAll/pull` refuse an entity for `@Reference`, plaintext for `@Encrypted` | you pushed entities into reference fields | write the id, or `store()` |
-| 5 | Update values are mapped like `store()` does | you built `Date.from(...)` or maps by hand | pass the value, remove the workaround |
+| 5 | Update values are mapped like `store()` does; raw maps follow `useBsonDateForJavaTime` for `java.time` | you built `Date.from(...)` or maps by hand | pass the value, remove the workaround, set the field again in documents it wrote (setting off) |
 | 6 | JDQL: `AND` binds stronger than `OR`, `@Is`/`Restriction`/`@First` are refused | `@Query` with `OR`, Jakarta Data 1.1 types | check the queries, use `@Query` |
 | 7 | `@Version(fieldName)` is stored under that name | an entity has `@Version(fieldName = ...)` | migrate the field |
-| 8 | `short`, `char` are stored as numbers | an entity has such a field | nothing to do, queries work now |
-| 9 | InMemoryDriver is as strict as mongod | unit tests run on it | fix the test data or the update |
-| 10 | The Quarkus extension needs Quarkus 4 | you build or run the Quarkus extension | move the application to Quarkus 4.0 |
+| 8 | `short` is stored as a number, `char` is read back | an entity has such a field and documents of 6.x | store those documents again, a filter and a sort do not see the old form |
+| 9 | Every update path writes a `BigDecimal` as a double, like `store()` (`findOneAndUpdate(Map)` of 6.3.17: Decimal128) | an entity has a `BigDecimal` field | keep exact amounts as `String` or `long`, store old documents again |
+| 10 | InMemoryDriver is as strict as mongod | unit tests run on it | fix the test data or the update |
+| 11 | The Quarkus extension needs Quarkus 4 | you build or run the Quarkus extension | move the application to Quarkus 4.0 |
 
 ## 1. A rejected write raises
 
@@ -74,10 +75,25 @@ document, and for a plaintext value in an `@Encrypted` field, which cannot be re
 ## 5. Update values are mapped like `store()` maps
 
 `Query.set`, `findOneAndUpdate(Map)`, `Query.modify()`, the buffered writer and the bulk context map embedded objects, entities, enums, `java.time`, collections the way `store()` does,
-and **translate the keys** to the stored names (`expiresAt` becomes `expires_at`). An `Instant` is a BSON date; embedded values carry `class_name`.
+and **translate the keys** to the stored names (`expiresAt` becomes `expires_at`).
+
+A `java.time` value takes the form that `store()` writes, and that depends on `useBsonDateForJavaTime` (default `false`):
+
+| `useBsonDateForJavaTime` | `Instant` | `LocalDateTime` | `LocalDate`, `LocalTime` |
+|---|---|---|---|
+| `false` | sub-document `{type: "instant", seconds, nanos}` | map | long |
+| `true` | BSON date | BSON date | BSON date |
+
+A `java.util.Date` is a BSON date with both settings. Embedded values carry `class_name`. `store()`, the update paths, filters built with `f(...)` and, since 7.0, the `java.time` values in the maps of raw
+commands all use the form of the setting.
 
 - Remove workarounds such as `Date.from(instant)` and hand-written snake_case keys in updates that go through these entry points.
-- **Raw driver commands stay raw** (`FindAndModifyMongoCommand`, `UpdateMongoCommand`): no key translation, no value mapping. Prefer `query.modify()`.
+- **A document that a `Date.from(...)` workaround wrote holds a BSON date.** It is read back as the `Instant`. With the setting **off**, `f("at").eq(instant)` and `lte(...)` do not find it, because MongoDB
+  compares the sub-document of the filter with a date: set the field again with the `Instant` for those documents. With the setting **on** it is found. The reverse holds for documents that hold the
+  sub-document or the long: they are read, and with the setting on a filter does not find them until the field is set again.
+- **Raw driver commands** (`FindAndModifyMongoCommand`, `UpdateMongoCommand`) get no key translation and no value mapping, except that a `java.time` value in their maps is sent in the form of the setting
+  (since 7.0; 6.x always sent the sub-document or the long). Everything else stays as you wrote it. Prefer `query.modify()`.
+- Instances that share a driver (`sharedConnectionPool`, `inMemorySharedDatabases`) must use the same value of the setting; an instance that starts with another value is refused with an `IllegalStateException`.
 - A stray field next to the real one (a key that was written as given, `expiresAt` next to `expires_at`) was a bug of 6.x; existing documents keep it, a migration can merge it.
 
 ## 6. Jakarta Data: queries that ran wrongly are refused
@@ -98,15 +114,26 @@ and are not found by a filter on the stored name. Rename the field in those docu
 
 ## 8. `short` and `char` fields
 
-A `short`/`Short` field was written as a Base64 Java-serialization blob and is a number now (old documents are still read); `char`/`Character` is read back. Nothing to do, but a field that you
-queried by hand as a blob has to be queried as a number.
+A `short`/`Short` field was written as a Base64 Java-serialization blob (`{_b64data: ...}`) and is a number now. A document that 6.x wrote is **read** for a `short` and for a `Short` field, but a
+filter does not find it and a sort puts it behind every number: MongoDB compares a sub-document with a number, and a sub-document is after a number. `f("sh").eq((short) 7)` finds the new documents only.
+Store those documents again (load, `store()`), or migrate the field in the database. A field that you queried by hand as a blob has to be queried as a number. `char`/`Character` is read back.
 
-## 9. InMemoryDriver
+## 9. `BigDecimal` fields
+
+The mapper (`store()`) writes a `BigDecimal` as a **double**, in 6.x and in 7. 7.0 changes the update paths (`Query.set/push`, `findOneAndUpdate(Map)`, `Query.modify()`, the writers), of which `findOneAndUpdate(Map)` wrote a Decimal128 in 6.3.17 (through the wire encoder),
+and all write the same double as `store()` now (MOR-122 tracks the decision whether the double stays):
+
+- **Precision is lost.** `0.1` reads back as `0.1000000000000000055511151231257827...`, a 29 digit value (`12345678901234567890.123456789`) as `12345678901234567168`. A value that an update path wrote as a Decimal128 kept its digits. Keep exact amounts as a
+  `String`, or as a `long` of the smallest unit.
+- **A document written as a Decimal128 (`findOneAndUpdate(Map)` of 6.3.17, a raw map) stays one.** It is read back, but `f("bd").eq(new BigDecimal("0.1"))` does not find it. Store those documents again.
+- A `BigDecimal` in a raw map stays a Decimal128 and is found by a raw filter only, not by `f(...)`.
+
+## 10. InMemoryDriver
 
 The InMemoryDriver rejects what mongod rejects: unknown operators, mixed operators and fields, `$inc` on a non-number, paths below a scalar, a conflicting pair of paths, a unique index on an array field is
 unique **per element**, an upsert whose insert collides with an existing document raises E11000 instead of replacing it, `$inc/$mul/$min/$max` follow the number rules of mongod. A unit test that passed on a wrong update fails earlier. Fix the update, not the test.
 
-## 10. Versions
+## 11. Versions
 
 The Quarkus extension is built and tested against **Quarkus 4.0.1**; Quarkus 3.x is not supported any more. The `MorphiumId` JSON module of the extension is written for Jackson 3 (`tools.jackson`, `JsonMapperBuilderCustomizer`), which comes with Quarkus 4.
 Do the [Quarkus 4.0 migration](https://github.com/quarkusio/quarkus/wiki/Migration-Guide-4.0) of your application first (Java 21 stays the minimum). Two points that touch Morphium applications:
@@ -119,7 +146,7 @@ Do the [Quarkus 4.0 migration](https://github.com/quarkusio/quarkus/wiki/Migrati
 
 ## What does not change
 
-- The storage format: enums by **name** (ordinal only as opt-in: `@Enumerated(ORDINAL)` or `enum-type`), `_id`, `class_name`, the names of the stored fields.
+- The storage format, apart from what the update paths write for `java.time` and `BigDecimal` (items 5, 9): enums by **name** (ordinal only as opt-in: `@Enumerated(ORDINAL)` or `enum-type`), `_id`, `class_name`, the names of the stored fields.
 - `store()`, queries, the cache, messaging and the drivers behave as in 6.3 apart from the points above.
 
 ## New in 7 (opt in)
@@ -132,6 +159,7 @@ Do the [Quarkus 4.0 migration](https://github.com/quarkusio/quarkus/wiki/Migrati
 
 1. Search for `catch (VersionMismatchException` and for writes whose failure was ignored (items 1, 2).
 2. Search for `findOneAndUpdate(` with a map without `$` keys (item 3), for entities pushed into `@Reference` fields (item 4).
-3. Delete `Date.from(...)` and hand-translated keys in update calls (item 5).
+3. Delete `Date.from(...)` and hand-translated keys in update calls; with `useBsonDateForJavaTime` off set the field again in the documents that the workaround wrote (item 5).
 4. Check `@Query` strings with `OR` and any `@Is`/`Restriction` (item 6); `@Version(fieldName)` (item 7).
+   Store documents with `short` and `BigDecimal` fields of 6.x again where a filter or a sort has to see them (items 8, 9).
 5. Run the tests on the InMemoryDriver **and** on a real MongoDB; the first run will show the rejected writes that were silent before.

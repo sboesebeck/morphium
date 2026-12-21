@@ -4,13 +4,12 @@ As of 2026-10-15. Generated from `docs/tasks/ledger.yaml` with `python3 scripts/
 
 Sources: [reproduction](../research/reproduction-results.md), [jakarta-data](../research/jakarta-data-1.1.md), [other-clients](../research/other-clients.md)
 
-Status: open 36, blocked 2, done 108
+Status: open 35, blocked 2, done 110
 
 ## Overview
 
 | ID | Status | Prio | Type | Title | Effort | Ticket | Depends on |
 |---|---|---|---|---|---|---|---|
-| MOR-130 | open | 1 | documentation | Migration page 6 to 7: an Instant is a BSON date only with useBsonDateForJavaTime, old short documents, BigDecimal in update maps | S |  |  |
 | MOR-131 | open | 1 | infrastructure | CI runs the value parity matrix and the value tests against a real MongoDB | S |  |  |
 | MOR-132 | open | 2 | defect | Jakarta Data: a derived query with a String for a MorphiumId field finds nothing on MongoDB | S |  |  |
 | MOR-133 | open | 2 | defect | Regular expression flags are lost: BsonEncoder writes one flag at most, Query.matches(Pattern) knows two | S |  |  |
@@ -60,6 +59,8 @@ Status: open 36, blocked 2, done 108
 | MOR-116 | done | 1 | implementation | Quarkus extension and showcase on Quarkus 4.0.1 | M |  |  |
 | MOR-128 | done | 1 | defect | java.time in raw maps: on a shared driver the Morphium instance that was created last decides for all | S |  |  |
 | MOR-129 | done | 1 | defect | Query.findOneAndUpdate(Map) with one argument and Query.findOneAndDelete() swallow a failed command and return null | S |  |  |
+| MOR-130 | done | 1 | documentation | Migration page 6 to 7: an Instant is a BSON date only with useBsonDateForJavaTime, old short documents, BigDecimal in update maps | S |  |  |
+| MOR-150 | done | 1 | defect | A primitive short field cannot read a document that 6.x wrote | S |  |  |
 | MOR-005 | done | 2 | verification | Audit Query.set/inc/push write paths for swallowed writeErrors and missing name translation | S |  |  |
 | MOR-007 | done | 2 | implementation | Option A extension: min, max, mul, rename, currentDate, addToSet/push with each | M |  | MOR-006 |
 | MOR-008 | done | 2 | implementation | Options object for findAndModify and a defined result for upsert without returnNew | S |  | MOR-006 |
@@ -2302,9 +2303,11 @@ Commits: 8baede876
 
 ### MOR-130 Migration page 6 to 7: an Instant is a BSON date only with useBsonDateForJavaTime, old short documents, BigDecimal in update maps
 
-Status **open**, priority 1, type documentation, effort S
+Status **done**, priority 1, type documentation, effort S
 
 Three statements of docs/howtos/migration-v6-to-v7.md lead to data that is silently not found. (1) Line 72 says an Instant is a BSON date and the checklist (line 126) says delete Date.from(...): true with useBsonDateForJavaTime = true only. Executed with the default configuration on both drivers: set("at", Date.from(i)) stores a BSON date, set("at", i) the sub-document {type, seconds, nanos}; f("at").eq(i) and f("at").lte(i.plusSeconds(60)) find only the second document, both read back as i. (2) Section 8 says nothing to do for short: a document stored by 6.3.17 holds {_b64data: ...}, is read by 7.x and is not found by f("sh").eq((short) 7) (executed, 6.3.17 wrote and 7.x read on mongo:8). (3) BigDecimal: findOneAndUpdate(Map) of 6.3.17 stored a Decimal128, 7.x stores a double on the same call; the old document is not found by f("bd").eq(new BigDecimal("12.34")) and 12.34 reads back as 12.339999999999999857891452847979962825775146484375 (executed; the CHANGELOG has the change, the migration page does not). Also check whether the behaviour changes of MOR-053 and MOR-099 need a line. The JDQL operand paragraph comes with PR #532 (MOR-119), do not write it twice.
+
+Evidence: Page docs/howtos/migration-v6-to-v7.md rewritten (items 5, 8, new item 9, table, checklist, "What does not change"). java.time per setting executed on mongo:8 (PooledDriver): with the setting off f("at").eq(i) and lte(i+60s) find only the document written with an Instant, not the Date.from(i) one, both read back as the Instant; with it on both are found. Short executed on mongo:8: the 6.x blob is read for Short, a filter finds only the new document, a sort puts the blob document behind a number (PrimitiveShortOldDocumentTest, 8 runs, 2 skipped on the InMemoryDriver). BigDecimal: matrix rows bd and bdBig, rawUpdate and rawInsert versus store on both drivers. The probe found that a primitive short field failed to read the old blob: MOR-150. MOR-053 is item 10 already, MOR-099 (LeaseManager) is under "New in 7"; no further line.
 
 Acceptance:
 
@@ -2584,4 +2587,20 @@ Acceptance:
 - No code
 
 Source: docs/research/value-parity-handover.md (MOR-149), docs/research/value-parity-and-tightening-options.md option H
+
+### MOR-150 A primitive short field cannot read a document that 6.x wrote
+
+Status **done**, priority 1, type defect, effort S
+
+ShortMapper reads the 6.x blob {_b64data: base64(Java serialization of a Short)}. ObjectMapperImpl looked the mapper of a field up by fld.getType(), which is short.class for a primitive field, and only Short.class is registered, so a primitive short field raised "could not set field sh: Field has type short got type Doc" while a Short field was read. Found while executing the claims of the migration page (MOR-130).
+
+Evidence: PrimitiveShortOldDocumentTest fails without the change (2 errors, one per driver: could not set field primitive: Field has type short got type Doc) and passes with it (8 runs, 2 skipped on the InMemoryDriver); 187 tests of CharacterFieldTest, ShortFieldTest, ShortCollectionsTest, ObjectMapper*Test, ObjectMappingTests, CustomMapperTest, ValueParityMatrixTest, StoredDocumentKeysTest, BigDecimalMapperTest and RecordMappingTest are green on mongo:8 and on the InMemoryDriver.
+
+Acceptance:
+
+- A document with the blob in a primitive short field and in a Short field is read on the wire driver and on the InMemoryDriver
+- A new document with numbers in both fields (-32768, 32767) is read as before
+- The tests of the mapper, of char and short fields and the value parity matrix are green
+
+Source: morphium-core/src/main/java/de/caluga/morphium/ObjectMapperImpl.java, morphium-core/src/test/java/de/caluga/test/mongo/suite/base/PrimitiveShortOldDocumentTest.java
 
