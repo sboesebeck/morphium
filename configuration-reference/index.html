@@ -3688,12 +3688,17 @@ the documents that were written before keep their form, and a query finds only t
 <tr>
 <td><code>setRetriesOnNetworkError(int)</code></td>
 <td>5</td>
-<td>Number of retries on network errors - the same setting as <code>connectionSettings().setRetriesOnNetworkError</code>, the pair is single-sourced since #394</td>
+<td>Number of retries on network errors - copied to the driver when the Morphium instance constructs it (#394)</td>
 </tr>
 <tr>
-<td><code>setSleepBetweenErrorRetries(int)</code></td>
+<td><code>setSleepBetweenNetworkErrorRetries(int)</code></td>
 <td>100</td>
-<td>Sleep between error retries (ms) - the same setting as <code>connectionSettings().setSleepBetweenNetworkErrorRetries</code></td>
+<td>Sleep between error retries (ms) - copied to the driver (#394)</td>
+</tr>
+<tr>
+<td><code>setChangeStreamReRegistrationPause(int)</code></td>
+<td>1000</td>
+<td>Pause before the ChangeStreamMonitor re-registers a watch after a transient failure (#394)</td>
 </tr>
 </tbody>
 </table>
