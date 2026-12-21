@@ -2319,6 +2319,8 @@ Acceptance:
 
 Source: docs/research/value-parity-handover.md (MOR-130), docs/research/value-parity-and-tightening-options.md section 1.5, G12, section 4.5, docs/howtos/migration-v6-to-v7.md
 
+Commits: 104e51b03
+
 ### MOR-131 CI runs the value parity matrix and the value tests against a real MongoDB
 
 Status **open**, priority 1, type infrastructure, effort S
@@ -2603,4 +2605,6 @@ Acceptance:
 - The tests of the mapper, of char and short fields and the value parity matrix are green
 
 Source: morphium-core/src/main/java/de/caluga/morphium/ObjectMapperImpl.java, morphium-core/src/test/java/de/caluga/test/mongo/suite/base/PrimitiveShortOldDocumentTest.java
+
+Commits: 946b366cc
 

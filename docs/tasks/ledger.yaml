@@ -2488,7 +2488,8 @@ tasks:
   - 'docs/research/value-parity-and-tightening-options.md section 1.5, G12, section 4.5'
   - 'docs/howtos/migration-v6-to-v7.md'
   evidence: 'Page docs/howtos/migration-v6-to-v7.md rewritten (items 5, 8, new item 9, table, checklist, "What does not change"). java.time per setting executed on mongo:8 (PooledDriver): with the setting off f("at").eq(i) and lte(i+60s) find only the document written with an Instant, not the Date.from(i) one, both read back as the Instant; with it on both are found. Short executed on mongo:8: the 6.x blob is read for Short, a filter finds only the new document, a sort puts the blob document behind a number (PrimitiveShortOldDocumentTest, 8 runs, 2 skipped on the InMemoryDriver). BigDecimal: matrix rows bd and bdBig, rawUpdate and rawInsert versus store on both drivers. The probe found that a primitive short field failed to read the old blob: MOR-150. MOR-053 is item 10 already, MOR-099 (LeaseManager) is under "New in 7"; no further line.'
-  commits: []
+  commits:
+  - 104e51b03
 - id: MOR-131
   title: 'CI runs the value parity matrix and the value tests against a real MongoDB'
   type: infrastructure
@@ -2796,7 +2797,8 @@ tasks:
   - 'A new document with numbers in both fields (-32768, 32767) is read as before'
   - 'The tests of the mapper, of char and short fields and the value parity matrix are green'
   evidence: 'PrimitiveShortOldDocumentTest fails without the change (2 errors, one per driver: could not set field primitive: Field has type short got type Doc) and passes with it (8 runs, 2 skipped on the InMemoryDriver); 187 tests of CharacterFieldTest, ShortFieldTest, ShortCollectionsTest, ObjectMapper*Test, ObjectMappingTests, CustomMapperTest, ValueParityMatrixTest, StoredDocumentKeysTest, BigDecimalMapperTest and RecordMappingTest are green on mongo:8 and on the InMemoryDriver.'
-  commits: []
+  commits:
+  - 946b366cc
   source:
   - morphium-core/src/main/java/de/caluga/morphium/ObjectMapperImpl.java
   - morphium-core/src/test/java/de/caluga/test/mongo/suite/base/PrimitiveShortOldDocumentTest.java
