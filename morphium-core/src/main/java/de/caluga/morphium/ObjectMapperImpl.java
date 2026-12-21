@@ -1512,7 +1512,8 @@ public class ObjectMapperImpl implements MorphiumObjectMapper {
                     }
                 }
 
-                MorphiumTypeMapper fieldMapper = customMappers.get(fldType);
+                // a primitive field (short, char) is read by the mapper of its wrapper, so that a document that 6.x wrote as a serialization blob is read as for the wrapper (MOR-150)
+                MorphiumTypeMapper fieldMapper = customMappers.get(fldType.isPrimitive() ? ClassUtils.primitiveToWrapper(fldType) : fldType);
 
                 // A custom mapper must never be handed a null value: a field that is absent
                 // from the document would NPE inside the mapper ("Parsing failed ... 'd' is
