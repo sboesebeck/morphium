@@ -3153,13 +3153,18 @@
 </tr>
 <tr>
 <td><code>setRetriesOnNetworkError(int)</code></td>
-<td>1</td>
-<td>Number of retries on network error</td>
+<td>5</td>
+<td>Number of retries on network error - copied to the driver when it is constructed from this config (#394)</td>
 </tr>
 <tr>
 <td><code>setSleepBetweenNetworkErrorRetries(int)</code></td>
+<td>100</td>
+<td>Sleep between network error retries (ms) - copied to the driver (#394)</td>
+</tr>
+<tr>
+<td><code>setChangeStreamReRegistrationPause(int)</code></td>
 <td>1000</td>
-<td>Sleep between network error retries (ms)</td>
+<td>Pause before the ChangeStreamMonitor re-registers a watch after a transient failure (#394)</td>
 </tr>
 <tr>
 <td><code>setUseSSL(boolean)</code></td>
@@ -3683,12 +3688,12 @@ the documents that were written before keep their form, and a query finds only t
 <tr>
 <td><code>setRetriesOnNetworkError(int)</code></td>
 <td>5</td>
-<td>Number of retries on network errors</td>
+<td>Number of retries on network errors - the same setting as <code>connectionSettings().setRetriesOnNetworkError</code>, the pair is single-sourced since #394</td>
 </tr>
 <tr>
 <td><code>setSleepBetweenErrorRetries(int)</code></td>
 <td>100</td>
-<td>Sleep between error retries (ms)</td>
+<td>Sleep between error retries (ms) - the same setting as <code>connectionSettings().setSleepBetweenNetworkErrorRetries</code></td>
 </tr>
 </tbody>
 </table>
@@ -3766,8 +3771,8 @@ the documents that were written before keep their form, and a query finds only t
 </span><span id="__span-25-4"><a id="__codelineno-25-4" name="__codelineno-25-4" href="#__codelineno-25-4"></a><span class="n">cfg</span><span class="p">.</span><span class="na">clusterSettings</span><span class="p">().</span><span class="na">setHeartbeatFrequency</span><span class="p">(</span><span class="mi">1000</span><span class="p">);</span>
 </span></code></pre></div>
 <h3 id="high-availability">High Availability<a class="headerlink" href="#high-availability" title="Permanent link">&para;</a></h3>
-<div class="language-java highlight"><pre><span></span><code><span id="__span-26-1"><a id="__codelineno-26-1" name="__codelineno-26-1" href="#__codelineno-26-1"></a><span class="n">cfg</span><span class="p">.</span><span class="na">connectionSettings</span><span class="p">().</span><span class="na">setRetriesOnNetworkError</span><span class="p">(</span><span class="mi">10</span><span class="p">);</span>
-</span><span id="__span-26-2"><a id="__codelineno-26-2" name="__codelineno-26-2" href="#__codelineno-26-2"></a><span class="n">cfg</span><span class="p">.</span><span class="na">connectionSettings</span><span class="p">().</span><span class="na">setSleepBetweenErrorRetries</span><span class="p">(</span><span class="mi">200</span><span class="p">);</span>
+<div class="language-java highlight"><pre><span></span><code><span id="__span-26-1"><a id="__codelineno-26-1" name="__codelineno-26-1" href="#__codelineno-26-1"></a><span class="n">cfg</span><span class="p">.</span><span class="na">connectionSettings</span><span class="p">().</span><span class="na">setRetriesOnNetworkError</span><span class="p">(</span><span class="mi">10</span><span class="p">);</span><span class="w">      </span><span class="c1">// reaches the driver (#394)</span>
+</span><span id="__span-26-2"><a id="__codelineno-26-2" name="__codelineno-26-2" href="#__codelineno-26-2"></a><span class="n">cfg</span><span class="p">.</span><span class="na">connectionSettings</span><span class="p">().</span><span class="na">setSleepBetweenNetworkErrorRetries</span><span class="p">(</span><span class="mi">200</span><span class="p">);</span>
 </span><span id="__span-26-3"><a id="__codelineno-26-3" name="__codelineno-26-3" href="#__codelineno-26-3"></a><span class="n">cfg</span><span class="p">.</span><span class="na">clusterSettings</span><span class="p">().</span><span class="na">setServerSelectionTimeout</span><span class="p">(</span><span class="mi">5000</span><span class="p">);</span>
 </span><span id="__span-26-4"><a id="__codelineno-26-4" name="__codelineno-26-4" href="#__codelineno-26-4"></a><span class="n">cfg</span><span class="p">.</span><span class="na">connectionSettings</span><span class="p">().</span><span class="na">setMaxConnectionIdleTime</span><span class="p">(</span><span class="mi">300000</span><span class="p">);</span>
 </span></code></pre></div>
