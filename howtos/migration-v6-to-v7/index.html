@@ -1323,10 +1323,10 @@
 </li>
       
         <li class="md-nav__item">
-  <a href="#9-inmemorydriver" class="md-nav__link">
+  <a href="#9-bigdecimal-fields" class="md-nav__link">
     <span class="md-ellipsis">
       
-        9. InMemoryDriver
+        9. BigDecimal fields
       
     </span>
   </a>
@@ -1334,10 +1334,21 @@
 </li>
       
         <li class="md-nav__item">
-  <a href="#10-versions" class="md-nav__link">
+  <a href="#10-inmemorydriver" class="md-nav__link">
     <span class="md-ellipsis">
       
-        10. Versions
+        10. InMemoryDriver
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#11-versions" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        11. Versions
       
     </span>
   </a>
@@ -2576,10 +2587,10 @@
 </li>
       
         <li class="md-nav__item">
-  <a href="#9-inmemorydriver" class="md-nav__link">
+  <a href="#9-bigdecimal-fields" class="md-nav__link">
     <span class="md-ellipsis">
       
-        9. InMemoryDriver
+        9. BigDecimal fields
       
     </span>
   </a>
@@ -2587,10 +2598,21 @@
 </li>
       
         <li class="md-nav__item">
-  <a href="#10-versions" class="md-nav__link">
+  <a href="#10-inmemorydriver" class="md-nav__link">
     <span class="md-ellipsis">
       
-        10. Versions
+        10. InMemoryDriver
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#11-versions" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        11. Versions
       
     </span>
   </a>
@@ -2692,9 +2714,9 @@ Every item names what changed, how to find the code that is affected, and what t
 </tr>
 <tr>
 <td>5</td>
-<td>Update values are mapped like <code>store()</code> does</td>
+<td>Update values are mapped like <code>store()</code> does; raw maps follow <code>useBsonDateForJavaTime</code> for <code>java.time</code></td>
 <td>you built <code>Date.from(...)</code> or maps by hand</td>
-<td>pass the value, remove the workaround</td>
+<td>pass the value, remove the workaround, set the field again in documents it wrote (setting off)</td>
 </tr>
 <tr>
 <td>6</td>
@@ -2710,18 +2732,24 @@ Every item names what changed, how to find the code that is affected, and what t
 </tr>
 <tr>
 <td>8</td>
-<td><code>short</code>, <code>char</code> are stored as numbers</td>
-<td>an entity has such a field</td>
-<td>nothing to do, queries work now</td>
+<td><code>short</code> is stored as a number, <code>char</code> is read back</td>
+<td>an entity has such a field and documents of 6.x</td>
+<td>store those documents again, a filter and a sort do not see the old form</td>
 </tr>
 <tr>
 <td>9</td>
+<td>Every update path writes a <code>BigDecimal</code> as a double, like <code>store()</code> (<code>findOneAndUpdate(Map)</code> of 6.3.17: Decimal128)</td>
+<td>an entity has a <code>BigDecimal</code> field</td>
+<td>keep exact amounts as <code>String</code> or <code>long</code>, store old documents again</td>
+</tr>
+<tr>
+<td>10</td>
 <td>InMemoryDriver is as strict as mongod</td>
 <td>unit tests run on it</td>
 <td>fix the test data or the update</td>
 </tr>
 <tr>
-<td>10</td>
+<td>11</td>
 <td>The Quarkus extension needs Quarkus 4</td>
 <td>you build or run the Quarkus extension</td>
 <td>move the application to Quarkus 4.0</td>
@@ -2767,10 +2795,43 @@ document, and for a plaintext value in an <code>@Encrypted</code> field, which c
 (or a <code>MorphiumReference</code>); an encrypted field is written by <code>store()</code>.</p>
 <h2 id="5-update-values-are-mapped-like-store-maps">5. Update values are mapped like <code>store()</code> maps<a class="headerlink" href="#5-update-values-are-mapped-like-store-maps" title="Permanent link">&para;</a></h2>
 <p><code>Query.set</code>, <code>findOneAndUpdate(Map)</code>, <code>Query.modify()</code>, the buffered writer and the bulk context map embedded objects, entities, enums, <code>java.time</code>, collections the way <code>store()</code> does,
-and <strong>translate the keys</strong> to the stored names (<code>expiresAt</code> becomes <code>expires_at</code>). An <code>Instant</code> is a BSON date; embedded values carry <code>class_name</code>.</p>
+and <strong>translate the keys</strong> to the stored names (<code>expiresAt</code> becomes <code>expires_at</code>).</p>
+<p>A <code>java.time</code> value takes the form that <code>store()</code> writes, and that depends on <code>useBsonDateForJavaTime</code> (default <code>false</code>):</p>
+<table>
+<thead>
+<tr>
+<th><code>useBsonDateForJavaTime</code></th>
+<th><code>Instant</code></th>
+<th><code>LocalDateTime</code></th>
+<th><code>LocalDate</code>, <code>LocalTime</code></th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>false</code></td>
+<td>sub-document <code>{type: "instant", seconds, nanos}</code></td>
+<td>map</td>
+<td>long</td>
+</tr>
+<tr>
+<td><code>true</code></td>
+<td>BSON date</td>
+<td>BSON date</td>
+<td>BSON date</td>
+</tr>
+</tbody>
+</table>
+<p>A <code>java.util.Date</code> is a BSON date with both settings. Embedded values carry <code>class_name</code>. <code>store()</code>, the update paths, filters built with <code>f(...)</code> and, since 7.0, the <code>java.time</code> values in the maps of raw
+commands use the form of the setting for a field that holds one value. <strong>A list is the exception</strong> (MOR-125): <code>store()</code> writes an element as a sub-document (<code>{value: ...}</code>), a raw <code>$push</code> writes a bare date,
+and <code>f("list").eq(instant)</code> finds neither.</p>
 <ul>
 <li>Remove workarounds such as <code>Date.from(instant)</code> and hand-written snake_case keys in updates that go through these entry points.</li>
-<li><strong>Raw driver commands stay raw</strong> (<code>FindAndModifyMongoCommand</code>, <code>UpdateMongoCommand</code>): no key translation, no value mapping. Prefer <code>query.modify()</code>.</li>
+<li><strong>A document that a <code>Date.from(...)</code> workaround wrote holds a BSON date.</strong> It is read back as the <code>Instant</code>. With the setting <strong>off</strong>, <code>f("at").eq(instant)</code> and <code>lte(...)</code> do not find it, because MongoDB
+  compares the sub-document of the filter with a date: set the field again with the <code>Instant</code> for those documents. With the setting <strong>on</strong> it is found. The reverse holds for documents that hold the
+  sub-document or the long: they are read, and with the setting on a filter does not find them until the field is set again.</li>
+<li><strong>Raw driver commands</strong> (<code>FindAndModifyMongoCommand</code>, <code>UpdateMongoCommand</code>) get no key translation and no value mapping, except that a <code>java.time</code> value in their maps is sent in the form of the setting
+  (since 7.0; 6.x always sent the sub-document or the long). Everything else stays as you wrote it. Prefer <code>query.modify()</code>.</li>
+<li>Instances that share a driver (<code>sharedConnectionPool</code>, <code>inMemorySharedDatabases</code>) must use the same value of the setting; an instance that starts with another value is refused with an <code>IllegalStateException</code>.</li>
 <li>A stray field next to the real one (a key that was written as given, <code>expiresAt</code> next to <code>expires_at</code>) was a bug of 6.x; existing documents keep it, a migration can merge it.</li>
 </ul>
 <h2 id="6-jakarta-data-queries-that-ran-wrongly-are-refused">6. Jakarta Data: queries that ran wrongly are refused<a class="headerlink" href="#6-jakarta-data-queries-that-ran-wrongly-are-refused" title="Permanent link">&para;</a></h2>
@@ -2788,12 +2849,22 @@ and <strong>translate the keys</strong> to the stored names (<code>expiresAt</co
 <p>The version is stored under the name of <code>fieldName</code> now (6.x wrote it under the Java name while filters used <code>fieldName</code>). Documents written before keep the Java name: they read back with a version of 0
 and are not found by a filter on the stored name. Rename the field in those documents, or remove the <code>fieldName</code>.</p>
 <h2 id="8-short-and-char-fields">8. <code>short</code> and <code>char</code> fields<a class="headerlink" href="#8-short-and-char-fields" title="Permanent link">&para;</a></h2>
-<p>A <code>short</code>/<code>Short</code> field was written as a Base64 Java-serialization blob and is a number now (old documents are still read); <code>char</code>/<code>Character</code> is read back. Nothing to do, but a field that you
-queried by hand as a blob has to be queried as a number.</p>
-<h2 id="9-inmemorydriver">9. InMemoryDriver<a class="headerlink" href="#9-inmemorydriver" title="Permanent link">&para;</a></h2>
+<p>A <code>short</code>/<code>Short</code> field was written as a Base64 Java-serialization blob (<code>{_b64data: ...}</code>) and is a number now. A document that 6.x wrote is <strong>read</strong> for a <code>short</code> and for a <code>Short</code> field, but a
+filter does not find it and a sort on MongoDB puts it behind every number (the InMemoryDriver raises an error for such a sort, MOR-151): MongoDB compares a sub-document with a number, and a sub-document is after a number. <code>f("sh").eq((short) 7)</code> finds the new documents only.
+Store those documents again (load, <code>store()</code>), or migrate the field in the database. A field that you queried by hand as a blob has to be queried as a number. <code>char</code>/<code>Character</code> is read back.</p>
+<h2 id="9-bigdecimal-fields">9. <code>BigDecimal</code> fields<a class="headerlink" href="#9-bigdecimal-fields" title="Permanent link">&para;</a></h2>
+<p>The mapper (<code>store()</code>) writes a <code>BigDecimal</code> as a <strong>double</strong>, in 6.x and in 7. 7.0 changes the update paths (<code>Query.set/push</code>, <code>findOneAndUpdate(Map)</code>, <code>Query.modify()</code>, the writers), of which <code>findOneAndUpdate(Map)</code> wrote a Decimal128 in 6.3.17 (through the wire encoder),
+and all write the same double as <code>store()</code> now (MOR-122 tracks the decision whether the double stays):</p>
+<ul>
+<li><strong>Precision is lost.</strong> <code>0.1</code> reads back as <code>0.1000000000000000055511151231257827...</code>, a 29 digit value (<code>12345678901234567890.123456789</code>) as <code>12345678901234567168</code>. A value that an update path wrote as a Decimal128 kept its digits. Keep exact amounts as a
+  <code>String</code>, or as a <code>long</code> of the smallest unit.</li>
+<li><strong>A document written as a Decimal128 (<code>findOneAndUpdate(Map)</code> of 6.3.17, a raw map) stays one.</strong> It is read back, but <code>f("bd").eq(new BigDecimal("0.1"))</code> does not find it. Store those documents again.</li>
+<li>A <code>BigDecimal</code> in a raw map stays a Decimal128 and is found by a raw filter. <code>f(...)</code> finds it on MongoDB only when the value has an exact double (<code>2.5</code>, not <code>0.1</code>); on the InMemoryDriver <code>f(...).eq</code> and <code>.in</code> never find it and a range does.</li>
+</ul>
+<h2 id="10-inmemorydriver">10. InMemoryDriver<a class="headerlink" href="#10-inmemorydriver" title="Permanent link">&para;</a></h2>
 <p>The InMemoryDriver rejects what mongod rejects: unknown operators, mixed operators and fields, <code>$inc</code> on a non-number, paths below a scalar, a conflicting pair of paths, a unique index on an array field is
 unique <strong>per element</strong>, an upsert whose insert collides with an existing document raises E11000 instead of replacing it, <code>$inc/$mul/$min/$max</code> follow the number rules of mongod. A unit test that passed on a wrong update fails earlier. Fix the update, not the test.</p>
-<h2 id="10-versions">10. Versions<a class="headerlink" href="#10-versions" title="Permanent link">&para;</a></h2>
+<h2 id="11-versions">11. Versions<a class="headerlink" href="#11-versions" title="Permanent link">&para;</a></h2>
 <p>The Quarkus extension is built and tested against <strong>Quarkus 4.0.1</strong>; Quarkus 3.x is not supported any more. The <code>MorphiumId</code> JSON module of the extension is written for Jackson 3 (<code>tools.jackson</code>, <code>JsonMapperBuilderCustomizer</code>), which comes with Quarkus 4.
 Do the <a href="https://github.com/quarkusio/quarkus/wiki/Migration-Guide-4.0">Quarkus 4.0 migration</a> of your application first (Java 21 stays the minimum). Two points that touch Morphium applications:</p>
 <ul>
@@ -2805,7 +2876,7 @@ Do the <a href="https://github.com/quarkusio/quarkus/wiki/Migration-Guide-4.0">Q
 </ul>
 <h2 id="what-does-not-change">What does not change<a class="headerlink" href="#what-does-not-change" title="Permanent link">&para;</a></h2>
 <ul>
-<li>The storage format: enums by <strong>name</strong> (ordinal only as opt-in: <code>@Enumerated(ORDINAL)</code> or <code>enum-type</code>), <code>_id</code>, <code>class_name</code>, the names of the stored fields.</li>
+<li>The storage format, apart from what the update paths write for <code>java.time</code> and <code>BigDecimal</code> (items 5, 9): enums by <strong>name</strong> (ordinal only as opt-in: <code>@Enumerated(ORDINAL)</code> or <code>enum-type</code>), <code>_id</code>, <code>class_name</code>, the names of the stored fields.</li>
 <li><code>store()</code>, queries, the cache, messaging and the drivers behave as in 6.3 apart from the points above.</li>
 </ul>
 <h2 id="new-in-7-opt-in">New in 7 (opt in)<a class="headerlink" href="#new-in-7-opt-in" title="Permanent link">&para;</a></h2>
@@ -2816,8 +2887,9 @@ Do the <a href="https://github.com/quarkusio/quarkus/wiki/Migration-Guide-4.0">Q
 <ol>
 <li>Search for <code>catch (VersionMismatchException</code> and for writes whose failure was ignored (items 1, 2).</li>
 <li>Search for <code>findOneAndUpdate(</code> with a map without <code>$</code> keys (item 3), for entities pushed into <code>@Reference</code> fields (item 4).</li>
-<li>Delete <code>Date.from(...)</code> and hand-translated keys in update calls (item 5).</li>
-<li>Check <code>@Query</code> strings with <code>OR</code> and any <code>@Is</code>/<code>Restriction</code> (item 6); <code>@Version(fieldName)</code> (item 7).</li>
+<li>Delete <code>Date.from(...)</code> and hand-translated keys in update calls; with <code>useBsonDateForJavaTime</code> off set the field again in the documents that the workaround wrote (item 5).</li>
+<li>Check <code>@Query</code> strings with <code>OR</code> and any <code>@Is</code>/<code>Restriction</code> (item 6); <code>@Version(fieldName)</code> (item 7).
+   Store documents with <code>short</code> and <code>BigDecimal</code> fields of 6.x again where a filter or a sort has to see them (items 8, 9).</li>
 <li>Run the tests on the InMemoryDriver <strong>and</strong> on a real MongoDB; the first run will show the rejected writes that were silent before.</li>
 </ol>
 
