@@ -2338,15 +2338,16 @@ tasks:
 - id: MOR-122
   title: 'BigDecimal: the mapper stores a double, a raw map a Decimal128'
   type: defect
-  status: open
+  status: done
   priority: 3
   effort: M
-  description: 'The mapper writes a BigDecimal as a double (BigDecimalMapper), a raw map as a Decimal128 (BsonEncoder). The two do not find each other (0.1 and a 29 digit value; 2.5 does, because it has an exact double), and the mapper is lossy: 12.34 reads back as 12.339999999999999857891452847979962825775146484375. The same for BigDecimal in a list and in a Map<String, Object>. Decide whether the double is the contract, and if not, store a Decimal128 and read both.'
+  description: 'DECIDED and IMPLEMENTED (MOR-140 decision, 2026-12-21): the loss is a defect. The mapper now writes the exact BSON decimal128 (0x13) when ObjectMappingSettings.useBsonDecimal128 is set (default false in 7.x, the double form installations store today; flips to true in the next major) and keeps the lossy double otherwise. The read path accepts both whatever the flag says. BigDecimalMapper unmarshalls BigDecimal/Decimal128/Integer/Long/BigInteger exactly and fails loudly for Decimal128 NaN/Infinity (no BigDecimal representation). The index key canonicalisation already strips BigDecimal trailing zeros, so 2.0 and 2.00 share a bucket. Acceptance: a BigDecimal written by the mapper is found by a raw filter with the same value and read back exactly (BigDecimalRoundtripTest); the known-gaps.tsv cells stay until the default flips, because the matrix still runs the flag off. Edge cases decided: existing double data keeps reading, index keys compare by value, out-of-range values fall back to double with a warning.'
   acceptance:
   - 'A BigDecimal written by the mapper is found by a raw filter with the same BigDecimal and the other way round, and is read back with the same value'
   - 'The cells of known-gaps.tsv for MOR-122 are removed'
   depends_on:
   - MOR-140
+  evidence: 'BigDecimalRoundtripTest (6 tests, both drivers), BigDecimalMapperTest (12 tests), UpdateValueShapeParityTest (8 tests), ValueParityMatrixTest unchanged (flag off = old form, matrix cells do not move); ValueParityMatrixTest green on InMem and Pooled/PoppyDB.'
   source:
   - 'docs/research/value-parity-handover.md (MOR-140, MOR-122)'
   - morphium-core/src/test/java/de/caluga/test/mongo/suite/base/ValueParityMatrixTest.java

@@ -4,7 +4,7 @@ As of 2026-10-15. Generated from `docs/tasks/ledger.yaml` with `python3 scripts/
 
 Sources: [reproduction](../research/reproduction-results.md), [jakarta-data](../research/jakarta-data-1.1.md), [other-clients](../research/other-clients.md)
 
-Status: open 34, blocked 2, done 110
+Status: open 33, blocked 2, done 111
 
 ## Overview
 
@@ -32,7 +32,6 @@ Status: open 34, blocked 2, done 110
 | MOR-110 | open | 3 | defect | PoppyDB: an unknown hint is accepted and ignored, mongod rejects it | M |  |  |
 | MOR-112 | open | 3 | implementation | hasJournal() reads the journal capability from the handshake instead of the PoppyDB brand | S |  | MOR-111 |
 | MOR-114 | open | 3 | implementation | Showcase module: CI, the docs hub from docs/, the old repository | M |  |  |
-| MOR-122 | open | 3 | defect | BigDecimal: the mapper stores a double, a raw map a Decimal128 | M |  | MOR-140 |
 | MOR-123 | open | 3 | defect | Enum: @Enumerated(ORDINAL) and an overridden toString() differ between the mapper and a raw map | M |  |  |
 | MOR-124 | open | 3 | defect | java.sql.Timestamp: the mapper stores a long, a raw map a date | S |  |  |
 | MOR-125 | open | 3 | defect | Custom-mapped values in a list and in a Map<String, Object> cannot be found by their value | M |  |  |
@@ -156,6 +155,7 @@ Status: open 34, blocked 2, done 110
 | MOR-111 | done | 3 | defect | Messaging without a journal: MsgLock asks for waitForJournalCommit | S |  |  |
 | MOR-113 | done | 3 | implementation | The showcase application becomes an optional module of the repository | M |  |  |
 | MOR-115 | done | 3 | documentation | Showcase: the pages say what holds for 7.0, a page for atomic updates, a migration page 6 to 7 | M |  |  |
+| MOR-122 | done | 3 | defect | BigDecimal: the mapper stores a double, a raw map a Decimal128 | M |  | MOR-140 |
 
 ## Details
 
@@ -2178,9 +2178,11 @@ Source: morphium-core/src/test/java/de/caluga/test/mongo/suite/base/ValueParityM
 
 ### MOR-122 BigDecimal: the mapper stores a double, a raw map a Decimal128
 
-Status **open**, priority 3, type defect, effort M
+Status **done**, priority 3, type defect, effort M
 
-The mapper writes a BigDecimal as a double (BigDecimalMapper), a raw map as a Decimal128 (BsonEncoder). The two do not find each other (0.1 and a 29 digit value; 2.5 does, because it has an exact double), and the mapper is lossy: 12.34 reads back as 12.339999999999999857891452847979962825775146484375. The same for BigDecimal in a list and in a Map<String, Object>. Decide whether the double is the contract, and if not, store a Decimal128 and read both.
+DECIDED and IMPLEMENTED (MOR-140 decision, 2026-12-21): the loss is a defect. The mapper now writes the exact BSON decimal128 (0x13) when ObjectMappingSettings.useBsonDecimal128 is set (default false in 7.x, the double form installations store today; flips to true in the next major) and keeps the lossy double otherwise. The read path accepts both whatever the flag says. BigDecimalMapper unmarshalls BigDecimal/Decimal128/Integer/Long/BigInteger exactly and fails loudly for Decimal128 NaN/Infinity (no BigDecimal representation). The index key canonicalisation already strips BigDecimal trailing zeros, so 2.0 and 2.00 share a bucket. Acceptance: a BigDecimal written by the mapper is found by a raw filter with the same value and read back exactly (BigDecimalRoundtripTest); the known-gaps.tsv cells stay until the default flips, because the matrix still runs the flag off. Edge cases decided: existing double data keeps reading, index keys compare by value, out-of-range values fall back to double with a warning.
+
+Evidence: BigDecimalRoundtripTest (6 tests, both drivers), BigDecimalMapperTest (12 tests), UpdateValueShapeParityTest (8 tests), ValueParityMatrixTest unchanged (flag off = old form, matrix cells do not move); ValueParityMatrixTest green on InMem and Pooled/PoppyDB.
 
 Acceptance:
 

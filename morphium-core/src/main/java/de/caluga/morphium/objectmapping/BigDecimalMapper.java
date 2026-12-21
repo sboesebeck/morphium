@@ -1,11 +1,56 @@
 package de.caluga.morphium.objectmapping;
 
 import java.math.BigDecimal;
+import java.util.function.BooleanSupplier;
 
+import org.bson.types.Decimal128;
+
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+
+/**
+ * A {@code BigDecimal} field. With {@code ObjectMappingSettings.useBsonDecimal128} (default
+ * {@code false} in 7.x) the value is written as itself and the encoder stores it as the exact
+ * BSON decimal128 (MOR-122); with the flag off it is written as a double, the form installations
+ * have always stored. The read path accepts both whatever the flag says: a {@code BigDecimal} and
+ * a decoded {@code Decimal128} come back unchanged (a {@code Decimal128} for NaN/Infinity, which
+ * has no {@code BigDecimal} counterpart), the doubles already on disk keep reading as they were
+ * written.
+ */
 public class BigDecimalMapper implements MorphiumTypeMapper<BigDecimal> {
+
+    private static final Logger log = LoggerFactory.getLogger(BigDecimalMapper.class);
+
+    private final BooleanSupplier useBsonDecimal128;
+
+    /** Default constructor: the lossy double form, the 7.x default. */
+    public BigDecimalMapper() {
+        this(() -> false);
+    }
+
+    /**
+     * @param useBsonDecimal128 queried fresh on every {@link #marshall(BigDecimal)} call (not
+     *                           cached), so the effective value can change at runtime — via
+     *                           {@code ObjectMappingSettings#setUseBsonDecimal128} after this
+     *                           mapper has already been constructed and registered.
+     */
+    public BigDecimalMapper(BooleanSupplier useBsonDecimal128) {
+        this.useBsonDecimal128 = useBsonDecimal128;
+    }
+
     @Override
     public Object marshall(BigDecimal o) {
-        //        DBObject ret=new BasicDBObject();
+        if (useBsonDecimal128.getAsBoolean()) {
+            //        DBObject ret=new BasicDBObject();
+            try {
+                // probe: a value decimal128 cannot hold (huge exponent, more than 34 digits)
+                // must not make the write fail - BsonEncoder would build the Decimal128 again
+                return new Decimal128(o);
+            } catch (RuntimeException e) {
+                log.warn("BigDecimal {} cannot be stored as decimal128 ({}), falling back to the lossy double", o, e.getMessage());
+                return o.doubleValue();
+            }
+        }
         return o.doubleValue();
     }
 
@@ -17,11 +62,24 @@ public class BigDecimalMapper implements MorphiumTypeMapper<BigDecimal> {
         if (d instanceof BigDecimal bd) {
             return bd;
         }
+        // A Decimal128 with NaN/Infinity has no BigDecimal representation. The mapper's declared
+        // type cannot hold it either, so surface it instead of failing to construct a value the
+        // field type rejects (MOR-122).
+        if (d instanceof Decimal128 dec) {
+            try {
+                return dec.bigDecimalValue();
+            } catch (ArithmeticException e) {
+                throw new IllegalArgumentException("Decimal128 " + dec + " has no BigDecimal representation", e);
+            }
+        }
         // MongoDB can hand back int32/int64 (Integer/Long) for a field that was written
         // as an integer literal — not just Double. A plain (double) cast on those throws
         // ClassCastException, so go through Number#doubleValue() for any numeric type.
         if (d instanceof Number n) {
-            return new BigDecimal(n.doubleValue());
+            if (n instanceof java.math.BigInteger) {
+                return new BigDecimal(n.toString());   // exact, no double hop
+            }
+            return new BigDecimal(n.doubleValue());    // a double read back has only double precision
         }
         return new BigDecimal(d.toString());
     }

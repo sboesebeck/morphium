@@ -144,7 +144,7 @@ public class ObjectMapperImpl implements MorphiumObjectMapper {
         customMappers.put(LocalDateTime.class, new LocalDateTimeMapper(this::useBsonDateForJavaTime));
         customMappers.put(Timestamp.class, new TimestampMapper());
         customMappers.put(Instant.class, new InstantMapper(this::useBsonDateForJavaTime));
-        customMappers.put(BigDecimal.class, new BigDecimalMapper());
+        customMappers.put(BigDecimal.class, new BigDecimalMapper(this::useBsonDecimal128));
         customMappers.put(BigInteger.class, new BigIntegerTypeMapper());
         customMappers.put(Geo.class, new BsonGeoMapper());
         customMappers.put(Point.class, new BsonGeoMapper());
@@ -209,6 +209,17 @@ public class ObjectMapperImpl implements MorphiumObjectMapper {
     private boolean useBsonDateForJavaTime() {
         return morphium != null && morphium.getConfig() != null
             && morphium.getConfig().objectMappingSettings().isUseBsonDateForJavaTime();
+    }
+
+    /**
+     * Same {@link BooleanSupplier} pattern as {@link #useBsonDateForJavaTime}: read fresh on every
+     * marshall() call from the {@code BigDecimal} mapper, which is registered in the constructor
+     * above, before {@link #setMorphium(Morphium)} has supplied the config. A value copied at
+     * construction time could never work (MOR-122).
+     */
+    private boolean useBsonDecimal128() {
+        return morphium != null && morphium.getConfig() != null
+            && morphium.getConfig().objectMappingSettings().isUseBsonDecimal128();
     }
 
     /**

@@ -15,6 +15,10 @@ public class ObjectMappingSettings extends Settings {
     // already-constructed mapper instances (see ObjectMapperImpl's java.time mapper registration),
     // so a runtime setUseBsonDateForJavaTime(...) from another thread has to be visible to them.
     private volatile boolean useBsonDateForJavaTime = false;
+    // volatile like the flag above, for the same reason (the BigDecimal mapper reads it through a
+    // BooleanSupplier from an already-constructed instance); default false in 7.x so existing
+    // installations keep the double write form they store today (MOR-140)
+    private volatile boolean useBsonDecimal128 = false;
     // an enum is stored by its name unless @Enumerated says otherwise; read by the mapper at every use, like the flag above (MOR-093)
     private volatile de.caluga.morphium.annotations.EnumType enumType = de.caluga.morphium.annotations.EnumType.STRING;
     private boolean translateUpdateFieldNames = true;
@@ -165,6 +169,40 @@ public class ObjectMappingSettings extends Settings {
 
     public ObjectMappingSettings setUseBsonDateForJavaTime(boolean useBsonDateForJavaTime) {
         this.useBsonDateForJavaTime = useBsonDateForJavaTime;
+        return this;
+    }
+
+    /**
+     * If enabled, a {@code BigDecimal} field is written as the exact BSON decimal128 (0x13)
+     * instead of a double, the form {@code store()} and the update paths have always written. The
+     * lossy double is what every 7.x installation stores today, so the default is {@code false}
+     * here and flips to {@code true} in the next major (MOR-122, MOR-140). Read live on every
+     * {@code marshall} call (not cached at mapper-construction time), so this may be toggled at
+     * runtime and takes effect immediately, including for already-constructed
+     * {@code ObjectMapperImpl} instances.
+     * <p>
+     * The read path does not depend on this: a {@code BigDecimal} and a decoded {@code Decimal128}
+     * are read back unchanged, and the doubles already on disk keep reading, whatever the flag
+     * says. Only the write form changes, and only for new writes; existing documents are not
+     * rewritten. A value that decimal128 cannot hold (huge exponent, more than 34 digits) falls
+     * back to the double with a warning.
+     */
+    public boolean isUseBsonDecimal128() {
+        return useBsonDecimal128;
+    }
+
+    public ObjectMappingSettings setUseBsonDecimal128(boolean useBsonDecimal128) {
+        this.useBsonDecimal128 = useBsonDecimal128;
+        return this;
+    }
+
+    public ObjectMappingSettings enableBsonDecimal128() {
+        useBsonDecimal128 = true;
+        return this;
+    }
+
+    public ObjectMappingSettings disableBsonDecimal128() {
+        useBsonDecimal128 = false;
         return this;
     }
 

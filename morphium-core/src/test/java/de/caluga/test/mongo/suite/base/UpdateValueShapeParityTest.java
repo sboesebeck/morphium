@@ -187,13 +187,18 @@ public class UpdateValueShapeParityTest extends MultiDriverTestBase {
     }
 
     private void withFlag(Morphium m, boolean flag, Runnable body) {
-        boolean original = m.getConfig().objectMappingSettings().isUseBsonDateForJavaTime();
+        boolean originalDate = m.getConfig().objectMappingSettings().isUseBsonDateForJavaTime();
+        boolean originalDecimal = m.getConfig().objectMappingSettings().isUseBsonDecimal128();
         m.getConfig().objectMappingSettings().setUseBsonDateForJavaTime(flag);
+        // the BigDecimal write form follows the same flag as the java.time form (#335, MOR-122): off
+        // keeps the double 7.x installations store today, on writes the exact decimal128
+        m.getConfig().objectMappingSettings().setUseBsonDecimal128(flag);
 
         try {
             body.run();
         } finally {
-            m.getConfig().objectMappingSettings().setUseBsonDateForJavaTime(original);
+            m.getConfig().objectMappingSettings().setUseBsonDateForJavaTime(originalDate);
+            m.getConfig().objectMappingSettings().setUseBsonDecimal128(originalDecimal);
         }
     }
 
