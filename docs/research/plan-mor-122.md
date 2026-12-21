@@ -41,13 +41,16 @@ since the value-parity fix; MOR-141 allows the InMemoryDriver to move to the enc
 
 ### The switch (pattern: `useBsonDateForJavaTime`)
 
-`ObjectMappingSettings.useBsonDecimal128` (default **true** in 7.x per MOR-140, i.e. the new
-correct form is on from day one of 7.0; the switch exists so an installation that has data written
-by the lossy 7.0-SNAPSHOT builds or that compares against an external double column can turn it
-off without patching). The flag is read through a `BooleanSupplier` exactly like
-`useBsonDateForJavaTime` (ObjectMapperImpl.java:209-213): the mappers are registered in the
-constructor before the config exists. `BigDecimalMapper` gets `new BigDecimalMapper(this::useBsonDecimal128)`.
-When the flag is off, `marshall` keeps `doubleValue()`.
+`ObjectMappingSettings.useBsonDecimal128` — **default false in 7.x**: 7.0 keeps the double form
+by default so existing installations do not change what they store on upgrade (MOR-140 decision
+was "the loss is a defect"; the fix rolls out behind the switch first). The switch exists so an
+installation that wants MongoDB parity now flips it on without patching; the default flips to true
+in the next major, where the switch becomes the escape hatch for the old form. The flag is read
+through a `BooleanSupplier` exactly like `useBsonDateForJavaTime` (ObjectMapperImpl.java:209-213):
+the mappers are registered in the constructor before the config exists. `BigDecimalMapper` gets
+`new BigDecimalMapper(this::useBsonDecimal128)`. When the flag is off, `marshall` keeps
+`doubleValue()`; when it is on, `marshall` returns the `BigDecimal` itself and the encoder writes
+decimal128.
 
 Both read forms work in both settings: the read path never depends on the flag.
 
@@ -85,11 +88,12 @@ Both read forms work in both settings: the read path never depends on the flag.
 
 ## 6. Migration page
 
-One paragraph under "7.0 changes": a `BigDecimal` field is now stored as decimal128. Data written
-by earlier builds (double) keeps reading; mixed collections answer consistently because comparison
-is by numeric value. `ObjectMappingSettings.useBsonDecimal128(false)` restores the old write form.
-The next major turns the default off-to-on permanently (it is already on by default here; the
-switch is the escape hatch, not the future default — see MOR-140).
+One paragraph under "7.0 changes": with `ObjectMappingSettings.useBsonDecimal128(true)` a
+`BigDecimal` field is stored as decimal128 instead of a lossy double. Data written by earlier
+builds (double) keeps reading; mixed collections answer consistently because comparison is by
+numeric value. The default stays off in 7.x — existing installations keep the old write form
+until they flip the switch — and flips to true in the next major, where the switch is the escape
+hatch for the old form (MOR-140).
 
 ## 7. Out of scope
 
