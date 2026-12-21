@@ -502,8 +502,10 @@ public final class UpdateBuilder<T> {
             injectTimestamps(doc);
         }
 
-        // the keys and values are mapped already; the pass makes sure that what is sent is what the mapper would send
-        return new UpdateDocumentMapper(morphium, type, true).map(doc);
+        // keys and values are already mapped: add() maps every operation, the injected version (Long) and timestamps
+        // (long, Date, String) are wire values. A second UpdateDocumentMapper pass would map them again and wrap
+        // custom-mapped container elements twice ({"value": {"value": x}}, MOR-122).
+        return doc;
     }
 
     /**
@@ -533,7 +535,7 @@ public final class UpdateBuilder<T> {
                 continue;
             }
 
-            Object value = timestamp(f, now, f.getAnnotation(LastChange.class) != null ? f.getAnnotation(LastChange.class).dateFormat() : "yyyy-MM-dd hh:mm:ss", "@LastChange");
+            Object value = morphium.getMapper().marshallUpdateValue(timestamp(f, now, f.getAnnotation(LastChange.class) != null ? f.getAnnotation(LastChange.class).dateFormat() : "yyyy-MM-dd hh:mm:ss", "@LastChange"));
             ((Map<String, Object>) doc.computeIfAbsent(lastChangeOperator, k -> new LinkedHashMap<String, Object>())).put(stored, value);
         }
 
@@ -545,7 +547,7 @@ public final class UpdateBuilder<T> {
                 continue;
             }
 
-            Object value = timestamp(f, now, f.getAnnotation(CreationTime.class) != null ? f.getAnnotation(CreationTime.class).dateFormat() : "yyyy-MM-dd hh:mm:ss", "@CreationTime");
+            Object value = morphium.getMapper().marshallUpdateValue(timestamp(f, now, f.getAnnotation(CreationTime.class) != null ? f.getAnnotation(CreationTime.class).dateFormat() : "yyyy-MM-dd hh:mm:ss", "@CreationTime"));
             ((Map<String, Object>) doc.computeIfAbsent("$setOnInsert", k -> new LinkedHashMap<String, Object>())).put(stored, value);
         }
     }
