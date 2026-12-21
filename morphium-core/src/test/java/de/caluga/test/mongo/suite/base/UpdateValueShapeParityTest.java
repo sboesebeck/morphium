@@ -186,13 +186,13 @@ public class UpdateValueShapeParityTest extends MultiDriverTestBase {
         }
     }
 
-    private void withFlag(Morphium m, boolean flag, Runnable body) {
+    private void withFlags(Morphium m, boolean dateFlag, boolean decimalFlag, Runnable body) {
         boolean originalDate = m.getConfig().objectMappingSettings().isUseBsonDateForJavaTime();
         boolean originalDecimal = m.getConfig().objectMappingSettings().isUseBsonDecimal128();
-        m.getConfig().objectMappingSettings().setUseBsonDateForJavaTime(flag);
-        // the BigDecimal write form follows the same flag as the java.time form (#335, MOR-122): off
-        // keeps the double 7.x installations store today, on writes the exact decimal128
-        m.getConfig().objectMappingSettings().setUseBsonDecimal128(flag);
+        m.getConfig().objectMappingSettings().setUseBsonDateForJavaTime(dateFlag);
+        // MOR-122: the BigDecimal write form is its own switch (default false in 7.x), independent
+        // of the java.time form - all four combinations must write the shape store() writes
+        m.getConfig().objectMappingSettings().setUseBsonDecimal128(decimalFlag);
 
         try {
             body.run();
@@ -202,12 +202,16 @@ public class UpdateValueShapeParityTest extends MultiDriverTestBase {
         }
     }
 
+    private static final boolean[][] FLAG_COMBOS = {{false, false}, {false, true}, {true, false}, {true, true}};
+
     @ParameterizedTest
     @MethodSource("getMorphiumInstances")
     public void findOneAndUpdateSetWritesTheShapeOfStore(Morphium m) throws Exception {
         try (m) {
-            for (boolean flag : new boolean[] {false, true}) {
-                withFlag(m, flag, () -> {
+            for (boolean[] combo : FLAG_COMBOS) {
+                boolean dateFlag = combo[0];
+                boolean decimalFlag = combo[1];
+                withFlags(m, dateFlag, decimalFlag, () -> {
                     try {
                         Shaped stored = full();
                         m.store(stored);
@@ -215,7 +219,7 @@ public class UpdateValueShapeParityTest extends MultiDriverTestBase {
                         Map<String, Object> set = new LinkedHashMap<>();
                         values().forEach((k, v) -> set.put(k, v));
                         m.createQueryFor(Shaped.class).f("_id").eq(target.id).findOneAndUpdate(Map.of("$set", set), false, true);
-                        assertSameShape(m, stored.id, target.id, "findOneAndUpdate $set (flag " + flag + ")");
+                        assertSameShape(m, stored.id, target.id, "findOneAndUpdate $set (date " + dateFlag + ", decimal " + decimalFlag + ")");
                     } catch (Exception e) {
                         throw new RuntimeException(e);
                     }
@@ -228,8 +232,10 @@ public class UpdateValueShapeParityTest extends MultiDriverTestBase {
     @MethodSource("getMorphiumInstances")
     public void theBuilderWritesTheShapeOfStore(Morphium m) throws Exception {
         try (m) {
-            for (boolean flag : new boolean[] {false, true}) {
-                withFlag(m, flag, () -> {
+            for (boolean[] combo : FLAG_COMBOS) {
+                boolean dateFlag = combo[0];
+                boolean decimalFlag = combo[1];
+                withFlags(m, dateFlag, decimalFlag, () -> {
                     try {
                         Shaped stored = full();
                         m.store(stored);
@@ -237,7 +243,7 @@ public class UpdateValueShapeParityTest extends MultiDriverTestBase {
                         var b = m.createQueryFor(Shaped.class).f("_id").eq(target.id).modify();
                         values().forEach(b::set);
                         b.findOneAndUpdate(de.caluga.morphium.query.ReturnDocument.AFTER);
-                        assertSameShape(m, stored.id, target.id, "builder set (flag " + flag + ")");
+                        assertSameShape(m, stored.id, target.id, "builder set (date " + dateFlag + ", decimal " + decimalFlag + ")");
                     } catch (Exception e) {
                         throw new RuntimeException(e);
                     }
@@ -250,8 +256,10 @@ public class UpdateValueShapeParityTest extends MultiDriverTestBase {
     @MethodSource("getMorphiumInstances")
     public void queryPushAndAddToSetWriteTheElementShapeOfStore(Morphium m) throws Exception {
         try (m) {
-            for (boolean flag : new boolean[] {false, true}) {
-                withFlag(m, flag, () -> {
+            for (boolean[] combo : FLAG_COMBOS) {
+                boolean dateFlag = combo[0];
+                boolean decimalFlag = combo[1];
+                withFlags(m, dateFlag, decimalFlag, () -> {
                     try {
                         Shaped stored = full();
                         stored.dateList = new ArrayList<>(List.of(D, D2));
@@ -270,7 +278,7 @@ public class UpdateValueShapeParityTest extends MultiDriverTestBase {
 
                         for (MorphiumId id : List.of(viaWriter.id, viaMap.id, viaAddToSet.id)) {
                             for (String f : List.of("dateList", "amounts", "items")) {
-                                assertTrue(same(raw(m, stored.id).get(stored(m, f)), raw(m, id).get(stored(m, f))), "element shape of '" + f + "' (flag " + flag + ", " + id + "): " + raw(m, id).get(stored(m, f)));
+                                assertTrue(same(raw(m, stored.id).get(stored(m, f)), raw(m, id).get(stored(m, f))), "element shape of '" + f + "' (date " + dateFlag + ", decimal " + decimalFlag + ", " + id + "): " + raw(m, id).get(stored(m, f)));
                             }
                         }
                     } catch (Exception e) {

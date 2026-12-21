@@ -33,7 +33,10 @@ since the value-parity fix; MOR-141 allows the InMemoryDriver to move to the enc
 
 `unmarshall` must keep reading doubles that are already on disk (old data):
 - `BigDecimal` → as is
-- `Decimal128` NaN/Infinity → pass through (no `BigDecimal` representation)
+- `Decimal128` → `bigDecimalValue()`; a decimal128 negative zero (it appears on the server through
+  `$mul -1` on a decimal 0) is the number zero and comes back as `BigDecimal.ZERO` because
+  `bigDecimalValue()` refuses it; NaN/Infinity has no `BigDecimal` representation and fails the
+  field read with a named reason (`IllegalArgumentException`)
 - any `Number` → `new BigDecimal(n.toString())` for `Integer`/`Long`/`BigInteger` (exact, no
   double hop), `new BigDecimal(n.doubleValue())` for `Float`/`Double` (a double read back has
   only double precision — the conversion is exact for what was stored)
@@ -59,7 +62,8 @@ Both read forms work in both settings: the read path never depends on the flag.
 | Case | Behaviour | Why |
 |---|---|---|
 | Existing double data | read unchanged | read path is tolerant by construction |
-| `decimal128` NaN / Infinity | `unmarshall` returns the `Decimal128` itself | no `BigDecimal` exists; BsonDecoder already does this |
+| `decimal128` NaN / Infinity | `unmarshall` throws `IllegalArgumentException` naming the field and the value | no `BigDecimal` exists; the field type cannot hold it, so the read fails loudly instead of returning a `Decimal128` the field type rejects |
+| `decimal128` negative zero | `unmarshall` returns `BigDecimal.ZERO` | `bigDecimalValue()` refuses -0, but -0 is the number zero (it appears on the server through `$mul -1` on a decimal 0); a document holding it must stay readable |
 | Scale in index keys | index keys use `compareTo` semantics (`BigDecimal.compareTo`), bucket placement by value not scale | MongoDB indexes on value equality; `equals` scale sensitivity would silently miss lookups. The `IndexKey` equality for a `BigDecimal` key must not use `BigDecimal.equals` |
 | Out-of-range values (34 significant digits, exponent limits) | `new Decimal128(BigDecimal)` throws for non-representable values; catch and fall back to the lossy double with a warning | a value the format cannot hold must not make `store()` fail silently; warning keeps it visible |
 

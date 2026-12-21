@@ -8,10 +8,10 @@ import java.math.BigDecimal;
 import java.math.BigInteger;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
-import static org.junit.jupiter.api.Assertions.assertInstanceOf;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
  * MongoDB kann numerische Felder als int32 (Integer) oder int64 (Long) speichern —
@@ -63,6 +63,21 @@ public class BigDecimalMapperTest {
     }
 
     @Test
+    public void unmarshallDecimal128NegativeZeroIsZero() {
+        // $mul -1 on a decimal 0 produces a decimal128 negative zero on the server; the document
+        // must stay readable and -0 is the number zero
+        Decimal128 negativeZero = Decimal128.fromIEEE754BIDEncoding(0x8000000000000000L, 0L);
+        assertTrue(negativeZero.isNegative(), "test premise: -0");
+        assertEquals(BigDecimal.ZERO, mapper.unmarshall(negativeZero));
+    }
+
+    @Test
+    public void unmarshallLongBeyondDoublePrecisionIsExact() {
+        long big = 9007199254740993L;   // 2^53 + 1: the double would round it to 2^53
+        assertEquals(new BigDecimal("9007199254740993"), mapper.unmarshall(Long.valueOf(big)));
+    }
+
+    @Test
     public void unmarshallBigIntegerIsExact() {
         BigInteger bi = new BigInteger("123456789012345678901234567890");
         assertEquals(new BigDecimal(bi), mapper.unmarshall(bi));
@@ -79,10 +94,13 @@ public class BigDecimalMapperTest {
     }
 
     @Test
-    public void marshallWritesTheExactDecimal128WhenTheFlagIsOn() {
+    public void marshallHandsBackTheBigDecimalWhenTheFlagIsOn() {
         BigDecimalMapper withFlag = new BigDecimalMapper(() -> true);
-        Decimal128 stored = assertInstanceOf(Decimal128.class, withFlag.marshall(new BigDecimal("12.34")));
-        assertEquals(0, new BigDecimal("12.34").compareTo(stored.bigDecimalValue()));
+        BigDecimal value = new BigDecimal("12.34");
+        // the mapper hands back the BigDecimal itself (the encoder builds the decimal128 from it),
+        // so the InMemoryDriver keeps a value its exact BigDecimal paths already handle
+        assertSame(value, withFlag.marshall(value));
+        assertEquals(0, new BigDecimal("12.34").compareTo(new Decimal128((BigDecimal) withFlag.marshall(value)).bigDecimalValue()));
     }
 
     @Test
