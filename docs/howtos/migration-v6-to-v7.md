@@ -85,7 +85,8 @@ A `java.time` value takes the form that `store()` writes, and that depends on `u
 | `true` | BSON date | BSON date | BSON date |
 
 A `java.util.Date` is a BSON date with both settings. Embedded values carry `class_name`. `store()`, the update paths, filters built with `f(...)` and, since 7.0, the `java.time` values in the maps of raw
-commands all use the form of the setting.
+commands use the form of the setting for a field that holds one value. **A list is the exception** (MOR-125): `store()` writes an element as a sub-document (`{value: ...}`), a raw `$push` writes a bare date,
+and `f("list").eq(instant)` finds neither.
 
 - Remove workarounds such as `Date.from(instant)` and hand-written snake_case keys in updates that go through these entry points.
 - **A document that a `Date.from(...)` workaround wrote holds a BSON date.** It is read back as the `Instant`. With the setting **off**, `f("at").eq(instant)` and `lte(...)` do not find it, because MongoDB
@@ -115,7 +116,7 @@ and are not found by a filter on the stored name. Rename the field in those docu
 ## 8. `short` and `char` fields
 
 A `short`/`Short` field was written as a Base64 Java-serialization blob (`{_b64data: ...}`) and is a number now. A document that 6.x wrote is **read** for a `short` and for a `Short` field, but a
-filter does not find it and a sort puts it behind every number: MongoDB compares a sub-document with a number, and a sub-document is after a number. `f("sh").eq((short) 7)` finds the new documents only.
+filter does not find it and a sort on MongoDB puts it behind every number (the InMemoryDriver raises an error for such a sort, MOR-151): MongoDB compares a sub-document with a number, and a sub-document is after a number. `f("sh").eq((short) 7)` finds the new documents only.
 Store those documents again (load, `store()`), or migrate the field in the database. A field that you queried by hand as a blob has to be queried as a number. `char`/`Character` is read back.
 
 ## 9. `BigDecimal` fields
@@ -126,7 +127,7 @@ and all write the same double as `store()` now (MOR-122 tracks the decision whet
 - **Precision is lost.** `0.1` reads back as `0.1000000000000000055511151231257827...`, a 29 digit value (`12345678901234567890.123456789`) as `12345678901234567168`. A value that an update path wrote as a Decimal128 kept its digits. Keep exact amounts as a
   `String`, or as a `long` of the smallest unit.
 - **A document written as a Decimal128 (`findOneAndUpdate(Map)` of 6.3.17, a raw map) stays one.** It is read back, but `f("bd").eq(new BigDecimal("0.1"))` does not find it. Store those documents again.
-- A `BigDecimal` in a raw map stays a Decimal128 and is found by a raw filter only, not by `f(...)`.
+- A `BigDecimal` in a raw map stays a Decimal128 and is found by a raw filter. `f(...)` finds it on MongoDB only when the value has an exact double (`2.5`, not `0.1`); on the InMemoryDriver `f(...).eq` and `.in` never find it and a range does.
 
 ## 10. InMemoryDriver
 

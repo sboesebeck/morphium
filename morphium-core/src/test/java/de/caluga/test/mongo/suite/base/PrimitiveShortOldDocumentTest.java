@@ -17,6 +17,7 @@ import java.util.Base64;
 import java.util.List;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 
 /**
  * A {@code short} was a Java-serialization blob ({@code {_b64data: ...}}) in 6.x and is a number now (MOR-084); a document of 6.x is still read. A {@code Short} field did that, a primitive
@@ -69,6 +70,17 @@ public class PrimitiveShortOldDocumentTest extends MultiDriverTestBase {
 
     @ParameterizedTest
     @MethodSource("getMorphiumInstancesNoSingle")
+    public void aNumberThatIsNoShortIsRefusedForAPrimitiveShortAsForAShort(Morphium m) throws Exception {
+        m.dropCollection(Holder.class);
+        rawInsert(m, Doc.of("tag", "tooBig", "primitive", 40000));
+        rawInsert(m, Doc.of("tag", "tooBigBoxed", "boxed", 40000));
+
+        assertThrows(RuntimeException.class, () -> m.createQueryFor(Holder.class).f("tag").eq("tooBigBoxed").get());
+        assertThrows(RuntimeException.class, () -> m.createQueryFor(Holder.class).f("tag").eq("tooBig").get());
+    }
+
+    @ParameterizedTest
+    @MethodSource("getMorphiumInstancesNoSingle")
     public void aNumberIsStillReadForAPrimitiveShort(Morphium m) {
         m.dropCollection(Holder.class);
         Holder h = new Holder();
@@ -85,7 +97,6 @@ public class PrimitiveShortOldDocumentTest extends MultiDriverTestBase {
     @ParameterizedTest
     @MethodSource("getMorphiumInstancesNoSingle")
     public void aDocumentOf6xIsNotFoundByAFilterOnTheField(Morphium m) throws Exception {
-        Assumptions.assumeFalse(isInMemoryBacked(m), "the InMemoryDriver keeps the sub-document as it was given and compares it as an object too, but the stored form is the point of the wire driver");
         m.dropCollection(Holder.class);
         rawInsert(m, Doc.of("tag", "old", "boxed", Doc.of("_b64data", blobOf((short) 7))));
         Holder h = new Holder();
@@ -94,14 +105,14 @@ public class PrimitiveShortOldDocumentTest extends MultiDriverTestBase {
         m.store(h);
 
         var found = m.createQueryFor(Holder.class).f("boxed").eq((short) 7).asList();
-        assertEquals(1, found.size(), "only the document that is a number is found; the one of 6.x has to be stored again");
+        assertEquals(1, found.size(), "only the document that is a number is found (on both drivers); the one of 6.x has to be stored again");
         assertEquals("new", found.get(0).tag);
     }
 
     @ParameterizedTest
     @MethodSource("getMorphiumInstancesNoSingle")
     public void aDocumentOf6xSortsAfterEveryNumber(Morphium m) throws Exception {
-        Assumptions.assumeFalse(isInMemoryBacked(m), "the order of the BSON types is the one of mongod");
+        Assumptions.assumeFalse(isInMemoryBacked(m), "the InMemoryDriver raises a ClassCastException when it sorts a sub-document against a number (MOR-151); mongod sorts by the order of the BSON types");
         m.dropCollection(Holder.class);
         rawInsert(m, Doc.of("tag", "old", "boxed", Doc.of("_b64data", blobOf((short) 1))));
         Holder h = new Holder();

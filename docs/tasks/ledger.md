@@ -4,7 +4,7 @@ As of 2026-10-15. Generated from `docs/tasks/ledger.yaml` with `python3 scripts/
 
 Sources: [reproduction](../research/reproduction-results.md), [jakarta-data](../research/jakarta-data-1.1.md), [other-clients](../research/other-clients.md)
 
-Status: open 35, blocked 2, done 110
+Status: open 36, blocked 2, done 110
 
 ## Overview
 
@@ -21,6 +21,7 @@ Status: open 35, blocked 2, done 110
 | MOR-139 | open | 2 | defect | Read side fail-open: Query.countAll() answers 0 for a command that failed, and the InMemoryDriver accepts a filter the wire encoder refuses | S |  | MOR-138 |
 | MOR-140 | open | 2 | clarification | Decide: is a BigDecimal stored as a double the contract of 7.0, or a defect (blocks MOR-122) | S |  |  |
 | MOR-141 | open | 2 | clarification | Decide: may the InMemoryDriver change what it stores inside 7.x (blocks MOR-127) | S |  |  |
+| MOR-151 | open | 2 | defect | InMemoryDriver: a sort over a sub-document and a number raises a ClassCastException | S |  |  |
 | MOR-015 | blocked | 3 | implementation | Option D: opt-in INHERIT mode for @Embedded translateCamelCase | L |  | MOR-001, MOR-014 |
 | MOR-020 | blocked | 3 | implementation | Jakarta Data 1.1: @Is, constraints, @First and attribute-only Restriction | L |  | MOR-019, MOR-023 |
 | MOR-103 | open | 3 | defect | Writer path: guard the numeric operators on an @Encrypted field | S |  |  |
@@ -2596,7 +2597,7 @@ Status **done**, priority 1, type defect, effort S
 
 ShortMapper reads the 6.x blob {_b64data: base64(Java serialization of a Short)}. ObjectMapperImpl looked the mapper of a field up by fld.getType(), which is short.class for a primitive field, and only Short.class is registered, so a primitive short field raised "could not set field sh: Field has type short got type Doc" while a Short field was read. Found while executing the claims of the migration page (MOR-130).
 
-Evidence: PrimitiveShortOldDocumentTest fails without the change (2 errors, one per driver: could not set field primitive: Field has type short got type Doc) and passes with it (8 runs, 2 skipped on the InMemoryDriver); 187 tests of CharacterFieldTest, ShortFieldTest, ShortCollectionsTest, ObjectMapper*Test, ObjectMappingTests, CustomMapperTest, ValueParityMatrixTest, StoredDocumentKeysTest, BigDecimalMapperTest and RecordMappingTest are green on mongo:8 and on the InMemoryDriver.
+Evidence: PrimitiveShortOldDocumentTest fails without the change (2 errors, one per driver: could not set field primitive: Field has type short got type Doc) and passes with it (10 runs, 1 skipped on the InMemoryDriver: the sort, MOR-151); 186 tests of CharacterFieldTest, ShortFieldTest, ShortCollectionsTest, ObjectMapper*Test, ObjectMappingTests, CustomMapperTest, ValueParityMatrixTest, StoredDocumentKeysTest, BigDecimalMapperTest and RecordMappingTest are green on mongo:8 and on the InMemoryDriver.
 
 Acceptance:
 
@@ -2607,4 +2608,17 @@ Acceptance:
 Source: morphium-core/src/main/java/de/caluga/morphium/ObjectMapperImpl.java, morphium-core/src/test/java/de/caluga/test/mongo/suite/base/PrimitiveShortOldDocumentTest.java
 
 Commits: 946b366cc
+
+### MOR-151 InMemoryDriver: a sort over a sub-document and a number raises a ClassCastException
+
+Status **open**, priority 2, type defect, effort S
+
+A collection with a number and a sub-document in the same field (a short field that 6.x wrote as {_b64data: ...} next to a number) cannot be sorted on the InMemoryDriver: InMemoryDriver.compareSortValues casts a LinkedHashMap to Integer and the query fails with "internal error". mongod sorts by the order of the BSON types (a sub-document after a number). Found while writing PrimitiveShortOldDocumentTest (MOR-150); the sort test is skipped on the InMemoryDriver until this is fixed.
+
+Acceptance:
+
+- sort("boxed") over a document with a number and a document with a sub-document in that field returns the number first on the InMemoryDriver, as on mongod
+- The assumption in PrimitiveShortOldDocumentTest.aDocumentOf6xSortsAfterEveryNumber is removed
+
+Source: morphium-core/src/main/java/de/caluga/morphium/driver/inmem/InMemoryDriver.java, morphium-core/src/test/java/de/caluga/test/mongo/suite/base/PrimitiveShortOldDocumentTest.java
 
