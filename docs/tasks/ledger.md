@@ -4,13 +4,12 @@ As of 2026-10-15. Generated from `docs/tasks/ledger.yaml` with `python3 scripts/
 
 Sources: [reproduction](../research/reproduction-results.md), [jakarta-data](../research/jakarta-data-1.1.md), [other-clients](../research/other-clients.md)
 
-Status: open 37, blocked 2, done 107
+Status: open 36, blocked 2, done 108
 
 ## Overview
 
 | ID | Status | Prio | Type | Title | Effort | Ticket | Depends on |
 |---|---|---|---|---|---|---|---|
-| MOR-129 | open | 1 | defect | Query.findOneAndUpdate(Map) with one argument and Query.findOneAndDelete() swallow a failed command and return null | S |  |  |
 | MOR-130 | open | 1 | documentation | Migration page 6 to 7: an Instant is a BSON date only with useBsonDateForJavaTime, old short documents, BigDecimal in update maps | S |  |  |
 | MOR-131 | open | 1 | infrastructure | CI runs the value parity matrix and the value tests against a real MongoDB | S |  |  |
 | MOR-132 | open | 2 | defect | Jakarta Data: a derived query with a String for a MorphiumId field finds nothing on MongoDB | S |  |  |
@@ -60,6 +59,7 @@ Status: open 37, blocked 2, done 107
 | MOR-059 | done | 1 | defect | Query, entity and bulk write paths swallow the writeErrors of the update reply | M |  |  |
 | MOR-116 | done | 1 | implementation | Quarkus extension and showcase on Quarkus 4.0.1 | M |  |  |
 | MOR-128 | done | 1 | defect | java.time in raw maps: on a shared driver the Morphium instance that was created last decides for all | S |  |  |
+| MOR-129 | done | 1 | defect | Query.findOneAndUpdate(Map) with one argument and Query.findOneAndDelete() swallow a failed command and return null | S |  |  |
 | MOR-005 | done | 2 | verification | Audit Query.set/inc/push write paths for swallowed writeErrors and missing name translation | S |  |  |
 | MOR-007 | done | 2 | implementation | Option A extension: min, max, mul, rename, currentDate, addToSet/push with each | M |  | MOR-006 |
 | MOR-008 | done | 2 | implementation | Options object for findAndModify and a defined result for upsert without returnNew | S |  | MOR-006 |
@@ -2282,9 +2282,11 @@ Commits: 0b33f4303
 
 ### MOR-129 Query.findOneAndUpdate(Map) with one argument and Query.findOneAndDelete() swallow a failed command and return null
 
-Status **open**, priority 1, type defect, effort S
+Status **done**, priority 1, type defect, effort S
 
 Both catch the MorphiumDriverException, log it and go on (Query.java:533-535 and Query.java:385-386), so the caller gets null and cannot tell a command that failed from a filter that matched nothing. Executed on mongo:8 and on the InMemoryDriver: query.f("_id").eq(id).findOneAndUpdate(Map.of("$inc", Map.of("name", 1))) on a String field returns null, while the three-argument overload and the update builder throw (mongod: code 14, Cannot apply $inc to a value of non-numeric type); findOneAndDelete() with a filter value the wire encoder refuses returns null where get() throws. The CHANGELOG calls the first one the legacy one-argument overload (entry of MOR-002); it was never changed. MOR-059 and MOR-065 made the other update and delete paths raise; these two were left.
+
+Evidence: FindOneAndFailuresRaiseTest (8 test methods, 16 runs on the pooled driver against mongo:8 and on the InMemoryDriver, 14 executed: the two read cache tests are skipped on the InMemoryDriver, which does not use the read cache): the one-argument findOneAndUpdate(Map) raises what the three-argument overload raises ($inc on a String field), no post-update event and the document unchanged after a failed update, no match still gives null and a match gives the document as it was before, findOneAndDelete() raises the MorphiumDriverException of a command that the server refuses (an unknown operator; the InMemoryDriver raises its own IllegalArgumentException, which was never swallowed) and still gives null for no match, no connection stays borrowed after 105 failing calls (driver stat CONNECTIONS_IN_USE), a deleted document is not served from the read cache, a failed update clears the read cache. Before the change the two failing update tests (both drivers) and the delete test on the pooled driver were red; mutations that the tests catch: the cache not cleared after a delete, the cache not cleared after a failed update, the connection of findOneAndDelete not released. The related update tests (UpdateEntryPointsLifecycleTest, UpdateValueShapeParityTest, EntityAndReferenceValueReproductionTest, PlainMapUpdateTest, ExprValueUpdateTest, IdValueCoercionTest, QueryFieldPathTranslationTest, FindOneAndUpdate*, UpdateKeyTranslationTest, RawJavaTime*) pass on both drivers, CacheTests (16) too; the Jakarta Data module passed against mongo:8 for the first version of the change (243 tests; the cache change came after and is covered by CacheTests and the new tests). No production caller of either method exists in messaging, morphium-jakarta-data, quarkus-morphium or spring-boot-morphium. Not covered: the Single driver, a replica set, and a write that is applied while the command fails (the cache is cleared in that case; no test makes the server do it).
 
 Acceptance:
 
@@ -2295,6 +2297,8 @@ Acceptance:
 - CHANGELOG (Changed, behaviour change) and docs/howtos/migration-v6-to-v7.md name both methods
 
 Source: docs/research/value-parity-handover.md (MOR-129), morphium-core/src/main/java/de/caluga/morphium/query/Query.java, docs/research/value-parity-and-tightening-options.md G8
+
+Commits: 8baede876
 
 ### MOR-130 Migration page 6 to 7: an Instant is a BSON date only with useBsonDateForJavaTime, old short documents, BigDecimal in update maps
 

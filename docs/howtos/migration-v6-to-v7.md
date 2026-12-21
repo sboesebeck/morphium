@@ -10,7 +10,7 @@ Come from 6.2 or older? Do [6.2 to 6.3](migration-v6_2-to-v6_3.md) first.
 
 | # | Change | You are affected if | Do |
 |---|---|---|---|
-| 1 | A rejected write raises | a unique index, `$pull` on a non-array or a path below a scalar was ignored before | catch `MorphiumDriverException`, or `query.setRaiseOnWriteErrors(false)` |
+| 1 | A rejected write raises | a unique index, `$pull` on a non-array or a path below a scalar was ignored before; `findOneAndUpdate(Map)` or `findOneAndDelete()` returned `null` for a failed command | catch `MorphiumDriverException`, or `query.setRaiseOnWriteErrors(false)` |
 | 2 | `WriterSettings.raiseOnWriteErrors` does not exist | you used it in a snapshot build of the 7.0 work | drop it |
 | 3 | A map without operators in `findOneAndUpdate(Map)` is a `$set` | you passed a whole document to replace | name the fields to keep, or `store()` |
 | 4 | `Query.set/push/pushAll/pull` refuse an entity for `@Reference`, plaintext for `@Encrypted` | you pushed entities into reference fields | write the id, or `store()` |
@@ -27,6 +27,11 @@ The server reports a statement that it rejects (duplicate key, `$pull` on someth
 `update` command and does not fail. Morphium used to ignore that reply, so `query.set(...)` that violated a unique index returned as if it had written.
 In 7 these throw a `MorphiumDriverException`: `Query.set/unset/inc/dec/push/pushAll/pull/pullAll`, `Morphium.addToSet/currentDate/inc/dec`, the entity variants,
 the versioned `store()` paths, `store()` of an existing entity, `Query.remove()` and the bulk context.
+
+Two more raise that were forgotten when the rest was changed (MOR-129): `Query.findOneAndUpdate(Map)` with **one** argument and `Query.findOneAndDelete()` caught the failure of the
+command, logged it and returned `null`, so a refused update (`$inc` on a text field) looked like "no document matched". They raise the `MorphiumDriverException` now, as
+`findOneAndUpdate(Map, boolean, boolean)` always did (on a real MongoDB `get()` raises for a query that the server refuses, too); `null` still means that no document matched. A caller that read `null` as "it did not work" and went on has to catch the
+exception instead.
 
 - `getMongoCode()` is the code of the first error, `isDuplicateKey()` tells the common case, `getWriteErrors()` has all of them.
 - A write that was applied but missed the write concern throws `WriteConcernNotSatisfiedException`. A bulk context throws one `BulkWriteException`
