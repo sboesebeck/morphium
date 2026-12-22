@@ -21,7 +21,7 @@ Come from 6.2 or older? Do [6.2 to 6.3](migration-v6_2-to-v6_3.md) first.
 | 9 | Every update path writes a `BigDecimal` as a double, like `store()` (`findOneAndUpdate(Map)` of 6.3.17: Decimal128) | an entity has a `BigDecimal` field | keep exact amounts as `String` or `long`, store old documents again |
 | 10 | InMemoryDriver is as strict as mongod | unit tests run on it | fix the test data or the update |
 | 11 | The Quarkus extension needs Quarkus 4 | you build or run the Quarkus extension | move the application to Quarkus 4.0 |
-| 12 | A write whose reply is lost raises `MorphiumWriteStateUnknownException`; retries follow the error phase | you retry a write after a network error, or set `retryReads`/`retryWrites` to false | reconcile or make the write idempotent, set the flags to false for single attempts |
+| 12 | A write whose reply is lost raises `MorphiumWriteStateUnknownException`; retries follow the error phase; slower server replies, PoppyDB flow control and idle dead connections count here too | you retry a write after a network error or timeout, wait on the server longer than `maxWaitTime`, run PoppyDB flow control, or set `retryReads`/`retryWrites` to false | reconcile or make the write idempotent; keep `replication-flow-control-max-wait` below the client's `maxWaitTime`; set the flags to false for single attempts |
 
 ## 1. A rejected write raises
 
@@ -158,8 +158,18 @@ are now read by the driver: `false` means one attempt, the error goes out at onc
 - **251 outside a transaction** is retried on a fresh connection (poisoned session), inside a transaction it propagates to the transaction layer like 112.
 - **The writer no longer repeats a failed task.** A `MorphiumDriverException` or a `VersionMismatchException` is reported once, everything else is wrapped in a
   `RuntimeException`; retrying a network error is the driver's job.
+- **A write that takes longer on the server than the client's `connectionSettings.maxWaitTime`** (default 2000 ms) ends the same way: the client times out waiting
+  for the reply and throws `MorphiumWriteStateUnknownException`; the server may still execute it. That is not a retry, it is the same unknown state as a lost
+  connection.
+- **PoppyDB replication flow control** parks writes while the slowest secondary lags. Its `replication-flow-control-max-wait` default dropped from `10s` to `1s`
+  so a parked write is released and answered **before** the client's default `maxWaitTime` (2000 ms) expires. **Keep `replication-flow-control-max-wait` below
+  `maxWaitTime`**; with a value at or above 2000 ms PoppyDB warns at startup and clients with the default configuration see `MorphiumWriteStateUnknownException`.
+- **Idle pooled connections that the server closed** (restart, idle timeout, load balancer) are now detected before they are handed out (`PooledDriver` and
+  `SingleMongoConnectDriver`): the connection is discarded and a fresh one is used, so the write is sent once and succeeds. If the connection dies *after* the
+  request was sent, nothing changes: one send, and `MorphiumWriteStateUnknownException`.
 
-**Find it:** `catch (MorphiumDriverException` around writes that followed a timeout, and configurations that set `retryReads`/`retryWrites`.
+**Find it:** `catch (MorphiumDriverException` around writes that followed a timeout, and configurations that set `retryReads`/`retryWrites` or
+`replication-flow-control-max-wait`.
 
 ## What does not change
 
