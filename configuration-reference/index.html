@@ -3281,13 +3281,13 @@
 </tr>
 <tr>
 <td><code>setRetryReads(boolean)</code></td>
-<td>false</td>
-<td>Retry read operations</td>
+<td>true</td>
+<td>Retry read operations (7.0)</td>
 </tr>
 <tr>
 <td><code>setRetryWrites(boolean)</code></td>
-<td>false</td>
-<td>Retry write operations</td>
+<td>true</td>
+<td>Retry write operations (7.0)</td>
 </tr>
 <tr>
 <td><code>setLocalThreshold(int)</code></td>
@@ -3702,6 +3702,7 @@ the documents that were written before keep their form, and a query finds only t
 </tr>
 </tbody>
 </table>
+<p>Retry flags live on <code>driverSettings()</code>: with <code>setRetryReads(false)</code> or <code>setRetryWrites(false)</code> an operation gets exactly one attempt and the error goes out at once (both default to <code>true</code> since 7.0, #293). A write whose reply is lost is not re-sent - it raises <code>MorphiumWriteStateUnknownException</code>: the write may or may not have been applied.</p>
 <h2 id="configuration-sources">Configuration Sources<a class="headerlink" href="#configuration-sources" title="Permanent link">&para;</a></h2>
 <p>Morphium supports multiple configuration sources:</p>
 <h3 id="1-programmatic-configuration">1. Programmatic Configuration<a class="headerlink" href="#1-programmatic-configuration" title="Permanent link">&para;</a></h3>
