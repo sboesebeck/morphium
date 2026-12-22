@@ -74,8 +74,12 @@ public class OpMsgChecksumDecoderTest {
     }
 
     private byte[] checksummedMessage() throws Exception {
+        return checksummedMessage(99);
+    }
+
+    private byte[] checksummedMessage(int messageId) throws Exception {
         OpMsg op = new OpMsg();
-        op.setMessageId(99);
+        op.setMessageId(messageId);
         op.setResponseTo(0);
         op.setFlags(OpMsg.CHECKSUM_PRESENT);
         op.setFirstDoc(Doc.of("insert", "c", "documents", List.of(Doc.of("_id", 1)), "$db", "db"));
@@ -127,6 +131,33 @@ public class OpMsgChecksumDecoderTest {
             + "mongod does not answer a checksum mismatch either (SERVER-28964)").isNull();
         org.assertj.core.api.Assertions.assertThat(ch.isOpen()).as("the connection must be closed").isFalse();
         org.assertj.core.api.Assertions.assertThat(log.list).as("the mismatch must be logged").isNotEmpty();
+        ch.finishAndReleaseAll();
+    }
+
+    @Test
+    public void aCorruptMessageDiscardsTheMessagesBehindIt() throws Exception {
+        byte[] corrupt = checksummedMessage(99);
+        int content = 0;
+        for (int i = 16; i < corrupt.length; i++) {
+            if (corrupt[i] == (byte) 'c') {
+                content = i;
+                break;
+            }
+        }
+        corrupt[content] ^= 0x01;
+        byte[] valid = checksummedMessage(100);
+        byte[] combined = new byte[corrupt.length + valid.length];
+        System.arraycopy(corrupt, 0, combined, 0, corrupt.length);
+        System.arraycopy(valid, 0, combined, corrupt.length, valid.length);
+
+        EmbeddedChannel ch = channel();
+        writeInbound(ch, combined);
+
+        Object forwarded = ch.readInbound();
+        org.assertj.core.api.Assertions.assertThat(forwarded)
+            .as("the corrupt message and everything buffered behind it must be dropped")
+            .isNull();
+        org.assertj.core.api.Assertions.assertThat(ch.isOpen()).isFalse();
         ch.finishAndReleaseAll();
     }
 
