@@ -3387,8 +3387,11 @@ protect a dead one.</p>
 expires while its write is still parked gives up; since 7.0 a write whose reply is lost is not
 re-sent and ends in <code>MorphiumWriteStateUnknownException</code>. The server warns at startup when
 max-wait is 2000 ms or more. Processing time longer than the client's <code>maxWaitTime</code> has the same
-effect: the write may still execute on the server after the client has given up. Losing the primary role answers parked writes <code>NotWritablePrimary</code> (10107) so
-the driver retries on the new primary.</p>
+effect: the write may still execute on the server after the client has given up. A client that
+closes the connection while its write is parked is noticed only when the server answers, because
+parking turns <code>autoRead</code> off: the parked write stays queued and still executes when the gate opens
+or max-wait expires, and its reply is lost. Losing the primary role answers parked writes
+<code>NotWritablePrimary</code> (10107) so the driver retries on the new primary.</p>
 <p>What never brakes: client change streams. A hung client must not stall the database, so for
 client cursors it stays at budget, kill, replay buffer and <code>ChangeStreamHistoryLost</code>, the oplog
 equivalent. Reads, admin commands and the secondaries' own replication commands are not gated
