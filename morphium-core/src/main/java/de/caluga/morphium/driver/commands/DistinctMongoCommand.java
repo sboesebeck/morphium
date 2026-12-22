@@ -5,7 +5,9 @@ import de.caluga.morphium.driver.MorphiumDriver;
 import de.caluga.morphium.driver.MorphiumDriverException;
 import de.caluga.morphium.driver.commands.ExplainCommand.ExplainVerbosity;
 import de.caluga.morphium.driver.wire.MongoConnection;
-import de.caluga.morphium.driver.wire.NetworkCallHelper;
+import de.caluga.morphium.driver.retry.OpKind;
+import de.caluga.morphium.driver.retry.RetryExecutor;
+import de.caluga.morphium.driver.retry.RetryPolicy;
 
 import java.util.List;
 import java.util.Map;
@@ -76,7 +78,10 @@ public class DistinctMongoCommand extends MongoCommand<DistinctMongoCommand> {
         MongoConnection connection = getConnection();
         if (connection == null) throw new IllegalArgumentException("you need to set the connection!");
         //noinspection unchecked
-        return new NetworkCallHelper<List<Object>>().doCall(() -> {
+        // #293: one retry mechanism - the classified executor replaces NetworkCallHelper
+        return RetryExecutor.execute(OpKind.READ, RetryPolicy.forReads(connection.getDriver()),
+                getCommandName() + " (" + getDb() + "." + getColl() + ")", getDb() + "." + getColl(),
+                connection.getDriver().isTransactionInProgress(), () -> {
             setMetaData("server", connection.getConnectedTo());
             long start = System.currentTimeMillis();
             var msg = connection.sendCommand(this);
@@ -86,6 +91,6 @@ public class DistinctMongoCommand extends MongoCommand<DistinctMongoCommand> {
             @SuppressWarnings("unchecked")
             List<Object> values = (List<Object>) res.get("values");
             return values;
-        }, connection.getDriver().getRetriesOnNetworkError(), connection.getDriver().getSleepBetweenErrorRetries());
+        });
     }
 }

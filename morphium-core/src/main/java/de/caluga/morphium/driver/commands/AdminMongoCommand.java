@@ -4,7 +4,9 @@ import java.util.Map;
 
 import de.caluga.morphium.driver.MorphiumDriverException;
 import de.caluga.morphium.driver.wire.MongoConnection;
-import de.caluga.morphium.driver.wire.NetworkCallHelper;
+import de.caluga.morphium.driver.retry.OpKind;
+import de.caluga.morphium.driver.retry.RetryExecutor;
+import de.caluga.morphium.driver.retry.RetryPolicy;
 
 /**
  * abstract class for all admin Mongo commands
@@ -46,7 +48,10 @@ public abstract class AdminMongoCommand<T extends MongoCommand> extends MongoCom
         MongoConnection connection = getConnection();
         if (connection == null) throw new IllegalArgumentException("you need to set the connection!");
         //noinspection unchecked
-        return new NetworkCallHelper<Integer>().doCall(() -> {
+        // #293: one retry mechanism - the classified executor replaces NetworkCallHelper
+        return RetryExecutor.execute(OpKind.ADMIN, RetryPolicy.forAdmin(connection.getDriver()),
+                getCommandName() + " (" + getDb() + ")", getDb(),
+                connection.getDriver().isTransactionInProgress(), () -> {
             setMetaData("server", connection.getConnectedTo());
             //long start = System.currentTimeMillis();
             var id = connection.sendCommand(this);
@@ -54,6 +59,6 @@ public abstract class AdminMongoCommand<T extends MongoCommand> extends MongoCom
             // long dur = System.currentTimeMillis() - start;
             setMetaData("duration", 0); //not waiting!
             return id;
-        }, connection.getDriver().getRetriesOnNetworkError(),connection.getDriver().getSleepBetweenErrorRetries());
+        });
     }
 }

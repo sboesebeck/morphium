@@ -55,8 +55,8 @@ public final class TestConfig {
            .setHousekeepingTimeout(intProp(props, "morphium.housekeepingTimeout", 500));
 
         cfg.driverSettings()
-           .setRetryReads(booleanProp(props, "morphium.retryReads", false))
-           .setRetryWrites(booleanProp(props, "morphium.retryWrites", false))
+           .setRetryReads(booleanProp(props, "morphium.retryReads", true))
+           .setRetryWrites(booleanProp(props, "morphium.retryWrites", true))
            // change streams on external clusters need more than the previous 1s default
            .setReadTimeout(intProp(props, "morphium.readTimeout", 10000))
            // Avoid multi-minute "hangs" when no primary is available, but still allow enough time for

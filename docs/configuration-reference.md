@@ -87,8 +87,8 @@ cfg.driverSettings()
 | `setInMemorySharedDatabases(boolean)` | false | Share InMemoryDriver instance across Morphium instances with same database |
 | `setServerSelectionTimeout(int)` | 30000 | Server selection timeout (ms) |
 | `setHeartbeatFrequency(int)` | 1000 | Heartbeat frequency (ms) |
-| `setRetryReads(boolean)` | false | Retry read operations |
-| `setRetryWrites(boolean)` | false | Retry write operations |
+| `setRetryReads(boolean)` | true | Retry read operations (7.0) |
+| `setRetryWrites(boolean)` | true | Retry write operations (7.0) |
 | `setLocalThreshold(int)` | 15 | Local threshold for server selection (ms) |
 | `setMaxConnectionIdleTime(int)` | 30000 | Max connection idle time (ms) |
 | `setMaxConnectionLifeTime(int)` | 600000 | Max connection lifetime (ms) |
@@ -296,6 +296,8 @@ cfg.connectionSettings()
 | `setRetriesOnNetworkError(int)` | 5 | Number of retries on network errors - copied to the driver when the Morphium instance constructs it (#394) |
 | `setSleepBetweenNetworkErrorRetries(int)` | 100 | Sleep between error retries (ms) - copied to the driver (#394) |
 | `setChangeStreamReRegistrationPause(int)` | 1000 | Pause before the ChangeStreamMonitor re-registers a watch after a transient failure (#394) |
+
+Retry flags live on `driverSettings()`: with `setRetryReads(false)` or `setRetryWrites(false)` an operation gets exactly one attempt and the error goes out at once (both default to `true` since 7.0, #293). A write whose reply is lost is not re-sent - it raises `MorphiumWriteStateUnknownException`: the write may or may not have been applied.
 
 ## Configuration Sources
 

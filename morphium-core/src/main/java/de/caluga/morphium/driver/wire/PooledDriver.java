@@ -27,6 +27,9 @@ import de.caluga.morphium.aggregation.Aggregator;
 import de.caluga.morphium.aggregation.AggregatorImpl;
 import de.caluga.morphium.annotations.Driver;
 import de.caluga.morphium.driver.Doc;
+import de.caluga.morphium.driver.retry.OpKind;
+import de.caluga.morphium.driver.retry.RetryExecutor;
+import de.caluga.morphium.driver.retry.RetryPolicy;
 import de.caluga.morphium.driver.MorphiumCursor;
 import de.caluga.morphium.driver.MorphiumDriverException;
 import de.caluga.morphium.driver.MorphiumTransactionContext;
@@ -2471,7 +2474,10 @@ public class PooledDriver extends DriverBase {
 
     private List<Map<String, Object>> getCollectionInfo(String db, String collection) throws MorphiumDriverException {
         // noinspection unchecked
-        return new NetworkCallHelper<List<Map<String, Object>>>().doCall(() -> {
+        // #293: one retry mechanism - the classified executor replaces NetworkCallHelper
+        return RetryExecutor.execute(OpKind.READ, RetryPolicy.forReads(this),
+                "listCollections (" + db + (collection == null ? "" : "." + collection) + ")", db,
+                isTransactionInProgress(), () -> {
             var con = getReadConnection(ReadPreference.primary());
             try {
                 ListCollectionsCommand cmd = new ListCollectionsCommand(con);
@@ -2481,7 +2487,7 @@ public class PooledDriver extends DriverBase {
             } finally {
                 releaseConnection(con);
             }
-        }, getRetriesOnNetworkError(), getSleepBetweenErrorRetries());
+        });
     }
 
     /**

@@ -55,6 +55,15 @@ public class RetrySettingsSingleSourceTest {
     }
 
     @Test
+    public void theTestConfigDefaultsEnableBothRetryFlags() {
+        MorphiumConfig cfg = de.caluga.test.support.TestConfig.load();
+        assertThat(cfg.driverSettings().isRetryReads())
+                .as("the retry flags work since #293 - tests must run with the 7.0 defaults, not with retries off")
+                .isTrue();
+        assertThat(cfg.driverSettings().isRetryWrites()).isTrue();
+    }
+
+    @Test
     public void theDriverPairStaysSettableDirectly() {
         // PoppyDB's ReplicationManager sets the driver pair directly after construction
         // (config.connectionSettings().setRetriesOnNetworkError(3) then

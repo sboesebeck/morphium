@@ -161,7 +161,10 @@ public class SingleMongoConnection implements MongoConnection {
             out = s.getOutputStream();
             in = s.getInputStream();
         } catch (IOException e) {
-            throw new MorphiumDriverException("Connection failed: " + host + ":" + port, e);
+            // #293: phase tagging - a failure before the socket exists is a CONNECT failure,
+            // never a lost reply: nothing was sent
+            throw ((MorphiumDriverException) new MorphiumDriverException("Connection failed: " + host + ":" + port, e)
+                    .setFailurePhase(de.caluga.morphium.driver.retry.FailurePhase.CONNECT));
         }
 
         // startReaderThread();
@@ -505,6 +508,8 @@ public class SingleMongoConnection implements MongoConnection {
                 lastReadReplyOrigin = pendingReplies.remove(msg.getResponseTo());
                 return msg;
             } catch (SocketTimeoutException ste) {
+                // #293: we are waiting for a reply - tagged below by the callers that turn the
+                // timeout into an exception (readReplyFor -> MorphiumDriverNoReplyException)
                 // Raw SocketTimeoutException from parseFromStream means 0 bytes were consumed:
                 // the stream is still message-aligned, retrying the read is safe.
                 if (System.currentTimeMillis() >= deadline) {
@@ -532,15 +537,23 @@ public class SingleMongoConnection implements MongoConnection {
                     log.warn("Connection error on {} (port {}), closing connection: {}",
                              connectedTo, getSourcePort(), e.getMessage());
                     close();
-                    // Preserve MorphiumDriverNetworkException so NetworkCallHelper can retry
-                    if (e instanceof MorphiumDriverNetworkException) {
-                        throw (MorphiumDriverNetworkException) e;
+                    // #293: a failure while reading the reply - the request is already on the
+                    // wire, so the outcome is unknown (AWAITING_REPLY), never "not sent"
+                    if (e instanceof MorphiumDriverNetworkException ne) {
+                        if (ne.getFailurePhase() == null) {
+                            ne.setFailurePhase(de.caluga.morphium.driver.retry.FailurePhase.AWAITING_REPLY);
+                        }
+                        throw ne;
                     }
                     // Check if the cause is a network exception (e.g. wrapped by RuntimeException)
-                    if (e.getCause() instanceof MorphiumDriverNetworkException) {
-                        throw (MorphiumDriverNetworkException) e.getCause();
+                    if (e.getCause() instanceof MorphiumDriverNetworkException ne) {
+                        if (ne.getFailurePhase() == null) {
+                            ne.setFailurePhase(de.caluga.morphium.driver.retry.FailurePhase.AWAITING_REPLY);
+                        }
+                        throw ne;
                     }
-                    throw new MorphiumDriverNetworkException("Connection error: " + e.getMessage(), e);
+                    throw ((MorphiumDriverNetworkException) new MorphiumDriverNetworkException("Connection error: " + e.getMessage(), e)
+                            .setFailurePhase(de.caluga.morphium.driver.retry.FailurePhase.AWAITING_REPLY));
                 }
                 return null;
             }
@@ -649,7 +662,9 @@ public class SingleMongoConnection implements MongoConnection {
             //q.setFlags(4); //slave ok
             if (out == null) {
                 close(); //should be already
-                throw new MorphiumDriverException("closed");
+                // #293: no socket at all - nothing was sent, this is a CONNECT failure
+                throw ((MorphiumDriverException) new MorphiumDriverException("closed")
+                        .setFailurePhase(de.caluga.morphium.driver.retry.FailurePhase.CONNECT));
             }
 
             stats.get(MSG_SENT).incrementAndGet();
@@ -686,20 +701,32 @@ public class SingleMongoConnection implements MongoConnection {
             }
         } catch (MorphiumDriverException e) {
             close();
+            // #293: the write to the socket failed - the server may never have seen the request
+            if (e.getFailurePhase() == null) {
+                e.setFailurePhase(de.caluga.morphium.driver.retry.FailurePhase.SENDING);
+            }
             throw (e);
         } catch (Exception e) {
             close();
-            // Preserve MorphiumDriverNetworkException so NetworkCallHelper can retry
-            if (e instanceof MorphiumDriverNetworkException) {
-                throw (MorphiumDriverNetworkException) e;
+            // #293: phase tagging before the wrapping below, so the classifier sees SENDING
+            if (e instanceof MorphiumDriverNetworkException ne) {
+                if (ne.getFailurePhase() == null) {
+                    ne.setFailurePhase(de.caluga.morphium.driver.retry.FailurePhase.SENDING);
+                }
+                throw ne;
             }
-            if (e.getCause() instanceof MorphiumDriverNetworkException) {
-                throw (MorphiumDriverNetworkException) e.getCause();
+            if (e.getCause() instanceof MorphiumDriverNetworkException ne) {
+                if (ne.getFailurePhase() == null) {
+                    ne.setFailurePhase(de.caluga.morphium.driver.retry.FailurePhase.SENDING);
+                }
+                throw ne;
             }
             if (e instanceof java.io.IOException) {
-                throw new MorphiumDriverNetworkException("Error sending Request: " + e.getMessage(), e);
+                throw ((MorphiumDriverNetworkException) new MorphiumDriverNetworkException("Error sending Request: " + e.getMessage(), e)
+                        .setFailurePhase(de.caluga.morphium.driver.retry.FailurePhase.SENDING));
             }
-            throw new MorphiumDriverException("Error sending Request: ", e);
+            throw ((MorphiumDriverException) new MorphiumDriverException("Error sending Request: ", e)
+                    .setFailurePhase(de.caluga.morphium.driver.retry.FailurePhase.SENDING));
         }
     }
 
@@ -757,9 +784,11 @@ public class SingleMongoConnection implements MongoConnection {
             // returning null used to leak "no answer" up as an NPE in the command wrappers or
             // as a silently empty result set on reads, so throw a retryable network error here
             // instead: every caller can retry the request on a fresh connection.
-            throw new MorphiumDriverNoReplyException("No reply from " + connectedTo + ":" + connectedToPort
+            // #293: the request went out, no reply came back - the outcome is unknown
+            throw ((MorphiumDriverNoReplyException) new MorphiumDriverNoReplyException("No reply from " + connectedTo + ":" + connectedToPort
                     + " (local port " + getSourcePort() + ") for request " + requestId
-                    + " - connection closed by peer or reply timed out");
+                    + " - connection closed by peer or reply timed out")
+                    .setFailurePhase(de.caluga.morphium.driver.retry.FailurePhase.AWAITING_REPLY));
         }
 
         if (reply.getResponseTo() != requestId) {
@@ -769,8 +798,9 @@ public class SingleMongoConnection implements MongoConnection {
                       + "(abandoned by command '{}') - closing connection",
                       connectedTo, requestId, reply.getResponseTo(), lastReadReplyOrigin);
             close();
-            throw new MorphiumDriverNetworkException("Connection out of sync: expected reply to request "
-                    + requestId + ", got reply to " + reply.getResponseTo());
+            throw ((MorphiumDriverNetworkException) new MorphiumDriverNetworkException("Connection out of sync: expected reply to request "
+                    + requestId + ", got reply to " + reply.getResponseTo())
+                    .setFailurePhase(de.caluga.morphium.driver.retry.FailurePhase.AWAITING_REPLY));
         }
 
         return reply;
@@ -789,7 +819,9 @@ public class SingleMongoConnection implements MongoConnection {
         if (doc == null) {
             // a reply without any document cannot be an answer to the command we sent
             close();
-            throw new MorphiumDriverNoReplyException("Empty reply from " + connectedTo + " for request " + id);
+            // #293: the request went out and no usable answer came back - outcome unknown
+            throw ((MorphiumDriverNoReplyException) new MorphiumDriverNoReplyException("Empty reply from " + connectedTo + " for request " + id)
+                    .setFailurePhase(de.caluga.morphium.driver.retry.FailurePhase.AWAITING_REPLY));
         }
 
         Object okObj = doc.get("ok");
@@ -821,6 +853,9 @@ public class SingleMongoConnection implements MongoConnection {
                 close();
                 var ex = new MorphiumDriverNetworkException(formattedMsg);
                 ex.setMongoCode(code);
+                // #293: the reply arrived and carried the failure; labels go with the code
+                ex.setFailurePhase(de.caluga.morphium.driver.retry.FailurePhase.POST_REPLY);
+                ex.setErrorLabels(errorLabelsOf(doc));
                 throw ex;
             }
 
@@ -831,15 +866,32 @@ public class SingleMongoConnection implements MongoConnection {
                     || (errmsg != null && errmsg.contains("BSONObj size"))) {
                 var ex = new MorphiumDocumentTooLargeException(formattedMsg);
                 ex.setMongoCode(codeObj);
+                ex.setFailurePhase(de.caluga.morphium.driver.retry.FailurePhase.POST_REPLY);
+                ex.setErrorLabels(errorLabelsOf(doc));
                 throw ex;
             }
 
             var ex = new MorphiumDriverException(formattedMsg);
             ex.setMongoCode(codeObj);
+            // #293: POST_REPLY - a server answer, not a transport problem; its labels are kept
+            ex.setFailurePhase(de.caluga.morphium.driver.retry.FailurePhase.POST_REPLY);
+            ex.setErrorLabels(errorLabelsOf(doc));
             throw ex;
         }
 
         return doc;
+    }
+
+    /** #293: the reply's {@code errorLabels}, when it carries any ({@code null} otherwise). */
+    private static java.util.List<String> errorLabelsOf(Map<String, Object> doc) {
+        if (doc.get("errorLabels") instanceof java.util.List<?> l && !l.isEmpty()) {
+            java.util.List<String> labels = new java.util.ArrayList<>(l.size());
+            for (Object o : l) {
+                labels.add(String.valueOf(o));
+            }
+            return labels;
+        }
+        return null;
     }
 
     @SuppressWarnings("unchecked")
@@ -1218,11 +1270,17 @@ public class SingleMongoConnection implements MongoConnection {
                 close();
                 var ex = new MorphiumDriverNetworkException(errmsg);
                 ex.setMongoCode(code);
+                // #293: the reply arrived and carried the failure; its labels are the server's verdict
+                ex.setFailurePhase(de.caluga.morphium.driver.retry.FailurePhase.POST_REPLY);
+                ex.setErrorLabels(errorLabelsOf(doc));
                 throw ex;
             }
 
             var ex = new MorphiumDriverException(errmsg);
             ex.setMongoCode(codeObj);
+            // #293: POST_REPLY - the transport was fine, the server answered with this error
+            ex.setFailurePhase(de.caluga.morphium.driver.retry.FailurePhase.POST_REPLY);
+            ex.setErrorLabels(errorLabelsOf(doc));
             throw ex;
         }
 

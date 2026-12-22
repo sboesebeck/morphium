@@ -203,8 +203,15 @@ public class PooledDriverDroppedConnectionTest {
         assertThat(t).isNotInstanceOf(NullPointerException.class);
     }
 
+    /**
+     * #293 phase 1: a write sent on a connection the server had already dropped ends in
+     * REPLY_LOST - the client cannot tell whether the command reached the server before the
+     * reset. It must NOT be blindly re-sent (the old at-least-once retry was removed): the
+     * caller gets {@link de.caluga.morphium.driver.MorphiumWriteStateUnknownException} and has
+     * to reconcile. A write after that, on a fresh connection from the pool, succeeds.
+     */
     @Test
-    public void writeRecoversOnAFreshConnectionAfterTheServerDroppedThePool() throws Exception {
+    public void writeOnAServerDroppedConnectionThrowsWriteStateUnknownAndTheNextWriteWorks() throws Exception {
         connectDriver();
         assertThat(drv.listDatabases()).containsExactly("test");
 
@@ -213,12 +220,19 @@ public class PooledDriverDroppedConnectionTest {
         InsertMongoCommand insert = new InsertMongoCommand(drv.getPrimaryConnection(null));
         insert.setDb("test").setColl("coll").setDocuments(List.of(Doc.of("_id", 1, "val", "x")));
 
-        Map<String, Object> result = insert.execute();
+        Throwable t = catchThrowable(insert::execute);
+        assertThat(t).as("a write whose reply was lost is not re-sent - the state is unknown")
+                .isInstanceOf(de.caluga.morphium.driver.MorphiumWriteStateUnknownException.class);
 
-        assertThat(result).as("the write must have been retried on a fresh connection").isNotNull();
-        assertThat(result.get("ok")).isEqualTo(1.0);
-        assertThat(result.get("n")).isEqualTo(1);
-        insert.releaseConnection();
+        InsertMongoCommand retry = new InsertMongoCommand(drv.getPrimaryConnection(null));
+        retry.setDb("test").setColl("coll").setDocuments(List.of(Doc.of("_id", 1, "val", "x")));
+        try {
+            Map<String, Object> result = retry.execute();
+            assertThat(result).as("a write on a fresh pooled connection works again").isNotNull();
+            assertThat(result.get("ok")).isEqualTo(1.0);
+        } finally {
+            retry.releaseConnection();
+        }
     }
 
     @Test

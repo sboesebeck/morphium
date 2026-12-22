@@ -20,6 +20,7 @@ import de.caluga.morphium.driver.Doc;
 import de.caluga.morphium.driver.MorphiumCursor;
 import de.caluga.morphium.driver.MorphiumDriver;
 import de.caluga.morphium.driver.MorphiumDriverException;
+import de.caluga.morphium.driver.MorphiumDriverNetworkException;
 import de.caluga.morphium.driver.ReadPreference;
 import de.caluga.morphium.driver.SingleBatchCursor;
 import de.caluga.morphium.driver.WriteConcern;
@@ -121,12 +122,38 @@ public class ReadCommandStepDownRetryTest {
         }
     }
 
+    /** connection that is closed by the 251 failure, like SingleMongoConnection does */
+    private static class PoisonedSessionConnection extends FailingConnection {
+        PoisonedSessionConnection(MorphiumDriver drv, MorphiumDriverException toThrow, ReadPreference effective) {
+            super(drv, toThrow, effective);
+        }
+
+        @Override
+        public boolean isConnected() {
+            return reads.get() == 0;
+        }
+    }
+
     /** driver whose getPrimaryConnection hands out the new primary */
     private static class FailoverDriverMock extends DriverMock {
         GoodConnection newPrimary;
         final AtomicInteger primaryRequests = new AtomicInteger();
         final AtomicInteger released = new AtomicInteger();
         final AtomicInteger refreshRequests = new AtomicInteger();
+        boolean inTransaction = false;
+
+        @Override
+        public boolean isTransactionInProgress() {
+            return inTransaction;
+        }
+
+        @Override
+        public MongoConnection getReadConnection(ReadPreference rp) {
+            if (newPrimary == null) {
+                newPrimary = new GoodConnection(this);
+            }
+            return newPrimary;
+        }
 
         @Override
         public void refreshPrimaryAfterStepDown(MongoConnection rejectedBy) {
@@ -255,6 +282,37 @@ public class ReadCommandStepDownRetryTest {
         assertEquals(13435, e.getMongoCode(), "the caller's own error must reach the caller");
         assertEquals(1, secondary.reads.get(), "a read that did not ask for the primary is not retried");
         assertEquals(0, drv.primaryRequests.get(), "and the primary is not re-resolved for it");
+    }
+
+    private static MorphiumDriverNetworkException noSuchTransaction() {
+        MorphiumDriverNetworkException e = new MorphiumDriverNetworkException("Error: 251 - NoSuchTransaction");
+        e.setMongoCode(251);
+        e.setFailurePhase(de.caluga.morphium.driver.retry.FailurePhase.POST_REPLY);
+        return e;
+    }
+
+    @Test
+    public void noSuchTransactionOutsideATransactionIsRetriedOnAFreshConnection() throws Exception {
+        FailoverDriverMock drv = new FailoverDriverMock();
+        PoisonedSessionConnection old = new PoisonedSessionConnection(drv, noSuchTransaction(), ReadPreference.primary());
+
+        List<Map<String, Object>> result = listCollectionsOn(old).execute();
+
+        assertEquals(COLLECTIONS, result, "a poisoned session heals on a fresh connection");
+        assertEquals(1, old.reads.get(), "the old connection is asked once");
+        assertEquals(1, drv.newPrimary.reads.get(), "the read is retried on the fresh connection");
+    }
+
+    @Test
+    public void noSuchTransactionInsideATransactionPropagatesToTheTransactionLayer() {
+        FailoverDriverMock drv = new FailoverDriverMock();
+        drv.inTransaction = true;
+        PoisonedSessionConnection old = new PoisonedSessionConnection(drv, noSuchTransaction(), ReadPreference.primary());
+
+        assertThrows(MorphiumDriverException.class, () -> listCollectionsOn(old).execute());
+
+        assertEquals(1, old.reads.get(), "inside a transaction 251 is not retried by the read path");
+        assertEquals(0, drv.primaryRequests.get());
     }
 
     @Test

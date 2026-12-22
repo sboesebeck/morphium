@@ -4,7 +4,9 @@ import java.util.Map;
 import org.slf4j.LoggerFactory;
 import de.caluga.morphium.driver.MorphiumDriverException;
 import de.caluga.morphium.driver.wire.MongoConnection;
-import de.caluga.morphium.driver.wire.NetworkCallHelper;
+import de.caluga.morphium.driver.retry.OpKind;
+import de.caluga.morphium.driver.retry.RetryExecutor;
+import de.caluga.morphium.driver.retry.RetryPolicy;
 
 public class DropDatabaseMongoCommand extends MongoCommand<DropDatabaseMongoCommand> implements SingleResultCommand {
     private Map<String, Object> writeConcern;
@@ -36,7 +38,10 @@ public class DropDatabaseMongoCommand extends MongoCommand<DropDatabaseMongoComm
         MongoConnection connection = getConnection();
         if (connection == null) throw new IllegalArgumentException("you need to set the connection!");
         //noinspection unchecked
-        return new NetworkCallHelper<Map<String, Object>>().doCall(() -> {
+        // #293: one retry mechanism - the classified executor replaces NetworkCallHelper
+        return RetryExecutor.execute(OpKind.ADMIN, RetryPolicy.forAdmin(connection.getDriver()),
+                getCommandName() + " (" + getDb() + ")", getDb(),
+                connection.getDriver().isTransactionInProgress(), () -> {
             setMetaData("server", connection.getConnectedTo());
             long start = System.currentTimeMillis();
             var msg = connection.sendCommand(this);
@@ -44,6 +49,6 @@ public class DropDatabaseMongoCommand extends MongoCommand<DropDatabaseMongoComm
             long dur = System.currentTimeMillis() - start;
             setMetaData("duration", dur);
             return crs;
-        }, connection.getDriver().getRetriesOnNetworkError(), connection.getDriver().getSleepBetweenErrorRetries());
+        });
     }
 }

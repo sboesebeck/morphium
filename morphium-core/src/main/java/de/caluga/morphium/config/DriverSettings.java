@@ -18,8 +18,10 @@ public class DriverSettings extends Settings {
 
     private MorphiumConfig.CompressionType compressionType = MorphiumConfig.CompressionType.NONE;
     private String uuidRepresentation;
-    private boolean retryReads = false;
-    private boolean retryWrites = false;
+    // #293: the only retry flags, both default true in 7.0 (they were unread before - the
+    // retry loops ran regardless; false now disables retries for that operation kind entirely)
+    private boolean retryReads = true;
+    private boolean retryWrites = true;
     private int readTimeout = 0;
     private int localThreshold = 15;
     private int maxConnectionIdleTime = 30000;

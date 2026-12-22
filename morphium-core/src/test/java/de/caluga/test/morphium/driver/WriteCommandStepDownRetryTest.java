@@ -13,6 +13,7 @@ import org.junit.jupiter.api.Test;
 import de.caluga.morphium.driver.Doc;
 import de.caluga.morphium.driver.MorphiumDriver;
 import de.caluga.morphium.driver.MorphiumDriverException;
+import de.caluga.morphium.driver.MorphiumWriteStateUnknownException;
 import de.caluga.morphium.driver.MorphiumDriverNetworkException;
 import de.caluga.morphium.driver.WriteConcern;
 import de.caluga.morphium.driver.commands.InsertMongoCommand;
@@ -102,10 +103,55 @@ public class WriteCommandStepDownRetryTest {
         }
     }
 
+    /** connection that fails in sendCommand - the request never reaches the server */
+    private static class SendFailingConnection extends ConnectionMock {
+        private final MorphiumDriver drv;
+        private final MorphiumDriverException toThrow;
+        final AtomicInteger sends = new AtomicInteger();
+
+        SendFailingConnection(MorphiumDriver drv, MorphiumDriverException toThrow) {
+            this.drv = drv;
+            this.toThrow = toThrow;
+        }
+
+        @Override
+        public MorphiumDriver getDriver() {
+            return drv;
+        }
+
+        @Override
+        public boolean isConnected() {
+            return true;
+        }
+
+        @Override
+        public String getConnectedTo() {
+            return "oldprimary:27017";
+        }
+
+        @Override
+        public int sendCommand(MongoCommand cmd) throws MorphiumDriverException {
+            sends.incrementAndGet();
+            throw toThrow;
+        }
+    }
+
     /** driver whose getPrimaryConnection returns the given (new primary) connection */
     private static class FailoverDriverMock extends DriverMock {
         GoodConnection newPrimary;
         final AtomicInteger primaryRequests = new AtomicInteger();
+        boolean retryWrites = true;
+        boolean inTransaction = false;
+
+        @Override
+        public boolean isRetryWrites() {
+            return retryWrites;
+        }
+
+        @Override
+        public boolean isTransactionInProgress() {
+            return inTransaction;
+        }
 
         @Override
         public MongoConnection getPrimaryConnection(WriteConcern wc) {
@@ -182,13 +228,86 @@ public class WriteCommandStepDownRetryTest {
     @Test
     public void retriesWriteOnNetworkErrorWhenRetryWritesEnabled() throws Exception {
         FailoverDriverMock drv = new FailoverDriverMock();
+        // #293: a failure while SENDING is NETWORK_SEND_FAILED - the request never reached the
+        // server, so retrying is safe. A failure while awaiting the reply would be REPLY_LOST
+        // and must NOT be retried (see noReplyArrives below).
         MorphiumDriverNetworkException netErr = new MorphiumDriverNetworkException("Error sending Request: Broken pipe");
+        netErr.setFailurePhase(de.caluga.morphium.driver.retry.FailurePhase.SENDING);
         FailingConnection oldPrimary = new FailingConnection(drv, netErr);
 
         var result = insertOn(oldPrimary).execute();
 
         assertEquals(1.0, result.get("ok"));
         assertEquals(1, drv.newPrimary.writes.get(), "network error during failover must be retried on new primary");
+    }
+
+    @Test
+    public void sendFailureIsClassifiedAndRetriedOnTheNewPrimary() throws Exception {
+        FailoverDriverMock drv = new FailoverDriverMock();
+        MorphiumDriverNetworkException netErr = new MorphiumDriverNetworkException("Error sending Request: Broken pipe");
+        netErr.setFailurePhase(de.caluga.morphium.driver.retry.FailurePhase.SENDING);
+        SendFailingConnection oldPrimary = new SendFailingConnection(drv, netErr);
+
+        var result = insertOn(oldPrimary).execute();
+
+        assertEquals(1.0, result.get("ok"));
+        assertEquals(1, oldPrimary.sends.get(), "the failed send is not repeated on the same connection");
+        assertEquals(1, drv.newPrimary.writes.get(), "a NETWORK_SEND_FAILED write is retried on the new primary");
+    }
+
+    @Test
+    public void sendFailureIsNotRetriedWhenRetryNetworkErrorsIsOff() {
+        FailoverDriverMock drv = new FailoverDriverMock();
+        MorphiumDriverNetworkException netErr = new MorphiumDriverNetworkException("Error sending Request: Broken pipe");
+        netErr.setFailurePhase(de.caluga.morphium.driver.retry.FailurePhase.SENDING);
+        SendFailingConnection oldPrimary = new SendFailingConnection(drv, netErr);
+        InsertMongoCommand ins = insertOn(oldPrimary);
+        ins.setRetryNetworkErrors(false);
+
+        assertThrows(MorphiumDriverException.class, ins::execute);
+        assertEquals(1, oldPrimary.sends.get());
+        assertEquals(0, drv.primaryRequests.get(), "retryNetworkErrors=false still forbids the retry");
+    }
+
+    @Test
+    public void retryWritesOffMeansOneAttemptAndTheErrorGoesOut() {
+        FailoverDriverMock drv = new FailoverDriverMock();
+        drv.retryWrites = false;
+        FailingConnection oldPrimary = new FailingConnection(drv, stepDown(10107, "not primary"));
+
+        assertThrows(MorphiumDriverException.class, () -> insertOn(oldPrimary).execute());
+
+        assertEquals(1, oldPrimary.attempts.get(), "retryWrites=false allows a single attempt");
+        assertEquals(0, drv.primaryRequests.get());
+    }
+
+    @Test
+    public void noSuchTransactionOutsideATransactionIsRetriedOnANewConnection() throws Exception {
+        FailoverDriverMock drv = new FailoverDriverMock();
+        MorphiumDriverNetworkException e = new MorphiumDriverNetworkException("NoSuchTransaction");
+        e.setMongoCode(251);
+        e.setFailurePhase(de.caluga.morphium.driver.retry.FailurePhase.POST_REPLY);
+        FailingConnection oldPrimary = new FailingConnection(drv, e);
+
+        var result = insertOn(oldPrimary).execute();
+
+        assertEquals(1.0, result.get("ok"));
+        assertEquals(1, drv.newPrimary.writes.get());
+    }
+
+    @Test
+    public void noSuchTransactionInsideATransactionPropagates() {
+        FailoverDriverMock drv = new FailoverDriverMock();
+        drv.inTransaction = true;
+        MorphiumDriverNetworkException e = new MorphiumDriverNetworkException("NoSuchTransaction");
+        e.setMongoCode(251);
+        e.setFailurePhase(de.caluga.morphium.driver.retry.FailurePhase.POST_REPLY);
+        FailingConnection oldPrimary = new FailingConnection(drv, e);
+
+        assertThrows(MorphiumDriverException.class, () -> insertOn(oldPrimary).execute());
+
+        assertEquals(1, oldPrimary.attempts.get(), "inside a transaction 251 belongs to the transaction layer");
+        assertEquals(0, drv.primaryRequests.get());
     }
 
     /** connection that answers null (reply timeout) on every attempt */
@@ -231,16 +350,24 @@ public class WriteCommandStepDownRetryTest {
         }
     }
 
+    /**
+     * #293 phase 1, decision 5: a write whose reply is lost may or may not have been applied -
+     * it is NOT re-sent (the old at-least-once retry is removed). The caller gets
+     * MorphiumWriteStateUnknownException and has to reconcile or retry idempotently.
+     */
     @Test
-    public void retriesWriteWhenNoReplyArrives() throws Exception {
+    public void lostReplyOnAWriteThrowsWriteStateUnknownInsteadOfRetrying() throws Exception {
         FailoverDriverMock drv = new FailoverDriverMock();
         NullAnswerConnection slow = new NullAnswerConnection(drv);
 
-        var result = insertOn(slow).execute();
+        MorphiumWriteStateUnknownException thrown = assertThrows(MorphiumWriteStateUnknownException.class,
+                () -> insertOn(slow).execute());
 
-        assertEquals(1.0, result.get("ok"));
-        assertEquals(1, drv.newPrimary.writes.get(), "write must be retried on a fresh connection");
+        assertEquals(0, drv.primaryRequests.get(),
+                "a write whose reply was lost must not be re-sent on another connection");
         assertTrue(slow.closed, "connection with pending unanswered request must be closed, not reused");
+        assertEquals(1, thrown.getAttempts(), "the attempt count names the attempt whose reply was lost");
+        assertTrue(thrown.getMessage().contains("state unknown"), thrown.getMessage());
     }
 
     @Test

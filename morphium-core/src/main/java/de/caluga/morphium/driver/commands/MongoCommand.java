@@ -11,7 +11,9 @@ import de.caluga.morphium.driver.MorphiumDriverException;
 import de.caluga.morphium.driver.ReadPreference;
 import de.caluga.morphium.driver.ReadPreferenceType;
 import de.caluga.morphium.driver.wire.MongoConnection;
-import de.caluga.morphium.driver.wire.NetworkCallHelper;
+import de.caluga.morphium.driver.retry.OpKind;
+import de.caluga.morphium.driver.retry.RetryExecutor;
+import de.caluga.morphium.driver.retry.RetryPolicy;
 
 import java.lang.reflect.Field;
 import java.lang.reflect.Modifier;
@@ -434,7 +436,10 @@ public abstract class MongoCommand<T extends MongoCommand> {
 
         if (con == null) throw new IllegalArgumentException("you need to set the driver!");
 
-        return new NetworkCallHelper<Integer>().doCall(()-> {
+        // #293: one retry mechanism - the classified executor replaces NetworkCallHelper
+        return RetryExecutor.execute(OpKind.ADMIN, RetryPolicy.forAdmin(con.getDriver()),
+                getCommandName() + " (" + getDb() + "." + getColl() + ")", getDb() + "." + getColl(),
+                con.getDriver().isTransactionInProgress(), () -> {
             // If the connection was closed (e.g. corrupt stream), get a fresh one from the pool
             MongoConnection c = getConnection();
             if (!c.isConnected()) {
@@ -445,7 +450,7 @@ public abstract class MongoCommand<T extends MongoCommand> {
             setMetaData("duration", 0); //not waiting!
             setMetaData("server", c.getConnectedTo() + ":" + c.getConnectedToPort());
             return result;
-        }, con.getDriver().getRetriesOnNetworkError(), con.getDriver().getSleepBetweenErrorRetries());
+        });
     }
 
 }

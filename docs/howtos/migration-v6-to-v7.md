@@ -21,6 +21,7 @@ Come from 6.2 or older? Do [6.2 to 6.3](migration-v6_2-to-v6_3.md) first.
 | 9 | Every update path writes a `BigDecimal` as a double, like `store()` (`findOneAndUpdate(Map)` of 6.3.17: Decimal128) | an entity has a `BigDecimal` field | keep exact amounts as `String` or `long`, store old documents again |
 | 10 | InMemoryDriver is as strict as mongod | unit tests run on it | fix the test data or the update |
 | 11 | The Quarkus extension needs Quarkus 4 | you build or run the Quarkus extension | move the application to Quarkus 4.0 |
+| 12 | A write whose reply is lost raises `MorphiumWriteStateUnknownException`; retries follow the error phase | you retry a write after a network error, or set `retryReads`/`retryWrites` to false | reconcile or make the write idempotent, set the flags to false for single attempts |
 
 ## 1. A rejected write raises
 
@@ -144,6 +145,21 @@ Do the [Quarkus 4.0 migration](https://github.com/quarkusio/quarkus/wiki/Migrati
 - The `scram-client` pin of `docs/quarkus-extension.md` is not needed on the Quarkus 4.0.1 BOM (it manages 3.3).
 - The `MorphiumId` hex serialization is registered for the Jackson 3 mapper of Quarkus only; a Jackson 2 `ObjectMapper` that a library builds itself does not get it.
 - On Quarkus 3 the extension fails with a `NoSuchMethodError` or a missing class (Dev Services, the Jackson module) and not with a message: move the application to Quarkus 4 first.
+
+## 12. Retries follow the error phase; a lost reply is an unknown write state
+
+7.0 has one classification of a failure (`ErrorClassifier`, #293) and one retry executor for reads and admin commands. `retryReads`/`retryWrites` (default **true**)
+are now read by the driver: `false` means one attempt, the error goes out at once.
+
+- **A write whose reply is lost raises `MorphiumWriteStateUnknownException`** (`MorphiumDriverException`): the connection failed after the request was sent or the
+  reply did not arrive in time. The write **may or may not** have been applied and is **not** re-sent (6.x retried it at least once, which could apply an `inc`
+  twice). Reconcile, or make the operation idempotent, before you send it again. A failure while connecting or sending, a step-down rejection, a database that is
+  being dropped, a heap-watermark refuse, and a WriteConflict or NoSuchTransaction outside a transaction are retried.
+- **251 outside a transaction** is retried on a fresh connection (poisoned session), inside a transaction it propagates to the transaction layer like 112.
+- **The writer no longer repeats a failed task.** A `MorphiumDriverException` or a `VersionMismatchException` is reported once, everything else is wrapped in a
+  `RuntimeException`; retrying a network error is the driver's job.
+
+**Find it:** `catch (MorphiumDriverException` around writes that followed a timeout, and configurations that set `retryReads`/`retryWrites`.
 
 ## What does not change
 

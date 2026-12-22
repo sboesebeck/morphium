@@ -6700,23 +6700,31 @@ public class InMemoryDriver implements MorphiumDriver, MongoConnection {
         return this;
     }
 
+    // #293: the flags are real now (they gate the retry executor); defaults match the config
+    // (true/true) like every other driver. The in-memory engine itself never fails with a
+    // transport error, so these only matter when a test flips them.
+    private boolean retryReads = true;
+    private boolean retryWrites = true;
+
     @Override
     public boolean isRetryReads() {
-        return false;
+        return retryReads;
     }
 
     @Override
     public MorphiumDriver setRetryReads(boolean retryReads) {
+        this.retryReads = retryReads;
         return this;
     }
 
     @Override
     public boolean isRetryWrites() {
-        return false;
+        return retryWrites;
     }
 
     @Override
     public MorphiumDriver setRetryWrites(boolean retryWrites) {
+        this.retryWrites = retryWrites;
         return this;
     }
 

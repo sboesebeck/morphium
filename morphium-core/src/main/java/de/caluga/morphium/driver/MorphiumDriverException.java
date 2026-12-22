@@ -32,6 +32,12 @@ public class MorphiumDriverException extends RuntimeException {
     private Object mongoCode;
     private Object mongoReason;
     private List<Map<String, Object>> writeErrors;
+    // #293: the phase the connection layer saw the failure in, and the server's errorLabels
+    // when the reply carried them - both inputs of ErrorClassifier. Nullable: an exception
+    // built outside the connection layer (command logic, tests) has neither, and the
+    // classifier falls back to the exception's own shape.
+    private de.caluga.morphium.driver.retry.FailurePhase failurePhase;
+    private List<String> errorLabels;
 
     public MorphiumDriverException(String message) {
         super(message);
@@ -59,6 +65,26 @@ public class MorphiumDriverException extends RuntimeException {
     @SuppressWarnings("unused")
     public Object getMongoReason() {
         return mongoReason;
+    }
+
+    /** The phase this failure happened in ({@code null} when unknown to the caller). */
+    public de.caluga.morphium.driver.retry.FailurePhase getFailurePhase() {
+        return failurePhase;
+    }
+
+    public MorphiumDriverException setFailurePhase(de.caluga.morphium.driver.retry.FailurePhase failurePhase) {
+        this.failurePhase = failurePhase;
+        return this;
+    }
+
+    /** The server's {@code errorLabels} if the reply carried them ({@code null} otherwise). */
+    public List<String> getErrorLabels() {
+        return errorLabels;
+    }
+
+    public MorphiumDriverException setErrorLabels(List<String> errorLabels) {
+        this.errorLabels = errorLabels;
+        return this;
     }
 
     public void setMongoReason(Object mongoReason) {

@@ -58,7 +58,9 @@ public abstract class DriverBase implements MorphiumDriver {
     private int maxConnectionsPerHost = 100;
     private int defaultWriteTimeout = 10000;
     private int batchSize = 100;
-    private boolean retryReads = false;
+    // #293: written by Morphium from driverSettings (the single source); the defaults match
+    // the config's (true/true) so a driver constructed without a config keeps retrying
+    private boolean retryReads = true;
     private boolean retryWrites = true;
     private int readTimeout = 30000;
     private int compressionType = 0;

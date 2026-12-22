@@ -21,6 +21,9 @@ import de.caluga.morphium.aggregation.Aggregator;
 import de.caluga.morphium.aggregation.AggregatorImpl;
 import de.caluga.morphium.annotations.Driver;
 import de.caluga.morphium.driver.Doc;
+import de.caluga.morphium.driver.retry.OpKind;
+import de.caluga.morphium.driver.retry.RetryExecutor;
+import de.caluga.morphium.driver.retry.RetryPolicy;
 import de.caluga.morphium.driver.MorphiumCursor;
 import de.caluga.morphium.driver.MorphiumDriver;
 import de.caluga.morphium.driver.MorphiumDriverException;
@@ -1007,7 +1010,9 @@ public class SingleMongoConnectDriver extends DriverBase {
     }
 
     public Map<String, Object> getDbStats(String db, boolean withStorage) throws MorphiumDriverException {
-        return new NetworkCallHelper<Map<String, Object>>().doCall(()-> {
+        // #293: one retry mechanism - the classified executor replaces NetworkCallHelper
+        return RetryExecutor.execute(OpKind.ADMIN, RetryPolicy.forAdmin(this),
+                "dbStats (" + db + ")", db, isTransactionInProgress(), () -> {
             OpMsg msg = new OpMsg();
             msg.setMessageId(getNextId());
             Map<String, Object> v = Doc.of("dbStats", 1, "scale", 1024);
@@ -1026,15 +1031,15 @@ public class SingleMongoConnectDriver extends DriverBase {
             }
 
             return reply.getFirstDoc();
-        }, getRetriesOnNetworkError(), getSleepBetweenErrorRetries(), (t)-> {
-            close();
-            connect();
         });
     }
 
     private List<Map<String, Object>> getCollectionInfo(String db, String collection) throws MorphiumDriverException {
         //noinspection unchecked
-        return new NetworkCallHelper<List<Map<String, Object>>>().doCall(()-> {
+        // #293: one retry mechanism - the classified executor replaces NetworkCallHelper
+        return RetryExecutor.execute(OpKind.READ, RetryPolicy.forReads(this),
+                "listCollections (" + db + (collection == null ? "" : "." + collection) + ")", db,
+                isTransactionInProgress(), () -> {
             Map<String, Object> cmd = new Doc();
             cmd.put("listCollections", 1);
             OpMsg q = new OpMsg();
@@ -1052,9 +1057,6 @@ public class SingleMongoConnectDriver extends DriverBase {
             connection.sendQuery(q);
             ret = readBatches(q.getMessageId(), getMaxWriteBatchSize());
             return ret;
-        }, getRetriesOnNetworkError(), getSleepBetweenErrorRetries(), (t)-> {
-            close();
-            connect();
         });
     }
 
@@ -1205,87 +1207,58 @@ public class SingleMongoConnectDriver extends DriverBase {
 
         @Override
         public Map<String, Object> killCursors(String db, String coll, long... ids) throws MorphiumDriverException {
-            return new NetworkCallHelper<Map<String, Object>>().doCall(()-> {
+            // #293: one retry mechanism - the classified executor replaces NetworkCallHelper
+            return RetryExecutor.execute(OpKind.ADMIN, RetryPolicy.forAdmin(SingleMongoConnectDriver.this),
+                    "killCursors", db + "." + coll, SingleMongoConnectDriver.this.isTransactionInProgress(), () -> {
                 return getDelegate().killCursors(db, coll, ids);
-            }, getRetriesOnNetworkError(), getSleepBetweenErrorRetries(), (t)-> {
-                close();
-                SingleMongoConnectDriver.this.connect();
             });
         }
 
+        // The single-connection wrapper delegates without retrying: a lost reply closes the
+        // delegate, so a retry on the same wrapper can only end in "Connection closed", hiding
+        // the unknown outcome from the command layer (a write must surface as
+        // MorphiumWriteStateUnknownException, #293). The command decides and re-acquires a
+        // connection (ReadMongoCommand/WriteMongoCommand).
         @Override
         public OpMsg readNextMessage(int timeout) throws MorphiumDriverException {
-            return new NetworkCallHelper<OpMsg>().doCall(()-> {
-                return getDelegate().readNextMessage(timeout);
-            }, getRetriesOnNetworkError(), getSleepBetweenErrorRetries(), (t)-> {
-                close();
-                SingleMongoConnectDriver.this.connect();
-            });
+            return getDelegate().readNextMessage(timeout);
         }
 
         @Override
         public Map<String, Object> readSingleAnswer(int id) throws MorphiumDriverException {
-            return new NetworkCallHelper<Map<String, Object>>().doCall(()-> {
-                return getDelegate().readSingleAnswer(id);
-            }, getRetriesOnNetworkError(), getSleepBetweenErrorRetries(), (t)-> {
-                close();
-                SingleMongoConnectDriver.this.connect();
-            });
+            return getDelegate().readSingleAnswer(id);
         }
 
         @Override
         public void watch(WatchCommand settings) throws MorphiumDriverException {
-            new NetworkCallHelper<Object>().doCall(()-> {
+            // #293: one retry mechanism - the classified executor replaces NetworkCallHelper
+            RetryExecutor.execute(OpKind.READ, RetryPolicy.forReads(SingleMongoConnectDriver.this),
+                    "watch", "", SingleMongoConnectDriver.this.isTransactionInProgress(), () -> {
                 getDelegate().watch(settings);
                 return null;
-            }, getRetriesOnNetworkError(), getSleepBetweenErrorRetries(), (t)-> {
-                if (t.getMessage().contains("Socket closed")) {
-                    log.info("Socket closed");
-                    close();
-                }
-                close();
-                SingleMongoConnectDriver.this.connect();
             });
+            // no close+connect-on-exhaustion here: the watch loop manages its own connection
+            // lifecycle (it closes and resumes on a fresh connection, #383)
         }
 
         @Override
         public List<Map<String, Object>> readAnswerFor(int queryId) throws MorphiumDriverException {
-            return new NetworkCallHelper<List<Map<String, Object>>>().doCall(()-> {
-                return getDelegate().readAnswerFor(queryId);
-            }, getRetriesOnNetworkError(), getSleepBetweenErrorRetries(), (t)-> {
-                close();
-                SingleMongoConnectDriver.this.connect();
-            });
+            return getDelegate().readAnswerFor(queryId);
         }
 
         @Override
         public MorphiumCursor getAnswerFor(int queryId, int batchsize) throws MorphiumDriverException {
-            return new NetworkCallHelper<MorphiumCursor>().doCall(()-> {
-                return getDelegate().getAnswerFor(queryId, batchsize);
-            }, getRetriesOnNetworkError(), getSleepBetweenErrorRetries(), (t)-> {
-                close();
-                SingleMongoConnectDriver.this.connect();
-            });
+            return getDelegate().getAnswerFor(queryId, batchsize);
         }
 
         @Override
         public List<Map<String, Object>> readAnswerFor(MorphiumCursor crs) throws MorphiumDriverException {
-            return new NetworkCallHelper<List<Map<String, Object>>>().doCall(()-> {
-                return getDelegate().readAnswerFor(crs);
-            }, getRetriesOnNetworkError(), getSleepBetweenErrorRetries(), (t)-> {
-                close();
-                SingleMongoConnectDriver.this.connect();
-            });
+            return getDelegate().readAnswerFor(crs);
         }
 
         @Override
         public int sendCommand(MongoCommand cmd) throws MorphiumDriverException {
-            return new NetworkCallHelper<Integer>().doCall(()-> {
-                return getDelegate().sendCommand(cmd);
-            }, getRetriesOnNetworkError(), getSleepBetweenErrorRetries(), (t)-> {
-                close();
-                SingleMongoConnectDriver.this.connect();
-            });
+            return getDelegate().sendCommand(cmd);
         }
 
     }

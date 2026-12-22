@@ -3,6 +3,12 @@ import de.caluga.morphium.annotations.Transient;
 import de.caluga.morphium.driver.Doc;
 import de.caluga.morphium.driver.MorphiumCursor;
 import de.caluga.morphium.driver.MorphiumDriverException;
+import de.caluga.morphium.driver.MorphiumWriteStateUnknownException;
+import de.caluga.morphium.driver.retry.ErrorCategory;
+import de.caluga.morphium.driver.retry.ErrorClassification;
+import de.caluga.morphium.driver.retry.ErrorClassifier;
+import de.caluga.morphium.driver.retry.OpKind;
+import de.caluga.morphium.driver.retry.RetryPolicy;
 import de.caluga.morphium.driver.MorphiumDriverNetworkException;
 import de.caluga.morphium.driver.MorphiumDriver;
 import de.caluga.morphium.driver.wire.MongoConnection;
@@ -70,16 +76,6 @@ public abstract class WriteMongoCommand<T extends MongoCommand> extends MongoCom
         return true;
     }
 
-    /**
-     * Hook for the network-retry path: when a write is re-sent because the reply to the first
-     * attempt was lost, the answer can carry errors that our own first attempt caused - it may
-     * well have committed. Only commands that can recognise such an error override this;
-     * by default the answer stands as the server sent it.
-     */
-    protected Map<String, Object> reconcileWriteErrorsAfterNetworkRetry(Map<String, Object> result) {
-        return result;
-    }
-
     public Map<String, Object> execute() throws MorphiumDriverException {
         List<Map<String, Object>> statements = getPayloadStatements();
 
@@ -137,12 +133,11 @@ public abstract class WriteMongoCommand<T extends MongoCommand> extends MongoCom
         Logger log = LoggerFactory.getLogger(WriteMongoCommand.class);
         int attempts = 0;
         MorphiumDriver drv = getConnection().getDriver();
-        int maxAttempts = Math.max(0, drv.getRetriesOnNetworkError()) + 5;
-        // Set once this command was re-sent after a lost reply: from then on the answer may
-        // report errors that our own first attempt caused (issue #359). Step-down retries do
-        // NOT set it - there the write was rejected, so it cannot have left anything behind.
-        boolean resentAfterNetworkError = false;
-
+        // The write loop stays (it retries replies by their own semantics - 146 heap reject,
+        // 215 dropped db, 112 conflict, step-down - and re-resolves the primary between
+        // attempts), but it takes its budget and the retryWrites gate from RetryPolicy so
+        // retryWrites=false really means one attempt with the error going out at once.
+        int maxAttempts = RetryPolicy.forWrites(drv).maxAttempts(OpKind.WRITE) - 1;
         while (true) {
             MongoConnection con = getConnection();
             // If the connection was closed (e.g. corrupt stream on previous attempt), get a fresh one
@@ -153,23 +148,9 @@ public abstract class WriteMongoCommand<T extends MongoCommand> extends MongoCom
             //noinspection unchecked
             setMetaData("server", con.getConnectedTo());
             long start = System.currentTimeMillis();
-            int msg;
 
             try {
-                msg = con.sendCommand(this);
-            } catch (MorphiumDriverException e) {
-                // With InMemoryDriver as the client's driver the command runs synchronously
-                // inside sendCommand, so its heap-watermark refuse surfaces here rather than
-                // from readSingleAnswer. Same contract as below; nothing else from sendCommand
-                // is retried here - that would change what the branches below see.
-                if (isHeapWatermarkReject(e) && attempts++ < maxAttempts
-                    && backoffForHeapWatermarkReject(drv, log, attempts, maxAttempts)) {
-                    continue;
-                }
-                throw e;
-            }
-
-            try {
+                int msg = con.sendCommand(this);
                 var crs = con.readSingleAnswer(msg);
                 if (crs == null) {
                     // No reply: either the connection was closed while waiting (dead host
@@ -181,7 +162,9 @@ public abstract class WriteMongoCommand<T extends MongoCommand> extends MongoCom
                         con.close();
                     } catch (Exception ignore) {
                     }
-                    throw new MorphiumDriverNetworkException("No reply for write request (connection closed or timeout)");
+                    // #293: the request went out, no reply came back - outcome unknown
+                    throw ((MorphiumDriverNetworkException) new MorphiumDriverNetworkException("No reply for write request (connection closed or timeout)")
+                            .setFailurePhase(de.caluga.morphium.driver.retry.FailurePhase.AWAITING_REPLY));
                 }
                 long dur = System.currentTimeMillis() - start;
                 setMetaData("duration", dur);
@@ -211,7 +194,7 @@ public abstract class WriteMongoCommand<T extends MongoCommand> extends MongoCom
                     continue;
                 }
 
-                return resentAfterNetworkError ? reconcileWriteErrorsAfterNetworkRetry(crs) : crs;
+                return crs;
             } catch (MorphiumDriverException e) {
                 if (!retryNetworkErrors && e instanceof MorphiumDriverNetworkException) {
                     throw e;
@@ -238,7 +221,7 @@ public abstract class WriteMongoCommand<T extends MongoCommand> extends MongoCom
                     continue;
                 } else if (e instanceof MorphiumDriverNetworkException
                     && e.getMongoCode() instanceof Number mc && mc.intValue() == 251
-                    && attempts++ < maxAttempts) {
+                    && !drv.isTransactionInProgress() && attempts++ < maxAttempts) {
                     // Error 251 (NoSuchTransaction): connection had a poisoned server-side session.
                     // The connection was already closed by checkForError/readSingleAnswer.
                     // Get a fresh connection and retry.
@@ -311,13 +294,21 @@ public abstract class WriteMongoCommand<T extends MongoCommand> extends MongoCom
                         continue;
                     }
                     throw e;
-                } else if (e instanceof MorphiumDriverNetworkException && attempts++ < maxAttempts) {
-                    // Connection to the primary died mid-write (e.g. primary crash / broken pipe).
-                    // Retrying on the re-resolved primary gives at-least-once semantics, matching
-                    // MongoDB's retryWrites behavior. Without this, every in-flight write during
-                    // a failover is lost even though retriesOnNetworkError is configured.
+                } else {
+                    // #293: one classification, one table - the network branch above is gone.
+                    // NETWORK_SEND_FAILED (the request never fully reached the server) retries on
+                    // the re-resolved primary as before; REPLY_LOST (sent, no usable reply) must
+                    // NOT be re-sent blindly - phase 1 fails loudly instead (spec decision 5).
+                    ErrorClassification cls = ErrorClassifier.classify(e, null, e.getFailurePhase(),
+                            drv.isTransactionInProgress());
+                    if (cls.category() == ErrorCategory.REPLY_LOST) {
+                        throw new MorphiumWriteStateUnknownException(getCommandName(),
+                                getDb() + "." + getColl(), attempts + 1, e);
+                    }
+                    if (cls.category() != ErrorCategory.NETWORK_SEND_FAILED || attempts++ >= maxAttempts) {
+                        throw e;
+                    }
                     log.warn("Network error during write ({}) - re-resolving primary, retry {}/{}", e.getMessage(), attempts, maxAttempts);
-                    resentAfterNetworkError = true;
                     try {
                         drv.releaseConnection(getConnection());
                     } catch (Exception ignore) {
@@ -330,8 +321,6 @@ public abstract class WriteMongoCommand<T extends MongoCommand> extends MongoCom
                     }
                     setConnection(drv.getPrimaryConnection(null));
                     continue;
-                } else {
-                    throw e;
                 }
             }
         }
