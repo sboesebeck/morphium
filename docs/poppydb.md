@@ -191,7 +191,7 @@ max-bson-size = 16777216
 #replication-flow-control = true
 #replication-flow-control-high-water = 50
 #replication-flow-control-low-water = 25
-#replication-flow-control-max-wait = 10s
+#replication-flow-control-max-wait = 1s
 ```
 
 Load it explicitly, or drop it at one of the default search paths:
@@ -533,7 +533,7 @@ timeout.
 | `--replication-flow-control <true\|false>` | `true` | the switch (`--no-replication-flow-control` turns it off) |
 | `--replication-flow-control-high-water <percent>` | `50` | fill of the slowest replication-watch queue, as percent of `cursor-queue-budget`, at which braking starts |
 | `--replication-flow-control-low-water <percent>` | `25` | fill below which braking stops |
-| `--replication-flow-control-max-wait <duration>` | `10s` | longest a single write is held back (`500ms`, `10s`, `2m`) |
+| `--replication-flow-control-max-wait <duration>` | `1s` | longest a single write is held back (`500ms`, `1s`, `2m`); keep it below the client's `maxWaitTime` |
 
 How it works: the signal is the queued bytes of the replication watch cursors (the aggregates a
 secondary registers with the `poppyReplicationWatch` marker), relative to `cursor-queue-budget`;
@@ -544,7 +544,14 @@ parked write on the same connection waits with it, reads included, so read-after
 connection stays intact. Below low-water the gate opens and parked writes run in order. A write is
 never held longer than max-wait: after that it runs, and if the secondary still does not drain,
 the usual cursor kill applies - flow control delays the kill for a live secondary, it does not
-protect a dead one. Losing the primary role answers parked writes `NotWritablePrimary` (10107) so
+protect a dead one.
+
+**Keep `replication-flow-control-max-wait` below the client's `connectionSettings.maxWaitTime`**
+(default 2000 ms). The default is 1s, leaving room for the execution. A client whose `maxWaitTime`
+expires while its write is still parked gives up; since 7.0 a write whose reply is lost is not
+re-sent and ends in `MorphiumWriteStateUnknownException`. The server warns at startup when
+max-wait is 2000 ms or more. Processing time longer than the client's `maxWaitTime` has the same
+effect: the write may still execute on the server after the client has given up. Losing the primary role answers parked writes `NotWritablePrimary` (10107) so
 the driver retries on the new primary.
 
 What never brakes: client change streams. A hung client must not stall the database, so for

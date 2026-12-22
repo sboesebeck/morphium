@@ -12,7 +12,9 @@ package de.caluga.poppydb.netty;
  * @param enabled          the configured switch; off means the gate never engages
  * @param highWaterPercent fill level at which the gate engages (1..100, above low)
  * @param lowWaterPercent  fill level below which the gate releases (1..100, below high)
- * @param maxWaitMs        longest a single write is parked, in milliseconds (> 0)
+ * @param maxWaitMs        longest a single write is parked, in milliseconds (> 0); must stay
+ *                         below the client's maxWaitTime (default 2000 ms) or clients give up
+ *                         while the write is still parked
  */
 public record ReplicationFlowControlSettings(boolean enabled, int highWaterPercent, int lowWaterPercent, long maxWaitMs) {
 
@@ -32,8 +34,12 @@ public record ReplicationFlowControlSettings(boolean enabled, int highWaterPerce
         }
     }
 
-    /** The defaults decided for the feature: on, brake at 50 percent, release below 25, max-wait 10 s. */
+    /**
+     * The defaults decided for the feature: on, brake at 50 percent, release below 25, max-wait
+     * 1 s - below the client's default maxWaitTime of 2000 ms so a parked write is released
+     * before the client gives up (and would raise MorphiumWriteStateUnknownException).
+     */
     public static ReplicationFlowControlSettings defaults() {
-        return new ReplicationFlowControlSettings(true, 50, 25, 10_000);
+        return new ReplicationFlowControlSettings(true, 50, 25, 1_000);
     }
 }

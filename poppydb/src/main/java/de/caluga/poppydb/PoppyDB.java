@@ -470,6 +470,13 @@ public class PoppyDB {
         log.info("Starting PoppyDB on {}:{} (maxConnections={}, idleTimeout={}s)",
                 host, port, maxConnections, idleTimeoutSeconds);
 
+        de.caluga.poppydb.netty.ReplicationFlowControlSettings flowControl = cursorManager.replicationFlowControlSettings();
+        if (flowControl.enabled() && flowControl.maxWaitMs() >= 2000) {
+            log.warn("Replication flow control max-wait is {} ms - clients with the default maxWaitTime (2000 ms) "
+                    + "give up first and see MorphiumWriteStateUnknownException; keep max-wait below maxWaitTime",
+                    flowControl.maxWaitMs());
+        }
+
         // Configure event loop groups
         // Boss group handles incoming connections (can be tuned via system property)
         // Worker group handles I/O for established connections

@@ -126,9 +126,9 @@ public class ConfigPrintTest {
         assertThat(defaults).contains("replication-flow-control=true");
         assertThat(defaults).contains("replication-flow-control-high-water=50");
         assertThat(defaults).contains("replication-flow-control-low-water=25");
-        assertThat(defaults).contains("replication-flow-control-max-wait=10s");
+        assertThat(defaults).contains("replication-flow-control-max-wait=1s");
         assertThat(defaults).contains("# replication-flow-control resolved: on, brake at 50% of cursor-queue-budget, "
-            + "release below 25%, max-wait 10000 ms");
+            + "release below 25%, max-wait 1000 ms");
         assertThat(defaults).doesNotContain("has no reference size");
 
         // Without a per-cursor budget there is nothing to measure against - say so in the template.

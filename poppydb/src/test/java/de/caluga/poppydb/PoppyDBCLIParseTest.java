@@ -283,19 +283,19 @@ public class PoppyDBCLIParseTest {
     // --- replication flow control (brake writers while the slowest secondary is backed up) ---
 
     @Test
-    void replicationFlowControlDefaultsAreOnFiftyTwentyFiveTenSeconds() {
+    void replicationFlowControlDefaultsAreOnFiftyTwentyFiveOneSecond() {
         ServerOptions defaults = PoppyDBCLI.parse(new String[0], 0);
         assertThat(defaults.replicationFlowControl).isTrue();
         assertThat(defaults.replicationFlowControlHighWater).isEqualTo(50);
         assertThat(defaults.replicationFlowControlLowWater).isEqualTo(25);
-        assertThat(defaults.replicationFlowControlMaxWait).isEqualTo("10s");
+        assertThat(defaults.replicationFlowControlMaxWait).isEqualTo("1s");
         assertThat(defaults.sourceOf("replication-flow-control")).isEqualTo(ServerOptions.Source.DEFAULT);
 
         var settings = defaults.replicationFlowControlSettings();
         assertThat(settings.enabled()).isTrue();
         assertThat(settings.highWaterPercent()).isEqualTo(50);
         assertThat(settings.lowWaterPercent()).isEqualTo(25);
-        assertThat(settings.maxWaitMs()).isEqualTo(10_000L);
+        assertThat(settings.maxWaitMs()).isEqualTo(1_000L);
     }
 
     @Test

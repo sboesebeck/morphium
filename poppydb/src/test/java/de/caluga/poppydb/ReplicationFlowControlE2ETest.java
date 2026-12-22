@@ -173,7 +173,7 @@ public class ReplicationFlowControlE2ETest {
         // brake proves itself by killing the cursor.
         primary.setCursorQueueByteBudget(64 * 1024);
         primary.getCursorManagerForTest().setReplicationFlowControlSettings(
-                new ReplicationFlowControlSettings(true, 50, 25, 3_000));
+                ReplicationFlowControlSettings.defaults());
 
         Morphium writer = writerFor(port, DB);
         try {
@@ -229,8 +229,9 @@ public class ReplicationFlowControlE2ETest {
             assertTrue(poll(10_000, () -> (Long) gateSnapshot(primary).get("parkedWrites") >= 1L),
                     "the writer's write must actually be parked on the wire, not executed and killed");
 
-            // Give the parked write a real wait before the pause is released.
-            while (System.currentTimeMillis() - engageWallMs.get() < 2_000) {
+            // Give the parked write a real wait before the pause is released - below the
+            // 1 s default max-wait, so this exercises the brake and not the expiry override.
+            while (System.currentTimeMillis() - engageWallMs.get() < 600) {
                 Thread.sleep(50);
             }
 
@@ -280,7 +281,7 @@ public class ReplicationFlowControlE2ETest {
     }
 
     /**
-     * A secondary that NEVER drains: parked writes are released after max-wait (3s), and their
+     * A secondary that NEVER drains: parked writes are released after max-wait (1s default), and their
      * events re-fill the cursor until the existing per-cursor byte budget kills it - flow
      * control shifts the kill, it does not remove it for a truly dead secondary. The primary
      * stays writable throughout.
@@ -293,7 +294,7 @@ public class ReplicationFlowControlE2ETest {
         // a dozen parked writes expiring together at max-wait re-fill it past 12KB -> kill.
         primary.setCursorQueueByteBudget(12 * 1024);
         primary.getCursorManagerForTest().setReplicationFlowControlSettings(
-                new ReplicationFlowControlSettings(true, 50, 25, 3_000));
+                ReplicationFlowControlSettings.defaults());
 
         Morphium writer = writerFor(port, DB);
         List<Morphium> stampede = new ArrayList<>();
@@ -356,13 +357,13 @@ public class ReplicationFlowControlE2ETest {
             }
             pool.shutdown();
 
-            // Every stampede write completes by max-wait plus slack (they expire at 3s, or the
-            // removeWatchCursor at the kill releases the rest).
+            // Every stampede write completes by max-wait plus slack (they expire at the 1 s
+            // default, or the removeWatchCursor at the kill releases the rest).
             List<Long> stampedeDurations = new ArrayList<>();
             for (Future<Long> f : futures) {
                 stampedeDurations.add(f.get(10, TimeUnit.SECONDS));
             }
-            assertTrue(Collections.max(stampedeDurations) <= 7_000,
+            assertTrue(Collections.max(stampedeDurations) <= 3_000,
                     "every parked write must complete within max-wait plus slack (worst was "
                             + Collections.max(stampedeDurations) + " ms)");
 
@@ -400,6 +401,97 @@ public class ReplicationFlowControlE2ETest {
     }
 
     /**
+     * Default values on both sides: the server brakes with the 1 s default max-wait, the client
+     * keeps its default maxWaitTime of 2000 ms. A write parked for longer than its max-wait is
+     * released by the server and returns normally - it must never surface as
+     * MorphiumWriteStateUnknownException, because the server released it before the client's
+     * reply timeout expired.
+     */
+    @Test
+    public void defaultSettingsLetAParkedWriteReturnWithoutException() throws Exception {
+        int port = nextPort();
+        PoppyDB primary = startFlowControlPrimary(port);
+        primary.setCursorQueueByteBudget(64 * 1024);
+        // no setReplicationFlowControlSettings: default is on, 50/25, max-wait 1 s
+
+        Morphium writer = writerFor(port, DB);
+        assertEquals(2000, writer.getConfig().connectionSettings().getMaxWaitTime(),
+                "precondition: the client keeps its default maxWaitTime of 2000 ms");
+        try {
+            for (int i = 0; i < PRE_DOCS; i++) {
+                primary.getDriver().store(DB, COLL, List.of(Doc.of("_id", "pre-" + i, "v", i)), null);
+            }
+
+            local = new InMemoryDriver();
+            local.connect();
+            rm = new ReplicationManager(local, "localhost", port);
+            rm.setEventQueueByteBudget(4096);
+            rm.armTestPauseInShortcutForTest();
+            rm.start();
+
+            assertTrue(poll(10_000, () -> rm.getConsistencyShortcutAttemptsForTest() >= 1),
+                    "precondition: the sync thread must be parked inside the snapshot phase");
+            assertTrue(poll(10_000, () -> primaryWatchCursorCount(primary) >= 1),
+                    "precondition: the replication watch cursor must be established on the primary");
+            long generationBefore = rm.watchGeneration.get();
+
+            List<Long> writeDurationsMs = new CopyOnWriteArrayList<>();
+            AtomicReference<Throwable> writerFailure = new AtomicReference<>();
+            Thread writerThread = new Thread(() -> {
+                try {
+                    for (int i = 0; i < 60; i++) {
+                        long t0 = System.currentTimeMillis();
+                        writer.storeMap(COLL, Doc.of("_id", "default-burst-" + i, "payload", "x".repeat(1024)));
+                        writeDurationsMs.add(System.currentTimeMillis() - t0);
+                    }
+                } catch (Throwable t) {
+                    writerFailure.set(t);
+                }
+            }, "flowctl-default-burst");
+            writerThread.start();
+
+            assertTrue(poll(30_000, () -> Boolean.TRUE.equals(gateSnapshot(primary).get("engaged"))),
+                    "the gate must engage while the secondary's reader is blocked (got "
+                            + gateSnapshot(primary) + ")");
+            assertTrue(poll(10_000, () -> (Long) gateSnapshot(primary).get("parkedWrites") >= 1L),
+                    "a write must be parked by the default brake");
+
+            // Hold the pause past the 1 s default max-wait: the parked write is released by the
+            // server, executes, and the client must get its answer - not give up at 2 s.
+            Thread.sleep(1_300);
+            rm.releaseTestPauseInShortcutForTest();
+
+            writerThread.join(45_000);
+            assertFalse(writerThread.isAlive(), "the burst writer must finish once the gate opens");
+            if (writerFailure.get() != null) {
+                throw new AssertionError("the parked write failed with the default settings", writerFailure.get());
+            }
+            assertTrue(writeDurationsMs.size() == 60, "all 60 writes must have returned normally");
+            long maxLatencyMs = Collections.max(writeDurationsMs);
+            assertTrue(maxLatencyMs >= 500,
+                    "a write must have been parked and waited (slowest write: " + maxLatencyMs + " ms)");
+            assertTrue(maxLatencyMs < 2_000,
+                    "no write may exceed the client's 2000 ms maxWaitTime (slowest: " + maxLatencyMs + " ms)");
+
+            assertTrue(poll(60_000, () -> rm.isInitialSyncComplete()
+                    && local.count(DB, COLL, Doc.of(), null, null) == PRE_DOCS + 60),
+                    "the secondary must converge to every document (pre + burst), got "
+                            + local.count(DB, COLL, Doc.of(), null, null) + " of " + (PRE_DOCS + 60));
+            assertTrue(poll(20_000, () -> {
+                Map<String, Object> snapshot = gateSnapshot(primary);
+                return Boolean.FALSE.equals(snapshot.get("engaged"))
+                        && ((Long) snapshot.get("parkedWrites")) == 0L;
+            }), "the gate must open once the secondary has drained below low water");
+            assertEquals(1, primaryWatchCursorCount(primary),
+                    "with the 1 s default max-wait the replication cursor must still survive a slow secondary");
+            assertEquals(generationBefore, rm.watchGeneration.get(),
+                    "no kill and no re-registration at any point");
+        } finally {
+            writer.close();
+        }
+    }
+
+    /**
      * The regression switch: replication-flow-control=false restores today's behaviour - no
      * braking at all (engagements 0, nothing ever parked), the blocked reader's cursor is
      * killed by the byte budget as before, and the secondary still recovers via
@@ -411,7 +503,7 @@ public class ReplicationFlowControlE2ETest {
         PoppyDB primary = startFlowControlPrimary(port);
         primary.setCursorQueueByteBudget(64 * 1024);
         primary.getCursorManagerForTest().setReplicationFlowControlSettings(
-                new ReplicationFlowControlSettings(false, 50, 25, 3_000));
+                new ReplicationFlowControlSettings(false, 50, 25, 1_000));
 
         Morphium writer = writerFor(port, DB);
         try {

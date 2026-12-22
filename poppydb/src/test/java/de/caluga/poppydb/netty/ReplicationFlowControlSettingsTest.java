@@ -9,12 +9,12 @@ import org.junit.jupiter.api.Test;
 public class ReplicationFlowControlSettingsTest {
 
     @Test
-    void defaultsAreOnFiftyTwentyFiveTenSeconds() {
+    void defaultsAreOnFiftyTwentyFiveOneSecond() {
         ReplicationFlowControlSettings d = ReplicationFlowControlSettings.defaults();
         assertThat(d.enabled()).isTrue();
         assertThat(d.highWaterPercent()).isEqualTo(50);
         assertThat(d.lowWaterPercent()).isEqualTo(25);
-        assertThat(d.maxWaitMs()).isEqualTo(10_000L);
+        assertThat(d.maxWaitMs()).isEqualTo(1_000L);
     }
 
     @Test

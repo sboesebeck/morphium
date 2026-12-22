@@ -84,7 +84,7 @@ class ServerOptions {
     boolean replicationFlowControl = true;
     int replicationFlowControlHighWater = 50;
     int replicationFlowControlLowWater = 25;
-    String replicationFlowControlMaxWait = "10s";
+    String replicationFlowControlMaxWait = "1s";
 
     /** canonical config key (see ConfigLoader) -> origin of the effective value. */
     final Map<String, Source> sources = new LinkedHashMap<>();

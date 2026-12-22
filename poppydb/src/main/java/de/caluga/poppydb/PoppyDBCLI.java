@@ -821,8 +821,9 @@ public class PoppyDBCLI {
         System.out.println("  --replication-flow-control-high-water <percent>: Fill level of cursor-queue-budget at which braking");
         System.out.println("                               starts (default 50)");
         System.out.println("  --replication-flow-control-low-water <percent>: Fill level below which braking stops (default 25)");
-        System.out.println("  --replication-flow-control-max-wait <duration>: Longest a single write is held back, e.g. 10s, 500ms");
-        System.out.println("                               (default 10s); after that the write runs and the usual cursor kill applies");
+        System.out.println("  --replication-flow-control-max-wait <duration>: Longest a single write is held back, e.g. 1s, 500ms");
+        System.out.println("                               (default 1s, must stay below the client's maxWaitTime, default 2000ms);");
+        System.out.println("                               after that the write runs and the usual cursor kill applies");
         System.out.println("  --event-queue-budget <size>: Byte budget for a secondary's replication event queue (same size syntax as");
         System.out.println("                               --replay-buffer). Never drops events - the change-stream reader blocks until");
         System.out.println("                               the apply side frees budget (backpressure, like the queue's count capacity).");

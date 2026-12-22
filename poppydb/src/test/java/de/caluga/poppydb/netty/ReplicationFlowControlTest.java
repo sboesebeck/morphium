@@ -28,7 +28,9 @@ public class ReplicationFlowControlTest {
     private static final String MEMBER_A = "replica-a:27017";
     private static final String MEMBER_B = "replica-b:27017";
 
-    private final ReplicationFlowControlSettings settings = ReplicationFlowControlSettings.defaults();
+    // These tests pin the max-wait accounting in absolute clock values (10 s); keep that
+    // value explicitly instead of coupling them to the configurable default (1 s since #293).
+    private final ReplicationFlowControlSettings settings = new ReplicationFlowControlSettings(true, 50, 25, 10_000);
     private final AtomicLong budget = new AtomicLong(1000L);
     private final AtomicLong clock = new AtomicLong(0L);
     private final List<List<Object>> releasedBatches = new ArrayList<>();

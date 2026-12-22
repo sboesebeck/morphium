@@ -54,6 +54,9 @@ public class FlowControlParkingTest {
         drv.setServerMode(true);
         cursorManager = new WatchCursorManager();
         cursorManager.setCursorQueueByteBudget(BUDGET);
+        // The tests drive max-wait with absolute fake-clock values (10 s); pin it explicitly
+        // instead of coupling them to the configurable default (1 s since #293).
+        cursorManager.setReplicationFlowControlSettings(new ReplicationFlowControlSettings(true, 50, 25, 10_000));
         MessagingOptimizer optimizer = new MessagingOptimizer(drv);
         optimizer.setWatchCursorManager(cursorManager);
         // A current primary WITH a replication coordinator: the same guard postWrite uses.
