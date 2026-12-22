@@ -439,8 +439,9 @@ public class SingleMongoConnection implements MongoConnection {
     /**
      * Idle-connection probe on borrow: has the peer closed this socket while it sat in the pool?
      * An idle connection has no data to read, so a 1 ms read timeout means alive; EOF (-1), an
-     * unexpected byte or an IOException means dead or an unusable stream. Works on plain and TLS
-     * sockets (SSLSocket honors SO_TIMEOUT); the previous timeout is restored either way.
+     * unexpected byte or an IOException means dead or an unusable stream. Reads from the socket
+     * InputStream (for TLS the SSLSocket stream honors SO_TIMEOUT); the previous timeout is
+     * restored either way. The TLS path is not covered by an active TLS test server.
      */
     boolean looksClosed() {
         Socket sock = s;

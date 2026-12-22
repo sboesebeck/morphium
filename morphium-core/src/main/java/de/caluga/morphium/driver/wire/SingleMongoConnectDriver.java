@@ -161,9 +161,10 @@ public class SingleMongoConnectDriver extends DriverBase {
             if (con != null && con.isConnected()) {
                 if (System.currentTimeMillis() - lastUsed >= idleProbeAfterMs && con.looksClosed()) {
                     log.info("Idle connection to {} was closed by the peer - reconnecting", con.getConnectedTo());
+                    // closeCurrentConnection() closes the connection, whose close() calls
+                    // releaseConnection() and drops our claim. Do NOT release it again below -
+                    // another thread may own it by then and we would steal its claim.
                     closeCurrentConnection();
-                    // closing calls releaseConnection(), which drops the claim we just took
-                    connectionInUse.set(false);
                     continue;
                 }
                 lastUsed = System.currentTimeMillis();

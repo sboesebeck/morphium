@@ -2574,6 +2574,11 @@ public class PooledDriver extends DriverBase {
         return ret;
     }
 
+    /** Test hook: idle time after which borrowConnection probes a connection (no public setting). */
+    void setIdleProbeAfterMs(long ms) {
+        this.idleProbeAfterMs = ms;
+    }
+
     /**
      * Get detailed connection pool statistics for monitoring and debugging.
      * Helps detect counter drift (when borrowed_counter != borrowed_map_size).
@@ -2586,11 +2591,6 @@ public class PooledDriver extends DriverBase {
      *   - {host}.wait_counter: threads waiting for a connection
      *   - borrowed_map_total: total size of borrowedConnections map
      */
-    /** Test hook: idle time after which borrowConnection probes a connection (no public setting). */
-    void setIdleProbeAfterMs(long ms) {
-        this.idleProbeAfterMs = ms;
-    }
-
     public Map<String, Object> getConnectionPoolDetails() {
         Map<String, Object> ret = new HashMap<>();
         
