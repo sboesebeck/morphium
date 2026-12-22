@@ -31,6 +31,11 @@ import java.util.concurrent.atomic.AtomicInteger;
 import static de.caluga.morphium.driver.MorphiumDriver.DriverStatsKey.*;
 
 public class SingleMongoConnection implements MongoConnection {
+    /** Idle time after which a connection is probed before it is handed out again. */
+    static final long DEFAULT_IDLE_PROBE_AFTER_MS = 1000;
+    /** Short read timeout of the idle probe: no data within this window means alive. */
+    private static final int IDLE_PROBE_TIMEOUT_MS = 1;
+
     private volatile ReadPreference effectiveReadPreference;
 
     @Override
@@ -429,6 +434,40 @@ public class SingleMongoConnection implements MongoConnection {
     @Override
     public boolean isConnected() {
         return connected;
+    }
+
+    /**
+     * Idle-connection probe on borrow: has the peer closed this socket while it sat in the pool?
+     * An idle connection has no data to read, so a 1 ms read timeout means alive; EOF (-1), an
+     * unexpected byte or an IOException means dead or an unusable stream. Works on plain and TLS
+     * sockets (SSLSocket honors SO_TIMEOUT); the previous timeout is restored either way.
+     */
+    boolean looksClosed() {
+        Socket sock = s;
+        InputStream stream = in;
+        if (!connected || sock == null || stream == null) {
+            return true;
+        }
+        int previous;
+        try {
+            previous = sock.getSoTimeout();
+            sock.setSoTimeout(IDLE_PROBE_TIMEOUT_MS);
+        } catch (SocketException e) {
+            return true;
+        }
+        try {
+            stream.read(); // EOF or unsolicited data - either way not a clean idle connection
+            return true;
+        } catch (SocketTimeoutException alive) {
+            return false;
+        } catch (IOException e) {
+            return true;
+        } finally {
+            try {
+                sock.setSoTimeout(previous);
+            } catch (Exception ignored) {
+            }
+        }
     }
 
     public boolean isDataAvailable() {

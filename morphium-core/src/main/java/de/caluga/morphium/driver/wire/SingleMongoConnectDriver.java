@@ -80,6 +80,9 @@ public class SingleMongoConnectDriver extends DriverBase {
 
     private final Logger log = LoggerFactory.getLogger(SingleMongoConnectDriver.class);
     private volatile SingleMongoConnection connection;
+    /** Last time the connection was handed to a caller - the anchor of the idle probe. */
+    private volatile long lastUsed = 0;
+    private volatile long idleProbeAfterMs = SingleMongoConnection.DEFAULT_IDLE_PROBE_AFTER_MS;
     private ConnectionType connectionType = ConnectionType.PRIMARY;
     private int idleSleepTime = 20;
     // guards the single connection: borrowed by callers AND by the heartbeat.
@@ -156,6 +159,14 @@ public class SingleMongoConnectDriver extends DriverBase {
             SingleMongoConnection con = connection;
 
             if (con != null && con.isConnected()) {
+                if (System.currentTimeMillis() - lastUsed >= idleProbeAfterMs && con.looksClosed()) {
+                    log.info("Idle connection to {} was closed by the peer - reconnecting", con.getConnectedTo());
+                    closeCurrentConnection();
+                    // closing calls releaseConnection(), which drops the claim we just took
+                    connectionInUse.set(false);
+                    continue;
+                }
+                lastUsed = System.currentTimeMillis();
                 incStat(DriverStatsKey.CONNECTIONS_BORROWED);
                 return new ConnectionWrapper(con);
             }
@@ -176,6 +187,7 @@ public class SingleMongoConnectDriver extends DriverBase {
                 con = connection;
 
                 if (con != null && con.isConnected()) {
+                    lastUsed = System.currentTimeMillis();
                     incStat(DriverStatsKey.CONNECTIONS_BORROWED);
                     return new ConnectionWrapper(con);
                 }
@@ -209,6 +221,11 @@ public class SingleMongoConnectDriver extends DriverBase {
                 throw new MorphiumDriverException("could not get connection - not connected after " + getMaxWaitTime());
             }
         }
+    }
+
+    /** Test hook: idle time after which getConnection probes the single connection (no public setting). */
+    void setIdleProbeAfterMs(long ms) {
+        this.idleProbeAfterMs = ms;
     }
 
     public ConnectionType getConnectionType() {
@@ -445,6 +462,7 @@ public class SingleMongoConnectDriver extends DriverBase {
             }
         }
 
+        lastUsed = System.currentTimeMillis();
         startHeartbeat();
         incStat(DriverStatsKey.CONNECTIONS_IN_POOL);
         // log.info("Connected! "+connection.getConnectedTo()+" / "+getHostSeed().get(connectToIdx));

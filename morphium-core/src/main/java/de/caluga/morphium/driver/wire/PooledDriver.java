@@ -310,6 +310,8 @@ public class PooledDriver extends DriverBase {
     private final ReentrantLock waitCounterLock = new ReentrantLock();
     private final Condition waitCounterCondition = waitCounterLock.newCondition();
     private List<String> lastHostsFromHello = null;
+    /** Idle time after which a pooled connection is probed for a peer-side close before borrow. */
+    private volatile long idleProbeAfterMs = SingleMongoConnection.DEFAULT_IDLE_PROBE_AFTER_MS;
     /**
      * Some replica sets advertise members using hostnames that differ from the seed list
      * (e.g. short hostnames vs FQDNs). Keep a best-effort alias map from server-reported
@@ -1455,7 +1457,14 @@ public class PooledDriver extends DriverBase {
                     continue;
                 }
 
-                if (bc.getCon() == null || bc.getCon().getSourcePort() == 0 || !bc.getCon().isConnected()) {
+                boolean dead = bc.getCon() == null || bc.getCon().getSourcePort() == 0 || !bc.getCon().isConnected();
+                if (!dead && System.currentTimeMillis() - bc.getLastUsed() >= idleProbeAfterMs
+                        && bc.getCon().looksClosed()) {
+                    log.debug("Connection to {} was closed by the peer while idle - discarding from pool",
+                            bc.getCon().getConnectedTo());
+                    dead = true;
+                }
+                if (dead) {
                     stats.get(DriverStatsKey.ERRORS).incrementAndGet();
                     try {
                         if (bc.getCon() != null) {
@@ -1465,6 +1474,19 @@ public class PooledDriver extends DriverBase {
                     }
                     stats.get(DriverStatsKey.CONNECTIONS_CLOSED).incrementAndGet();
                     markStatsDirty();
+                    // Register this borrow as a waiter and wake the ConnectionWaiter: a queue
+                    // full of dead connections is emptied here, and without the signal the
+                    // replacement would only appear after the waiter's 1 s poll timeout.
+                    if (!needToDecrement && h.getWaitCounter() < getMaxConnectionsPerHost()) {
+                        h.incrementWaitCounter();
+                        needToDecrement = true;
+                    }
+                    waitCounterLock.lock();
+                    try {
+                        waitCounterCondition.signalAll();
+                    } finally {
+                        waitCounterLock.unlock();
+                    }
                     bc = null;
                     continue;
                 }
@@ -2564,6 +2586,11 @@ public class PooledDriver extends DriverBase {
      *   - {host}.wait_counter: threads waiting for a connection
      *   - borrowed_map_total: total size of borrowedConnections map
      */
+    /** Test hook: idle time after which borrowConnection probes a connection (no public setting). */
+    void setIdleProbeAfterMs(long ms) {
+        this.idleProbeAfterMs = ms;
+    }
+
     public Map<String, Object> getConnectionPoolDetails() {
         Map<String, Object> ret = new HashMap<>();
         

@@ -10,6 +10,7 @@ import java.net.ServerSocket;
 import java.net.Socket;
 import java.util.Date;
 import java.util.List;
+import java.util.Map;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.atomic.AtomicInteger;
 
@@ -55,6 +56,44 @@ public class SingleMongoConnectDriverLostReplyTest {
         }
     }
 
+    @Test
+    public void idleConnectionClosedByServerIsReplacedOnTheNextGetConnection() throws Exception {
+        try (LostReplyMongod server = new LostReplyMongod()) {
+            server.dropInsertReply = false;
+            SingleMongoConnectDriver drv = new SingleMongoConnectDriver();
+            drv.setHostSeed(List.of("127.0.0.1:" + server.getPort()));
+            drv.setConnectionTimeout(1000);
+            drv.setRetriesOnNetworkError(3);
+            drv.setSleepBetweenErrorRetries(10);
+            drv.setMaxWaitTime(2000);
+            // keep the heartbeat out of the test: only the borrow path may replace the connection
+            drv.setHeartbeatFrequency(3_600_000);
+            try {
+                drv.connect();
+                MongoConnection first = drv.getConnection();
+                drv.releaseConnection(first);
+                Thread.sleep(300); // let the initial heartbeat settle
+
+                Thread.sleep(1_200); // idle past the 1 s probe threshold
+                server.closeOpenConnections();
+
+                MongoConnection second = drv.getConnection();
+                InsertMongoCommand ins = new InsertMongoCommand(second);
+                ins.setDb("testdb").setColl("testcoll");
+                ins.setDocuments(List.of(Doc.of("value", 42)));
+                try {
+                    Map<String, Object> result = ins.execute();
+                    assertEquals(1.0, result.get("ok"));
+                } finally {
+                    ins.releaseConnection();
+                }
+                assertEquals(1, server.inserts.get(), "the insert reaches the server exactly once");
+            } finally {
+                drv.close();
+            }
+        }
+    }
+
     /** answers hello, swallows an insert by closing the socket without a reply */
     private static class LostReplyMongod implements AutoCloseable {
         private final ServerSocket serverSocket;
@@ -62,6 +101,7 @@ public class SingleMongoConnectDriverLostReplyTest {
         private final AtomicInteger msgId = new AtomicInteger(1000);
         final AtomicInteger inserts = new AtomicInteger();
         private volatile boolean running = true;
+        private volatile boolean dropInsertReply = true;
         private final int port;
 
         LostReplyMongod() throws Exception {
@@ -103,14 +143,15 @@ public class SingleMongoConnectDriverLostReplyTest {
                     }
                     if (request.getFirstDoc() != null && request.getFirstDoc().containsKey("insert")) {
                         inserts.incrementAndGet();
-                        s.close(); // the reply is lost
-                        return;
+                        if (dropInsertReply) {
+                            s.close(); // the reply is lost
+                            return;
+                        }
+                        sendReply(out, request, Doc.of("ok", 1.0, "n", 1));
+                        continue;
                     }
                     String hostPort = "localhost:" + port;
-                    OpMsg reply = new OpMsg();
-                    reply.setMessageId(msgId.incrementAndGet());
-                    reply.setResponseTo(request.getMessageId());
-                    reply.setFirstDoc(Doc.of(
+                    sendReply(out, request, Doc.of(
                             "ok", (Object) 1.0,
                             "isWritablePrimary", true,
                             "helloOk", true)
@@ -120,12 +161,30 @@ public class SingleMongoConnectDriverLostReplyTest {
                         .add("maxMessageSizeBytes", 48000000)
                         .add("maxWriteBatchSize", 100000)
                         .add("localTime", new Date()));
-                    out.write(reply.bytes());
-                    out.flush();
                 }
             } catch (Exception e) {
                 // connection dropped - fine
             }
+        }
+
+        private void sendReply(OutputStream out, OpMsg request, Map<String, Object> body) throws Exception {
+            OpMsg reply = new OpMsg();
+            reply.setMessageId(msgId.incrementAndGet());
+            reply.setResponseTo(request.getMessageId());
+            reply.setFirstDoc(body);
+            out.write(reply.bytes());
+            out.flush();
+        }
+
+        /** Closes every open client connection like a server restart or idle timeout. */
+        void closeOpenConnections() {
+            for (Socket s : clients) {
+                try {
+                    s.close();
+                } catch (Exception ignored) {
+                }
+            }
+            clients.clear();
         }
 
         @Override

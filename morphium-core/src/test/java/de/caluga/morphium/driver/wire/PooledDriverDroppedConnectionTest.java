@@ -11,6 +11,7 @@ import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
 import java.util.Map;
+import java.util.concurrent.atomic.AtomicInteger;
 
 import de.caluga.morphium.driver.Doc;
 import de.caluga.morphium.driver.MorphiumDriverException;
@@ -46,6 +47,8 @@ public class PooledDriverDroppedConnectionTest {
         private final List<Socket> open = Collections.synchronizedList(new ArrayList<>());
         private final Thread acceptor;
         private volatile boolean running = true;
+        final AtomicInteger inserts = new AtomicInteger();
+        private volatile boolean dropInsertWithoutReply;
 
         CannedBackend() throws IOException {
             listener = new ServerSocket(0);
@@ -83,6 +86,13 @@ public class PooledDriverDroppedConnectionTest {
 
                     OpMsg msg = (OpMsg) req;
                     Map<String, Object> doc = msg.getFirstDoc();
+                    if (doc.containsKey("insert")) {
+                        inserts.incrementAndGet();
+                        if (dropInsertWithoutReply) {
+                            s.close(); // received the insert, then the reply is lost
+                            return;
+                        }
+                    }
                     OpMsg resp = new OpMsg();
                     resp.setMessageId(msg.getMessageId() + 1000);
                     resp.setResponseTo(msg.getMessageId());
@@ -137,6 +147,11 @@ public class PooledDriverDroppedConnectionTest {
                 }
             }
             open.clear();
+        }
+
+        /** Drops the connection when an insert arrives, after counting it (lost reply). */
+        void dropInsertWithoutReply() {
+            dropInsertWithoutReply = true;
         }
 
         @Override
@@ -252,6 +267,60 @@ public class PooledDriverDroppedConnectionTest {
 
         assertThat(stats).as("a fresh connection must have been created to serve the command").isNotNull();
         assertThat(stats.get("ok")).isEqualTo(1.0);
+    }
+
+    /**
+     * A connection that sat idle in the pool and was closed by the server (its own idle timeout,
+     * a load balancer) must be detected before it is handed out: the write runs on a fresh
+     * connection and reaches the server exactly once instead of ending in a lost-reply
+     * MorphiumWriteStateUnknownException.
+     */
+    @Test
+    public void idleConnectionClosedByServerIsReplacedBeforeTheNextWrite() throws Exception {
+        connectDriver();
+        assertThat(drv.listDatabases()).containsExactly("test");
+
+        // let the connection sit idle past the 1 s probe threshold, then the server drops it
+        Thread.sleep(1_200);
+        backend.dropAllConnections();
+
+        InsertMongoCommand insert = new InsertMongoCommand(drv.getPrimaryConnection(null));
+        insert.setDb("test").setColl("coll").setDocuments(List.of(Doc.of("_id", 1, "val", "x")));
+        try {
+            Map<String, Object> result = insert.execute();
+            assertThat(result).as("the idle dead connection must be replaced, not used").isNotNull();
+            assertThat(result.get("ok")).isEqualTo(1.0);
+        } finally {
+            insert.releaseConnection();
+        }
+
+        assertThat(backend.inserts.get()).as("the insert reaches the server exactly once").isEqualTo(1);
+        String host = drv.normalizeHostKey("127.0.0.1:" + backend.port());
+        Map<String, Object> pool = drv.getConnectionPoolDetails();
+        assertThat(pool.get(host + ".wait_counter")).as("wait counter must be balanced after the refill").isEqualTo(0);
+        assertThat(pool.get(host + ".COUNTER_DRIFT")).isEqualTo(0);
+    }
+
+    /**
+     * Guard for the probe: it runs before sending, never after. A connection that dies after the
+     * insert reached the server leaves the outcome unknown - exactly one send, and the caller
+     * gets MorphiumWriteStateUnknownException (no silent resend).
+     */
+    @Test
+    public void connectionThatDiesAfterTheInsertThrowsWriteStateUnknownAndIsSentOnce() throws Exception {
+        connectDriver();
+        assertThat(drv.listDatabases()).containsExactly("test");
+        backend.dropInsertWithoutReply();
+
+        InsertMongoCommand insert = new InsertMongoCommand(drv.getPrimaryConnection(null));
+        insert.setDb("test").setColl("coll").setDocuments(List.of(Doc.of("_id", 1, "val", "x")));
+        try {
+            Throwable t = catchThrowable(insert::execute);
+            assertThat(t).isInstanceOf(de.caluga.morphium.driver.MorphiumWriteStateUnknownException.class);
+        } finally {
+            insert.releaseConnection();
+        }
+        assertThat(backend.inserts.get()).as("the write is not re-sent after the connection died").isEqualTo(1);
     }
 
     /**
