@@ -27,9 +27,14 @@ public class MongoWireProtocolDecoder extends ByteToMessageDecoder {
     private static final Logger log = LoggerFactory.getLogger(MongoWireProtocolDecoder.class);
     private static final int HEADER_SIZE = 16;
     private static final int MAX_MESSAGE_SIZE = 48 * 1024 * 1024; // 48MB max message
+    private boolean aborted;
 
     @Override
     protected void decode(ChannelHandlerContext ctx, ByteBuf in, List<Object> out) throws Exception {
+        if (aborted) {
+            in.skipBytes(in.readableBytes());
+            return;
+        }
         // Need at least the header to determine message size
         if (in.readableBytes() < HEADER_SIZE) {
             return;
@@ -45,7 +50,7 @@ public class MongoWireProtocolDecoder extends ByteToMessageDecoder {
         if (messageSize < HEADER_SIZE || messageSize > MAX_MESSAGE_SIZE) {
             log.error("Invalid message size: {} — closing connection (stream is corrupted)", messageSize);
             // Stream is corrupted beyond recovery — we don't know where the next message starts
-            ctx.close();
+            abandon(ctx, in);
             return;
         }
 
@@ -106,7 +111,9 @@ public class MongoWireProtocolDecoder extends ByteToMessageDecoder {
             // built on an untrusted stream.
             log.error("OP_MSG checksum mismatch (requestId={}, size={}): {} — closing connection",
                     requestId, messageSize, e.getMessage());
-            ctx.close();
+            // bytes still buffered behind the corrupt message belong to the same untrusted
+            // stream - do not decode them (the close is not immediate enough to stop the loop)
+            abandon(ctx, in);
         } catch (Exception e) {
             log.error("Failed to parse {} message (requestId={}, size={}): {} — rejecting",
                     code.name(), requestId, messageSize, e.getMessage());
@@ -124,6 +131,12 @@ public class MongoWireProtocolDecoder extends ByteToMessageDecoder {
                 ctx.writeAndFlush(err);
             }
         }
+    }
+
+    private void abandon(ChannelHandlerContext ctx, ByteBuf in) {
+        aborted = true;
+        in.skipBytes(in.readableBytes());
+        ctx.close();
     }
 
     @Override
