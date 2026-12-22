@@ -2799,7 +2799,7 @@ non-POSIX filesystems (Windows) the check is skipped.</p>
 </span><span id="__span-3-55"><a id="__codelineno-3-55" name="__codelineno-3-55" href="#__codelineno-3-55"></a><span class="c1">#replication-flow-control = true</span>
 </span><span id="__span-3-56"><a id="__codelineno-3-56" name="__codelineno-3-56" href="#__codelineno-3-56"></a><span class="c1">#replication-flow-control-high-water = 50</span>
 </span><span id="__span-3-57"><a id="__codelineno-3-57" name="__codelineno-3-57" href="#__codelineno-3-57"></a><span class="c1">#replication-flow-control-low-water = 25</span>
-</span><span id="__span-3-58"><a id="__codelineno-3-58" name="__codelineno-3-58" href="#__codelineno-3-58"></a><span class="c1">#replication-flow-control-max-wait = 10s</span>
+</span><span id="__span-3-58"><a id="__codelineno-3-58" name="__codelineno-3-58" href="#__codelineno-3-58"></a><span class="c1">#replication-flow-control-max-wait = 1s</span>
 </span></code></pre></div>
 <p>Load it explicitly, or drop it at one of the default search paths:</p>
 <div class="language-bash highlight"><pre><span></span><code><span id="__span-4-1"><a id="__codelineno-4-1" name="__codelineno-4-1" href="#__codelineno-4-1"></a>java<span class="w"> </span>-jar<span class="w"> </span>poppydb-cli.jar<span class="w"> </span>--cfg<span class="w"> </span>/etc/poppydb/config
@@ -3367,8 +3367,8 @@ timeout.</p>
 </tr>
 <tr>
 <td><code>--replication-flow-control-max-wait &lt;duration&gt;</code></td>
-<td><code>10s</code></td>
-<td>longest a single write is held back (<code>500ms</code>, <code>10s</code>, <code>2m</code>)</td>
+<td><code>1s</code></td>
+<td>longest a single write is held back (<code>500ms</code>, <code>1s</code>, <code>2m</code>); keep it below the client's <code>maxWaitTime</code></td>
 </tr>
 </tbody>
 </table>
@@ -3381,7 +3381,13 @@ parked write on the same connection waits with it, reads included, so read-after
 connection stays intact. Below low-water the gate opens and parked writes run in order. A write is
 never held longer than max-wait: after that it runs, and if the secondary still does not drain,
 the usual cursor kill applies - flow control delays the kill for a live secondary, it does not
-protect a dead one. Losing the primary role answers parked writes <code>NotWritablePrimary</code> (10107) so
+protect a dead one.</p>
+<p><strong>Keep <code>replication-flow-control-max-wait</code> below the client's <code>connectionSettings.maxWaitTime</code></strong>
+(default 2000 ms). The default is 1s, leaving room for the execution. A client whose <code>maxWaitTime</code>
+expires while its write is still parked gives up; since 7.0 a write whose reply is lost is not
+re-sent and ends in <code>MorphiumWriteStateUnknownException</code>. The server warns at startup when
+max-wait is 2000 ms or more. Processing time longer than the client's <code>maxWaitTime</code> has the same
+effect: the write may still execute on the server after the client has given up. Losing the primary role answers parked writes <code>NotWritablePrimary</code> (10107) so
 the driver retries on the new primary.</p>
 <p>What never brakes: client change streams. A hung client must not stall the database, so for
 client cursors it stays at budget, kill, replay buffer and <code>ChangeStreamHistoryLost</code>, the oplog

@@ -2778,9 +2778,9 @@ Every item names what changed, how to find the code that is affected, and what t
 </tr>
 <tr>
 <td>12</td>
-<td>A write whose reply is lost raises <code>MorphiumWriteStateUnknownException</code>; retries follow the error phase</td>
-<td>you retry a write after a network error, or set <code>retryReads</code>/<code>retryWrites</code> to false</td>
-<td>reconcile or make the write idempotent, set the flags to false for single attempts</td>
+<td>A write whose reply is lost raises <code>MorphiumWriteStateUnknownException</code>; retries follow the error phase; slower server replies, PoppyDB flow control and idle dead connections count here too</td>
+<td>you retry a write after a network error or timeout, wait on the server longer than <code>maxWaitTime</code>, run PoppyDB flow control, or set <code>retryReads</code>/<code>retryWrites</code> to false</td>
+<td>reconcile or make the write idempotent; keep <code>replication-flow-control-max-wait</code> below the client's <code>maxWaitTime</code>; set the flags to false for single attempts</td>
 </tr>
 </tbody>
 </table>
@@ -2913,8 +2913,18 @@ are now read by the driver: <code>false</code> means one attempt, the error goes
 <li><strong>251 outside a transaction</strong> is retried on a fresh connection (poisoned session), inside a transaction it propagates to the transaction layer like 112.</li>
 <li><strong>The writer no longer repeats a failed task.</strong> A <code>MorphiumDriverException</code> or a <code>VersionMismatchException</code> is reported once, everything else is wrapped in a
   <code>RuntimeException</code>; retrying a network error is the driver's job.</li>
+<li><strong>A write that takes longer on the server than the client's <code>connectionSettings.maxWaitTime</code></strong> (default 2000 ms) ends the same way: the client times out waiting
+  for the reply and throws <code>MorphiumWriteStateUnknownException</code>; the server may still execute it. That is not a retry, it is the same unknown state as a lost
+  connection.</li>
+<li><strong>PoppyDB replication flow control</strong> parks writes while the slowest secondary lags. Its <code>replication-flow-control-max-wait</code> default dropped from <code>10s</code> to <code>1s</code>
+  so a parked write is released and answered <strong>before</strong> the client's default <code>maxWaitTime</code> (2000 ms) expires. <strong>Keep <code>replication-flow-control-max-wait</code> below
+  <code>maxWaitTime</code></strong>; with a value at or above 2000 ms PoppyDB warns at startup and clients with the default configuration see <code>MorphiumWriteStateUnknownException</code>.</li>
+<li><strong>Idle pooled connections that the server closed</strong> (restart, idle timeout, load balancer) are now detected before they are handed out (<code>PooledDriver</code> and
+  <code>SingleMongoConnectDriver</code>): the connection is discarded and a fresh one is used, so the write is sent once and succeeds. If the connection dies <em>after</em> the
+  request was sent, nothing changes: one send, and <code>MorphiumWriteStateUnknownException</code>.</li>
 </ul>
-<p><strong>Find it:</strong> <code>catch (MorphiumDriverException</code> around writes that followed a timeout, and configurations that set <code>retryReads</code>/<code>retryWrites</code>.</p>
+<p><strong>Find it:</strong> <code>catch (MorphiumDriverException</code> around writes that followed a timeout, and configurations that set <code>retryReads</code>/<code>retryWrites</code> or
+<code>replication-flow-control-max-wait</code>.</p>
 <h2 id="what-does-not-change">What does not change<a class="headerlink" href="#what-does-not-change" title="Permanent link">&para;</a></h2>
 <ul>
 <li>The storage format, apart from what the update paths write for <code>java.time</code> and <code>BigDecimal</code> (items 5, 9): enums by <strong>name</strong> (ordinal only as opt-in: <code>@Enumerated(ORDINAL)</code> or <code>enum-type</code>), <code>_id</code>, <code>class_name</code>, the names of the stored fields.</li>
