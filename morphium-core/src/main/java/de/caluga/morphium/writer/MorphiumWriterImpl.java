@@ -16,7 +16,6 @@ import java.util.concurrent.Executors;
 import java.util.concurrent.LinkedBlockingQueue;
 import java.util.concurrent.ThreadPoolExecutor;
 import java.util.concurrent.TimeUnit;
-import java.util.concurrent.locks.LockSupport;
 import java.util.stream.Collectors;
 
 import org.bson.types.ObjectId;
@@ -400,10 +399,6 @@ public class MorphiumWriterImpl implements MorphiumWriter, ShutdownListener {
                             }
                         }
                     } catch (Exception e) {
-                        if (callback != null) {
-                            callback.onOperationError(AsyncOperationType.WRITE, null, System.currentTimeMillis() - allStart, e.getMessage(), e, null);
-                        }
-
                         if (e instanceof RuntimeException) {
                             throw (RuntimeException) e;
                         }
@@ -1358,73 +1353,35 @@ public class MorphiumWriterImpl implements MorphiumWriter, ShutdownListener {
             return null;
         }
         if (callback == null) {
-            var retries = 0;
-
-            while (true) {
-                // Check again before each retry
-                if (morphium == null || morphium.getConfig() == null || morphium.getDriver() == null) {
-                    logger.debug("Aborting operation - morphium is closed");
-                    return null;
-                }
-                try {
-                    r.run();
-                    break;
-                } catch (Exception e) {
-                    if (e instanceof VersionMismatchException) {
-                        throw (VersionMismatchException) e;
-                    }
-                    // Duplicate key and other non-transient driver errors should not be retried.
-                    // Since PR #114 MorphiumDriverException extends RuntimeException,
-                    // so this single check covers both direct throws and wrapped causes.
-                    if (e instanceof MorphiumDriverException) {
-                        throw (MorphiumDriverException) e;
-                    }
-                    retries++;
-
-                    if (morphium != null && morphium.getConfig() != null && morphium.getDriver() != null && retries < morphium.getConfig().connectionSettings().getRetriesOnNetworkError()) {
-                        //log.error("Error executing... retrying");
-                        // Utils.pause(morphium.getConfig().getSleepBetweenNetworkErrorRetries());
-                        LockSupport.parkNanos(TimeUnit.MILLISECONDS.toNanos(morphium.getConfig().connectionSettings().getSleepBetweenNetworkErrorRetries()));
-                    } else {
-                        throw new RuntimeException(e);
-                    }
-                }
+            if (morphium == null || morphium.getConfig() == null || morphium.getDriver() == null) {
+                logger.debug("Aborting operation - morphium is closed");
+                return null;
+            }
+            // No retry here: network errors are retried by the driver, everything
+            // else (duplicate key, optimistic lock conflict, mapping errors) is a
+            // real outcome and repeating it only multiplies writes and callbacks.
+            try {
+                r.run();
+            } catch (VersionMismatchException e) {
+                throw e;
+            } catch (MorphiumDriverException e) {
+                throw e;
+            } catch (Exception e) {
+                throw new RuntimeException(e);
             }
 
             return r.getReturnObject();
         } else {
             r.setCallback(callback);
             Runnable retryRunnable = ()-> {
-                var retries = 0;
-
-                while (true) {
-                    // Check before each retry in async operation
-                    if (morphium == null || morphium.getConfig() == null || morphium.getDriver() == null) {
-                        logger.debug("Aborting async operation - morphium is closed");
-                        return;
-                    }
-                    try {
-                        r.run();
-                        break;
-                    } catch (Exception e) {
-                        if (e instanceof VersionMismatchException) {
-                            callback.onOperationError(AsyncOperationType.WRITE, null, 0, e.getMessage(), e, null);
-                            break;
-                        }
-                        retries++;
-
-                        if (morphium.getConfig() != null && morphium.getDriver() != null && retries < morphium.getConfig().connectionSettings().getRetriesOnNetworkError()) {
-                            if (morphium.getConfig().connectionSettings() != null) {
-                                LockSupport.parkNanos(TimeUnit.MILLISECONDS.toNanos(morphium.getConfig().connectionSettings().getSleepBetweenNetworkErrorRetries()));
-                            } else {
-                                LockSupport.parkNanos(TimeUnit.MILLISECONDS.toNanos(100)); // Default 100ms
-                            }
-                            // Utils.pause(morphium.getConfig().connectionSettings().getRetriesOnNetworkError());
-                        } else {
-                            callback.onOperationError(AsyncOperationType.WRITE, null, 0, e.getMessage(), e, null);
-                            break; // Exit loop after reporting error
-                        }
-                    }
+                if (morphium == null || morphium.getConfig() == null || morphium.getDriver() == null) {
+                    logger.debug("Aborting async operation - morphium is closed");
+                    return;
+                }
+                try {
+                    r.run();
+                } catch (Exception e) {
+                    callback.onOperationError(AsyncOperationType.WRITE, null, 0, e.getMessage(), e, null);
                 }
             };
             int tries = 0;
