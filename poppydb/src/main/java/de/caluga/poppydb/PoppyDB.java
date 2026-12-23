@@ -1686,6 +1686,16 @@ public class PoppyDB {
         }
         try {
             List<Map<String, Object>> users = driver.find("admin", "system.users", Doc.of(), null, null, 0, 0);
+            List<Map<String, Object>> storedRoleDocs = driver.find("admin", "system.roles",
+                    Doc.of(), null, null, 0, 0);
+            java.util.Set<String> storedRoleKeys = new java.util.HashSet<>();
+            for (Map<String, Object> roleDoc : storedRoleDocs) {
+                String roleName = roleDoc.get("role") instanceof String s ? s : null;
+                String roleDb = roleDoc.get("db") instanceof String s ? s : "admin";
+                if (roleName != null) {
+                    storedRoleKeys.add(roleDb + "\u0000" + roleName);
+                }
+            }
             List<String> ineffective = new ArrayList<>();
             List<String> unknownRoles = new ArrayList<>();
             for (Map<String, Object> doc : users) {
@@ -1693,7 +1703,9 @@ public class PoppyDB {
                 String db = doc.get("db") instanceof String s && !s.isEmpty() ? s : "admin";
                 Object roles = doc.get("roles");
                 List<Grant> grants = Grant.fromStored(roles, db);
-                if (!CommandAuthorizer.hasEffectiveRole(grants)) {
+                de.caluga.poppydb.auth.ResolvedRights rights =
+                        roleLookup.resolveRights(new de.caluga.poppydb.auth.AuthenticatedUser(db, name));
+                if (!CommandAuthorizer.hasEffectiveRole(rights.grants()) && !rights.hasPrivileges()) {
                     ineffective.add(name + "@" + db);
                 }
                 if (roles instanceof List<?> list) {
@@ -1701,7 +1713,8 @@ public class PoppyDB {
                         String roleName = r instanceof String s ? s
                                 : r instanceof Map<?, ?> m && m.get("role") instanceof String s ? s : null;
                         String roleDb = r instanceof Map<?, ?> m && m.get("db") instanceof String s ? s : db;
-                        if (roleName != null && de.caluga.poppydb.auth.BuiltInRole.byName(roleName).isEmpty()) {
+                        if (roleName != null && de.caluga.poppydb.auth.BuiltInRole.byName(roleName).isEmpty()
+                                && !storedRoleKeys.contains(roleDb + "\u0000" + roleName)) {
                             unknownRoles.add(roleName + "@" + roleDb + " (" + name + "@" + db + ")");
                         }
                     }
@@ -1838,6 +1851,12 @@ public class PoppyDB {
         }
 
         List<String> failures = new ArrayList<>();
+        for (de.caluga.poppydb.config.CustomRoleSpec role : spec.customRoles()) {
+            String failure = applyBootstrapCustomRole(role);
+            if (failure != null) {
+                failures.add(failure);
+            }
+        }
         for (UserSpec user : spec.users()) {
             String failure = applyBootstrapUser(user);
             if (failure != null) {
@@ -1846,16 +1865,47 @@ public class PoppyDB {
         }
         if (!failures.isEmpty()) {
             throw new ConfigException("users file bootstrap apply failed for " + failures.size() + " of "
-                + spec.users().size() + " entries: " + String.join("; ", failures));
+                + (spec.users().size() + spec.customRoles().size()) + " entries: " + String.join("; ", failures));
         }
 
         if (spec.version() != null) {
             writeAppliedUsersFileVersion(spec.version());
-            log.info("users file applied: {} users upserted, appliedVersion now {}",
-                spec.users().size(), spec.version());
+            log.info("users file applied: {} custom roles and {} users upserted, appliedVersion now {}",
+                spec.customRoles().size(), spec.users().size(), spec.version());
         } else {
-            log.info("users file applied: {} users upserted (unversioned file - no version gate)",
-                spec.users().size());
+            log.info("users file applied: {} custom roles and {} users upserted (unversioned file - no version gate)",
+                spec.customRoles().size(), spec.users().size());
+        }
+    }
+
+    private String applyBootstrapCustomRole(de.caluga.poppydb.config.CustomRoleSpec role) {
+        String who = role.role() + "@" + role.db();
+        try {
+            Map<String, Object> create = new LinkedHashMap<>();
+            create.put("createRole", role.role());
+            create.put("privileges", role.privileges());
+            create.put("roles", role.roles());
+            Map<String, Object> result = runRawCommand(role.db(), create);
+            if (isOk(result)) {
+                log.info("users file: created custom role {}", who);
+                return null;
+            }
+            if (Integer.valueOf(51002).equals(result.get("code"))) {
+                Map<String, Object> update = new LinkedHashMap<>();
+                update.put("updateRole", role.role());
+                update.put("privileges", role.privileges());
+                update.put("roles", role.roles());
+                Map<String, Object> updResult = runRawCommand(role.db(), update);
+                if (isOk(updResult)) {
+                    log.info("users file: updated existing custom role {}", who);
+                    return null;
+                }
+                return who + ": updateRole failed: " + errmsgOf(updResult);
+            }
+            return who + ": createRole failed: " + errmsgOf(result);
+        } catch (Exception e) {
+            log.error("users file: apply failed for custom role {}", who, e);
+            return who + ": " + e.toString();
         }
     }
 

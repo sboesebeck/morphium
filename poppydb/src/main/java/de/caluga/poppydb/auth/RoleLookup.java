@@ -35,6 +35,7 @@ public class RoleLookup {
     private final BooleanSupplier initialSyncActive;
     private final LongSupplier clockMs;
     private final ConcurrentHashMap<AuthenticatedUser, Entry> cache = new ConcurrentHashMap<>();
+    private final ConcurrentHashMap<String, Entry> roleCache = new ConcurrentHashMap<>();
 
     public RoleLookup(InMemoryDriver driver, BooleanSupplier initialSyncActive, LongSupplier clockMs) {
         this.driver = driver;
@@ -57,9 +58,60 @@ public class RoleLookup {
         return doc == null ? null : doc.get("roles");
     }
 
+    /** The stored role document ({@code _id}, role, db, privileges, roles), or null if absent. */
+    public Map<String, Object> roleDocument(String db, String role) {
+        if (db == null || role == null) {
+            return null;
+        }
+        String key = db + "\u0000" + role;
+        long now = clockMs.getAsLong();
+        Entry cached = roleCache.get(key);
+        if (cached != null && now - cached.readAtMs() < CACHE_TTL_MS) {
+            return cached.document();
+        }
+        if (cached != null && initialSyncActive.getAsBoolean()) {
+            return cached.document();
+        }
+        Map<String, Object> doc = readRole(db, role);
+        if (doc == null && cached != null && initialSyncActive.getAsBoolean()) {
+            return cached.document();
+        }
+        Entry fresh = new Entry(doc, now);
+        if (roleCache.size() >= MAX_ENTRIES && !roleCache.containsKey(key)) {
+            roleCache.clear();
+        }
+        roleCache.put(key, fresh);
+        return doc;
+    }
+
+    /** Resolves the user's built-in grants and custom privileges through the role cache. */
+    public ResolvedRights resolveRights(AuthenticatedUser user) {
+        Map<String, Object> doc = lookup(user).document();
+        if (doc == null) {
+            return ResolvedRights.empty();
+        }
+        List<Grant> direct = Grant.fromStored(doc.get("roles"), user.db());
+        return ResolvedRights.resolve(direct, this::roleDocument);
+    }
+
     /** Test hook: entries currently in the cache. */
     int cachedUsers() {
         return cache.size();
+    }
+
+    private Map<String, Object> readRole(String db, String role) {
+        try {
+            List<Map<String, Object>> docs = driver.find("admin", "system.roles",
+                    Doc.of("_id", de.caluga.morphium.driver.inmem.auth.RoleDocuments.roleId(db, role)),
+                    null, null, 0, 1);
+            if (docs == null || docs.isEmpty()) {
+                return null;
+            }
+            return docs.get(0);
+        } catch (Exception e) {
+            log.warn("could not read role {}@{}: {}", role, db, e.getMessage());
+            return null;
+        }
     }
 
     private Entry lookup(AuthenticatedUser user) {

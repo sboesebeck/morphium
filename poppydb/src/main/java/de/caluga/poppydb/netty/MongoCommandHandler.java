@@ -22,6 +22,7 @@ import de.caluga.poppydb.auth.AuthenticatedUser;
 import de.caluga.poppydb.auth.BuiltInRole;
 import de.caluga.poppydb.auth.CommandAuthorizer;
 import de.caluga.poppydb.auth.Grant;
+import de.caluga.poppydb.auth.ResolvedRights;
 import de.caluga.poppydb.auth.RoleLookup;
 import de.caluga.poppydb.election.*;
 import de.caluga.poppydb.messaging.MessagingCollectionInfo;
@@ -85,7 +86,8 @@ public class MongoCommandHandler extends ChannelInboundHandlerAdapter {
     private static final Set<String> WRITE_COMMANDS = Set.of(
             "insert", "update", "delete", "findandmodify",
             "createindexes", "create", "drop", "dropindexes", "dropdatabase", "bulkwrite",
-            "createuser", "updateuser", "dropuser"
+            "createuser", "updateuser", "dropuser",
+            "createrole", "updaterole", "droprole", "grantrolestouser", "revokerolesfromuser"
     );
 
     // Control-plane / handshake / session / election commands that are handled with their
@@ -488,19 +490,34 @@ public class MongoCommandHandler extends ChannelInboundHandlerAdapter {
         return owner != null && owner.equals(caller);
     }
 
-    /** Current grants of a user from the per-server lookup. */
-    private List<Grant> currentGrants(AuthenticatedUser user) {
+    /** Current resolved rights of a user from the per-server lookup. */
+    private ResolvedRights currentRights(AuthenticatedUser user) {
         if (user == null) {
-            return List.of();
+            return ResolvedRights.empty();
         }
         RoleLookup lookup = roleLookup;
-        Object stored = lookup == null ? null : lookup.storedRoles(user);
-        return Grant.fromStored(stored, user.db());
+        return lookup == null ? ResolvedRights.empty() : lookup.resolveRights(user);
+    }
+
+    /** Current grants of a user (built-in grants, custom roles inherited included). */
+    private List<Grant> currentGrants(AuthenticatedUser user) {
+        return currentRights(user).grants();
+    }
+
+    private CommandAuthorizer.RoleCatalog roleCatalog() {
+        RoleLookup lookup = roleLookup;
+        return lookup == null ? CommandAuthorizer.RoleCatalog.NONE : lookup::roleDocument;
     }
 
     private static boolean isUserCommand(String lower) {
         return "createuser".equals(lower) || "updateuser".equals(lower)
                 || "dropuser".equals(lower) || "usersinfo".equals(lower);
+    }
+
+    private static boolean isRoleCommand(String lower) {
+        return "createrole".equals(lower) || "updaterole".equals(lower)
+                || "droprole".equals(lower) || "rolesinfo".equals(lower)
+                || "grantrolestouser".equals(lower) || "revokerolesfromuser".equals(lower);
     }
 
     /** Database names are part of a user's _id; these characters would make users ambiguous. */
@@ -539,22 +556,41 @@ public class MongoCommandHandler extends ChannelInboundHandlerAdapter {
         }
     }
 
-    private static String unknownRoleName(Object rolesRaw) {
+    private String unknownRoleName(Object rolesRaw, String defaultDb) {
         if (!(rolesRaw instanceof List<?> list)) {
             return null;
         }
+        RoleLookup lookup = roleLookup;
         for (Object entry : list) {
             String name = null;
+            String roleDb = defaultDb;
             if (entry instanceof String s) {
                 name = s;
-            } else if (entry instanceof Map<?, ?> m && m.get("role") instanceof String s) {
-                name = s;
+            } else if (entry instanceof Map<?, ?> m) {
+                if (m.get("role") instanceof String s) {
+                    name = s;
+                }
+                if (m.get("db") instanceof String ds && !ds.isEmpty()) {
+                    roleDb = ds;
+                }
             }
-            if (name != null && !name.isBlank() && BuiltInRole.byName(name).isEmpty()) {
+            if (name != null && !name.isBlank() && BuiltInRole.byName(name).isEmpty()
+                    && (lookup == null || lookup.roleDocument(roleDb, name) == null)) {
                 return name;
             }
         }
         return null;
+    }
+
+    private boolean isKnownRole(String db, String role) {
+        if (role == null || role.isBlank()) {
+            return false;
+        }
+        if (BuiltInRole.byName(role).isPresent()) {
+            return true;
+        }
+        RoleLookup lookup = roleLookup;
+        return lookup != null && lookup.roleDocument(db, role) != null;
     }
 
     private boolean mayModifyExistingUser(String db, String targetName) {
@@ -612,12 +648,74 @@ public class MongoCommandHandler extends ChannelInboundHandlerAdapter {
      * was answered here and must not be dispatched. Runs on every redispatch, so a command
      * released from flow-control parking is judged with the roles valid at that moment.
      */
+    private boolean invalidRoleOrDbNames(String lower, String cmd, Map<String, Object> doc) {
+        if (!isUserCommand(lower) && !isRoleCommand(lower)) {
+            return false;
+        }
+        if (("createuser".equals(lower) || "updateuser".equals(lower) || "dropuser".equals(lower)
+                || "usersinfo".equals(lower)) && !isValidUserDb(doc.get("$db"))) {
+            return true;
+        }
+        if (!isValidUserDb(doc.get("$db"))) {
+            return true;
+        }
+        if ("createrole".equals(lower) || "updaterole".equals(lower) || "droprole".equals(lower)) {
+            Object role = doc.get(cmd);
+            if (!(role instanceof String s) || !isValidUserDb(s)) {
+                return true;
+            }
+        }
+        Object rolesRaw = doc.get("roles");
+        if (rolesRaw instanceof List<?> list) {
+            for (Object entry : list) {
+                if (entry instanceof String s) {
+                    if (!isValidUserDb(s)) {
+                        return true;
+                    }
+                } else if (entry instanceof Map<?, ?> m) {
+                    if (m.containsKey("role") && (!(m.get("role") instanceof String s) || !isValidUserDb(s))) {
+                        return true;
+                    }
+                    if (m.containsKey("db") && (!(m.get("db") instanceof String ds) || !isValidUserDb(ds))) {
+                        return true;
+                    }
+                } else {
+                    return true;
+                }
+            }
+        }
+        if ("rolesinfo".equals(lower)) {
+            Object arg = doc.get(cmd);
+            List<?> entries = arg instanceof List<?> l ? l : List.of(arg == null ? 1 : arg);
+            for (Object entry : entries) {
+                if (entry instanceof String s && !isValidUserDb(s)) {
+                    return true;
+                }
+                if (entry instanceof Map<?, ?> m) {
+                    if (m.containsKey("role") && (!(m.get("role") instanceof String s) || !isValidUserDb(s))) {
+                        return true;
+                    }
+                    if (m.containsKey("db") && (!(m.get("db") instanceof String ds) || !isValidUserDb(ds))) {
+                        return true;
+                    }
+                }
+            }
+        }
+        return false;
+    }
+
     private boolean enforceAuthorization(ChannelHandlerContext ctx, Map<String, Object> doc,
                                          String cmd, int requestId) {
         String lower = cmd.toLowerCase(Locale.ROOT);
-        if (("saslstart".equals(lower) || isUserCommand(lower)) && !isValidUserDb(doc.get("$db"))) {
+        if (("saslstart".equals(lower) || isUserCommand(lower) || isRoleCommand(lower))
+                && !isValidUserDb(doc.get("$db"))) {
             sendResponse(ctx, requestId, Doc.of("ok", 0.0, "code", 2, "codeName", "BadValue",
                     "errmsg", "Invalid database name"));
+            return true;
+        }
+        if (invalidRoleOrDbNames(lower, cmd, doc)) {
+            sendResponse(ctx, requestId, Doc.of("ok", 0.0, "code", 2, "codeName", "BadValue",
+                    "errmsg", "Invalid database or role name"));
             return true;
         }
         if (!authRequired || !authorizationEnabled) {
@@ -628,8 +726,10 @@ public class MongoCommandHandler extends ChannelInboundHandlerAdapter {
             return false; // the login gate handles this command
         }
         boolean clusterIdentity = isClusterIdentity(user);
-        List<Grant> grants = currentGrants(user);
+        ResolvedRights rights = currentRights(user);
+        List<Grant> grants = rights.grants();
         String db = doc.get("$db") instanceof String s ? s : "admin";
+        CommandAuthorizer.RoleCatalog catalog = roleCatalog();
 
         if (UNSUPPORTED_COMMANDS.containsKey(lower)) {
             // answered with 115 after this gate; a caller without cluster rights must not learn
@@ -641,12 +741,17 @@ public class MongoCommandHandler extends ChannelInboundHandlerAdapter {
             return false;
         }
 
-        if ("createuser".equals(lower) || "updateuser".equals(lower)) {
-            if (!clusterIdentity && !CommandAuthorizer.hasUserAdmin(grants, db)) {
-                sendResponse(ctx, requestId, deny(doc, cmd, db));
-                return true;
-            }
-            String unknown = unknownRoleName(doc.get("roles"));
+        boolean mayCheckRoleNames = clusterIdentity
+                || CommandAuthorizer.hasUserAdmin(grants, db)
+                || rights.grantsAction("createUser", db, "")
+                || rights.grantsAction("changePassword", db, "")
+                || rights.grantsAction("grantRole", db, "")
+                || rights.grantsAction("createRole", db, "")
+                || rights.grantsAction("dropRole", db, "");
+        if (mayCheckRoleNames && ("createuser".equals(lower) || "updateuser".equals(lower)
+                || "grantrolestouser".equals(lower) || "createrole".equals(lower)
+                || "updaterole".equals(lower))) {
+            String unknown = unknownRoleName(doc.get("roles"), db);
             if (unknown != null) {
                 sendResponse(ctx, requestId, Doc.of("ok", 0.0, "code", 31, "codeName", "RoleNotFound",
                         "errmsg", "Could not find role: " + unknown));
@@ -654,8 +759,8 @@ public class MongoCommandHandler extends ChannelInboundHandlerAdapter {
             }
         }
 
-        CommandAuthorizer.Verdict verdict = authorizer.decide(cmd, doc, grants, clusterIdentity, user,
-                knownCommands());
+        CommandAuthorizer.Verdict verdict = authorizer.decide(cmd, doc, grants, rights, clusterIdentity,
+                user, knownCommands(), catalog);
         if (verdict == CommandAuthorizer.Verdict.UNKNOWN_COMMAND) {
             sendResponse(ctx, requestId, Doc.of("ok", 0.0, "code", 59, "codeName", "CommandNotFound",
                     "errmsg", "no such command: '" + cmd + "'"));
@@ -667,12 +772,38 @@ public class MongoCommandHandler extends ChannelInboundHandlerAdapter {
         }
 
         // createUser too: if the root user is missing, whoever creates it anew is the cluster identity
-        if (("createuser".equals(lower) || "updateuser".equals(lower) || "dropuser".equals(lower))
+        if (("createuser".equals(lower) || "updateuser".equals(lower) || "dropuser".equals(lower)
+                || "grantrolestouser".equals(lower) || "revokerolesfromuser".equals(lower))
                 && !clusterIdentity && !CommandAuthorizer.isRoot(grants)) {
             String target = doc.get(cmd) instanceof String s ? s : null;
             if (target != null && !mayModifyExistingUser(db, target)) {
                 sendResponse(ctx, requestId, deny(doc, cmd, db));
                 return true;
+            }
+        }
+
+        if (!clusterIdentity && ("createrole".equals(lower) || "updaterole".equals(lower)
+                || "droprole".equals(lower))) {
+            if ("createrole".equals(lower)) {
+                if (!authorizer.mayHandOutDefinition(grants, db, doc.get("privileges"), doc.get("roles"),
+                        catalog)) {
+                    sendResponse(ctx, requestId, deny(doc, cmd, db));
+                    return true;
+                }
+            } else {
+                String role = doc.get(cmd) instanceof String s ? s : null;
+                RoleLookup lookup = roleLookup;
+                boolean exists = lookup != null && role != null && lookup.roleDocument(db, role) != null;
+                if (exists && !authorizer.mayHandOutStoredRole(grants, db, role, catalog)) {
+                    sendResponse(ctx, requestId, deny(doc, cmd, db));
+                    return true;
+                }
+                if ("updaterole".equals(lower)
+                        && !authorizer.mayHandOutDefinition(grants, db, doc.get("privileges"),
+                        doc.get("roles"), catalog)) {
+                    sendResponse(ctx, requestId, deny(doc, cmd, db));
+                    return true;
+                }
             }
         }
         return false;
@@ -707,27 +838,21 @@ public class MongoCommandHandler extends ChannelInboundHandlerAdapter {
         if (registration == null) {
             return true; // not a change stream opened through this handler
         }
-        return authorizer.decide("aggregate", registration, currentGrants(caller), false, caller,
-                knownCommands()) == CommandAuthorizer.Verdict.ALLOWED;
+        ResolvedRights rights = currentRights(caller);
+        return authorizer.decide("aggregate", registration, rights.grants(), rights, false, caller,
+                knownCommands(), roleCatalog()) == CommandAuthorizer.Verdict.ALLOWED;
     }
 
-    /** The user's stored roles as a client sees them: a plain role name means the user's db. */
+    /** The user's roles as a client sees them, inherited roles included. */
     private List<Map<String, Object>> roleDocs(AuthenticatedUser user) {
         List<Map<String, Object>> out = new ArrayList<>();
-        RoleLookup lookup = roleLookup;
-        Object stored = lookup == null ? null : lookup.storedRoles(user);
-
-        if (!(stored instanceof List<?> list)) {
-            return out;
-        }
-        for (Object r : list) {
-            if (r instanceof Map<?, ?> m) {
-                if (m.get("role") instanceof String role) {
-                    Object db = m.get("db");
-                    out.add(Doc.of("role", role, "db", db instanceof String ? db : user.db()));
-                }
-            } else if (r instanceof String role) {
-                out.add(Doc.of("role", role, "db", user.db()));
+        java.util.Set<String> seen = new java.util.HashSet<>();
+        for (Grant grant : currentRights(user).grants()) {
+            if (grant == null || grant.role() == null || grant.db() == null) {
+                continue;
+            }
+            if (seen.add(grant.db() + "\u0000" + grant.role())) {
+                out.add(Doc.of("role", grant.role(), "db", grant.db()));
             }
         }
         return out;

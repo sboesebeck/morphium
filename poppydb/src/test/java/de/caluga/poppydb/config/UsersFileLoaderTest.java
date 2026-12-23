@@ -230,16 +230,17 @@ class UsersFileLoaderTest {
     }
 
     @Test
-    void unknownRoleIsRejectedAtStartup(@TempDir Path dir) throws IOException {
+    void unknownRoleIsWarnedAtStartupAndFailsWhenApplied(@TempDir Path dir) throws IOException {
+        // #506 package D: a role that is neither built-in nor in customRoles may still exist on
+        // the server; the loader warns, and the apply step fails that entry with RoleNotFound.
         Path file = writeUsersFile(dir, "users.json", """
                 [ { "user": "app", "db": "mydb", "pwd": "%s",
                     "roles": [ { "role": "noSuchRole", "db": "mydb" } ] } ]
                 """.formatted(SECRET_PWD));
 
-        assertThatThrownBy(() -> UsersFileLoader.load(file.toString()))
-                .isInstanceOf(ConfigException.class)
-                .hasMessageContaining("noSuchRole")
-                .hasMessageNotContaining(SECRET_PWD);
+        UsersFileSpec spec = UsersFileLoader.load(file.toString());
+        assertThat(spec.warnings()).anySatisfy(w -> assertThat(w)
+                .contains("noSuchRole").doesNotContain(SECRET_PWD));
     }
 
     @Test

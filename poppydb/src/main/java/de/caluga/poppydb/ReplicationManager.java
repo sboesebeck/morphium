@@ -1104,7 +1104,8 @@ public class ReplicationManager {
      */
     static boolean isReplicated(String db, String collection) {
         if ("admin".equals(db)) {
-            return "system.users".equals(collection) || "system.version".equals(collection);
+            return "system.users".equals(collection) || "system.roles".equals(collection)
+                    || "system.version".equals(collection);
         }
         if ("local".equals(db) || "config".equals(db)) {
             return false;
@@ -2562,6 +2563,10 @@ public class ReplicationManager {
         // guarded call at all, so without this nothing would have stopped it.
         assertStillCurrentApplier("pre-sync drop of admin.system.users");
         localDriver.drop("admin", "system.users", null);
+
+        // admin.system.roles replicates too (custom roles, #506 package D): same clearing reason.
+        assertStillCurrentApplier("pre-sync drop of admin.system.roles");
+        localDriver.drop("admin", "system.roles", null);
 
         // admin.system.version DOES replicate too (the users-file version-gate meta doc), and is
         // subject to the exact same staleness risk as admin.system.users above: without this

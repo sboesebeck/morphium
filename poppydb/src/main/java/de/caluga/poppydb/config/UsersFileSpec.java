@@ -12,5 +12,10 @@ import java.util.List;
  * (collected warnings, surfaced by the caller) and {@link ConfigException} (fatal, thrown
  * directly). Dumb data holder, no behavior.
  */
-public record UsersFileSpec(Long version, List<UserSpec> users, List<String> warnings) {
+public record UsersFileSpec(Long version, List<UserSpec> users, List<CustomRoleSpec> customRoles,
+                            List<String> warnings) {
+
+    public UsersFileSpec(Long version, List<UserSpec> users, List<String> warnings) {
+        this(version, users, List.of(), warnings);
+    }
 }

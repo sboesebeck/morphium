@@ -56,8 +56,9 @@ import java.util.Set;
 public final class UsersFileLoader {
     private static final Logger log = LoggerFactory.getLogger(UsersFileLoader.class);
 
-    private static final Set<String> TOP_LEVEL_KEYS = Set.of("version", "users");
+    private static final Set<String> TOP_LEVEL_KEYS = Set.of("version", "users", "customRoles");
     private static final Set<String> ENTRY_KEYS = Set.of("user", "db", "pwd", "roles", "mechanisms");
+    private static final Set<String> ROLE_ENTRY_KEYS = Set.of("role", "db", "privileges", "roles");
     private static final String DEFAULT_DB = "admin";
 
     private UsersFileLoader() {
@@ -115,15 +116,16 @@ public final class UsersFileLoader {
 
     private static UsersFileSpec parseTopLevel(Path path, Object parsed, List<String> warnings) {
         if (parsed instanceof List<?> bareArray) {
-            return new UsersFileSpec(null, parseUsers(path, bareArray), warnings);
+            return new UsersFileSpec(null, parseUsers(path, bareArray, Set.of(), warnings), List.of(), warnings);
         }
         if (parsed instanceof Map<?, ?> obj) {
             for (Object keyObj : obj.keySet()) {
                 String key = String.valueOf(keyObj);
                 if (!TOP_LEVEL_KEYS.contains(key)) {
                     throw new ConfigException(String.format(
-                            "Users file %s: unknown top-level field '%s' - only 'version' and 'users' are "
-                            + "allowed (use a bare JSON array instead for an unversioned file)", path, key));
+                            "Users file %s: unknown top-level field '%s' - only 'version', 'users' and "
+                            + "'customRoles' are allowed (use a bare JSON array instead for an unversioned file)",
+                            path, key));
                 }
             }
             if (!obj.containsKey("version")) {
@@ -138,16 +140,104 @@ public final class UsersFileLoader {
 
             long version = parseVersion(path, obj.get("version"));
 
+            List<CustomRoleSpec> customRoles = List.of();
+            if (obj.containsKey("customRoles")) {
+                Object rolesRaw = obj.get("customRoles");
+                if (!(rolesRaw instanceof List<?> list)) {
+                    throw new ConfigException(String.format(
+                            "Users file %s: 'customRoles' must be a JSON array, got: %s", path, describe(rolesRaw)));
+                }
+                customRoles = parseCustomRoles(path, list);
+            }
+            Set<String> fileRoleKeys = new HashSet<>();
+            for (CustomRoleSpec role : customRoles) {
+                fileRoleKeys.add(role.db() + "." + role.role());
+            }
+            for (CustomRoleSpec role : customRoles) {
+                warnUnknownInheritedRoles(path, role, fileRoleKeys, warnings);
+            }
+
             Object usersRaw = obj.get("users");
             if (!(usersRaw instanceof List<?> list)) {
                 throw new ConfigException(String.format(
                         "Users file %s: 'users' must be a JSON array, got: %s", path, describe(usersRaw)));
             }
-            return new UsersFileSpec(version, parseUsers(path, list), warnings);
+            return new UsersFileSpec(version, parseUsers(path, list, fileRoleKeys, warnings), customRoles, warnings);
         }
         throw new ConfigException(String.format(
                 "Users file %s: top-level JSON value must be either an array of users or an object with "
-                + "'version' and 'users' fields, got: %s", path, describe(parsed)));
+                + "'version', 'users' and optional 'customRoles' fields, got: %s", path, describe(parsed)));
+    }
+
+    private static List<CustomRoleSpec> parseCustomRoles(Path path, List<?> rawList) {
+        List<CustomRoleSpec> result = new ArrayList<>();
+        Set<String> seen = new HashSet<>();
+        for (int i = 0; i < rawList.size(); i++) {
+            Object raw = rawList.get(i);
+            if (!(raw instanceof Map<?, ?> entry)) {
+                throw new ConfigException(String.format(
+                        "Users file %s: customRoles entry #%d must be a JSON object", path, i));
+            }
+            for (Object keyObj : entry.keySet()) {
+                String key = String.valueOf(keyObj);
+                if (!ROLE_ENTRY_KEYS.contains(key)) {
+                    throw new ConfigException(String.format(
+                            "Users file %s: customRoles entry #%d has unknown field '%s'", path, i, key));
+                }
+            }
+            String role = requireNonEmptyString(path, i, entry, "role");
+            String db = optionalNonEmptyString(path, i, entry, "db", DEFAULT_DB);
+            requireValidDbName(path, i, "field 'db'", db);
+            if (BuiltInRole.byName(role).isPresent()) {
+                throw new ConfigException(String.format(
+                        "Users file %s: customRoles entry #%d uses the built-in role name '%s'", path, i, role));
+            }
+            requireValidDbName(path, i, "field 'role'", role);
+            List<Object> privileges = optionalList(path, i, entry, "privileges");
+            List<Object> roles = optionalList(path, i, entry, "roles");
+            Map<String, Object> cmd = new java.util.LinkedHashMap<>();
+            cmd.put("privileges", privileges);
+            cmd.put("roles", roles);
+            String err = de.caluga.morphium.driver.inmem.auth.RoleDocuments
+                    .validateRoleDefinition(db, role, cmd, true);
+            if (err != null) {
+                throw new ConfigException(String.format(
+                        "Users file %s: customRoles entry #%d (%s@%s): %s", path, i, role, db, err));
+            }
+            if (!seen.add(db + "." + role)) {
+                throw new ConfigException(String.format(
+                        "Users file %s: duplicate customRoles entry for '%s@%s'", path, role, db));
+            }
+            result.add(new CustomRoleSpec(role, db, privileges, roles));
+        }
+        return result;
+    }
+
+    private static void warnUnknownInheritedRoles(Path path, CustomRoleSpec role, Set<String> fileRoleKeys,
+                                                  List<String> warnings) {
+        for (Object entry : role.roles()) {
+            String name = null;
+            String db = role.db();
+            if (entry instanceof String s) {
+                name = s;
+            } else if (entry instanceof Map<?, ?> map) {
+                if (map.get("role") instanceof String s) {
+                    name = s;
+                }
+                if (map.get("db") instanceof String ds && !ds.isEmpty()) {
+                    db = ds;
+                }
+            }
+            if (name == null) {
+                continue;
+            }
+            if (BuiltInRole.byName(name).isEmpty() && !fileRoleKeys.contains(db + "." + name)) {
+                warnings.add(String.format(
+                        "Users file %s: customRoles entry %s@%s names role '%s@%s' that is not built-in "
+                        + "and not defined in customRoles; it must exist on the server when the file is applied",
+                        path, role.role(), role.db(), name, db));
+            }
+        }
     }
 
     private static long parseVersion(Path path, Object raw) {
@@ -164,10 +254,11 @@ public final class UsersFileLoader {
 
     // ---- entries ---------------------------------------------------------------------------------
 
-    private static List<UserSpec> parseUsers(Path path, List<?> rawList) {
+    private static List<UserSpec> parseUsers(Path path, List<?> rawList, Set<String> fileRoleKeys,
+                                             List<String> warnings) {
         List<UserSpec> result = new ArrayList<>();
         for (int i = 0; i < rawList.size(); i++) {
-            result.add(parseEntry(path, i, rawList.get(i)));
+            result.add(parseEntry(path, i, rawList.get(i), fileRoleKeys, warnings));
         }
         checkNoDuplicateUsers(path, result);
         return result;
@@ -192,7 +283,8 @@ public final class UsersFileLoader {
         }
     }
 
-    private static UserSpec parseEntry(Path path, int index, Object raw) {
+    private static UserSpec parseEntry(Path path, int index, Object raw, Set<String> fileRoleKeys,
+                                       List<String> warnings) {
         if (!(raw instanceof Map<?, ?> entry)) {
             throw new ConfigException(String.format(
                     "Users file %s: entry #%d must be a JSON object, got: %s", path, index, describe(raw)));
@@ -210,13 +302,14 @@ public final class UsersFileLoader {
         String db = optionalNonEmptyString(path, index, entry, "db", DEFAULT_DB);
         requireValidDbName(path, index, "field 'db'", db);
         List<Object> roles = optionalList(path, index, entry, "roles");
-        validateRoles(path, index, db, roles);
+        validateRoles(path, index, db, roles, fileRoleKeys, warnings);
         List<String> mechanisms = optionalStringList(path, index, entry, "mechanisms");
 
         return new UserSpec(user, db, pwd, roles, mechanisms);
     }
 
-    private static void validateRoles(Path path, int index, String defaultDb, List<Object> roles) {
+    private static void validateRoles(Path path, int index, String defaultDb, List<Object> roles,
+                                      Set<String> fileRoleKeys, List<String> warnings) {
         for (int i = 0; i < roles.size(); i++) {
             Object entry = roles.get(i);
             String roleName;
@@ -247,11 +340,14 @@ public final class UsersFileLoader {
                 throw new ConfigException(String.format(
                         "Users file %s: entry #%d role #%d must not be empty", path, index, i));
             }
-            if (BuiltInRole.byName(roleName).isEmpty()) {
-                throw new ConfigException(String.format(
-                        "Users file %s: entry #%d names unknown role '%s@%s'", path, index, roleName, roleDb));
-            }
             requireValidDbName(path, index, "role #" + i + " db", roleDb);
+            if (BuiltInRole.byName(roleName).isEmpty()
+                    && !fileRoleKeys.contains(roleDb + "." + roleName)) {
+                warnings.add(String.format(
+                        "Users file %s: entry #%d names role '%s@%s' that is neither built-in nor defined "
+                        + "in customRoles; it must exist on the server when the file is applied",
+                        path, index, roleName, roleDb));
+            }
         }
     }
 

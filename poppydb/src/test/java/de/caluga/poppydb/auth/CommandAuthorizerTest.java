@@ -173,8 +173,8 @@ public class CommandAuthorizerTest {
 
     @Test
     void documentedButUnsupportedCommandsAreDenied() {
-        assertThat(decide("createRole", doc("createRole", "x", "admin"), grants("root", "admin")))
-                .isEqualTo(CommandAuthorizer.Verdict.DENIED);
+        // createRole/updateRole/dropRole/rolesInfo/grant/revokeRolesFromUser are implemented by
+        // #506 package D; authenticate (X.509) is still deliberately refused.
         assertThat(decide("authenticate", doc("authenticate", "x", "$external"), grants("root", "admin")))
                 .isEqualTo(CommandAuthorizer.Verdict.DENIED);
     }
