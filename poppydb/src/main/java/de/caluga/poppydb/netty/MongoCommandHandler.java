@@ -601,12 +601,20 @@ public class MongoCommandHandler extends ChannelInboundHandlerAdapter {
         if (lookup == null) {
             return true;
         }
-        Map<String, Object> doc = lookup.userDocument(new AuthenticatedUser(db, targetName));
+        AuthenticatedUser target = new AuthenticatedUser(db, targetName);
+        Map<String, Object> doc = lookup.userDocument(target);
         if (doc == null) {
             return true;
         }
+        ResolvedRights rights = lookup.resolveRights(target);
         for (Grant grant : Grant.fromStored(doc.get("roles"), db)) {
             if (grant.db() != null && ("admin".equals(grant.db()) || !db.equals(grant.db()))) {
+                return false;
+            }
+        }
+        for (ResolvedRights.CustomPrivilege p : rights.privileges()) {
+            if (p.anyResource() || p.cluster() || p.db() == null || p.db().isEmpty()
+                    || "admin".equals(p.db()) || !db.equals(p.db())) {
                 return false;
             }
         }
@@ -816,8 +824,10 @@ public class MongoCommandHandler extends ChannelInboundHandlerAdapter {
         AuthenticatedUser caller = authenticatedUser;
         boolean includeAll = !authRequired || !authorizationEnabled;
         if (!includeAll && caller != null) {
+            ResolvedRights rights = currentRights(caller);
             includeAll = isClusterIdentity(caller)
-                    || CommandAuthorizer.hasClusterMonitor(currentGrants(caller));
+                    || CommandAuthorizer.hasClusterMonitor(rights.grants())
+                    || rights.grantsAction("inprog", null, null);
         }
         return opRegistry.snapshot(caller, includeAll || caller == null);
     }
@@ -1125,13 +1135,17 @@ public class MongoCommandHandler extends ChannelInboundHandlerAdapter {
             case "listDatabases": {
                 List<Map<String, Object>> dbList = new ArrayList<>();
                 AuthenticatedUser caller = authenticatedUser;
-                List<Grant> callerGrants = caller == null ? List.of() : currentGrants(caller);
+                ResolvedRights callerRights = caller == null ? ResolvedRights.empty() : currentRights(caller);
+                List<Grant> callerGrants = callerRights.grants();
                 boolean allDatabases = !authRequired || !authorizationEnabled
                         || isClusterIdentity(caller)
                         || CommandAuthorizer.hasClusterMonitor(callerGrants)
-                        || CommandAuthorizer.hasClusterAdmin(callerGrants);
+                        || CommandAuthorizer.hasClusterAdmin(callerGrants)
+                        || callerRights.grantsAction("listDatabases", null, null);
                 for (String dbName : driver.listDatabases()) {
-                    if (allDatabases || CommandAuthorizer.hasDbRead(callerGrants, dbName)) {
+                    if (allDatabases || CommandAuthorizer.hasDbRead(callerGrants, dbName)
+                            || callerRights.hasAnyOnDb(dbName, "find", "listCollections", "listIndexes",
+                            "collStats", "dbStats", "dbHash", "changeStream")) {
                         dbList.add(Doc.of("name", dbName, "sizeOnDisk", 0, "empty", false));
                     }
                 }

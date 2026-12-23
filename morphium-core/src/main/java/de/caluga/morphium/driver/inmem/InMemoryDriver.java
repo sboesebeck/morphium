@@ -3340,6 +3340,9 @@ public class InMemoryDriver implements MorphiumDriver, MongoConnection {
         if (!(rawName instanceof String role) || role.isEmpty()) {
             return errorResult(2, "BadValue", "createRole requires a non-empty role name");
         }
+        if (de.caluga.morphium.driver.inmem.auth.RoleActions.isBuiltInRole(role)) {
+            return errorResult(51002, "Location51002", "Role \"" + role + "@" + db + "\" already exists");
+        }
         String validation = de.caluga.morphium.driver.inmem.auth.RoleDocuments
                 .validateRoleDefinition(db, role, cmdMap, true);
         if (validation != null) {
@@ -4035,7 +4038,71 @@ public class InMemoryDriver implements MorphiumDriver, MongoConnection {
         out.put("inheritedRoles", new ArrayList<>());
         out.put("inheritedPrivileges", new ArrayList<>());
         if (showPrivileges) {
-            out.put("privileges", new ArrayList<>());
+            out.put("privileges", builtinPrivileges(role, db));
+        }
+        return out;
+    }
+
+    private List<Map<String, Object>> builtinPrivileges(String role, String db) {
+        List<String> read = List.of("find", "listCollections", "listIndexes", "collStats", "dbStats", "dbHash", "changeStream");
+        List<String> write = List.of("insert", "update", "remove", "createCollection", "dropCollection", "createIndex", "dropIndex");
+        List<String> dbAdmin = List.of("dbStats", "collStats", "listCollections", "listIndexes", "createIndex", "dropIndex", "dropCollection", "dropDatabase", "validate");
+        List<String> userAdmin = List.of("createUser", "dropUser", "viewUser", "changePassword", "changeCustomData", "createRole", "dropRole", "viewRole", "grantRole", "revokeRole");
+        List<String> clusterMon = List.of("serverStatus", "hostInfo", "listDatabases", "replSetGetStatus", "replSetGetConfig", "inprog", "getLog", "getParameter");
+        List<String> clusterAdm = new ArrayList<>(clusterMon);
+        clusterAdm.addAll(List.of("shutdown", "killop", "setParameter", "replSetStateChange"));
+        List<Map<String, Object>> out = new ArrayList<>();
+        switch (role) {
+            case "read":
+                out.add(Doc.of("resource", Doc.of("db", db, "collection", ""), "actions", read));
+                break;
+            case "readWrite": {
+                List<String> all = new ArrayList<>(read);
+                all.addAll(write);
+                out.add(Doc.of("resource", Doc.of("db", db, "collection", ""), "actions", all));
+                break;
+            }
+            case "dbAdmin":
+                out.add(Doc.of("resource", Doc.of("db", db, "collection", ""), "actions", dbAdmin));
+                break;
+            case "userAdmin":
+                out.add(Doc.of("resource", Doc.of("db", db, "collection", ""), "actions", userAdmin));
+                break;
+            case "dbOwner": {
+                List<String> all = new ArrayList<>(read);
+                all.addAll(write);
+                all.addAll(dbAdmin);
+                all.addAll(userAdmin);
+                out.add(Doc.of("resource", Doc.of("db", db, "collection", ""), "actions", all));
+                break;
+            }
+            case "readAnyDatabase":
+                out.add(Doc.of("resource", Doc.of("anyResource", true), "actions", read));
+                break;
+            case "readWriteAnyDatabase": {
+                List<String> all = new ArrayList<>(read);
+                all.addAll(write);
+                out.add(Doc.of("resource", Doc.of("anyResource", true), "actions", all));
+                break;
+            }
+            case "dbAdminAnyDatabase":
+                out.add(Doc.of("resource", Doc.of("anyResource", true), "actions", dbAdmin));
+                break;
+            case "userAdminAnyDatabase":
+                out.add(Doc.of("resource", Doc.of("anyResource", true), "actions", userAdmin));
+                break;
+            case "clusterMonitor":
+                out.add(Doc.of("resource", Doc.of("cluster", true), "actions", clusterMon));
+                break;
+            case "clusterAdmin":
+                out.add(Doc.of("resource", Doc.of("cluster", true), "actions", clusterAdm));
+                break;
+            case "root":
+                out.add(Doc.of("resource", Doc.of("anyResource", true),
+                        "actions", new ArrayList<>(de.caluga.morphium.driver.inmem.auth.RoleActions.ALL_ACTIONS)));
+                break;
+            default:
+                break;
         }
         return out;
     }

@@ -76,6 +76,26 @@ public final class ResolvedRights {
         return false;
     }
 
+    /** True if any custom privilege with one of the actions touches the database (any collection). */
+    public boolean hasAnyOnDb(String db, String... actions) {
+        for (CustomPrivilege p : privileges) {
+            boolean actionMatches = false;
+            for (String action : actions) {
+                if (p.actions().contains(action)) {
+                    actionMatches = true;
+                    break;
+                }
+            }
+            if (!actionMatches) {
+                continue;
+            }
+            if (p.anyResource() || p.db() == null || p.db().isEmpty() || db.equals(p.db())) {
+                return true;
+            }
+        }
+        return false;
+    }
+
     /** Resolves direct grants plus custom roles read through the supplied lookup. Pure. */
     public static ResolvedRights resolve(List<Grant> directGrants,
                                          BiFunction<String, String, Map<String, Object>> roleLookup) {
