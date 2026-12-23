@@ -446,4 +446,53 @@ public class CustomRoleAuthorizationTest {
                 "roles", List.of(), "$db", "db1")).get("ok")).isEqualTo(1.0);
         assertThat(send(ch, Doc.of("find", "c", "filter", Doc.of(), "$db", "db2")).get("ok")).isEqualTo(1.0);
     }
+
+    /** An upsert creates documents: update alone must not be enough, however the update is sent. */
+    @Test
+    public void anUpsertNeedsInsertToo() throws Exception {
+        drv.store("db1", "a", new java.util.ArrayList<>(List.of(Doc.of("_id", 1, "v", 1))), null);
+        createRole("db1", "updater", List.of(Doc.of("resource", Doc.of("db", "db1", "collection", "a"),
+                "actions", List.of("update"))), List.of());
+        createUser("db1", "u", "pw", List.of(Map.of("role", "updater", "db", "db1")));
+        EmbeddedChannel u = login(handler("root"), "u", "db1", "pw");
+
+        Map<String, Object> plain = Doc.of("q", Doc.of("_id", 1), "u", Doc.of("$set", Doc.of("v", 2)));
+        Map<String, Object> upsert = Doc.of("q", Doc.of("_id", 9), "u", Doc.of("$set", Doc.of("v", 2)), "upsert", true);
+        assertThat(send(u, Doc.of("update", "a", "updates", List.of(plain), "$db", "db1")).get("ok")).isEqualTo(1.0);
+        assertThat(code(send(u, Doc.of("update", "a", "updates", List.of(plain, upsert), "$db", "db1")))).isEqualTo(13);
+
+        Map<String, Object> op = Doc.of("update", 0, "filter", Doc.of("_id", 9), "updateMods",
+                Doc.of("$set", Doc.of("v", 2)), "upsert", true);
+        assertThat(code(send(u, Doc.of("bulkWrite", 1, "ops", List.of(op),
+                "nsInfo", List.of(Doc.of("ns", "db1.a")), "$db", "admin")))).isEqualTo(13);
+        assertThat(drv.find("db1", "a", Doc.of("_id", 9), null, null, 0, 0)).isEmpty();
+    }
+
+    /**
+     * Each level inherits both roles of the level below, so there are 2^n paths but only 2n roles.
+     * Walking every path would let a userAdmin of one database stall the server.
+     */
+    @Test
+    public void widelySharedInheritanceStaysCheap() {
+        org.junit.jupiter.api.Assertions.assertTimeoutPreemptively(java.time.Duration.ofSeconds(20), this::wideInheritance);
+    }
+
+    private void wideInheritance() throws Exception {
+        createUser("admin", "ua", "pw", List.of(Map.of("role", "userAdmin", "db", "db1")));
+        EmbeddedChannel ua = login(handler("root"), "ua", "admin", "pw");
+        List<Object> below = List.of(Doc.of("role", "read", "db", "db1"));
+        for (int level = 0; level < 30; level++) {
+            for (String side : List.of("l", "r")) {
+                assertThat(send(ua, Doc.of("createRole", side + level, "privileges", List.of(), "roles", below,
+                        "$db", "db1")).get("ok")).isEqualTo(1.0);
+            }
+            below = List.of(Doc.of("role", "l" + level, "db", "db1"), Doc.of("role", "r" + level, "db", "db1"));
+        }
+        createUser("db1", "deep", "pw", below);
+        drv.store("db1", "a", new java.util.ArrayList<>(List.of(Doc.of("_id", 1))), null);
+        EmbeddedChannel deep = login(handler("root"), "deep", "db1", "pw");
+        assertThat(send(deep, Doc.of("find", "a", "$db", "db1")).get("ok")).isEqualTo(1.0);
+        assertThat(code(send(deep, Doc.of("insert", "a", "documents", List.of(Doc.of("_id", 2)), "$db", "db1"))))
+                .isEqualTo(13);
+    }
 }

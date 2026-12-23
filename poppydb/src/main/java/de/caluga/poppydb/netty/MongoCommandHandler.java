@@ -651,11 +651,7 @@ public class MongoCommandHandler extends ChannelInboundHandlerAdapter {
                 "errmsg", "not authorized on " + db + " to execute command " + cmd);
     }
 
-    /**
-     * Role check for every command after login (#506 package C). Returns true when the command
-     * was answered here and must not be dispatched. Runs on every redispatch, so a command
-     * released from flow-control parking is judged with the roles valid at that moment.
-     */
+    /** Names that would make the _id of a user or role ambiguous are refused before anything else. */
     private boolean invalidRoleOrDbNames(String lower, String cmd, Map<String, Object> doc) {
         if (!isUserCommand(lower) && !isRoleCommand(lower)) {
             return false;
@@ -712,6 +708,11 @@ public class MongoCommandHandler extends ChannelInboundHandlerAdapter {
         return false;
     }
 
+    /**
+     * Role check for every command after login (#506 package C). Returns true when the command
+     * was answered here and must not be dispatched. Runs on every redispatch, so a command
+     * released from flow-control parking is judged with the roles valid at that moment.
+     */
     private boolean enforceAuthorization(ChannelHandlerContext ctx, Map<String, Object> doc,
                                          String cmd, int requestId) {
         String lower = cmd.toLowerCase(Locale.ROOT);

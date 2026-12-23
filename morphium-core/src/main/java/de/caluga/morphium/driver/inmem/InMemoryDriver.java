@@ -3859,7 +3859,7 @@ public class InMemoryDriver implements MorphiumDriver, MongoConnection {
                 return true;
             }
         }
-        visiting.remove(current);
+        // stays marked: from here the start is not reachable, and shared parents have 2^n paths
         return false;
     }
 

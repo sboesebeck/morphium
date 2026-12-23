@@ -3,6 +3,7 @@ package de.caluga.poppydb.auth;
 import de.caluga.morphium.driver.inmem.auth.RoleActions;
 
 import java.util.ArrayList;
+import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
@@ -1101,6 +1102,10 @@ public final class CommandAuthorizer {
                     case "createindexes" -> "createIndex";
                     default -> "dropIndex";
                 };
+                if ("update".equals(cmd) && anyUpsert(doc.get("updates"))
+                        && !requirementAllowed("insert", db, coll, grants, rights)) {
+                    return Verdict.DENIED;
+                }
                 return requirementAllowed(action, db, coll, grants, rights) ? Verdict.ALLOWED : Verdict.DENIED;
             }
             case "registermessagingcollection":
@@ -1349,11 +1354,36 @@ public final class CommandAuthorizer {
             Namespace ns = namespaces.get(nsIdx);
             String action = "insert".equals(opType) ? "insert"
                     : "update".equals(opType) ? "update" : "remove";
-            if (!requirementAllowed(action, ns.db, ns.coll, grants, rights)) {
+            if (!requirementAllowed(action, ns.db, ns.coll, grants, rights)
+                    || ("update".equals(opType) && isUpsert(op)
+                    && !requirementAllowed("insert", ns.db, ns.coll, grants, rights))) {
                 return Verdict.DENIED;
             }
         }
         return Verdict.ALLOWED;
+    }
+
+    /** An upsert may create a document, so it needs insert as well. Anything but false or absent counts. */
+    private static boolean isUpsert(Map<?, ?> statement) {
+        for (Map.Entry<?, ?> e : statement.entrySet()) {
+            if (e.getKey() instanceof String key && key.equalsIgnoreCase("upsert")
+                    && e.getValue() != null && !Boolean.FALSE.equals(e.getValue())) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private static boolean anyUpsert(Object updates) {
+        if (!(updates instanceof List<?> statements)) {
+            return true; // not judgeable: ask for the stronger right
+        }
+        for (Object s : statements) {
+            if (!(s instanceof Map<?, ?> statement) || isUpsert(statement)) {
+                return true;
+            }
+        }
+        return false;
     }
 
     private Verdict evaluateRenameCollectionCustom(Map<String, Object> doc, String rawCommand, String db,
@@ -1785,18 +1815,18 @@ public final class CommandAuthorizer {
             return false;
         }
         return mayHandOutDefinition(grants, roleDb, doc.get("privileges"), doc.get("roles"), cat,
-                new LinkedHashMap<>(), 0);
+                new HashSet<>(), 0);
     }
 
     /** True if the caller may hand out a role definition being created or updated. */
     public boolean mayHandOutDefinition(List<Grant> grants, String roleDb, Object privilegesRaw,
                                         Object rolesRaw, RoleCatalog catalog) {
         return mayHandOutDefinition(grants, roleDb, privilegesRaw, rolesRaw,
-                catalog == null ? RoleCatalog.NONE : catalog, new LinkedHashMap<>(), 0);
+                catalog == null ? RoleCatalog.NONE : catalog, new HashSet<>(), 0);
     }
 
     private boolean mayHandOutDefinition(List<Grant> grants, String roleDb, Object privilegesRaw,
-                                         Object rolesRaw, RoleCatalog catalog, Map<String, Boolean> seen,
+                                         Object rolesRaw, RoleCatalog catalog, Set<String> seen,
                                          int depth) {
         if (depth > 32) {
             return false;
@@ -1844,22 +1874,15 @@ public final class CommandAuthorizer {
                 if (BuiltInRole.byName(role).isPresent()) {
                     continue;
                 }
-                String key = db + "\u0000" + role;
-                if (seen.containsKey(key)) {
-                    return false; // stored cycle
+                // each role once: the first refusal ends the whole walk, so a role seen before is either
+                // fine or still being checked further up (stored cycle)
+                if (!seen.add(db + "\u0000" + role)) {
+                    continue;
                 }
                 Map<String, Object> doc = catalog.find(db, role);
-                if (doc == null) {
+                if (doc == null || !mayHandOutDefinition(grants, db, doc.get("privileges"), doc.get("roles"),
+                        catalog, seen, depth + 1)) {
                     return false;
-                }
-                seen.put(key, Boolean.TRUE);
-                try {
-                    if (!mayHandOutDefinition(grants, db, doc.get("privileges"), doc.get("roles"),
-                            catalog, seen, depth + 1)) {
-                        return false;
-                    }
-                } finally {
-                    seen.remove(key);
                 }
             }
         }

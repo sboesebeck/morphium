@@ -1,7 +1,7 @@
 package de.caluga.poppydb.auth;
 
 import java.util.ArrayList;
-import java.util.LinkedHashSet;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
@@ -101,11 +101,10 @@ public final class ResolvedRights {
                                          BiFunction<String, String, Map<String, Object>> roleLookup) {
         List<Grant> all = new ArrayList<>();
         List<CustomPrivilege> privileges = new ArrayList<>();
-        Set<String> seenGrants = new LinkedHashSet<>();
-        Set<String> visiting = new LinkedHashSet<>();
+        Set<String> seen = new HashSet<>();
         if (directGrants != null) {
             for (Grant g : directGrants) {
-                resolveGrant(g, roleLookup, all, privileges, seenGrants, visiting, 0);
+                resolveGrant(g, roleLookup, all, privileges, seen, 0);
             }
         }
         return new ResolvedRights(all, directGrants == null ? List.of() : directGrants, privileges);
@@ -114,32 +113,25 @@ public final class ResolvedRights {
     private static void resolveGrant(Grant grant,
                                      BiFunction<String, String, Map<String, Object>> roleLookup,
                                      List<Grant> all, List<CustomPrivilege> privileges,
-                                     Set<String> seenGrants, Set<String> visiting, int depth) {
+                                     Set<String> seen, int depth) {
         if (grant == null || grant.role() == null || grant.db() == null || depth > 32) {
             return;
         }
-        String grantKey = grant.db() + "\u0000" + grant.role();
-        if (seenGrants.add(grantKey + "@" + depth)) {
-            // keep every occurrence in the list, but avoid exponential re-walks below
+        // each role once: that ends stored cycles, and roles that share parents have 2^n paths to them
+        if (!seen.add(grant.db() + "\u0000" + grant.role())) {
+            return;
         }
         all.add(grant);
         if (BuiltInRole.byName(grant.role()).isPresent()) {
             return;
         }
-        if (!visiting.add(grantKey)) {
-            return; // stored cycle: stop, the depth limit above also ends any chain
+        Map<String, Object> doc = roleLookup == null ? null : roleLookup.apply(grant.db(), grant.role());
+        if (doc == null) {
+            return;
         }
-        try {
-            Map<String, Object> doc = roleLookup == null ? null : roleLookup.apply(grant.db(), grant.role());
-            if (doc == null) {
-                return;
-            }
-            parsePrivileges(doc.get("privileges"), privileges);
-            for (Grant inherited : Grant.fromStored(doc.get("roles"), grant.db())) {
-                resolveGrant(inherited, roleLookup, all, privileges, seenGrants, visiting, depth + 1);
-            }
-        } finally {
-            visiting.remove(grantKey);
+        parsePrivileges(doc.get("privileges"), privileges);
+        for (Grant inherited : Grant.fromStored(doc.get("roles"), grant.db())) {
+            resolveGrant(inherited, roleLookup, all, privileges, seen, depth + 1);
         }
     }
 
