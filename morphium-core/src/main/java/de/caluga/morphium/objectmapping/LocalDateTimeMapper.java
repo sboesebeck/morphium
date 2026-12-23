@@ -58,6 +58,7 @@ public class LocalDateTimeMapper implements MorphiumTypeMapper<LocalDateTime>{
             return ((Date) d).toInstant().atZone(ZoneOffset.UTC).toLocalDateTime();
         }
         // Legacy Morphium format: Map{"sec": epochSeconds, "n": nanos}
-        return LocalDateTime.ofEpochSecond((long)((Map)d).get("sec"), (int)((Map)d).get("n"), ZoneOffset.UTC);
+        // read through Number: a map written by mongosh or with a Java int literal holds an int32 or a double (MOR-134)
+        return LocalDateTime.ofEpochSecond(((Number)((Map)d).get("sec")).longValue(), ((Number)((Map)d).get("n")).intValue(), ZoneOffset.UTC);
     }
 }

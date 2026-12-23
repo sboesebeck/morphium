@@ -56,7 +56,8 @@ public class InstantMapper implements MorphiumTypeMapper<Instant> {
         }
         // Legacy Morphium format: Doc{"type": "instant", "seconds": epochSecond, "nanos": nano}
         Map o = (Map) d;
-        return Instant.ofEpochSecond((long) o.get("seconds"), (int) o.get("nanos"));
+        // read through Number: a map written by mongosh or with a Java int literal holds an int32 or a double (MOR-134)
+        return Instant.ofEpochSecond(((Number) o.get("seconds")).longValue(), ((Number) o.get("nanos")).intValue());
     }
 
 }
