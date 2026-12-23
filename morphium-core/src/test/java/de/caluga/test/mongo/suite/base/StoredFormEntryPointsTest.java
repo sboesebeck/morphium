@@ -1,6 +1,10 @@
 package de.caluga.test.mongo.suite.base;
 
 import de.caluga.morphium.Morphium;
+import de.caluga.morphium.aggregation.Aggregator;
+import de.caluga.morphium.aggregation.Expr;
+import de.caluga.morphium.annotations.Entity;
+import de.caluga.morphium.annotations.Id;
 import de.caluga.morphium.driver.Doc;
 import de.caluga.morphium.driver.DriverTailableIterationCallback;
 import de.caluga.morphium.driver.bulk.BulkRequestContext;
@@ -38,8 +42,8 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
  * MOR-127 (#336): a value that a caller supplies in a raw map reaches the store, the matcher and the aggregation of the InMemoryDriver as what a wire driver reads back from
- * MongoDB for the same command, through the entry points that normalise: a command that is sent ({@code sendCommand}: insert, update, replace, findAndModify, a generic
- * command, an aggregate with {@code $out}), the bulk context and the pipeline of a watch.
+ * MongoDB for the same command, through every entry point that normalises: a command that is sent ({@code sendCommand}: insert, update, replace, findAndModify, a generic
+ * command), the bulk context, the typed aggregation ({@code $match}, {@code $out}, {@code $merge}) and the pipeline of a watch.
  *
  * <p>The values are the ones the encoder changes: an enum (String), a Character (Integer), a Float (Double), a Set (List), a Calendar (Date), and a map that holds them. The
  * expected shape is written down once and asserted on every driver; MongoDB is the reference. The InMemoryDriver is read through {@code getDatabase()}, so that the stored
@@ -50,6 +54,12 @@ public class StoredFormEntryPointsTest extends MultiDriverTestBase {
     private static final long MILLIS = 1_600_000_000_000L;
 
     public enum Shape { ROUND, SQUARE }
+
+    @Entity(collectionName = "stored_form_agg_source")
+    public static class AggSource {
+        @Id
+        public String id;
+    }
 
     @FunctionalInterface
     private interface Action {
@@ -254,6 +264,73 @@ public class StoredFormEntryPointsTest extends MultiDriverTestBase {
             up.setCmd(Doc.of("$set", Doc.of("hit", true)));
             bulk.execute();
             assertEquals(Boolean.TRUE, stored(m, "sf_bulk_filter", "bf1").get("hit"), "[" + m.getDriver().getName() + "] the raw filter of a bulk update finds the stored values");
+        }
+    }
+
+    @ParameterizedTest
+    @MethodSource("getMorphiumInstancesNoSingle")
+    public void aTypedAggregationMatchesInTheEncodedForm(Morphium m) throws Exception {
+        try (m) {
+            String coll = m.getMapper().getCollectionName(AggSource.class);
+            with(m, con -> new InsertMongoCommand(con).setDb(m.getDatabase()).setColl(coll).setDocuments(new ArrayList<>(List.of(docWithValues("m1")))).execute());
+
+            for (Map.Entry<String, Object> value : values().entrySet()) {
+                Aggregator<AggSource, Map> agg = m.createAggregator(AggSource.class, Map.class);
+                agg.addOperator(new LinkedHashMap<>(Doc.of("$match", new LinkedHashMap<>(Doc.of(value.getKey(), value.getValue())))));
+                assertEquals(1, agg.aggregateMap().size(), "[" + m.getDriver().getName() + "] a raw $match with the " + value.getKey() + " value finds the stored document");
+            }
+        }
+    }
+
+    @ParameterizedTest
+    @MethodSource("getMorphiumInstancesNoSingle")
+    public void aTypedAggregationKeepsTheExpressionsOfItsBuilderMethods(Morphium m) throws Exception {
+        try (m) {
+            String coll = m.getMapper().getCollectionName(AggSource.class);
+            with(m, con -> new InsertMongoCommand(con).setDb(m.getDatabase()).setColl(coll).setDocuments(new ArrayList<>(List.of(docWithValues("x1")))).execute());
+            // an expression of the builder next to a raw map of the caller, in one pipeline: the InMemoryDriver keeps the first as an object and normalises the second
+            Aggregator<AggSource, Map> agg = m.createAggregator(AggSource.class, Map.class);
+            agg.match(Expr.gt(Expr.field("ch"), Expr.intExpr(60)));
+            agg.addOperator(new LinkedHashMap<>(Doc.of("$match", new LinkedHashMap<>(Doc.of("en", Shape.ROUND, "fl", 1.5f)))));
+            agg.addFields(new LinkedHashMap<>(Doc.of("doubled", Expr.multiply(Expr.field("ch"), Expr.intExpr(2)))));
+            List<Map<String, Object>> found = agg.aggregateMap();
+            assertEquals(1, found.size(), "[" + m.getDriver().getName() + "] the expression and the raw $match both find the stored document");
+            assertEquals(130, ((Number) found.get(0).get("doubled")).intValue());
+        }
+    }
+
+    @ParameterizedTest
+    @MethodSource("getMorphiumInstancesNoSingle")
+    public void aTypedAggregationWithOutStoresTheEncodedForm(Morphium m) throws Exception {
+        try (m) {
+            String coll = m.getMapper().getCollectionName(AggSource.class);
+            seed(m, coll, "o1");
+            Aggregator<AggSource, Map> agg = m.createAggregator(AggSource.class, Map.class);
+            agg.addOperator(new LinkedHashMap<>(Doc.of("$match", Doc.of("_id", "o1"))));
+            agg.addOperator(new LinkedHashMap<>(Doc.of("$addFields", constants())));
+            agg.addOperator(new LinkedHashMap<>(Doc.of("$out", "sf_out_target")));
+            agg.aggregateMap();
+            assertStoredConstants(m, "$out", stored(m, "sf_out_target", "o1"));
+        }
+    }
+
+    @ParameterizedTest
+    @MethodSource("getMorphiumInstancesNoSingle")
+    public void aTypedAggregationWithMergeStoresTheEncodedForm(Morphium m) throws Exception {
+        try (m) {
+            String coll = m.getMapper().getCollectionName(AggSource.class);
+            seed(m, coll, "g1");
+            seed(m, coll, "g2");
+            // g2 exists in the target: whenMatched merge keeps its other fields
+            with(m, con -> new InsertMongoCommand(con).setDb(m.getDatabase()).setColl("sf_merge_target").setDocuments(new ArrayList<>(List.of(new LinkedHashMap<>(Doc.of("_id", "g2", "kept", "yes"))))).execute());
+            Aggregator<AggSource, Map> agg = m.createAggregator(AggSource.class, Map.class);
+            agg.addOperator(new LinkedHashMap<>(Doc.of("$addFields", constants())));
+            agg.addOperator(new LinkedHashMap<>(Doc.of("$merge", Doc.of("into", "sf_merge_target", "on", "_id", "whenMatched", "merge", "whenNotMatched", "insert"))));
+            agg.aggregateMap();
+            assertStoredConstants(m, "$merge insert", stored(m, "sf_merge_target", "g1"));
+            Map<String, Object> merged = stored(m, "sf_merge_target", "g2");
+            assertStoredConstants(m, "$merge merge", merged);
+            assertEquals("yes", merged.get("kept"), "whenMatched merge keeps the fields of the target");
         }
     }
 

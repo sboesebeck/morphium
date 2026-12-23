@@ -1,5 +1,6 @@
 package de.caluga.morphium.driver.inmem;
 
+import de.caluga.morphium.aggregation.Expr;
 import de.caluga.morphium.driver.Doc;
 import de.caluga.morphium.driver.MorphiumDriverException;
 import de.caluga.morphium.driver.bson.BsonDecoder;
@@ -47,6 +48,60 @@ final class EncodedForm {
         } catch (java.io.UnsupportedEncodingException e) {
             throw new IllegalStateException(e);
         }
+    }
+
+    /**
+     * {@link #of(Object)} for the pipeline of the typed aggregation. The InMemAggregator keeps the expressions of its builder methods as {@link Expr} objects in the
+     * pipeline, next to the maps and values of the caller; a wire driver would send their document form. An Expr stays the object it is (the value inside it is not
+     * touched), a map or a list that holds one is rebuilt as the decoder would return it, and everything else goes through the encoder and the decoder.
+     *
+     * @throws RuntimeException the exception of the encoder, as {@link #of(Object)}
+     */
+    static Object ofTypedPipeline(Object value) {
+        if (value instanceof Expr || !holdsExpr(value)) {
+            return value instanceof Expr ? value : of(value);
+        }
+
+        if (value instanceof Map<?, ?> map) {
+            Doc ret = new Doc();
+
+            for (Map.Entry<?, ?> e : map.entrySet()) {
+                // a key that is not a String is refused, as the encoder refuses it
+                ret.put((String) e.getKey(), ofTypedPipeline(e.getValue()));
+            }
+
+            return ret;
+        }
+
+        List<Object> ret = new ArrayList<>();
+
+        for (Object member : (Collection<?>) value) {
+            ret.add(ofTypedPipeline(member));
+        }
+
+        return ret;
+    }
+
+    private static boolean holdsExpr(Object value) {
+        if (value instanceof Expr) {
+            return true;
+        }
+
+        if (value instanceof Map<?, ?> map) {
+            for (Object member : map.values()) {
+                if (holdsExpr(member)) {
+                    return true;
+                }
+            }
+        } else if (value instanceof Collection<?> collection) {
+            for (Object member : collection) {
+                if (holdsExpr(member)) {
+                    return true;
+                }
+            }
+        }
+
+        return false;
     }
 
     /** {@link #of(Object)} for a document; {@code null} stays {@code null} */

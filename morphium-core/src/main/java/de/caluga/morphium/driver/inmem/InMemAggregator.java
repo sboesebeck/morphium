@@ -37,6 +37,8 @@ public class InMemAggregator<T, R> implements Aggregator<T, R> {
     private volatile String lastInputStage = "COLLSCAN";
     private volatile long lastInputDocsExamined;
     private final UntranslatedRefWarner refWarner = new UntranslatedRefWarner();
+    // #336: set by the driver for the aggregate command, whose pipeline went through the encoder in sendCommand (or came decoded from the wire): it is not encoded twice
+    private boolean pipelineInEncodedForm = false;
     private final FieldNameTranslation fieldNames;
 
     public InMemAggregator(Morphium morphium, Class <? extends T > type, Class <? extends R > resultType) {
@@ -44,6 +46,35 @@ public class InMemAggregator<T, R> implements Aggregator<T, R> {
         setSearchType(type);
         setResultType(resultType);
         fieldNames = new FieldNameTranslation(morphium, type);
+    }
+
+    /**
+     * #336: tells this aggregator that the stages it is given are in the encoded form already, so that {@link #aggregateMap()} and the other aggregate methods do not send
+     * them through the encoder again. For the driver, which runs the aggregate command with a pipeline that was normalised in sendCommand or decoded from the wire.
+     */
+    void pipelineIsInEncodedForm() {
+        pipelineInEncodedForm = true;
+    }
+
+    /**
+     * #336: the pipeline as a wire driver would send it. The typed aggregation is an entry point for values of the caller (a raw map in addOperator, the query of match()):
+     * the java.time rule first, as the aggregate command of a wire driver applies it, then every value through the encoder and the decoder. An Expr of the builder methods
+     * stays the object it is. The stages of the caller are not changed. What the encoder refuses is refused as a wire driver refuses it.
+     */
+    @SuppressWarnings("unchecked")
+    private List<Map<String, Object>> encodedFormOf(List<Map<String, Object>> pipeline, InMemoryDriver drv) {
+        Object stages = drv.isJavaTimeAsBsonDate() ? de.caluga.morphium.driver.JavaTimeBsonDates.normalize(pipeline) : pipeline;
+
+        try {
+            return (List<Map<String, Object>>) EncodedForm.ofTypedPipeline(stages);
+        } catch (RuntimeException e) {
+            throw EncodedForm.refused(e);
+        }
+    }
+
+    /** #336: documents a stage writes ($out, $merge) are computed by the driver; they are stored in the form the server would store them */
+    private List<Map<String, Object>> storedFormOf(InMemoryDriver drv, List<Map<String, Object>> documents) throws MorphiumDriverException {
+        return drv.storesEncodedForm() ? EncodedForm.ofDocuments(documents) : documents;
     }
 
     private String tf(String field) {
@@ -2049,7 +2080,7 @@ public class InMemAggregator<T, R> implements Aggregator<T, R> {
                         }
 
                         mergeDriver.store(mergeDb, mergeColl,
-                                          new ArrayList<>(List.of(new HashMap<>(doc))), null);
+                                          storedFormOf(mergeDriver, new ArrayList<>(List.of(new HashMap<>(doc)))), null);
                         continue;
                     }
 
@@ -2067,7 +2098,7 @@ public class InMemAggregator<T, R> implements Aggregator<T, R> {
                         Map<String, Object> vars = bindMergeLetVariables(letSpec, doc);
                         Map<String, Object> piped = applyMergeWhenMatchedPipeline(matchedPipeline, existing, vars);
                         piped.put("_id", existing.get("_id"));
-                        mergeDriver.store(mergeDb, mergeColl, new ArrayList<>(List.of(piped)), null);
+                        mergeDriver.store(mergeDb, mergeColl, storedFormOf(mergeDriver, new ArrayList<>(List.of(piped))), null);
                         continue;
                     }
 
@@ -2091,7 +2122,7 @@ public class InMemAggregator<T, R> implements Aggregator<T, R> {
                                                   ? new HashMap<>(existing) : new HashMap<>();
                     toStore.putAll(doc);
                     toStore.put("_id", existing.get("_id"));
-                    mergeDriver.store(mergeDb, mergeColl, new ArrayList<>(List.of(toStore)), null);
+                    mergeDriver.store(mergeDb, mergeColl, storedFormOf(mergeDriver, new ArrayList<>(List.of(toStore))), null);
                 }
 
                 ret = new ArrayList<>();
@@ -2624,6 +2655,11 @@ public class InMemAggregator<T, R> implements Aggregator<T, R> {
             // as find/count) instead of materializing the whole collection and filtering the
             // copies. The stage is consumed here - the driver applies the very same matcher the
             // $match stage would - and the pipeline continues with the next one.
+            if (!pipelineInEncodedForm && drv.storesEncodedForm()) {
+                // #336: before the leading $match is handed to the driver, whose find methods take the encoded form
+                pipeline = encodedFormOf(pipeline, drv);
+            }
+
             Map<String, Object> leadingMatch = null;
 
             if (!pipeline.isEmpty() && pipeline.get(0).size() == 1
@@ -3885,7 +3921,7 @@ public class InMemAggregator<T, R> implements Aggregator<T, R> {
                 copies.add(new HashMap<>(doc));
             }
 
-            drv.store(outDb, outColl, copies, null);
+            drv.store(outDb, outColl, storedFormOf(drv, copies), null);
         }
 
         return new ArrayList<>();

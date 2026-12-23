@@ -6577,6 +6577,8 @@ public class InMemoryDriver implements MorphiumDriver, MongoConnection {
             @SuppressWarnings({ "rawtypes", "unchecked" })
             InMemAggregator<Map<String, Object>, Map<String, Object>> agg = new InMemAggregator(m, (Class) Map.class, (Class) Map.class);
             agg.setCollectionName(cmd.getColl());
+            // #336: the pipeline of the command went through the encoder in sendCommand, or the caller of this method supplies the encoded form (PoppyDB: decoded from the wire)
+            agg.pipelineIsInEncodedForm();
 
             if (cmd.getPipeline() != null) {
                 agg.getPipeline().addAll(cmd.getPipeline());
