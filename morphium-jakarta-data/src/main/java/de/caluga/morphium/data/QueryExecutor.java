@@ -126,6 +126,7 @@ public final class QueryExecutor {
                                Morphium morphium,
                                Class entityClass) {
         args = marshallEnums(args, cond, morphium, entityClass);
+        args = convertIds(args, cond, morphium, entityClass);
         String mongoField = resolveMongoField(morphium, entityClass, cond.field());
         List<String> aliases = resolveAliases(morphium, entityClass, cond.field());
 
@@ -313,6 +314,54 @@ public final class QueryExecutor {
         }
 
         return marshalled;
+    }
+
+    /**
+     * The arguments of the condition with an id in the type the field stores, as {@code Query.f(...)} does it (MOR-132): the String form of an id for a field declared as
+     * {@code MorphiumId} becomes the id, a {@code MorphiumId} for a String field its String form; for {@code In} and {@code NotIn} every element of the collection. Without it the
+     * String went to MongoDB as a String: {@code findByOwner(String)} found nothing and {@code deleteByOwnerNot(String)} matched every document. Applies to the equality, {@code In},
+     * {@code NotIn} and the ranges, not to the text operators and not with {@code IgnoreCase}. The array of the caller is not changed.
+     */
+    private static Object[] convertIds(Object[] args, Condition cond, Morphium morphium, Class<?> entityClass) {
+        boolean applies = switch (cond.operator()) {
+            case EQ, NE, GT, GTE, LT, LTE, BETWEEN, IN, NIN -> !cond.ignoreCase();
+            default -> false;
+        };
+        java.lang.reflect.Field field = applies ? morphium.getARHelper().getFieldOrNull(entityClass, cond.field()) : null;
+
+        if (field == null) {
+            return args;
+        }
+
+        Object[] converted = args;
+
+        for (int index : new int[] {cond.paramIndex(), cond.paramIndex2()}) {
+            if (index >= 0 && index < args.length && args[index] != null) {
+                Object value = args[index];
+
+                if (value instanceof Collection<?> collection && (cond.operator() == Operator.IN || cond.operator() == Operator.NIN)) {
+                    List<Object> elements = new ArrayList<>(collection.size());
+
+                    for (Object element : collection) {
+                        elements.add(morphium.getMapper().convertIdValue(element, field));
+                    }
+
+                    value = elements;
+                } else {
+                    value = morphium.getMapper().convertIdValue(value, field);
+                }
+
+                if (value != args[index]) {
+                    if (converted == args) {
+                        converted = args.clone();
+                    }
+
+                    converted[index] = value;
+                }
+            }
+        }
+
+        return converted;
     }
 
     /**
