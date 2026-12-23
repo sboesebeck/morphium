@@ -1,7 +1,7 @@
 # Migrating from Morphium 6 to 7
 
 Morphium 7.0 keeps the storage format of 6.x and changes behaviour in the **write path**: a rejected write is no longer silent, update documents are mapped
-like `store()` maps, a few things that used to run wrongly are refused. Most applications compile unchanged and need a pass over the places listed here.
+like `store()` maps, a few things that used to run wrongly are refused. On the read side a count that failed is no longer 0 (item 16). Most applications compile unchanged and need a pass over the places listed here.
 Every item names what changed, how to find the code that is affected, and what to do. The complete list with the reasons is the `CHANGELOG.md` ("7.0.0").
 
 Come from 6.2 or older? Do [6.2 to 6.3](migration-v6_2-to-v6_3.md) first.
@@ -24,6 +24,8 @@ Come from 6.2 or older? Do [6.2 to 6.3](migration-v6_2-to-v6_3.md) first.
 | 12 | A write whose reply is lost raises `MorphiumWriteStateUnknownException`; retries follow the error phase; slower server replies, PoppyDB flow control and idle dead connections count here too | you retry a write after a network error or timeout, wait on the server longer than `maxWaitTime`, run PoppyDB flow control, or set `retryReads`/`retryWrites` to false | reconcile or make the write idempotent; keep `replication-flow-control-max-wait` below the client's `maxWaitTime`; set the flags to false for single attempts |
 | 13 | PoppyDB enforces the stored user roles with `--auth` (`--authorization` defaults to `true`) | you run PoppyDB with `--auth` and users still have `roles: []` or the wrong roles | list users, give every application user the roles it needs (or set them in the users file and raise its `version`), and use `--authorization false` only as the temporary fallback (removed in 7.1) |
 | 14 | Java serialization blobs (`_b64data`) are neither written nor read by default, and with the setting on only for classes with `@JavaSerialized`; `class_name` is only accepted for mapped types; PoppyDB members must spell each other as in `rs-seed` | you store objects that are neither `@Entity` nor `@Embedded`, or run a PoppyDB replica set | map the classes and migrate the documents with `SerializedBlobs` **before** the application runs on them; use one seed list on all nodes |
+| 15 | The classes `OpInsert`, `OpUpdate`, `OpDelete`, `OpGetMore`, `OpKillCursors` are removed | your code names these classes or the `WireProtocolMessage.OpCode` constants for them (a tool that reads the wire protocol) | drop that code: no supported server speaks these opcodes |
+| 16 | A read that could not be executed raises: `Query.countAll()` no longer answers 0 for a failed command; the InMemoryDriver refuses a filter the wire encoder refuses | you read 0 from `countAll()`, `getCount()` or a repository `count`/`exists` as "nothing there" during an outage; unit tests put an `Optional`, a `BigInteger` or a POJO into a query | catch `MorphiumDriverException`; convert the value before it goes into the query |
 
 ## 1. A rejected write raises
 
@@ -137,7 +139,7 @@ filter has to find them by the exact decimal value. With the setting off:
 ## 10. InMemoryDriver
 
 The InMemoryDriver rejects what mongod rejects: unknown operators, mixed operators and fields, `$inc` on a non-number, paths below a scalar, a conflicting pair of paths, a unique index on an array field is
-unique **per element**, an upsert whose insert collides with an existing document raises E11000 instead of replacing it, `$inc/$mul/$min/$max` follow the number rules of mongod. A unit test that passed on a wrong update fails earlier. Fix the update, not the test.
+unique **per element**, a filter with a value the wire encoder refuses is refused (item 16), an upsert whose insert collides with an existing document raises E11000 instead of replacing it, `$inc/$mul/$min/$max` follow the number rules of mongod. A unit test that passed on a wrong update fails earlier. Fix the update, not the test.
 
 ## 11. Versions
 
@@ -235,10 +237,86 @@ replicate `admin.system.roles`: create custom roles only after the whole replica
 
 **Find it:** `db.collection.find({"field._b64data": {$exists: true}})`, and fields whose type has no Morphium annotation.
 
+## 15. The legacy opcode classes are removed
+
+`OpInsert`, `OpUpdate`, `OpDelete`, `OpGetMore` and `OpKillCursors` in `de.caluga.morphium.driver.wireprotocol` do not exist any more, and neither do the constants
+`OP_INSERT`, `OP_UPDATE`, `OP_DELETE`, `OP_GET_MORE` and `OP_KILL_CURSORS` of `WireProtocolMessage.OpCode`. Morphium never sent these messages in 6.x: every command is an OP_MSG.
+No supported server speaks the opcodes either, MongoDB removed them on the server side in 6.0. An application is only affected if it names the classes itself, which a tool
+that reads or writes the wire protocol might do.
+
+`OpQuery` and `OpReply` stay, for one purpose: PoppyDB answers the legacy `isMaster` handshake that old drivers and tools open a connection with.
+
+A peer that still sends one of the removed opcodes gets an error: `WireProtocolMessage.parseFromStream` throws a `MorphiumDriverNetworkException` that names the opcode, and
+PoppyDB answers `{ok: 0, code: 115, errmsg: "Unsupported opcode ..."}` and keeps the connection open.
+
+**Find it:** `import de.caluga.morphium.driver.wireprotocol.Op(Insert|Update|Delete|GetMore|KillCursors)`, `OpCode.OP_(INSERT|UPDATE|DELETE|GET_MORE|KILL_CURSORS)`.
+
+## 16. A read that could not be executed raises
+
+The contract of every read method (#211): **no match** is `null` for a method with a single result and an empty list for a method with a list, as before. **A driver or
+infrastructure error** (no connection, a timeout, a command the server refuses, a query that cannot be encoded) reaches the caller as the unchecked `MorphiumDriverException`.
+It is not logged and turned into `null`, an empty list or 0.
+
+Most read methods did that in 6.3 already. What changes in 7:
+
+- **`Query.countAll()`** caught the exception, logged "Error counting" and returned 0. It raises now, the exception `get()` raises for the same query. This reaches
+  `Morphium.getCount(Class)`, `QueryIterator.getCount()`, the `count...`/`exists...` methods and the page totals of Jakarta Data repositories, and
+  `countAll(AsyncOperationCallback)`, which calls `onOperationError` instead of reporting the count 0 as a success.
+- **`Query.findOneAndDelete()` and `Query.findOneAndUpdate(Map)`** returned `null`; see item 1 (MOR-129).
+- **The InMemoryDriver** does not encode a command, so a filter value the wire encoder refuses (an `Optional`, a `BigInteger`, a POJO, also an `@Embedded` object passed to `f(...).eq(...)`) simply matched nothing: `get()` answered `null`,
+  `asList()` an empty list, `countAll()` 0, and `query.set(...)` or `query.delete()` ran and changed nothing. On a real MongoDB the same calls raised (apart from `countAll()`).
+  The InMemoryDriver now refuses the filter of a `find`, `count`, `distinct`, `delete` and `explain` like the filter of an `update` and a `findAndModify` (MOR-029): a
+  `MorphiumDriverException` "Error sending Request: " whose cause is the `RuntimeException` "Unhandled Data type: ...", before anything is read or written. A delete command with
+  several statements is refused as a whole.
+
+Every read method, with what it did for a read that could not be executed (6.3 and the 7.0 snapshots before this change) and what it does now. "wrapped" means a
+`RuntimeException` whose cause is the `MorphiumDriverException`; that wrapping is unchanged here and is removed with the exception model of #210.
+
+| Method | Before | 7.0 | No match |
+|---|---|---|---|
+| `Query.countAll()` | logged, returned 0 | raises `MorphiumDriverException` | 0 |
+| `Query.countAll(callback)` | `onOperationSucceeded` with 0 | `onOperationError` | 0 |
+| `Morphium.getCount(Class)`, `QueryIterator.getCount()` | 0 (they call `countAll()`) | raises `MorphiumDriverException` | 0 |
+| `Query.findOneAndDelete()` | logged, returned `null` (6.3) | raises `MorphiumDriverException` (MOR-129) | `null` |
+| `Query.findOneAndUpdate(Map)`, one argument | logged, returned `null` (6.3) | raises `MorphiumDriverException` (MOR-129) | `null` |
+| `Query.findOneAndUpdate(Map, boolean, boolean)`, `findOneAndUpdate(Map, FindAndModifyOptions)`, `modify()...findOneAndUpdate(...)` | raised | unchanged: `MorphiumDriverException` | `null` |
+| `Query.get()`, `Query.getById(Object)`, `Morphium.findById(...)` | raised | unchanged: `MorphiumDriverException` | `null` |
+| `Query.asList()`, `Morphium.find(Query)`, `Morphium.readAll(...)`, `Morphium.findByField(...)` | raised, wrapped | unchanged: wrapped | empty list |
+| `Query.asMapList()` | raised, wrapped | unchanged: wrapped | empty list |
+| `Query.idList()` | raised | unchanged: `MorphiumDriverException` | empty list |
+| `Query.distinct(String)`, `Morphium.distinct(String, Query)` | raised | unchanged: `MorphiumDriverException` | empty list |
+| `Morphium.distinct(String, Class, Collation)`, `Morphium.distinct(String, String, Collation)` | raised, wrapped | unchanged: wrapped | empty list |
+| `Query.asIterable(...)`, `asMapIterable()`, `stream(...)`, `Morphium.iterateAll(...)`: `hasNext()`, `next()`, `nextMap()`, `available()` | raised on the first access, wrapped | unchanged: wrapped | `hasNext()` is `false` |
+| `QueryIterator.ahead(int)`, `back(int)`, `Query.getCursor()` | raised | unchanged: `MorphiumDriverException` | an empty cursor |
+| `Query.complexQuery(...)`, `complexQueryOne(Map, Map)`, `complexQueryOne(Map, Map, int)`, `complexQueryCount(Map)` | raised | unchanged: `MorphiumDriverException` | empty list, `null`, 0 |
+| `Query.textSearch(...)` | raised | unchanged: `MorphiumDriverException` | empty list |
+| `Query.tail(...)` | raised, wrapped ("Error running command") | unchanged: wrapped | returns when the cursor ends |
+| `Query.explain(...)`, `explainCount(...)`, `explainDistinct(...)` | raised | unchanged: `MorphiumDriverException` | the plan |
+| `Morphium.reread(...)` | raised, wrapped | unchanged: wrapped | `null` |
+| the asynchronous variants `asList(callback)`, `get(callback)`, `getById(id, callback)`, `idList(callback)`, `Morphium.findById(..., callback)` | `onOperationError` | unchanged: `onOperationError` | `onOperationSucceeded` with the empty answer |
+
+On the InMemoryDriver every line of the table answered with its "no match" value when the filter held a value the wire encoder refuses; they raise there now as the table says.
+
+```java
+long open;
+
+try {
+    open = morphium.createQueryFor(Order.class).f(Order.Fields.state).eq(State.OPEN).countAll();
+} catch (MorphiumDriverException e) {
+    // 6.x: open == 0 here, and the code below "saw" no open orders
+    throw new IllegalStateException("cannot tell whether there are open orders", e);
+}
+```
+
+**Find it:** `countAll()`, `getCount(` and repository `count`/`exists` calls whose 0 or `false` starts something (a seeding, a cleanup, "nothing to do"); unit tests that put an
+`Optional`, a `BigInteger` or an own class into `f(...).eq(...)` or a `rawQuery`.
+**What to do:** catch `MorphiumDriverException` where "the count failed" needs an answer of its own. In the query pass a value the encoder takes: `optional.orElse(null)`,
+`bigInteger.longValue()` or a `Decimal128`, the id instead of the object.
+
 ## What does not change
 
 - The storage format, apart from what the update paths write for `java.time` and `BigDecimal` (items 5, 9): enums by **name** (ordinal only as opt-in: `@Enumerated(ORDINAL)` or `enum-type`), `_id`, `class_name`, the names of the stored fields.
-- `store()`, queries, the cache, messaging and the drivers behave as in 6.3 apart from the points above.
+- `store()`, queries, the cache, messaging and the drivers behave as in 6.3 apart from the points above. A query that matches nothing still answers `null`, an empty list or 0 (item 16).
 
 ## New in 7 (opt in)
 
@@ -255,4 +333,6 @@ replicate `admin.system.roles`: create custom roles only after the whole replica
    Store documents with `short` and `BigDecimal` fields of 6.x again where a filter or a sort has to see them (items 8, 9).
 5. Look for `_b64data` in the stored documents and for field types without annotation (item 14); compare `rs-seed` on all PoppyDB nodes.
 6. On PoppyDB with `--auth`: list the users and assign the roles they need (item 13).
-7. Run the tests on the InMemoryDriver **and** on a real MongoDB; the first run will show the rejected writes that were silent before.
+7. Search for the removed opcode classes if you have code on the wire-protocol level (item 15).
+8. Search for `countAll()`, `getCount(` and repository `count`/`exists` calls whose 0 starts something, and catch the `MorphiumDriverException` there (item 16).
+9. Run the tests on the InMemoryDriver **and** on a real MongoDB; the first run will show the rejected writes and the queries that could not be sent, which were silent before.

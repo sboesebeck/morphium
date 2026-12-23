@@ -1236,9 +1236,10 @@ public class InMemAggregator<T, R> implements Aggregator<T, R> {
                             //expr?
                             var expr = Expr.parse(id);
                             var result = expr.evaluate(obj);
-                            res.putIfAbsent(result, new HashMap<>());
-                            res.get(result).putIfAbsent("_id", result);
-                            id = result;
+                            // the group is keyed by content (MOR-137): equal byte[] values are one group
+                            id = QueryHelper.contentKey(result);
+                            res.putIfAbsent(id, new HashMap<>());
+                            res.get(id).putIfAbsent("_id", result);
                         } else {
                             log.info("ID is combined...");
                             Map newIdMap = new HashMap<>();
@@ -1271,7 +1272,7 @@ public class InMemAggregator<T, R> implements Aggregator<T, R> {
                                 newIdMap.put(k, v);
                             }
 
-                            id = newIdMap;
+                            id = QueryHelper.contentKey(newIdMap);
                             res.putIfAbsent(id, new HashMap<>());
                             res.get(id).putIfAbsent("_id", newIdMap);
                         }
@@ -1285,8 +1286,11 @@ public class InMemAggregator<T, R> implements Aggregator<T, R> {
                         // computeIfAbsent instead of putIfAbsent(id, new HashMap<>()): the latter
                         // allocated a throwaway HashMap for every document after the first one of
                         // its group (#354).
+                        // The group is keyed by content (MOR-137): two documents with an equal
+                        // byte[] are one group, as on mongod. The _id of the group stays the value.
                         final Object gid = id;
-                        res.computeIfAbsent(gid, k -> new HashMap<>()).putIfAbsent("_id", gid);
+                        id = QueryHelper.contentKey(gid);
+                        res.computeIfAbsent(id, k -> new HashMap<>()).putIfAbsent("_id", gid);
                     }
 
                     for (String fld : group.keySet()) {
@@ -1348,7 +1352,11 @@ public class InMemAggregator<T, R> implements Aggregator<T, R> {
                                         //not using HashSet, it would break the contract
                                         List l = ((List) res.get(id).get(fld));
 
-                                        if (!l.contains(setValue)) {
+                                        // BSON equality as the update operator $addToSet (MOR-055, MOR-137):
+                                        // List.contains compares a byte[] by identity
+                                        final Object candidate = setValue;
+
+                                        if (l.stream().noneMatch(existing -> InMemoryDriver.bsonEquals(existing, candidate))) {
                                             //noinspection unchecked
                                             l.add(setValue);
                                         }
@@ -1394,7 +1402,7 @@ public class InMemAggregator<T, R> implements Aggregator<T, R> {
                                         res.get(id).putIfAbsent(fld, oVal);
 
                                         //noinspection unchecked
-                                        if (((Comparable) res.get(id).get(fld)).compareTo(oVal) < 0) {
+                                        if (compareAccumulated(res.get(id).get(fld), oVal) < 0) {
                                             res.get(id).put(fld, oVal);
                                         }
                                     }
@@ -1410,7 +1418,7 @@ public class InMemAggregator<T, R> implements Aggregator<T, R> {
                                         res.get(id).putIfAbsent(fld, oVal);
 
                                         //noinspection unchecked
-                                        if (((Comparable) res.get(id).get(fld)).compareTo(oVal) > 0) {
+                                        if (compareAccumulated(res.get(id).get(fld), oVal) > 0) {
                                             res.get(id).put(fld, oVal);
                                         }
                                     }
@@ -2726,12 +2734,31 @@ public class InMemAggregator<T, R> implements Aggregator<T, R> {
     }
 
     /**
+     * The comparison of the {@code $group} accumulators {@code $min} and {@code $max}: the natural order the
+     * values always had, and for a {@code byte[]}, which is not {@link Comparable}, the order of mongod
+     * (MOR-137): binaries by length and then by the unsigned bytes, a binary against another type by the
+     * BSON type.
+     */
+    @SuppressWarnings({"unchecked", "rawtypes"})
+    private static int compareAccumulated(Object current, Object candidate) {
+        if (current instanceof byte[] || candidate instanceof byte[]) {
+            return InMemoryDriver.compareBson(current, candidate);
+        }
+
+        return ((Comparable) current).compareTo(candidate);
+    }
+
+    /**
      * Helper method to compare values for bucket assignment
      */
     private int compareValues(Object value1, Object value2) {
         if (value1 == null && value2 == null) return 0;
         if (value1 == null) return -1;
         if (value2 == null) return 1;
+
+        if (value1 instanceof byte[] x && value2 instanceof byte[] y) {
+            return QueryHelper.compareBytes(x, y);
+        }
 
         if (value1 instanceof Number && value2 instanceof Number) {
             // #381: exact past 2^53, as the matcher is since #379
@@ -3364,11 +3391,13 @@ public class InMemAggregator<T, R> implements Aggregator<T, R> {
                     return pushList;
 
                 case "$addToSet":
-                    Set<Object> uniqueSet = new HashSet<>();
+                    // keyed by content (MOR-137): equal byte[] values are one element
+                    Map<Object, Object> uniqueSet = new HashMap<>();
                     for (Map<String, Object> doc : groupDocs) {
-                        uniqueSet.add(extractValue(operand, doc));
+                        Object value = extractValue(operand, doc);
+                        uniqueSet.putIfAbsent(QueryHelper.contentKey(value), value);
                     }
-                    return new ArrayList<>(uniqueSet);
+                    return new ArrayList<>(uniqueSet.values());
 
                 default:
                     // An unrecognized accumulator operator in a $bucket/$bucketAuto output spec used to
@@ -3722,6 +3751,11 @@ public class InMemAggregator<T, R> implements Aggregator<T, R> {
 
         if (a instanceof String sa && b instanceof String sb) {
             return coll != null ? coll.compare(sa, sb) : sa.compareTo(sb);
+        }
+
+        if (a instanceof byte[] || b instanceof byte[]) {
+            // MOR-137: binaries by length and then by the unsigned bytes, a binary against another type by the BSON type
+            return InMemoryDriver.compareBson(a, b);
         }
 
         if (a.getClass().equals(b.getClass()) && a instanceof Comparable) {
@@ -5400,6 +5434,11 @@ public class InMemAggregator<T, R> implements Aggregator<T, R> {
         if (a instanceof Number && b instanceof Number) {
             // #381: exact past 2^53, as the matcher is since #379
             return QueryHelper.compareNumbers((Number) a, (Number) b);
+        }
+
+        if (a instanceof byte[] || b instanceof byte[]) {
+            // MOR-137: a byte[] is not Comparable, and its String.valueOf is the identity hash
+            return InMemoryDriver.compareBson(a, b);
         }
 
         if (a instanceof Comparable && a.getClass().isAssignableFrom(b.getClass())) {

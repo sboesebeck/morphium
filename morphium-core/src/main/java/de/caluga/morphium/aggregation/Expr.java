@@ -761,7 +761,7 @@ public abstract class Expr {
                         value = eval((Expr) value, context);
                     }
 
-                    if (Objects.equals(value, v)) {
+                    if (valueEquals(value, v)) {
                         return true;
                     }
                 }
@@ -779,6 +779,18 @@ public abstract class Expr {
                 int endNum = ((Number) eval(end, context)).intValue();
                 List lst = (List) eval(array, context);
                 Object o = eval(search, context);
+
+                if (o instanceof byte[]) {
+                    // MOR-137: List.indexOf compares a byte[] by identity
+                    for (int i = 0; i < lst.size(); i++) {
+                        if (valueEquals(lst.get(i), o)) {
+                            return i;
+                        }
+                    }
+
+                    return -1;
+                }
+
                 return lst.indexOf(o);
             }
         };
@@ -1336,6 +1348,31 @@ public abstract class Expr {
     }
 
     /**
+     * Equality of two evaluated values where {@code Object.equals} is not the equality of the server: a
+     * {@code byte[]} (BSON binary) is equal by content, not by identity (MOR-137).
+     */
+    private static boolean valueEquals(Object a, Object b) {
+        if (a instanceof byte[] x && b instanceof byte[] y) {
+            return Arrays.equals(x, y);
+        }
+
+        return Objects.equals(a, b);
+    }
+
+    /**
+     * The natural order two evaluated values of the same class always had, and for two {@code byte[]}, which are
+     * not {@link Comparable}, the order of the server: by length, then by the unsigned bytes (MOR-137).
+     */
+    @SuppressWarnings({"unchecked", "rawtypes"})
+    private static int compareSameType(Object a, Object b) {
+        if (a instanceof byte[] x && b instanceof byte[] y) {
+            return QueryHelper.compareBytes(x, y);
+        }
+
+        return ((Comparable) a).compareTo(b);
+    }
+
+    /**
      * Type-tolerant comparison used by $sortArray/$maxN/$minN: nulls sort lowest, numbers
      * compare numerically across types; otherwise Comparable is used when both sides share
      * a type, with a deterministic class-name fallback (approximating BSON type ordering).
@@ -1352,6 +1389,10 @@ public abstract class Expr {
 
         if (b == null) {
             return 1;
+        }
+
+        if (a instanceof byte[] x && b instanceof byte[] y) {
+            return QueryHelper.compareBytes(x, y);
         }
 
         if (a instanceof Number && b instanceof Number) {
@@ -1505,7 +1546,7 @@ public abstract class Expr {
             @Override
             public Object evaluate(Map<String, Object> context) {
                 //noinspection unchecked
-                return ((Comparable) eval(e1, context)).compareTo(eval(e2, context));
+                return compareSameType(eval(e1, context), eval(e2, context));
             }
         };
     }
@@ -1534,8 +1575,7 @@ public abstract class Expr {
                     return v1 == null;
                 }
 
-                return v1.equals(v2);
-                // return eval(e1, context).equals(eval(e2, context));
+                return valueEquals(v1, v2);
             }
         };
     }
@@ -1564,7 +1604,7 @@ public abstract class Expr {
                     return v1 != null;
                 }
 
-                return !v1.equals(v2);
+                return !valueEquals(v1, v2);
             }
         };
     }
@@ -1587,7 +1627,7 @@ public abstract class Expr {
                 Object eval2 = eval(e2, context);
 
                 if (eval1.getClass().equals(eval2.getClass())) {
-                    return ((Comparable) eval1).compareTo(eval2) > 0;
+                    return compareSameType(eval1, eval2) > 0;
                 }
 
                 var dv1 = Expr.getDoubleValue(eval1);
@@ -1639,7 +1679,7 @@ public abstract class Expr {
                 Object eval2 = eval(e2, context);
 
                 if (eval1.getClass().equals(eval2.getClass())) {
-                    return ((Comparable) eval1).compareTo(eval2) < 0;
+                    return compareSameType(eval1, eval2) < 0;
                 }
 
                 var dv1 = Expr.getDoubleValue(eval1);
@@ -1667,7 +1707,7 @@ public abstract class Expr {
                 Object eval2 = eval(e2, context);
 
                 if (eval1.getClass().equals(eval2.getClass())) {
-                    return ((Comparable) eval1).compareTo(eval2) >= 0;
+                    return compareSameType(eval1, eval2) >= 0;
                 }
 
                 var dv1 = Expr.getDoubleValue(eval1);
@@ -1695,7 +1735,7 @@ public abstract class Expr {
                 Object eval2 = eval(e2, context);
 
                 if (eval1.getClass().equals(eval2.getClass())) {
-                    return ((Comparable) eval1).compareTo(eval2) <= 0;
+                    return compareSameType(eval1, eval2) <= 0;
                 }
 
                 var dv1 = Expr.getDoubleValue(eval1);
@@ -2943,7 +2983,7 @@ public abstract class Expr {
      */
     private static boolean containsVal(Collection<?> c, Object v) {
         for (Object o : c) {
-            if (Objects.equals(o, v)) {
+            if (valueEquals(o, v)) {
                 return true;
             }
 
@@ -3865,7 +3905,7 @@ public abstract class Expr {
                     if (max == null) {
                         max = v;
                     } else //noinspection unchecked
-                        if (((Comparable) max).compareTo(v) < 0) {
+                        if (compareSameType(max, v) < 0) {
                             max = v;
                         }
                 }
@@ -3889,7 +3929,7 @@ public abstract class Expr {
                         if (item == null) {
                             continue;
                         }
-                        if (max == null || ((Comparable) max).compareTo(item) < 0) {
+                        if (max == null || compareSameType(max, item) < 0) {
                             max = item;
                         }
                     }
@@ -3912,7 +3952,7 @@ public abstract class Expr {
                     if (min == null) {
                         min = v;
                     } else //noinspection unchecked
-                        if (((Comparable) min).compareTo(v) > 0) {
+                        if (compareSameType(min, v) > 0) {
                             min = v;
                         }
                 }
@@ -3936,7 +3976,7 @@ public abstract class Expr {
                         if (item == null) {
                             continue;
                         }
-                        if (min == null || ((Comparable) min).compareTo(item) > 0) {
+                        if (min == null || compareSameType(min, item) > 0) {
                             min = item;
                         }
                     }
