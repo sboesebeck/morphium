@@ -511,6 +511,7 @@ public class InMemoryDriver implements MorphiumDriver, MongoConnection {
      * follow-up tickets, not properties this lock provides.
      */
     private final java.util.concurrent.locks.ReentrantLock userWriteEmitLock = new java.util.concurrent.locks.ReentrantLock();
+    private final java.util.concurrent.locks.ReentrantLock roleWriteEmitLock = new java.util.concurrent.locks.ReentrantLock();
     private final List<String> hostSeed = new CopyOnWriteArrayList<>();
 
     // Change stream infrastructure (per driver instance)
@@ -2329,6 +2330,8 @@ public class InMemoryDriver implements MorphiumDriver, MongoConnection {
 
     private static final String USERS_DB = "admin";
     private static final String USERS_COLLECTION = "system.users";
+    private static final String ROLES_DB = "admin";
+    private static final String ROLES_COLLECTION = "system.roles";
     private static final long SCRAM_CONVERSATION_TTL_MS = 60_000;
 
     private record ScramConversationState(de.caluga.morphium.driver.inmem.auth.ScramServerConversation conversation,
@@ -2769,8 +2772,9 @@ public class InMemoryDriver implements MorphiumDriver, MongoConnection {
         }
 
         names.addAll(Set.of("serverStatus", "bulkWrite", "saslStart", "saslContinue", "createUser", "updateUser",
-                "dropUser", "usersInfo", "registerMessagingCollection", "unregisterMessagingSubscriber", "dbHash",
-                "validate"));
+                "dropUser", "usersInfo", "createRole", "updateRole", "dropRole", "rolesInfo",
+                "grantRolesToUser", "revokeRolesFromUser", "registerMessagingCollection",
+                "unregisterMessagingSubscriber", "dbHash", "validate"));
         return names;
     }
 
@@ -2927,6 +2931,10 @@ public class InMemoryDriver implements MorphiumDriver, MongoConnection {
         if (findUserDocument(db, user) != null) {
             return errorResult(51003, "Location51003", "User \"" + user + "@" + db + "\" already exists");
         }
+        String unknownRole = findUnknownRole(roles, db);
+        if (unknownRole != null) {
+            return errorResult(31, "RoleNotFound", "Could not find role: " + unknownRole);
+        }
 
         String id = de.caluga.morphium.driver.inmem.auth.UserDocuments.userId(db, user);
 
@@ -3059,6 +3067,12 @@ public class InMemoryDriver implements MorphiumDriver, MongoConnection {
         // users.remove(existing) missed and its add(replacement) produced a duplicate _id).
         if (findUserDocument(db, user) == null) {
             return errorResult(11, "UserNotFound", "User \"" + user + "@" + db + "\" not found");
+        }
+        if (roles != null) {
+            String unknownRole = findUnknownRole(roles, db);
+            if (unknownRole != null) {
+                return errorResult(31, "RoleNotFound", "Could not find role: " + unknownRole);
+            }
         }
 
         String id = de.caluga.morphium.driver.inmem.auth.UserDocuments.userId(db, user);
@@ -3260,6 +3274,781 @@ public class InMemoryDriver implements MorphiumDriver, MongoConnection {
         return requestId;
     }
 
+    // ---- custom roles (#506 package D) ----------------------------------------------------
+
+    private Map<String, Object> findRoleDocument(String roleDb, String role) {
+        try {
+            List<Map<String, Object>> roles = getCollection(ROLES_DB, ROLES_COLLECTION);
+            String id = de.caluga.morphium.driver.inmem.auth.RoleDocuments.roleId(roleDb, role);
+            java.util.concurrent.locks.ReadWriteLock lock = getCollectionLock(ROLES_DB, ROLES_COLLECTION);
+            lock.readLock().lock();
+            try {
+                for (Map<String, Object> doc : roles) {
+                    if (id.equals(doc.get("_id"))) {
+                        return doc;
+                    }
+                }
+            } finally {
+                lock.readLock().unlock();
+            }
+        } catch (MorphiumDriverException e) {
+            log.warn("could not access {}.{}", ROLES_DB, ROLES_COLLECTION, e);
+        }
+        return null;
+    }
+
+    private boolean isKnownRole(String roleDb, String role) {
+        return de.caluga.morphium.driver.inmem.auth.RoleActions.isBuiltInRole(role)
+                || findRoleDocument(roleDb, role) != null;
+    }
+
+    /** Returns the first role grant that names no built-in or stored custom role, or null. */
+    private String findUnknownRole(List<Object> roles, String defaultDb) {
+        if (roles == null) {
+            return null;
+        }
+        for (Object entry : roles) {
+            String role = null;
+            String roleDb = defaultDb;
+            if (entry instanceof String s) {
+                role = s;
+            } else if (entry instanceof Map<?, ?> map) {
+                if (map.get("role") instanceof String s) {
+                    role = s;
+                }
+                if (map.get("db") instanceof String ds && !ds.isEmpty()) {
+                    roleDb = ds;
+                }
+            }
+            if (role != null && !role.isEmpty() && !isKnownRole(roleDb, role)) {
+                return role + "@" + roleDb;
+            }
+        }
+        return null;
+    }
+
+    private List<Object> copyList(Object raw) {
+        if (raw instanceof List<?> list) {
+            return new ArrayList<>(list);
+        }
+        return new ArrayList<>();
+    }
+
+    private int createRoleInternal(Map<String, Object> cmdMap) {
+        String db = cmdMap.get("$db") instanceof String s ? s : "admin";
+        Object rawName = cmdMap.get("createRole");
+        if (!(rawName instanceof String role) || role.isEmpty()) {
+            return errorResult(2, "BadValue", "createRole requires a non-empty role name");
+        }
+        String validation = de.caluga.morphium.driver.inmem.auth.RoleDocuments
+                .validateRoleDefinition(db, role, cmdMap, true);
+        if (validation != null) {
+            return errorResult(2, "BadValue", validation);
+        }
+        if (findRoleDocument(db, role) != null) {
+            return errorResult(51002, "Location51002", "Role \"" + role + "@" + db + "\" already exists");
+        }
+        String id = de.caluga.morphium.driver.inmem.auth.RoleDocuments.roleId(db, role);
+        try {
+            roleWriteEmitLock.lock();
+            try {
+                List<Map<String, Object>> roles = getCollection(ROLES_DB, ROLES_COLLECTION);
+                java.util.concurrent.locks.ReadWriteLock lock = getCollectionLock(ROLES_DB, ROLES_COLLECTION);
+                Map<String, Object> doc;
+                lock.writeLock().lock();
+                try {
+                    for (Map<String, Object> existing : roles) {
+                        if (id.equals(existing.get("_id"))) {
+                            return errorResult(51002, "Location51002",
+                                    "Role \"" + role + "@" + db + "\" already exists");
+                        }
+                    }
+                    String missing = findMissingInheritedRole(roles, cmdMap.get("roles"), db);
+                    if (missing != null) {
+                        return errorResult(31, "RoleNotFound", "Could not find role: " + missing);
+                    }
+                    if (wouldCreateCycle(roles, db, role, cmdMap.get("roles"))) {
+                        return errorResult(2, "BadValue", "Role inheritance cycle detected");
+                    }
+                    doc = de.caluga.morphium.driver.inmem.auth.RoleDocuments
+                            .buildRoleDocument(db, role, cmdMap.get("privileges"), cmdMap.get("roles"));
+                    roles.add(doc);
+                    invalidateIndexStore(ROLES_DB, ROLES_COLLECTION);
+                } finally {
+                    lock.writeLock().unlock();
+                }
+                notifyWatchers(ROLES_DB, ROLES_COLLECTION, "insert", doc);
+            } finally {
+                roleWriteEmitLock.unlock();
+            }
+        } catch (MorphiumDriverException e) {
+            return errorResult(1, "InternalError", "could not store role: " + e.getMessage());
+        }
+        int requestId = commandNumber.incrementAndGet();
+        addResult(requestId, prepareResult(Doc.of("ok", 1.0)));
+        return requestId;
+    }
+
+    private int updateRoleInternal(Map<String, Object> cmdMap) {
+        String db = cmdMap.get("$db") instanceof String s ? s : "admin";
+        Object rawName = cmdMap.get("updateRole");
+        if (!(rawName instanceof String role) || role.isEmpty()) {
+            return errorResult(2, "BadValue", "updateRole requires a non-empty role name");
+        }
+        String validation = de.caluga.morphium.driver.inmem.auth.RoleDocuments
+                .validateRoleDefinition(db, role, cmdMap, false);
+        if (validation != null) {
+            return errorResult(2, "BadValue", validation);
+        }
+        String id = de.caluga.morphium.driver.inmem.auth.RoleDocuments.roleId(db, role);
+        if (findRoleDocument(db, role) == null) {
+            return errorResult(31, "RoleNotFound", "Role \"" + role + "@" + db + "\" not found");
+        }
+        try {
+            roleWriteEmitLock.lock();
+            try {
+                List<Map<String, Object>> roles = getCollection(ROLES_DB, ROLES_COLLECTION);
+                java.util.concurrent.locks.ReadWriteLock lock = getCollectionLock(ROLES_DB, ROLES_COLLECTION);
+                Map<String, Object> replacement;
+                lock.writeLock().lock();
+                try {
+                    int idx = -1;
+                    for (int i = 0; i < roles.size(); i++) {
+                        if (id.equals(roles.get(i).get("_id"))) {
+                            idx = i;
+                            break;
+                        }
+                    }
+                    if (idx < 0) {
+                        return errorResult(31, "RoleNotFound", "Role \"" + role + "@" + db + "\" not found");
+                    }
+                    Map<String, Object> current = roles.get(idx);
+                    Object privileges = cmdMap.containsKey("privileges") ? cmdMap.get("privileges")
+                            : current.get("privileges");
+                    Object inherited = cmdMap.containsKey("roles") ? cmdMap.get("roles") : current.get("roles");
+                    String missing = findMissingInheritedRole(roles, inherited, db);
+                    if (missing != null) {
+                        return errorResult(31, "RoleNotFound", "Could not find role: " + missing);
+                    }
+                    if (wouldCreateCycle(roles, db, role, inherited)) {
+                        return errorResult(2, "BadValue", "Role inheritance cycle detected");
+                    }
+                    replacement = de.caluga.morphium.driver.inmem.auth.RoleDocuments
+                            .buildRoleDocument(db, role, privileges, inherited);
+                    roles.set(idx, replacement);
+                    invalidateIndexStore(ROLES_DB, ROLES_COLLECTION);
+                } finally {
+                    lock.writeLock().unlock();
+                }
+                notifyWatchers(ROLES_DB, ROLES_COLLECTION, "replace", replacement);
+            } finally {
+                roleWriteEmitLock.unlock();
+            }
+        } catch (MorphiumDriverException e) {
+            return errorResult(1, "InternalError", "could not update role: " + e.getMessage());
+        }
+        int requestId = commandNumber.incrementAndGet();
+        addResult(requestId, prepareResult(Doc.of("ok", 1.0)));
+        return requestId;
+    }
+
+    private int dropRoleInternal(Map<String, Object> cmdMap) {
+        String db = cmdMap.get("$db") instanceof String s ? s : "admin";
+        Object rawName = cmdMap.get("dropRole");
+        if (!(rawName instanceof String role) || role.isEmpty()) {
+            return errorResult(2, "BadValue", "dropRole requires a non-empty role name");
+        }
+        if (!de.caluga.morphium.driver.inmem.auth.RoleDocuments.isValidName(db)
+                || !de.caluga.morphium.driver.inmem.auth.RoleDocuments.isValidName(role)) {
+            return errorResult(2, "BadValue", "Invalid database or role name");
+        }
+        if (de.caluga.morphium.driver.inmem.auth.RoleActions.isBuiltInRole(role)) {
+            return errorResult(2, "BadValue", "Role name '" + role + "' is reserved for a built-in role");
+        }
+        String id = de.caluga.morphium.driver.inmem.auth.RoleDocuments.roleId(db, role);
+        if (findRoleDocument(db, role) == null) {
+            return errorResult(31, "RoleNotFound", "Role \"" + role + "@" + db + "\" not found");
+        }
+        try {
+            roleWriteEmitLock.lock();
+            try {
+                Map<String, Object> removed;
+                List<Map<String, Object>> roles = getCollection(ROLES_DB, ROLES_COLLECTION);
+                java.util.concurrent.locks.ReadWriteLock roleLock = getCollectionLock(ROLES_DB, ROLES_COLLECTION);
+                roleLock.writeLock().lock();
+                try {
+                    removed = null;
+                    for (java.util.Iterator<Map<String, Object>> it = roles.iterator(); it.hasNext(); ) {
+                        Map<String, Object> doc = it.next();
+                        if (id.equals(doc.get("_id"))) {
+                            removed = doc;
+                            it.remove();
+                            invalidateIndexStore(ROLES_DB, ROLES_COLLECTION);
+                            break;
+                        }
+                    }
+                    if (removed == null) {
+                        return errorResult(31, "RoleNotFound", "Role \"" + role + "@" + db + "\" not found");
+                    }
+                } finally {
+                    roleLock.writeLock().unlock();
+                }
+                notifyWatchers(ROLES_DB, ROLES_COLLECTION, "delete", removed, null, null, removed);
+
+                // remove the role from every user (rights are only taken away, even if the caller
+                // could not otherwise modify that user)
+                Map<String, Object> targetGrant = new LinkedHashMap<>();
+                targetGrant.put("role", role);
+                targetGrant.put("db", db);
+                userWriteEmitLock.lock();
+                try {
+                    List<Map<String, Object>> users = getCollection(USERS_DB, USERS_COLLECTION);
+                    java.util.concurrent.locks.ReadWriteLock userLock = getCollectionLock(USERS_DB, USERS_COLLECTION);
+                    List<Map<String, Object>> changedUsers = new ArrayList<>();
+                    userLock.writeLock().lock();
+                    try {
+                        for (int i = 0; i < users.size(); i++) {
+                            Map<String, Object> u = users.get(i);
+                            String userDb = u.get("db") instanceof String s ? s : "admin";
+                            Object storedRoles = u.get("roles");
+                            if (!(storedRoles instanceof List<?> list)) {
+                                continue;
+                            }
+                            List<Object> kept = new ArrayList<>();
+                            boolean changed = false;
+                            for (Object entry : list) {
+                                String er = null;
+                                String edb = userDb;
+                                if (entry instanceof String s) {
+                                    er = s;
+                                } else if (entry instanceof Map<?, ?> map) {
+                                    if (map.get("role") instanceof String s) {
+                                        er = s;
+                                    }
+                                    if (map.get("db") instanceof String s) {
+                                        edb = s;
+                                    }
+                                }
+                                if (role.equals(er) && db.equals(edb)) {
+                                    changed = true;
+                                } else {
+                                    kept.add(entry);
+                                }
+                            }
+                            if (changed) {
+                                Map<String, Object> replacement = new LinkedHashMap<>(u);
+                                replacement.put("roles", kept);
+                                users.set(i, replacement);
+                                changedUsers.add(replacement);
+                            }
+                        }
+                        if (!changedUsers.isEmpty()) {
+                            invalidateIndexStore(USERS_DB, USERS_COLLECTION);
+                        }
+                    } finally {
+                        userLock.writeLock().unlock();
+                    }
+                    for (Map<String, Object> changed : changedUsers) {
+                        notifyWatchers(USERS_DB, USERS_COLLECTION, "replace", changed);
+                    }
+                } finally {
+                    userWriteEmitLock.unlock();
+                }
+
+                // remove the role from every other role's inherited roles
+                List<Map<String, Object>> changedRoles = new ArrayList<>();
+                roleLock.writeLock().lock();
+                try {
+                    for (int i = 0; i < roles.size(); i++) {
+                        Map<String, Object> r = roles.get(i);
+                        String rdb = r.get("db") instanceof String s ? s : "admin";
+                        Object inheritedRaw = r.get("roles");
+                        if (!(inheritedRaw instanceof List<?> list)) {
+                            continue;
+                        }
+                        List<Object> kept = new ArrayList<>();
+                        boolean changed = false;
+                        for (Object entry : list) {
+                            String er = null;
+                            String edb = rdb;
+                            if (entry instanceof String s) {
+                                er = s;
+                            } else if (entry instanceof Map<?, ?> map) {
+                                if (map.get("role") instanceof String s) {
+                                    er = s;
+                                }
+                                if (map.get("db") instanceof String s) {
+                                    edb = s;
+                                }
+                            }
+                            if (role.equals(er) && db.equals(edb)) {
+                                changed = true;
+                            } else {
+                                kept.add(entry);
+                            }
+                        }
+                        if (changed) {
+                            Map<String, Object> replacement = new LinkedHashMap<>(r);
+                            replacement.put("roles", kept);
+                            roles.set(i, replacement);
+                            changedRoles.add(replacement);
+                        }
+                    }
+                    if (!changedRoles.isEmpty()) {
+                        invalidateIndexStore(ROLES_DB, ROLES_COLLECTION);
+                    }
+                } finally {
+                    roleLock.writeLock().unlock();
+                }
+                for (Map<String, Object> changed : changedRoles) {
+                    notifyWatchers(ROLES_DB, ROLES_COLLECTION, "replace", changed);
+                }
+            } finally {
+                roleWriteEmitLock.unlock();
+            }
+        } catch (MorphiumDriverException e) {
+            return errorResult(1, "InternalError", "could not drop role: " + e.getMessage());
+        }
+        int requestId = commandNumber.incrementAndGet();
+        addResult(requestId, prepareResult(Doc.of("ok", 1.0)));
+        return requestId;
+    }
+
+    private int grantRolesToUserInternal(Map<String, Object> cmdMap) {
+        String db = cmdMap.get("$db") instanceof String s ? s : "admin";
+        Object rawUser = cmdMap.get("grantRolesToUser");
+        if (!(rawUser instanceof String user) || user.isEmpty()) {
+            return errorResult(2, "BadValue", "grantRolesToUser requires a non-empty user name");
+        }
+        if (!(cmdMap.get("roles") instanceof List<?> rolesList) || rolesList.isEmpty()) {
+            return errorResult(2, "BadValue", "roles must be a non-empty array");
+        }
+        List<Object> roles = new ArrayList<>(rolesList);
+        if (findUserDocument(db, user) == null) {
+            return errorResult(11, "UserNotFound", "User \"" + user + "@" + db + "\" not found");
+        }
+        String unknown = findUnknownRole(roles, db);
+        if (unknown != null) {
+            return errorResult(31, "RoleNotFound", "Could not find role: " + unknown);
+        }
+        return modifyUserRoles(user, db, roles, true);
+    }
+
+    private int revokeRolesFromUserInternal(Map<String, Object> cmdMap) {
+        String db = cmdMap.get("$db") instanceof String s ? s : "admin";
+        Object rawUser = cmdMap.get("revokeRolesFromUser");
+        if (!(rawUser instanceof String user) || user.isEmpty()) {
+            return errorResult(2, "BadValue", "revokeRolesFromUser requires a non-empty user name");
+        }
+        if (!(cmdMap.get("roles") instanceof List<?> rolesList)) {
+            return errorResult(2, "BadValue", "roles must be an array");
+        }
+        List<Object> roles = new ArrayList<>(rolesList);
+        if (findUserDocument(db, user) == null) {
+            return errorResult(11, "UserNotFound", "User \"" + user + "@" + db + "\" not found");
+        }
+        return modifyUserRoles(user, db, roles, false);
+    }
+
+    private int modifyUserRoles(String user, String db, List<Object> requested, boolean grant) {
+        String id = de.caluga.morphium.driver.inmem.auth.UserDocuments.userId(db, user);
+        try {
+            userWriteEmitLock.lock();
+            try {
+                List<Map<String, Object>> users = getCollection(USERS_DB, USERS_COLLECTION);
+                java.util.concurrent.locks.ReadWriteLock lock = getCollectionLock(USERS_DB, USERS_COLLECTION);
+                Map<String, Object> replacement = null;
+                lock.writeLock().lock();
+                try {
+                    int idx = -1;
+                    for (int i = 0; i < users.size(); i++) {
+                        if (id.equals(users.get(i).get("_id"))) {
+                            idx = i;
+                            break;
+                        }
+                    }
+                    if (idx < 0) {
+                        return errorResult(11, "UserNotFound", "User \"" + user + "@" + db + "\" not found");
+                    }
+                    Map<String, Object> current = users.get(idx);
+                    List<Object> updated = copyList(current.get("roles"));
+                    for (Object entry : requested) {
+                        String role = null;
+                        String roleDb = db;
+                        if (entry instanceof String s) {
+                            role = s;
+                        } else if (entry instanceof Map<?, ?> map) {
+                            if (map.get("role") instanceof String s) {
+                                role = s;
+                            }
+                            if (map.get("db") instanceof String s && !s.isEmpty()) {
+                                roleDb = s;
+                            }
+                        }
+                        if (role == null || role.isEmpty()) {
+                            return errorResult(2, "BadValue", "roles must contain role documents");
+                        }
+                        if (grant) {
+                            boolean present = false;
+                            for (Object existing : updated) {
+                                String er = null;
+                                String edb = db;
+                                if (existing instanceof String s) {
+                                    er = s;
+                                } else if (existing instanceof Map<?, ?> em) {
+                                    if (em.get("role") instanceof String s) {
+                                        er = s;
+                                    }
+                                    if (em.get("db") instanceof String s && !s.isEmpty()) {
+                                        edb = s;
+                                    }
+                                }
+                                if (role.equals(er) && roleDb.equals(edb)) {
+                                    present = true;
+                                    break;
+                                }
+                            }
+                            if (!present) {
+                                Map<String, Object> grantDoc = new LinkedHashMap<>();
+                                grantDoc.put("role", role);
+                                grantDoc.put("db", roleDb);
+                                updated.add(grantDoc);
+                            }
+                        } else {
+                            List<Object> kept = new ArrayList<>();
+                            for (Object existing : updated) {
+                                String er = null;
+                                String edb = db;
+                                if (existing instanceof String s) {
+                                    er = s;
+                                } else if (existing instanceof Map<?, ?> em) {
+                                    if (em.get("role") instanceof String s) {
+                                        er = s;
+                                    }
+                                    if (em.get("db") instanceof String s && !s.isEmpty()) {
+                                        edb = s;
+                                    }
+                                }
+                                if (!(role.equals(er) && roleDb.equals(edb))) {
+                                    kept.add(existing);
+                                }
+                            }
+                            updated = kept;
+                        }
+                    }
+                    replacement = new LinkedHashMap<>(current);
+                    replacement.put("roles", updated);
+                    users.set(idx, replacement);
+                    invalidateIndexStore(USERS_DB, USERS_COLLECTION);
+                } finally {
+                    lock.writeLock().unlock();
+                }
+                notifyWatchers(USERS_DB, USERS_COLLECTION, "replace", replacement);
+            } finally {
+                userWriteEmitLock.unlock();
+            }
+        } catch (MorphiumDriverException e) {
+            return errorResult(1, "InternalError", "could not modify user roles: " + e.getMessage());
+        }
+        int requestId = commandNumber.incrementAndGet();
+        addResult(requestId, prepareResult(Doc.of("ok", 1.0)));
+        return requestId;
+    }
+
+    private String findMissingInheritedRole(List<Map<String, Object>> roleDocs, Object inheritedRaw, String defaultDb) {
+        if (!(inheritedRaw instanceof List<?> list)) {
+            return null;
+        }
+        for (Object entry : list) {
+            String role = null;
+            String roleDb = defaultDb;
+            if (entry instanceof String s) {
+                role = s;
+            } else if (entry instanceof Map<?, ?> map) {
+                if (map.get("role") instanceof String s) {
+                    role = s;
+                }
+                if (map.get("db") instanceof String s && !s.isEmpty()) {
+                    roleDb = s;
+                }
+            }
+            if (role == null || role.isEmpty()) {
+                continue;
+            }
+            if (de.caluga.morphium.driver.inmem.auth.RoleActions.isBuiltInRole(role)) {
+                continue;
+            }
+            String id = de.caluga.morphium.driver.inmem.auth.RoleDocuments.roleId(roleDb, role);
+            boolean found = false;
+            for (Map<String, Object> doc : roleDocs) {
+                if (id.equals(doc.get("_id"))) {
+                    found = true;
+                    break;
+                }
+            }
+            if (!found) {
+                return role + "@" + roleDb;
+            }
+        }
+        return null;
+    }
+
+    @SuppressWarnings("unchecked")
+    private boolean wouldCreateCycle(List<Map<String, Object>> roleDocs, String db, String role,
+                                     Object newInheritedRaw) {
+        Map<String, List<String>> graph = new HashMap<>();
+        for (Map<String, Object> doc : roleDocs) {
+            String rdb = doc.get("db") instanceof String s ? s : "admin";
+            String rname = doc.get("role") instanceof String s ? s : null;
+            if (rname == null) {
+                continue;
+            }
+            graph.put(rdb + "\u0000" + rname, inheritedKeys(doc.get("roles"), rdb));
+        }
+        String start = db + "\u0000" + role;
+        graph.put(start, inheritedKeys(newInheritedRaw, db));
+        Set<String> visiting = new HashSet<>();
+        return reachesStart(start, start, graph, visiting, 0);
+    }
+
+    private List<String> inheritedKeys(Object raw, String defaultDb) {
+        List<String> out = new ArrayList<>();
+        if (!(raw instanceof List<?> list)) {
+            return out;
+        }
+        for (Object entry : list) {
+            String r = null;
+            String d = defaultDb;
+            if (entry instanceof String s) {
+                r = s;
+            } else if (entry instanceof Map<?, ?> map) {
+                if (map.get("role") instanceof String s) {
+                    r = s;
+                }
+                if (map.get("db") instanceof String s && !s.isEmpty()) {
+                    d = s;
+                }
+            }
+            if (r != null) {
+                out.add(d + "\u0000" + r);
+            }
+        }
+        return out;
+    }
+
+    private boolean reachesStart(String start, String current, Map<String, List<String>> graph,
+                                Set<String> visiting, int depth) {
+        if (depth > 32) {
+            return true;
+        }
+        List<String> next = graph.get(current);
+        if (next == null) {
+            return false;
+        }
+        if (!visiting.add(current)) {
+            return false;
+        }
+        for (String target : next) {
+            if (start.equals(target)) {
+                return true;
+            }
+            if (reachesStart(start, target, graph, visiting, depth + 1)) {
+                return true;
+            }
+        }
+        visiting.remove(current);
+        return false;
+    }
+
+    @SuppressWarnings("unchecked")
+    private int rolesInfoInternal(Map<String, Object> cmdMap) {
+        String requestDb = cmdMap.get("$db") instanceof String s ? s : "admin";
+        Object argument = cmdMap.get("rolesInfo");
+        boolean showPrivileges = Boolean.TRUE.equals(cmdMap.get("showPrivileges"));
+        boolean showBuiltinRoles = Boolean.TRUE.equals(cmdMap.get("showBuiltinRoles"));
+        boolean all = false;
+        List<String[]> wanted = new ArrayList<>();
+        List<Object> entries;
+        if (argument instanceof List<?> list) {
+            entries = new ArrayList<>(list);
+        } else {
+            entries = List.of(argument == null ? 1 : argument);
+        }
+        for (Object entry : entries) {
+            if (entry instanceof String s) {
+                if (s.isEmpty()) {
+                    return errorResult(2, "BadValue", "role name must not be empty");
+                }
+                wanted.add(new String[]{requestDb, s});
+            } else if (entry instanceof Map<?, ?> map) {
+                if (hasCaseVariantKey(map, "role") || hasCaseVariantKey(map, "db")) {
+                    return errorResult(2, "BadValue", "ambiguous role selector field");
+                }
+                if (!(map.get("role") instanceof String s) || s.isEmpty()) {
+                    return errorResult(2, "BadValue", "role selector needs a role");
+                }
+                String d = requestDb;
+                if (map.containsKey("db")) {
+                    if (!(map.get("db") instanceof String ds) || ds.isEmpty()) {
+                        return errorResult(2, "BadValue", "role selector db must be a non-empty string");
+                    }
+                    d = ds;
+                }
+                wanted.add(new String[]{d, s});
+            } else if (entry instanceof Number n && n.intValue() == 1) {
+                all = true;
+            } else if (entry instanceof Boolean b && b) {
+                all = true;
+            } else {
+                return errorResult(2, "BadValue", "unsupported rolesInfo argument");
+            }
+        }
+        List<Map<String, Object>> storedRoles;
+        try {
+            storedRoles = new ArrayList<>();
+            List<Map<String, Object>> roleDocs = getCollection(ROLES_DB, ROLES_COLLECTION);
+            java.util.concurrent.locks.ReadWriteLock lock = getCollectionLock(ROLES_DB, ROLES_COLLECTION);
+            lock.readLock().lock();
+            try {
+                for (Map<String, Object> doc : roleDocs) {
+                    storedRoles.add(new LinkedHashMap<>(doc));
+                }
+            } finally {
+                lock.readLock().unlock();
+            }
+        } catch (MorphiumDriverException e) {
+            return errorResult(1, "InternalError", "could not read roles: " + e.getMessage());
+        }
+        List<Map<String, Object>> result = new ArrayList<>();
+        if (all) {
+            for (Map<String, Object> doc : storedRoles) {
+                if (requestDb.equals(doc.get("db"))) {
+                    result.add(roleInfoEntry(doc, storedRoles, showPrivileges));
+                }
+            }
+            if (showBuiltinRoles) {
+                for (String roleName : BUILTIN_ROLE_NAMES) {
+                    if ("admin".equals(requestDb) || !BUILTIN_ADMIN_ONLY.contains(roleName)) {
+                        result.add(builtinRoleInfo(roleName, requestDb, showPrivileges));
+                    }
+                }
+            }
+        } else {
+            for (String[] want : wanted) {
+                String role = want[1];
+                String roleDb = want[0];
+                Map<String, Object> found = null;
+                for (Map<String, Object> doc : storedRoles) {
+                    if (role.equals(doc.get("role")) && roleDb.equals(doc.get("db"))) {
+                        found = doc;
+                        break;
+                    }
+                }
+                if (found != null) {
+                    result.add(roleInfoEntry(found, storedRoles, showPrivileges));
+                } else if (de.caluga.morphium.driver.inmem.auth.RoleActions.isBuiltInRole(role)) {
+                    result.add(builtinRoleInfo(role, roleDb, showPrivileges));
+                }
+            }
+        }
+        int requestId = commandNumber.incrementAndGet();
+        addResult(requestId, prepareResult(Doc.of("roles", result, "ok", 1.0)));
+        return requestId;
+    }
+
+    private Map<String, Object> roleInfoEntry(Map<String, Object> doc, List<Map<String, Object>> allRoles,
+                                              boolean showPrivileges) {
+        Map<String, Object> out = new LinkedHashMap<>();
+        out.put("role", doc.get("role"));
+        out.put("db", doc.get("db"));
+        out.put("isBuiltin", false);
+        out.put("roles", doc.get("roles") == null ? new ArrayList<>() : doc.get("roles"));
+        out.put("inheritedRoles", inheritedRoleList(doc, allRoles));
+        out.put("inheritedPrivileges", new ArrayList<>());
+        if (showPrivileges) {
+            out.put("privileges", doc.get("privileges") == null ? new ArrayList<>() : doc.get("privileges"));
+        }
+        return out;
+    }
+
+    private List<Map<String, Object>> inheritedRoleList(Map<String, Object> doc,
+                                                       List<Map<String, Object>> allRoles) {
+        List<Map<String, Object>> result = new ArrayList<>();
+        Set<String> seen = new HashSet<>();
+        collectInherited(doc, allRoles, result, seen, 0);
+        return result;
+    }
+
+    private void collectInherited(Map<String, Object> doc, List<Map<String, Object>> allRoles,
+                                  List<Map<String, Object>> result, Set<String> seen, int depth) {
+        if (depth > 32 || !(doc.get("roles") instanceof List<?> list)) {
+            return;
+        }
+        String defaultDb = doc.get("db") instanceof String s ? s : "admin";
+        for (Object entry : list) {
+            String role = null;
+            String roleDb = defaultDb;
+            if (entry instanceof String s) {
+                role = s;
+            } else if (entry instanceof Map<?, ?> map) {
+                if (map.get("role") instanceof String s) {
+                    role = s;
+                }
+                if (map.get("db") instanceof String s && !s.isEmpty()) {
+                    roleDb = s;
+                }
+            }
+            if (role == null || !seen.add(roleDb + "." + role)) {
+                continue;
+            }
+            Map<String, Object> grant = new LinkedHashMap<>();
+            grant.put("role", role);
+            grant.put("db", roleDb);
+            result.add(grant);
+            Map<String, Object> named = null;
+            for (Map<String, Object> candidate : allRoles) {
+                if (role.equals(candidate.get("role")) && roleDb.equals(candidate.get("db"))) {
+                    named = candidate;
+                    break;
+                }
+            }
+            if (named != null) {
+                collectInherited(named, allRoles, result, seen, depth + 1);
+            }
+        }
+    }
+
+    private static final List<String> BUILTIN_ROLE_NAMES = List.of(
+            "read", "readWrite", "dbAdmin", "userAdmin", "dbOwner",
+            "readAnyDatabase", "readWriteAnyDatabase", "dbAdminAnyDatabase",
+            "userAdminAnyDatabase", "clusterMonitor", "clusterAdmin", "root");
+    private static final Set<String> BUILTIN_ADMIN_ONLY = Set.of(
+            "readAnyDatabase", "readWriteAnyDatabase", "dbAdminAnyDatabase",
+            "userAdminAnyDatabase", "clusterMonitor", "clusterAdmin", "root");
+
+    private Map<String, Object> builtinRoleInfo(String role, String db, boolean showPrivileges) {
+        Map<String, Object> out = new LinkedHashMap<>();
+        out.put("role", role);
+        out.put("db", db);
+        out.put("isBuiltin", true);
+        out.put("roles", new ArrayList<>());
+        out.put("inheritedRoles", new ArrayList<>());
+        out.put("inheritedPrivileges", new ArrayList<>());
+        if (showPrivileges) {
+            out.put("privileges", new ArrayList<>());
+        }
+        return out;
+    }
+
+    private static boolean hasCaseVariantKey(Map<?, ?> map, String name) {
+        for (Object key : map.keySet()) {
+            if (key instanceof String s && !s.equals(name) && s.equalsIgnoreCase(name)) {
+                return true;
+            }
+        }
+        return false;
+    }
+
     /** Payload arrives as byte[] from morphium's client, defensively also accept String. */
     private static String payloadAsString(Object payload) {
         if (payload instanceof byte[] b) {
@@ -3379,8 +4168,41 @@ public class InMemoryDriver implements MorphiumDriver, MongoConnection {
     }
 
     public int runCommand(CreateRoleAdminCommand cmd) {
-        return authNotImplemented("createRole", 238, "NotImplemented",
-            "no role store exists - the role would NOT be created (auth is not enforced at all)");
+        String db = cmd.getDb() == null || cmd.getDb().isEmpty() ? "admin" : cmd.getDb();
+        Map<String, Object> cmdMap = new LinkedHashMap<>();
+        String role = cmd.getRoleName() != null ? cmd.getRoleName() : cmd.getColl();
+        cmdMap.put("createRole", role);
+        cmdMap.put("$db", db);
+        if (cmd.getPrivileges() != null) {
+            List<Object> privileges = new ArrayList<>();
+            for (CreateRoleAdminCommand.Privilege p : cmd.getPrivileges()) {
+                Map<String, Object> pm = new LinkedHashMap<>();
+                pm.put("actions", p.getActions());
+                if (p.getResource() != null) {
+                    Map<String, Object> rm = new LinkedHashMap<>();
+                    CreateRoleAdminCommand.Resource res = p.getResource();
+                    if (res.getDb() != null) {
+                        rm.put("db", res.getDb());
+                    }
+                    if (res.getCollection() != null) {
+                        rm.put("collection", res.getCollection());
+                    }
+                    if (res.getCluster() != null) {
+                        rm.put("cluster", res.getCluster());
+                    }
+                    if (res.getAnyResource() != null) {
+                        rm.put("anyResource", res.getAnyResource());
+                    }
+                    pm.put("resource", rm);
+                }
+                privileges.add(pm);
+            }
+            cmdMap.put("privileges", privileges);
+        }
+        if (cmd.getRoles() != null) {
+            cmdMap.put("roles", cmd.getRoles());
+        }
+        return createRoleInternal(cmdMap);
     }
 
     /**
@@ -3645,6 +4467,30 @@ public class InMemoryDriver implements MorphiumDriver, MongoConnection {
 
         if (commandName.equals("usersInfo")) {
             return usersInfoInternal(cmdMap);
+        }
+
+        if (commandName.equals("createRole")) {
+            return createRoleInternal(cmdMap);
+        }
+
+        if (commandName.equals("updateRole")) {
+            return updateRoleInternal(cmdMap);
+        }
+
+        if (commandName.equals("dropRole")) {
+            return dropRoleInternal(cmdMap);
+        }
+
+        if (commandName.equals("rolesInfo")) {
+            return rolesInfoInternal(cmdMap);
+        }
+
+        if (commandName.equals("grantRolesToUser")) {
+            return grantRolesToUserInternal(cmdMap);
+        }
+
+        if (commandName.equals("revokeRolesFromUser")) {
+            return revokeRolesFromUserInternal(cmdMap);
         }
 
         // serverStatus and the top-level bulkWrite (MongoDB 8.0 shape) have no typed command

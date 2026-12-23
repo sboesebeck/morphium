@@ -643,7 +643,7 @@ public class UserWriteEventsTest {
                 List<Thread> threads = new ArrayList<>();
 
                 for (int i = 0; i < writers; i++) {
-                    List<Object> roles = List.of(Doc.of("role", "role-" + round + "-" + i, "db", "testdb"));
+                    List<Object> roles = List.of(Doc.of("role", "readWrite", "db", "testdb"));
                     Thread t = new Thread(() -> {
                         try {
                             barrier.await();

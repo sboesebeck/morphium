@@ -80,8 +80,13 @@ public class InMemAuthStubTest {
     }
 
     @Test
-    public void createRoleFailsLoudly() throws Exception {
-        assertHonestFailure(drv.runCommand(new CreateRoleAdminCommand(null).setDb("admin")), "createRole");
+    public void createRoleWithoutPrivilegesOrRolesFailsLoudly() throws Exception {
+        // #506 package D implemented createRole: an incomplete command still fails loudly with
+        // BadValue instead of resolving to the silent dispatch-default success.
+        Map<String, Object> result = resultOf(
+                drv.runCommand(new CreateRoleAdminCommand(null).setDb("admin").setRoleName("empty")), "createRole");
+        assertThat(result.get("code")).isEqualTo(2);
+        assertThat(result.get("errmsg").toString()).contains("privileges");
     }
 
     @Test
