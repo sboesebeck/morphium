@@ -496,6 +496,10 @@ Beiträge sind herzlich willkommen! Bereiche wo wir Hilfe brauchen:
 - Führen Sie `./runtests.sh --tags core` vor dem Commit aus
 - Aktualisieren Sie die Dokumentation bei API-Änderungen
 
+### Sicherheit
+
+Sicherheitslücke gefunden? Bitte vertraulich melden, wie in der [Security Policy](SECURITY.md) (englisch) beschrieben, nicht als öffentliches Issue.
+
 ## 📜 Lizenz
 
 Apache License 2.0 - Siehe [LICENSE](LICENSE) für Details

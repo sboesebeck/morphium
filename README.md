@@ -600,6 +600,10 @@ We appreciate pull requests! Areas where help is especially welcome:
 - Run `./runtests.sh --tags core` before submitting
 - Update documentation when you change APIs
 
+### Security
+
+Found a vulnerability? Please report it privately as described in the [security policy](SECURITY.md), not in a public issue.
+
 ## 📜 License
 
 Apache License 2.0 – see [LICENSE](LICENSE) for details.

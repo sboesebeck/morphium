@@ -129,6 +129,12 @@ When adding new documentation:
 4. Add code examples where applicable
 5. Test locally before committing
 
+## Reporting security issues
+
+Do not report vulnerabilities in public issues or pull requests. The
+[security policy](https://github.com/sboesebeck/morphium/blob/develop/SECURITY.md) explains how to report them
+privately and what to include.
+
 ## Task ledger
 
 Planned work is tracked in `docs/tasks/ledger.yaml` (single source of truth). The Markdown view
