@@ -280,15 +280,19 @@ public class RaiseOnWriteErrorsTest extends MultiDriverTestBase {
                 cmd.addUpdate(Map.of("_id", "k1"), Map.of("$set", Map.of("code", "a")), null, false, false, null, null, null); // duplicate key
                 cmd.addUpdate(Map.of("_id", "k2"), Map.of("$set", Map.of("counter", 30)), null, false, false, null, null, null);
 
-                try {
-                    Map<String, Object> reply = cmd.execute();
-                    List<?> errors = (List<?>) reply.get("writeErrors");
-                    assertNotNull(errors, String.valueOf(reply));
-                    assertEquals(1, errors.size());
-                    assertEquals(1, ((Number) ((Map<?, ?>) errors.get(0)).get("index")).intValue());
-                } catch (MorphiumDriverException e) {
-                    // the InMemoryDriver reports a violated unique index as an exception, a real MongoDB in the reply; the state afterwards is the same
-                    assertTrue(m.getDriver() instanceof InMemoryDriver && e.isDuplicateKey(), String.valueOf(e));
+                // #408: the command raises the rejected statement uniformly on every driver instead of
+                // returning the raw reply (the InMemoryDriver already threw before that change)
+                MorphiumDriverException thrown = assertThrows(MorphiumDriverException.class, cmd::execute);
+                assertTrue(thrown.isDuplicateKey(), String.valueOf(thrown));
+
+                if (thrown.getWriteErrors() != null) {
+                    // a server reply carries the writeErrors list (real MongoDB, wire drivers)
+                    assertEquals(11000, ((Number) thrown.getMongoCode()).intValue());
+                    assertEquals(1, thrown.getWriteErrors().size());
+                    assertEquals(1, ((Number) ((Map<?, ?>) thrown.getWriteErrors().get(0)).get("index")).intValue());
+                } else {
+                    // the InMemoryDriver throws the rejected statement itself instead of a reply
+                    assertTrue(m.getDriver() instanceof InMemoryDriver, String.valueOf(thrown));
                 }
             } finally {
                 // before the queries below: the SingleMongoConnectDriver has ONE connection, a test that keeps it blocks its own reads
