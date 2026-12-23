@@ -666,7 +666,8 @@ public class MongoCommandHandler extends ChannelInboundHandlerAdapter {
             return true;
         }
 
-        if (("updateuser".equals(lower) || "dropuser".equals(lower))
+        // createUser too: if the root user is missing, whoever creates it anew is the cluster identity
+        if (("createuser".equals(lower) || "updateuser".equals(lower) || "dropuser".equals(lower))
                 && !clusterIdentity && !CommandAuthorizer.isRoot(grants)) {
             String target = doc.get(cmd) instanceof String s ? s : null;
             if (target != null && !mayModifyExistingUser(db, target)) {

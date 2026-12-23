@@ -346,6 +346,23 @@ public class AuthorizationEnforcementTest {
     }
 
     @Test
+    public void aMissingRootUserCannotBeCreatedByAUserAdmin() throws Exception {
+        createUser("admin", "uadmin", "pw", List.of(Map.of("role", "userAdmin", "db", "admin")));
+        createUser("admin", "rootrole", "pw", List.of(Map.of("role", "root", "db", "admin")));
+        Map<String, Object> create = Doc.of("createUser", "root", "pwd", "hijack", "roles", List.of(), "$db", "admin");
+
+        // whoever knows the password of "root" on admin is the cluster identity
+        EmbeddedChannel uadmin = login(handler(true, true).setRootUser("root"), "uadmin", "admin", "pw");
+        assertThat(code(send(uadmin, create))).isEqualTo(13);
+        // the name is only special on admin, and only while it is the configured root user
+        assertThat(send(uadmin, Doc.of("createUser", "root", "pwd", "x", "roles", List.of(), "$db", "db1")).get("ok"))
+                .isEqualTo(1.0);
+
+        EmbeddedChannel withRootRole = login(handler(true, true).setRootUser("root"), "rootrole", "admin", "pw");
+        assertThat(send(withRootRole, create).get("ok")).isEqualTo(1.0);
+    }
+
+    @Test
     @SuppressWarnings("unchecked")
     public void listDatabasesAndCurrentOpAreFilteredByUser() throws Exception {
         drv.store("db1", "c", List.of(Doc.of("_id", 1)), null);
