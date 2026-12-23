@@ -3094,7 +3094,9 @@ test entity such as <code>UncachedObject</code>) takes exactly its <code>@WriteS
 test suite) on every call, while writes of other types are fast. The server logs
 <code>Write concern timeout ... w=3, acknowledged=1/2</code> or similar; the client logs nothing, because the
 write <em>did</em> succeed on the primary and the missed replication only arrives as a <code>writeConcernError</code>,
-which Morphium does not surface yet (#408).</p>
+which Morphium surfaces as a <code>WriteConcernNotSatisfiedException</code> (#408) carrying the applied write
+result (<code>getWriteResult()</code>) and counted under <code>DriverStatsKey.WRITE_CONCERN_ERRORS</code>. Do not retry the
+write because of it - it was applied.</p>
 <p><strong>Cause:</strong> the entity uses <code>@WriteSafety(level = WAIT_FOR_ALL_SLAVES)</code>. Morphium turns that into a
 numeric <code>w</code> equal to the number of replica-set members the driver can currently reach. Until the
 driver's heartbeat has failed against the dead member once (at most one <code>heartbeatFrequency</code> plus the

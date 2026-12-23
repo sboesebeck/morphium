@@ -3622,6 +3622,11 @@ before <code>start()</code>; an unset monitor inherits <code>driverSettings().ge
 <td>Store <code>Instant</code>, <code>LocalDate</code>, <code>LocalTime</code> and <code>LocalDateTime</code> as native BSON Date instead of Morphium's legacy formats. Mapper path only, see below</td>
 </tr>
 <tr>
+<td><code>setUseBsonDecimal128(boolean)</code></td>
+<td>false</td>
+<td>Store <code>BigDecimal</code> exactly as BSON decimal128 instead of a double. Both forms are read whatever the setting says (7.0)</td>
+</tr>
+<tr>
 <td><code>setTranslateAggregationFieldNames(boolean)</code></td>
 <td>false</td>
 <td>Translate Java property names in aggregation stages to stored field names (overridable per aggregator)</td>

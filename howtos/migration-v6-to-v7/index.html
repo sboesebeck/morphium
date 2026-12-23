@@ -2762,7 +2762,7 @@ Every item names what changed, how to find the code that is affected, and what t
 <td>9</td>
 <td>Every update path writes a <code>BigDecimal</code> as a double, like <code>store()</code> (<code>findOneAndUpdate(Map)</code> of 6.3.17: Decimal128)</td>
 <td>an entity has a <code>BigDecimal</code> field</td>
-<td>keep exact amounts as <code>String</code> or <code>long</code>, store old documents again</td>
+<td>switch on <code>useBsonDecimal128</code>, or keep exact amounts as <code>String</code> or <code>long</code>; store old documents again</td>
 </tr>
 <tr>
 <td>10</td>
@@ -2795,7 +2795,7 @@ command, logged it and returned <code>null</code>, so a refused update (<code>$i
 exception instead.</p>
 <ul>
 <li><code>getMongoCode()</code> is the code of the first error, <code>isDuplicateKey()</code> tells the common case, <code>getWriteErrors()</code> has all of them.</li>
-<li>A write that was applied but missed the write concern throws <code>WriteConcernNotSatisfiedException</code>. A bulk context throws one <code>BulkWriteException</code>
+<li>A write that was applied but missed the write concern throws <code>WriteConcernNotSatisfiedException</code> (<code>getMongoCode()</code>, <code>getWriteResult()</code> with the applied reply); this now covers <code>insert</code>, <code>store</code>, <code>storeMap</code>, <code>findOneAndUpdate</code> and the update/delete paths alike, and increments the driver's <code>WRITE_CONCERN_ERRORS</code> counter even if the exception is swallowed. Do not blindly retry a non-idempotent write after it. A bulk context throws one <code>BulkWriteException</code>
   (<code>getPartialResult()</code>, <code>getFailures()</code>). Documents that an ordered multi update changed before the error are <strong>not rolled back</strong>.</li>
 <li>A unique index violation on <code>store()</code> of a <strong>versioned</strong> entity used to be a <code>VersionMismatchException</code>. It is the <code>MorphiumDriverException</code> now:</li>
 </ul>
@@ -2882,7 +2882,9 @@ filter does not find it and a sort on MongoDB puts it behind every number (the I
 Store those documents again (load, <code>store()</code>), or migrate the field in the database. A field that you queried by hand as a blob has to be queried as a number. <code>char</code>/<code>Character</code> is read back.</p>
 <h2 id="9-bigdecimal-fields">9. <code>BigDecimal</code> fields<a class="headerlink" href="#9-bigdecimal-fields" title="Permanent link">&para;</a></h2>
 <p>The mapper (<code>store()</code>) writes a <code>BigDecimal</code> as a <strong>double</strong>, in 6.x and in 7. 7.0 changes the update paths (<code>Query.set/push</code>, <code>findOneAndUpdate(Map)</code>, <code>Query.modify()</code>, the writers), of which <code>findOneAndUpdate(Map)</code> wrote a Decimal128 in 6.3.17 (through the wire encoder),
-and all write the same double as <code>store()</code> now (MOR-122 tracks the decision whether the double stays):</p>
+and all write the same double as <code>store()</code> now. <strong>To store the exact value, set <code>objectMappingSettings().setUseBsonDecimal128(true)</code>:</strong> every typed path then
+writes a Decimal128. It is off by default in 7.x and becomes the default in the next major. Documents that hold a double stay readable; store them again if a
+filter has to find them by the exact decimal value. With the setting off:</p>
 <ul>
 <li><strong>Precision is lost.</strong> <code>0.1</code> reads back as <code>0.1000000000000000055511151231257827...</code>, a 29 digit value (<code>12345678901234567890.123456789</code>) as <code>12345678901234567168</code>. A value that an update path wrote as a Decimal128 kept its digits. Keep exact amounts as a
   <code>String</code>, or as a <code>long</code> of the smallest unit.</li>

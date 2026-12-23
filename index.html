@@ -78,7 +78,7 @@
     <div data-md-component="skip">
       
         
-        <a href="#morphium-v6-documentation" class="md-skip">
+        <a href="#morphium-documentation" class="md-skip">
           Skip to content
         </a>
       
@@ -2569,7 +2569,7 @@
   
 
 
-<h1 id="morphium-v6-documentation">Morphium v6 Documentation<a class="headerlink" href="#morphium-v6-documentation" title="Permanent link">&para;</a></h1>
+<h1 id="morphium-documentation">Morphium Documentation<a class="headerlink" href="#morphium-documentation" title="Permanent link">&para;</a></h1>
 <p align="center">
   <picture>
     <source media="(prefers-color-scheme: dark)" srcset="assets/brand/morphium-logo-dark.svg">
@@ -2578,6 +2578,10 @@
 </p>
 
 <p>Morphium is a Java 21+ Object Document Mapper (ODM) and MongoDB‑backed messaging system. It includes a custom MongoDB wire‑protocol driver, distributed caching, and a topic‑based message queue.</p>
+<blockquote>
+<p><strong>Coming from Morphium 6?</strong> Read <a href="howtos/migration-v6-to-v7/">Migrating from 6 to 7</a> before you update: 7.0 changes how rejected
+writes and lost replies are reported.</p>
+</blockquote>
 <hr />
 <p><strong>Jakarta Data 1.0:</strong> Morphium passes (from 7.0) <strong>all 73 tests</strong> of the standalone TCK suite, on the in-memory driver and on a real MongoDB 8 —
 see <a href="jakarta-data/#conformance-jakarta-data-tck">Jakarta Data</a>. Repositories for <a href="quarkus-extension/">Quarkus</a> and <a href="spring-boot/">Spring Boot</a>.</p>
@@ -2682,7 +2686,7 @@ any of the following. These are additional, opt-in modules built on top of the c
 - Caching: see <a href="howtos/caching-examples/">Caching Examples</a> and <a href="howtos/cache-patterns/">Cache Patterns</a>
 - Messaging: see <a href="messaging/">Messaging</a> and <a href="howtos/messaging-implementations/">Messaging Implementations</a> (implementation comparison, measured throughput/latency)
 - Testing without MongoDB: see <a href="howtos/inmemory-driver/">InMemory Driver</a>, <a href="poppydb/">PoppyDB</a>
-- Upgrading: <a href="howtos/migration-v6_2-to-v6_3/">v6.2 → v6.3</a> | <a href="howtos/migration-v6_1-to-v6_2/">v6.1 → v6.2</a> | <a href="howtos/migration-v5-to-v6/">v5 → v6</a></p>
+- Upgrading: <a href="howtos/migration-v6-to-v7/">v6 → v7</a> | <a href="howtos/migration-v6_2-to-v6_3/">v6.2 → v6.3</a> | <a href="howtos/migration-v6_1-to-v6_2/">v6.1 → v6.2</a> | <a href="howtos/migration-v5-to-v6/">v5 → v6</a></p>
 <h3 id="our-own-driver-since-50">Our own driver (since 5.0)<a class="headerlink" href="#our-own-driver-since-50" title="Permanent link">&para;</a></h3>
 <p>With Morphium 5.0 we implemented our own MongoDB driver. The official driver includes object mapping, which interfered with Morphium’s mapping system, and we also experienced some failover issues. Building our own wire‑protocol driver gave us full control over mapping, retry/failover behavior, and performance characteristics.</p>
 <p>Benefits
