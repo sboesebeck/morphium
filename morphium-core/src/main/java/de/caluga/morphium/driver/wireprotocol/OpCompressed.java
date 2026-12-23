@@ -18,6 +18,7 @@ public class OpCompressed extends WireProtocolMessage {
     private int uncompressedSize;
     private int compressorId;
     private byte[] compressedMessage;
+    private int maxUncompressedSize = Integer.MAX_VALUE - 8;
 
     @Override
     public void parsePayload(byte[] bytes, int offset) throws IOException {
@@ -31,26 +32,47 @@ public class OpCompressed extends WireProtocolMessage {
         compressedMessage = new byte[bytes.length - idx];
         System.arraycopy(bytes, idx, compressedMessage, 0, compressedMessage.length);
 
-        if (compressorId == COMPRESSOR_SNAPPY) {
-            compressedMessage = Snappy.uncompress(compressedMessage);
-        } else if (compressorId == COMPRESSOR_ZLIB) {
-            InflaterInputStream in = new InflaterInputStream(new ByteArrayInputStream(compressedMessage));
-            // Pre-size output buffer based on uncompressed size hint
-            ByteArrayOutputStream out = new ByteArrayOutputStream(uncompressedSize > 0 ? uncompressedSize : 8192);
-            byte[] b = new byte[8192];  // Larger buffer for better performance
-            int r;
+        // uncompressedSize is what the sender claims: check it, but never allocate by it
+        if (uncompressedSize < 0 || uncompressedSize > maxUncompressedSize) {
+            throw tooLarge(uncompressedSize);
+        }
 
-            while ((r = in.read(b)) != -1) {
-                out.write(b, 0, r);
+        if (compressorId == COMPRESSOR_SNAPPY) {
+            int snappySize = Snappy.uncompressedLength(compressedMessage);
+
+            if (snappySize < 0 || snappySize > maxUncompressedSize) {
+                throw tooLarge(snappySize);
             }
 
-            in.close();
-            compressedMessage = out.toByteArray();
+            compressedMessage = Snappy.uncompress(compressedMessage);
+        } else if (compressorId == COMPRESSOR_ZLIB) {
+            try (InflaterInputStream in = new InflaterInputStream(new ByteArrayInputStream(compressedMessage))) {
+                // readNBytes grows with the data that really arrives
+                byte[] inflated = in.readNBytes(maxUncompressedSize);
+
+                if (in.read() != -1) {
+                    throw tooLarge(maxUncompressedSize + 1L);
+                }
+
+                compressedMessage = inflated;
+            }
         } else if (compressorId == COMPRESSOR_ZSTD) {
             throw new IllegalArgumentException("ZSTD compression not supported!");
         } else {
             throw new IllegalArgumentException("unsupported compression id: " + compressorId);
         }
+    }
+
+    /**
+     * Upper bound for the uncompressed message, for a server that reads messages of peers it does not trust yet. Has to be set before
+     * {@link #parsePayload(byte[], int)}.
+     */
+    public void setMaxUncompressedSize(int maxUncompressedSize) {
+        this.maxUncompressedSize = maxUncompressedSize;
+    }
+
+    private IOException tooLarge(long size) {
+        return new IOException("uncompressed size " + size + " of a compressed message is invalid, the limit is " + maxUncompressedSize);
     }
 
     @Override

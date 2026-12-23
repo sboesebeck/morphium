@@ -75,7 +75,8 @@ public class MongoWireProtocolDecoder extends ByteToMessageDecoder {
         // a temporary byte[]. For direct/pooled buffers we fall back to the copy path.
         byte[] payload;
         int payloadOffset;
-        if (in.hasArray()) {
+        // Not for OP_COMPRESSED: its parser needs an array that holds nothing but the payload.
+        if (in.hasArray() && opCode != OpCode.OP_COMPRESSED.opCode) {
             payload = in.array();
             payloadOffset = in.arrayOffset() + in.readerIndex();
             in.skipBytes(payloadSize);
@@ -99,6 +100,10 @@ public class MongoWireProtocolDecoder extends ByteToMessageDecoder {
             message.setSize(messageSize);
             message.setMessageId(requestId);
             message.setResponseTo(responseTo);
+            if (message instanceof de.caluga.morphium.driver.wireprotocol.OpCompressed compressed) {
+                // unpacked before the login check, so the limit has to hold for the unpacked size too
+                compressed.setMaxUncompressedSize(MAX_MESSAGE_SIZE);
+            }
             message.parsePayload(payload, payloadOffset);
 
             log.debug("Decoded {} message, id={}, size={}", code.name(), requestId, messageSize);
