@@ -2,6 +2,7 @@ package de.caluga.test.mongo.suite.base;
 
 import de.caluga.morphium.annotations.Entity;
 import de.caluga.morphium.annotations.Id;
+import de.caluga.morphium.annotations.JavaSerialized;
 import de.caluga.morphium.driver.MorphiumId;
 
 import org.junit.jupiter.api.Tag;
@@ -28,6 +29,7 @@ public class NonEntitySerialization extends MultiDriverTestBase {
     @ParameterizedTest
     @MethodSource("getMorphiumInstancesNoSingle")
     public void testNonEntity(Morphium morphium) throws Exception  {
+        morphium.getConfig().objectMappingSettings().setObjectSerializationEnabled(true);
         Thread.sleep(100);
         NonEntity ne = new NonEntity();
         ne.setInteger(42);
@@ -44,6 +46,7 @@ public class NonEntitySerialization extends MultiDriverTestBase {
     @ParameterizedTest
     @MethodSource("getMorphiumInstancesNoSingle")
     public void testNonEntityList(Morphium morphium) throws Exception  {
+        morphium.getConfig().objectMappingSettings().setObjectSerializationEnabled(true);
         morphium.dropCollection(NonEntityContainer.class);
         Thread.sleep(500);
         NonEntityContainer nc = new NonEntityContainer();
@@ -80,6 +83,7 @@ public class NonEntitySerialization extends MultiDriverTestBase {
     @ParameterizedTest
     @MethodSource("getMorphiumInstancesNoSingle")
     public void testNonEntityMap(Morphium morphium) throws Exception  {
+        morphium.getConfig().objectMappingSettings().setObjectSerializationEnabled(true);
         morphium.dropCollection(NonEntityContainer.class);
         Thread.sleep(500);
         NonEntityContainer nc = new NonEntityContainer();
@@ -149,6 +153,7 @@ public class NonEntitySerialization extends MultiDriverTestBase {
     }
 
 
+    @JavaSerialized
     public static class NonEntity implements Serializable {
         private String value;
         private Integer integer;
