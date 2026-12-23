@@ -239,8 +239,8 @@ MessagingCacheSynchronizer cacheSynchronizer = new MessagingCacheSynchronizer(me
 @BeforeEach
 void setup() {
     MorphiumConfig cfg = new MorphiumConfig();
-    cfg.setDatabase("test");
-    cfg.setDriverName(InMemoryDriver.class.getName());
+    cfg.connectionSettings().setDatabase("test");
+    cfg.driverSettings().setDriverName(InMemoryDriver.class.getName());
     morphium = new Morphium(cfg);
 }
 ```

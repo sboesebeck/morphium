@@ -1,7 +1,7 @@
 # Migrating from Morphium 6 to 7
 
 Morphium 7.0 keeps the storage format of 6.x and changes behaviour in the **write path**: a rejected write is no longer silent, update documents are mapped
-like `store()` maps, a few things that used to run wrongly are refused. On the read side a count that failed is no longer 0 (item 16). Most applications compile unchanged and need a pass over the places listed here.
+like `store()` maps, a few things that used to run wrongly are refused. On the read side a count that failed is no longer 0 (item 16). Most applications compile unchanged (unless they still call the deprecated top-level setters of `MorphiumConfig`, item 18) and need a pass over the places listed here.
 Every item names what changed, how to find the code that is affected, and what to do. The complete list with the reasons is the `CHANGELOG.md` ("7.0.0").
 
 Come from 6.2 or older? Do [6.2 to 6.3](migration-v6_2-to-v6_3.md) first.
@@ -26,6 +26,7 @@ Come from 6.2 or older? Do [6.2 to 6.3](migration-v6_2-to-v6_3.md) first.
 | 14 | Java serialization blobs (`_b64data`) are neither written nor read by default, and with the setting on only for classes with `@JavaSerialized`; `class_name` is only accepted for mapped types; PoppyDB members must spell each other as in `rs-seed` | you store objects that are neither `@Entity` nor `@Embedded`, or run a PoppyDB replica set | map the classes and migrate the documents with `SerializedBlobs` **before** the application runs on them; use one seed list on all nodes |
 | 15 | The classes `OpInsert`, `OpUpdate`, `OpDelete`, `OpGetMore`, `OpKillCursors` are removed | your code names these classes or the `WireProtocolMessage.OpCode` constants for them (a tool that reads the wire protocol) | drop that code: no supported server speaks these opcodes |
 | 16 | A read that could not be executed raises: `Query.countAll()` no longer answers 0 for a failed command; the InMemoryDriver refuses a filter the wire encoder refuses | you read 0 from `countAll()`, `getCount()` or a repository `count`/`exists` as "nothing there" during an outage; unit tests put an `Optional`, a `BigInteger` or a POJO into a query | catch `MorphiumDriverException`; convert the value before it goes into the query |
+| 18 | The deprecated top-level setters and getters of `MorphiumConfig` are removed (146 methods, deprecated since 6.3) | your code calls `cfg.setDatabase(...)`, `cfg.addHostToSeed(...)`, `cfg.setDriverName(...)` and the like on the config itself | call the same method on the settings object: `cfg.connectionSettings().setDatabase(...)`. Properties, JSON, Quarkus and Spring configuration are not affected |
 
 ## 1. A rejected write raises
 
@@ -228,7 +229,7 @@ replicate `admin.system.roles`: create custom roles only after the whole replica
 
   Until a document is migrated, reading it fails, also when its class is `@Embedded` by now. It never becomes an empty object.
 
-  **Keep the blobs** only if there is no other way: `setObjectSerializationEnabled(true)`, and `@JavaSerialized` on every class in the blob that is not an enum or a usual JDK type. Any other class is refused when it is
+  **Keep the blobs** only if there is no other way: `objectMappingSettings().setObjectSerializationEnabled(true)`, and `@JavaSerialized` on every class in the blob that is not an enum or a usual JDK type. Any other class is refused when it is
   written and when it is read, before an object of it is created. A `jdk.serialFilter` of the JVM applies in addition.
 - **`class_name` in a document** is only accepted for `@Entity` and `@Embedded` classes, enums and classes with a custom mapper. Any other class of the classpath is refused.
 - **`mapReduce` on the InMemoryDriver and PoppyDB** runs without access to Java: `Java.type(...)` fails.
@@ -313,6 +314,223 @@ try {
 **What to do:** catch `MorphiumDriverException` where "the count failed" needs an answer of its own. In the query pass a value the encoder takes: `optional.orElse(null)`,
 `bigInteger.longValue()` or a `Decimal128`, the id instead of the object.
 
+## 18. The deprecated top-level setters and getters of `MorphiumConfig` are removed
+
+`MorphiumConfig` is a holder of eleven settings objects since 6.0 (`connectionSettings()`, `clusterSettings()`, `driverSettings()`, `authSettings()`, `cacheSettings()`,
+`writerSettings()`, `threadPoolSettings()`, `objectMappingSettings()`, `collectionCheckSettings()`, `messagingSettings()`, `encryptionSettings()`). The old setters and getters
+on the config itself only passed the call on. They are deprecated since 6.3 and removed in 7.0 (#172): 146 methods, the complete list is below.
+
+```java
+// 6.x
+MorphiumConfig cfg = new MorphiumConfig();
+cfg.setDatabase("mydb");
+cfg.addHostToSeed("localhost", 27017);
+cfg.setDriverName("PooledDriver");
+cfg.setMaxConnections(50).setRetriesOnNetworkError(3);
+int window = morphium.getConfig().getMessagingWindowSize();
+
+// 7.0
+MorphiumConfig cfg = new MorphiumConfig();
+cfg.connectionSettings().setDatabase("mydb");
+cfg.clusterSettings().addHostToSeed("localhost", 27017);
+cfg.driverSettings().setDriverName("PooledDriver");
+cfg.connectionSettings().setMaxConnections(50).setRetriesOnNetworkError(3);
+int window = morphium.getConfig().messagingSettings().getMessagingWindowSize();
+```
+
+The methods of the settings objects exist since 6.0, so the code can be changed on 6.3 first and compiles on both.
+
+**Only Java calls are affected.** The keys of a properties file, of `MorphiumConfig.fromProperties(...)`, `createFromJson(...)`, `asProperties()` and `toString()` are the names
+of the fields of the settings objects (`maxConnections`, `max_connections`, also with a prefix), not names of setters: every key of 6.3 is read as before.
+`quarkus.morphium.*` and the `morphium.*` properties of the Spring Boot starter are unchanged as well.
+
+Three things differ from a plain "put the settings object in between":
+
+- **A chain ends at the settings object.** The old setters returned the `MorphiumConfig`, the setters of a settings object return that settings object (a few return `void`).
+  `cfg.setDatabase("x").setDriverName("y")` becomes two statements, because the two values live in different settings objects.
+- **Eleven methods have another name:** `setReplicasetMonitoring(b)` is `clusterSettings().setReplicaset(b)`, `isAutoValuesEnabled()` / `setAutoValuesEnabled(b)` are
+  `objectMappingSettings().isAutoValues()` / `setAutoValues(b)`, and the `enable...()` / `disable...()` pairs are the setter with `true` / `false`.
+- **`heartbeatFrequency` exists three times.** `setHeartbeatFrequency(int)` on the config set the one of `driverSettings()`; `connectionSettings()` and `clusterSettings()`
+  have a field of the same name. Take `driverSettings()` to keep the behaviour.
+
+**Stays deprecated:** `MorphiumConfig.setDefaultReadPreferenceType(String)` is the one deprecated delegate that is still there. It is not a pure delegation: it throws a
+`RuntimeException` for an unknown type name, `driverSettings().setDefaultReadPreferenceType(String)` logs the name and keeps the previous read preference. Move to the settings
+method where a wrong name cannot occur (a constant), and keep in mind that the check is gone where the name comes from outside.
+
+**Not deprecated, still on the config:** `getCursorBatchSize()` / `setCursorBatchSize(int)`, `getSslContext()` / `setSslContext(SSLContext)`, `isUseSSL()` / `setUseSSL(boolean)`,
+`isSslInvalidHostNameAllowed()` / `setSslInvalidHostNameAllowed(boolean)`, `getAuthMechanism()` / `setAuthMechanism(String)`, `setUuidRepresentation(String)`,
+`isAutoIndexAndCappedCreationOnWrite()` / `setAutoIndexAndCappedCreationOnWrite(boolean)`, `getRestoreData()` / `setRestoreData(Map)`.
+
+**Find it:** compile. Every call is a `cannot find symbol ... location: class MorphiumConfig`, and the table names the replacement. To see the size of the job before the
+upgrade, compile on 6.3 with `-Xlint:removal -Xmaxwarns 10000` (every call is a warning "... in MorphiumConfig has been deprecated and marked for removal"), or search with
+
+```
+grep -rnE '(getConfig\(\)|[cC]onfig|[cC]fg)\.(set|get|is|add|enable|disable)[A-Z][A-Za-z]*\(' --include='*.java' src
+```
+
+which finds the calls on a variable or field whose name ends in `config` or `cfg` and on `getConfig()`. It also finds the methods that stay and calls on other classes with such
+a name, and it misses a config held in a variable of another name; the compiler does not.
+
+| Removed from `MorphiumConfig` | Use instead |
+|---|---|
+| **`connectionSettings()`** | |
+| `getRetriesOnNetworkError()` | `connectionSettings().getRetriesOnNetworkError()` |
+| `setRetriesOnNetworkError(int)` | `connectionSettings().setRetriesOnNetworkError(int)` |
+| `getSleepBetweenNetworkErrorRetries()` | `connectionSettings().getSleepBetweenNetworkErrorRetries()` |
+| `setSleepBetweenNetworkErrorRetries(int)` | `connectionSettings().setSleepBetweenNetworkErrorRetries(int)` |
+| `getConnectionTimeout()` | `connectionSettings().getConnectionTimeout()` |
+| `setConnectionTimeout(int)` | `connectionSettings().setConnectionTimeout(int)` |
+| `getMaxWaitTime()` | `connectionSettings().getMaxWaitTime()` |
+| `setMaxWaitTime(int)` | `connectionSettings().setMaxWaitTime(int)` |
+| `getMaxConnections()` | `connectionSettings().getMaxConnections()` |
+| `setMaxConnections(int)` | `connectionSettings().setMaxConnections(int)` |
+| `getDatabase()` | `connectionSettings().getDatabase()` |
+| `setDatabase(String)` | `connectionSettings().setDatabase(String)` |
+| `setMinConnections(int)` | `connectionSettings().setMinConnections(int)` |
+| `getMinConnections()` | `connectionSettings().getMinConnections()` |
+| **`clusterSettings()`** | |
+| `isReplicaset()` | `clusterSettings().isReplicaset()` |
+| `setReplicasetMonitoring(boolean)` | `clusterSettings().setReplicaset(boolean)` |
+| `setHostSeed(List)` | `clusterSettings().setHostSeed(List)` |
+| `setHostSeed(List, List)` | `clusterSettings().setHostSeed(List, List)` |
+| `getHostSeed()` | `clusterSettings().getHostSeed()` |
+| `setHostSeed(String...)` | `clusterSettings().setHostSeed(String...)` |
+| `setHostSeed(String)` | `clusterSettings().setHostSeed(String)` |
+| `setHostSeed(String, String)` | `clusterSettings().setHostSeed(String, String)` |
+| `addHostToSeed(String, int)` | `clusterSettings().addHostToSeed(String, int)` |
+| `addHostToSeed(String)` | `clusterSettings().addHostToSeed(String)` |
+| `getRequiredReplicaSetName()` | `clusterSettings().getRequiredReplicaSetName()` |
+| `setRequiredReplicaSetName(String)` | `clusterSettings().setRequiredReplicaSetName(String)` |
+| **`driverSettings()`** | |
+| `getCompressionType()` | `driverSettings().getCompressionType()` |
+| `setCompressionType(CompressionType)` | `driverSettings().setCompressionType(CompressionType)` |
+| `getDriverName()` | `driverSettings().getDriverName()` |
+| `setDriverName(String)` | `driverSettings().setDriverName(String)` |
+| `getServerSelectionTimeout()` | `driverSettings().getServerSelectionTimeout()` |
+| `setServerSelectionTimeout(int)` | `driverSettings().setServerSelectionTimeout(int)` |
+| `getDefaultReadPreference()` | `driverSettings().getDefaultReadPreference()` |
+| `setDefaultReadPreference(ReadPreference)` | `driverSettings().setDefaultReadPreference(ReadPreference)` |
+| `getDefaultReadPreferenceType()` | `driverSettings().getDefaultReadPreferenceType()` |
+| `getHeartbeatFrequency()` | `driverSettings().getHeartbeatFrequency()` |
+| `setHeartbeatFrequency(int)` | `driverSettings().setHeartbeatFrequency(int)` |
+| `getLocalThreshold()` | `driverSettings().getLocalThreshold()` |
+| `setLocalThreshold(int)` | `driverSettings().setLocalThreshold(int)` |
+| `getMaxConnectionIdleTime()` | `driverSettings().getMaxConnectionIdleTime()` |
+| `setMaxConnectionIdleTime(int)` | `driverSettings().setMaxConnectionIdleTime(int)` |
+| `getMaxConnectionLifeTime()` | `driverSettings().getMaxConnectionLifeTime()` |
+| `setMaxConnectionLifeTime(int)` | `driverSettings().setMaxConnectionLifeTime(int)` |
+| `getReadTimeout()` | `driverSettings().getReadTimeout()` |
+| `setReadTimeout(int)` | `driverSettings().setReadTimeout(int)` |
+| `isRetryReads()` | `driverSettings().isRetryReads()` |
+| `setRetryReads(boolean)` | `driverSettings().setRetryReads(boolean)` |
+| `isRetryWrites()` | `driverSettings().isRetryWrites()` |
+| `setRetryWrites(boolean)` | `driverSettings().setRetryWrites(boolean)` |
+| `getUuidRepresentation()` | `driverSettings().getUuidRepresentation()` |
+| `getIdleSleepTime()` | `driverSettings().getIdleSleepTime()` |
+| `setIdleSleepTime(int)` | `driverSettings().setIdleSleepTime(int)` |
+| **`authSettings()`** | |
+| `getMongoAuthDb()` | `authSettings().getMongoAuthDb()` |
+| `setMongoAuthDb(String)` | `authSettings().setMongoAuthDb(String)` |
+| `getMongoLogin()` | `authSettings().getMongoLogin()` |
+| `setMongoLogin(String)` | `authSettings().setMongoLogin(String)` |
+| `getMongoPassword()` | `authSettings().getMongoPassword()` |
+| `setMongoPassword(String)` | `authSettings().setMongoPassword(String)` |
+| **`cacheSettings()`** | |
+| `getCache()` | `cacheSettings().getCache()` |
+| `setCache(MorphiumCache)` | `cacheSettings().setCache(MorphiumCache)` |
+| `getWriteCacheTimeout()` | `cacheSettings().getWriteCacheTimeout()` |
+| `setWriteCacheTimeout(int)` | `cacheSettings().setWriteCacheTimeout(int)` |
+| `getHousekeepingTimeout()` | `cacheSettings().getHousekeepingTimeout()` |
+| `setHousekeepingTimeout(int)` | `cacheSettings().setHousekeepingTimeout(int)` |
+| `getGlobalCacheValidTime()` | `cacheSettings().getGlobalCacheValidTime()` |
+| `setGlobalCacheValidTime(int)` | `cacheSettings().setGlobalCacheValidTime(int)` |
+| `isReadCacheEnabled()` | `cacheSettings().isReadCacheEnabled()` |
+| `setReadCacheEnabled(boolean)` | `cacheSettings().setReadCacheEnabled(boolean)` |
+| `disableReadCache()` | `cacheSettings().setReadCacheEnabled(false)` |
+| `enableReadCache()` | `cacheSettings().setReadCacheEnabled(true)` |
+| `isAsyncWritesEnabled()` | `cacheSettings().isAsyncWritesEnabled()` |
+| `setAsyncWritesEnabled(boolean)` | `cacheSettings().setAsyncWritesEnabled(boolean)` |
+| `disableAsyncWrites()` | `cacheSettings().setAsyncWritesEnabled(false)` |
+| `enableAsyncWrites()` | `cacheSettings().setAsyncWritesEnabled(true)` |
+| `isBufferedWritesEnabled()` | `cacheSettings().isBufferedWritesEnabled()` |
+| `setBufferedWritesEnabled(boolean)` | `cacheSettings().setBufferedWritesEnabled(boolean)` |
+| `disableBufferedWrites()` | `cacheSettings().setBufferedWritesEnabled(false)` |
+| `enableBufferedWrites()` | `cacheSettings().setBufferedWritesEnabled(true)` |
+| **`writerSettings()`** | |
+| `getWriteBufferTimeGranularity()` | `writerSettings().getWriteBufferTimeGranularity()` |
+| `setWriteBufferTimeGranularity(int)` | `writerSettings().setWriteBufferTimeGranularity(int)` |
+| `getWriteBufferTime()` | `writerSettings().getWriteBufferTime()` |
+| `setWriteBufferTime(int)` | `writerSettings().setWriteBufferTime(int)` |
+| `getBufferedWriter()` | `writerSettings().getBufferedWriter()` |
+| `setBufferedWriter(MorphiumWriter)` | `writerSettings().setBufferedWriter(MorphiumWriter)` |
+| `getWriter()` | `writerSettings().getWriter()` |
+| `setWriter(MorphiumWriter)` | `writerSettings().setWriter(MorphiumWriter)` |
+| `setThreadConnectionMultiplier(int)` | `writerSettings().setThreadConnectionMultiplier(int)` |
+| `getThreadConnectionMultiplier()` | `writerSettings().getThreadConnectionMultiplier()` |
+| `getAsyncWriter()` | `writerSettings().getAsyncWriter()` |
+| `setAsyncWriter(MorphiumWriter)` | `writerSettings().setAsyncWriter(MorphiumWriter)` |
+| `getMaximumRetriesBufferedWriter()` | `writerSettings().getMaximumRetriesBufferedWriter()` |
+| `setMaximumRetriesBufferedWriter(int)` | `writerSettings().setMaximumRetriesBufferedWriter(int)` |
+| `getMaximumRetriesWriter()` | `writerSettings().getMaximumRetriesWriter()` |
+| `setMaximumRetriesWriter(int)` | `writerSettings().setMaximumRetriesWriter(int)` |
+| `getMaximumRetriesAsyncWriter()` | `writerSettings().getMaximumRetriesAsyncWriter()` |
+| `setMaximumRetriesAsyncWriter(int)` | `writerSettings().setMaximumRetriesAsyncWriter(int)` |
+| `getRetryWaitTimeBufferedWriter()` | `writerSettings().getRetryWaitTimeBufferedWriter()` |
+| `setRetryWaitTimeBufferedWriter(int)` | `writerSettings().setRetryWaitTimeBufferedWriter(int)` |
+| `getRetryWaitTimeWriter()` | `writerSettings().getRetryWaitTimeWriter()` |
+| `setRetryWaitTimeWriter(int)` | `writerSettings().setRetryWaitTimeWriter(int)` |
+| `getRetryWaitTimeAsyncWriter()` | `writerSettings().getRetryWaitTimeAsyncWriter()` |
+| `setRetryWaitTimeAsyncWriter(int)` | `writerSettings().setRetryWaitTimeAsyncWriter(int)` |
+| **`threadPoolSettings()`** | |
+| `getThreadPoolAsyncOpCoreSize()` | `threadPoolSettings().getThreadPoolAsyncOpCoreSize()` |
+| `setThreadPoolAsyncOpCoreSize(int)` | `threadPoolSettings().setThreadPoolAsyncOpCoreSize(int)` |
+| `getThreadPoolAsyncOpMaxSize()` | `threadPoolSettings().getThreadPoolAsyncOpMaxSize()` |
+| `setThreadPoolAsyncOpMaxSize(int)` | `threadPoolSettings().setThreadPoolAsyncOpMaxSize(int)` |
+| `getThreadPoolAsyncOpKeepAliveTime()` | `threadPoolSettings().getThreadPoolAsyncOpKeepAliveTime()` |
+| `setThreadPoolAsyncOpKeepAliveTime(long)` | `threadPoolSettings().setThreadPoolAsyncOpKeepAliveTime(long)` |
+| **`objectMappingSettings()`** | |
+| `isWarnOnNoEntitySerialization()` | `objectMappingSettings().isWarnOnNoEntitySerialization()` |
+| `setWarnOnNoEntitySerialization(boolean)` | `objectMappingSettings().setWarnOnNoEntitySerialization(boolean)` |
+| `isCheckForNew()` | `objectMappingSettings().isCheckForNew()` |
+| `setCheckForNew(boolean)` | `objectMappingSettings().setCheckForNew(boolean)` |
+| `isAutoValuesEnabled()` | `objectMappingSettings().isAutoValues()` |
+| `setAutoValuesEnabled(boolean)` | `objectMappingSettings().setAutoValues(boolean)` |
+| `enableAutoValues()` | `objectMappingSettings().setAutoValues(true)` |
+| `disableAutoValues()` | `objectMappingSettings().setAutoValues(false)` |
+| `isCamelCaseConversionEnabled()` | `objectMappingSettings().isCamelCaseConversionEnabled()` |
+| `setCamelCaseConversionEnabled(boolean)` | `objectMappingSettings().setCamelCaseConversionEnabled(boolean)` |
+| `isObjectSerializationEnabled()` | `objectMappingSettings().isObjectSerializationEnabled()` |
+| `setObjectSerializationEnabled(boolean)` | `objectMappingSettings().setObjectSerializationEnabled(boolean)` |
+| **`collectionCheckSettings()`** | |
+| `getIndexCheck()` | `collectionCheckSettings().getIndexCheck()` |
+| `setIndexCheck(IndexCheck)` | `collectionCheckSettings().setIndexCheck(IndexCheck)` |
+| `getCappedCheck()` | `collectionCheckSettings().getCappedCheck()` |
+| `setCappedCheck(CappedCheck)` | `collectionCheckSettings().setCappedCheck(CappedCheck)` |
+| **`messagingSettings()`** | |
+| `isMessagingStatusInfoListenerEnabled()` | `messagingSettings().isMessagingStatusInfoListenerEnabled()` |
+| `setMessagingStatusInfoListenerEnabled(boolean)` | `messagingSettings().setMessagingStatusInfoListenerEnabled(boolean)` |
+| `getMessagingStatusInfoListenerName()` | `messagingSettings().getMessagingStatusInfoListenerName()` |
+| `setMessagingStatusInfoListenerName(String)` | `messagingSettings().setMessagingStatusInfoListenerName(String)` |
+| `getMessagingWindowSize()` | `messagingSettings().getMessagingWindowSize()` |
+| `setMessagingWindowSize(int)` | `messagingSettings().setMessagingWindowSize(int)` |
+| `getThreadPoolMessagingCoreSize()` | `messagingSettings().getThreadPoolMessagingCoreSize()` |
+| `setThreadPoolMessagingCoreSize(int)` | `messagingSettings().setThreadPoolMessagingCoreSize(int)` |
+| `getThreadPoolMessagingMaxSize()` | `messagingSettings().getThreadPoolMessagingMaxSize()` |
+| `setThreadPoolMessagingMaxSize(int)` | `messagingSettings().setThreadPoolMessagingMaxSize(int)` |
+| `getThreadPoolMessagingKeepAliveTime()` | `messagingSettings().getThreadPoolMessagingKeepAliveTime()` |
+| `setThreadPoolMessagingKeepAliveTime(long)` | `messagingSettings().setThreadPoolMessagingKeepAliveTime(long)` |
+| **`encryptionSettings()`** | |
+| `getValueEncryptionProviderClass()` | `encryptionSettings().getValueEncryptionProviderClass()` |
+| `setValueEncryptionProviderClass(Class)` | `encryptionSettings().setValueEncryptionProviderClass(Class)` |
+| `getEncryptionKeyProviderClass()` | `encryptionSettings().getEncryptionKeyProviderClass()` |
+| `setEncryptionKeyProviderClass(Class)` | `encryptionSettings().setEncryptionKeyProviderClass(Class)` |
+| `getCredentialsEncryptionKey()` | `encryptionSettings().getCredentialsEncryptionKey()` |
+| `setCredentialsEncryptionKey(String)` | `encryptionSettings().setCredentialsEncryptionKey(String)` |
+| `getCredentialsDecryptionKey()` | `encryptionSettings().getCredentialsDecryptionKey()` |
+| `setCredentialsDecryptionKey(String)` | `encryptionSettings().setCredentialsDecryptionKey(String)` |
+| `getCredentialsEncrypted()` | `encryptionSettings().getCredentialsEncrypted()` |
+| `setCredentialsEncrypted(Boolean)` | `encryptionSettings().setCredentialsEncrypted(Boolean)` |
+
 ## What does not change
 
 - The storage format, apart from what the update paths write for `java.time` and `BigDecimal` (items 5, 9): enums by **name** (ordinal only as opt-in: `@Enumerated(ORDINAL)` or `enum-type`), `_id`, `class_name`, the names of the stored fields.
@@ -335,4 +553,5 @@ try {
 6. On PoppyDB with `--auth`: list the users and assign the roles they need (item 13).
 7. Search for the removed opcode classes if you have code on the wire-protocol level (item 15).
 8. Search for `countAll()`, `getCount(` and repository `count`/`exists` calls whose 0 starts something, and catch the `MorphiumDriverException` there (item 16).
-9. Run the tests on the InMemoryDriver **and** on a real MongoDB; the first run will show the rejected writes and the queries that could not be sent, which were silent before.
+9. Compile: every removed `MorphiumConfig` setter or getter is a compile error, the table of item 18 names the replacement.
+10. Run the tests on the InMemoryDriver **and** on a real MongoDB; the first run will show the rejected writes and the queries that could not be sent, which were silent before.

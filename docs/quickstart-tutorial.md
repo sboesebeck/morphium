@@ -103,8 +103,8 @@ public class MorphiumDemo {
     public static void main(String[] args) {
         // Configuration for InMemory (no MongoDB needed!)
         MorphiumConfig cfg = new MorphiumConfig();
-        cfg.setDatabase("demo");
-        cfg.setDriverName(InMemoryDriver.class.getName());
+        cfg.connectionSettings().setDatabase("demo");
+        cfg.driverSettings().setDriverName(InMemoryDriver.class.getName());
         
         // Start Morphium
         Morphium morphium = new Morphium(cfg);
@@ -188,8 +188,8 @@ public class MorphiumDemo {
     public static void main(String[] args) {
         // Setup
         MorphiumConfig cfg = new MorphiumConfig();
-        cfg.setDatabase("demo");
-        cfg.setDriverName(InMemoryDriver.class.getName());
+        cfg.connectionSettings().setDatabase("demo");
+        cfg.driverSettings().setDriverName(InMemoryDriver.class.getName());
         Morphium morphium = new Morphium(cfg);
         
         // Create: Add multiple users
@@ -237,8 +237,8 @@ When you're ready to use real MongoDB:
 
 ```java
 MorphiumConfig cfg = new MorphiumConfig();
-cfg.setDatabase("myapp");
-cfg.addHostToSeed("localhost:27017");
+cfg.connectionSettings().setDatabase("myapp");
+cfg.clusterSettings().addHostToSeed("localhost:27017");
 // Optional: Auth
 // cfg.setCredentials("user", "password", "admin");
 

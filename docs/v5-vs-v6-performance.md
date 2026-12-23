@@ -335,8 +335,8 @@ mvn exec:java -Dexec.mainClass="de.caluga.poppydb.PoppyDBCLI" \
 
 # Connect Morphium
 MorphiumConfig cfg = new MorphiumConfig();
-cfg.addHostToSeed("localhost:17017");
-cfg.setDatabase("test");
+cfg.clusterSettings().addHostToSeed("localhost:17017");
+cfg.connectionSettings().setDatabase("test");
 Morphium m = new Morphium(cfg);
 ```
 

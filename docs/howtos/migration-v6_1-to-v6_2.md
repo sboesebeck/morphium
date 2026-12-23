@@ -103,6 +103,8 @@ cfg.messagingSettings().setMessagingStatusInfoListenerEnabled(true);
 
 The core config methods (`setDatabase()`, `addHostToSeed()`, etc.) were already migrated to sub-objects in 6.0 and remain available as convenience delegates.
 
+> Morphium 7.0 removes all of these delegates, see item 18 of [Migrating from Morphium 6 to 7](migration-v6-to-v7.md).
+
 ## New Features
 
 ### @Reference Cascade Delete/Store
