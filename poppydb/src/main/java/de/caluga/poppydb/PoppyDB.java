@@ -30,6 +30,8 @@ import de.caluga.poppydb.config.UsersFileSpec;
 import de.caluga.poppydb.election.ElectionConfig;
 import de.caluga.poppydb.election.ElectionManager;
 import de.caluga.poppydb.election.ElectionNetworkClient;
+import de.caluga.poppydb.auth.RoleLookup;
+import de.caluga.poppydb.netty.CursorOwners;
 import de.caluga.poppydb.netty.FindCursorRegistry;
 import de.caluga.poppydb.netty.MongoCommandHandler;
 import de.caluga.poppydb.netty.MongoWireProtocolDecoder;
@@ -76,6 +78,10 @@ public class PoppyDB {
     // cursorManager above. Must stay per-instance (not JVM-static): multiple PoppyDB instances
     // running in one test JVM must not see each other's open find cursors.
     private final FindCursorRegistry findCursorRegistry;
+    // #506 package B: who opened which cursor, and the stored roles of a logged-in user. Both
+    // live per server and are handed to every MongoCommandHandler this instance creates.
+    private final CursorOwners cursorOwners;
+    private final RoleLookup roleLookup;
     private final MessagingOptimizer messagingOptimizer;
     private final AtomicInteger msgId = new AtomicInteger(1000);
     private volatile boolean running = false;
@@ -307,6 +313,7 @@ public class PoppyDB {
         this.driver = new InMemoryDriver();
         this.cursorManager = new WatchCursorManager();
         this.findCursorRegistry = new FindCursorRegistry();
+        this.cursorOwners = new CursorOwners();
         this.messagingOptimizer = new MessagingOptimizer(driver);
         // Wire up messaging optimizer with cursor manager for fast-path notifications
         messagingOptimizer.setWatchCursorManager(cursorManager);
@@ -323,6 +330,7 @@ public class PoppyDB {
         // deliberate (availability over resumability).
         driver.setChangeStreamHistoryLimit(REPLICATION_REPLAY_BUFFER_EVENTS);
         driver.setChangeStreamHistoryByteBudget(REPLICATION_REPLAY_BUFFER_BYTES);
+        this.roleLookup = new RoleLookup(driver, this::isSecondarySyncing);
     }
 
     /** Primary replay-buffer bound (events) backing replication resume-after-disconnect. */
@@ -550,6 +558,9 @@ public class PoppyDB {
                                 replicationCoordinatorRef::get, electionManager,
                                 PoppyDB.this::isSecondarySyncing
                         ).setAuthRequired(authRequired)
+                         .setRootUser(rootUser)
+                         .setRoleLookup(roleLookup)
+                         .setCursorOwners(cursorOwners)
                          .setOpRegistry(opRegistry)
                          .setWriteConcernWaitStats(writeConcernWaitStats)
                          .setConnectionCounters(allChannels::size, connectionsCreated::get)
@@ -1638,7 +1649,8 @@ public class PoppyDB {
         try {
             var cmd = new de.caluga.morphium.driver.commands.auth.CreateUserAdminCommand(null)
                 .setUserName(rootUser)
-                .setPwd(rootPassword);
+                .setPwd(rootPassword)
+                .setRoles(List.of(Map.of("role", "root", "db", "admin")));
             cmd.setDb("admin");
             var result = driver.readSingleAnswer(driver.runCommand(cmd));
 
@@ -1646,12 +1658,51 @@ public class PoppyDB {
                 log.info("created initial admin user '{}'", rootUser);
             } else if (result != null && Integer.valueOf(51003).equals(result.get("code"))) {
                 log.debug("initial admin user '{}' already exists", rootUser);
+                addRootRoleToExistingUser();
             } else {
                 log.error("could not create initial admin user '{}': {}", rootUser,
                     result == null ? "no result" : result.get("errmsg"));
             }
         } catch (Exception e) {
             log.error("could not create initial admin user '{}'", rootUser, e);
+        }
+    }
+
+    /**
+     * An existing root user (old dump, older primary, restored snapshot) gets
+     * {@code {role: "root", db: "admin"}} added; its other roles and its password stay untouched
+     * (#506 package B, plan 4.5).
+     */
+    private void addRootRoleToExistingUser() {
+        try {
+            List<Map<String, Object>> docs = driver.find("admin", "system.users",
+                    Doc.of("_id", "admin." + rootUser), null, null, 0, 1);
+
+            if (docs == null || docs.isEmpty()) {
+                return;
+            }
+            Object stored = docs.get(0).get("roles");
+            List<Object> roles = stored instanceof List<?> l ? new ArrayList<>(l) : new ArrayList<>();
+
+            for (Object r : roles) {
+                if (r instanceof Map<?, ?> m && "root".equals(m.get("role")) && "admin".equals(m.get("db"))) {
+                    return;
+                }
+            }
+            roles.add(Map.of("role", "root", "db", "admin"));
+
+            Map<String, Object> update = new LinkedHashMap<>();
+            update.put("updateUser", rootUser);
+            update.put("roles", roles);
+            Map<String, Object> result = runRawCommand("admin", update);
+
+            if (isOk(result)) {
+                log.info("added role root@admin to existing user '{}'", rootUser);
+            } else {
+                log.error("could not add the root role to existing user '{}': {}", rootUser, errmsgOf(result));
+            }
+        } catch (Exception e) {
+            log.error("could not add the root role to existing user '{}'", rootUser, e);
         }
     }
 
