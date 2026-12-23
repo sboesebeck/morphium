@@ -263,7 +263,7 @@ public class SingleCollectionMessaging extends Thread implements ShutdownListene
      */
     @Deprecated(since = "6.3", forRemoval = true)
     public SingleCollectionMessaging(Morphium m, String queueName, int pause, boolean processMultiple) {
-        this(m, queueName, pause, false, m.getConfig().getMessagingWindowSize());
+        this(m, queueName, pause, false, m.getConfig().messagingSettings().getMessagingWindowSize());
 
         if (!processMultiple)
             setWindowSize(1);
