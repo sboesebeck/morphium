@@ -2864,7 +2864,13 @@ public class QueryHelper {
         return Integer.signum(da.compareTo(db));
     }
 
-    private static int compareBytes(byte[] a, byte[] b) {
+    /**
+     * The order mongod gives two BSON binaries of the same subtype: the shorter one first, then the
+     * bytes as unsigned values (MOR-137). Every place of the InMemoryDriver that orders values
+     * (the matcher, the index, a sort, {@code $min}/{@code $max}, the aggregation) uses this one
+     * method, so they cannot disagree about a {@code byte[]}. Returns -1/0/1 only.
+     */
+    public static int compareBytes(byte[] a, byte[] b) {
         int c = Integer.compare(a.length, b.length);
         if (c != 0) {
             return c;
@@ -3076,6 +3082,58 @@ public class QueryHelper {
             return -1;
         }
         return fraction < 0 ? 1 : 0;
+    }
+
+    /**
+     * A key for a {@code HashSet}/{@code HashMap} that is equal for equal BSON values where the Java
+     * object is not (MOR-137): a {@code byte[]} hashes and equals by identity, so two documents with
+     * an equal array would be two distinct values of a {@code distinct}, two groups of a
+     * {@code $group} and two elements of an {@code $addToSet}. The array is wrapped, also inside
+     * lists and sub-documents; a value that holds no {@code byte[]} is returned as it is (no copy).
+     * The key is for lookups only, never store it or hand it out.
+     */
+    public static Object contentKey(Object v) {
+        if (v instanceof byte[] b) {
+            return java.nio.ByteBuffer.wrap(b);
+        }
+        if (v instanceof List<?> l) {
+            List<Object> copy = null;
+            int i = 0;
+            for (Object e : l) {
+                Object k = contentKey(e);
+                if (k != e && copy == null) {
+                    copy = new ArrayList<>(l);
+                }
+                if (copy != null) {
+                    copy.set(i, k);
+                }
+                i++;
+            }
+            return copy == null ? v : copy;
+        }
+        if (v instanceof Map<?, ?> m) {
+            Map<Object, Object> copy = null;
+            for (Map.Entry<?, ?> e : m.entrySet()) {
+                Object k = contentKey(e.getValue());
+                if (k != e.getValue() && copy == null) {
+                    copy = new java.util.LinkedHashMap<>(m);
+                }
+                if (copy != null) {
+                    copy.put(e.getKey(), k);
+                }
+            }
+            return copy == null ? v : copy;
+        }
+        return v;
+    }
+
+    /**
+     * {@code Objects.equals} for two values that may hold a {@code byte[]}, also inside lists and
+     * sub-documents: the arrays are equal by content (MOR-137). Everything else is compared as
+     * {@code Objects.equals} always did.
+     */
+    public static boolean contentEquals(Object a, Object b) {
+        return java.util.Objects.equals(contentKey(a), contentKey(b));
     }
 
     /** content equality for byte arrays, equality/numeric equality for scalars (MOR-137/143) */

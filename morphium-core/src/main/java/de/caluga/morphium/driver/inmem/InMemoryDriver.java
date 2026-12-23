@@ -6225,6 +6225,12 @@ public class InMemoryDriver implements MorphiumDriver, MongoConnection {
      */
     @SuppressWarnings({"unchecked", "rawtypes"})
     static int compareSortValues(Object v1, Object v2) {
+        if (v1 instanceof byte[] || v2 instanceof byte[]) {
+            // MOR-137: a byte[] is not Comparable. Two binaries order by length and then by the
+            // unsigned bytes; a binary against a value of another type orders by the BSON type.
+            return compareBson(v1, v2);
+        }
+
         if (v1 instanceof Number && v2 instanceof Number && !v1.getClass().equals(v2.getClass())) {
             Number n1 = (Number) v1;
             Number n2 = (Number) v2;
@@ -6439,6 +6445,10 @@ public class InMemoryDriver implements MorphiumDriver, MongoConnection {
                 return Integer.compare(la.size(), lb.size());
             }
 
+            case 6:
+                // MOR-137: by content, never by String.valueOf (the identity hash of the array)
+                return QueryHelper.compareBytes((byte[]) a, (byte[]) b);
+
             default:
                 if (a instanceof Comparable && a.getClass().equals(b.getClass())) {
                     return ((Comparable) a).compareTo(b);
@@ -6461,6 +6471,11 @@ public class InMemoryDriver implements MorphiumDriver, MongoConnection {
 
         if (a instanceof Number && b instanceof Number) {
             return compareSortValues(a, b) == 0;
+        }
+
+        if (a instanceof byte[] x && b instanceof byte[] y) {
+            // MOR-137: a binary is its content
+            return Arrays.equals(x, y);
         }
 
         if (a instanceof Map && b instanceof Map) {
@@ -10417,6 +10432,10 @@ public class InMemoryDriver implements MorphiumDriver, MongoConnection {
             return Double.compare(((Number) a).doubleValue(), ((Number) b).doubleValue());
         }
 
+        if (a instanceof byte[] x && b instanceof byte[] y) {
+            return QueryHelper.compareBytes(x, y);
+        }
+
         if (a instanceof Comparable && a.getClass().isInstance(b)) {
             return ((Comparable) a).compareTo(b);
         }
@@ -11769,14 +11788,14 @@ public class InMemoryDriver implements MorphiumDriver, MongoConnection {
 
                                     List v = new ArrayList((List) rawList);
                                     List objectsToBeDeleted = (List) entry.getValue();
-                                    boolean valueIsChanged = objectsToBeDeleted.stream()
-                                                             .anyMatch(object -> v.contains(object));
+                                    // BSON equality, as $addToSet (MOR-055, MOR-137): List.contains/removeAll
+                                    // compare a byte[] by identity and would never pull an equal array
+                                    boolean valueIsChanged = v.removeIf(existing -> objectsToBeDeleted.stream().anyMatch(toDelete -> bsonEquals(existing, toDelete)));
 
                                     if (valueIsChanged) {
                                         modified.add(obj.get("_id"));
                                     }
 
-                                    v.removeAll(objectsToBeDeleted);
                                     writePathValue(obj, entry.getKey(), v);
                                 }
 
@@ -12065,7 +12084,8 @@ public class InMemoryDriver implements MorphiumDriver, MongoConnection {
                 // determine if this document has actually changed
                 boolean objChanged;
                 try {
-                    objChanged = !Objects.equals(original, obj) || modified.contains(obj.get("_id"));
+                    // by content (MOR-137): a $set of an equal byte[] puts another array object into the document and changes nothing
+                    objChanged = !QueryHelper.contentEquals(original, obj) || modified.contains(obj.get("_id"));
                 } catch (Exception ignored) {
                     objChanged = !modified.isEmpty();
                 }
@@ -13291,7 +13311,8 @@ public class InMemoryDriver implements MorphiumDriver, MongoConnection {
 
             Object previous = beforeFlat.get(entry.getKey());
 
-            if (!Objects.equals(previous, entry.getValue())) {
+            // by content (MOR-137): an equal byte[] in another array object is no updated field
+            if (!QueryHelper.contentEquals(previous, entry.getValue())) {
                 updated.put(entry.getKey(), entry.getValue());
             }
         }
@@ -14017,7 +14038,8 @@ public class InMemoryDriver implements MorphiumDriver, MongoConnection {
             for (Map<String, Object> doc : toDel) {
                 Object id = doc.get("_id");
                 // Normalize to string for ObjectId/MorphiumId comparison
-                idsToDelete.add(id instanceof ObjectId || id instanceof MorphiumId ? id.toString() : id);
+                // a byte[] _id is looked up by its content (MOR-137), not by the identity of the array
+                idsToDelete.add(id instanceof ObjectId || id instanceof MorphiumId ? id.toString() : QueryHelper.contentKey(id));
             }
 
             List<Map<String, Object>> collectionData = getCollection(db, collection);
@@ -14029,7 +14051,7 @@ public class InMemoryDriver implements MorphiumDriver, MongoConnection {
             // Find documents to delete (CopyOnWriteArrayList doesn't support Iterator.remove)
             for (Map<String, Object> dat : collectionData) {
                 Object datId = dat.get("_id");
-                Object lookupId = datId instanceof ObjectId || datId instanceof MorphiumId ? datId.toString() : datId;
+                Object lookupId = datId instanceof ObjectId || datId instanceof MorphiumId ? datId.toString() : QueryHelper.contentKey(datId);
 
                 if (idsToDelete.contains(lookupId)) {
                     deletedDocs.add(dat);
@@ -14423,7 +14445,8 @@ public class InMemoryDriver implements MorphiumDriver, MongoConnection {
     public List<Object> distinct(String db, String collection, String field, Map<String, Object> filter,
                                  Map<String, Object> collation) throws MorphiumDriverException {
         List<Map<String, Object>> list = find(db, collection, filter, null, null, 0, 0);
-        Set<Object> distinctValues = new HashSet<>();
+        // keyed by QueryHelper.contentKey (MOR-137): equal byte[] values are one distinct value
+        Map<Object, Object> distinctValues = new LinkedHashMap<>();
 
         if (list != null && !list.isEmpty()) {
             for (Map<String, Object> doc : list) {
@@ -14436,15 +14459,15 @@ public class InMemoryDriver implements MorphiumDriver, MongoConnection {
                 if (value instanceof List) {
                     for (Object element : (List<?>) value) {
                         if (element != null) {
-                            distinctValues.add(element);
+                            distinctValues.putIfAbsent(QueryHelper.contentKey(element), element);
                         }
                     }
                 } else if (value != null) {
-                    distinctValues.add(value);
+                    distinctValues.putIfAbsent(QueryHelper.contentKey(value), value);
                 }
             }
         }
-        return Collections.synchronizedList(new ArrayList<>(distinctValues));
+        return Collections.synchronizedList(new ArrayList<>(distinctValues.values()));
     }
 
     public boolean exists(String db, String collection) {
