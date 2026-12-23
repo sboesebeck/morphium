@@ -1,5 +1,6 @@
 package de.caluga.poppydb.auth;
 
+import de.caluga.morphium.driver.Doc;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.Arguments;
@@ -429,7 +430,7 @@ public class CommandAuthorizerTest {
     // ── explain ────────────────────────────────────────────────────────────────
 
     @Test
-    void explainUsesTheExplainedCommandAndOuterDbAsFallback() {
+    void explainUsesTheExplainedCommandOnTheOuterDb() {
         Map<String, Object> inner = new HashMap<>();
         inner.put("find", "c");
         Map<String, Object> explain = doc("explain", inner, "shop");
@@ -444,8 +445,9 @@ public class CommandAuthorizerTest {
         Map<String, Object> explainOther = doc("explain", innerOther, "shop");
         assertThat(decide("explain", explainOther, grants("read", "shop")))
                 .isEqualTo(CommandAuthorizer.Verdict.DENIED);
+        // the server explains on "shop" and ignores the inner $db: rights on "other" must not help
         assertThat(decide("explain", explainOther, grants("read", "other")))
-                .isEqualTo(CommandAuthorizer.Verdict.ALLOWED);
+                .isEqualTo(CommandAuthorizer.Verdict.DENIED);
 
         Map<String, Object> malformed = doc("explain", "not-a-doc", "shop");
         assertThat(decide("explain", malformed, grants("root", "admin")))
@@ -843,5 +845,18 @@ public class CommandAuthorizerTest {
         assertThat(CommandAuthorizer.hasEffectiveRole(List.of(new Grant("read", "")))).isFalse();
         assertThat(CommandAuthorizer.hasEffectiveRole(List.of(new Grant("noSuchRole", "shop"),
                 new Grant("read", "shop")))).isTrue();
+    }
+
+    @Test
+    void explainIsDecidedOnTheOuterDatabaseTheServerUses() {
+        Map<String, Object> decoy = Doc.of("explain", Doc.of("find", "secret", "$db", "db1"), "$db", "db2");
+        Map<String, Object> own = Doc.of("explain", Doc.of("find", "a", "$db", "db1"), "$db", "db1");
+        List<Grant> readDb1 = List.of(new Grant("read", "db1"));
+        AuthenticatedUser user = new AuthenticatedUser("db1", "u");
+
+        assertThat(new CommandAuthorizer().decide("explain", decoy, readDb1, false, user, Set.of()))
+                .isEqualTo(CommandAuthorizer.Verdict.DENIED);
+        assertThat(new CommandAuthorizer().decide("explain", own, readDb1, false, user, Set.of()))
+                .isEqualTo(CommandAuthorizer.Verdict.ALLOWED);
     }
 }

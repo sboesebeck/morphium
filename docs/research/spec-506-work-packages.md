@@ -80,7 +80,7 @@ public record AuthenticatedUser(String db, String name) {
   `$lookup.from` as a string (check whether the aggregator also accepts a document).
   Read `InMemAggregator` for the forms this server really accepts.
 - `renameCollection` runs on `admin` and carries full namespaces (`db.coll`) in `renameCollection` and `to`. Split at the first dot. Both databases count.
-- `bulkWrite` runs on `admin`: every entry of `nsInfo` counts. `mapReduce`: `out` in all its forms. `explain`: the inner command, with the `$db` of the outer one if it has none.
+- `bulkWrite` runs on `admin`: every entry of `nsInfo` counts. `mapReduce`: `out` in all its forms. `explain`: the inner command on the `$db` of the **outer** one, which is what the server uses; a different inner `$db` is denied.
 - `find`, `aggregate` and every write on `system.*` is not covered by `read`, `readWrite` or the AnyDatabase roles. That includes a `$lookup` or `$unionWith` from `admin.system.users`,
   a `$out` into it, a `renameCollection` in either direction, and a change stream on `admin` or on the whole cluster, which must not deliver the events of `system.users` to a non-root user.
   If the last one cannot be decided from the command, deny the cluster-wide and the `admin` stream for everyone but `root` and report it.

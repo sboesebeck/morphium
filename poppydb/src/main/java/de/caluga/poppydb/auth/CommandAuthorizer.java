@@ -281,9 +281,11 @@ public final class CommandAuthorizer {
             }
             inner.put(key, e.getValue());
         }
-        if (!inner.containsKey("$db") || inner.get("$db") == null) {
-            inner.put("$db", outerDb);
+        // the server explains on the outer $db and ignores an inner one, so a different one is a decoy
+        if (inner.get("$db") != null && !outerDb.equals(inner.get("$db"))) {
+            return Verdict.DENIED;
         }
+        inner.put("$db", outerDb);
         String innerCmd = selectInnerCommand(inner, knownCommands);
         if (innerCmd == null) {
             return Verdict.DENIED;
