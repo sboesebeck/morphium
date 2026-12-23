@@ -417,6 +417,11 @@ public class PoppyDB {
         return cursorManager;
     }
 
+    /** Test hook: the server's messaging registry, to verify registerMessagingCollection. */
+    MessagingOptimizer getMessagingOptimizerForTest() {
+        return messagingOptimizer;
+    }
+
     /**
      * Replay-buffer byte budget (estimated bytes, 0 = off) - see
      * InMemoryDriver.setChangeStreamHistoryByteBudget. Evicting for bytes has the same

@@ -246,7 +246,8 @@ public class AuthorizationE2ETest {
         for (String impl : List.of("StandardMessaging", "MultiCollectionMessaging", "DualChannelMessaging")) {
             MorphiumConfig cfg = appConfig(port, "appdb", "app", "apppw");
             cfg.messagingSettings().setMessagingImplementation(impl);
-            cfg.messagingSettings().setMessageQueueName("authq_" + impl.toLowerCase());
+            String queue = "authq_" + impl.toLowerCase();
+            cfg.messagingSettings().setMessageQueueName(queue);
             Morphium m = new Morphium(cfg);
             morphiums.add(m);
             MorphiumMessaging responder = m.createMessaging();
@@ -255,6 +256,7 @@ public class AuthorizationE2ETest {
             sender.setSenderId("send-" + impl);
             try {
                 String topic = "auth-topic-" + impl;
+                int registeredBefore = registeredCollections(srv);
                 responder.addListenerForTopic(topic, (messaging, msg) -> {
                     Msg answer = msg.createAnswerMsg();
                     answer.setValue("answer-" + impl);
@@ -264,6 +266,16 @@ public class AuthorizationE2ETest {
                 sender.start();
                 assertTrue(responder.waitForReady(20, TimeUnit.SECONDS), impl + " responder not ready");
                 assertTrue(sender.waitForReady(20, TimeUnit.SECONDS), impl + " sender not ready");
+                assertTrue(poll(5_000, () -> registeredCollections(srv) > registeredBefore),
+                        impl + " must register its messaging collection (registerMessagingCollection)");
+                String participants = "mmsg_" + queue + "_participants";
+                assertTrue(poll(5_000, () -> {
+                    try {
+                        return !srv.getDriver().find("appdb", participants, Doc.of(), null, null, 0, 0).isEmpty();
+                    } catch (Exception e) {
+                        return false;
+                    }
+                }), impl + " must announce itself in the participants collection " + participants);
 
                 Msg answer = sender.sendAndAwaitFirstAnswer(
                         new Msg(topic, "question", "payload", 20_000), 20_000);
@@ -276,6 +288,11 @@ public class AuthorizationE2ETest {
                 morphiums.remove(m);
             }
         }
+    }
+
+    private static int registeredCollections(PoppyDB srv) {
+        Object n = srv.getMessagingOptimizerForTest().getStats().get("registeredCollections");
+        return n instanceof Number num ? num.intValue() : 0;
     }
 
     @Test
