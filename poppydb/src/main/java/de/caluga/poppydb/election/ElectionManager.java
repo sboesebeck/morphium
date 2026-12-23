@@ -929,6 +929,13 @@ public class ElectionManager {
     }
 
     /**
+     * Whether the address is another member of this replica set, spelled as in the seed list.
+     */
+    public boolean isPeer(String address) {
+        return peerAddresses.contains(address);
+    }
+
+    /**
      * Answer a PreVote request (#306): "would I grant this candidate a vote if it started a
      * real election now?" - evaluated with the same checks a real vote would face (term
      * recency, log recency, priority) plus leader stickiness, but strictly READ-ONLY: no term

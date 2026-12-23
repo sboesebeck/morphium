@@ -2808,12 +2808,22 @@ public class MongoCommandHandler extends ChannelInboundHandlerAdapter {
             VoteRequest request = VoteRequest.fromMap(doc);
             log.debug("Processing vote request: {}", request);
 
+            if (!electionManager.isPeer(request.getCandidateId())) {
+                return notAMember("requestVote", request.getCandidateId());
+            }
+
             VoteResponse response = electionManager.handleVoteRequest(request);
             return response.toMap();
         } catch (Exception e) {
             log.error("Error processing vote request: {}", e.getMessage(), e);
             return Doc.of("ok", 0, "errmsg", "Error processing vote request: " + e.getMessage());
         }
+    }
+
+    private Map<String, Object> notAMember(String cmd, String address) {
+        log.warn("Rejecting {} of {}: not in the seed list of this node", cmd, address);
+        return Doc.of("ok", 0.0, "code", 13, "codeName", "Unauthorized",
+                "errmsg", cmd + ": " + address + " is not a member of this replica set");
     }
 
     /**
@@ -2828,6 +2838,11 @@ public class MongoCommandHandler extends ChannelInboundHandlerAdapter {
         try {
             AppendEntriesRequest request = AppendEntriesRequest.fromMap(doc);
             log.trace("Processing append entries: {}", request);
+
+            // the leader of this request is the host this node replicates from and logs in to
+            if (!electionManager.isPeer(request.getLeaderId())) {
+                return notAMember("appendEntries", request.getLeaderId());
+            }
 
             AppendEntriesResponse response = electionManager.handleAppendEntries(request);
             return response.toMap();
