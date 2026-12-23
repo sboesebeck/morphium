@@ -1,4 +1,4 @@
-# Morphium v6 Documentation
+# Morphium Documentation
 
 <p align="center">
   <picture>
@@ -8,6 +8,9 @@
 </p>
 
 Morphium is a Java 21+ Object Document Mapper (ODM) and MongoDB‑backed messaging system. It includes a custom MongoDB wire‑protocol driver, distributed caching, and a topic‑based message queue.
+
+> **Coming from Morphium 6?** Read [Migrating from 6 to 7](./howtos/migration-v6-to-v7.md) before you update: 7.0 changes how rejected
+> writes and lost replies are reported.
 
 ---
 
@@ -126,7 +129,7 @@ Learn more
 - Caching: see [Caching Examples](./howtos/caching-examples.md) and [Cache Patterns](./howtos/cache-patterns.md)
 - Messaging: see [Messaging](./messaging.md) and [Messaging Implementations](./howtos/messaging-implementations.md) (implementation comparison, measured throughput/latency)
 - Testing without MongoDB: see [InMemory Driver](./howtos/inmemory-driver.md), [PoppyDB](./poppydb.md)
-- Upgrading: [v6.2 → v6.3](./howtos/migration-v6_2-to-v6_3.md) | [v6.1 → v6.2](./howtos/migration-v6_1-to-v6_2.md) | [v5 → v6](./howtos/migration-v5-to-v6.md)
+- Upgrading: [v6 → v7](./howtos/migration-v6-to-v7.md) | [v6.2 → v6.3](./howtos/migration-v6_2-to-v6_3.md) | [v6.1 → v6.2](./howtos/migration-v6_1-to-v6_2.md) | [v5 → v6](./howtos/migration-v5-to-v6.md)
 
 ### Our own driver (since 5.0)
 
