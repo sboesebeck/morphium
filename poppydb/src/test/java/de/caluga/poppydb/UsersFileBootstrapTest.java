@@ -23,9 +23,11 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
 import de.caluga.morphium.driver.Doc;
+import de.caluga.morphium.driver.commands.GenericCommand;
 import de.caluga.morphium.driver.wire.PooledDriver;
 import de.caluga.morphium.driver.wire.SingleMongoConnection;
 import de.caluga.poppydb.config.ConfigException;
+import de.caluga.poppydb.config.CustomRoleSpec;
 import de.caluga.poppydb.config.UserSpec;
 import de.caluga.poppydb.config.UsersFileSpec;
 
@@ -172,6 +174,75 @@ public class UsersFileBootstrapTest {
                 "a wrong password must still be rejected");
         assertEquals(1L, appliedVersion(srv),
                 "a successful versioned apply must record appliedVersion in admin.system.version");
+    }
+
+    @Test
+    public void customRolesAreProvisionedBeforeUsers() throws Exception {
+        int port = freePort();
+        PoppyDB srv = singleNode(port);
+        UsersFileSpec spec = new UsersFileSpec(1L,
+                List.of(new UserSpec("svc", "mydb", "svcpw",
+                        List.of(Doc.of("role", "readC", "db", "mydb")), List.of())),
+                List.of(new CustomRoleSpec("readC", "mydb",
+                        List.of(Doc.of("resource", Doc.of("db", "mydb", "collection", "c"),
+                                "actions", List.of("find"))), List.of())),
+                List.of());
+        srv.setBootstrapUsers(spec);
+        startServer(srv, port);
+
+        assertTrue(scramLoginWorks(port, "mydb", "svc", "svcpw"));
+        List<Map<String, Object>> roles = srv.getDriver().find("admin", "system.roles",
+                Doc.of("_id", "mydb.readC"), null, null, 0, 1);
+        assertEquals(1, roles.size(), "the custom role from the users file must be stored");
+    }
+
+    @Test
+    public void dumpAndRestoreKeepCustomRoles(@TempDir Path dumpDir) throws Exception {
+        int port1 = freePort();
+        PoppyDB first = singleNode(port1);
+        first.setDumpDirectory(dumpDir.toFile());
+        startServer(first, port1);
+        Map<String, Object> roleCmd = new java.util.LinkedHashMap<>();
+        roleCmd.put("createRole", "keepRole");
+        roleCmd.put("privileges", List.of(Doc.of("resource", Doc.of("db", "db1", "collection", "c"),
+                "actions", List.of("find"))));
+        roleCmd.put("roles", List.of());
+        Map<String, Object> roleRes = first.getDriver().readSingleAnswer(first.getDriver().runCommand(
+                new GenericCommand(first.getDriver()).setCmdData(roleCmd).setDb("db1")));
+        assertEquals(1.0, roleRes.get("ok"), "createRole: " + roleRes);
+        Map<String, Object> userCmd = new java.util.LinkedHashMap<>();
+        userCmd.put("createUser", "roleuser");
+        userCmd.put("pwd", "rolepw");
+        userCmd.put("roles", List.of(Doc.of("role", "keepRole", "db", "db1")));
+        Map<String, Object> userRes = first.getDriver().readSingleAnswer(first.getDriver().runCommand(
+                new GenericCommand(first.getDriver()).setCmdData(userCmd).setDb("db1")));
+        assertEquals(1.0, userRes.get("ok"), "createUser: " + userRes);
+        first.shutdown();
+
+        int port2 = freePort();
+        PoppyDB second = singleNode(port2);
+        second.setDumpDirectory(dumpDir.toFile());
+        second.restoreFromDump();
+        startServer(second, port2);
+
+        List<Map<String, Object>> roles = second.getDriver().find("admin", "system.roles",
+                Doc.of("_id", "db1.keepRole"), null, null, 0, 1);
+        assertEquals(1, roles.size(), "custom role must survive dump and restore");
+        assertTrue(scramLoginWorks(port2, "db1", "roleuser", "rolepw"),
+                "user must survive dump and restore");
+    }
+
+    @Test
+    public void unknownServerRoleInUsersFileFailsThatEntryAtApply() throws Exception {
+        int port = freePort();
+        PoppyDB srv = singleNode(port);
+        srv.setBootstrapUsers(new UsersFileSpec(1L,
+                List.of(new UserSpec("svc", "mydb", "svcpw",
+                        List.of(Doc.of("role", "notOnServer", "db", "mydb")), List.of())),
+                List.of(), List.of()));
+        nodes.add(srv);
+        ConfigException ex = assertThrows(ConfigException.class, srv::start);
+        assertTrue(ex.getMessage().contains("notOnServer"));
     }
 
     @Test

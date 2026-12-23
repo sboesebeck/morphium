@@ -204,6 +204,55 @@ public class UserReplicationTest {
     }
 
     @Test
+    public void customRoleReplicatesAndInitialSyncCarriesIt() throws Exception {
+        int port1 = nextPort();
+        int port2 = nextPort();
+        int port3 = nextPort();
+        PoppyDB node1 = new PoppyDB(port1, "localhost", 20, 5);
+        PoppyDB node2 = new PoppyDB(port2, "localhost", 20, 5);
+        PoppyDB node3 = new PoppyDB(port3, "localhost", 20, 5);
+        var hosts = List.of("localhost:" + port1, "localhost:" + port2, "localhost:" + port3);
+        var prio = Map.of("localhost:" + port1, 300, "localhost:" + port2, 100, "localhost:" + port3, 50);
+        node1.configureReplicaSet("rsCustomRoleRepl", hosts, prio);
+        node2.configureReplicaSet("rsCustomRoleRepl", hosts, prio);
+        node3.configureReplicaSet("rsCustomRoleRepl", hosts, prio);
+
+        startServer(node1, port1);
+        waitForPrimary(node1);
+        startServer(node2, port2);
+        waitForInitialSync(node2);
+
+        Map<String, Object> roleReply = command(port1, Doc.of("createRole", "readC",
+                "privileges", List.of(Doc.of("resource", Doc.of("db", "db1", "collection", "c"),
+                        "actions", List.of("find"))), "roles", List.of(), "$db", "db1"));
+        assertEquals(1.0, okOf(roleReply), "createRole on the primary must succeed: " + roleReply);
+        Map<String, Object> userReply = command(port1, Doc.of("createUser", "roleuser", "pwd", "rolepw",
+                "roles", List.of(Map.of("role", "readC", "db", "db1")), "$db", "db1"));
+        assertEquals(1.0, okOf(userReply), "createUser with custom role must succeed: " + userReply);
+
+        assertTrue(poll(30_000, () -> !node2.getDriver().find("admin", "system.roles",
+                        Doc.of("_id", "db1.readC"), null, null, 0, 1).isEmpty()),
+                "custom role created on primary must replicate to the secondary");
+        assertTrue(poll(30_000, () -> !node2.getDriver().find("admin", "system.users",
+                        Doc.of("_id", "db1.roleuser"), null, null, 0, 1).isEmpty()),
+                "user with custom role must replicate");
+
+        Map<String, Object> refused = command(port2, Doc.of("createRole", "other",
+                "privileges", List.of(), "roles", List.of(), "$db", "db1"));
+        assertEquals(10107, ((Number) refused.get("code")).intValue(),
+                "a secondary must refuse role writes with NotWritablePrimary: " + refused);
+
+        startServer(node3, port3);
+        waitForInitialSync(node3);
+        assertTrue(poll(30_000, () -> !node3.getDriver().find("admin", "system.roles",
+                        Doc.of("_id", "db1.readC"), null, null, 0, 1).isEmpty()),
+                "a late joiner must receive admin.system.roles via initial sync");
+        assertTrue(poll(30_000, () -> !node3.getDriver().find("admin", "system.users",
+                        Doc.of("_id", "db1.roleuser"), null, null, 0, 1).isEmpty()),
+                "a late joiner must receive the user document too");
+    }
+
+    @Test
     public void updateUserRotationReplicates() throws Exception {
         int port1 = nextPort();
         int port2 = nextPort();
@@ -397,6 +446,8 @@ public class UserReplicationTest {
                 "admin.system.users is the one replicated system collection");
         assertTrue(ReplicationManager.isReplicated("admin", "system.version"),
                 "admin.system.version replicates too - it carries the users-file version gate");
+        assertTrue(ReplicationManager.isReplicated("admin", "system.roles"),
+                "admin.system.roles replicates too - custom roles must survive failover and resync");
 
         assertFalse(ReplicationManager.isReplicated("admin", "foo"),
                 "other admin collections must not replicate");
@@ -406,18 +457,24 @@ public class UserReplicationTest {
                 "only ADMIN's system.users replicates - not local's");
         assertFalse(ReplicationManager.isReplicated("local", "system.version"),
                 "only ADMIN's system.version replicates - not local's");
+        assertFalse(ReplicationManager.isReplicated("local", "system.roles"),
+                "only ADMIN's system.roles replicates - not local's");
         assertFalse(ReplicationManager.isReplicated("config", "x"),
                 "config must never replicate");
         assertFalse(ReplicationManager.isReplicated("config", "system.users"),
                 "only ADMIN's system.users replicates - not config's");
         assertFalse(ReplicationManager.isReplicated("config", "system.version"),
                 "only ADMIN's system.version replicates - not config's");
+        assertFalse(ReplicationManager.isReplicated("config", "system.roles"),
+                "only ADMIN's system.roles replicates - not config's");
         assertFalse(ReplicationManager.isReplicated("mydb", "system.indexes"),
                 "system.* in user databases must not replicate");
         assertFalse(ReplicationManager.isReplicated("mydb", "system.users"),
                 "a user-db collection named system.users is still a system collection");
         assertFalse(ReplicationManager.isReplicated("mydb", "system.version"),
                 "a user-db collection named system.version is still a system collection");
+        assertFalse(ReplicationManager.isReplicated("mydb", "system.roles"),
+                "a user-db collection named system.roles is still a system collection");
 
         assertTrue(ReplicationManager.isReplicated("mydb", "normal"),
                 "normal user data must replicate");

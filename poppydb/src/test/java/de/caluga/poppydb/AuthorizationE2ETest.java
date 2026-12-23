@@ -104,6 +104,19 @@ public class AuthorizationE2ETest {
         }
     }
 
+    private void createRoleDirect(PoppyDB srv, String db, String role, List<Object> privileges,
+                                  List<Object> roles) throws Exception {
+        Map<String, Object> cmd = new java.util.LinkedHashMap<>();
+        cmd.put("createRole", role);
+        cmd.put("privileges", privileges);
+        cmd.put("roles", roles);
+        Map<String, Object> res = srv.getDriver().readSingleAnswer(srv.getDriver().runCommand(
+                new GenericCommand(srv.getDriver()).setCmdData(cmd).setDb(db)));
+        if (res == null || !Double.valueOf(1.0).equals(res.get("ok"))) {
+            throw new IllegalStateException("createRole " + role + "@" + db + " failed: " + res);
+        }
+    }
+
     private MorphiumConfig appConfig(int port, String db, String user, String pwd) {
         MorphiumConfig cfg = new MorphiumConfig();
         cfg.clusterSettings().setHostSeed("127.0.0.1:" + port);
@@ -287,6 +300,56 @@ public class AuthorizationE2ETest {
                 m.close();
                 morphiums.remove(m);
             }
+        }
+    }
+
+    @Test
+    public void customRoleForMessagingQueueSendsReceivesAndAnswers() throws Exception {
+        int port = freePort();
+        PoppyDB srv = newServer(port, true, true);
+        String queue = "customroleq";
+        String base = "mmsg_" + queue;
+        List<String> actions = List.of("find", "insert", "update", "remove", "changeStream", "createIndex");
+        List<Object> privileges = new ArrayList<>();
+        for (String coll : List.of(base, base + "_lck", base + "_participants")) {
+            privileges.add(Doc.of("resource", Doc.of("db", "appdb", "collection", coll),
+                    "actions", actions));
+        }
+        createRoleDirect(srv, "appdb", "queueRole", privileges, List.of());
+        createUserDirect(srv, "admin", "app", "apppw",
+                List.of(Map.of("role", "queueRole", "db", "appdb")));
+        start(srv, port);
+
+        MorphiumConfig cfg = appConfig(port, "appdb", "app", "apppw");
+        cfg.messagingSettings().setMessagingImplementation("StandardMessaging");
+        cfg.messagingSettings().setMessageQueueName(queue);
+        Morphium m = new Morphium(cfg);
+        morphiums.add(m);
+        MorphiumMessaging responder = m.createMessaging();
+        MorphiumMessaging sender = m.createMessaging();
+        responder.setSenderId("resp-custom");
+        sender.setSenderId("send-custom");
+        try {
+            responder.addListenerForTopic("custom-topic", (messaging, msg) -> {
+                Msg answer = msg.createAnswerMsg();
+                answer.setValue("custom-answer");
+                return answer;
+            });
+            responder.start();
+            sender.start();
+            assertTrue(responder.waitForReady(20, TimeUnit.SECONDS));
+            assertTrue(sender.waitForReady(20, TimeUnit.SECONDS));
+            Msg answer = sender.sendAndAwaitFirstAnswer(
+                    new Msg("custom-topic", "question", "payload", 20_000), 20_000);
+            assertNotNull(answer, "custom messaging role must receive the answer");
+            assertEquals("custom-answer", answer.getValue());
+            assertEquals(13, code(rawAs(m, "appdb", Doc.of("find", "other", "filter", Doc.of()))),
+                    "a collection outside the queue must stay closed");
+        } finally {
+            sender.terminate();
+            responder.terminate();
+            m.close();
+            morphiums.remove(m);
         }
     }
 
@@ -494,5 +557,58 @@ public class AuthorizationE2ETest {
         System.out.printf(java.util.Locale.ROOT,
                 "AUTHZ_COST insert auth median=%.1fus spread=%.1fus noauthz median=%.1fus spread=%.1fus%n",
                 median(insertAuth), spread(insertAuth), median(insertNoAuthz), spread(insertNoAuthz));
+    }
+
+    @Test
+    public void measureFindAndInsertCostWithFiveNestedCustomRoles() throws Exception {
+        int port = freePort();
+        PoppyDB srv = newServer(port, true, true);
+        List<Object> costPrivilege = List.of(Doc.of("resource",
+                Doc.of("db", "costdb", "collection", "cost"), "actions", List.of("find", "insert")));
+        createRoleDirect(srv, "costdb", "r5", costPrivilege, List.of());
+        for (int i = 4; i >= 1; i--) {
+            createRoleDirect(srv, "costdb", "r" + i, List.of(),
+                    List.of(Doc.of("role", "r" + (i + 1), "db", "costdb")));
+        }
+        createUserDirect(srv, "admin", "nested", "nestedpw",
+                List.of(Map.of("role", "r1", "db", "costdb")));
+        createUserDirect(srv, "admin", "rw", "rwpw",
+                List.of(Map.of("role", "readWrite", "db", "costdb")));
+        start(srv, port);
+
+        Morphium nested = connectApp(port, "costdb", "nested", "nestedpw");
+        Morphium rw = connectApp(port, "costdb", "rw", "rwpw");
+        rawAs(rw, "costdb", Doc.of("insert", "cost",
+                "documents", List.of(Doc.of("_id", 1, "v", "seed"))));
+        AtomicInteger seq = new AtomicInteger(5000);
+        measureFind(nested, 50);
+        measureFind(rw, 50);
+        measureInsert(nested, 50, seq);
+        measureInsert(rw, 50, seq);
+        int ops = 200;
+        int rounds = 7;
+        double[] findNested = new double[rounds];
+        double[] findRw = new double[rounds];
+        double[] insertNested = new double[rounds];
+        double[] insertRw = new double[rounds];
+        for (int r = 0; r < rounds; r++) {
+            if (r % 2 == 0) {
+                findNested[r] = measureFind(nested, ops)[0];
+                findRw[r] = measureFind(rw, ops)[0];
+                insertNested[r] = measureInsert(nested, ops, seq)[0];
+                insertRw[r] = measureInsert(rw, ops, seq)[0];
+            } else {
+                findRw[r] = measureFind(rw, ops)[0];
+                findNested[r] = measureFind(nested, ops)[0];
+                insertRw[r] = measureInsert(rw, ops, seq)[0];
+                insertNested[r] = measureInsert(nested, ops, seq)[0];
+            }
+        }
+        System.out.printf(java.util.Locale.ROOT,
+                "CUSTOM_ROLE_COST find nested median=%.1fus spread=%.1fus readWrite median=%.1fus spread=%.1fus%n",
+                median(findNested), spread(findNested), median(findRw), spread(findRw));
+        System.out.printf(java.util.Locale.ROOT,
+                "CUSTOM_ROLE_COST insert nested median=%.1fus spread=%.1fus readWrite median=%.1fus spread=%.1fus%n",
+                median(insertNested), spread(insertNested), median(insertRw), spread(insertRw));
     }
 }

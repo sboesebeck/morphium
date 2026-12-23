@@ -183,8 +183,14 @@ public class UserFailoverTest {
         startServer(node3, port3);
         waitForPrimary(node1);
 
+        Map<String, Object> roleReply = command(port1, Doc.of("createRole", "failRole",
+                "privileges", List.of(Doc.of("resource", Doc.of("db", "db1", "collection", "c"),
+                        "actions", List.of("find"))), "roles", List.of(), "$db", "db1"));
+        assertEquals(1.0, okOf(roleReply), "createRole on the initial primary must succeed: " + roleReply);
         Map<String, Object> createReply = command(port1, Doc.of(
-                "createUser", "failover-user", "pwd", "failover-pw", "roles", List.of(Map.of("role", "read", "db", "admin")), "$db", "admin"));
+                "createUser", "failover-user", "pwd", "failover-pw", "roles", List.of(
+                        Map.of("role", "read", "db", "admin"),
+                        Map.of("role", "failRole", "db", "db1")), "$db", "admin"));
         assertEquals(1.0, okOf(createReply), "createUser on the initial primary must succeed: " + createReply);
 
         // Wait until the user has replicated to BOTH secondaries before pulling the rug out -
@@ -194,6 +200,12 @@ public class UserFailoverTest {
                 "user created on the primary must replicate to node2 before the failover");
         assertTrue(poll(30_000, () -> scramLoginWorks(port3, "failover-user", "failover-pw")),
                 "user created on the primary must replicate to node3 before the failover");
+        assertTrue(poll(30_000, () -> !node2.getDriver().find("admin", "system.roles",
+                        Doc.of("_id", "db1.failRole"), null, null, 0, 1).isEmpty()),
+                "custom role must replicate to node2 before the failover");
+        assertTrue(poll(30_000, () -> !node3.getDriver().find("admin", "system.roles",
+                        Doc.of("_id", "db1.failRole"), null, null, 0, 1).isEmpty()),
+                "custom role must replicate to node3 before the failover");
 
         node1.shutdown(); // forcing failover
         nodes.remove(node1);
@@ -207,6 +219,20 @@ public class UserFailoverTest {
                 "the pre-failover user must remain loginable on the surviving secondary");
         assertTrue(scramLoginWorks(port2, "failover-user", "failover-pw"),
                 "the pre-failover user must be loginable on the new primary itself");
+        assertEquals(1, node2.getDriver().find("admin", "system.roles",
+                        Doc.of("_id", "db1.failRole"), null, null, 0, 1).size(),
+                "the custom role must survive the failover on the new primary");
+        Map<String, Object> updateRoleReply = command(port2, Doc.of("updateRole", "failRole",
+                "privileges", List.of(Doc.of("resource", Doc.of("db", "db1", "collection", "c"),
+                        "actions", List.of("find", "insert"))), "roles", List.of(), "$db", "db1"));
+        assertEquals(1.0, okOf(updateRoleReply),
+                "role updates on the new primary must work: " + updateRoleReply);
+        assertTrue(poll(30_000, () -> {
+                    List<Map<String, Object>> roles = node3.getDriver().find("admin", "system.roles",
+                            Doc.of("_id", "db1.failRole"), null, null, 0, 1);
+                    return !roles.isEmpty() && String.valueOf(roles.get(0).get("privileges")).contains("insert");
+                }),
+                "role update on the new primary must replicate to the remaining secondary");
 
         // A user created AFTER the failover must replicate through the new primary just like
         // before - proving the new leader's replication path, not just its pre-existing state.

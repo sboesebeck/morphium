@@ -244,6 +244,49 @@ class UsersFileLoaderTest {
     }
 
     @Test
+    void customRolesAreParsedAndUsersMayNameThem(@TempDir Path dir) throws IOException {
+        Path file = writeUsersFile(dir, "users.json", """
+                { "version": 1,
+                  "customRoles": [
+                    { "role": "readC", "db": "mydb", "privileges": [
+                        { "resource": { "db": "mydb", "collection": "c" }, "actions": ["find"] } ],
+                      "roles": [] },
+                    { "role": "adminHelper", "privileges": [], "roles": [
+                        { "role": "readC", "db": "mydb" } ] }
+                  ],
+                  "users": [
+                    { "user": "app", "db": "mydb", "pwd": "%s",
+                      "roles": [ { "role": "readC", "db": "mydb" } ] }
+                  ] }
+                """.formatted(SECRET_PWD));
+
+        UsersFileSpec spec = UsersFileLoader.load(file.toString());
+        assertThat(spec.customRoles()).hasSize(2);
+        assertThat(spec.customRoles().get(0).role()).isEqualTo("readC");
+        assertThat(spec.customRoles().get(1).db()).isEqualTo("admin");
+        assertThat(spec.warnings()).noneSatisfy(w -> assertThat(w).contains("readC"));
+    }
+
+    @Test
+    void invalidCustomRoleEntriesAreRejected(@TempDir Path dir) throws IOException {
+        Path unknownAction = writeUsersFile(dir, "bad-action.json", """
+                { "version": 1, "users": [], "customRoles": [
+                  { "role": "r", "privileges": [
+                    { "resource": { "db": "admin", "collection": "" }, "actions": ["noSuchAction"] } ],
+                    "roles": [] } ] }
+                """);
+        assertThatThrownBy(() -> UsersFileLoader.load(unknownAction.toString()))
+                .isInstanceOf(ConfigException.class).hasMessageContaining("noSuchAction");
+
+        Path builtin = writeUsersFile(dir, "builtin.json", """
+                { "version": 1, "users": [], "customRoles": [
+                  { "role": "read", "privileges": [], "roles": [] } ] }
+                """);
+        assertThatThrownBy(() -> UsersFileLoader.load(builtin.toString()))
+                .isInstanceOf(ConfigException.class).hasMessageContaining("built-in");
+    }
+
+    @Test
     void invalidDatabaseNameInUsersFileIsRejected(@TempDir Path dir) throws IOException {
         for (String bad : List.of("my.db", "my db", "my/db", "my\\db", "my$db")) {
             Path file = writeUsersFile(dir, "bad.json", """
