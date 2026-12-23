@@ -610,6 +610,225 @@ public class CommandAuthorizerTest {
         assertThat(AUTH.mayGrant(List.of(), List.of())).isTrue();
     }
 
+    // ── exact command key and namespace field spellings ────────────────────────
+
+    @Test
+    void exactCommandKeyWinsOverCaseVariantDecoy() {
+        Map<String, Object> rename = doc("renameCollection", "db2.secret", "admin");
+        rename.put("to", "db1.stolen");
+        rename.put("renamecollection", "db1.a");
+        assertThat(decide("renameCollection", rename, grants("readWrite", "db1")))
+                .isEqualTo(CommandAuthorizer.Verdict.DENIED);
+
+        Map<String, Object> findAndModify = doc("findAndModify", "system.users", "admin");
+        findAndModify.put("findandmodify", "x");
+        assertThat(decide("findAndModify", findAndModify, grants("readWriteAnyDatabase", "admin")))
+                .isEqualTo(CommandAuthorizer.Verdict.DENIED);
+    }
+
+    @Test
+    void caseVariantOfDbOrNamespaceFieldsIsDenied() {
+        Map<String, Object> dbVariant = doc("find", "c", "shop");
+        dbVariant.put("$DB", "other");
+        assertThat(decide("find", dbVariant, grants("read", "shop")))
+                .isEqualTo(CommandAuthorizer.Verdict.DENIED);
+
+        Map<String, Object> toVariant = doc("renameCollection", "shop.a", "admin");
+        toVariant.put("to", "shop.b");
+        toVariant.put("TO", "other.c");
+        assertThat(decide("renameCollection", toVariant, grants("readWriteAnyDatabase", "admin")))
+                .isEqualTo(CommandAuthorizer.Verdict.DENIED);
+
+        Map<String, Object> nsInfoVariant = doc("bulkWrite", 1, "admin");
+        nsInfoVariant.put("ops", List.of());
+        nsInfoVariant.put("nsInfo", List.of(Map.of("ns", "shop.a")));
+        nsInfoVariant.put("NSINFO", List.of());
+        assertThat(decide("bulkWrite", nsInfoVariant, grants("readWriteAnyDatabase", "admin")))
+                .isEqualTo(CommandAuthorizer.Verdict.DENIED);
+
+        Map<String, Object> opsVariant = doc("bulkWrite", 1, "admin");
+        opsVariant.put("ops", List.of());
+        opsVariant.put("OPS", List.of());
+        opsVariant.put("nsInfo", List.of(Map.of("ns", "shop.a")));
+        assertThat(decide("bulkWrite", opsVariant, grants("readWriteAnyDatabase", "admin")))
+                .isEqualTo(CommandAuthorizer.Verdict.DENIED);
+
+        Map<String, Object> pipelineVariant = doc("aggregate", "c", "shop");
+        pipelineVariant.put("pipeline", List.of(Map.of("$match", Map.of())));
+        pipelineVariant.put("PIPELINE", List.of());
+        assertThat(decide("aggregate", pipelineVariant, grants("read", "shop")))
+                .isEqualTo(CommandAuthorizer.Verdict.DENIED);
+
+        Map<String, Object> outVariant = doc("mapReduce", "c", "shop");
+        outVariant.put("out", "target");
+        outVariant.put("OUT", "other");
+        assertThat(decide("mapReduce", outVariant, grants("readWrite", "shop")))
+                .isEqualTo(CommandAuthorizer.Verdict.DENIED);
+
+        Map<String, Object> collectionVariant = doc("getMore", 42, "shop");
+        collectionVariant.put("collection", "c");
+        collectionVariant.put("Collection", "other");
+        assertThat(decide("getMore", collectionVariant, List.of()))
+                .isEqualTo(CommandAuthorizer.Verdict.DENIED);
+
+        Map<String, Object> collectionsVariant = doc("dbHash", 1, "shop");
+        collectionsVariant.put("collections", List.of("c"));
+        collectionsVariant.put("Collections", List.of());
+        assertThat(decide("dbHash", collectionsVariant, grants("read", "shop")))
+                .isEqualTo(CommandAuthorizer.Verdict.DENIED);
+
+        Map<String, Object> explainInner = doc("explain", null, "shop");
+        Map<String, Object> inner = new java.util.LinkedHashMap<>();
+        inner.put("find", "c");
+        inner.put("Find", "system.users");
+        explainInner.put("explain", inner);
+        assertThat(decide("explain", explainInner, grants("read", "shop")))
+                .isEqualTo(CommandAuthorizer.Verdict.DENIED);
+
+        Map<String, Object> explainVariant = doc("explain", null, "shop");
+        explainVariant.put("explain", new java.util.LinkedHashMap<>(Map.of("find", "c")));
+        explainVariant.put("Explain", Map.of("find", "system.users"));
+        assertThat(decide("explain", explainVariant, grants("read", "shop")))
+                .isEqualTo(CommandAuthorizer.Verdict.DENIED);
+
+        Map<String, Object> selector = new HashMap<>();
+        selector.put("user", "bob");
+        selector.put("db", "shop");
+        selector.put("DB", "other");
+        Map<String, Object> usersInfoVariant = doc("usersInfo", List.of(selector), "shop");
+        assertThat(decide("usersInfo", usersInfoVariant, grants("userAdmin", "shop")))
+                .isEqualTo(CommandAuthorizer.Verdict.DENIED);
+
+        Map<String, Object> roleMap = new HashMap<>();
+        roleMap.put("role", "readWrite");
+        roleMap.put("db", "shop");
+        roleMap.put("DB", "other");
+        Map<String, Object> createUserVariant = doc("createUser", "bob", "shop");
+        createUserVariant.put("roles", List.of(roleMap));
+        assertThat(decide("createUser", createUserVariant, grants("userAdmin", "shop")))
+                .isEqualTo(CommandAuthorizer.Verdict.DENIED);
+    }
+
+    @Test
+    void caseVariantOfNamespaceFieldInsidePipelineIsDenied() {
+        Map<String, Object> lookup = doc("aggregate", "c", "shop");
+        Map<String, Object> lookupSpec = new HashMap<>();
+        lookupSpec.put("from", "ok");
+        lookupSpec.put("FROM", "system.users");
+        lookupSpec.put("as", "x");
+        lookup.put("pipeline", List.of(Map.of("$lookup", lookupSpec)));
+        assertThat(decide("aggregate", lookup, grants("root", "admin")))
+                .isEqualTo(CommandAuthorizer.Verdict.DENIED);
+    }
+
+    // ── change stream pipeline checks ──────────────────────────────────────────
+
+    @Test
+    void changeStreamNotFirstOrWithForbiddenStageAfterIsDenied() {
+        Map<String, Object> userExample = doc("aggregate", "c", "shop");
+        userExample.put("pipeline", List.of(
+                Map.of("$out", Map.of("db", "db2", "coll", "x")),
+                Map.of("$changeStream", Map.of())));
+        assertThat(decide("aggregate", userExample, grants("read", "shop")))
+                .isEqualTo(CommandAuthorizer.Verdict.DENIED);
+
+        Map<String, Object> laterChangeStream = doc("aggregate", "c", "shop");
+        laterChangeStream.put("pipeline", List.of(
+                Map.of("$match", Map.of()),
+                Map.of("$changeStream", Map.of())));
+        assertThat(decide("aggregate", laterChangeStream, grants("read", "shop")))
+                .isEqualTo(CommandAuthorizer.Verdict.DENIED);
+
+        List<Object> forbidden = List.of(
+                Map.of("$out", Map.of("db", "shop", "coll", "x")),
+                Map.of("$merge", Map.of("into", "x")),
+                Map.of("$lookup", Map.of("from", "x", "as", "y")),
+                Map.of("$graphLookup", Map.of("from", "x")),
+                Map.of("$unionWith", "x"),
+                Map.of("$facet", Map.of("a", List.of())));
+        for (Object stage : forbidden) {
+            Map<String, Object> d = doc("aggregate", "c", "shop");
+            d.put("pipeline", List.of(Map.of("$changeStream", Map.of()), stage));
+            assertThat(decide("aggregate", d, grants("root", "admin"))).as("stage after changeStream: " + stage)
+                    .isEqualTo(CommandAuthorizer.Verdict.DENIED);
+        }
+    }
+
+    @Test
+    void nestedChangeStreamIsDenied() {
+        Map<String, Object> d = doc("aggregate", "c", "shop");
+        d.put("pipeline", List.of(Map.of("$lookup", Map.of(
+                "from", "x", "as", "y",
+                "pipeline", List.of(Map.of("$changeStream", Map.of()))))));
+        assertThat(decide("aggregate", d, grants("root", "admin")))
+                .isEqualTo(CommandAuthorizer.Verdict.DENIED);
+    }
+
+    @Test
+    void currentOpAggregationOnAdminNeedsClusterMonitor() {
+        Map<String, Object> d = doc("aggregate", 1, "admin");
+        d.put("pipeline", List.of(Map.of("$currentOp", Map.of())));
+        assertThat(decide("aggregate", d, grants("read", "admin")))
+                .isEqualTo(CommandAuthorizer.Verdict.DENIED);
+        assertThat(decide("aggregate", d, grants("readAnyDatabase", "admin")))
+                .isEqualTo(CommandAuthorizer.Verdict.DENIED);
+        assertThat(decide("aggregate", d, grants("clusterMonitor", "admin")))
+                .isEqualTo(CommandAuthorizer.Verdict.ALLOWED);
+    }
+
+    @Test
+    void bulkWriteRejectsInvalidOpsIndex() {
+        Map<String, Object> bulk = doc("bulkWrite", 1, "admin");
+        bulk.put("nsInfo", List.of(Map.of("ns", "shop.a")));
+        bulk.put("ops", List.of(Map.of("insert", 3)));
+        assertThat(decide("bulkWrite", bulk, grants("readWriteAnyDatabase", "admin")))
+                .isEqualTo(CommandAuthorizer.Verdict.DENIED);
+    }
+
+    @Test
+    void validateRejectsNonStringCollection() {
+        Map<String, Object> validate = doc("validate", 1, "shop");
+        assertThat(decide("validate", validate, grants("dbAdmin", "shop")))
+                .isEqualTo(CommandAuthorizer.Verdict.DENIED);
+    }
+
+    @Test
+    void messagingRegistrationRejectsSystemLockCollection() {
+        Map<String, Object> d = doc("registerMessagingCollection", "c", "shop");
+        d.put("lockCollection", "system.users");
+        assertThat(decide("registerMessagingCollection", d, grants("readWrite", "shop")))
+                .isEqualTo(CommandAuthorizer.Verdict.DENIED);
+    }
+
+    @Test
+    void auditRegressionRenameShellBehaviorAndValidateString() {
+        Map<String, Object> multiDot = doc("renameCollection", "shop.a.b", "admin");
+        multiDot.put("to", "shop.c.d");
+        assertThat(decide("renameCollection", multiDot, grants("readWrite", "shop")))
+                .isEqualTo(CommandAuthorizer.Verdict.ALLOWED);
+
+        Map<String, Object> validate = doc("validate", "c", "shop");
+        assertThat(decide("validate", validate, grants("dbAdmin", "shop")))
+                .isEqualTo(CommandAuthorizer.Verdict.ALLOWED);
+    }
+
+    @Test
+    void stringOutAndMergeUseTheCommandDatabase() {
+        Map<String, Object> out = doc("aggregate", "c", "shop");
+        out.put("pipeline", List.of(Map.of("$out", "target")));
+        assertThat(decide("aggregate", out, grants("readWrite", "shop")))
+                .isEqualTo(CommandAuthorizer.Verdict.ALLOWED);
+        assertThat(decide("aggregate", out, grants("read", "shop")))
+                .isEqualTo(CommandAuthorizer.Verdict.DENIED);
+
+        Map<String, Object> merge = doc("aggregate", "c", "shop");
+        merge.put("pipeline", List.of(Map.of("$merge", Map.of("into", "target"))));
+        assertThat(decide("aggregate", merge, grants("readWrite", "shop")))
+                .isEqualTo(CommandAuthorizer.Verdict.ALLOWED);
+        assertThat(decide("aggregate", merge, grants("read", "shop")))
+                .isEqualTo(CommandAuthorizer.Verdict.DENIED);
+    }
+
     @Test
     void hasEffectiveRoleDistinguishesAdminOnlyAndUnknownRoles() {
         assertThat(CommandAuthorizer.hasEffectiveRole(null)).isFalse();
