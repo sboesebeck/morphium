@@ -4315,6 +4315,8 @@ public class InMemoryDriver implements MorphiumDriver, MongoConnection {
         String coll = cmd.getColl();
         Map<String, Object> innerCmd = cmd.getCommand();
         ExplainCommand.ExplainVerbosity verbosity = cmd.getVerbosity();
+        // MOR-139: the explained command is encoded as a part of the explain command
+        requireEncodableCommand(innerCmd);
 
         String innerName = null;
         Map<String, Object> query = Doc.of();
@@ -5575,6 +5577,8 @@ public class InMemoryDriver implements MorphiumDriver, MongoConnection {
         // log.info(cmd.getCommandName() + " - incoming (" +
         // cmd.getClass().getSimpleName() + ")");
         int ret = commandNumber.incrementAndGet();
+        // MOR-139: a filter the wire encoder refuses is not a filter that matches nothing
+        requireEncodableCommand(cmd.getFilter(), cmd.getSort(), cmd.getProjection());
         List<Map<String, Object>> result = runFind(cmd);
 
         if (result == null) {
@@ -5968,6 +5972,7 @@ public class InMemoryDriver implements MorphiumDriver, MongoConnection {
         // log.info(cmd.getCommandName() + " - incoming (" +
         // cmd.getClass().getSimpleName() + ")");
         int ret = commandNumber.incrementAndGet();
+        requireEncodableCommand(cmd.getQuery());
         var distinctResult = distinct(cmd.getDb(), cmd.getColl(), cmd.getKey(), cmd.getQuery(), cmd.getCollation());
         var m = prepareResult();
         m.put("values", distinctResult);
@@ -5980,6 +5985,13 @@ public class InMemoryDriver implements MorphiumDriver, MongoConnection {
         // log.info(cmd.getCommandName() + " - incoming (" +
         // cmd.getClass().getSimpleName() + ")");
         int ret = commandNumber.incrementAndGet();
+
+        // MOR-139: the wire driver encodes the whole command before it sends it, so one statement that cannot be encoded means that no statement is executed
+        if (cmd.getDeletes() != null) {
+            for (var del : cmd.getDeletes()) {
+                requireEncodableCommand(del.get("q"));
+            }
+        }
 
         // del.addDelete(Doc.of("q", new HashMap<>(), "limit", 0));
         int totalDeleted = 0;
@@ -6197,6 +6209,7 @@ public class InMemoryDriver implements MorphiumDriver, MongoConnection {
         // log.info(cmd.getCommandName() + " - incoming (" +
         // cmd.getClass().getSimpleName() + ")");
         int ret = commandNumber.incrementAndGet();
+        requireEncodableCommand(cmd.getQuery());
         var m = prepareResult();
         var cnt = find(cmd.getDb(), cmd.getColl(), cmd.getQuery(), null, null, cmd.getCollation(), 0, 0, false).size();
         m.put("n", cnt);
@@ -6914,6 +6927,9 @@ public class InMemoryDriver implements MorphiumDriver, MongoConnection {
      * MorphiumDriverException "Error sending Request: " caused by {@code RuntimeException "Unhandled Data type: ..."}; nothing has reached the server then. The InMemoryDriver does the
      * same check on the parts of a command, before it changes anything, instead of storing live Java objects (or failing with a ClassCastException after a partial write).
      * Each part is a document, a list of documents, or null.
+     *
+     * <p>MOR-139: the filter of a find, a count, a distinct and a delete is such a part too. Without the check a filter value the encoder refuses (an {@code Optional}, a
+     * {@code BigInteger}) simply matched nothing here, and the read answered empty where a wire driver raises.
      */
     private static void requireEncodableCommand(Object... parts) throws MorphiumDriverException {
         try {

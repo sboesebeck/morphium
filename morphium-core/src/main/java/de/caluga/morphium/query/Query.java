@@ -1537,6 +1537,10 @@ public class Query<T> implements Cloneable {
         }
     }
 
+    /**
+     * Counts the documents this query matches; 0 when none matches. A count that could not be executed raises the
+     * {@link de.caluga.morphium.driver.MorphiumDriverException}, as {@link #get()} does for the same query (MOR-139, #211); before 7.0 it was logged and answered with 0.
+     */
     public long countAll() {
         morphium.inc(StatisticKeys.READS);
         long start = System.currentTimeMillis();
@@ -1573,9 +1577,8 @@ public class Query<T> implements Cloneable {
             cmd.releaseConnection();
             cmd = null;
             con = null;
-        } catch (MorphiumDriverException e) {
-            log.error("Error counting", e);
         } finally {
+            // a count that failed is not a count of 0 (MOR-139, #211): the exception goes to the caller, the connection is released here
             if (cmd != null) {
                 cmd.releaseConnection();
             } else if (con != null) {
