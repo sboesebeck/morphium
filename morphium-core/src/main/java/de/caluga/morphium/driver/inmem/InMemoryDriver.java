@@ -6222,57 +6222,24 @@ public class InMemoryDriver implements MorphiumDriver, MongoConnection {
 
 
     /**
-     * Orders two field values the way BSON does, which for numbers means BY VALUE ACROSS TYPES:
-     * mongod has a single numeric class, so 1, 1L and 1.0 order by magnitude, not by Java
-     * representation. A raw {@code Comparable.compareTo()} cannot do that - {@code
-     * Long.compareTo(Integer)} throws {@link ClassCastException}, which fails the whole query
-     * rather than merely ordering it oddly.
+     * Orders two values the way mongod does: by the BSON type first (MOR-151: a number before a string before a
+     * sub-document ...), and numbers BY VALUE ACROSS TYPES: mongod has a single numeric class, so 1, 1L and 1.0 order
+     * by magnitude, not by Java representation. The order itself lives in {@link BsonOrder}, for every part of the
+     * InMemoryDriver that compares.
      *
-     * <p>Mixed types arise without anyone writing them deliberately: a dumped and restored
-     * document can come back with a different numeric type than one written live, so a sorted
-     * query spanning both blows up. That is how it surfaced - on the ACC message bus on
-     * 2026-08-18, killing the client connection that ran the query.
+     * <p>A raw {@code Comparable.compareTo()} cannot do that - {@code Long.compareTo(Integer)}, or a String against
+     * an Integer, throws {@link ClassCastException}, which fails the whole query rather than merely ordering it
+     * oddly. Mixed types arise without anyone writing them deliberately: a dumped and restored document can come back
+     * with a different numeric type than one written live (that is how it surfaced - on the ACC message bus on
+     * 2026-08-18, killing the client connection that ran the query), and a field that 6.x wrote as a sub-document
+     * stands next to the number 7.x writes.
      *
-     * <p>Integral values are compared as {@code long} rather than {@code double} on purpose:
-     * past 2^53 a double comparison silently reports two distinct values as equal. Anything
-     * involving {@code BigInteger}/{@code BigDecimal} goes through {@code BigDecimal} for the
-     * same reason. Values of the same type keep the natural comparison they always had.
+     * <p>Numbers are compared exactly ({@link QueryHelper#compareNumbers}), never via {@code doubleValue()}: past
+     * 2^53 a double comparison reports two distinct values as equal, which breaks the comparator contract, and this
+     * comparator feeds a PriorityQueue, so a "tie" that is not a tie can drop the wrong document from a top-N result.
      */
-    @SuppressWarnings({"unchecked", "rawtypes"})
     static int compareSortValues(Object v1, Object v2) {
-        if (v1 instanceof byte[] || v2 instanceof byte[]) {
-            // MOR-137: a byte[] is not Comparable. Two binaries order by length and then by the
-            // unsigned bytes; a binary against a value of another type orders by the BSON type.
-            return compareBson(v1, v2);
-        }
-
-        if (v1 instanceof Number && v2 instanceof Number && !v1.getClass().equals(v2.getClass())) {
-            Number n1 = (Number) v1;
-            Number n2 = (Number) v2;
-
-            if (isIntegralNumber(n1) && isIntegralNumber(n2)) {
-                return Long.compare(n1.longValue(), n2.longValue());
-            }
-
-            double d1 = n1.doubleValue();
-            double d2 = n2.doubleValue();
-
-            // NaN and the infinities have no BigDecimal, so they keep the double ordering
-            // (which puts NaN last, matching Double.compare).
-            if (Double.isNaN(d1) || Double.isNaN(d2) || Double.isInfinite(d1) || Double.isInfinite(d2)) {
-                return Double.compare(d1, d2);
-            }
-
-            // Everything else - integral against floating point in particular - goes through
-            // BigDecimal rather than through double. Comparing a long via doubleValue() loses
-            // precision past 2^53: 9007199254740993L becomes 9007199254740992.0 and would
-            // compare EQUAL to that double, which is not just mis-ordering - it breaks the
-            // comparator contract, and this comparator feeds a PriorityQueue, so a "tie" that
-            // is not a tie can drop the wrong document from a top-N result.
-            return toBigDecimal(n1).compareTo(toBigDecimal(n2));
-        }
-
-        return ((Comparable) v1).compareTo(v2);
+        return BsonOrder.compare(v1, v2);
     }
 
     /**
@@ -6353,124 +6320,12 @@ public class InMemoryDriver implements MorphiumDriver, MongoConnection {
         return 0;
     }
 
-    /** the position of a value in the BSON comparison order of its type: null, numbers, strings, documents, arrays, binary data, ids, booleans, dates, regular expressions */
-    private static int bsonTypeRank(Object o) {
-        if (o == null) {
-            return 1;
-        }
-
-        if (o instanceof Number) {
-            return 2;
-        }
-
-        if (o instanceof CharSequence || o instanceof Character || o instanceof Enum) {
-            return 3;
-        }
-
-        if (o instanceof Map) {
-            return 4;
-        }
-
-        if (o instanceof Collection || o.getClass().isArray() && !(o instanceof byte[])) {
-            return 5;
-        }
-
-        if (o instanceof byte[]) {
-            return 6;
-        }
-
-        if (o instanceof ObjectId || o instanceof MorphiumId || o instanceof UUID) {
-            return 7;
-        }
-
-        if (o instanceof Boolean) {
-            return 8;
-        }
-
-        if (o instanceof Date || o instanceof java.time.Instant || o instanceof java.time.temporal.TemporalAccessor) {
-            return 9;
-        }
-
-        if (o instanceof java.util.regex.Pattern) {
-            return 11;
-        }
-
-        return 12;
-    }
-
     /**
      * Compares two values the way mongod does for {@code $min} and {@code $max}: first by the BSON type order, numbers by value across number types, documents field by field
-     * in order, arrays element by element. MOR-055.
+     * in order, arrays element by element. MOR-055; the order is the one of {@link BsonOrder}.
      */
-    @SuppressWarnings({"unchecked", "rawtypes"})
     static int compareBson(Object a, Object b) {
-        int ra = bsonTypeRank(a);
-        int rb = bsonTypeRank(b);
-
-        if (ra != rb) {
-            return Integer.compare(ra, rb);
-        }
-
-        switch (ra) {
-            case 1:
-                return 0;
-
-            case 2:
-                return compareSortValues(a, b);
-
-            case 3:
-                return a.toString().compareTo(b.toString());
-
-            case 4: {
-                Iterator<Map.Entry> ia = ((Map) a).entrySet().iterator();
-                Iterator<Map.Entry> ib = ((Map) b).entrySet().iterator();
-
-                while (ia.hasNext() && ib.hasNext()) {
-                    Map.Entry ea = ia.next();
-                    Map.Entry eb = ib.next();
-                    int c = String.valueOf(ea.getKey()).compareTo(String.valueOf(eb.getKey()));
-
-                    if (c != 0) {
-                        return c;
-                    }
-
-                    c = compareBson(ea.getValue(), eb.getValue());
-
-                    if (c != 0) {
-                        return c;
-                    }
-                }
-
-                return Boolean.compare(ia.hasNext(), ib.hasNext());
-            }
-
-            case 5: {
-                List la = a instanceof Collection ? new ArrayList((Collection) a) : Arrays.asList((Object[]) a);
-                List lb = b instanceof Collection ? new ArrayList((Collection) b) : Arrays.asList((Object[]) b);
-                int n = Math.min(la.size(), lb.size());
-
-                for (int i = 0; i < n; i++) {
-                    int c = compareBson(la.get(i), lb.get(i));
-
-                    if (c != 0) {
-                        return c;
-                    }
-                }
-
-                return Integer.compare(la.size(), lb.size());
-            }
-
-            case 6:
-                // MOR-137: by content, never by String.valueOf (the identity hash of the array)
-                return QueryHelper.compareBytes((byte[]) a, (byte[]) b);
-
-            default:
-                if (a instanceof Comparable && a.getClass().equals(b.getClass())) {
-                    return ((Comparable) a).compareTo(b);
-                }
-
-                return String.valueOf(a).compareTo(String.valueOf(b));
-        }
+        return BsonOrder.compare(a, b);
     }
 
     /** BSON equality for {@code $addToSet}: numbers by value across number types, documents with the same fields in the same order, arrays element by element */
@@ -6540,25 +6395,6 @@ public class InMemoryDriver implements MorphiumDriver, MongoConnection {
         return n instanceof Byte || n instanceof Short || n instanceof Integer || n instanceof Long
                 || n instanceof java.util.concurrent.atomic.AtomicInteger
                 || n instanceof java.util.concurrent.atomic.AtomicLong;
-    }
-
-    private static java.math.BigDecimal toBigDecimal(Number n) {
-        if (n instanceof java.math.BigDecimal) {
-            return (java.math.BigDecimal) n;
-        }
-
-        if (n instanceof java.math.BigInteger) {
-            return new java.math.BigDecimal((java.math.BigInteger) n);
-        }
-
-        if (isIntegralNumber(n)) {
-            return java.math.BigDecimal.valueOf(n.longValue());
-        }
-
-        // new BigDecimal(double), not valueOf: valueOf goes through Double.toString and yields
-        // the shortest representation that round-trips, which is not the value the double
-        // actually holds. Ordering against an exact integral value needs the exact bits.
-        return new java.math.BigDecimal(n.doubleValue());
     }
 
     private int runCommand(CollStatsCommand cmd) {
@@ -8207,57 +8043,36 @@ public class InMemoryDriver implements MorphiumDriver, MongoConnection {
     /**
      * Builds the in-memory (non-index-backed) multi-field sort comparator used by find()'s full
      * sort fallback and its bounded top-N heap. Ascending per field unless the field's sort spec
-     * is a negative Integer; nulls sort first; a non-Integer sort spec falls back to comparing
-     * the collator against the documents' toString() (matches the pre-existing behaviour).
+     * is a negative number. The order of two values is the one of mongod ({@link BsonOrder},
+     * MOR-151): a missing field or null first, values of different types by the BSON type, an
+     * array by its smallest element (its largest when descending), two strings by the collation
+     * if there is one. A dotted path is resolved through sub-documents.
      */
-    @SuppressWarnings({"unchecked", "rawtypes"})
     private static Comparator<Map<String, Object>> buildSortComparator(Map<String, Object> sort, Collator coll) {
+        int n = sort.size();
+        String[] fields = new String[n];
+        boolean[] dotted = new boolean[n];
+        boolean[] descending = new boolean[n];
+        int idx = 0;
+
+        for (Map.Entry<String, Object> e : sort.entrySet()) {
+            fields[idx] = e.getKey();
+            dotted[idx] = e.getKey().indexOf('.') >= 0;
+            descending[idx] = e.getValue() instanceof Number dir && dir.intValue() < 0;
+            idx++;
+        }
+
         return (o1, o2) -> {
-            for (String f : sort.keySet()) {
-                if (o1.get(f) == null && o2.get(f) == null) {
-                    continue;
-                }
+            for (int i = 0; i < n; i++) {
+                Object v1 = dotted[i] ? getByPath(o1, fields[i]) : o1.get(fields[i]);
+                Object v2 = dotted[i] ? getByPath(o2, fields[i]) : o2.get(fields[i]);
+                int r = BsonOrder.compareForSort(v1, v2, descending[i], coll);
 
-                // a missing value or null is smaller than any value: first when ascending, last when descending (as mongod does, MOR-085)
-                int direction = sort.get(f) instanceof Number dir && dir.intValue() < 0 ? -1 : 1;
-
-                if (o1.get(f) == null && o2.get(f) != null) {
-                    return -direction;
-                }
-
-                if (o1.get(f) != null && o2.get(f) == null) {
-                    return direction;
-                }
-
-                if (sort.get(f) instanceof Integer) {
-                    if (coll != null) {
-                        var r = (coll.compare(o1.get(f).toString(), o2.get(f).toString()))
-                                * ((Integer) sort.get(f));
-
-                        if (r == 0) {
-                            continue;
-                        }
-
-                        return r;
-                    }
-
-                    var r = compareSortValues(o1.get(f), o2.get(f)) * ((Integer) sort.get(f));
-
-                    if (r == 0) {
-                        continue;
-                    }
-
-                    return r;
-                } else {
-                    var r = (coll.compare(o1.toString(), o2.toString()));
-
-                    if (r == 0) {
-                        continue;
-                    }
-
+                if (r != 0) {
                     return r;
                 }
             }
+
             return 0;
         };
     }
@@ -8332,6 +8147,8 @@ public class InMemoryDriver implements MorphiumDriver, MongoConnection {
             CompiledQuery compiledQuery = CompiledQuery.compile(query, collation);
 
             Iterator<Map<String, Object>> sourceIterator;
+            // true when sourceIterator only yields documents that already matched the filter
+            boolean preFiltered = false;
 
             if (indexSortIterator != null) {
                 indexSorts++;
@@ -8382,13 +8199,24 @@ public class InMemoryDriver implements MorphiumDriver, MongoConnection {
                 }
 
                 sourceIterator = Arrays.asList(ordered).iterator();
+                preFiltered = true;
             } else if (sort != null) {
-                // Unbounded sort (limit <= 0, so there is no window to bound a heap to) - fall back
-                // to a full sort of the candidate set, unchanged from before Phase B2 Task 3.
+                // Unbounded sort (limit <= 0, so there is no window to bound a heap to) - a full
+                // sort. Of the documents that MATCH only (MOR-151): until then the whole candidate
+                // set was sorted and filtered afterwards, which gave the same answer and compared
+                // (and paid for) every document the filter was about to drop.
                 Collator coll = QueryHelper.getCollator(collation);
-                List<Map<String, Object>> data = partialHitData == null ? snapshot(db, collection) : partialHitData;
+                List<Map<String, Object>> data = new ArrayList<>();
+
+                for (Map<String, Object> o : partialHitData != null ? partialHitData : getCollection(db, collection)) {
+                    if (compiledQuery.matches(o)) {
+                        data.add(o);
+                    }
+                }
+
                 data.sort(buildSortComparator(sort, coll));
                 sourceIterator = data.iterator();
+                preFiltered = true;
             } else {
                 // No sort at all: stream candidates directly through the compiled predicate below,
                 // without an up-front full-collection copy. The read lock is already held for the
@@ -8402,7 +8230,7 @@ public class InMemoryDriver implements MorphiumDriver, MongoConnection {
                 Map<String, Object> o = sourceIterator.next();
 
                 // Check match FIRST on original document - no copy needed for non-matches
-                if (!compiledQuery.matches(o)) {
+                if (!preFiltered && !compiledQuery.matches(o)) {
                     continue;
                 }
 
@@ -10400,7 +10228,7 @@ public class InMemoryDriver implements MorphiumDriver, MongoConnection {
     /**
      * Sorts an array in place for a {@code $push} {@code $sort} modifier (#249). The spec is either a
      * number (+/-1, for arrays of scalars) or a document of field/direction pairs (for arrays of
-     * sub-documents), matching MongoDB. Elements that cannot be compared are left in relative order.
+     * sub-documents), matching MongoDB. Elements of different types are ordered by the BSON type (MOR-151).
      */
     @SuppressWarnings({"unchecked", "rawtypes"})
     private void sortPushedArray(List v, Object sortSpec) {
@@ -10432,33 +10260,9 @@ public class InMemoryDriver implements MorphiumDriver, MongoConnection {
         v.sort(comparator);
     }
 
-    @SuppressWarnings({"unchecked", "rawtypes"})
+    /** the elements of an array as mongod orders them: by the BSON type, then by the value; an array is an array here, not its smallest element (MOR-151) */
     private int compareForSort(Object a, Object b) {
-        if (a == null && b == null) {
-            return 0;
-        }
-
-        if (a == null) {
-            return -1;
-        }
-
-        if (b == null) {
-            return 1;
-        }
-
-        if (a instanceof Number && b instanceof Number) {
-            return Double.compare(((Number) a).doubleValue(), ((Number) b).doubleValue());
-        }
-
-        if (a instanceof byte[] x && b instanceof byte[] y) {
-            return QueryHelper.compareBytes(x, y);
-        }
-
-        if (a instanceof Comparable && a.getClass().isInstance(b)) {
-            return ((Comparable) a).compareTo(b);
-        }
-
-        return 0;
+        return BsonOrder.compare(a, b);
     }
 
     @SuppressWarnings("unchecked")

@@ -129,7 +129,7 @@ and are not found by a filter on the stored name. Rename the field in those docu
 ## 8. `short` and `char` fields
 
 A `short`/`Short` field was written as a Base64 Java-serialization blob (`{_b64data: ...}`) and is a number now. A document that 6.x wrote is **read** for a `short` and for a `Short` field, but a
-filter does not find it and a sort on MongoDB puts it behind every number (the InMemoryDriver raises an error for such a sort, MOR-151): MongoDB compares a sub-document with a number, and a sub-document is after a number. `f("sh").eq((short) 7)` finds the new documents only.
+filter does not find it and a sort puts it behind every number (on MongoDB and, since MOR-151, on the InMemoryDriver, which raised an error for such a sort before): MongoDB compares a sub-document with a number, and a sub-document is after a number. `f("sh").eq((short) 7)` finds the new documents only.
 Store those documents again (load, `store()`), or migrate the field in the database. A field that you queried by hand as a blob has to be queried as a number. `char`/`Character` is read back.
 
 ## 9. `BigDecimal` fields

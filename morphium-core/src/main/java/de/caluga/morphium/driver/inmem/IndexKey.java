@@ -291,10 +291,11 @@ public final class IndexKey {
      * InMemoryDriver.find}'s {@code !internal} branch, which only converts to {@code MorphiumId}
      * on the way OUT to external callers) represent the same value but are different classes with
      * no cross-type {@code equals()}. {@code QueryHelper.matchesQuery} already treats them as
-     * interchangeable by comparing {@code toString()} (both render the same 24-hex-digit form).
-     * {@link IndexKey} must do the same normalization - otherwise a query built with a {@code
-     * MorphiumId} (as every ORM-level {@code _id} lookup is) would never hash/compare equal to a
-     * stored document's {@code ObjectId}, silently missing every {@code _id} index lookup.
+     * interchangeable. {@link IndexKey} must do the same normalization - otherwise a query built
+     * with a {@code MorphiumId} (as every ORM-level {@code _id} lookup is) would never hash/compare
+     * equal to a stored document's {@code ObjectId}, silently missing every {@code _id} index
+     * lookup. The common form is the {@code ObjectId} (until MOR-151 the hex string, which gave an
+     * id the place of a string in the order of the index).
      *
      * <p>Integral numbers get the same treatment (#342): Byte/Short/Integer are lifted to
      * {@code Long}, because keys serve as {@code HashMap} keys ({@code CollectionIndexStore}'s
@@ -312,8 +313,16 @@ public final class IndexKey {
      * buckets, exactly as they are unequal in the matcher.
      */
     private static Object normalizeKeyValue(Object v) {
-        if (v instanceof MorphiumId || v instanceof ObjectId) {
-            return v.toString();
+        if (v instanceof String || v instanceof Long || v instanceof ObjectId) {
+            // what nearly every key is: nothing to normalize, and this runs for every insert and every lookup
+            return v;
+        }
+
+        if (v instanceof MorphiumId id) {
+            // MOR-151: the ObjectId, not its hex string. As a string the id had the place of a string in the
+            // order of the index, and was equal to a string of the same 24 digits. From the 12 bytes, without
+            // the detour over the hex digits: every _id lookup of the object mapper comes through here.
+            return new ObjectId(id.getBytes());
         }
 
         return QueryHelper.normalizeNumeric(v);
@@ -323,22 +332,22 @@ public final class IndexKey {
      * Builds a comparator over {@link IndexKey}s produced from {@code def}, comparing field by
      * field (in {@code def}'s order) and applying each field's direction ({@code 1}/{@code -1}).
      *
-     * <p>Per-field, single-value comparison mirrors the cross-type semantics
-     * {@code QueryHelper} uses when comparing query operands:
+     * <p>Per field, two values are compared by {@link BsonOrder}, the one place that holds the
+     * BSON comparison order of the InMemoryDriver (MOR-151), so an ordered scan of an index gives
+     * the order a sort of a collection scan gives, and the order mongod gives:
      * <ul>
-     *   <li>{@link #MISSING} sorts before every other value (ascending sense, before direction
-     *       is applied) - matching MongoDB's null/missing-sorts-first behaviour;</li>
+     *   <li>{@link #MISSING} has the rank of null and sorts before every value of another type
+     *       except MinKey (ascending sense, before direction is applied);</li>
+     *   <li>values of different types by the BSON type: numbers, strings, documents, arrays,
+     *       binaries, ObjectIds, booleans, dates, ...;</li>
      *   <li>numbers compare by exact value across {@code int}/{@code long}/{@code double}, never
      *       by type, via {@code QueryHelper.compareNumbers} (#379) - the same cascade the
      *       matcher's {@code $lt}..{@code $gte} use, so a range served from this TreeMap and a
      *       collscan agree even past 2^53, where {@code doubleValue()} would merge neighbours;</li>
-     *   <li>temporal values are normalised via {@code QueryHelper.toTemporalNumber} - raw
-     *       {@code java.time} objects and their serialised Map forms ({@code {sec,n}} for
-     *       LocalDateTime, {@code {type:"instant",seconds,nanos}} for Instant) all compare
-     *       chronologically as epoch nanos;</li>
-     *   <li>same-family {@link Comparable} values (e.g. two Strings) compare naturally;</li>
-     *   <li>otherwise-incomparable types fall back to ordering by runtime type name, so the
-     *       comparator stays a total order instead of throwing {@link ClassCastException}.</li>
+     *   <li>a live {@code java.time} value and the form the mapper stores for it ({@code {sec,n}}
+     *       for LocalDateTime, {@code {type:"instant",seconds,nanos}} for Instant) compare
+     *       chronologically;</li>
+     *   <li>the comparator is a total order and never throws {@link ClassCastException}.</li>
      * </ul>
      */
     public static Comparator<IndexKey> comparator(IndexDefinition def) {
@@ -355,57 +364,18 @@ public final class IndexKey {
         };
     }
 
-    @SuppressWarnings({"unchecked", "rawtypes"})
     private static int compareSingleValue(Object a, Object b) {
         if (a == NEGATIVE_INFINITY || b == NEGATIVE_INFINITY || a == POSITIVE_INFINITY || b == POSITIVE_INFINITY) {
             return compareInfinitySentinel(a, b);
         }
-        if (a == MISSING && b == MISSING) {
-            return 0;
-        }
-        if (a == MISSING) {
-            return -1;
-        }
-        if (b == MISSING) {
-            return 1;
-        }
 
-        if (a instanceof Number && b instanceof Number) {
-            // #379: the very cascade the matcher's range operators use. A doubleValue()
-            // comparison here filed 2^53 and 2^53+1 in ONE TreeMap bucket, so a range bound
-            // built from one of them cut the other off and an index range scan answered
-            // differently from a collscan over the same documents.
-            return QueryHelper.compareNumbers((Number) a, (Number) b);
-        }
-
-        // Temporal types, same normalisation QueryHelper uses for $lt/$gt: raw java.time
-        // objects and their serialised forms ({sec,n} / {type:"instant",seconds,nanos} Maps)
-        // all unify to epoch nanos so date/TTL index keys order chronologically.
-        Long aTemporal = QueryHelper.toTemporalNumber(a);
-        Long bTemporal = QueryHelper.toTemporalNumber(b);
-        if (aTemporal != null && bTemporal != null) {
-            return Long.compare(aTemporal, bTemporal);
-        }
-
-        if (a instanceof java.nio.ByteBuffer x && b instanceof java.nio.ByteBuffer y) {
-            // MOR-137: a byte[] is keyed by its content (normalizeKeyValue wraps it). ByteBuffer's
-            // own compareTo is lexicographic over SIGNED bytes; mongod orders binaries by length,
-            // then by the unsigned bytes - the order the matcher's range operators use, so a range
-            // served from this TreeMap and a collscan agree.
-            return QueryHelper.compareBytes(x.array(), y.array());
-        }
-
-        if (a instanceof Comparable && b instanceof Comparable) {
-            try {
-                return ((Comparable) a).compareTo(b);
-            } catch (ClassCastException ignored) {
-                // fall through to the type-name fallback below
-            }
-        }
-
-        // Incomparable/mixed types: fall back to a stable, deterministic order by runtime type
-        // name rather than throwing, so the comparator remains total.
-        return a.getClass().getName().compareTo(b.getClass().getName());
+        // MOR-151: the BSON comparison order, from the one place that holds it. Until then values of
+        // different types were ordered by the name of their Java class, so an index that served a
+        // sort answered in another order than a collection scan (and than mongod). MISSING has the
+        // rank of null; a byte[] is here as the ByteBuffer normalizeKeyValue wraps it in (MOR-137);
+        // numbers by exact value (#379); a live java.time value and the form the mapper stores for
+        // it compare chronologically.
+        return BsonOrder.compare(a, b);
     }
 
     private static int compareInfinitySentinel(Object a, Object b) {

@@ -1783,12 +1783,11 @@ public class InMemAggregator<T, R> implements Aggregator<T, R> {
                         // Dotted paths are resolved, an array-valued field sorts by its smallest
                         // element (largest when descending), and a missing field sorts as null
                         // (lowest) instead of throwing NPE; strings honor the collation (#395).
-                        Object a = sortKey(extractValueByPath(o1, k), descending, sortCollator);
-                        Object b = sortKey(extractValueByPath(o2, k), descending, sortCollator);
-                        int i = compareForSort(a, b, sortCollator);
+                        // Values of different types are ordered by the BSON type (MOR-151).
+                        int i = BsonOrder.compareForSort(extractValueByPath(o1, k), extractValueByPath(o2, k), descending, sortCollator);
 
                         if (i != 0) {
-                            return descending ? -i : i;
+                            return i;
                         }
                     }
 
@@ -2734,43 +2733,18 @@ public class InMemAggregator<T, R> implements Aggregator<T, R> {
     }
 
     /**
-     * The comparison of the {@code $group} accumulators {@code $min} and {@code $max}: the natural order the
-     * values always had, and for a {@code byte[]}, which is not {@link Comparable}, the order of mongod
-     * (MOR-137): binaries by length and then by the unsigned bytes, a binary against another type by the
-     * BSON type.
+     * The comparison of the {@code $group} accumulators {@code $min} and {@code $max}: the BSON comparison order
+     * of mongod ({@link BsonOrder}), also for two values of different types (MOR-151) and for a {@code byte[]}
+     * (MOR-137).
      */
-    @SuppressWarnings({"unchecked", "rawtypes"})
     private static int compareAccumulated(Object current, Object candidate) {
-        if (current instanceof byte[] || candidate instanceof byte[]) {
-            return InMemoryDriver.compareBson(current, candidate);
-        }
-
-        return ((Comparable) current).compareTo(candidate);
+        return BsonOrder.compare(current, candidate);
     }
 
-    /**
-     * Helper method to compare values for bucket assignment
-     */
+
+    /** compares values for bucket assignment ($bucket, $bucketAuto): the BSON comparison order of mongod, see {@link BsonOrder} (MOR-151) */
     private int compareValues(Object value1, Object value2) {
-        if (value1 == null && value2 == null) return 0;
-        if (value1 == null) return -1;
-        if (value2 == null) return 1;
-
-        if (value1 instanceof byte[] x && value2 instanceof byte[] y) {
-            return QueryHelper.compareBytes(x, y);
-        }
-
-        if (value1 instanceof Number && value2 instanceof Number) {
-            // #381: exact past 2^53, as the matcher is since #379
-            return QueryHelper.compareNumbers((Number) value1, (Number) value2);
-        }
-
-        if (value1 instanceof String && value2 instanceof String) {
-            return ((String) value1).compareTo((String) value2);
-        }
-
-        // Fallback to string comparison
-        return value1.toString().compareTo(value2.toString());
+        return BsonOrder.compare(value1, value2);
     }
 
     private static final class BucketValue {
@@ -3694,99 +3668,6 @@ public class InMemAggregator<T, R> implements Aggregator<T, R> {
         }
 
         current.put(parts[parts.length - 1], value);
-    }
-
-    /**
-     * Reduces an array-valued sort key to the element mongod compares with: the smallest element
-     * when ascending, the largest when descending. Non-arrays pass through.
-     */
-    private static Object sortKey(Object value, boolean descending, Collator coll) {
-        if (!(value instanceof List)) {
-            return value;
-        }
-
-        List<?> list = (List<?>) value;
-
-        if (list.isEmpty()) {
-            return null;
-        }
-
-        Object best = list.get(0);
-
-        for (int i = 1; i < list.size(); i++) {
-            Object item = list.get(i);
-            int cmp = compareForSort(item, best, coll);
-
-            // null is a legitimate (lowest) element - track by position, not by "best == null"
-            if (descending ? cmp > 0 : cmp < 0) {
-                best = item;
-            }
-        }
-
-        return best;
-    }
-
-    /**
-     * Null-safe ordering used by {@code $sort}: numbers compare numerically, strings honor the
-     * collation, equal same-type comparables fall back to compareTo, and a missing field (null)
-     * sorts before every present value. Different BSON types are ordered by a coarse type rank.
-     */
-    @SuppressWarnings("unchecked")
-    private static int compareForSort(Object a, Object b, Collator coll) {
-        if (a == null && b == null) {
-            return 0;
-        }
-
-        if (a == null) {
-            return -1;
-        }
-
-        if (b == null) {
-            return 1;
-        }
-
-        if (a instanceof Number && b instanceof Number) {
-            return QueryHelper.compareNumbers((Number) a, (Number) b);
-        }
-
-        if (a instanceof String sa && b instanceof String sb) {
-            return coll != null ? coll.compare(sa, sb) : sa.compareTo(sb);
-        }
-
-        if (a instanceof byte[] || b instanceof byte[]) {
-            // MOR-137: binaries by length and then by the unsigned bytes, a binary against another type by the BSON type
-            return InMemoryDriver.compareBson(a, b);
-        }
-
-        if (a.getClass().equals(b.getClass()) && a instanceof Comparable) {
-            return ((Comparable<Object>) a).compareTo(b);
-        }
-
-        return Integer.compare(sortTypeRank(a), sortTypeRank(b));
-    }
-
-    private static int sortTypeRank(Object o) {
-        if (o instanceof Number) {
-            return 1;
-        }
-
-        if (o instanceof String) {
-            return 2;
-        }
-
-        if (o instanceof Map || o instanceof List) {
-            return 3;
-        }
-
-        if (o instanceof Boolean) {
-            return 4;
-        }
-
-        if (o instanceof Date) {
-            return 5;
-        }
-
-        return 6;
     }
 
     /**
@@ -5401,11 +5282,8 @@ public class InMemAggregator<T, R> implements Aggregator<T, R> {
 
         docs.sort((a, b) -> {
             for (Map.Entry<String, Object> e : sortBy.entrySet()) {
-                int c = compareSortValues(getByPath(a, e.getKey()), getByPath(b, e.getKey()));
-
-                if (e.getValue() instanceof Number && ((Number) e.getValue()).intValue() < 0) {
-                    c = -c;
-                }
+                boolean descending = e.getValue() instanceof Number && ((Number) e.getValue()).intValue() < 0;
+                int c = BsonOrder.compareForSort(getByPath(a, e.getKey()), getByPath(b, e.getKey()), descending, null);
 
                 if (c != 0) {
                     return c;
@@ -5416,35 +5294,8 @@ public class InMemAggregator<T, R> implements Aggregator<T, R> {
         });
     }
 
-    /** Null-safe, numeric-aware comparison (nulls first, mirroring MongoDB's sort of missing). */
-    @SuppressWarnings({"unchecked", "rawtypes"})
+    /** the BSON comparison order of mongod for the window functions, see {@link BsonOrder} (MOR-151) */
     private int compareSortValues(Object a, Object b) {
-        if (a == null && b == null) {
-            return 0;
-        }
-
-        if (a == null) {
-            return -1;
-        }
-
-        if (b == null) {
-            return 1;
-        }
-
-        if (a instanceof Number && b instanceof Number) {
-            // #381: exact past 2^53, as the matcher is since #379
-            return QueryHelper.compareNumbers((Number) a, (Number) b);
-        }
-
-        if (a instanceof byte[] || b instanceof byte[]) {
-            // MOR-137: a byte[] is not Comparable, and its String.valueOf is the identity hash
-            return InMemoryDriver.compareBson(a, b);
-        }
-
-        if (a instanceof Comparable && a.getClass().isAssignableFrom(b.getClass())) {
-            return ((Comparable) a).compareTo(b);
-        }
-
-        return String.valueOf(a).compareTo(String.valueOf(b));
+        return BsonOrder.compare(a, b);
     }
 }
