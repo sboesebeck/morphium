@@ -51,9 +51,9 @@ class JdqlCharLiteralTest {
     @BeforeEach
     void setUp() {
         MorphiumConfig cfg = new MorphiumConfig();
-        cfg.setDatabase("mor089_" + System.nanoTime());
-        cfg.addHostToSeed("localhost");
-        cfg.setDriverName(InMemoryDriver.driverName);
+        cfg.connectionSettings().setDatabase("mor089_" + System.nanoTime());
+        cfg.clusterSettings().addHostToSeed("localhost");
+        cfg.driverSettings().setDriverName(InMemoryDriver.driverName);
         morphium = new Morphium(cfg);
         repo = new GlyphRepo(morphium);
         morphium.store(new Glyph(1, 'a', "a"));

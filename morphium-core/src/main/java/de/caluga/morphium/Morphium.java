@@ -775,7 +775,7 @@ public class Morphium extends MorphiumBase implements AutoCloseable {
      * {@code replicaSet} options (applied only when not already configured). TLS is enabled
      * automatically because Atlas always requires it. {@code authMechanism} and any query
      * parameters in the URL itself are not parsed here and must be configured separately via
-     * {@link MorphiumConfig#setAuthMechanism} / {@link MorphiumConfig#setMongoAuthDb}.
+     * {@link MorphiumConfig#setAuthMechanism} / {@link de.caluga.morphium.config.AuthSettings#setMongoAuthDb}.
      *
      * <p>If the atlasUrl is absent, the seed list is already populated, or the
      * URL does not start with {@code mongodb+srv://}, the method returns immediately

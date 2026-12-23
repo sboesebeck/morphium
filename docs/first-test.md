@@ -54,8 +54,8 @@ class UserTest {
     @BeforeEach
     void setUp() {
         MorphiumConfig cfg = new MorphiumConfig();
-        cfg.setDatabase("test_" + System.currentTimeMillis()); // Unique DB per test
-        cfg.setDriverName(InMemoryDriver.class.getName());
+        cfg.connectionSettings().setDatabase("test_" + System.currentTimeMillis()); // Unique DB per test
+        cfg.driverSettings().setDriverName(InMemoryDriver.class.getName());
         morphium = new Morphium(cfg);
     }
     
@@ -155,8 +155,8 @@ public abstract class MorphiumTestBase {
     @BeforeEach
     void setUpMorphium() {
         MorphiumConfig cfg = new MorphiumConfig();
-        cfg.setDatabase("test_" + getClass().getSimpleName() + "_" + System.currentTimeMillis());
-        cfg.setDriverName(InMemoryDriver.class.getName());
+        cfg.connectionSettings().setDatabase("test_" + getClass().getSimpleName() + "_" + System.currentTimeMillis());
+        cfg.driverSettings().setDriverName(InMemoryDriver.class.getName());
         morphium = new Morphium(cfg);
     }
     
@@ -245,8 +245,8 @@ class MongoDBIntegrationTest {
     @BeforeEach
     void setUp() {
         MorphiumConfig cfg = new MorphiumConfig();
-        cfg.setDatabase("integration_test");
-        cfg.addHostToSeed("localhost:27017");
+        cfg.connectionSettings().setDatabase("integration_test");
+        cfg.clusterSettings().addHostToSeed("localhost:27017");
         morphium = new Morphium(cfg);
         
         // Clear old data
@@ -313,7 +313,7 @@ Morphium itself has a powerful test runner:
 
 ### 1. Each Test Gets Its Own DB
 ```java
-cfg.setDatabase("test_" + System.currentTimeMillis());
+cfg.connectionSettings().setDatabase("test_" + System.currentTimeMillis());
 ```
 Prevents test interference.
 
