@@ -24,6 +24,7 @@ Come from 6.2 or older? Do [6.2 to 6.3](migration-v6_2-to-v6_3.md) first.
 | 12 | A write whose reply is lost raises `MorphiumWriteStateUnknownException`; retries follow the error phase; slower server replies, PoppyDB flow control and idle dead connections count here too | you retry a write after a network error or timeout, wait on the server longer than `maxWaitTime`, run PoppyDB flow control, or set `retryReads`/`retryWrites` to false | reconcile or make the write idempotent; keep `replication-flow-control-max-wait` below the client's `maxWaitTime`; set the flags to false for single attempts |
 | 13 | PoppyDB enforces the stored user roles with `--auth` (`--authorization` defaults to `true`) | you run PoppyDB with `--auth` and users still have `roles: []` or the wrong roles | list users, give every application user the roles it needs (or set them in the users file and raise its `version`), and use `--authorization false` only as the temporary fallback (removed in 7.1) |
 | 14 | Java serialization blobs (`_b64data`) are neither written nor read by default, and with the setting on only for classes with `@JavaSerialized`; `class_name` is only accepted for mapped types; PoppyDB members must spell each other as in `rs-seed` | you store objects that are neither `@Entity` nor `@Embedded`, or run a PoppyDB replica set | map the classes and migrate the documents with `SerializedBlobs` **before** the application runs on them; use one seed list on all nodes |
+| 15 | The classes `OpInsert`, `OpUpdate`, `OpDelete`, `OpGetMore`, `OpKillCursors` are removed | your code names these classes or the `WireProtocolMessage.OpCode` constants for them (a tool that reads the wire protocol) | drop that code: no supported server speaks these opcodes |
 
 ## 1. A rejected write raises
 
@@ -235,6 +236,20 @@ replicate `admin.system.roles`: create custom roles only after the whole replica
 
 **Find it:** `db.collection.find({"field._b64data": {$exists: true}})`, and fields whose type has no Morphium annotation.
 
+## 15. The legacy opcode classes are removed
+
+`OpInsert`, `OpUpdate`, `OpDelete`, `OpGetMore` and `OpKillCursors` in `de.caluga.morphium.driver.wireprotocol` do not exist any more, and neither do the constants
+`OP_INSERT`, `OP_UPDATE`, `OP_DELETE`, `OP_GET_MORE` and `OP_KILL_CURSORS` of `WireProtocolMessage.OpCode`. Morphium never sent these messages in 6.x: every command is an OP_MSG.
+No supported server speaks the opcodes either, MongoDB removed them on the server side in 6.0. An application is only affected if it names the classes itself, which a tool
+that reads or writes the wire protocol might do.
+
+`OpQuery` and `OpReply` stay, for one purpose: PoppyDB answers the legacy `isMaster` handshake that old drivers and tools open a connection with.
+
+A peer that still sends one of the removed opcodes gets an error: `WireProtocolMessage.parseFromStream` throws a `MorphiumDriverNetworkException` that names the opcode, and
+PoppyDB answers `{ok: 0, code: 115, errmsg: "Unsupported opcode ..."}` and keeps the connection open.
+
+**Find it:** `import de.caluga.morphium.driver.wireprotocol.Op(Insert|Update|Delete|GetMore|KillCursors)`, `OpCode.OP_(INSERT|UPDATE|DELETE|GET_MORE|KILL_CURSORS)`.
+
 ## What does not change
 
 - The storage format, apart from what the update paths write for `java.time` and `BigDecimal` (items 5, 9): enums by **name** (ordinal only as opt-in: `@Enumerated(ORDINAL)` or `enum-type`), `_id`, `class_name`, the names of the stored fields.
@@ -255,4 +270,5 @@ replicate `admin.system.roles`: create custom roles only after the whole replica
    Store documents with `short` and `BigDecimal` fields of 6.x again where a filter or a sort has to see them (items 8, 9).
 5. Look for `_b64data` in the stored documents and for field types without annotation (item 14); compare `rs-seed` on all PoppyDB nodes.
 6. On PoppyDB with `--auth`: list the users and assign the roles they need (item 13).
-7. Run the tests on the InMemoryDriver **and** on a real MongoDB; the first run will show the rejected writes that were silent before.
+7. Search for the removed opcode classes if you have code on the wire-protocol level (item 15).
+8. Run the tests on the InMemoryDriver **and** on a real MongoDB; the first run will show the rejected writes that were silent before.

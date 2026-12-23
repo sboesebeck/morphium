@@ -89,8 +89,25 @@ public class MongoWireProtocolDecoder extends ByteToMessageDecoder {
         // Find the opcode handler
         OpCode code = OpCode.findByCode(opCode);
         if (code == null) {
-            log.error("Unknown opcode: {} (requestId={}, size={}) — skipping message", opCode, requestId, messageSize);
-            // Bytes already consumed above, stream stays in sync — don't close the connection
+            // #209: no class for this opcode - one of the legacy opcodes removed with MongoDB 6.0
+            // (OP_UPDATE, OP_INSERT, OP_GET_MORE, OP_DELETE, OP_KILL_CURSORS) or a number that
+            // never existed. The bytes are consumed above, so the stream stays in sync and the
+            // connection stays open. But DO answer: skipping in silence leaves a client that
+            // expects a reply waiting forever.
+            if (OpCode.removedLegacyName(opCode) != null) {
+                log.warn("Unsupported legacy opcode {} ({}) (requestId={}, size={}) - rejecting",
+                        opCode, OpCode.removedLegacyName(opCode), requestId, messageSize);
+            } else {
+                log.error("Unknown opcode: {} (requestId={}, size={}) - rejecting", opCode, requestId, messageSize);
+            }
+
+            de.caluga.morphium.driver.wireprotocol.OpMsg err = new de.caluga.morphium.driver.wireprotocol.OpMsg();
+            err.setMessageId(requestId + 1_000_000);
+            err.setResponseTo(requestId);
+            err.setFirstDoc(unsupportedOpcodeError(opCode));
+            // through the channel, not ctx: the encoder sits behind this decoder in the pipeline,
+            // and a write that starts at this context would never pass it
+            ctx.channel().writeAndFlush(err);
             return;
         }
 
@@ -136,6 +153,18 @@ public class MongoWireProtocolDecoder extends ByteToMessageDecoder {
                 ctx.writeAndFlush(err);
             }
         }
+    }
+
+    /**
+     * The error document for a message whose opcode has no class: the answer to the message
+     * itself here, and to such an opcode wrapped in OP_COMPRESSED in the command handler.
+     */
+    static java.util.Map<String, Object> unsupportedOpcodeError(int opCode) {
+        String legacy = OpCode.removedLegacyName(opCode);
+        String errmsg = legacy != null
+            ? "Unsupported opcode " + opCode + ": " + legacy + " is no longer supported. The client driver may require an upgrade."
+            : "Unsupported opcode " + opCode;
+        return de.caluga.morphium.driver.Doc.of("ok", 0.0, "errmsg", errmsg, "code", 115, "codeName", "CommandNotSupported");
     }
 
     private void abandon(ChannelHandlerContext ctx, ByteBuf in) {

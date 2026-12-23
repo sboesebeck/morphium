@@ -384,15 +384,11 @@ public class MorphiumProcessor {
 
         // Wire protocol message classes — reflectively instantiated via
         // WireProtocolMessage.OpCode.handler.getDeclaredConstructor().newInstance() when
-        // parsing MongoDB server responses. All 9 OpCode handler classes need registration.
+        // parsing MongoDB server responses. All 4 OpCode handler classes need registration
+        // (the five legacy opcode classes were removed in 7.0, #209).
         String[] wireProtocolClasses = {
             "de.caluga.morphium.driver.wireprotocol.OpReply",
-            "de.caluga.morphium.driver.wireprotocol.OpUpdate",
-            "de.caluga.morphium.driver.wireprotocol.OpInsert",
             "de.caluga.morphium.driver.wireprotocol.OpQuery",
-            "de.caluga.morphium.driver.wireprotocol.OpGetMore",
-            "de.caluga.morphium.driver.wireprotocol.OpDelete",
-            "de.caluga.morphium.driver.wireprotocol.OpKillCursors",
             "de.caluga.morphium.driver.wireprotocol.OpCompressed",
             "de.caluga.morphium.driver.wireprotocol.OpMsg"
         };

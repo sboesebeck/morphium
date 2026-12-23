@@ -15,7 +15,11 @@ import java.util.HashMap;
 import java.util.Map;
 
 /**
- * Query call implementation for MongoDB wire protocol
+ * OP_QUERY of the MongoDB wire protocol. Server-side legacy handshake only: PoppyDB parses the
+ * {@code isMaster} that old drivers and tools send as OP_QUERY before they switch to OP_MSG, and
+ * answers it with an {@link OpReply}. The Morphium drivers never send it; MongoDB removed the
+ * opcode for everything but that handshake in 6.0. The other legacy opcode classes (OpInsert,
+ * OpUpdate, OpDelete, OpGetMore, OpKillCursors) were removed in Morphium 7.0.
  **/
 public class OpQuery extends WireProtocolMessage {
     public static final int TAILABLE_CURSOR_FLAG = 2;

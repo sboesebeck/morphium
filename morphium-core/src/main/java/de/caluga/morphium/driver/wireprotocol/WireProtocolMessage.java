@@ -61,6 +61,19 @@ public abstract class WireProtocolMessage {
             OpCode c = OpCode.findByCode(opCode);
 
             if (c == null) {
+                String legacy = OpCode.removedLegacyName(opCode);
+
+                if (legacy != null) {
+                    // #209: a well-known opcode that no supported server or client speaks any more
+                    // (removed in MongoDB 6.0). Not a corrupted stream, but nothing this parser
+                    // reads either: the body stays unread, the caller has to close the connection.
+                    log.error("Illegal opcode {} ({}, a legacy opcode that is no longer supported) - header: size={}, messageId={}, responseTo={}",
+                            opCode, legacy, size, messageId, responseTo);
+                    throw new MorphiumDriverNetworkException("Illegal opcode " + opCode + " (" + legacy
+                            + ", a legacy opcode that is no longer supported; size=" + size + ", msgId=" + messageId
+                            + ", responseTo=" + responseTo + ")");
+                }
+
                 log.error("Illegal opcode {} — header: size={}, messageId={}, responseTo={}. "
                         + "Stream is likely corrupted (server closed connection or out-of-sync read).",
                         opCode, size, messageId, responseTo);
@@ -224,9 +237,12 @@ public abstract class WireProtocolMessage {
     }
 
     public enum OpCode {
-        OP_REPLY(1, OpReply.class), OP_UPDATE(2001, OpUpdate.class), OP_INSERT(2002, OpInsert.class), OP_QUERY(2004, OpQuery.class), OP_GET_MORE(2005, OpGetMore.class), OP_DELETE(2006,
-            OpDelete.class), OP_KILL_CURSORS(2007, OpKillCursors.class), OP_COMPRESSED(2012, OpCompressed.class), OP_MSG(2013, OpMsg.class);
-
+        /** Legacy reply, kept for the server-side legacy handshake only (PoppyDB answers an OP_QUERY isMaster with it). */
+        OP_REPLY(1, OpReply.class),
+        /** Legacy query, kept for the server-side legacy handshake only (PoppyDB reads the isMaster of old clients). */
+        OP_QUERY(2004, OpQuery.class),
+        OP_COMPRESSED(2012, OpCompressed.class),
+        OP_MSG(2013, OpMsg.class);
 
         public final int opCode;
         public final Class<? extends WireProtocolMessage> handler;
@@ -244,6 +260,28 @@ public abstract class WireProtocolMessage {
             }
 
             return null;
+        }
+
+        /**
+         * The name of a legacy opcode that has no class any more (removed in Morphium 7.0, the
+         * servers removed these opcodes in MongoDB 6.0), or null for every other number. Only for
+         * error messages: such a message is refused like any opcode that never existed.
+         */
+        public static String removedLegacyName(int c) {
+            switch (c) {
+                case 2001:
+                    return "OP_UPDATE";
+                case 2002:
+                    return "OP_INSERT";
+                case 2005:
+                    return "OP_GET_MORE";
+                case 2006:
+                    return "OP_DELETE";
+                case 2007:
+                    return "OP_KILL_CURSORS";
+                default:
+                    return null;
+            }
         }
 
     }
