@@ -3243,6 +3243,22 @@ public class ReplicationManager {
                     break;
                 }
 
+                // Without this the collection keeps its old name here (#569). dropTarget: the primary
+                // decided already, and a target may be left over from the initial sync. A missing source
+                // means the rename is in the snapshot already, or the event arrived twice.
+                case "rename": {
+                    Map<String, Object> to = (Map<String, Object>) event.get("to");
+                    if (to != null && localDriver.exists(db, coll)) {
+                        GenericCommand cmd = new GenericCommand(localDriver);
+                        cmd.setDb("admin");
+                        cmd.setColl(null);
+                        cmd.setCmdData(Doc.of("renameCollection", db + "." + coll,
+                            "to", to.get("db") + "." + to.get("coll"), "dropTarget", true, "$db", "admin"));
+                        runLocalApplyCommand(cmd, "rename of " + db + "." + coll);
+                    }
+                    break;
+                }
+
                 case "dropDatabase": {
                     GenericCommand cmd = new GenericCommand(localDriver);
                     cmd.setDb(db);

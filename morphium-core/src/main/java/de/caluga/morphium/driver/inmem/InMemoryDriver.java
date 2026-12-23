@@ -5214,59 +5214,86 @@ public class InMemoryDriver implements MorphiumDriver, MongoConnection {
         if (isTransactionInProgress()) {
             throw new MorphiumDriverException("renameCollection not supported inside a transaction");
         }
-        String target = cmd.getTo();
+        String db = cmd.getDb();
         String origin = cmd.getColl();
-        // This path historically took no locks at all. It mutates BOTH collections' document
-        // lists (origin disappears, target's list is replaced wholesale), so take both
-        // collections' write locks like every other mutation path - in a deterministic
-        // (lexicographic) order so two concurrent renames touching the same pair cannot
-        // deadlock - and invalidate both persistent index stores before releasing, so a
-        // subsequent read rebuilds rather than serving one built over the pre-rename documents.
-        //
-        // Index DEFINITIONS are not moved from origin to target (a pre-existing gap, confirmed in
-        // Task 3's review and left as-is here): the target's store rebuilds using whatever indexes
-        // are already registered under the TARGET name in indicesByDbCollection, applied to the
-        // newly-renamed-in documents. Rebuilding the target store from live docs (rather than
-        // trying to carry over origin's index definitions) is the documented, acceptable choice.
-        String first = origin.compareTo(target) <= 0 ? origin : target;
-        String second = origin.compareTo(target) <= 0 ? target : origin;
-        java.util.concurrent.locks.ReadWriteLock firstLock = getCollectionLock(cmd.getDb(), first);
-        java.util.concurrent.locks.ReadWriteLock secondLock = getCollectionLock(cmd.getDb(), second);
+        String targetDb = cmd.getToDb();
+        String target = cmd.getTo();
+
+        if (isNullOrEmpty(db) || isNullOrEmpty(origin) || isNullOrEmpty(targetDb) || isNullOrEmpty(target)) {
+            return errorResult(73, "InvalidNamespace", "Invalid namespace specified: " + db + "." + origin
+                    + " to " + targetDb + "." + target);
+        }
+        String originNs = db + "." + origin;
+        String targetNs = targetDb + "." + target;
+        if (originNs.equals(targetNs)) {
+            return errorResult(20, "IllegalOperation", "Can't rename a collection to itself");
+        }
+        if (isInternalDatabase(db) != isInternalDatabase(targetDb)) {
+            // PoppyDB replicates one side only, the members of a replica set would diverge
+            return errorResult(20, "IllegalOperation",
+                    "Cannot rename collections between a replicated and an unreplicated database");
+        }
+        // Both collections change: take both write locks like every other mutation path, in a
+        // deterministic order so two concurrent renames of the same pair cannot deadlock, and
+        // invalidate both persistent index stores before releasing, so a subsequent read rebuilds
+        // rather than serving one built over the pre-rename documents.
+        boolean originFirst = originNs.compareTo(targetNs) < 0;
+        java.util.concurrent.locks.ReadWriteLock firstLock = originFirst ? getCollectionLock(db, origin) : getCollectionLock(targetDb, target);
+        java.util.concurrent.locks.ReadWriteLock secondLock = originFirst ? getCollectionLock(targetDb, target) : getCollectionLock(db, origin);
+        boolean dropTarget = Boolean.TRUE.equals(cmd.getDropTarget());
         firstLock.writeLock().lock();
         try {
-            if (!origin.equals(target)) {
-                secondLock.writeLock().lock();
-            }
+            secondLock.writeLock().lock();
             try {
-                var col = database.get(cmd.getDb()).remove(origin);
-                database.get(cmd.getDb()).put(target, col);
-                if (!origin.equals(target)) {
-                    // Carry the origin's capped and TTL bookkeeping over to the new name. The
-                    // document list moved wholesale (same object references), so the identity-keyed
-                    // capped size cache and the TTL registration stay valid under the target key.
-                    // Without this a renamed capped collection silently stops enforcing its limit and
-                    // a renamed TTL collection stops expiring (#239).
-                    migrateCollectionBookkeepingOnRename(cmd.getDb(), origin, target);
+                if (!exists(db, origin)) {
+                    return errorResult(26, "NamespaceNotFound", "Source collection " + originNs + " does not exist");
                 }
+                if (!dropTarget && hasContent(targetDb, target)) {
+                    return errorResult(48, "NamespaceExists", "target namespace exists");
+                }
+                getDB(targetDb).put(target, getDB(db).remove(origin));
+                moveCollectionBookkeepingOnRename(db, origin, targetDb, target);
             } finally {
-                invalidateIndexStore(cmd.getDb(), origin);
-                // Same pre-existing-gap reasoning as the index store above applies to the TTL
-                // queue: origin's entries self-heal on the next sweep tick anyway (the collection
-                // no longer exists under that name), but target's document list was just replaced
-                // wholesale - discard rather than leave it referencing pre-rename documents.
-                invalidateTtlQueue(cmd.getDb(), origin);
-                if (!origin.equals(target)) {
-                    invalidateIndexStore(cmd.getDb(), target);
-                    invalidateTtlQueue(cmd.getDb(), target);
-                    secondLock.writeLock().unlock();
-                }
+                invalidateIndexStore(db, origin);
+                invalidateTtlQueue(db, origin);
+                invalidateIndexStore(targetDb, target);
+                invalidateTtlQueue(targetDb, target);
+                secondLock.writeLock().unlock();
             }
         } finally {
             firstLock.writeLock().unlock();
         }
+        // after the locks, like every other event (see drop)
+        Map<String, Object> description = Doc.of("to", Doc.of("db", targetDb, "coll", target));
+        if (dropTarget) {
+            description.put("dropTarget", true);
+        }
+        notifyWatchers(db, origin, "rename", description);
+
         int ret = commandNumber.incrementAndGet();
-        addResult(ret, prepareResult(Doc.of("ok", 1.0, "msg", "renamed " + origin + " to " + target)));
+        addResult(ret, prepareResult(Doc.of("ok", 1.0, "msg", "renamed " + originNs + " to " + targetNs)));
         return ret;
+    }
+
+    private static boolean isNullOrEmpty(String s) {
+        return s == null || s.isEmpty();
+    }
+
+    private static boolean isInternalDatabase(String db) {
+        return "admin".equals(db) || "local".equals(db) || "config".equals(db);
+    }
+
+    /**
+     * Whether replacing the collection would lose something: documents, an index or a cap. An empty
+     * collection alone does not count - a read creates one here (see getCollection), on mongod it does not.
+     */
+    private boolean hasContent(String db, String collection) {
+        List<Map<String, Object>> docs = getDB(db).get(collection);
+        List<Map<String, Object>> indexes = getIndexesForDB(db).get(collection);
+        Map<String, Map<String, Integer>> capped = cappedCollections.get(db);
+        return docs != null && !docs.isEmpty()
+                || indexes != null && indexes.size() > 1
+                || capped != null && capped.containsKey(collection);
     }
 
     public int runCommand(MapReduceCommand cmd) {
@@ -7483,40 +7510,40 @@ public class InMemoryDriver implements MorphiumDriver, MongoConnection {
     }
 
     /**
-     * Moves a collection's capped and TTL bookkeeping from {@code origin} to {@code target} during a
-     * renameCollection (#239). Callers hold both collections' write locks. The renamed document list
-     * keeps the same object references, so the identity-keyed capped size cache and the running byte
-     * counter stay valid under the new key; the capped config and TTL sweep registration are moved so
-     * the renamed collection keeps enforcing its limit / expiring. The TTL PriorityQueue itself is
-     * NOT moved here - the rename path invalidates the target's queue right after this and it is
-     * rebuilt lazily from the migrated registration on the next sweep (same contract as getIndexStore).
+     * Moves what is registered for a collection - indexes (#248), cap and TTL (#239) - to its new
+     * name, which may be in another database (#569). What a replaced target had registered goes with
+     * it: its indexes do not belong to the documents that move in. Callers hold both collections'
+     * write locks. The document list keeps its object references, so the identity-keyed capped size
+     * cache stays valid under the new key. The TTL queue is not moved, the caller invalidates it and
+     * the next sweep rebuilds it from the registration.
      */
-    private void migrateCollectionBookkeepingOnRename(String db, String origin, String target) {
-        // Index definitions (#248): the target's index store is invalidated right after this and
-        // rebuilds from whatever is registered under the TARGET name - so the origin's definitions
-        // (unique/compound/TTL/sparse/...) must be moved across, or the renamed collection ends up
-        // with no indexes at all.
-        Map<String, List<Map<String, Object>>> dbIdx = indicesByDbCollection.get(db);
-        if (dbIdx != null && dbIdx.containsKey(origin)) {
-            dbIdx.put(target, dbIdx.remove(origin));
-        }
-        Map<String, Map<String, Integer>> dbCapped = cappedCollections.get(db);
-        if (dbCapped != null && dbCapped.containsKey(origin)) {
-            dbCapped.put(target, dbCapped.remove(origin));
-        }
+    private void moveCollectionBookkeepingOnRename(String db, String origin, String targetDb, String target) {
+        moveBetweenDatabases(indicesByDbCollection, db, origin, targetDb, target);
+        moveBetweenDatabases(cappedCollections, db, origin, targetDb, target);
         String originKey = db + "." + origin;
-        String targetKey = db + "." + target;
-        var sizes = cappedDocSizesByCollection.remove(originKey);
-        if (sizes != null) {
-            cappedDocSizesByCollection.put(targetKey, sizes);
+        String targetKey = targetDb + "." + target;
+        moveKey(cappedDocSizesByCollection, originKey, targetKey);
+        moveKey(cappedCurrentBytesByCollection, originKey, targetKey);
+        moveKey(collectionsWithTtlIndex, originKey, targetKey);
+    }
+
+    private static <V> void moveBetweenDatabases(Map<String, Map<String, V>> byDb, String db, String origin,
+                                                 String targetDb, String target) {
+        Map<String, V> from = byDb.get(db);
+        V value = from == null ? null : from.remove(origin);
+        if (value != null) {
+            byDb.computeIfAbsent(targetDb, k -> new ConcurrentHashMap<>()).put(target, value);
+        } else if (byDb.get(targetDb) != null) {
+            byDb.get(targetDb).remove(target);
         }
-        var bytes = cappedCurrentBytesByCollection.remove(originKey);
-        if (bytes != null) {
-            cappedCurrentBytesByCollection.put(targetKey, bytes);
-        }
-        TtlIndexInfo ttl = collectionsWithTtlIndex.remove(originKey);
-        if (ttl != null) {
-            collectionsWithTtlIndex.put(targetKey, ttl);
+    }
+
+    private static <V> void moveKey(Map<String, V> map, String origin, String target) {
+        V value = map.remove(origin);
+        if (value != null) {
+            map.put(target, value);
+        } else {
+            map.remove(target);
         }
     }
 
@@ -12334,7 +12361,11 @@ public class InMemoryDriver implements MorphiumDriver, MongoConnection {
         event.put("clusterTime", clusterTime);
         event.put("txnNumber", txn.incrementAndGet());
         event.put("lsid", Doc.of("id", new MorphiumId()));
-        event.put("operationDescription", deepCopyAndNormalizeDocument(operationDescription));
+        Map<String, Object> description = deepCopyAndNormalizeDocument(operationDescription);
+        event.put("operationDescription", description);
+        if ("rename".equals(op)) {
+            event.put("to", description.get("to")); // mongod reports the target here as well
+        }
         return new ChangeStreamEventInfo(token, db, collection, Collections.unmodifiableMap(event), clusterTime);
     }
 
@@ -12342,8 +12373,8 @@ public class InMemoryDriver implements MorphiumDriver, MongoConnection {
     private ChangeStreamEventInfo buildChangeStreamEvent(String db, String collection, String op, Map doc,
             Map<String, Object> updatedFields, List<String> removedFields, Map<String, Object> beforeDocument,
             boolean beforeDocumentIsExclusiveCopy) {
-        if (isExpandedEvent(op)) {
-            // index DDL: `doc` is the operationDescription, not a document (see notifyIndexDdl)
+        if (isExpandedEvent(op) || "rename".equals(op)) {
+            // DDL: `doc` is the operationDescription, not a document (see notifyIndexDdl)
             return buildExpandedEvent(db, collection, op, (Map<String, Object>) doc);
         }
 

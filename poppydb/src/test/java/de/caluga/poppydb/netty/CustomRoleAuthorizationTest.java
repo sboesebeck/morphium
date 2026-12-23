@@ -447,6 +447,23 @@ public class CustomRoleAuthorizationTest {
         assertThat(send(ch, Doc.of("find", "c", "filter", Doc.of(), "$db", "db2")).get("ok")).isEqualTo(1.0);
     }
 
+    /** dropTarget deletes the target, so the rights to rename are not enough (#569). */
+    @Test
+    public void renamingOverATargetNeedsDropCollectionOnIt() throws Exception {
+        createRole("db1", "renamer", List.of(privilege(resource("db1", "a"), "find", "remove", "dropCollection"),
+                privilege(resource("db1", "b"), "insert", "createCollection")), List.of());
+        createUser("db1", "rn", "pw", List.of(Map.of("role", "renamer", "db", "db1")));
+        drv.store("db1", "a", new java.util.ArrayList<>(List.of(Doc.of("_id", 1))), null);
+        drv.store("db1", "b", new java.util.ArrayList<>(List.of(Doc.of("_id", 2))), null);
+        EmbeddedChannel rn = login(handler("root"), "rn", "db1", "pw");
+
+        assertThat(code(send(rn, Doc.of("renameCollection", "db1.a", "to", "db1.b", "dropTarget", true, "$db", "admin"))))
+                .isEqualTo(13);
+        assertThat(code(send(rn, Doc.of("renameCollection", "db1.a", "to", "db1.b", "$db", "admin"))))
+                .as("allowed, but the target exists").isEqualTo(48);
+        assertThat(drv.find("db1", "b", Doc.of("_id", 2), null, null, 0, 0)).hasSize(1);
+    }
+
     /** An upsert creates documents: update alone must not be enough, however the update is sent. */
     @Test
     public void anUpsertNeedsInsertToo() throws Exception {

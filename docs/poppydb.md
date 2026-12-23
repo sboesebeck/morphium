@@ -979,7 +979,7 @@ cover:
 | `findAndModify` | `find` plus `update` or `remove` (plus `insert` with `upsert`) |
 | `create`, `drop`, `createIndexes`, `dropIndexes` | `createCollection`, `dropCollection`, `createIndex`, `dropIndex` |
 | `aggregate` | `find`; `$out` needs `insert`+`remove` on the target, `$merge` `insert`+`update`, sources (`$lookup`/`$graphLookup`/`$unionWith`) `find`; a change stream needs `changeStream`+`find` |
-| `renameCollection` | `find`, `remove`, `dropCollection` on the source and `insert`, `createCollection` on the target (also accepted: `renameCollectionSameDB`) |
+| `renameCollection` | `find`, `remove`, `dropCollection` on the source and `insert`, `createCollection` on the target, with `dropTarget` also `dropCollection` on it |
 | `mapReduce` | `find` on the source; `insert`+`remove` for replace/coll, `insert`+`update` for merge/reduce |
 | `bulkWrite` | judged operation by operation (`insert`, `update`, `remove`; an upsert needs `insert` too) |
 | `registerMessagingCollection`, `unregisterMessagingSubscriber` | `insert` |

@@ -120,7 +120,7 @@ public class InMemoryDriverIndexPlanningTest {
 
         // Rename source ONTO the (existing) target - replaces target's document list.
         drv.runCommand(new de.caluga.morphium.driver.commands.RenameCollectionCommand(drv)
-                .setDb(db).setColl(source).setTo(coll));
+                .setDb(db).setColl(source).setTo(coll).setDropTarget(true));
 
         // Queries against the target must now reflect the renamed-in documents, not a
         // stale cached index over the old ones.

@@ -1363,10 +1363,14 @@ public final class CommandAuthorizer {
         return Verdict.ALLOWED;
     }
 
-    /** An upsert may create a document, so it needs insert as well. Anything but false or absent counts. */
+    /** An upsert may create a document, so it needs insert as well. */
     private static boolean isUpsert(Map<?, ?> statement) {
-        for (Map.Entry<?, ?> e : statement.entrySet()) {
-            if (e.getKey() instanceof String key && key.equalsIgnoreCase("upsert")
+        return isSet(statement, "upsert");
+    }
+
+    private static boolean isSet(Map<?, ?> document, String flag) {
+        for (Map.Entry<?, ?> e : document.entrySet()) {
+            if (e.getKey() instanceof String key && key.equalsIgnoreCase(flag)
                     && e.getValue() != null && !Boolean.FALSE.equals(e.getValue())) {
                 return true;
             }
@@ -1400,7 +1404,9 @@ public final class CommandAuthorizer {
                 && requirementAllowed("remove", from[0], from[1], grants, rights)
                 && requirementAllowed("dropCollection", from[0], from[1], grants, rights)
                 && requirementAllowed("insert", to[0], to[1], grants, rights)
-                && requirementAllowed("createCollection", to[0], to[1], grants, rights);
+                && requirementAllowed("createCollection", to[0], to[1], grants, rights)
+                // replacing the target deletes what is in it
+                && (!isSet(doc, "dropTarget") || requirementAllowed("dropCollection", to[0], to[1], grants, rights));
         return ok ? Verdict.ALLOWED : Verdict.DENIED;
     }
 
