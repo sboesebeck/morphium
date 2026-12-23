@@ -1389,6 +1389,28 @@
 </li>
       
         <li class="md-nav__item">
+  <a href="#15-the-legacy-opcode-classes-are-removed" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        15. The legacy opcode classes are removed
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#16-a-read-that-could-not-be-executed-raises" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        16. A read that could not be executed raises
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
   <a href="#what-does-not-change" class="md-nav__link">
     <span class="md-ellipsis">
       
@@ -2686,6 +2708,28 @@
 </li>
       
         <li class="md-nav__item">
+  <a href="#15-the-legacy-opcode-classes-are-removed" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        15. The legacy opcode classes are removed
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#16-a-read-that-could-not-be-executed-raises" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        16. A read that could not be executed raises
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
   <a href="#what-does-not-change" class="md-nav__link">
     <span class="md-ellipsis">
       
@@ -2740,7 +2784,7 @@
 
 <h1 id="migrating-from-morphium-6-to-7">Migrating from Morphium 6 to 7<a class="headerlink" href="#migrating-from-morphium-6-to-7" title="Permanent link">&para;</a></h1>
 <p>Morphium 7.0 keeps the storage format of 6.x and changes behaviour in the <strong>write path</strong>: a rejected write is no longer silent, update documents are mapped
-like <code>store()</code> maps, a few things that used to run wrongly are refused. Most applications compile unchanged and need a pass over the places listed here.
+like <code>store()</code> maps, a few things that used to run wrongly are refused. On the read side a count that failed is no longer 0 (item 16). Most applications compile unchanged and need a pass over the places listed here.
 Every item names what changed, how to find the code that is affected, and what to do. The complete list with the reasons is the <code>CHANGELOG.md</code> ("7.0.0").</p>
 <p>Come from 6.2 or older? Do <a href="../migration-v6_2-to-v6_3/">6.2 to 6.3</a> first.</p>
 <h2 id="at-a-glance">At a glance<a class="headerlink" href="#at-a-glance" title="Permanent link">&para;</a></h2>
@@ -2837,6 +2881,18 @@ Every item names what changed, how to find the code that is affected, and what t
 <td>Java serialization blobs (<code>_b64data</code>) are neither written nor read by default, and with the setting on only for classes with <code>@JavaSerialized</code>; <code>class_name</code> is only accepted for mapped types; PoppyDB members must spell each other as in <code>rs-seed</code></td>
 <td>you store objects that are neither <code>@Entity</code> nor <code>@Embedded</code>, or run a PoppyDB replica set</td>
 <td>map the classes and migrate the documents with <code>SerializedBlobs</code> <strong>before</strong> the application runs on them; use one seed list on all nodes</td>
+</tr>
+<tr>
+<td>15</td>
+<td>The classes <code>OpInsert</code>, <code>OpUpdate</code>, <code>OpDelete</code>, <code>OpGetMore</code>, <code>OpKillCursors</code> are removed</td>
+<td>your code names these classes or the <code>WireProtocolMessage.OpCode</code> constants for them (a tool that reads the wire protocol)</td>
+<td>drop that code: no supported server speaks these opcodes</td>
+</tr>
+<tr>
+<td>16</td>
+<td>A read that could not be executed raises: <code>Query.countAll()</code> no longer answers 0 for a failed command; the InMemoryDriver refuses a filter the wire encoder refuses</td>
+<td>you read 0 from <code>countAll()</code>, <code>getCount()</code> or a repository <code>count</code>/<code>exists</code> as "nothing there" during an outage; unit tests put an <code>Optional</code>, a <code>BigInteger</code> or a POJO into a query</td>
+<td>catch <code>MorphiumDriverException</code>; convert the value before it goes into the query</td>
 </tr>
 </tbody>
 </table>
@@ -2949,7 +3005,7 @@ filter has to find them by the exact decimal value. With the setting off:</p>
 </ul>
 <h2 id="10-inmemorydriver">10. InMemoryDriver<a class="headerlink" href="#10-inmemorydriver" title="Permanent link">&para;</a></h2>
 <p>The InMemoryDriver rejects what mongod rejects: unknown operators, mixed operators and fields, <code>$inc</code> on a non-number, paths below a scalar, a conflicting pair of paths, a unique index on an array field is
-unique <strong>per element</strong>, an upsert whose insert collides with an existing document raises E11000 instead of replacing it, <code>$inc/$mul/$min/$max</code> follow the number rules of mongod. A unit test that passed on a wrong update fails earlier. Fix the update, not the test.</p>
+unique <strong>per element</strong>, a filter with a value the wire encoder refuses is refused (item 16), an upsert whose insert collides with an existing document raises E11000 instead of replacing it, <code>$inc/$mul/$min/$max</code> follow the number rules of mongod. A unit test that passed on a wrong update fails earlier. Fix the update, not the test.</p>
 <h2 id="11-versions">11. Versions<a class="headerlink" href="#11-versions" title="Permanent link">&para;</a></h2>
 <p>The Quarkus extension is built and tested against <strong>Quarkus 4.0.1</strong>; Quarkus 3.x is not supported any more. The <code>MorphiumId</code> JSON module of the extension is written for Jackson 3 (<code>tools.jackson</code>, <code>JsonMapperBuilderCustomizer</code>), which comes with Quarkus 4.
 Do the <a href="https://github.com/quarkusio/quarkus/wiki/Migration-Guide-4.0">Quarkus 4.0 migration</a> of your application first (Java 21 stays the minimum). Two points that touch Morphium applications:</p>
@@ -3035,10 +3091,183 @@ replicate <code>admin.system.roles</code>: create custom roles only after the wh
 - <strong>PoppyDB</strong> refuses compressed messages that unpack to more than 48 MB, and takes heartbeats and vote requests only from members of its own <code>rs-seed</code>. All nodes must use the same spelling of the host names, a node
   that is listed differently is logged as <code>not in the seed list of this node</code>.</p>
 <p><strong>Find it:</strong> <code>db.collection.find({"field._b64data": {$exists: true}})</code>, and fields whose type has no Morphium annotation.</p>
+<h2 id="15-the-legacy-opcode-classes-are-removed">15. The legacy opcode classes are removed<a class="headerlink" href="#15-the-legacy-opcode-classes-are-removed" title="Permanent link">&para;</a></h2>
+<p><code>OpInsert</code>, <code>OpUpdate</code>, <code>OpDelete</code>, <code>OpGetMore</code> and <code>OpKillCursors</code> in <code>de.caluga.morphium.driver.wireprotocol</code> do not exist any more, and neither do the constants
+<code>OP_INSERT</code>, <code>OP_UPDATE</code>, <code>OP_DELETE</code>, <code>OP_GET_MORE</code> and <code>OP_KILL_CURSORS</code> of <code>WireProtocolMessage.OpCode</code>. Morphium never sent these messages in 6.x: every command is an OP_MSG.
+No supported server speaks the opcodes either, MongoDB removed them on the server side in 6.0. An application is only affected if it names the classes itself, which a tool
+that reads or writes the wire protocol might do.</p>
+<p><code>OpQuery</code> and <code>OpReply</code> stay, for one purpose: PoppyDB answers the legacy <code>isMaster</code> handshake that old drivers and tools open a connection with.</p>
+<p>A peer that still sends one of the removed opcodes gets an error: <code>WireProtocolMessage.parseFromStream</code> throws a <code>MorphiumDriverNetworkException</code> that names the opcode, and
+PoppyDB answers <code>{ok: 0, code: 115, errmsg: "Unsupported opcode ..."}</code> and keeps the connection open.</p>
+<p><strong>Find it:</strong> <code>import de.caluga.morphium.driver.wireprotocol.Op(Insert|Update|Delete|GetMore|KillCursors)</code>, <code>OpCode.OP_(INSERT|UPDATE|DELETE|GET_MORE|KILL_CURSORS)</code>.</p>
+<h2 id="16-a-read-that-could-not-be-executed-raises">16. A read that could not be executed raises<a class="headerlink" href="#16-a-read-that-could-not-be-executed-raises" title="Permanent link">&para;</a></h2>
+<p>The contract of every read method (#211): <strong>no match</strong> is <code>null</code> for a method with a single result and an empty list for a method with a list, as before. <strong>A driver or
+infrastructure error</strong> (no connection, a timeout, a command the server refuses, a query that cannot be encoded) reaches the caller as the unchecked <code>MorphiumDriverException</code>.
+It is not logged and turned into <code>null</code>, an empty list or 0.</p>
+<p>Most read methods did that in 6.3 already. What changes in 7:</p>
+<ul>
+<li><strong><code>Query.countAll()</code></strong> caught the exception, logged "Error counting" and returned 0. It raises now, the exception <code>get()</code> raises for the same query. This reaches
+  <code>Morphium.getCount(Class)</code>, <code>QueryIterator.getCount()</code>, the <code>count...</code>/<code>exists...</code> methods and the page totals of Jakarta Data repositories, and
+  <code>countAll(AsyncOperationCallback)</code>, which calls <code>onOperationError</code> instead of reporting the count 0 as a success.</li>
+<li><strong><code>Query.findOneAndDelete()</code> and <code>Query.findOneAndUpdate(Map)</code></strong> returned <code>null</code>; see item 1 (MOR-129).</li>
+<li><strong>The InMemoryDriver</strong> does not encode a command, so a filter value the wire encoder refuses (an <code>Optional</code>, a <code>BigInteger</code>, a POJO, also an <code>@Embedded</code> object passed to <code>f(...).eq(...)</code>) simply matched nothing: <code>get()</code> answered <code>null</code>,
+  <code>asList()</code> an empty list, <code>countAll()</code> 0, and <code>query.set(...)</code> or <code>query.delete()</code> ran and changed nothing. On a real MongoDB the same calls raised (apart from <code>countAll()</code>).
+  The InMemoryDriver now refuses the filter of a <code>find</code>, <code>count</code>, <code>distinct</code>, <code>delete</code> and <code>explain</code> like the filter of an <code>update</code> and a <code>findAndModify</code> (MOR-029): a
+  <code>MorphiumDriverException</code> "Error sending Request: " whose cause is the <code>RuntimeException</code> "Unhandled Data type: ...", before anything is read or written. A delete command with
+  several statements is refused as a whole.</li>
+</ul>
+<p>Every read method, with what it did for a read that could not be executed (6.3 and the 7.0 snapshots before this change) and what it does now. "wrapped" means a
+<code>RuntimeException</code> whose cause is the <code>MorphiumDriverException</code>; that wrapping is unchanged here and is removed with the exception model of #210.</p>
+<table>
+<thead>
+<tr>
+<th>Method</th>
+<th>Before</th>
+<th>7.0</th>
+<th>No match</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>Query.countAll()</code></td>
+<td>logged, returned 0</td>
+<td>raises <code>MorphiumDriverException</code></td>
+<td>0</td>
+</tr>
+<tr>
+<td><code>Query.countAll(callback)</code></td>
+<td><code>onOperationSucceeded</code> with 0</td>
+<td><code>onOperationError</code></td>
+<td>0</td>
+</tr>
+<tr>
+<td><code>Morphium.getCount(Class)</code>, <code>QueryIterator.getCount()</code></td>
+<td>0 (they call <code>countAll()</code>)</td>
+<td>raises <code>MorphiumDriverException</code></td>
+<td>0</td>
+</tr>
+<tr>
+<td><code>Query.findOneAndDelete()</code></td>
+<td>logged, returned <code>null</code> (6.3)</td>
+<td>raises <code>MorphiumDriverException</code> (MOR-129)</td>
+<td><code>null</code></td>
+</tr>
+<tr>
+<td><code>Query.findOneAndUpdate(Map)</code>, one argument</td>
+<td>logged, returned <code>null</code> (6.3)</td>
+<td>raises <code>MorphiumDriverException</code> (MOR-129)</td>
+<td><code>null</code></td>
+</tr>
+<tr>
+<td><code>Query.findOneAndUpdate(Map, boolean, boolean)</code>, <code>findOneAndUpdate(Map, FindAndModifyOptions)</code>, <code>modify()...findOneAndUpdate(...)</code></td>
+<td>raised</td>
+<td>unchanged: <code>MorphiumDriverException</code></td>
+<td><code>null</code></td>
+</tr>
+<tr>
+<td><code>Query.get()</code>, <code>Query.getById(Object)</code>, <code>Morphium.findById(...)</code></td>
+<td>raised</td>
+<td>unchanged: <code>MorphiumDriverException</code></td>
+<td><code>null</code></td>
+</tr>
+<tr>
+<td><code>Query.asList()</code>, <code>Morphium.find(Query)</code>, <code>Morphium.readAll(...)</code>, <code>Morphium.findByField(...)</code></td>
+<td>raised, wrapped</td>
+<td>unchanged: wrapped</td>
+<td>empty list</td>
+</tr>
+<tr>
+<td><code>Query.asMapList()</code></td>
+<td>raised, wrapped</td>
+<td>unchanged: wrapped</td>
+<td>empty list</td>
+</tr>
+<tr>
+<td><code>Query.idList()</code></td>
+<td>raised</td>
+<td>unchanged: <code>MorphiumDriverException</code></td>
+<td>empty list</td>
+</tr>
+<tr>
+<td><code>Query.distinct(String)</code>, <code>Morphium.distinct(String, Query)</code></td>
+<td>raised</td>
+<td>unchanged: <code>MorphiumDriverException</code></td>
+<td>empty list</td>
+</tr>
+<tr>
+<td><code>Morphium.distinct(String, Class, Collation)</code>, <code>Morphium.distinct(String, String, Collation)</code></td>
+<td>raised, wrapped</td>
+<td>unchanged: wrapped</td>
+<td>empty list</td>
+</tr>
+<tr>
+<td><code>Query.asIterable(...)</code>, <code>asMapIterable()</code>, <code>stream(...)</code>, <code>Morphium.iterateAll(...)</code>: <code>hasNext()</code>, <code>next()</code>, <code>nextMap()</code>, <code>available()</code></td>
+<td>raised on the first access, wrapped</td>
+<td>unchanged: wrapped</td>
+<td><code>hasNext()</code> is <code>false</code></td>
+</tr>
+<tr>
+<td><code>QueryIterator.ahead(int)</code>, <code>back(int)</code>, <code>Query.getCursor()</code></td>
+<td>raised</td>
+<td>unchanged: <code>MorphiumDriverException</code></td>
+<td>an empty cursor</td>
+</tr>
+<tr>
+<td><code>Query.complexQuery(...)</code>, <code>complexQueryOne(Map, Map)</code>, <code>complexQueryOne(Map, Map, int)</code>, <code>complexQueryCount(Map)</code></td>
+<td>raised</td>
+<td>unchanged: <code>MorphiumDriverException</code></td>
+<td>empty list, <code>null</code>, 0</td>
+</tr>
+<tr>
+<td><code>Query.textSearch(...)</code></td>
+<td>raised</td>
+<td>unchanged: <code>MorphiumDriverException</code></td>
+<td>empty list</td>
+</tr>
+<tr>
+<td><code>Query.tail(...)</code></td>
+<td>raised, wrapped ("Error running command")</td>
+<td>unchanged: wrapped</td>
+<td>returns when the cursor ends</td>
+</tr>
+<tr>
+<td><code>Query.explain(...)</code>, <code>explainCount(...)</code>, <code>explainDistinct(...)</code></td>
+<td>raised</td>
+<td>unchanged: <code>MorphiumDriverException</code></td>
+<td>the plan</td>
+</tr>
+<tr>
+<td><code>Morphium.reread(...)</code></td>
+<td>raised, wrapped</td>
+<td>unchanged: wrapped</td>
+<td><code>null</code></td>
+</tr>
+<tr>
+<td>the asynchronous variants <code>asList(callback)</code>, <code>get(callback)</code>, <code>getById(id, callback)</code>, <code>idList(callback)</code>, <code>Morphium.findById(..., callback)</code></td>
+<td><code>onOperationError</code></td>
+<td>unchanged: <code>onOperationError</code></td>
+<td><code>onOperationSucceeded</code> with the empty answer</td>
+</tr>
+</tbody>
+</table>
+<p>On the InMemoryDriver every line of the table answered with its "no match" value when the filter held a value the wire encoder refuses; they raise there now as the table says.</p>
+<div class="language-java highlight"><pre><span></span><code><span id="__span-3-1"><a id="__codelineno-3-1" name="__codelineno-3-1" href="#__codelineno-3-1"></a><span class="kt">long</span><span class="w"> </span><span class="kd">open</span><span class="p">;</span>
+</span><span id="__span-3-2"><a id="__codelineno-3-2" name="__codelineno-3-2" href="#__codelineno-3-2"></a>
+</span><span id="__span-3-3"><a id="__codelineno-3-3" name="__codelineno-3-3" href="#__codelineno-3-3"></a><span class="k">try</span><span class="w"> </span><span class="p">{</span>
+</span><span id="__span-3-4"><a id="__codelineno-3-4" name="__codelineno-3-4" href="#__codelineno-3-4"></a><span class="w">    </span><span class="kd">open</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="n">morphium</span><span class="p">.</span><span class="na">createQueryFor</span><span class="p">(</span><span class="n">Order</span><span class="p">.</span><span class="na">class</span><span class="p">).</span><span class="na">f</span><span class="p">(</span><span class="n">Order</span><span class="p">.</span><span class="na">Fields</span><span class="p">.</span><span class="na">state</span><span class="p">).</span><span class="na">eq</span><span class="p">(</span><span class="n">State</span><span class="p">.</span><span class="na">OPEN</span><span class="p">).</span><span class="na">countAll</span><span class="p">();</span>
+</span><span id="__span-3-5"><a id="__codelineno-3-5" name="__codelineno-3-5" href="#__codelineno-3-5"></a><span class="p">}</span><span class="w"> </span><span class="k">catch</span><span class="w"> </span><span class="p">(</span><span class="n">MorphiumDriverException</span><span class="w"> </span><span class="n">e</span><span class="p">)</span><span class="w"> </span><span class="p">{</span>
+</span><span id="__span-3-6"><a id="__codelineno-3-6" name="__codelineno-3-6" href="#__codelineno-3-6"></a><span class="w">    </span><span class="c1">// 6.x: open == 0 here, and the code below "saw" no open orders</span>
+</span><span id="__span-3-7"><a id="__codelineno-3-7" name="__codelineno-3-7" href="#__codelineno-3-7"></a><span class="w">    </span><span class="k">throw</span><span class="w"> </span><span class="k">new</span><span class="w"> </span><span class="n">IllegalStateException</span><span class="p">(</span><span class="s">"cannot tell whether there are open orders"</span><span class="p">,</span><span class="w"> </span><span class="n">e</span><span class="p">);</span>
+</span><span id="__span-3-8"><a id="__codelineno-3-8" name="__codelineno-3-8" href="#__codelineno-3-8"></a><span class="p">}</span>
+</span></code></pre></div>
+<p><strong>Find it:</strong> <code>countAll()</code>, <code>getCount(</code> and repository <code>count</code>/<code>exists</code> calls whose 0 or <code>false</code> starts something (a seeding, a cleanup, "nothing to do"); unit tests that put an
+<code>Optional</code>, a <code>BigInteger</code> or an own class into <code>f(...).eq(...)</code> or a <code>rawQuery</code>.
+<strong>What to do:</strong> catch <code>MorphiumDriverException</code> where "the count failed" needs an answer of its own. In the query pass a value the encoder takes: <code>optional.orElse(null)</code>,
+<code>bigInteger.longValue()</code> or a <code>Decimal128</code>, the id instead of the object.</p>
 <h2 id="what-does-not-change">What does not change<a class="headerlink" href="#what-does-not-change" title="Permanent link">&para;</a></h2>
 <ul>
 <li>The storage format, apart from what the update paths write for <code>java.time</code> and <code>BigDecimal</code> (items 5, 9): enums by <strong>name</strong> (ordinal only as opt-in: <code>@Enumerated(ORDINAL)</code> or <code>enum-type</code>), <code>_id</code>, <code>class_name</code>, the names of the stored fields.</li>
-<li><code>store()</code>, queries, the cache, messaging and the drivers behave as in 6.3 apart from the points above.</li>
+<li><code>store()</code>, queries, the cache, messaging and the drivers behave as in 6.3 apart from the points above. A query that matches nothing still answers <code>null</code>, an empty list or 0 (item 16).</li>
 </ul>
 <h2 id="new-in-7-opt-in">New in 7 (opt in)<a class="headerlink" href="#new-in-7-opt-in" title="Permanent link">&para;</a></h2>
 <p><code>Query.modify()</code> (atomic update builder), <code>LeaseManager</code> and the <a href="../conditional-writes/">conditional writes</a> pattern, <code>@AtomicUpdate</code> and <code>updateBy...</code> in Jakarta Data repositories, <code>@Query</code> with <code>UPDATE</code> and <code>DELETE</code>,
@@ -3053,7 +3282,9 @@ replicate <code>admin.system.roles</code>: create custom roles only after the wh
    Store documents with <code>short</code> and <code>BigDecimal</code> fields of 6.x again where a filter or a sort has to see them (items 8, 9).</li>
 <li>Look for <code>_b64data</code> in the stored documents and for field types without annotation (item 14); compare <code>rs-seed</code> on all PoppyDB nodes.</li>
 <li>On PoppyDB with <code>--auth</code>: list the users and assign the roles they need (item 13).</li>
-<li>Run the tests on the InMemoryDriver <strong>and</strong> on a real MongoDB; the first run will show the rejected writes that were silent before.</li>
+<li>Search for the removed opcode classes if you have code on the wire-protocol level (item 15).</li>
+<li>Search for <code>countAll()</code>, <code>getCount(</code> and repository <code>count</code>/<code>exists</code> calls whose 0 starts something, and catch the <code>MorphiumDriverException</code> there (item 16).</li>
+<li>Run the tests on the InMemoryDriver <strong>and</strong> on a real MongoDB; the first run will show the rejected writes and the queries that could not be sent, which were silent before.</li>
 </ol>
 
 
