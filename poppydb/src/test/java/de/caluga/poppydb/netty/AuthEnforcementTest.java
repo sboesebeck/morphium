@@ -4,6 +4,7 @@ import de.caluga.morphium.driver.Doc;
 import de.caluga.morphium.driver.commands.auth.CreateUserAdminCommand;
 import de.caluga.morphium.driver.inmem.InMemoryDriver;
 import de.caluga.morphium.driver.wireprotocol.OpMsg;
+import de.caluga.poppydb.auth.RoleLookup;
 import io.netty.channel.embedded.EmbeddedChannel;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
@@ -52,6 +53,7 @@ public class AuthEnforcementTest {
                 "localhost", 17017, "rs0", List.of("localhost:17017"), true, "localhost:17017",
                 0, () -> null);
         h.setAuthRequired(authRequired);
+        h.setRoleLookup(new RoleLookup(drv, () -> false));
         return h;
     }
 
@@ -66,7 +68,8 @@ public class AuthEnforcementTest {
     }
 
     private void createUser(String user, String pwd) throws Exception {
-        CreateUserAdminCommand cmd = new CreateUserAdminCommand(null).setUserName(user).setPwd(pwd);
+        CreateUserAdminCommand cmd = new CreateUserAdminCommand(null).setUserName(user).setPwd(pwd)
+                .setRoles(List.of(Map.of("role", "readWrite", "db", "authtestdb")));
         cmd.setDb("admin");
         Map<String, Object> res = drv.readSingleAnswer(drv.runCommand(cmd));
         assertThat(res.get("ok")).isEqualTo(1.0);

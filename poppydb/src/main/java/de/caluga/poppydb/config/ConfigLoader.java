@@ -100,6 +100,7 @@ public class ConfigLoader {
         define("ssl-keystore-password", Type.SECRET, "--sslKeystorePassword", "tls-keystore-password");
         define("ssl-keystore-password-file", Type.PATH, null, "tls-keystore-password-file");
         define("auth", Type.BOOL, null);
+        define("authorization", Type.STRING, "--authorization");
         define("root-user", Type.STRING, "--rootUser");
         define("root-password", Type.SECRET, "--rootPassword");
         define("root-password-file", Type.PATH, null);

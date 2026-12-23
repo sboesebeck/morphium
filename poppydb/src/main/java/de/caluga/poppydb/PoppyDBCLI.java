@@ -418,6 +418,18 @@ public class PoppyDBCLI {
                     idx += 1;
                     break;
 
+                case "--authorization":
+                    opts.authorization = boolValue(effectiveArgs, idx, "--authorization");
+                    opts.sources.put("authorization", src);
+                    idx += 2;
+                    break;
+
+                case "--no-authorization":
+                    opts.authorization = false;
+                    opts.sources.put("authorization", src);
+                    idx += 1;
+                    break;
+
                 case "--auth":
                     opts.auth = true;
                     opts.sources.put("auth", src);
@@ -686,6 +698,11 @@ public class PoppyDBCLI {
             log.info("Auth enforcement enabled (--auth): clients must authenticate via SCRAM");
             srv.setAuthRequired(true);
         }
+        srv.setAuthorizationEnabled(opts.authorization);
+        if (!opts.authorization) {
+            log.warn("--authorization is false: role enforcement is disabled and PoppyDB behaves like 6.x; "
+                    + "this option is deprecated and goes away in 7.1 - see docs/howtos/migration-v6-to-v7.md");
+        }
 
         if (opts.rootUser != null || opts.rootPassword != null) {
             if (opts.rootUser == null || opts.rootPassword == null) {
@@ -814,6 +831,9 @@ public class PoppyDBCLI {
         System.out.println("  --global-cursor-budget <size>: Global byte budget across ALL watch cursors' buffered events (same size syntax");
         System.out.println("                               as --replay-buffer, default 0 = disabled (global cap off)). Prevents the fleet");
         System.out.println("                               from pinning unbounded memory across many cursors; overflow kills the newest cursor.");
+        System.out.println("  --authorization <true|false>: Enforce the stored user roles with --auth (default: true).");
+        System.out.println("                               false restores the 6.x behaviour (any logged-in user may run any");
+        System.out.println("                               command), logs a warning, is deprecated and goes away in 7.1.");
         System.out.println("  --replication-flow-control <true|false>: Brake writers on a primary while the slowest secondary's");
         System.out.println("                               replication watch is backed up, instead of letting its cursor overflow and");
         System.out.println("                               die (default: true; --no-replication-flow-control switches it off). Client");

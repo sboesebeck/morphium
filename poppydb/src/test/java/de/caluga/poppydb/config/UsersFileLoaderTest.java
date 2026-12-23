@@ -230,6 +230,34 @@ class UsersFileLoaderTest {
     }
 
     @Test
+    void unknownRoleIsRejectedAtStartup(@TempDir Path dir) throws IOException {
+        Path file = writeUsersFile(dir, "users.json", """
+                [ { "user": "app", "db": "mydb", "pwd": "%s",
+                    "roles": [ { "role": "noSuchRole", "db": "mydb" } ] } ]
+                """.formatted(SECRET_PWD));
+
+        assertThatThrownBy(() -> UsersFileLoader.load(file.toString()))
+                .isInstanceOf(ConfigException.class)
+                .hasMessageContaining("noSuchRole")
+                .hasMessageNotContaining(SECRET_PWD);
+    }
+
+    @Test
+    void invalidDatabaseNameInUsersFileIsRejected(@TempDir Path dir) throws IOException {
+        for (String bad : List.of("my.db", "my db", "my/db", "my\\db", "my$db")) {
+            Path file = writeUsersFile(dir, "bad.json", """
+                    [ { "user": "app", "db": "%s", "pwd": "%s",
+                        "roles": [ { "role": "readWrite", "db": "mydb" } ] } ]
+                    """.formatted(bad, SECRET_PWD));
+            assertThatThrownBy(() -> UsersFileLoader.load(file.toString()))
+                    .as("db " + bad)
+                    .isInstanceOf(ConfigException.class)
+                    .hasMessageContaining("database name")
+                    .hasMessageNotContaining(SECRET_PWD);
+        }
+    }
+
+    @Test
     void missingUserFieldThrowsWithEntryIndexAndFieldName(@TempDir Path dir) throws IOException {
         Path file = writeUsersFile(dir, "users.json", """
                 [ { "pwd": "%s" } ]

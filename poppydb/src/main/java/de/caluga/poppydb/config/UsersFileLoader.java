@@ -1,5 +1,6 @@
 package de.caluga.poppydb.config;
 
+import de.caluga.poppydb.auth.BuiltInRole;
 import org.json.simple.parser.JSONParser;
 import org.json.simple.parser.ParseException;
 import org.slf4j.Logger;
@@ -207,10 +208,62 @@ public final class UsersFileLoader {
         String user = requireNonEmptyString(path, index, entry, "user");
         String pwd = requireNonEmptyString(path, index, entry, "pwd");
         String db = optionalNonEmptyString(path, index, entry, "db", DEFAULT_DB);
+        requireValidDbName(path, index, "field 'db'", db);
         List<Object> roles = optionalList(path, index, entry, "roles");
+        validateRoles(path, index, db, roles);
         List<String> mechanisms = optionalStringList(path, index, entry, "mechanisms");
 
         return new UserSpec(user, db, pwd, roles, mechanisms);
+    }
+
+    private static void validateRoles(Path path, int index, String defaultDb, List<Object> roles) {
+        for (int i = 0; i < roles.size(); i++) {
+            Object entry = roles.get(i);
+            String roleName;
+            String roleDb = defaultDb;
+            if (entry instanceof String s) {
+                roleName = s;
+            } else if (entry instanceof Map<?, ?> map) {
+                Object r = map.get("role");
+                if (!(r instanceof String s) || s.isBlank()) {
+                    throw new ConfigException(String.format(
+                            "Users file %s: entry #%d role #%d needs a non-empty 'role' string", path, index, i));
+                }
+                roleName = s;
+                if (map.containsKey("db")) {
+                    Object d = map.get("db");
+                    if (!(d instanceof String ds) || ds.isBlank()) {
+                        throw new ConfigException(String.format(
+                                "Users file %s: entry #%d role #%d needs a non-empty 'db' string", path, index, i));
+                    }
+                    roleDb = ds;
+                }
+            } else {
+                throw new ConfigException(String.format(
+                        "Users file %s: entry #%d role #%d must be a string or an object with role and db",
+                        path, index, i));
+            }
+            if (roleName.isBlank()) {
+                throw new ConfigException(String.format(
+                        "Users file %s: entry #%d role #%d must not be empty", path, index, i));
+            }
+            if (BuiltInRole.byName(roleName).isEmpty()) {
+                throw new ConfigException(String.format(
+                        "Users file %s: entry #%d names unknown role '%s@%s'", path, index, roleName, roleDb));
+            }
+            requireValidDbName(path, index, "role #" + i + " db", roleDb);
+        }
+    }
+
+    private static void requireValidDbName(Path path, int index, String field, String db) {
+        for (int i = 0; i < db.length(); i++) {
+            char c = db.charAt(i);
+            if (c == '.' || c == ' ' || c == '/' || c == '\\' || c == '$') {
+                throw new ConfigException(String.format(
+                        "Users file %s: entry #%d %s is not a valid database name: '%s'",
+                        path, index, field, db));
+            }
+        }
     }
 
     private static String requireNonEmptyString(Path path, int index, Map<?, ?> entry, String field) {

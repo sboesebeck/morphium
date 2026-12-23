@@ -31,6 +31,7 @@ class ServerOptions {
     String sslKeystore = null;
     String sslKeystorePassword = null;
     boolean auth = false;
+    boolean authorization = true;
     String rootUser = null;
     String rootPassword = null;
     String usersFile = null;
@@ -125,6 +126,7 @@ class ServerOptions {
         append(parsed, argv, "rs-priorities", "--rs-priorities", rsPriorities);
         append(parsed, argv, "ssl", "--ssl", ssl);
         append(parsed, argv, "auth", "--auth", auth);
+        append(parsed, argv, "authorization", "--authorization", authorization);
         append(parsed, argv, "ssl-keystore", "--sslKeystore", sslKeystore);
         append(parsed, argv, "users-file", "--users-file", usersFile);
         append(parsed, argv, "dump-dir", "--dump-dir", dumpDir);

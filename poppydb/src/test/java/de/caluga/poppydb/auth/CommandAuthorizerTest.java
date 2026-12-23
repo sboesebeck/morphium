@@ -767,13 +767,13 @@ public class CommandAuthorizerTest {
     }
 
     @Test
-    void currentOpAggregationOnAdminNeedsClusterMonitor() {
+    void currentOpAggregationIsAllowedForAnyLoggedInUserAndFilteredByTheHandler() {
         Map<String, Object> d = doc("aggregate", 1, "admin");
         d.put("pipeline", List.of(Map.of("$currentOp", Map.of())));
         assertThat(decide("aggregate", d, grants("read", "admin")))
-                .isEqualTo(CommandAuthorizer.Verdict.DENIED);
+                .isEqualTo(CommandAuthorizer.Verdict.ALLOWED);
         assertThat(decide("aggregate", d, grants("readAnyDatabase", "admin")))
-                .isEqualTo(CommandAuthorizer.Verdict.DENIED);
+                .isEqualTo(CommandAuthorizer.Verdict.ALLOWED);
         assertThat(decide("aggregate", d, grants("clusterMonitor", "admin")))
                 .isEqualTo(CommandAuthorizer.Verdict.ALLOWED);
     }

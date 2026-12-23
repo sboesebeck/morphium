@@ -19,6 +19,9 @@ import de.caluga.morphium.driver.inmem.InMemoryDriver;
 import de.caluga.poppydb.ReplicationCoordinator;
 import de.caluga.poppydb.WriteConcernWaitStats;
 import de.caluga.poppydb.auth.AuthenticatedUser;
+import de.caluga.poppydb.auth.BuiltInRole;
+import de.caluga.poppydb.auth.CommandAuthorizer;
+import de.caluga.poppydb.auth.Grant;
 import de.caluga.poppydb.auth.RoleLookup;
 import de.caluga.poppydb.election.*;
 import de.caluga.poppydb.messaging.MessagingCollectionInfo;
@@ -96,7 +99,7 @@ public class MongoCommandHandler extends ChannelInboundHandlerAdapter {
     // mongod's pre-auth allowance.
     private static final Set<String> PRE_AUTH_COMMANDS = Set.of(
             "hello", "ismaster", "saslstart", "saslcontinue", "logout",
-            "ping", "buildinfo", "getcmdlineopts",
+            "ping", "buildinfo",
             // mongod allows these unauthenticated too (connectionStatus then reports no users)
             "whatsmyuri", "connectionstatus");
 
@@ -113,6 +116,12 @@ public class MongoCommandHandler extends ChannelInboundHandlerAdapter {
     private volatile boolean authorizationEnabled = true;
     // per-server role lookup (admin.system.users); null leaves the roles unknown
     private volatile RoleLookup roleLookup = null;
+    private final CommandAuthorizer authorizer = new CommandAuthorizer();
+    private volatile Set<String> knownCommandsCache = null;
+    private volatile java.util.function.LongSupplier warningClock = System::currentTimeMillis;
+    private final ConcurrentHashMap<String, Long> deniedWarningAt = new ConcurrentHashMap<>();
+    private final java.util.concurrent.atomic.AtomicLong deniedWarningCount =
+            new java.util.concurrent.atomic.AtomicLong();
     // per-server cursor ownership; the handler gets its own when nothing is injected
     private volatile CursorOwners cursorOwners = new CursorOwners();
     // Effective startup options snapshot backing getCmdLineOpts (#511); null on the embedded path.
@@ -428,6 +437,16 @@ public class MongoCommandHandler extends ChannelInboundHandlerAdapter {
         return this;
     }
 
+    /** Test seam for the denial-warning rate limit. */
+    public MongoCommandHandler setWarningClock(java.util.function.LongSupplier warningClock) {
+        this.warningClock = warningClock == null ? System::currentTimeMillis : warningClock;
+        return this;
+    }
+
+    long deniedWarningCount() {
+        return deniedWarningCount.get();
+    }
+
     /** The per-server cursor ownership map, shared by all connections of this node. */
     public MongoCommandHandler setCursorOwners(CursorOwners cursorOwners) {
         this.cursorOwners = cursorOwners == null ? new CursorOwners() : cursorOwners;
@@ -467,6 +486,228 @@ public class MongoCommandHandler extends ChannelInboundHandlerAdapter {
 
         AuthenticatedUser owner = cursorOwners.ownerOf(cursorId);
         return owner != null && owner.equals(caller);
+    }
+
+    /** Current grants of a user from the per-server lookup. */
+    private List<Grant> currentGrants(AuthenticatedUser user) {
+        if (user == null) {
+            return List.of();
+        }
+        RoleLookup lookup = roleLookup;
+        Object stored = lookup == null ? null : lookup.storedRoles(user);
+        return Grant.fromStored(stored, user.db());
+    }
+
+    private static boolean isUserCommand(String lower) {
+        return "createuser".equals(lower) || "updateuser".equals(lower)
+                || "dropuser".equals(lower) || "usersinfo".equals(lower);
+    }
+
+    /** Database names are part of a user's _id; these characters would make users ambiguous. */
+    private static boolean isValidUserDb(Object raw) {
+        if (!(raw instanceof String db) || db.isEmpty()) {
+            return false;
+        }
+        for (int i = 0; i < db.length(); i++) {
+            char c = db.charAt(i);
+            if (c == '.' || c == ' ' || c == '/' || c == '\\' || c == '$') {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    private Set<String> knownCommands() {
+        Set<String> cached = knownCommandsCache;
+        if (cached != null) {
+            return cached;
+        }
+        synchronized (this) {
+            if (knownCommandsCache == null) {
+                Set<String> set = new HashSet<>();
+                Object commands = processListCommands().get("commands");
+                if (commands instanceof Map<?, ?> map) {
+                    for (Object key : map.keySet()) {
+                        if (key instanceof String s) {
+                            set.add(s.toLowerCase(Locale.ROOT));
+                        }
+                    }
+                }
+                knownCommandsCache = Collections.unmodifiableSet(set);
+            }
+            return knownCommandsCache;
+        }
+    }
+
+    private static String unknownRoleName(Object rolesRaw) {
+        if (!(rolesRaw instanceof List<?> list)) {
+            return null;
+        }
+        for (Object entry : list) {
+            String name = null;
+            if (entry instanceof String s) {
+                name = s;
+            } else if (entry instanceof Map<?, ?> m && m.get("role") instanceof String s) {
+                name = s;
+            }
+            if (name != null && !name.isBlank() && BuiltInRole.byName(name).isEmpty()) {
+                return name;
+            }
+        }
+        return null;
+    }
+
+    private boolean mayModifyExistingUser(String db, String targetName) {
+        if (rootUser != null && "admin".equals(db) && rootUser.equals(targetName)) {
+            return false;
+        }
+        RoleLookup lookup = roleLookup;
+        if (lookup == null) {
+            return true;
+        }
+        Map<String, Object> doc = lookup.userDocument(new AuthenticatedUser(db, targetName));
+        if (doc == null) {
+            return true;
+        }
+        for (Grant grant : Grant.fromStored(doc.get("roles"), db)) {
+            if (grant.db() != null && ("admin".equals(grant.db()) || !db.equals(grant.db()))) {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    private void warnDenied(AuthenticatedUser user, String cmd, String namespace) {
+        long now = warningClock.getAsLong();
+        String key = (user == null ? "?" : user.db() + "." + user.name()) + "|" + cmd + "|" + namespace;
+        Long previous = deniedWarningAt.get(key);
+        if (previous != null && now - previous < 60_000) {
+            return;
+        }
+        if (deniedWarningAt.size() > 1024) {
+            deniedWarningAt.clear();
+        }
+        deniedWarningAt.put(key, now);
+        deniedWarningCount.incrementAndGet();
+        log.warn("Not authorized: user {} on {} was denied command {} on {}; see docs/howtos/migration-v6-to-v7.md",
+                user == null ? "?" : user.name(), user == null ? "?" : user.db(), cmd, namespace);
+    }
+
+    private static String namespaceFor(String cmd, String db, Map<String, Object> doc) {
+        Object coll = doc.get(cmd);
+        if (coll instanceof String s && !s.isEmpty()) {
+            return db + "." + s;
+        }
+        return db;
+    }
+
+    private Map<String, Object> deny(Map<String, Object> doc, String cmd, String db) {
+        warnDenied(authenticatedUser, cmd, namespaceFor(cmd, db, doc));
+        return Doc.of("ok", 0.0, "code", 13, "codeName", "Unauthorized",
+                "errmsg", "not authorized on " + db + " to execute command " + cmd);
+    }
+
+    /**
+     * Role check for every command after login (#506 package C). Returns true when the command
+     * was answered here and must not be dispatched. Runs on every redispatch, so a command
+     * released from flow-control parking is judged with the roles valid at that moment.
+     */
+    private boolean enforceAuthorization(ChannelHandlerContext ctx, Map<String, Object> doc,
+                                         String cmd, int requestId) {
+        String lower = cmd.toLowerCase(Locale.ROOT);
+        if (("saslstart".equals(lower) || isUserCommand(lower)) && !isValidUserDb(doc.get("$db"))) {
+            sendResponse(ctx, requestId, Doc.of("ok", 0.0, "code", 2, "codeName", "BadValue",
+                    "errmsg", "Invalid database name"));
+            return true;
+        }
+        if (!authRequired || !authorizationEnabled) {
+            return false;
+        }
+        AuthenticatedUser user = authenticatedUser;
+        if (user == null) {
+            return false; // the login gate handles this command
+        }
+        boolean clusterIdentity = isClusterIdentity(user);
+        List<Grant> grants = currentGrants(user);
+        String db = doc.get("$db") instanceof String s ? s : "admin";
+
+        if (UNSUPPORTED_COMMANDS.containsKey(lower)) {
+            // answered with 115 after this gate; a caller without cluster rights must not learn
+            // from that answer that the command exists
+            if (!clusterIdentity && !CommandAuthorizer.hasClusterAdmin(grants)) {
+                sendResponse(ctx, requestId, deny(doc, cmd, db));
+                return true;
+            }
+            return false;
+        }
+
+        if ("createuser".equals(lower) || "updateuser".equals(lower)) {
+            if (!clusterIdentity && !CommandAuthorizer.hasUserAdmin(grants, db)) {
+                sendResponse(ctx, requestId, deny(doc, cmd, db));
+                return true;
+            }
+            String unknown = unknownRoleName(doc.get("roles"));
+            if (unknown != null) {
+                sendResponse(ctx, requestId, Doc.of("ok", 0.0, "code", 31, "codeName", "RoleNotFound",
+                        "errmsg", "Could not find role: " + unknown));
+                return true;
+            }
+        }
+
+        CommandAuthorizer.Verdict verdict = authorizer.decide(cmd, doc, grants, clusterIdentity, user,
+                knownCommands());
+        if (verdict == CommandAuthorizer.Verdict.UNKNOWN_COMMAND) {
+            sendResponse(ctx, requestId, Doc.of("ok", 0.0, "code", 59, "codeName", "CommandNotFound",
+                    "errmsg", "no such command: '" + cmd + "'"));
+            return true;
+        }
+        if (verdict == CommandAuthorizer.Verdict.DENIED) {
+            sendResponse(ctx, requestId, deny(doc, cmd, db));
+            return true;
+        }
+
+        if (("updateuser".equals(lower) || "dropuser".equals(lower))
+                && !clusterIdentity && !CommandAuthorizer.isRoot(grants)) {
+            String target = doc.get(cmd) instanceof String s ? s : null;
+            if (target != null && !mayModifyExistingUser(db, target)) {
+                sendResponse(ctx, requestId, deny(doc, cmd, db));
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private List<Map<String, Object>> visibleOps() {
+        if (opRegistry == null) {
+            return new ArrayList<>();
+        }
+        AuthenticatedUser caller = authenticatedUser;
+        boolean includeAll = !authRequired || !authorizationEnabled;
+        if (!includeAll && caller != null) {
+            includeAll = isClusterIdentity(caller)
+                    || CommandAuthorizer.hasClusterMonitor(currentGrants(caller));
+        }
+        return opRegistry.snapshot(caller, includeAll || caller == null);
+    }
+
+    /** Re-checks a change stream's privilege on every getMore (plan 4.6). */
+    private boolean mayContinueChangeStream(long cursorId) {
+        if (!authRequired || !authorizationEnabled) {
+            return true;
+        }
+        AuthenticatedUser caller = authenticatedUser;
+        if (caller == null || isClusterIdentity(caller)) {
+            return true;
+        }
+        if (cursorManager == null) {
+            return true;
+        }
+        Map<String, Object> registration = cursorManager.watchRegistrationCommand(cursorId);
+        if (registration == null) {
+            return true; // not a change stream opened through this handler
+        }
+        return authorizer.decide("aggregate", registration, currentGrants(caller), false, caller,
+                knownCommands()) == CommandAuthorizer.Verdict.ALLOWED;
     }
 
     /** The user's stored roles as a client sees them: a plain role name means the user's db. */
@@ -631,7 +872,7 @@ public class MongoCommandHandler extends ChannelInboundHandlerAdapter {
         // write-concern waits continuing on the command executor and deferred getMore
         // responses fall out of scope once dispatch returns.
         OpRegistry.OpEntry op = opRegistry == null ? null
-            : opRegistry.register(cmd, doc, String.valueOf(ctx.channel().remoteAddress()));
+            : opRegistry.register(cmd, doc, String.valueOf(ctx.channel().remoteAddress()), authenticatedUser);
 
         try {
             dispatchOpMsg(ctx, doc, cmd, requestId);
@@ -671,6 +912,10 @@ public class MongoCommandHandler extends ChannelInboundHandlerAdapter {
                 "code", 13,
                 "codeName", "Unauthorized",
                 "errmsg", "command " + cmd + " requires authentication"));
+            return;
+        }
+
+        if (enforceAuthorization(ctx, doc, cmd, requestId)) {
             return;
         }
 
@@ -751,13 +996,22 @@ public class MongoCommandHandler extends ChannelInboundHandlerAdapter {
                 answer.put("ok", 1.0);
                 break;
 
-            case "listDatabases":
+            case "listDatabases": {
                 List<Map<String, Object>> dbList = new ArrayList<>();
+                AuthenticatedUser caller = authenticatedUser;
+                List<Grant> callerGrants = caller == null ? List.of() : currentGrants(caller);
+                boolean allDatabases = !authRequired || !authorizationEnabled
+                        || isClusterIdentity(caller)
+                        || CommandAuthorizer.hasClusterMonitor(callerGrants)
+                        || CommandAuthorizer.hasClusterAdmin(callerGrants);
                 for (String dbName : driver.listDatabases()) {
-                    dbList.add(Doc.of("name", dbName, "sizeOnDisk", 0, "empty", false));
+                    if (allDatabases || CommandAuthorizer.hasDbRead(callerGrants, dbName)) {
+                        dbList.add(Doc.of("name", dbName, "sizeOnDisk", 0, "empty", false));
+                    }
                 }
                 answer = Doc.of("databases", dbList, "totalSize", 0, "ok", 1.0);
                 break;
+            }
 
             case "endSessions":
             case "startSession":
@@ -899,8 +1153,7 @@ public class MongoCommandHandler extends ChannelInboundHandlerAdapter {
                 return; // aggregate is complex, keep generic path
 
             case "currentOp":
-                answer = Doc.of("inprog", opRegistry == null ? new ArrayList<>() : opRegistry.snapshot(),
-                        "ok", 1.0);
+                answer = Doc.of("inprog", visibleOps(), "ok", 1.0);
                 break;
 
             case "killOp": {
@@ -1241,6 +1494,13 @@ public class MongoCommandHandler extends ChannelInboundHandlerAdapter {
                     "errmsg", "not authorized on " + db + " to execute command getMore"));
             return;
         }
+        if (!mayContinueChangeStream(cursorId)) {
+            cursorManager.killCursor(cursorId);
+            cursorOwners.remove(cursorId);
+            channelCursors.remove(cursorId);
+            sendResponse(ctx, requestId, deny(doc, "getMore", db == null ? "admin" : db));
+            return;
+        }
 
         // Use the client's requested wait time directly — capping to 2000ms caused
         // unnecessary empty round-trips that increased change stream event latency.
@@ -1375,7 +1635,7 @@ public class MongoCommandHandler extends ChannelInboundHandlerAdapter {
     @SuppressWarnings("unchecked")
     private Map<String, Object> processCurrentOpAggregation(Map<String, Object> doc) {
         List<Map<String, Object>> pipeline = (List<Map<String, Object>>) doc.get("pipeline");
-        List<Map<String, Object>> ops = opRegistry == null ? new ArrayList<>() : opRegistry.snapshot();
+        List<Map<String, Object>> ops = visibleOps();
 
         for (int i = 1; i < pipeline.size(); i++) {
             Map<String, Object> stage = pipeline.get(i);
@@ -2270,6 +2530,7 @@ public class MongoCommandHandler extends ChannelInboundHandlerAdapter {
             }
 
             long cursorId = cursorManager.createWatchCursor(driver, wcmd, replication, memberAddress, clientAddress);
+            cursorManager.setWatchRegistrationCommand(cursorId, doc);
             cursorOwners.record(cursorId, authenticatedUser);
             channelCursors.add(cursorId);
 

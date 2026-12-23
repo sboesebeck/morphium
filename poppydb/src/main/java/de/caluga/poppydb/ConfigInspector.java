@@ -121,6 +121,10 @@ class ConfigInspector {
         if (opts.auth && opts.rootUser == null) {
             warnings.add("auth is enabled but no root-user is configured - only users from a restored dump can authenticate");
         }
+        if (!opts.authorization) {
+            warnings.add("authorization is false - role enforcement is disabled (deprecated, removed in 7.1); "
+                    + "see docs/howtos/migration-v6-to-v7.md");
+        }
         if (opts.dumpIntervalSec > 0 && opts.dumpDir == null) {
             warnings.add("dump-interval is set but dump-dir is not - periodic dumps are disabled");
         }
@@ -293,6 +297,7 @@ class ConfigInspector {
         appendKey(sb, opts, "ssl-keystore", opts.sslKeystore);
         appendSecret(sb, opts, "ssl-keystore-password", opts.sslKeystorePassword);
         appendKey(sb, opts, "auth", String.valueOf(opts.auth));
+        appendKey(sb, opts, "authorization", String.valueOf(opts.authorization));
         appendKey(sb, opts, "root-user", opts.rootUser);
         appendSecret(sb, opts, "root-password", opts.rootPassword);
         appendKey(sb, opts, "users-file", opts.usersFile);

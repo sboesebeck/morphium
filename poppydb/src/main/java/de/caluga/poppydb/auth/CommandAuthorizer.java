@@ -375,11 +375,7 @@ public final class CommandAuthorizer {
                 return Verdict.DENIED;
             }
         } else if (targetColl == null) {
-            if (firstStageHasKey(pipeline, "$currentOp") && "admin".equals(db)) {
-                if (!hasClusterMonitor(grants)) {
-                    return Verdict.DENIED;
-                }
-            } else if (!hasDbRead(grants, db)) {
+            if (!firstStageHasKey(pipeline, "$currentOp") && !hasDbRead(grants, db)) {
                 return Verdict.DENIED;
             }
         } else if (!hasRead(grants, db, targetColl)) {
@@ -905,7 +901,7 @@ public final class CommandAuthorizer {
         return hasDbWrite(grants, db);
     }
 
-    private static boolean hasDbRead(List<Grant> grants, String db) {
+    public static boolean hasDbRead(List<Grant> grants, String db) {
         if (isRoot(grants)) {
             return true;
         }
@@ -935,7 +931,7 @@ public final class CommandAuthorizer {
         return hasAnyAdminRole(grants, BuiltInRole.DB_ADMIN_ANY_DATABASE);
     }
 
-    private static boolean hasUserAdmin(List<Grant> grants, String db) {
+    public static boolean hasUserAdmin(List<Grant> grants, String db) {
         // userAdmin on admin can grant everything, as on mongod
         if (hasUserAdminExact(grants, "admin")) {
             return true;
@@ -957,16 +953,16 @@ public final class CommandAuthorizer {
         return hasAnyAdminRole(grants, BuiltInRole.USER_ADMIN_ANY_DATABASE);
     }
 
-    private static boolean hasClusterMonitor(List<Grant> grants) {
+    public static boolean hasClusterMonitor(List<Grant> grants) {
         return isRoot(grants)
                 || hasAnyAdminRole(grants, BuiltInRole.CLUSTER_MONITOR, BuiltInRole.CLUSTER_ADMIN);
     }
 
-    private static boolean hasClusterAdmin(List<Grant> grants) {
+    public static boolean hasClusterAdmin(List<Grant> grants) {
         return isRoot(grants) || hasAnyAdminRole(grants, BuiltInRole.CLUSTER_ADMIN);
     }
 
-    private static boolean isRoot(List<Grant> grants) {
+    public static boolean isRoot(List<Grant> grants) {
         return hasAnyAdminRole(grants, BuiltInRole.ROOT);
     }
 

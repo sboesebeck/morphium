@@ -30,6 +30,8 @@ import de.caluga.poppydb.config.UsersFileSpec;
 import de.caluga.poppydb.election.ElectionConfig;
 import de.caluga.poppydb.election.ElectionManager;
 import de.caluga.poppydb.election.ElectionNetworkClient;
+import de.caluga.poppydb.auth.CommandAuthorizer;
+import de.caluga.poppydb.auth.Grant;
 import de.caluga.poppydb.auth.RoleLookup;
 import de.caluga.poppydb.netty.CursorOwners;
 import de.caluga.poppydb.netty.FindCursorRegistry;
@@ -170,6 +172,7 @@ public class PoppyDB {
     // self-signed-cert dev fallback, where every node's cert differs and pinning is impossible).
     private SSLContext internalSslContext = null;
     private boolean authRequired = false;
+    private volatile boolean authorizationEnabled = true;
     private String rootUser = null;
     private String rootPassword = null;
     // Users-file bootstrap (--users-file): parsed spec handed in by PoppyDBCLI before start(),
@@ -561,6 +564,7 @@ public class PoppyDB {
                                 PoppyDB.this::isSecondarySyncing
                         ).setAuthRequired(authRequired)
                          .setRootUser(rootUser)
+                         .setAuthorizationEnabled(authorizationEnabled)
                          .setRoleLookup(roleLookup)
                          .setCursorOwners(cursorOwners)
                          .setOpRegistry(opRegistry)
@@ -653,6 +657,10 @@ public class PoppyDB {
                     + "(primaryHost={}) - the file is ignored here; it applies only on the primary and "
                     + "this node receives the result via replication", primaryHost);
             }
+        }
+
+        for (String warning : authorizationWarnings()) {
+            log.warn(warning);
         }
 
         // Start dump scheduler if configured
@@ -800,6 +808,8 @@ public class PoppyDB {
             warnings.add("Access control is not enabled for the database. Read and write access to data "
                     + "and configuration is unrestricted (start with --auth to require authentication)");
         }
+
+        warnings.addAll(authorizationWarnings());
 
         if (dumpDirectory == null) {
             warnings.add("No dump directory configured (--dump-dir). All data is held in memory only "
@@ -1237,6 +1247,9 @@ public class PoppyDB {
                         e.getMessage());
                 }
             }
+            for (String warning : authorizationWarnings()) {
+                log.warn(warning);
+            }
         } else {
             // Stepping down from leader (primary flag already flipped to false by the caller)
 
@@ -1645,6 +1658,76 @@ public class PoppyDB {
     /** Enable --auth style enforcement: connections must complete a SCRAM exchange first. */
     public void setAuthRequired(boolean authRequired) {
         this.authRequired = authRequired;
+    }
+
+    /** The --authorization switch: false restores the 6.x behaviour (no role enforcement). */
+    public void setAuthorizationEnabled(boolean authorizationEnabled) {
+        this.authorizationEnabled = authorizationEnabled;
+    }
+
+    /**
+     * The authorization warnings of plan 4.7: the deprecation of --authorization false and the
+     * users that have no effective role stored. Also served through getLog startupWarnings.
+     */
+    List<String> authorizationWarnings() {
+        List<String> warnings = new ArrayList<>();
+        if (!authorizationEnabled) {
+            warnings.add("--authorization is false: role enforcement is disabled and PoppyDB behaves like "
+                    + "6.x. This option is deprecated and will be removed in 7.1; see "
+                    + "docs/howtos/migration-v6-to-v7.md");
+        }
+        if (!authRequired || !authorizationEnabled) {
+            return warnings;
+        }
+        try {
+            List<Map<String, Object>> users = driver.find("admin", "system.users", Doc.of(), null, null, 0, 0);
+            List<String> ineffective = new ArrayList<>();
+            List<String> unknownRoles = new ArrayList<>();
+            for (Map<String, Object> doc : users) {
+                String name = doc.get("user") instanceof String s ? s : "?";
+                String db = doc.get("db") instanceof String s && !s.isEmpty() ? s : "admin";
+                Object roles = doc.get("roles");
+                List<Grant> grants = Grant.fromStored(roles, db);
+                if (!CommandAuthorizer.hasEffectiveRole(grants)) {
+                    ineffective.add(name + "@" + db);
+                }
+                if (roles instanceof List<?> list) {
+                    for (Object r : list) {
+                        String roleName = r instanceof String s ? s
+                                : r instanceof Map<?, ?> m && m.get("role") instanceof String s ? s : null;
+                        String roleDb = r instanceof Map<?, ?> m && m.get("db") instanceof String s ? s : db;
+                        if (roleName != null && de.caluga.poppydb.auth.BuiltInRole.byName(roleName).isEmpty()) {
+                            unknownRoles.add(roleName + "@" + roleDb + " (" + name + "@" + db + ")");
+                        }
+                    }
+                }
+            }
+            if (!ineffective.isEmpty()) {
+                warnings.add(formatUserList("Users without an effective role have no rights", ineffective));
+            }
+            if (!unknownRoles.isEmpty()) {
+                warnings.add(formatUserList("Stored unknown roles grant nothing", unknownRoles));
+            }
+        } catch (Exception e) {
+            log.debug("could not scan users for the startup warning: {}", e.getMessage());
+        }
+        return warnings;
+    }
+
+    private static String formatUserList(String prefix, List<String> items) {
+        StringBuilder sb = new StringBuilder(prefix).append(": ");
+        int shown = Math.min(items.size(), 20);
+        for (int i = 0; i < shown; i++) {
+            if (i > 0) {
+                sb.append(", ");
+            }
+            sb.append(items.get(i));
+        }
+        if (items.size() > shown) {
+            sb.append(" and ").append(items.size() - shown).append(" more");
+        }
+        sb.append(" - fix the roles or start with --authorization false; see docs/howtos/migration-v6-to-v7.md");
+        return sb.toString();
     }
 
     private void ensureRootUser() {

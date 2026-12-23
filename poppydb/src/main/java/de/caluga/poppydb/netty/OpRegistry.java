@@ -1,6 +1,7 @@
 package de.caluga.poppydb.netty;
 
 import de.caluga.morphium.driver.Doc;
+import de.caluga.poppydb.auth.AuthenticatedUser;
 
 import java.util.ArrayList;
 import java.util.Comparator;
@@ -39,17 +40,19 @@ public class OpRegistry {
         private final Map<String, Object> command;
         private final long startedAtMs;
         private final String client;
+        private final AuthenticatedUser owner;
         private final Thread thread;
         private volatile boolean killPending;
 
         private OpEntry(long opid, String commandName, String ns, Map<String, Object> command,
-                        long startedAtMs, String client, Thread thread) {
+                        long startedAtMs, String client, AuthenticatedUser owner, Thread thread) {
             this.opid = opid;
             this.commandName = commandName;
             this.ns = ns;
             this.command = command;
             this.startedAtMs = startedAtMs;
             this.client = client;
+            this.owner = owner;
             this.thread = thread;
         }
 
@@ -63,6 +66,11 @@ public class OpRegistry {
     }
 
     public OpEntry register(String commandName, Map<String, Object> commandDoc, String client) {
+        return register(commandName, commandDoc, client, null);
+    }
+
+    public OpEntry register(String commandName, Map<String, Object> commandDoc, String client,
+                            AuthenticatedUser owner) {
         long id = opIdSeq.getAndIncrement();
         String db = commandDoc.get("$db") instanceof String s ? s : "admin";
         Object collValue = commandDoc.get(commandName);
@@ -71,7 +79,7 @@ public class OpRegistry {
             ? Doc.of(commandName, "***redacted***")
             : commandDoc;
         OpEntry e = new OpEntry(id, commandName, ns, reported, System.currentTimeMillis(),
-                                client, Thread.currentThread());
+                                client, owner, Thread.currentThread());
         active.put(id, e);
         return e;
     }
@@ -105,12 +113,23 @@ public class OpRegistry {
 
     /** mongod-shaped $currentOp documents for every active op, ordered by opid. */
     public List<Map<String, Object>> snapshot() {
+        return snapshot(null, true);
+    }
+
+    /**
+     * mongod-shaped ops visible to {@code viewer}: all of them with {@code includeAll}, otherwise
+     * only the operations that belong to that user.
+     */
+    public List<Map<String, Object>> snapshot(AuthenticatedUser viewer, boolean includeAll) {
         long now = System.currentTimeMillis();
         List<OpEntry> entries = new ArrayList<>(active.values());
         entries.sort(Comparator.comparingLong(e -> e.opid));
         List<Map<String, Object>> out = new ArrayList<>(entries.size());
 
         for (OpEntry e : entries) {
+            if (!includeAll && (viewer == null || !viewer.equals(e.owner))) {
+                continue;
+            }
             long runMs = Math.max(0, now - e.startedAtMs);
             Doc d = Doc.of();
             d.put("type", "op");

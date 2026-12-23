@@ -566,6 +566,26 @@ public class WatchCursorManager {
         return cursorId;
     }
 
+    /** Remember the command document that registered this watch cursor, for per-getMore checks. */
+    void setWatchRegistrationCommand(long cursorId, Map<String, Object> doc) {
+        WatchCursorState state = watchCursors.get(cursorId);
+        if (state != null) {
+            state.registrationCommand = doc;
+        }
+    }
+
+    /** The registration command of a watch cursor, or null when unknown. */
+    Map<String, Object> watchRegistrationCommand(long cursorId) {
+        WatchCursorState state = watchCursors.get(cursorId);
+        return state == null ? null : state.registrationCommand;
+    }
+
+    /** The namespace a watch cursor reads, or null when unknown. */
+    String[] watchCursorNamespace(long cursorId) {
+        WatchCursorState state = watchCursors.get(cursorId);
+        return state == null ? null : new String[]{state.db, state.collection};
+    }
+
     /** How many events a watch cursor currently holds undelivered; -1 if it no longer exists.
      * Diagnostics, and the only way for a test to observe the buffered state without draining it. */
     int bufferedEventCount(long cursorId) {
@@ -1565,6 +1585,8 @@ public class WatchCursorManager {
         // The command the watch runs under: it carries the reason when the stream ended because
         // it could not be served, which getMore turns into an error instead of an empty batch.
         volatile WatchCommand wcmd;
+        // The exact aggregate command that opened this stream, re-checked on every getMore (#506).
+        volatile Map<String, Object> registrationCommand;
         // Bounded so a slow/absent consumer cannot grow the buffer without limit.
         // offer() returns false at capacity; the caller then kills the cursor.
         final Queue<QueuedEvent> events;
