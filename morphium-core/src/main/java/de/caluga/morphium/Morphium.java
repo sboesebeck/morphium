@@ -407,7 +407,7 @@ public class Morphium extends MorphiumBase implements AutoCloseable {
                         morphiumDriver = new SingleMongoConnectDriver(); // default
                     }
                 } catch (Exception e) {
-                    throw new RuntimeException(e);
+                    throw MorphiumException.unchecked(e);
                 }
             }
         }
@@ -543,7 +543,7 @@ public class Morphium extends MorphiumBase implements AutoCloseable {
             objectMapper = new ObjectMapperImpl();
             objectMapper.setMorphium(this);
         } catch (Exception e) {
-            throw new RuntimeException(e);
+            throw MorphiumException.unchecked(e);
         }
 
         try {
@@ -557,13 +557,13 @@ public class Morphium extends MorphiumBase implements AutoCloseable {
                 encryptionKeyProvider.setDecryptionKey(CREDENTIAL_ENCRYPT_KEY_NAME, getConfig().encryptionSettings().getCredentialsDecryptionKey().getBytes(StandardCharsets.UTF_8));
             }
         } catch (Exception e) {
-            throw new RuntimeException(e);
+            throw MorphiumException.unchecked(e);
         }
 
         try {
             valueEncryptionProvider = getConfig().encryptionSettings().getValueEncryptionProviderClass().getDeclaredConstructor().newInstance();
         } catch (Exception e) {
-            throw new RuntimeException(e);
+            throw MorphiumException.unchecked(e);
         }
 
         // Propagate auth mechanism (e.g. MONGODB-X509) to the driver before connecting
@@ -1258,7 +1258,7 @@ public class Morphium extends MorphiumBase implements AutoCloseable {
                     }
                 }
             } catch (Throwable t) {
-                throw new RuntimeException(t);
+                throw MorphiumException.unchecked(t);
             }
         };
 
@@ -1638,7 +1638,7 @@ public class Morphium extends MorphiumBase implements AutoCloseable {
                 return null;
             }
         } catch (Throwable e) {
-            throw new RuntimeException(e);
+            throw MorphiumException.unchecked(e);
         } finally {
             if (settings != null) {
                 settings.releaseConnection();
@@ -2136,8 +2136,6 @@ public class Morphium extends MorphiumBase implements AutoCloseable {
             }
 
             return settings.execute();
-        } catch (Exception e) {
-            throw new RuntimeException(e);
         } finally {
             if (settings != null) {
                 settings.releaseConnection();
@@ -2159,8 +2157,6 @@ public class Morphium extends MorphiumBase implements AutoCloseable {
             return cmd.execute();
             // return morphiumDriver.distinct(getConfig().getConnectionSettings().getDatabase(), collectionName, key, new
             // HashMap<>(), collation, getConfig().getDefaultReadPreference());
-        } catch (Exception e) {
-            throw new RuntimeException(e);
         } finally {
             if (cmd != null) {
                 cmd.releaseConnection();
@@ -2941,7 +2937,7 @@ public class Morphium extends MorphiumBase implements AutoCloseable {
             } catch (Exception e) {
                 // log.error("Write failed for " + cls.getName() + " lst of size " +
                 // values.get(cls).size(), e);
-                throw new RuntimeException(e);
+                throw MorphiumException.unchecked(e);
             }
         }
     }
@@ -3835,7 +3831,7 @@ public class Morphium extends MorphiumBase implements AutoCloseable {
                             if (msg != null) {
                                 String m = msg.toLowerCase(java.util.Locale.ROOT);
                                 if (m.contains("no primary node") || m.contains("no primary") || m.contains("not connected yet")) {
-                                    throw new RuntimeException("Cannot check indices: no primary available", e);
+                                    throw new MorphiumException("Cannot check indices: no primary available", e);
                                 }
                             }
                         }

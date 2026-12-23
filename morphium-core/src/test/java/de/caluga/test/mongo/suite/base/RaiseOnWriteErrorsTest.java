@@ -261,8 +261,9 @@ public class RaiseOnWriteErrorsTest extends MultiDriverTestBase {
 
             Versioned again = m.createQueryFor(Versioned.class).f("id").eq("a").get();
             again.code = "b";
-            Exception list = assertThrows(Exception.class, () -> m.storeList(java.util.List.of(again), m.getMapper().getCollectionName(Versioned.class), false));
-            assertTrue(list instanceof MorphiumDriverException mde && mde.isDuplicateKey() || list.getCause() instanceof MorphiumDriverException, String.valueOf(list));
+            // #210: the driver exception itself, not a RuntimeException that carries it as its cause
+            MorphiumDriverException list = assertThrows(MorphiumDriverException.class, () -> m.storeList(java.util.List.of(again), m.getMapper().getCollectionName(Versioned.class), false));
+            assertTrue(list.isDuplicateKey(), String.valueOf(list));
         }
     }
 

@@ -52,17 +52,17 @@ public class Statistics extends HashMap<String, Double> {
 
     @Override
     public Double put(String arg0, Double arg1) {
-        throw new RuntimeException("not allowed!");
+        throw new UnsupportedOperationException("not allowed!");
     }
 
     @Override
     public void putAll(@SuppressWarnings("rawtypes") Map arg0) {
-        throw new RuntimeException("not allowed");
+        throw new UnsupportedOperationException("not allowed");
     }
 
     @Override
     public Double remove(Object arg0) {
-        throw new RuntimeException("not allowed");
+        throw new UnsupportedOperationException("not allowed");
     }
 
     @SuppressWarnings("EmptyMethod")

@@ -1,5 +1,7 @@
 package de.caluga.morphium.query;
 
+import de.caluga.morphium.MorphiumException;
+
 import java.util.ArrayList;
 import java.util.Iterator;
 import java.util.List;
@@ -77,11 +79,11 @@ public class QueryIterator<T> implements MorphiumIterator<T>, Iterator<T> {
     public int available() {
         try {
             return getMongoCursor().available();
-        } catch (Exception e) {
+        } catch (RuntimeException e) {
             if (getMongoCursor() != null && getMongoCursor().getConnection() != null)
                 getMongoCursor().getConnection().close();
 
-            throw new RuntimeException(e);
+            throw e;
         }
     }
 
@@ -100,11 +102,11 @@ public class QueryIterator<T> implements MorphiumIterator<T>, Iterator<T> {
             }
 
             return ret;
-        } catch (Exception e) {
+        } catch (RuntimeException e) {
             if (getMongoCursor() != null && getMongoCursor().getConnection() != null)
                 getMongoCursor().getConnection().close();
 
-            throw new RuntimeException(e);
+            throw e;
         }
     }
 
@@ -112,11 +114,11 @@ public class QueryIterator<T> implements MorphiumIterator<T>, Iterator<T> {
     public Map<String, Object> nextMap() {
         try {
             return getMongoCursor().next();
-        } catch (Exception e) {
+        } catch (RuntimeException e) {
             if (getMongoCursor() != null && getMongoCursor().getConnection() != null)
                 getMongoCursor().getConnection().close();
 
-            throw new RuntimeException(e);
+            throw e;
         }
     }
 
@@ -136,11 +138,11 @@ public class QueryIterator<T> implements MorphiumIterator<T>, Iterator<T> {
             }
 
             return ret;
-        } catch (Exception e) {
+        } catch (RuntimeException e) {
             if (getMongoCursor() != null && getMongoCursor().getConnection() != null)
                 getMongoCursor().getConnection().close();
 
-            throw new RuntimeException(e);
+            throw e;
         }
     }
 

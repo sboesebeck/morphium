@@ -32,7 +32,7 @@ public class LazyDeReferencingProxy<T> implements InvocationHandler, Serializabl
         try {
             dereference();
         } catch (Throwable throwable) {
-            throw (new RuntimeException(throwable));
+            throw MorphiumException.unchecked(throwable);
         }
         return deReferenced;
     }

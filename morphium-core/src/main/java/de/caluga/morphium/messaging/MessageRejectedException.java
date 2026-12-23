@@ -13,7 +13,7 @@ import de.caluga.morphium.driver.commands.UpdateMongoCommand;
  * <p>
  * This Exception may be thrown by any onMessage call. If thrown, the message is open for processing by others.
  */
-public class MessageRejectedException extends RuntimeException {
+public class MessageRejectedException extends de.caluga.morphium.MorphiumException {
     private boolean continueProcessing;
     private boolean sendAnswer;
 

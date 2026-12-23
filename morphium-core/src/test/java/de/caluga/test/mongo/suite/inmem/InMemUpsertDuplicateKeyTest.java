@@ -73,7 +73,7 @@ public class InMemUpsertDuplicateKeyTest extends MorphiumInMemTestBase {
     @Test
     public void findOneAndUpdateWithAnIdFromTheFilterRaisesDuplicateKey() {
         seed("job", "A");
-        Throwable t = assertThrows(RuntimeException.class, () -> conditional("job", "B").findOneAndUpdate(UtilsMap.of("$set", UtilsMap.of("owner", "B", "payload", "stolen")), true, true));
+        Throwable t = assertThrows(MorphiumDriverException.class, () -> conditional("job", "B").findOneAndUpdate(UtilsMap.of("$set", UtilsMap.of("owner", "B", "payload", "stolen")), true, true));
         assertTrue(isDuplicateKey(t), String.valueOf(t));
         assertUntouched("job", "A");
     }
@@ -90,7 +90,7 @@ public class InMemUpsertDuplicateKeyTest extends MorphiumInMemTestBase {
     public void anIdPinnedBySetOnInsertRaisesDuplicateKey() {
         seed("job", "A");
         Query<Held> unrelated = morphium.createQueryFor(Held.class).f("owner").eq("somebody else");
-        Throwable t = assertThrows(RuntimeException.class, () -> unrelated.findOneAndUpdate(UtilsMap.of("$set", UtilsMap.of("owner", "B"), "$setOnInsert", UtilsMap.of("_id", "job")), true, true));
+        Throwable t = assertThrows(MorphiumDriverException.class, () -> unrelated.findOneAndUpdate(UtilsMap.of("$set", UtilsMap.of("owner", "B"), "$setOnInsert", UtilsMap.of("_id", "job")), true, true));
         assertTrue(isDuplicateKey(t), String.valueOf(t));
         assertUntouched("job", "A");
     }
@@ -98,7 +98,7 @@ public class InMemUpsertDuplicateKeyTest extends MorphiumInMemTestBase {
     @Test
     public void theUpdateCommandPathRaisesDuplicateKeyToo() {
         seed("job", "A");
-        Throwable t = assertThrows(RuntimeException.class, () -> conditional("job", "B").set(UtilsMap.of("owner", "B", "payload", "stolen"), true, false));
+        Throwable t = assertThrows(MorphiumDriverException.class, () -> conditional("job", "B").set(UtilsMap.of("owner", "B", "payload", "stolen"), true, false));
         assertTrue(isDuplicateKey(t), String.valueOf(t));
         assertUntouched("job", "A");
     }

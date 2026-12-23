@@ -26,6 +26,7 @@ Come from 6.2 or older? Do [6.2 to 6.3](migration-v6_2-to-v6_3.md) first.
 | 14 | Java serialization blobs (`_b64data`) are neither written nor read by default, and with the setting on only for classes with `@JavaSerialized`; `class_name` is only accepted for mapped types; PoppyDB members must spell each other as in `rs-seed` | you store objects that are neither `@Entity` nor `@Embedded`, or run a PoppyDB replica set | map the classes and migrate the documents with `SerializedBlobs` **before** the application runs on them; use one seed list on all nodes |
 | 15 | The classes `OpInsert`, `OpUpdate`, `OpDelete`, `OpGetMore`, `OpKillCursors` are removed | your code names these classes or the `WireProtocolMessage.OpCode` constants for them (a tool that reads the wire protocol) | drop that code: no supported server speaks these opcodes |
 | 16 | A read that could not be executed raises: `Query.countAll()` no longer answers 0 for a failed command; the InMemoryDriver refuses a filter the wire encoder refuses | you read 0 from `countAll()`, `getCount()` or a repository `count`/`exists` as "nothing there" during an outage; unit tests put an `Optional`, a `BigInteger` or a POJO into a query | catch `MorphiumDriverException`; convert the value before it goes into the query |
+| 17 | One exception model: `MorphiumException` is the root, a `MorphiumDriverException` is never wrapped into a `RuntimeException`, `CacheSyncVetoException` is unchecked | you catch `RuntimeException` and look at `getCause()` for the driver error; you compare `getClass()` with `RuntimeException.class`; a `catch (RuntimeException ...)` stands before a `catch (CacheSyncVetoException ...)` | catch `MorphiumDriverException` (or `MorphiumException`) directly; reorder or drop the catch blocks the compiler names |
 | 18 | The deprecated top-level setters and getters of `MorphiumConfig` are removed (146 methods, deprecated since 6.3) | your code calls `cfg.setDatabase(...)`, `cfg.addHostToSeed(...)`, `cfg.setDriverName(...)` and the like on the config itself | call the same method on the settings object: `cfg.connectionSettings().setDatabase(...)`. Properties, JSON, Quarkus and Spring configuration are not affected |
 
 ## 1. A rejected write raises
@@ -163,8 +164,8 @@ are now read by the driver: `false` means one attempt, the error goes out at onc
   twice). Reconcile, or make the operation idempotent, before you send it again. A failure while connecting or sending, a step-down rejection, a database that is
   being dropped, a heap-watermark refuse, and a WriteConflict or NoSuchTransaction outside a transaction are retried.
 - **251 outside a transaction** is retried on a fresh connection (poisoned session), inside a transaction it propagates to the transaction layer like 112.
-- **The writer no longer repeats a failed task.** A `MorphiumDriverException` or a `VersionMismatchException` is reported once, everything else is wrapped in a
-  `RuntimeException`; retrying a network error is the driver's job.
+- **The writer no longer repeats a failed task.** Whatever the task raises is reported once and as it is (no `RuntimeException` around it, item 17); retrying a
+  network error is the driver's job.
 - **A write that takes longer on the server than the client's `connectionSettings.maxWaitTime`** (default 2000 ms) ends the same way: the client times out waiting
   for the reply and throws `MorphiumWriteStateUnknownException`; the server may still execute it. That is not a retry, it is the same unknown state as a lost
   connection.
@@ -271,7 +272,7 @@ Most read methods did that in 6.3 already. What changes in 7:
   several statements is refused as a whole.
 
 Every read method, with what it did for a read that could not be executed (6.3 and the 7.0 snapshots before this change) and what it does now. "wrapped" means a
-`RuntimeException` whose cause is the `MorphiumDriverException`; that wrapping is unchanged here and is removed with the exception model of #210.
+`RuntimeException` whose cause is the `MorphiumDriverException`; 7.0 removes that wrapping, see item 17.
 
 | Method | Before | 7.0 | No match |
 |---|---|---|---|
@@ -282,18 +283,18 @@ Every read method, with what it did for a read that could not be executed (6.3 a
 | `Query.findOneAndUpdate(Map)`, one argument | logged, returned `null` (6.3) | raises `MorphiumDriverException` (MOR-129) | `null` |
 | `Query.findOneAndUpdate(Map, boolean, boolean)`, `findOneAndUpdate(Map, FindAndModifyOptions)`, `modify()...findOneAndUpdate(...)` | raised | unchanged: `MorphiumDriverException` | `null` |
 | `Query.get()`, `Query.getById(Object)`, `Morphium.findById(...)` | raised | unchanged: `MorphiumDriverException` | `null` |
-| `Query.asList()`, `Morphium.find(Query)`, `Morphium.readAll(...)`, `Morphium.findByField(...)` | raised, wrapped | unchanged: wrapped | empty list |
-| `Query.asMapList()` | raised, wrapped | unchanged: wrapped | empty list |
+| `Query.asList()`, `Morphium.find(Query)`, `Morphium.readAll(...)`, `Morphium.findByField(...)` | raised, wrapped | raises `MorphiumDriverException` itself (item 17) | empty list |
+| `Query.asMapList()` | raised, wrapped | raises `MorphiumDriverException` itself (item 17) | empty list |
 | `Query.idList()` | raised | unchanged: `MorphiumDriverException` | empty list |
 | `Query.distinct(String)`, `Morphium.distinct(String, Query)` | raised | unchanged: `MorphiumDriverException` | empty list |
-| `Morphium.distinct(String, Class, Collation)`, `Morphium.distinct(String, String, Collation)` | raised, wrapped | unchanged: wrapped | empty list |
-| `Query.asIterable(...)`, `asMapIterable()`, `stream(...)`, `Morphium.iterateAll(...)`: `hasNext()`, `next()`, `nextMap()`, `available()` | raised on the first access, wrapped | unchanged: wrapped | `hasNext()` is `false` |
+| `Morphium.distinct(String, Class, Collation)`, `Morphium.distinct(String, String, Collation)` | raised, wrapped | raises `MorphiumDriverException` itself (item 17) | empty list |
+| `Query.asIterable(...)`, `asMapIterable()`, `stream(...)`, `Morphium.iterateAll(...)`: `hasNext()`, `next()`, `nextMap()`, `available()` | raised on the first access, wrapped | raises `MorphiumDriverException` itself (item 17) | `hasNext()` is `false` |
 | `QueryIterator.ahead(int)`, `back(int)`, `Query.getCursor()` | raised | unchanged: `MorphiumDriverException` | an empty cursor |
 | `Query.complexQuery(...)`, `complexQueryOne(Map, Map)`, `complexQueryOne(Map, Map, int)`, `complexQueryCount(Map)` | raised | unchanged: `MorphiumDriverException` | empty list, `null`, 0 |
 | `Query.textSearch(...)` | raised | unchanged: `MorphiumDriverException` | empty list |
-| `Query.tail(...)` | raised, wrapped ("Error running command") | unchanged: wrapped | returns when the cursor ends |
+| `Query.tail(...)` | raised, wrapped ("Error running command") | raises `MorphiumDriverException` itself (item 17) | returns when the cursor ends |
 | `Query.explain(...)`, `explainCount(...)`, `explainDistinct(...)` | raised | unchanged: `MorphiumDriverException` | the plan |
-| `Morphium.reread(...)` | raised, wrapped | unchanged: wrapped | `null` |
+| `Morphium.reread(...)` | raised, wrapped | raises `MorphiumDriverException` itself (item 17) | `null` |
 | the asynchronous variants `asList(callback)`, `get(callback)`, `getById(id, callback)`, `idList(callback)`, `Morphium.findById(..., callback)` | `onOperationError` | unchanged: `onOperationError` | `onOperationSucceeded` with the empty answer |
 
 On the InMemoryDriver every line of the table answered with its "no match" value when the filter held a value the wire encoder refuses; they raise there now as the table says.
@@ -314,6 +315,63 @@ try {
 **What to do:** catch `MorphiumDriverException` where "the count failed" needs an answer of its own. In the query pass a value the encoder takes: `optional.orElse(null)`,
 `bigInteger.longValue()` or a `Decimal128`, the id instead of the object.
 
+## 17. One exception model: `MorphiumException`, no wrapping, unchecked vetoes
+
+Up to 6.x the exceptions of Morphium had no common type, some read methods hid the driver error inside a `RuntimeException`, and of the two veto exceptions one was checked
+and one was not (#210). In 7.0:
+
+**A common root.** `de.caluga.morphium.MorphiumException extends RuntimeException`. `MorphiumDriverException` (with `MorphiumDriverNetworkException`,
+`MorphiumDriverNoReplyException`, `MorphiumWriteStateUnknownException`, `MorphiumDocumentTooLargeException`, `WriteConcernNotSatisfiedException`, `BulkWriteException`,
+`FunctionNotSupportedException`, `OpMsgChecksumException`), `VersionMismatchException`, `MorphiumAccessVetoException`, `CacheSyncVetoException`, `MessageRejectedException`
+and `SingleCollectionMessaging.MessageTimeoutException`/`SystemShutdownException` extend it. All of them were `RuntimeException`s before (apart from
+`CacheSyncVetoException`, see below) and still are, so `catch (RuntimeException e)` and `catch (Exception e)` catch what they caught. Errors in the arguments of a call stay
+`IllegalArgumentException`, `NullPointerException` and `UnsupportedOperationException`; `CacheEventVetoException` stays a JCache `CacheEntryListenerException`.
+
+**No wrapping.** These methods raised `new RuntimeException(e)` with the real exception as the cause; they raise the exception itself now:
+
+| Method | 6.x | 7.0 |
+|---|---|---|
+| `Query.asList()` and what calls it (`Morphium.find(Query)`, `readAll(...)`, `findByField(...)`) | `RuntimeException`, cause `MorphiumDriverException` | `MorphiumDriverException` |
+| `Query.asMapList()` | `RuntimeException`, cause `MorphiumDriverException` | `MorphiumDriverException` |
+| `QueryIterator` (`asIterable(...)`, `asMapIterable()`, `stream(...)`, `Morphium.iterateAll(...)`): `hasNext()`, `next()`, `nextMap()`, `available()` | `RuntimeException` around everything, also around a `MorphiumAccessVetoException` of a `@PostLoad` method | the exception itself |
+| `Query.tail(...)` | `RuntimeException` "Error running command" | the exception itself |
+| `Morphium.reread(...)` | `RuntimeException` | the exception itself; a checked one (or an `Error`) as the cause of a `MorphiumException` |
+| `Morphium.distinct(String, Class, Collation)`, `distinct(String, String, Collation)` | `RuntimeException` | `MorphiumDriverException` |
+| `Morphium.ensureCapped(...)`, `Morphium.insertList(List, String, callback)`, `MorphiumWriter.remove(List, callback)` without a callback | `RuntimeException` | the exception itself |
+| every synchronous write, for an exception that is neither a `MorphiumDriverException` nor a `VersionMismatchException` (an `IllegalArgumentException` of the mapper, a `MorphiumAccessVetoException` of a storage listener, ...) | `RuntimeException` with that exception as the cause | the exception itself |
+| reading a document that cannot be mapped (`ObjectMapper.deserialize`), a lazy reference that cannot be loaded | `RuntimeException` around the cause | a `RuntimeException` of the mapper or the driver itself; a checked cause inside a `MorphiumException` |
+
+A checked exception that Morphium cannot pass on (reflection, I/O, an interrupt) is the cause of a `MorphiumException` where it was the cause of a bare `RuntimeException`.
+
+```java
+// 6.x
+try {
+    orders = query.asList();
+} catch (RuntimeException e) {
+    if (e.getCause() instanceof MorphiumDriverException mde && mde.isDuplicateKey()) { ... }   // 7.0: e IS the MorphiumDriverException, getCause() is something else
+}
+
+// 7.0
+try {
+    orders = query.asList();
+} catch (MorphiumDriverException e) {
+    ...
+}
+```
+
+**Vetoes are unchecked.** `CacheSyncVetoException` extends `MorphiumException` like `MorphiumAccessVetoException`; it was a checked `Exception`. The `throws` clauses of
+`CacheSyncListener.preClear(Class)` and `MessagingCacheSyncListener.preSendClearMsg(Class, Msg)` (and of `MessagingCacheSynchronizer.firePreSendEvent`,
+`AbstractCacheSynchronizer.firePreClearEvent`) are gone. A listener that declares `throws CacheSyncVetoException` still compiles, and so does a `catch
+(CacheSyncVetoException e)`. What does not compile any more: a `catch (CacheSyncVetoException e)` that stands **behind** a `catch (RuntimeException e)` of the same `try`
+("exception has already been caught"). And a `catch (RuntimeException e)` around your own call of a listener now catches the veto, too.
+
+**Unsupported operations** raise `UnsupportedOperationException` instead of a bare `RuntimeException`: `Statistics.put/putAll/remove`, `loadAll`, `invoke` and `invokeAll` of
+the JCache `CacheImpl`, `$accumulator` in a `$group` on the InMemoryDriver, `SaslAuthCommand.executeAsync()`.
+
+**Find it:** `getCause()` near a call of Morphium, especially `getCause() instanceof MorphiumDriverException`; `e.getClass() == RuntimeException.class` and
+`assertEquals(RuntimeException.class, ...)` or `hasCauseInstanceOf(...)` in tests; `catch (CacheSyncVetoException`.
+**What to do:** catch `MorphiumDriverException` for "the database could not do it", `MorphiumException` for "Morphium could not do it". Code that walks the whole cause
+chain for a `MorphiumDriverException` works unchanged. Nothing changes on the wire or in stored data: no exception is stored or sent as a serialized object.
 ## 18. The deprecated top-level setters and getters of `MorphiumConfig` are removed
 
 `MorphiumConfig` is a holder of eleven settings objects since 6.0 (`connectionSettings()`, `clusterSettings()`, `driverSettings()`, `authSettings()`, `cacheSettings()`,
@@ -553,5 +611,7 @@ a name, and it misses a config held in a variable of another name; the compiler 
 6. On PoppyDB with `--auth`: list the users and assign the roles they need (item 13).
 7. Search for the removed opcode classes if you have code on the wire-protocol level (item 15).
 8. Search for `countAll()`, `getCount(` and repository `count`/`exists` calls whose 0 starts something, and catch the `MorphiumDriverException` there (item 16).
-9. Compile: every removed `MorphiumConfig` setter or getter is a compile error, the table of item 18 names the replacement.
-10. Run the tests on the InMemoryDriver **and** on a real MongoDB; the first run will show the rejected writes and the queries that could not be sent, which were silent before.
+9. Search for `getCause()` behind a `catch (RuntimeException` around Morphium calls and catch `MorphiumDriverException` directly; let the compiler show the
+   `catch (CacheSyncVetoException` blocks that are unreachable now (item 17).
+10. Compile: every removed `MorphiumConfig` setter or getter is a compile error, the table of item 18 names the replacement.
+11. Run the tests on the InMemoryDriver **and** on a real MongoDB; the first run will show the rejected writes and the queries that could not be sent, which were silent before.

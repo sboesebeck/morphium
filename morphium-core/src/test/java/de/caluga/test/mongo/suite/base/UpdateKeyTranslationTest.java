@@ -26,7 +26,6 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
-import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.junit.jupiter.api.Assumptions.assumeFalse;
 
 /**
@@ -401,12 +400,8 @@ public class UpdateKeyTranslationTest extends MultiDriverTestBase {
         try (m) {
             assumeFalse(m.getDriver() instanceof InMemoryDriver, "the InMemoryDriver does not detect path conflicts");
             up(m, "t21", set("tag", "t21", "ownerName", "A"));
-            Throwable t = assertThrows(RuntimeException.class, () -> up(m, "t21", UtilsMap.of("$set", UtilsMap.of("ownerName", "B"), "$inc", UtilsMap.of("owner_name", 1))));
-            boolean server = false;
-            for (Throwable c = t; c != null; c = c.getCause()) {
-                server |= c instanceof MorphiumDriverException;
-            }
-            assertTrue(server, String.valueOf(t));
+            // #210: the driver exception itself, not somewhere in the cause chain of a RuntimeException
+            assertThrows(MorphiumDriverException.class, () -> up(m, "t21", UtilsMap.of("$set", UtilsMap.of("ownerName", "B"), "$inc", UtilsMap.of("owner_name", 1))));
             assertEquals("A", raw(m, "t21").get("owner_name"));
         }
     }

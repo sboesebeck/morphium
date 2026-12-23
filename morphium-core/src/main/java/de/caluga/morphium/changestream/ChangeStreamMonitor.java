@@ -90,7 +90,7 @@ public class ChangeStreamMonitor implements Runnable, ShutdownListener {
             dedicatedConnection = m.getDriver();
         } catch (Exception e) {
             if (!e.getMessage().contains("sleep interrupted")) {
-                throw new RuntimeException(e);
+                throw MorphiumException.unchecked(e);
             }
         }
         listeners = new ConcurrentLinkedDeque<>();

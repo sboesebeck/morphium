@@ -1,5 +1,7 @@
 package de.caluga.morphium.validation;
 
+import de.caluga.morphium.MorphiumException;
+
 import de.caluga.morphium.AnnotationAndReflectionHelper;
 import de.caluga.morphium.Morphium;
 import de.caluga.morphium.MorphiumAccessVetoException;
@@ -121,7 +123,7 @@ public class JavaxValidationStorageListener extends MorphiumStorageAdapter<Objec
                     }
 
                 } catch (IllegalAccessException e) {
-                    throw new RuntimeException(e);
+                    throw new MorphiumException(e);
                 }
             }
         }

@@ -520,7 +520,7 @@ public class BufferedMorphiumWriterImpl implements MorphiumWriter, ShutdownListe
                 try {
                     setIdIfNull(o);
                 } catch (IllegalAccessException e) {
-                    throw new RuntimeException(e);
+                    throw new MorphiumException(e);
                 }
 
                 marshalled.add(Doc.of(morphium.getMapper().serialize(o)));
@@ -559,7 +559,7 @@ public class BufferedMorphiumWriterImpl implements MorphiumWriter, ShutdownListe
                 try {
                     setIdIfNull(o);
                 } catch (IllegalAccessException e) {
-                    throw new RuntimeException(e);
+                    throw new MorphiumException(e);
                 }
 
                 objToInsert.add(Doc.of(morphium.getMapper().serialize(o)));
@@ -670,7 +670,7 @@ public class BufferedMorphiumWriterImpl implements MorphiumWriter, ShutdownListe
                     try {
                         setIdIfNull(entry.getKey());
                     } catch (IllegalAccessException e) {
-                        throw new RuntimeException(e);
+                        throw new MorphiumException(e);
                     }
 
                     toInsert.add(Doc.of(morphium.getMapper().serialize(entry.getKey())));

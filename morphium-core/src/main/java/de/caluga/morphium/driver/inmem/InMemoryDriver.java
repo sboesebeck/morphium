@@ -1,5 +1,7 @@
 package de.caluga.morphium.driver.inmem;
 
+import de.caluga.morphium.MorphiumException;
+
 import de.caluga.morphium.AnnotationAndReflectionHelper;
 import java.io.BufferedInputStream;
 import java.io.BufferedReader;
@@ -2284,7 +2286,7 @@ public class InMemoryDriver implements MorphiumDriver, MongoConnection {
                     // handlers for subclassed drivers, getDeclaredMethod ignores inheritance
                     return InMemoryDriver.class.getDeclaredMethod("runCommand", cls);
                 } catch (NoSuchMethodException e) {
-                    throw new RuntimeException(e);
+                    throw new MorphiumException(e);
                 }
             });
 
@@ -2295,7 +2297,7 @@ public class InMemoryDriver implements MorphiumDriver, MongoConnection {
                 return (Integer) o;
             }
         } catch (IllegalAccessException e) {
-            throw new RuntimeException(e);
+            throw new MorphiumException(e);
         } catch (InvocationTargetException e) {
             Throwable t = e.getTargetException();
             if (t instanceof MorphiumDriverException) {
@@ -2304,7 +2306,7 @@ public class InMemoryDriver implements MorphiumDriver, MongoConnection {
             if (t instanceof RuntimeException) {
                 throw (RuntimeException) t;
             }
-            throw new RuntimeException(t);
+            throw new MorphiumException(t);
         }
 
         return 0;
@@ -4655,7 +4657,7 @@ public class InMemoryDriver implements MorphiumDriver, MongoConnection {
         } catch (RuntimeException e) {
             throw e;
         } catch (Exception e) {
-            throw new RuntimeException(e);
+            throw new MorphiumException(e);
         }
     }
 
