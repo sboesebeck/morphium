@@ -804,6 +804,19 @@ public class User {
 
 ### Common Exceptions
 
+**MorphiumException** (since 7.0) is the unchecked root of every error Morphium raises: `MorphiumDriverException` and its subclasses, `VersionMismatchException`,
+`MorphiumAccessVetoException`, `CacheSyncVetoException`, `MessageRejectedException`. Morphium does not wrap one of them into a `RuntimeException`: catch the type you
+mean, around any read or write method.
+```java
+try {
+    List<User> users = query.asList();
+} catch (MorphiumDriverException e) {
+    // the database could not answer (connection, timeout, a refused command)
+} catch (MorphiumException e) {
+    // any other error from Morphium
+}
+```
+
 **MorphiumDriverException:**
 ```java
 // Thrown for driver-level issues
