@@ -2846,11 +2846,7 @@ public class MorphiumWriterImpl implements MorphiumWriter, ShutdownListener {
                     }
                 } catch (RuntimeException e) {
                     if (callback == null) {
-                        if (e instanceof RuntimeException) {
-                            throw (RuntimeException) e;
-                        }
-
-                        throw new RuntimeException(e);
+                        throw e;
                     }
 
                     callback.onOperationError(AsyncOperationType.PUSH, query, System.currentTimeMillis() - start, e.getMessage(), e, null, field, value, upsert, multiple);
@@ -3097,11 +3093,7 @@ public class MorphiumWriterImpl implements MorphiumWriter, ShutdownListener {
                     }
                 } catch (RuntimeException e) {
                     if (callback == null) {
-                        if (e instanceof RuntimeException) {
-                            throw (RuntimeException) e;
-                        }
-
-                        throw new RuntimeException(e);
+                        throw e;
                     }
 
                     callback.onOperationError(type.equals(MorphiumStorageListener.UpdateTypes.PULL) ? AsyncOperationType.PULL : AsyncOperationType.PUSH, query, System.currentTimeMillis() - start,
