@@ -36,7 +36,7 @@ command, logged it and returned `null`, so a refused update (`$inc` on a text fi
 exception instead.
 
 - `getMongoCode()` is the code of the first error, `isDuplicateKey()` tells the common case, `getWriteErrors()` has all of them.
-- A write that was applied but missed the write concern throws `WriteConcernNotSatisfiedException`. A bulk context throws one `BulkWriteException`
+- A write that was applied but missed the write concern throws `WriteConcernNotSatisfiedException` (`getMongoCode()`, `getWriteResult()` with the applied reply); this now covers `insert`, `store`, `storeMap`, `findOneAndUpdate` and the update/delete paths alike, and increments the driver's `WRITE_CONCERN_ERRORS` counter even if the exception is swallowed. Do not blindly retry a non-idempotent write after it. A bulk context throws one `BulkWriteException`
   (`getPartialResult()`, `getFailures()`). Documents that an ordered multi update changed before the error are **not rolled back**.
 - A unique index violation on `store()` of a **versioned** entity used to be a `VersionMismatchException`. It is the `MorphiumDriverException` now:
 

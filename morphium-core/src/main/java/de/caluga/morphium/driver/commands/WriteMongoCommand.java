@@ -11,6 +11,7 @@ import de.caluga.morphium.driver.retry.OpKind;
 import de.caluga.morphium.driver.retry.RetryPolicy;
 import de.caluga.morphium.driver.MorphiumDriverNetworkException;
 import de.caluga.morphium.driver.MorphiumDriver;
+import de.caluga.morphium.driver.MorphiumDriver.DriverStatsKey;
 import de.caluga.morphium.driver.wire.MongoConnection;
 
 import java.util.List;
@@ -23,6 +24,15 @@ public abstract class WriteMongoCommand<T extends MongoCommand> extends MongoCom
     private Boolean bypassDocumentValidation;
     @Transient
     private boolean retryNetworkErrors = true;
+    /**
+     * Whether a rejected reply ({@code writeErrors} / {@code writeConcernError}) is thrown from
+     * {@link #execute()} (default, GitHub #408). Callers that must inspect and normalise the
+     * reply themselves - the writer and query paths with their cache/event ordering and the
+     * per-query {@code raiseOnWriteErrors(false)} override, or a bulk context that collects
+     * the failures into one exception - switch this off.
+     */
+    @Transient
+    private boolean raiseOnWriteErrors = true;
 
     public WriteMongoCommand(MongoConnection d) {
         super(d);
@@ -40,6 +50,16 @@ public abstract class WriteMongoCommand<T extends MongoCommand> extends MongoCom
     @SuppressWarnings("unchecked")
     public T setWriteConcern(Map<String, Object> writeConcern) {
         this.writeConcern = writeConcern;
+        return (T) this;
+    }
+
+    public boolean isRaiseOnWriteErrors() {
+        return raiseOnWriteErrors;
+    }
+
+    @SuppressWarnings("unchecked")
+    public T setRaiseOnWriteErrors(boolean raiseOnWriteErrors) {
+        this.raiseOnWriteErrors = raiseOnWriteErrors;
         return (T) this;
     }
 
@@ -86,11 +106,40 @@ public abstract class WriteMongoCommand<T extends MongoCommand> extends MongoCom
             List<List<Map<String, Object>>> chunks = WriteBatchSplitter.split(statements, budget, maxCount);
 
             if (chunks != null) {
-                return executeChunked(statements, chunks);
+                return checkReply(executeChunked(statements, chunks));
             }
         }
 
-        return executeSingleMessage();
+        return checkReply(executeSingleMessage());
+    }
+
+    /**
+     * One place where a write reply becomes an exception (GitHub #408): {@link WriteReplyErrors}
+     * turns {@code writeErrors} / {@code writeConcernError} into the exception, the driver's
+     * {@link DriverStatsKey#WRITE_CONCERN_ERRORS} counter sees every missed write concern even
+     * when raising is switched off for the caller, and the exception is only thrown when
+     * {@link #isRaiseOnWriteErrors()} is on.
+     */
+    protected Map<String, Object> checkReply(Map<String, Object> result) throws MorphiumDriverException {
+        if (result == null) {
+            return null;
+        }
+
+        MorphiumDriverException rejection = WriteReplyErrors.rejectionOf(getDb(), getColl(), result);
+
+        if (rejection instanceof de.caluga.morphium.driver.WriteConcernNotSatisfiedException) {
+            MorphiumDriver driver = getConnection() != null ? getConnection().getDriver() : null;
+
+            if (driver != null) {
+                driver.incrementDriverStat(DriverStatsKey.WRITE_CONCERN_ERRORS);
+            }
+        }
+
+        if (rejection != null && raiseOnWriteErrors) {
+            throw rejection;
+        }
+
+        return result;
     }
 
     /**

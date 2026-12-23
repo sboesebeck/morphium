@@ -14013,6 +14013,11 @@ public class InMemoryDriver implements MorphiumDriver, MongoConnection {
     }
 
     @Override
+    public void incrementDriverStat(DriverStatsKey key) {
+        stats.get(key).incrementAndGet();
+    }
+
+    @Override
     public Map<DriverStatsKey, Double> getDriverStats() {
         Map<DriverStatsKey, Double> ret = new HashMap<>();
 

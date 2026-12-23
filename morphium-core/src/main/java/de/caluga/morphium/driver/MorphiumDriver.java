@@ -413,6 +413,11 @@ public interface MorphiumDriver extends Closeable {
     BulkRequestContext createBulkContext(Morphium m, String db, String collection, boolean ordered, WriteConcern wc);
 
     Map<DriverStatsKey, Double> getDriverStats();
+
+    /** Increments one driver statistic counter; drivers without a counter map ignore it. */
+    default void incrementDriverStat(DriverStatsKey key) {
+    }
+
     void setLocalThreshold(int threshold);
     int getLocalThreshold();
 
@@ -420,6 +425,7 @@ public interface MorphiumDriver extends Closeable {
     enum DriverStatsKey {
         CONNECTIONS_OPENED, CONNECTIONS_CLOSED, CONNECTIONS_BORROWED, CONNECTIONS_RELEASED, CONNECTIONS_IN_POOL,
         ERRORS, FAILOVERS,
+        WRITE_CONCERN_ERRORS,
         MSG_SENT, REPLY_PROCESSED, REPLY_IN_MEM, REPLY_RECEIVED,
         THREADS_CREATED, CONNECTIONS_IN_USE,
         THREADS_WAITING_FOR_CONNECTION,

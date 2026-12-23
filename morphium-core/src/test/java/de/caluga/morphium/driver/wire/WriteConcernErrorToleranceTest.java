@@ -1,6 +1,7 @@
 package de.caluga.morphium.driver.wire;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 import java.io.InputStream;
 import java.io.OutputStream;
@@ -20,6 +21,8 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
 
 import de.caluga.morphium.driver.Doc;
+import de.caluga.morphium.driver.MorphiumDriver;
+import de.caluga.morphium.driver.WriteConcernNotSatisfiedException;
 import de.caluga.morphium.driver.commands.InsertMongoCommand;
 import de.caluga.morphium.driver.wireprotocol.OpCompressed;
 import de.caluga.morphium.driver.wireprotocol.OpMsg;
@@ -35,7 +38,9 @@ import de.caluga.morphium.driver.wireprotocol.WireProtocolMessage;
  *
  * <p>Stub node over the real wire protocol (pattern of
  * {@code ReadCommandStepDownStubServerTest}): it counts the inserts that reach it, so "no
- * re-send" is measured, not assumed.
+ * re-send" is measured, not assumed. GitHub #408: the command raises
+ * {@link WriteConcernNotSatisfiedException} carrying the applied write result, and the
+ * driver's {@link MorphiumDriver.DriverStatsKey#WRITE_CONCERN_ERRORS} counter moves.
  */
 @Tag("core")
 public class WriteConcernErrorToleranceTest {
@@ -83,29 +88,45 @@ public class WriteConcernErrorToleranceTest {
 
     @Test
     @Timeout(30)
+    @SuppressWarnings("unchecked")
     public void aSteppedDownWriteConcernIsHandedUpOnceAndNeverReSent() throws Exception {
         start(189);
 
-        Map<String, Object> result = insert("stepped-down");
+        WriteConcernNotSatisfiedException thrown = org.junit.jupiter.api.Assertions.assertThrows(
+                WriteConcernNotSatisfiedException.class, () -> insert("stepped-down"));
 
-        assertThat(result).as("the insert itself succeeded - ok:1 and a writeConcernError").isNotNull();
+        assertThat(thrown.getMongoCode()).isEqualTo(189);
+        assertThat(thrown.getWriteResult()).as("the applied write result travels on the exception (GitHub #408)")
+                .isNotNull();
+        Map<String, Object> result = thrown.getWriteResult();
+        assertThat(result.get("ok")).isEqualTo(1.0);
         assertThat(result.get("writeConcernError")).as("code 189 must reach the caller").isNotNull();
         assertThat(((Map<String, Object>) result.get("writeConcernError")).get("code"))
                 .isEqualTo(189);
         assertThat(node.inserts.get()).as("a write concern error must not be re-sent").isEqualTo(1);
+        assertThat(driver.getDriverStats().get(MorphiumDriver.DriverStatsKey.WRITE_CONCERN_ERRORS))
+                .as("the write concern failure is counted in the driver stats")
+                .isEqualTo(1.0);
     }
 
     @Test
     @Timeout(30)
+    @SuppressWarnings("unchecked")
     public void aWriteConcernTimeoutIsHandledTheSameWay() throws Exception {
         start(64);
 
-        Map<String, Object> result = insert("timed-out");
+        WriteConcernNotSatisfiedException thrown = org.junit.jupiter.api.Assertions.assertThrows(
+                WriteConcernNotSatisfiedException.class, () -> insert("timed-out"));
 
-        assertThat(result.get("writeConcernError")).as("code 64 must reach the caller").isNotNull();
-        assertThat(((Map<String, Object>) result.get("writeConcernError")).get("code"))
+        assertThat(thrown.getMongoCode()).isEqualTo(64);
+        assertThat(thrown.getWriteResult().get("writeConcernError"))
+                .as("code 64 must reach the caller")
+                .isNotNull();
+        assertThat(((Map<String, Object>) thrown.getWriteResult().get("writeConcernError")).get("code"))
                 .isEqualTo(64);
         assertThat(node.inserts.get()).as("a write concern error must not be re-sent").isEqualTo(1);
+        assertThat(driver.getDriverStats().get(MorphiumDriver.DriverStatsKey.WRITE_CONCERN_ERRORS))
+                .isEqualTo(1.0);
     }
 
     /** Speaks just enough OP_MSG for a PooledDriver: hello for handshake/heartbeat, one insert. */

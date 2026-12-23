@@ -192,20 +192,6 @@ public class FindAndModifyMongoCommand extends WriteMongoCommand<FindAndModifyMo
      * {@link #execute()}.
      */
     public Map<String, Object> executeReply() throws MorphiumDriverException {
-        var writeResult = super.execute();
-        if (writeResult.containsKey("writeErrors")) {
-            @SuppressWarnings("unchecked")
-            List<Map<String, Object>> writeErrors = (List<Map<String, Object>>) writeResult.get("writeErrors");
-            int success = writeResult.get("n") instanceof Number n ? n.intValue() : 0;
-            StringBuilder msg = new StringBuilder();
-            msg.append("Failed to write: ").append(writeErrors.size()).append(" - succeeded: ").append(success);
-            for (Map<String, Object> err : writeErrors) {
-                msg.append("\n----> ").append(err.get("code")).append(":").append(err.get("errmsg"));
-            }
-            var ex = new MorphiumDriverException(msg.toString());
-            ex.setWriteErrors(writeErrors);
-            throw ex;
-        }
-        return writeResult;
+        return super.execute();
     }
 }

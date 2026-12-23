@@ -445,20 +445,20 @@ class WriteMongoCommandRetryTest {
     }
 
     /**
-     * writeErrors-shaped refuse beyond maxAttempts: the last answer is returned as the
-     * server sent it, so the command-level writeErrors handling (InsertMongoCommand)
-     * surfaces the full heap to the caller.
+     * writeErrors-shaped refuse beyond maxAttempts: the command surfaces the final refusal as
+     * the exception of WriteReplyErrors (GitHub #408) with the full heap information attached.
      */
     @Test
-    void error146_asWriteErrorResult_exceedsMaxAttempts_returnsRefusal() throws MorphiumDriverException {
+    void error146_asWriteErrorResult_exceedsMaxAttempts_throwsRefusal() {
         int failTimes = 6;
         FastDriverMock drv = new FastDriverMock(0, null);
         Error146Connection con = new Error146Connection(failTimes, Shape146.WRITE_ERROR_RESULT, drv);
 
-        Map<String, Object> result = command146(con).execute();
+        MorphiumDriverException thrown = assertThrows(MorphiumDriverException.class, command146(con)::execute);
 
-        List<?> writeErrors = (List<?>) result.get("writeErrors");
+        List<?> writeErrors = thrown.getWriteErrors();
         assertNotNull(writeErrors);
+        assertEquals(146, ((Number) thrown.getMongoCode()).intValue());
         assertEquals(146, ((Number) ((Map<?, ?>) writeErrors.get(0)).get("code")).intValue());
         assertEquals(failTimes, con.getReadCallCount(), "5 retries + the final refusal, then give up");
     }
@@ -514,7 +514,7 @@ class WriteMongoCommandRetryTest {
      * be returned untouched, not re-sent.
      */
     @Test
-    void writeErrors_notAllCode146_areNotRetried() throws MorphiumDriverException {
+    void writeErrors_notAllCode146_areNotRetried() {
         AtomicInteger reads = new AtomicInteger();
         ConnectionMock con = new ConnectionMock() {
             private final MorphiumDriver drv = new FastDriverMock(0, this);
@@ -541,9 +541,11 @@ class WriteMongoCommandRetryTest {
             }
         };
 
-        Map<String, Object> result = new TestWriteCommand(con).setDb("test_db").setColl("test_coll").execute();
+        MorphiumDriverException thrown = assertThrows(MorphiumDriverException.class,
+                () -> new TestWriteCommand(con).setDb("test_db").setColl("test_coll").execute());
 
-        assertEquals(2, ((List<?>) result.get("writeErrors")).size(), "answer must be returned as sent");
+        assertEquals(2, thrown.getWriteErrors().size(), "answer must be returned as sent");
+        assertEquals(11000, ((Number) thrown.getMongoCode()).intValue(), "code of the first write error");
         assertEquals(1, reads.get(), "a mixed writeErrors answer must not be retried");
     }
 }

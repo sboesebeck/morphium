@@ -58,6 +58,11 @@ public class WriteReplyErrorsTest {
         assertTrue(e.getMessage().contains("WAS APPLIED"), e.getMessage());
         assertTrue(e.getMessage().contains("waiting for replication timed out"), e.getMessage());
         assertTrue(e.getMessage().contains("matched=1") && e.getMessage().contains("modified=1"), e.getMessage());
+        assertTrue(((WriteConcernNotSatisfiedException) e).getWriteResult() != null,
+                "the applied write result is attached to the exception (GitHub #408)");
+        @SuppressWarnings("unchecked")
+        Map<String, Object> wce = (Map<String, Object>) ((WriteConcernNotSatisfiedException) e).getWriteResult().get("writeConcernError");
+        assertEquals(64, ((Number) wce.get("code")).intValue());
     }
 
     @Test

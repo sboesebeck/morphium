@@ -2733,7 +2733,7 @@ public class PooledDriver extends DriverBase {
                                     InsertMongoCommand settings = null;
                                     try {
                                         con = getPrimaryConnection(wc);
-                                        settings = new InsertMongoCommand(con);
+                                        settings = new InsertMongoCommand(con).setRaiseOnWriteErrors(false);
                                         settings.setRetryNetworkErrors(false);
                                         settings.setDb(db).setColl(collection).setComment("Bulk insert")
                                                 .setDocuments(insert.getToInsert())
@@ -2757,7 +2757,7 @@ public class PooledDriver extends DriverBase {
                                     UpdateMongoCommand upCmd = null;
                                     try {
                                         con = getPrimaryConnection(wc);
-                                        upCmd = new UpdateMongoCommand(con);
+                                        upCmd = new UpdateMongoCommand(con).setRaiseOnWriteErrors(false);
                                         upCmd.setRetryNetworkErrors(false);
                                         upCmd.setColl(collection).setDb(db).setUpdates(Arrays.asList(Doc.of("q", update.getQuery(), "u",
                                                 update.getCmd(), "upsert", update.isUpsert(), "multi", update.isMultiple())))
@@ -2793,7 +2793,7 @@ public class PooledDriver extends DriverBase {
                                     DeleteMongoCommand del = null;
                                     try {
                                         con = getPrimaryConnection(wc);
-                                        del = new DeleteMongoCommand(con);
+                                        del = new DeleteMongoCommand(con).setRaiseOnWriteErrors(false);
                                         del.setRetryNetworkErrors(false);
                                         del.setColl(collection).setDb(db).setDeletes(
                                                            Arrays.asList(Doc.of("q", delete.getQuery(), "limit", delete.isMultiple() ? 0 : 1)))
@@ -2864,6 +2864,13 @@ public class PooledDriver extends DriverBase {
                 return del;
             }
         };
+    }
+
+    @Override
+    public void incrementDriverStat(DriverStatsKey key) {
+        if (stats.containsKey(key)) {
+            stats.get(key).incrementAndGet();
+        }
     }
 
     @Override

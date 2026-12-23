@@ -14,6 +14,7 @@ import de.caluga.morphium.driver.Doc;
 import de.caluga.morphium.driver.MorphiumDriverException;
 import de.caluga.morphium.driver.MorphiumDriverNetworkException;
 import de.caluga.morphium.driver.MorphiumDriverNoReplyException;
+import de.caluga.morphium.driver.WriteConcernNotSatisfiedException;
 import de.caluga.morphium.driver.retry.ErrorCategory;
 import de.caluga.morphium.driver.retry.ErrorClassification;
 import de.caluga.morphium.driver.retry.ErrorClassifier;
@@ -124,6 +125,19 @@ public class ErrorClassifierTest {
                 ErrorClassifier.classify(new MorphiumDriverException("Error: 215 - being dropped"), null, null, false).category());
         assertEquals(ErrorCategory.REJECTED_TRANSIENT,
                 classify(code(146, "heap occupancy above watermark"), FailurePhase.POST_REPLY, false).category());
+    }
+
+    @Test
+    public void aMissedWriteConcernIsNeverRetriedEvenWithAStepDownCodeOrLabel() {
+        // #408: the write WAS applied - retrying it in the driver would apply it twice
+        WriteConcernNotSatisfiedException wc = new WriteConcernNotSatisfiedException("applied, concern not met");
+        wc.setMongoCode(189);
+        wc.setErrorLabels(List.of("TransientTransactionError", "RetryableWriteError"));
+        ErrorClassification cls = classify(wc, FailurePhase.POST_REPLY, false);
+        assertEquals(ErrorCategory.FATAL, cls.category());
+        assertFalse(cls.retryable(OpKind.READ));
+        assertFalse(cls.retryable(OpKind.WRITE));
+        assertFalse(cls.retryable(OpKind.ADMIN));
     }
 
     @Test

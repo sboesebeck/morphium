@@ -609,7 +609,7 @@ public class MorphiumWriterImpl implements MorphiumWriter, ShutdownListener {
                                             "$set", serialized,
                                             "$inc", Doc.of(mongoVersionField, 1L));
 
-                                        UpdateMongoCommand upd = new UpdateMongoCommand(con)
+                                        UpdateMongoCommand upd = new UpdateMongoCommand(con).setRaiseOnWriteErrors(false)
                                             .setDb(morphium.getConfig().connectionSettings().getDatabase())
                                             .setColl(coll);
                                         if (wc != null) {
@@ -666,7 +666,7 @@ public class MorphiumWriterImpl implements MorphiumWriter, ShutdownListener {
                             try {
                                 con = morphium.getDriver().getPrimaryConnection(wc);
                                 while (!lst.isEmpty()) {
-                                    settings = new StoreMongoCommand(con).setDb(morphium.getConfig().connectionSettings().getDatabase()).setColl(coll);
+                                    settings = new StoreMongoCommand(con).setRaiseOnWriteErrors(false).setDb(morphium.getConfig().connectionSettings().getDatabase()).setColl(coll);
 
                                     if (lst.size() > morphium.getConfig().getCursorBatchSize()) {
                                         settings.setDocuments(lst.subList(0, morphium.getConfig().getCursorBatchSize()));
@@ -952,7 +952,7 @@ public class MorphiumWriterImpl implements MorphiumWriter, ShutdownListener {
                 UpdateMongoCommand upd = null;
                 try {
                     con = morphium.getDriver().getPrimaryConnection(wc);
-                    upd = new UpdateMongoCommand(con)
+                    upd = new UpdateMongoCommand(con).setRaiseOnWriteErrors(false)
                         .setDb(morphium.getConfig().connectionSettings().getDatabase())
                         .setColl(coll);
                     upd.addUpdate(filter, update, null, false, false, null, null, null);
@@ -1015,7 +1015,7 @@ public class MorphiumWriterImpl implements MorphiumWriter, ShutdownListener {
             try {
                 con = morphium.getDriver().getPrimaryConnection(wc);
                 while (!batch.isEmpty()) {
-                    settings = new StoreMongoCommand(con).setDb(morphium.getConfig().connectionSettings().getDatabase()).setColl(coll);
+                    settings = new StoreMongoCommand(con).setRaiseOnWriteErrors(false).setDb(morphium.getConfig().connectionSettings().getDatabase()).setColl(coll);
                     int batchSize = Math.min(batch.size(), morphium.getConfig().getCursorBatchSize());
                     settings.setDocuments(batch.subList(0, batchSize));
                     batch = batchSize == batch.size() ? new ArrayList<>() : batch.subList(batchSize, batch.size());
@@ -1529,7 +1529,7 @@ public class MorphiumWriterImpl implements MorphiumWriter, ShutdownListener {
 
                     try {
                         con = morphium.getDriver().getPrimaryConnection(wc);
-                        up = new UpdateMongoCommand(con).setDb(getDbName()).setColl(collectionName)
+                        up = new UpdateMongoCommand(con).setRaiseOnWriteErrors(false).setDb(getDbName()).setColl(collectionName)
                         .setUpdates(Arrays.asList(Doc.of("q", Doc.of(find), "u", Doc.of(update), "multi", false, "upsert", false)));
 
                         if (wc != null) {
@@ -1655,7 +1655,7 @@ public class MorphiumWriterImpl implements MorphiumWriter, ShutdownListener {
             con = morphium.getDriver().getPrimaryConnection(wc);
             String collectionName = q.getCollectionName();
             var limit = q.getLimit();
-            settings = new DeleteMongoCommand(con).setColl(collectionName).setDb(getDbName())
+            settings = new DeleteMongoCommand(con).setRaiseOnWriteErrors(false).setColl(collectionName).setDb(getDbName())
             .setDeletes(Arrays.asList(Doc.of("q", q.toQueryObject(), "limit", limit).addIfNotNull("collation", q.getCollation() == null ? null : q.getCollation().toQueryObject())));
             return settings.explain(verbosity);
         } finally {
@@ -1707,7 +1707,7 @@ public class MorphiumWriterImpl implements MorphiumWriter, ShutdownListener {
                         limit = q.getLimit();
                     }
 
-                    settings = new DeleteMongoCommand(con).setColl(collectionName).setDb(getDbName())
+                    settings = new DeleteMongoCommand(con).setRaiseOnWriteErrors(false).setColl(collectionName).setDb(getDbName())
                     .setDeletes(Arrays.asList(Doc.of("q", q.toQueryObject(), "limit", limit).addIfNotNull("collation", q.getCollation() == null ? null : q.getCollation().toQueryObject())));
 
                     if (wc != null) {
@@ -1773,7 +1773,7 @@ public class MorphiumWriterImpl implements MorphiumWriter, ShutdownListener {
             }
 
             con = morphium.getDriver().getPrimaryConnection(wc);
-            settings = new DeleteMongoCommand(con).setDb(getDbName()).setColl(collection).setDeletes(Arrays.asList(Doc.of("q", db, "limit", 1)));
+            settings = new DeleteMongoCommand(con).setRaiseOnWriteErrors(false).setDb(getDbName()).setColl(collection).setDeletes(Arrays.asList(Doc.of("q", db, "limit", 1)));
 
             if (wc != null) {
                 settings.setWriteConcern(wc.asMap());
@@ -1810,7 +1810,7 @@ public class MorphiumWriterImpl implements MorphiumWriter, ShutdownListener {
 
                 try {
                     con = morphium.getDriver().getPrimaryConnection(wc);
-                    settings = new DeleteMongoCommand(con).setDb(getDbName()).setDeletes(Arrays.asList(Doc.of("q", db, "limit", 1)));
+                    settings = new DeleteMongoCommand(con).setRaiseOnWriteErrors(false).setDb(getDbName()).setDeletes(Arrays.asList(Doc.of("q", db, "limit", 1)));
 
                     if (collection == null) {
                         settings.setColl(morphium.getMapper().getCollectionName(o.getClass()));
@@ -1919,7 +1919,7 @@ public class MorphiumWriterImpl implements MorphiumWriter, ShutdownListener {
                     // Entity.class);
                     con = morphium.getDriver().getPrimaryConnection(wc);
                     handleLastChange(cls, update);
-                    settings = new UpdateMongoCommand(con).setColl(coll).setDb(getDbName()).addUpdate(Doc.of(query), Doc.of(update), null, false, false, null, null, null);
+                    settings = new UpdateMongoCommand(con).setRaiseOnWriteErrors(false).setColl(coll).setDb(getDbName()).addUpdate(Doc.of(query), Doc.of(update), null, false, false, null, null, null);
 
                     if (wc != null) {
                         settings.setWriteConcern(wc.asMap());
@@ -2107,7 +2107,7 @@ public class MorphiumWriterImpl implements MorphiumWriter, ShutdownListener {
                     // }
                     WriteConcern wc = morphium.getWriteConcernForClass(cls);
                     con = morphium.getDriver().getPrimaryConnection(wc);
-                    settings = new UpdateMongoCommand(con)
+                    settings = new UpdateMongoCommand(con).setRaiseOnWriteErrors(false)
                     .setDb(getDbName())
                     .setColl(coll)
                     .setWriteConcern(wc != null ? wc.asMap() : null);
@@ -2252,7 +2252,7 @@ public class MorphiumWriterImpl implements MorphiumWriter, ShutdownListener {
                     WriteConcern wc = morphium.getWriteConcernForClass(cls);
                     settings = null;
                     con = morphium.getDriver().getPrimaryConnection(wc);
-                    settings = new UpdateMongoCommand(con)
+                    settings = new UpdateMongoCommand(con).setRaiseOnWriteErrors(false)
                     .setDb(getDbName())
                     .setColl(coll)
                     .setWriteConcern(wc != null ? wc.asMap() : null);
@@ -2507,7 +2507,7 @@ public class MorphiumWriterImpl implements MorphiumWriter, ShutdownListener {
                     // coll, callback);
                     // }
                     con = morphium.getDriver().getPrimaryConnection(wc);
-                    settings = new UpdateMongoCommand(con).setDb(getDbName()).setColl(coll).setWriteConcern(wc != null ? wc.asMap() : null);
+                    settings = new UpdateMongoCommand(con).setRaiseOnWriteErrors(false).setDb(getDbName()).setColl(coll).setWriteConcern(wc != null ? wc.asMap() : null);
 
                     MorphiumDriverException rejection = null;
 
@@ -2619,7 +2619,7 @@ public class MorphiumWriterImpl implements MorphiumWriter, ShutdownListener {
 
                 try {
                     con = morphium.getDriver().getPrimaryConnection(wc);
-                    settings = new UpdateMongoCommand(con).setDb(getDbName()).setColl(coll);
+                    settings = new UpdateMongoCommand(con).setRaiseOnWriteErrors(false).setDb(getDbName()).setColl(coll);
 
                     if (wc != null) {
                         settings.setWriteConcern(wc.asMap());
@@ -2913,7 +2913,7 @@ public class MorphiumWriterImpl implements MorphiumWriter, ShutdownListener {
         try {
             checkIndexAndCaps(cls, coll, null);
             con = morphium.getDriver().getPrimaryConnection(wc);
-            settings = new UpdateMongoCommand(con).setColl(coll).setDb(getDbName()).setWriteConcern(wc != null ? wc.asMap() : null);
+            settings = new UpdateMongoCommand(con).setRaiseOnWriteErrors(false).setColl(coll).setDb(getDbName()).setWriteConcern(wc != null ? wc.asMap() : null);
             settings.addUpdate(Doc.of(qobj), Doc.of(update), null, upsert, multiple, collation, arrayFilters, null);
             var r = settings.execute();
             settings.releaseConnection();
@@ -3034,7 +3034,7 @@ public class MorphiumWriterImpl implements MorphiumWriter, ShutdownListener {
                         }
 
                         con = morphium.getDriver().getPrimaryConnection(wc);
-                        settings = new UpdateMongoCommand(con).setColl(coll).setDb(getDbName());
+                        settings = new UpdateMongoCommand(con).setRaiseOnWriteErrors(false).setColl(coll).setDb(getDbName());
 
                         if (wc != null) {
                             settings.setWriteConcern(wc.asMap());
@@ -3316,7 +3316,7 @@ public class MorphiumWriterImpl implements MorphiumWriter, ShutdownListener {
             try {
                 checkIndexAndCaps(cls, coll, callback);
                 con = morphium.getDriver().getPrimaryConnection(null);
-                settings = new UpdateMongoCommand(con).setColl(coll).setDb(getDbName()).addUpdate(Doc.of(query), Doc.of(update), null, false, false, null, null, null);
+                settings = new UpdateMongoCommand(con).setRaiseOnWriteErrors(false).setColl(coll).setDb(getDbName()).addUpdate(Doc.of(query), Doc.of(update), null, false, false, null, null, null);
 
                 if (wc != null) {
                     settings.setWriteConcern(wc.asMap());

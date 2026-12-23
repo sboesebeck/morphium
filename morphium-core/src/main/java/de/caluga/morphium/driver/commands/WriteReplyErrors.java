@@ -53,6 +53,7 @@ public final class WriteReplyErrors {
             e.setMongoCode(wce.get("code"));
             e.setCollection(collection);
             e.setDb(db);
+            e.setWriteResult(reply);
             return e;
         }
 

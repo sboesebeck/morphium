@@ -87,23 +87,6 @@ public class InsertMongoCommand extends WriteMongoCommand<InsertMongoCommand> {
         if (writeResult == null) {
             throw new MorphiumDriverException("Write failed: no result returned by driver");
         }
-        if (writeResult.containsKey("writeErrors")) {
-            int failedWrites = ((List<?>) writeResult.get("writeErrors")).size();
-            int success = (int) writeResult.get("n");
-            StringBuilder msg = new StringBuilder();
-            msg.append("Failed to write: " + failedWrites + " - succeeded: " + success);
-            @SuppressWarnings("unchecked")
-            List<Map<String, Object>> writeErrors = (List<Map<String, Object>>) writeResult.get("writeErrors");
-            for (Map<String, Object> err : writeErrors) {
-                msg.append("\n----> ");
-                msg.append(err.get("code"));
-                msg.append(":");
-                msg.append(err.get("errmsg"));
-            }
-            var ex = new MorphiumDriverException(msg.toString());
-            ex.setWriteErrors(writeErrors);
-            throw ex;
-        }
         return writeResult;
     }
 }

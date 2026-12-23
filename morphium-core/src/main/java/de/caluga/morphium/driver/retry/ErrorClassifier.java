@@ -64,6 +64,12 @@ public final class ErrorClassifier {
             effectivePhase = mde.getFailurePhase();
         }
 
+        // A write that was applied but missed its write concern must never be retried, not
+        // even when its code is a step-down code (189) or it carries a retryable label (#408).
+        if (t instanceof de.caluga.morphium.driver.WriteConcernNotSatisfiedException) {
+            return new ErrorClassification(ErrorCategory.FATAL, effectivePhase);
+        }
+
         // 1. labels first: they are the server's own verdict (corroborating in phase 1 - see class doc)
         List<String> labels = errorLabelsOf(t, reply);
         boolean transientTxnLabel = labels != null && labels.contains("TransientTransactionError");

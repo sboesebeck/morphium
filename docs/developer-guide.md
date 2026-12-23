@@ -275,8 +275,15 @@ started, or that comes and goes, keeps `w` low. Two consequences to plan for:
 - Set a finite `timeout`. With `timeout = 0` a write issued inside the detection window waits forever.
 - Treat a write that ran into `wtimeout` as "durability not confirmed", not as "failed": MongoDB (and
   PoppyDB) apply the write on the primary and report the missed replication as a `writeConcernError` in
-  an otherwise successful reply. Morphium does not yet raise this as an exception (tracked as [#408](https://github.com/sboesebeck/morphium/issues/408)),
-  so `store()` returns normally in that case.
+  an otherwise successful reply. Morphium raises this as a `WriteConcernNotSatisfiedException` (GitHub #408):
+  `getMongoCode()` is the code from the reply (e.g. 64 `WriteConcernFailed` or 189 `PrimarySteppedDown`),
+  `getWriteResult()` carries the full reply (`n`/`nModified` and the `writeConcernError`), and the write
+  **is applied** - do not blindly retry a non-idempotent update (`$inc`, `$push`). Every missed write
+  concern increments `DriverStatsKey.WRITE_CONCERN_ERRORS` in the driver stats even when the exception is
+  caught. `Query.setRaiseOnWriteErrors(false)` brings the raw reply back for best-effort writes; a bulk
+  context wraps the failure in a `BulkWriteException` with the counts of what was applied. A rejected
+  statement (`writeErrors`, e.g. duplicate key) raises a `MorphiumDriverException` with the server code
+  (`isDuplicateKey()`); that write did not happen.
 
 If you need a guarantee that does not depend on client-side topology detection, use `MAJORITY`: it is
 evaluated by the server against the actual replica-set configuration and tolerates a minority of members

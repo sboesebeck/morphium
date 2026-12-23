@@ -831,7 +831,7 @@ public class Query<T> implements Cloneable {
         try {
             var wc = getMorphium().getWriteConcernForClass(getType());
             con = morphium.getDriver().getPrimaryConnection(wc);
-            cmd = new UpdateMongoCommand(con).setDb(getDB()).setColl(getCollectionName());
+            cmd = new UpdateMongoCommand(con).setRaiseOnWriteErrors(false).setDb(getDB()).setColl(getCollectionName());
 
             if (wc != null) {
                 cmd.setWriteConcern(wc.asMap());
@@ -2054,7 +2054,7 @@ public class Query<T> implements Cloneable {
 
                         Object id = getARHelper().getId(unmarshall);
                         // Cannot use store, as this would trigger an update of last changed...
-                        settings = new UpdateMongoCommand(con).setDb(getDB()).setColl(getCollectionName()).setUpdates(Arrays.asList(Doc.of("q", Doc.of("_id", id), "u",
+                        settings = new UpdateMongoCommand(con).setRaiseOnWriteErrors(false).setDb(getDB()).setColl(getCollectionName()).setUpdates(Arrays.asList(Doc.of("q", Doc.of("_id", id), "u",
                             Doc.of("$set", Doc.of(ctf, stored)), "multi", false).addIfNotNull("collation", collation != null ? Doc.of(collation.toQueryObject()) : null)));
                         settings.execute();
                         settings.releaseConnection();

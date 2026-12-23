@@ -275,6 +275,13 @@ public class SingleMongoConnectDriver extends DriverBase {
     }
 
     @Override
+    public void incrementDriverStat(DriverStatsKey key) {
+        if (stats.containsKey(key)) {
+            stats.get(key).incrementAndGet();
+        }
+    }
+
+    @Override
     public void connect(String replSet) throws MorphiumDriverException {
         //log.info("Connecting");
         int connectToIdx = 0;
@@ -799,7 +806,7 @@ public class SingleMongoConnectDriver extends DriverBase {
                         try {
                         if (r instanceof InsertBulkRequest) {
                             var c = getPrimaryConnection(wc);
-                            InsertMongoCommand settings = new InsertMongoCommand(c);
+                            InsertMongoCommand settings = new InsertMongoCommand(c).setRaiseOnWriteErrors(false);
 
                             try {
                                 settings.setRetryNetworkErrors(false);
@@ -815,7 +822,7 @@ public class SingleMongoConnectDriver extends DriverBase {
                         } else if (r instanceof UpdateBulkRequest) {
                             UpdateBulkRequest up = (UpdateBulkRequest) r;
                             var c = getPrimaryConnection(wc);
-                            UpdateMongoCommand upCmd = new UpdateMongoCommand(c);
+                            UpdateMongoCommand upCmd = new UpdateMongoCommand(c).setRaiseOnWriteErrors(false);
                             Map<String, Object> result;
 
                             try {
@@ -844,7 +851,7 @@ public class SingleMongoConnectDriver extends DriverBase {
                         } else if (r instanceof DeleteBulkRequest) {
                             DeleteBulkRequest dbr = ((DeleteBulkRequest) r);
                             var c = getPrimaryConnection(wc);
-                            DeleteMongoCommand del = new DeleteMongoCommand(c);
+                            DeleteMongoCommand del = new DeleteMongoCommand(c).setRaiseOnWriteErrors(false);
                             Map<String, Object> result;
 
                             try {
