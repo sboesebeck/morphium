@@ -15,7 +15,11 @@ import java.util.List;
 import java.util.Map;
 
 /**
- * OPReply implemtation for mongodb wire protocol
+ * OP_REPLY of the MongoDB wire protocol. Server-side legacy handshake only: PoppyDB answers an
+ * {@link OpQuery} (the {@code isMaster} of old drivers and tools, or the refusal of any other
+ * OP_QUERY) with it. The Morphium drivers expect OP_MSG replies and do not read it. The other
+ * legacy opcode classes (OpInsert, OpUpdate, OpDelete, OpGetMore, OpKillCursors) were removed
+ * in Morphium 7.0.
  **/
 
 public class OpReply extends WireProtocolMessage {

@@ -21,93 +21,6 @@ public class OpTests {
     }
 
     @Test
-    public void TestOpGetMore() throws Exception {
-        OpGetMore op = new OpGetMore();
-        op.setMessageId(123);
-        op.setResponseTo(222);
-        op.setCursorId(12345);
-        op.setNumberToReturn(1);
-        op.setFullCollectionName("test.collection");
-
-        byte[] data = op.bytes();
-        assertThat(data.length).isGreaterThan(0);
-
-        OpGetMore op2 = (OpGetMore) WireProtocolMessage.parseFromStream(new ByteArrayInputStream(data));
-        assertEquals(op.getCursorId(), op2.getCursorId());
-        assertEquals(op.getFullCollectionName(), op2.getFullCollectionName());
-        assertEquals(op.getResponseTo(), op2.getResponseTo());
-        assertEquals(op.getMessageId(), op2.getMessageId());
-    }
-
-
-    @Test
-    public void TestOpInsert() throws Exception {
-        OpInsert op = new OpInsert();
-        op.setFullConnectionName("test.collection");
-        op.setFlags(OpInsert.CONTINUE_ON_ERROR_FLAG);
-        op.setMessageId(42);
-        op.setResponseTo(12345);
-        op.addDocument(Doc.of("test", (Object) "value").add("test2", 123));
-        op.addDocument(Doc.of("test", (Object) "value2").add("test2", 124));
-
-
-        byte[] data = op.bytes();
-        assertThat(data).isNotEmpty();
-
-        OpInsert parsed = (OpInsert) WireProtocolMessage.parseFromStream(new ByteArrayInputStream(data));
-        assertThat(parsed.getDocuments()).hasSize(2);
-        assertEquals(op.getFlags(), parsed.getFlags());
-        assertEquals(op.getMessageId(), parsed.getMessageId());
-        assertEquals(op.getResponseTo(), parsed.getResponseTo());
-        assertThat(parsed.getDocuments().get(0)).containsKey("test");
-        assertThat(parsed.getDocuments().get(1)).containsKey("test");
-        assertEquals("value2", parsed.getDocuments().get(1).get("test"));
-
-    }
-
-
-    @Test
-    public void TestOpDelete() throws Exception {
-        OpDelete op = new OpDelete();
-        op.setFullCollectionName("test.collection");
-        op.setFlags(OpInsert.CONTINUE_ON_ERROR_FLAG);
-        op.setMessageId(42);
-        op.setResponseTo(12345);
-        op.setSelector(Doc.of("test", (Object) "value").add("test2", 123));
-
-        byte[] data = op.bytes();
-        assertThat(data).isNotEmpty();
-
-        OpDelete parsed = (OpDelete) WireProtocolMessage.parseFromStream(new ByteArrayInputStream(data));
-        assertEquals(op.getFlags(), parsed.getFlags());
-        assertEquals(op.getMessageId(), parsed.getMessageId());
-        assertEquals(op.getResponseTo(), parsed.getResponseTo());
-        assertThat(parsed.getSelector()).containsKey("test");
-        assertThat(parsed.getSelector()).containsKey("test2");
-
-    }
-
-    @Test
-    public void TestOpKillCursors() throws Exception {
-        OpKillCursors op = new OpKillCursors();
-        op.setMessageId(42);
-        op.setResponseTo(12345);
-        op.addCursorId(42L);
-        op.addCursorId(123L);
-        op.addCursorId(System.currentTimeMillis());
-
-        byte[] data = op.bytes();
-        assertThat(data).isNotEmpty();
-
-        OpKillCursors parsed = (OpKillCursors) WireProtocolMessage.parseFromStream(new ByteArrayInputStream(data));
-        assertEquals(op.getMessageId(), parsed.getMessageId());
-        assertEquals(op.getResponseTo(), parsed.getResponseTo());
-        assertEquals(op.getCursorIds().size(), parsed.getCursorIds().size());
-        assertEquals(op.getCursorIds(), parsed.getCursorIds());
-
-    }
-
-    @Test
     public void TestOpReply() throws Exception {
         OpReply op = new OpReply();
         op.setMessageId(42);
@@ -130,30 +43,6 @@ public class OpTests {
         assertEquals(op.getDocuments().size(), parsed.getDocuments().size());
         assertEquals(op.getNumReturned(), parsed.getNumReturned());
         assertEquals(parsed.getDocuments().get(0).get("test"), parsed.getDocuments().get(0).get("test"));
-
-    }
-
-
-    @Test
-    public void TestOpUpdate() throws Exception {
-        OpUpdate op = new OpUpdate();
-        op.setMessageId(42);
-        op.setResponseTo(12345);
-        op.setFlags(OpUpdate.UPSERT_FLAG);
-        op.setFullCollectionName("testdb.collection");
-        op.setSelector(Doc.of("test", 123));
-        op.setUpdate(Doc.of("$set", Doc.of("test", 1222)));
-
-        byte[] data = op.bytes();
-        assertThat(data).isNotEmpty();
-
-        OpUpdate parsed = (OpUpdate) WireProtocolMessage.parseFromStream(new ByteArrayInputStream(data));
-        assertEquals(op.getMessageId(), parsed.getMessageId());
-        assertEquals(op.getResponseTo(), parsed.getResponseTo());
-        assertEquals(op.getFlags(), parsed.getFlags());
-        assertEquals(op.getUpdate(), parsed.getUpdate());
-        assertEquals(op.getSelector(), parsed.getSelector());
-        assertEquals(op.getFullCollectionName(), parsed.getFullCollectionName());
 
     }
 

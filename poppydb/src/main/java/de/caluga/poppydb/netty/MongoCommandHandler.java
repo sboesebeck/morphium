@@ -315,7 +315,7 @@ public class MongoCommandHandler extends ChannelInboundHandlerAdapter {
             WireProtocolMessage.OpCode opCode = WireProtocolMessage.OpCode.findByCode(compressed.getOriginalOpCode());
             if (opCode == null) {
                 log.error("Unknown original opcode in compressed message: {}", compressed.getOriginalOpCode());
-                sendError(ctx, compressed.getMessageId(), "Unknown opcode in compressed message");
+                sendResponse(ctx, compressed.getMessageId(), MongoWireProtocolDecoder.unsupportedOpcodeError(compressed.getOriginalOpCode()));
                 return;
             }
 
