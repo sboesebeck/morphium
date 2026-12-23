@@ -100,6 +100,12 @@ public class BsonEncoder {
             return;
         }
 
+        if (v instanceof Pattern p) {
+            // MOR-133: the answer depends on the flags, not on the class, so it is never remembered; the exception is the one of the encoder
+            RegexOptions.fromFlags(p.flags());
+            return;
+        }
+
         Class<?> type = v.getClass();
 
         if (type.isArray() && !(v instanceof byte[])) {
@@ -328,15 +334,8 @@ public class BsonEncoder {
             writeLong(((Calendar) v).getTimeInMillis());
         } else if (Pattern.class.isAssignableFrom(v.getClass())) {
             Pattern p = (Pattern) v;
-            String flags = "";
-            int f = p.flags();
-            if ((f & Pattern.MULTILINE) != 0) {
-                flags += "m";
-            } else if ((f & Pattern.CASE_INSENSITIVE) != 0) {
-                flags += "i";
-            } else if ((f & Pattern.DOTALL) != 0) {
-                flags += "s";
-            }
+            // MOR-133: every flag, alphabetically; a flag without a MongoDB option is refused
+            String flags = RegexOptions.fromFlags(p.flags());
 
             writeByte(0x0b);
             cString(n);

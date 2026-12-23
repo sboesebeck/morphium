@@ -224,15 +224,8 @@ public class MongoFieldImpl<T> implements MongoField<T> {
     }
 
     private String buildPatternOptions(Pattern p) {
-        if (p.flags() == 0) return "";
-        String options = "";
-        if ((p.flags() & Pattern.CASE_INSENSITIVE) != 0) {
-            options += "i";
-        }
-        if ((p.flags() & Pattern.MULTILINE) != 0) {
-            options += "m";
-        }
-        return options;
+        // MOR-133: the one mapping; a flag without a MongoDB option raises an IllegalArgumentException here, at the call
+        return de.caluga.morphium.driver.bson.RegexOptions.fromFlags(p.flags());
     }
 
     private void add(List<FilterExpression> expressionList) {

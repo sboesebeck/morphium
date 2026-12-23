@@ -33,7 +33,9 @@ import de.caluga.morphium.Collation;
 import de.caluga.morphium.MongoType;
 import de.caluga.morphium.aggregation.Expr;
 import de.caluga.morphium.driver.Doc;
+import de.caluga.morphium.driver.MorphiumDriverException;
 import de.caluga.morphium.driver.MorphiumId;
+import de.caluga.morphium.driver.bson.RegexOptions;
 
 public class QueryHelper {
     private static final Logger log = LoggerFactory.getLogger(QueryHelper.class);
@@ -89,6 +91,7 @@ public class QueryHelper {
         if (query == null || query.isEmpty()) {
             return;
         }
+        validateRegexCondition(query);
         for (String key : query.keySet()) {
             // Check for unknown $ operators at top level (field names starting with $ that aren't known operators)
             if (key.startsWith("$") && !isKnownOperator(key)) {
@@ -108,6 +111,7 @@ public class QueryHelper {
             if (value instanceof Map) {
                 @SuppressWarnings("unchecked")
                 Map<String, Object> subQuery = (Map<String, Object>) value;
+                validateRegexCondition(subQuery);
                 // For field queries like {"field": {"$eq": value}}, validate the operators
                 for (String subKey : subQuery.keySet()) {
                     if (subKey.startsWith("$") && !isKnownOperator(subKey)) {
@@ -570,10 +574,15 @@ public class QueryHelper {
                                                   Map<String, Object> toCheck,
                                                   Map<String, Object> collation) {
                     // field check
+                    if (query.get(keyQuery) instanceof Pattern) {
+                        // MOR-133: a regular expression as the value of a field is a predicate, as on mongod
+                        return matchesFieldCondition(keyQuery, Doc.of(keyQuery, Doc.of("$regex", query.get(keyQuery))), toCheck, collation);
+                    }
                     if (query.get(keyQuery) instanceof Map && isOperatorMap((Map<?, ?>) query.get(keyQuery))) {
                         // probably a query operand
                         @SuppressWarnings("unchecked")
                         Map<String, Object> commandMap = (Map<String, Object>) query.get(keyQuery);
+                        validateRegexCondition(commandMap);
                         List<String> operators = new ArrayList<>();
 
                         for (String opKey : commandMap.keySet()) {
@@ -587,7 +596,7 @@ public class QueryHelper {
                                 Map<String, Object> singleCommand = new LinkedHashMap<>();
                                 singleCommand.put(opKey, commandMap.get(opKey));
 
-                                if (commandMap.containsKey("$options")) {
+                                if (commandMap.containsKey("$options") && ("$regex".equals(opKey) || "$regularExpression".equals(opKey))) {
                                     singleCommand.put("$options", commandMap.get("$options"));
                                 }
 
@@ -859,6 +868,10 @@ public class QueryHelper {
                                 List<?> ninList = asValueList(commandMap.get(commandKey));
                                 boolean foundNin = false;
 
+                                if (anyRegexMatches(regexElements(ninList), checkValue)) {
+                                    return false;
+                                }
+
                                 // When collation is present, use O(n) comparison that respects collation
                                 // Otherwise use O(1) HashSet lookup
                                 if (coll != null) {
@@ -899,6 +912,10 @@ public class QueryHelper {
 
                             case "$in":
                                 List<?> inList = asValueList(commandMap.get(commandKey));
+
+                                if (anyRegexMatches(regexElements(inList), checkValue)) {
+                                    return true;
+                                }
 
                                 // When collation is present, use O(n) comparison that respects collation
                                 // Otherwise use O(1) HashSet lookup
@@ -950,7 +967,8 @@ public class QueryHelper {
                                 // $not on field level: {field: {$not: {$regex: ...}}}
                                 // Wrap the $not content back into a field query so matchesQuery
                                 // can apply it against the correct field value.
-                                Map<String, Object> notInner = (Map<String, Object>) commandMap.get(commandKey);
+                                Map<String, Object> notInner = commandMap.get(commandKey) instanceof Pattern ? Doc.of("$regex", commandMap.get(commandKey))
+                                                               : (Map<String, Object>) commandMap.get(commandKey);
                                 return !(matchesQueryInterpreted(Map.of(keyQuery, notInner), toCheck, collation));
 
                             case "$regex":
@@ -987,27 +1005,7 @@ public class QueryHelper {
                                     valtoCheck = checkValue;
                                 }
 
-                                int opts = 0;
-
-                                if (commandMap.containsKey("$options")) {
-                                    String opt = commandMap.get("$options").toString().toLowerCase();
-
-                                    if (opt.contains("i")) {
-                                        opts |= Pattern.CASE_INSENSITIVE;
-                                    }
-
-                                    if (opt.contains("m")) {
-                                        opts |= Pattern.MULTILINE;
-                                    }
-
-                                    if (opt.contains("s")) {
-                                        opts |= Pattern.DOTALL;
-                                    }
-
-                                    if (opt.contains("x")) {
-                                        opts |= Pattern.COMMENTS;
-                                    }
-                                }
+                                int opts = regexOptionFlags(commandMap);
 
                                 if (valtoCheck == null) {
                                     return false;
@@ -1047,17 +1045,7 @@ public class QueryHelper {
                                         return false;
                                     }
 
-                                    if (valtoCheck instanceof List) {
-                                        for (Object element : (List) valtoCheck) {
-                                            if (element != null && regexPattern.matcher(element.toString()).find()) {
-                                                return true;
-                                            }
-                                        }
-
-                                        return false;
-                                    }
-
-                                    return regexPattern.matcher(valtoCheck.toString()).find();
+                                    return regexMatches(regexPattern, valtoCheck);
                                 }
 
                             case "$type":
@@ -1336,6 +1324,15 @@ public class QueryHelper {
                                         }
 
                                         if (!anyMatch) {
+                                            return false;
+                                        }
+
+                                        continue;
+                                    }
+
+                                    if (o instanceof Pattern) {
+                                        // MOR-133: a regular expression in $all is a predicate on the elements
+                                        if (!anyRegexMatches(regexElements(List.of(o)), toCheckValList)) {
                                             return false;
                                         }
 
@@ -3424,12 +3421,100 @@ public class QueryHelper {
         return null;
     }
 
+    /** a filter that mongod refuses when it parses it, with the code and the message of mongod (MOR-133) */
+    private static MorphiumDriverException refusedFilter(int code, String message) {
+        MorphiumDriverException ex = new MorphiumDriverException(message);
+        ex.setMongoCode(code);
+        return ex;
+    }
+
+    /**
+     * MOR-133: refuses the operators of one field condition where mongod refuses them: {@code $options} that is not a String (BadValue), {@code $options} without
+     * {@code $regex} (BadValue), an option letter mongod does not know (51108), flags in the Pattern of {@code $regex} and {@code $options} at once (51075), a Pattern as
+     * the operand of {@code $ne} (BadValue). Messages and codes as mongod 9.0.4 answers.
+     */
+    static void validateRegexCondition(Map<String, Object> commandMap) {
+        if (commandMap.get("$ne") instanceof Pattern) {
+            throw refusedFilter(2, "Can't have regex as arg to $ne.");
+        }
+
+        if (!commandMap.containsKey("$options")) {
+            return;
+        }
+
+        if (!(commandMap.get("$options") instanceof String options)) {
+            throw refusedFilter(2, "$options has to be a string");
+        }
+
+        if (!commandMap.containsKey("$regex") && !commandMap.containsKey("$regularExpression")) {
+            throw refusedFilter(2, "$options needs a $regex");
+        }
+
+        RegexOptions.toFlagsStrict(options);
+
+        if (commandMap.get("$regex") instanceof Pattern p && !RegexOptions.fromFlags(p.flags()).isEmpty()) {
+            throw refusedFilter(51075, "options set in both $regex and $options");
+        }
+    }
+
+    /** the flags of the {@code $options} next to a {@code $regex}; what is not a String was refused by {@link #validateRegexCondition} */
+    static int regexOptionFlags(Map<String, Object> commandMap) {
+        return commandMap.get("$options") instanceof String options ? RegexOptions.toFlagsStrict(options) : 0;
+    }
+
+    /** the Patterns among the elements of a {@code $in}, {@code $nin} or {@code $all}, compiled to match as mongod does; they are predicates, not values (MOR-133) */
+    static List<Pattern> regexElements(List<?> operands) {
+        List<Pattern> patterns = null;
+
+        for (Object o : operands) {
+            if (o instanceof Pattern p) {
+                if (patterns == null) {
+                    patterns = new ArrayList<>();
+                }
+
+                patterns.add(Pattern.compile(p.pattern(), RegexOptions.matchFlags(p.flags())));
+            }
+        }
+
+        return patterns == null ? List.of() : patterns;
+    }
+
+    static boolean anyRegexMatches(List<Pattern> patterns, Object value) {
+        for (Pattern p : patterns) {
+            if (regexMatches(p, value)) {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    /** a value, or any element of a list, matches the regular expression; a value that is not a String is matched by its toString(), as $regex always was here */
+    static boolean regexMatches(Pattern pattern, Object value) {
+        if (value == null) {
+            return false;
+        }
+
+        if (value instanceof List) {
+            for (Object element : (List<?>) value) {
+                if (element != null && pattern.matcher(element.toString()).find()) {
+                    return true;
+                }
+            }
+
+            return false;
+        }
+
+        return pattern.matcher(value.toString()).find();
+    }
+
     static Pattern buildRegexPattern(Map<String, Object> commandMap, int baseFlags) {
         int flags = baseFlags;
         Object regexObject = commandMap.get("$regex");
 
         if (regexObject instanceof Pattern) {
-            return (Pattern) regexObject;
+            // MOR-133: the flags of the Pattern or, when it has none, those of $options; having both was refused by validateRegexCondition
+            return Pattern.compile(((Pattern) regexObject).pattern(), RegexOptions.matchFlags(((Pattern) regexObject).flags() | flags));
         }
 
         String pattern = null;
@@ -3457,29 +3542,11 @@ public class QueryHelper {
             return null;
         }
 
-        return Pattern.compile(pattern, flags);
+        return Pattern.compile(pattern, RegexOptions.matchFlags(flags));
     }
 
     static int applyRegexOptions(String options, int flags) {
-        String opt = options.toLowerCase(Locale.ROOT);
-
-        if (opt.contains("i")) {
-            flags |= Pattern.CASE_INSENSITIVE;
-        }
-
-        if (opt.contains("m")) {
-            flags |= Pattern.MULTILINE;
-        }
-
-        if (opt.contains("s")) {
-            flags |= Pattern.DOTALL;
-        }
-
-        if (opt.contains("x")) {
-            flags |= Pattern.COMMENTS;
-        }
-
-        return flags;
+        return flags | RegexOptions.toFlagsStrict(options);
     }
 
     static boolean matchesType(Object value, MongoType type) {

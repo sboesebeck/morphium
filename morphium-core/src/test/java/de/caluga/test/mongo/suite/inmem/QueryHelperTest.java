@@ -236,6 +236,44 @@ public class QueryHelperTest extends MorphiumInMemTestBase {
     }
 
     @Test
+    public void regexFlagsAndRawPatternTest() {
+        // MOR-133, through matchesQuery (the compiled evaluator) and the interpreter; expected values as mongod answers
+        Map<String, Object> doc = UtilsMap.of("text", "x\nab", "tags", List.of("foo", "bar"));
+        java.util.regex.Pattern abIm = java.util.regex.Pattern.compile("^AB", java.util.regex.Pattern.CASE_INSENSITIVE | java.util.regex.Pattern.MULTILINE);
+        Map<Map<String, Object>, Boolean> expected = new java.util.LinkedHashMap<>();
+        expected.put(Doc.of("text", abIm), true);
+        expected.put(Doc.of("text", java.util.regex.Pattern.compile("^AB", java.util.regex.Pattern.MULTILINE)), false);
+        expected.put(Doc.of("text", java.util.regex.Pattern.compile("x.ab", java.util.regex.Pattern.DOTALL)), true);
+        expected.put(Doc.of("text", java.util.regex.Pattern.compile("x.ab")), false);
+        expected.put(Doc.of("text", Doc.of("$regex", "x.ab", "$options", "s")), true);
+        expected.put(Doc.of("text", Doc.of("$regex", "x . a b", "$options", "sx")), true);
+        expected.put(Doc.of("text", Doc.of("$regex", "^ab$", "$options", "mu")), true);
+        expected.put(Doc.of("text", Doc.of("$in", List.of(abIm, "q"))), true);
+        expected.put(Doc.of("text", Doc.of("$nin", List.of(abIm, "q"))), false);
+        expected.put(Doc.of("text", Doc.of("$not", abIm)), false);
+        expected.put(Doc.of("text", Doc.of("$eq", abIm)), false);
+        expected.put(Doc.of("tags", java.util.regex.Pattern.compile("^BA", java.util.regex.Pattern.CASE_INSENSITIVE)), true);
+        expected.put(Doc.of("tags", Doc.of("$all", List.of(java.util.regex.Pattern.compile("^fo"), java.util.regex.Pattern.compile("r$")))), true);
+        expected.put(Doc.of("tags", Doc.of("$all", List.of(java.util.regex.Pattern.compile("^fo"), java.util.regex.Pattern.compile("^r")))), false);
+
+        for (var entry : expected.entrySet()) {
+            assertEquals(entry.getValue(), QueryHelper.matchesQuery(entry.getKey(), doc, null), "compiled: " + entry.getKey());
+            assertEquals(entry.getValue(), QueryHelper.matchesQueryInterpreted(entry.getKey(), doc, null), "interpreted: " + entry.getKey());
+        }
+
+        assertTrue(QueryHelper.matchesQuery(Doc.of("text", Doc.of("$regex", "^\u00e4$", "$options", "i")), UtilsMap.of("text", "\u00c4"), null), "i is Unicode-wide");
+        assertFalse(QueryHelper.matchesQuery(Doc.of("text", Doc.of("$regex", "a$", "$options", "m")), UtilsMap.of("text", "a\r\nb"), null), "only \\n ends a line");
+
+        for (Map<String, Object> refused : List.of(Doc.of("text", Doc.of("$regex", "a", "$options", "q")), Doc.of("text", Doc.of("$regex", "a", "$options", "I")),
+                Doc.of("text", Doc.of("$regex", "a", "$options", 1)), Doc.of("text", Doc.of("$options", "i")), Doc.of("text", Doc.of("$ne", abIm)),
+                Doc.of("text", Doc.of("$regex", abIm, "$options", "s")))) {
+            assertThrows(de.caluga.morphium.driver.MorphiumDriverException.class, () -> QueryHelper.matchesQuery(refused, doc, null), "compiled: " + refused);
+            assertThrows(de.caluga.morphium.driver.MorphiumDriverException.class, () -> QueryHelper.matchesQueryInterpreted(refused, doc, null), "interpreted: " + refused);
+            assertThrows(de.caluga.morphium.driver.MorphiumDriverException.class, () -> QueryHelper.validateQuery(refused), "validateQuery: " + refused);
+        }
+    }
+
+    @Test
     public void textSearchTokenizationTest() {
         Map<String, Object> doc = UtilsMap.of("description",  "The quick brown fox jumps over the lazy dog");
 

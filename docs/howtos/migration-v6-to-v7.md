@@ -26,6 +26,7 @@ Come from 6.2 or older? Do [6.2 to 6.3](migration-v6_2-to-v6_3.md) first.
 | 14 | Java serialization blobs (`_b64data`) are neither written nor read by default, and with the setting on only for classes with `@JavaSerialized`; `class_name` is only accepted for mapped types; PoppyDB members must spell each other as in `rs-seed` | you store objects that are neither `@Entity` nor `@Embedded`, or run a PoppyDB replica set | map the classes and migrate the documents with `SerializedBlobs` **before** the application runs on them; use one seed list on all nodes |
 | 15 | The classes `OpInsert`, `OpUpdate`, `OpDelete`, `OpGetMore`, `OpKillCursors` are removed | your code names these classes or the `WireProtocolMessage.OpCode` constants for them (a tool that reads the wire protocol) | drop that code: no supported server speaks these opcodes |
 | 16 | A read that could not be executed raises: `Query.countAll()` no longer answers 0 for a failed command; the InMemoryDriver refuses a filter the wire encoder refuses | you read 0 from `countAll()`, `getCount()` or a repository `count`/`exists` as "nothing there" during an outage; unit tests put an `Optional`, a `BigInteger` or a POJO into a query | catch `MorphiumDriverException`; convert the value before it goes into the query |
+| 17 | Regular expressions: a `Pattern` flag without a MongoDB option is refused; the InMemoryDriver refuses the `$options` mongod refuses | a `Pattern` with `LITERAL`, `CANON_EQ` or `UNICODE_CHARACTER_CLASS` in a query or a document; tests on the InMemoryDriver with `$options: "I"` or another unknown letter | `Pattern.quote(...)` instead of `LITERAL`; lower-case option letters |
 
 ## 1. A rejected write raises
 
@@ -313,6 +314,23 @@ try {
 **What to do:** catch `MorphiumDriverException` where "the count failed" needs an answer of its own. In the query pass a value the encoder takes: `optional.orElse(null)`,
 `bigInteger.longValue()` or a `Decimal128`, the id instead of the object.
 
+## 17. Regular expressions: accepted before, refused now
+
+The flags of a `java.util.regex.Pattern` are sent completely now (MOR-133; before, at most one of them reached the server). What cannot be sent is refused instead of dropped:
+
+- **A `Pattern` with `LITERAL`, `CANON_EQ` or `UNICODE_CHARACTER_CLASS`** (also inline, `(?U)`): MongoDB has no option for them. `f(...).matches(pattern)` raises an
+  `IllegalArgumentException` that names the flag; in a raw filter or in a document that is written, the command fails with `MorphiumDriverException` "Error sending Request: "
+  and that exception as its cause, on every driver. The other flags map to `i`, `m`, `s`, `u`, `x`; `UNIX_LINES` needs no option.
+- **On the InMemoryDriver and PoppyDB**, what mongod always refused: an unknown or upper-case letter in `$options` (code 51108; `$options: "I"` was read as `i`), also in
+  the `options` of `$regexMatch`, `$regexFind` and `$regexFindAll`; `$options` that is not a String; `$options` without `$regex`; flags in a `$regex` Pattern together with
+  `$options`; a Pattern as the operand of `$ne`.
+
+Two things match differently on the InMemoryDriver, as they always did on MongoDB: `i` folds case Unicode-wide, and only `\n` ends a line (`a$` with `m` does not match
+before `\r\n`). A raw `Pattern` as a filter value, in `$in`, `$nin`, `$all` and `$not` is a predicate there now; it matched nothing before.
+
+**Find it:** `Pattern.LITERAL`, `Pattern.CANON_EQ`, `Pattern.UNICODE_CHARACTER_CLASS`, `(?U)`; `$options` and `matches(` with a second argument that is not lower case.
+**What to do:** `Pattern.compile(Pattern.quote(text))` instead of `LITERAL`; write the option letters `i`, `m`, `s`, `x`, `u` in lower case.
+
 ## What does not change
 
 - The storage format, apart from what the update paths write for `java.time` and `BigDecimal` (items 5, 9): enums by **name** (ordinal only as opt-in: `@Enumerated(ORDINAL)` or `enum-type`), `_id`, `class_name`, the names of the stored fields.
@@ -335,4 +353,5 @@ try {
 6. On PoppyDB with `--auth`: list the users and assign the roles they need (item 13).
 7. Search for the removed opcode classes if you have code on the wire-protocol level (item 15).
 8. Search for `countAll()`, `getCount(` and repository `count`/`exists` calls whose 0 starts something, and catch the `MorphiumDriverException` there (item 16).
-9. Run the tests on the InMemoryDriver **and** on a real MongoDB; the first run will show the rejected writes and the queries that could not be sent, which were silent before.
+9. Search for `Pattern.LITERAL`, `Pattern.CANON_EQ`, `Pattern.UNICODE_CHARACTER_CLASS` and for regex options that are not lower case (item 17).
+10. Run the tests on the InMemoryDriver **and** on a real MongoDB; the first run will show the rejected writes and the queries that could not be sent, which were silent before.
