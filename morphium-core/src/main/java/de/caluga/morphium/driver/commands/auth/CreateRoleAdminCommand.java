@@ -3,6 +3,8 @@ package de.caluga.morphium.driver.commands.auth;
 import de.caluga.morphium.driver.commands.AdminMongoCommand;
 import de.caluga.morphium.driver.wire.MongoConnection;
 
+import java.util.ArrayList;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 
@@ -18,6 +20,43 @@ public class CreateRoleAdminCommand extends AdminMongoCommand<CreateRoleAdminCom
     @Override
     public String getCommandName() {
         return "createRole";
+    }
+
+    @Override
+    public Map<String, Object> asMap() {
+        Map<String, Object> map = new LinkedHashMap<>();
+        map.put("createRole", roleName != null ? roleName : getColl());
+        if (privileges != null) {
+            List<Object> list = new ArrayList<>();
+            for (Privilege p : privileges) {
+                Map<String, Object> pm = new LinkedHashMap<>();
+                pm.put("actions", p.getActions());
+                if (p.getResource() != null) {
+                    Resource res = p.getResource();
+                    Map<String, Object> rm = new LinkedHashMap<>();
+                    if (res.getDb() != null) {
+                        rm.put("db", res.getDb());
+                    }
+                    if (res.getCollection() != null) {
+                        rm.put("collection", res.getCollection());
+                    }
+                    if (res.getCluster() != null) {
+                        rm.put("cluster", res.getCluster());
+                    }
+                    if (res.getAnyResource() != null) {
+                        rm.put("anyResource", res.getAnyResource());
+                    }
+                    pm.put("resource", rm);
+                }
+                list.add(pm);
+            }
+            map.put("privileges", list);
+        }
+        if (roles != null) {
+            map.put("roles", roles);
+        }
+        map.put("$db", getDb() != null ? getDb() : "admin");
+        return map;
     }
 
     public String getRoleName() {

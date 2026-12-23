@@ -425,6 +425,19 @@ public class CustomRoleAuthorizationTest {
     }
 
     @Test
+    @SuppressWarnings("unchecked")
+    void connectionStatusListsInheritedRoles() throws Exception {
+        createRole("db1", "base", List.of(privilege(resource("db1", "c"), "find")), List.of());
+        createRole("db1", "top", List.of(), List.of("base"));
+        createUser("db1", "u", "pw", List.of("top"));
+        EmbeddedChannel ch = login(handler(null), "u", "db1", "pw");
+        Map<String, Object> status = send(ch, Doc.of("connectionStatus", 1, "$db", "db1"));
+        Map<String, Object> authInfo = (Map<String, Object>) status.get("authInfo");
+        List<Map<String, Object>> roles = (List<Map<String, Object>>) authInfo.get("authenticatedUserRoles");
+        assertThat(roles).extracting(r -> r.get("role")).contains("top", "base");
+    }
+
+    @Test
     void authorizationFalseSkipsCustomRoleEnforcement() throws Exception {
         createUser("db1", "nobody", "pw", List.of());
         MongoCommandHandler h = handler(null).setAuthorizationEnabled(false);
