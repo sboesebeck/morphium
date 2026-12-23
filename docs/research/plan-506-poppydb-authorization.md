@@ -34,8 +34,9 @@ After that every command runs, `shutdown`, `createUser` and `dropUser` included.
 In: enforcement of the built-in roles, protection of the user store, cursor ownership, real data in `connectionStatus`,
 the switch, the warnings, documentation.
 
-Out, as separate issues: custom roles (`createRole` & co.), `grantRolesToUser`/`revokeRolesFromUser`, server-side X.509, a dedicated
-internal cluster identity, topic ACL (#404). Until `grantRolesToUser` exists, `updateUser` with `roles` changes the roles.
+Added on 2026-12-23 by the maintainer: custom roles, with `grantRolesToUser` and `revokeRolesFromUser` (package D of the spec).
+
+Out, as separate issues: server-side X.509, a dedicated internal cluster identity, topic ACL (#404).
 
 ## 4. Design
 

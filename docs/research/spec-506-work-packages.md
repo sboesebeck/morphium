@@ -148,3 +148,71 @@ Starts on the merge of A and B.
 **Cost:** measure `find` by `_id` and `insert` over the wire with `authorization` true and false, same process, warmed up, at least five alternating rounds. Report median and spread.
 
 **Done when** the tests of A, B and C and the full suite of the `poppydb` module are green. Report failures with their output, also those that look unrelated; check those against the base commit before calling them unrelated.
+
+---
+
+## Package D: custom roles (`feature/506-custom-roles`)
+
+Starts on A, B and C. Commands: `createRole`, `updateRole`, `dropRole`, `rolesInfo`, `grantRolesToUser`, `revokeRolesFromUser`. Not in this package: `grantPrivilegesToRole`, `revokePrivilegesFromRole`,
+`grantRolesToRole`, `revokeRolesFromRole`, `dropAllRolesFromDatabase` (`updateRole` covers the first four). They answer 59 as today.
+
+### Storage
+- `admin.system.roles`, in the form mongod uses: `{_id: "<db>.<role>", role, db, privileges: [{resource, actions}], roles: [{role, db}]}`.
+- **Follow `system.users` everywhere:** `ReplicationManager.isReplicated`, the clearing before a resync, dump and restore, the namespace comparison of the sync shortcut, the change events, the list of write commands in
+  `MongoCommandHandler` that a secondary refuses, write concern. Search for `system.users` and `createuser` and account for every hit in the report. A role that exists on the primary only is lost at the next failover.
+- The commands live in `InMemoryDriver` next to `createUser`, the validation next to `UserDocuments`. `CreateRoleAdminCommand` must work through the typed path as well.
+
+### Validation
+- `createRole` requires `privileges` and `roles` (both may be empty). The name of a built-in role is refused on every database. Existing role: 51002. `updateRole`, `dropRole` and `grantRolesToUser` on something missing: 31 `RoleNotFound` or 11 `UserNotFound`.
+- `resource`: `{db, collection}`, where an empty `collection` means every normal collection of the database, `{cluster: true}`, or `{anyResource: true}`. Anything else: 2 `BadValue`. An empty `db` means every database and counts like `anyResource` below.
+- `actions`: only names in the table below. An unknown action is an error that names it, never silently stored: a role that grants less than it says is a trap.
+- A role on a database other than `admin` may only name resources and inherited roles of its own database.
+- Inheritance cycles are refused, also indirect ones through `updateRole`. Resolving must end even if a cycle is stored (old dump, direct write), with a depth limit.
+
+### Actions
+Map every command of the authorizer table to one mongod action, for example `find`, `insert`, `update`, `remove`, `createCollection`, `dropCollection`, `createIndex`, `dropIndex`, `listCollections`, `listIndexes`, `collStats`, `dbStats`, `dbHash`,
+`changeStream`, `renameCollectionSameDB`, `dropDatabase`, `validate`, `createUser`, `dropUser`, `viewUser`, `changePassword`, `createRole`, `dropRole`, `viewRole`, `grantRole`, `revokeRole`, `serverStatus`, `inprog`, `killop`, `shutdown`, `getLog`,
+`getParameter`, `setParameter`, `replSetGetStatus`, `replSetGetConfig`, `replSetStateChange`, `listDatabases`, `hostInfo`. One table in one place, used by the authorizer, the validation and the documentation.
+- An upsert needs `insert` as well as `update`. `findAndModify` needs `find` plus `update` or `remove` (plus `insert` with `upsert`). `$out` needs `insert` and `remove` on the target, `$merge` needs `insert` and `update`. `bulkWrite` is judged operation by operation.
+  A change stream needs `changeStream` and `find`. PoppyDB's own commands: `registerMessagingCollection` and `unregisterMessagingSubscriber` need `insert`, `dumpNow` needs `shutdown`, `dumpStatus` and `getMessagingStats` need `serverStatus`.
+- `renameCollection`: as today write access on both names; with custom privileges `find`, `remove` and `dropCollection` on the source and `insert` and `createCollection` on the target.
+
+### Decision
+- `CommandAuthorizer` gets the resolved rights of the user: the built-in grants, including those inherited through custom roles, plus the privileges of the custom roles. A command is allowed if the built-in rules allow it (unchanged) **or** the privileges cover
+  every (action, namespace) it needs. Per namespace the two may complement each other: `$merge` from a collection readable through a custom role into a database with `readWrite` is allowed.
+- **Never grantable by a custom role,** whatever it says, `anyResource` included: the commands between cluster members, `poppyReplicationWatch`, `system.*` collections, a change stream on `admin` or on the cluster, `dropDatabase` on `admin`.
+- Resolving goes through `RoleLookup`: cached for at most 1 s, the last known state during the initial sync, a missing role grants nothing, a read error grants nothing.
+
+### No escalation (the most important part)
+- Creating or changing a role needs `userAdmin` on its database (or `createRole`/`grantRole` there). **In addition the caller must be allowed to hand out everything the role contains:** inherited roles by the rule of `mayGrant`, privileges on a database only
+  with `userAdmin` on that database, `{cluster: true}` only with `userAdmin` on `admin`, `{anyResource: true}` and an empty `db` only as `root` or the cluster identity.
+- `grantRolesToUser` follows `mayGrant`, and `mayModifyExistingUser` applies to `grantRolesToUser` and `revokeRolesFromUser`. `mayGrant` now resolves custom roles: a custom role on `db1` that inherits `readWrite` on `db2` is refused at creation, but a stored one
+  must not be grantable by a `userAdmin` of `db1` either.
+- `updateRole` and `dropRole` on a role that contains more than the caller may hand out: 13. Otherwise a `userAdmin` of `db1` could rewrite a role that others hold.
+- `dropRole` removes the role from every user and every role that names it, as mongod does. If the caller could not modify one of those users, still remove it: it only takes rights away.
+- The configured root user stays untouchable.
+
+### Around it
+- `createUser`, `updateUser`, the `RoleNotFound` check and the startup warnings know custom roles.
+- Users file: optional top-level array `customRoles` (`{role, db, privileges, roles}`, `db` defaults to `admin`), applied before the users, created or updated like the users and under the same `version`. A user in the file may name a built-in role, a role from the file, or one that
+  exists on the server. The last case is only known when the file is applied: a warning at load time and in `--check-config`, a failure of that entry when it is applied.
+- `rolesInfo`: the forms of mongod (name, `{role, db}`, list, `1`), `showPrivileges`, `showBuiltinRoles`. Everybody may query their own roles, others need `userAdmin` (or `viewRole`) on that database.
+- `connectionStatus` lists inherited roles too.
+- `OpRegistry`: nothing secret in these commands, but check it.
+
+### Tests
+- The matrix of A stays green unchanged: custom roles must not alter any decision for users with built-in roles only.
+- Per action: a role with exactly that action allows its command and nothing else.
+- Every rule of "No escalation" as a denied and an allowed case, over the handler and not only in the pure class.
+- A privilege on one collection does not open its neighbour, not through `$lookup`, `$unionWith`, `$out`, `$merge`, `renameCollection` or `bulkWrite` either. `anyResource` does not open `system.users` and `system.roles`.
+- A changed and a dropped role take effect on open connections and end an open change stream.
+- Replica set with `--auth`: role and user survive a failover **and** a full resync; a secondary refuses the commands with 10107. Dump and restore keep the roles.
+- End to end with a Morphium client: a custom role for messaging only (the collections of one queue) sends, receives and answers with the standard implementation. List in the documentation which actions this takes.
+- `--authorization false`: the commands work, nothing is enforced.
+- `find` and `insert` cost with a user that has five nested custom roles, compared with `readWrite`.
+
+### Documentation
+`docs/poppydb.md`: a section with the commands, the action table, the escalation rules, the messaging example and `customRoles` in the users file. Correct every place that says custom roles are not implemented (README, security guide, CHANGELOG, migration page). In the migration page
+mention that members on 6.x do not replicate `admin.system.roles`: create custom roles only when the whole set runs 7.0.
+
+**Done when** the tests above, all tests of A, B and C, and the full suite of `poppydb` are green, plus the user and auth tests of `morphium-core`.
