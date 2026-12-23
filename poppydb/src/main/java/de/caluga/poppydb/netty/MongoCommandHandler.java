@@ -18,6 +18,8 @@ import de.caluga.morphium.driver.commands.WatchCommand;
 import de.caluga.morphium.driver.inmem.InMemoryDriver;
 import de.caluga.poppydb.ReplicationCoordinator;
 import de.caluga.poppydb.WriteConcernWaitStats;
+import de.caluga.poppydb.auth.AuthenticatedUser;
+import de.caluga.poppydb.auth.RoleLookup;
 import de.caluga.poppydb.election.*;
 import de.caluga.poppydb.messaging.MessagingCollectionInfo;
 import de.caluga.poppydb.messaging.MessagingOptimizer;
@@ -101,8 +103,18 @@ public class MongoCommandHandler extends ChannelInboundHandlerAdapter {
     // Auth enforcement state - one handler instance per channel, so these fields ARE the
     // per-connection authentication state. Enforcement is strictly opt-in via setAuthRequired.
     private volatile boolean authRequired = false;
-    private volatile String authenticatedUser = null;
-    private volatile String pendingAuthUser = null;
+    private volatile AuthenticatedUser authenticatedUser = null;
+    // pending SASL conversations of this connection, by conversationId: a saslContinue promotes
+    // only the (db, name) that the saslStart of THAT conversation announced
+    private final Map<Integer, AuthenticatedUser> pendingAuthConversations = new ConcurrentHashMap<>();
+    // name of the connection's configured --rootUser; null means the node has no cluster identity
+    private volatile String rootUser = null;
+    // --authorization switch (#506 package B): cursor ownership; package C wires the role check
+    private volatile boolean authorizationEnabled = true;
+    // per-server role lookup (admin.system.users); null leaves the roles unknown
+    private volatile RoleLookup roleLookup = null;
+    // per-server cursor ownership; the handler gets its own when nothing is injected
+    private volatile CursorOwners cursorOwners = new CursorOwners();
     // Effective startup options snapshot backing getCmdLineOpts (#511); null on the embedded path.
     private volatile Map<String, Object> cmdLineOpts = null;
 
@@ -398,6 +410,87 @@ public class MongoCommandHandler extends ChannelInboundHandlerAdapter {
         return this;
     }
 
+    /** The configured --rootUser: the one identity that is the cluster identity (on admin). */
+    public MongoCommandHandler setRootUser(String rootUser) {
+        this.rootUser = rootUser;
+        return this;
+    }
+
+    /** The --authorization switch; false turns the role and cursor-owner checks off. */
+    public MongoCommandHandler setAuthorizationEnabled(boolean authorizationEnabled) {
+        this.authorizationEnabled = authorizationEnabled;
+        return this;
+    }
+
+    /** The per-server role lookup, shared by all connections of this node. */
+    public MongoCommandHandler setRoleLookup(RoleLookup roleLookup) {
+        this.roleLookup = roleLookup;
+        return this;
+    }
+
+    /** The per-server cursor ownership map, shared by all connections of this node. */
+    public MongoCommandHandler setCursorOwners(CursorOwners cursorOwners) {
+        this.cursorOwners = cursorOwners == null ? new CursorOwners() : cursorOwners;
+        return this;
+    }
+
+    /** The configured --rootUser on admin: the one identity that is the cluster identity. */
+    boolean isClusterIdentity(AuthenticatedUser user) {
+        return user != null && rootUser != null
+                && "admin".equals(user.db()) && rootUser.equals(user.name());
+    }
+
+    /**
+     * Cursor ownership (#506 package B): getMore, killCursors and poppyCursorAlive belong to the
+     * user that opened the cursor; the cluster identity may do everything. Without --auth - or
+     * with the check switched off - nothing changes.
+     *
+     * <p>Denied is only a cursor that exists and belongs to somebody else or has no known owner.
+     * An id that exists nowhere (server restarted, failover, cursor already gone) gets the answer
+     * it got before #506 - a 13 there would look like a permanent permission error to a client.
+     */
+    private boolean mayUseCursor(long cursorId) {
+        if (!authorizationEnabled || !authRequired) {
+            return true;
+        }
+
+        AuthenticatedUser caller = authenticatedUser;
+
+        if (caller == null || isClusterIdentity(caller)) {
+            // no caller means the login gate answers this command; cluster identity may do all
+            return true;
+        }
+
+        if (!CursorOwners.exists(cursorManager, findCursorRegistry, driver, cursorId)) {
+            return true;
+        }
+
+        AuthenticatedUser owner = cursorOwners.ownerOf(cursorId);
+        return owner != null && owner.equals(caller);
+    }
+
+    /** The user's stored roles as a client sees them: a plain role name means the user's db. */
+    private List<Map<String, Object>> roleDocs(AuthenticatedUser user) {
+        List<Map<String, Object>> out = new ArrayList<>();
+        RoleLookup lookup = roleLookup;
+        Object stored = lookup == null ? null : lookup.storedRoles(user);
+
+        if (!(stored instanceof List<?> list)) {
+            return out;
+        }
+        for (Object r : list) {
+            if (r instanceof Map<?, ?> m) {
+                if (m.get("role") instanceof String role) {
+                    Object db = m.get("db");
+                    out.add(Doc.of("role", role, "db", db instanceof String ? db : user.db()));
+                }
+            } else if (r instanceof String role) {
+                out.add(Doc.of("role", role, "db", user.db()));
+            }
+        }
+        return out;
+    }
+
     // DevOps command context - optional, wired by PoppyDB; tests may leave them unset.
     private OpRegistry opRegistry;
     private java.util.function.IntSupplier connectionCountSupplier;
@@ -581,13 +674,15 @@ public class MongoCommandHandler extends ChannelInboundHandlerAdapter {
             return;
         }
 
-        // remember who is trying to authenticate - promoted to authenticatedUser only when the
-        // driver confirms the SCRAM exchange (see processDefaultCommandAsync)
+        // remember who is trying to authenticate - the identity is bound to its conversation and
+        // promoted only when the driver confirms THAT exchange (see processDefaultCommandAsync)
         if (cmd.equals("saslStart")) {
-            pendingAuthUser = extractSaslUser(doc.get("payload"));
+            // a new login attempt drops the identity in force; a still pending conversation of
+            // this connection stays bound to its own (db, name) and can only ever promote that
+            authenticatedUser = null;
         } else if (cmd.equals("logout")) {
             authenticatedUser = null;
-            pendingAuthUser = null;
+            pendingAuthConversations.clear();
             sendResponse(ctx, requestId, Doc.of("ok", 1.0));
             return;
         }
@@ -713,7 +808,12 @@ public class MongoCommandHandler extends ChannelInboundHandlerAdapter {
             // signal the blocked reader cannot make stale.
             case "poppyCursorAlive": {
                 long aliveCursorId = ((Number) doc.get("poppyCursorAlive")).longValue();
-                answer = Doc.of("ok", 1.0, "alive", cursorManager.hasCursor(aliveCursorId));
+                if (!mayUseCursor(aliveCursorId)) {
+                    answer = Doc.of("ok", 0.0, "code", 13, "codeName", "Unauthorized",
+                            "errmsg", "not authorized on admin to execute command poppyCursorAlive");
+                } else {
+                    answer = Doc.of("ok", 1.0, "alive", cursorManager.hasCursor(aliveCursorId));
+                }
                 break;
             }
 
@@ -840,13 +940,16 @@ public class MongoCommandHandler extends ChannelInboundHandlerAdapter {
 
             case "connectionStatus": {
                 List<Map<String, Object>> authUsers = new ArrayList<>();
+                List<Map<String, Object>> authRoles = new ArrayList<>();
+                AuthenticatedUser user = authenticatedUser;
 
-                if (authenticatedUser != null) {
-                    authUsers.add(Doc.of("user", authenticatedUser, "db", "admin"));
+                if (user != null) {
+                    authUsers.add(Doc.of("user", user.name(), "db", user.db()));
+                    authRoles.addAll(roleDocs(user));
                 }
 
                 answer = Doc.of("authInfo", Doc.of("authenticatedUsers", authUsers,
-                        "authenticatedUserRoles", new ArrayList<>()), "ok", 1.0);
+                        "authenticatedUserRoles", authRoles), "ok", 1.0);
                 break;
             }
 
@@ -1133,6 +1236,12 @@ public class MongoCommandHandler extends ChannelInboundHandlerAdapter {
         String collection = (String) doc.get("collection");
         String db = (String) doc.get("$db");
 
+        if (!mayUseCursor(cursorId)) {
+            sendResponse(ctx, requestId, Doc.of("ok", 0.0, "code", 13, "codeName", "Unauthorized",
+                    "errmsg", "not authorized on " + db + " to execute command getMore"));
+            return;
+        }
+
         // Use the client's requested wait time directly — capping to 2000ms caused
         // unnecessary empty round-trips that increased change stream event latency.
         int effectiveWaitMs = maxTimeMs;
@@ -1210,6 +1319,7 @@ public class MongoCommandHandler extends ChannelInboundHandlerAdapter {
             if (returnCursorId == 0L) {
                 findCursorRegistry.remove(cursorId);
                 channelCursors.remove(cursorId);
+                cursorOwners.remove(cursorId);
             }
 
             var cursor = Doc.of("nextBatch", batch, "ns", state.db + "." + state.collection, "id", returnCursorId);
@@ -1618,12 +1728,18 @@ public class MongoCommandHandler extends ChannelInboundHandlerAdapter {
         List<Long> notFound = new ArrayList<>();
 
         for (Long cursorId : cursorsToKill) {
-            if (findCursorRegistry.remove(cursorId) != null) {
+            if (!mayUseCursor(cursorId)) {
+                // report it like a cursor that cannot be killed and leave it alive, so the
+                // answer tells nothing about somebody else's cursor
+                notFound.add(cursorId);
+            } else if (findCursorRegistry.remove(cursorId) != null) {
                 killed.add(cursorId);
                 channelCursors.remove(cursorId);
+                cursorOwners.remove(cursorId);
             } else if (cursorManager.killCursor(cursorId)) {
                 killed.add(cursorId);
                 channelCursors.remove(cursorId);
+                cursorOwners.remove(cursorId);
             } else {
                 notFound.add(cursorId);
             }
@@ -1661,6 +1777,12 @@ public class MongoCommandHandler extends ChannelInboundHandlerAdapter {
 
             Map<String, Object> answer = Doc.of("ok", 1.0);
             if (result != null) answer.putAll(result);
+
+            // a cursor the generic path created (aggregate, listCollections, ...) remembers its owner
+            if (answer.get("cursor") instanceof Map<?, ?> cursorDoc
+                    && cursorDoc.get("id") instanceof Number n && n.longValue() != 0L) {
+                cursorOwners.record(n.longValue(), authenticatedUser);
+            }
 
             // The driver's serverStatus counts its internal connection borrows - overlay the
             // real client-socket gauges the server knows (Netty channel group).
@@ -1701,13 +1823,32 @@ public class MongoCommandHandler extends ChannelInboundHandlerAdapter {
                                 : WriteConcernWaitStats.emptySnapshot());
             }
 
-            // Promote the pending user once the driver confirms the SCRAM exchange succeeded.
-            // done:true covers both skipEmptyExchange and the empty third round trip.
-            if (cmd.equals("saslContinue") && Boolean.TRUE.equals(answer.get("done"))
-                    && Double.valueOf(1.0).equals(answer.get("ok")) && pendingAuthUser != null) {
-                authenticatedUser = pendingAuthUser;
-                pendingAuthUser = null;
-                log.debug("connection authenticated as {}", authenticatedUser);
+            // Promote the identity of THIS SASL conversation once the driver confirms it
+            // succeeded. done:true covers both skipEmptyExchange and the empty third round trip.
+            if (cmd.equals("saslStart") && Double.valueOf(1.0).equals(answer.get("ok"))) {
+                Object convId = answer.get("conversationId");
+                Object name = extractSaslUser(doc.get("payload"));
+
+                if (convId instanceof Number n && name instanceof String s) {
+                    String db = doc.get("$db") instanceof String d ? d : "admin";
+                    pendingAuthConversations.put(n.intValue(), new AuthenticatedUser(db, s));
+                }
+            } else if (cmd.equals("saslContinue")) {
+                Integer convId = doc.get("conversationId") instanceof Number n ? n.intValue() : null;
+
+                if (convId != null && Double.valueOf(1.0).equals(answer.get("ok"))
+                        && Boolean.TRUE.equals(answer.get("done"))) {
+                    AuthenticatedUser verified = pendingAuthConversations.remove(convId);
+
+                    if (verified != null) {
+                        pendingAuthConversations.clear();
+                        authenticatedUser = verified;
+                        log.debug("connection authenticated as {}@{}", verified.name(), verified.db());
+                    }
+                } else if (convId != null && !Double.valueOf(1.0).equals(answer.get("ok"))) {
+                    // a failed exchange may never be promoted later
+                    pendingAuthConversations.remove(convId);
+                }
             }
 
             // Notify tailable cursors about inserted documents
@@ -2129,6 +2270,7 @@ public class MongoCommandHandler extends ChannelInboundHandlerAdapter {
             }
 
             long cursorId = cursorManager.createWatchCursor(driver, wcmd, replication, memberAddress, clientAddress);
+            cursorOwners.record(cursorId, authenticatedUser);
             channelCursors.add(cursorId);
 
             // Read the current sequence right after the subscription is registered (inside
@@ -2302,6 +2444,7 @@ public class MongoCommandHandler extends ChannelInboundHandlerAdapter {
                 log.info("Setting up tailable cursor {} for {}.{}", tailCursorId, db, coll);
                 // Register the driver's cursor with our cursor manager for notification handling
                 cursorManager.registerTailableCursor(tailCursorId, db, coll, filter);
+                cursorOwners.record(tailCursorId, authenticatedUser);
                 channelCursors.add(tailCursorId);
             }
         }
@@ -3220,6 +3363,7 @@ public class MongoCommandHandler extends ChannelInboundHandlerAdapter {
         // server-side find cursor (in this instance's findCursorRegistry) — clean up both,
         // since an unexhausted find cursor would otherwise leak permanently on disconnect.
         for (Long cursorId : channelCursors) {
+            cursorOwners.remove(cursorId);
             if (findCursorRegistry.remove(cursorId) != null) {
                 log.debug("Removed orphaned find cursor {} on channel disconnect", cursorId);
             } else if (cursorManager.killCursor(cursorId)) {
@@ -3318,6 +3462,7 @@ public class MongoCommandHandler extends ChannelInboundHandlerAdapter {
                 int remainingLimit = hasLimit ? Math.max(0, limit - window.size()) : 0;
                 findCursorRegistry.put(cursorId, new FindCursorRegistry.FindCursorState(db, coll, filter, sort, projection,
                         collation, retained, batchSize, nextSkip, hasLimit, remainingLimit));
+                cursorOwners.record(cursorId, authenticatedUser);
                 channelCursors.add(cursorId);
                 return Doc.of("ok", 1.0, "cursor",
                         Doc.of("firstBatch", firstBatch, "id", cursorId, "ns", db + "." + coll));

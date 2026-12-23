@@ -341,7 +341,11 @@ public class WatchCursorManager {
         this.endedWatchCursorCapacity = capacity;
     }
 
-    private final AtomicLong cursorIdGenerator = new AtomicLong(1000);
+    // Disjoint from the driver's cursor ids (from 1) and FindCursorRegistry's (1L << 41) so a
+    // change stream id can never collide with another cursor kind's id (#506, below 2^53 so
+    // mongosh keeps representing it exactly).
+    static final long CURSOR_ID_BASE = 1L << 40;
+    private final AtomicLong cursorIdGenerator = new AtomicLong(CURSOR_ID_BASE);
     private final ConcurrentMap<Long, WatchCursorState> watchCursors = new ConcurrentHashMap<>();
     // The subset of watchCursors whose registration carried the replication-watch marker
     // (poppyReplicationWatch + poppyMember on the aggregate). Kept separate so the flow-control
