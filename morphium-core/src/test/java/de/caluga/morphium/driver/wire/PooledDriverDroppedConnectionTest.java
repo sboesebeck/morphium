@@ -3,15 +3,23 @@ package de.caluga.morphium.driver.wire;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Tag;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
+import org.junit.jupiter.params.provider.ValueSource;
 
 import java.io.IOException;
 import java.net.ServerSocket;
 import java.net.Socket;
+import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.atomic.AtomicInteger;
+
+import javax.net.ssl.SSLContext;
+import javax.net.ssl.SSLSocket;
 
 import de.caluga.morphium.driver.Doc;
 import de.caluga.morphium.driver.MorphiumDriverException;
@@ -48,9 +56,20 @@ public class PooledDriverDroppedConnectionTest {
         private final Thread acceptor;
         private volatile boolean running = true;
         final AtomicInteger inserts = new AtomicInteger();
+        final AtomicInteger accepted = new AtomicInteger();
         private volatile boolean dropInsertWithoutReply;
+        private final SSLContext tls;
+        private final String tlsProtocol;
+        /** The TCP sockets below the TLS ones - closing these skips the TLS close_notify. */
+        private final List<Socket> rawOpen = Collections.synchronizedList(new ArrayList<>());
 
         CannedBackend() throws IOException {
+            this(null, null);
+        }
+
+        CannedBackend(SSLContext tls, String tlsProtocol) throws IOException {
+            this.tls = tls;
+            this.tlsProtocol = tlsProtocol;
             listener = new ServerSocket(0);
             acceptor = new Thread(this::acceptLoop, "canned-backend");
             acceptor.setDaemon(true);
@@ -64,7 +83,10 @@ public class PooledDriverDroppedConnectionTest {
         private void acceptLoop() {
             while (running) {
                 try {
-                    Socket s = listener.accept();
+                    Socket raw = listener.accept();
+                    accepted.incrementAndGet();
+                    Socket s = tls == null ? raw : tlsServerSocket(raw);
+                    rawOpen.add(raw);
                     open.add(s);
                     Thread t = new Thread(() -> serve(s), "canned-backend-conn");
                     t.setDaemon(true);
@@ -73,6 +95,13 @@ public class PooledDriverDroppedConnectionTest {
                     return;
                 }
             }
+        }
+
+        private Socket tlsServerSocket(Socket raw) throws IOException {
+            SSLSocket s = (SSLSocket) tls.getSocketFactory().createSocket(raw, null, true);
+            s.setUseClientMode(false);
+            s.setEnabledProtocols(new String[] {tlsProtocol});
+            return s;
         }
 
         private void serve(Socket s) {
@@ -149,6 +178,18 @@ public class PooledDriverDroppedConnectionTest {
             open.clear();
         }
 
+        /** Closes the TCP connections without a TLS close_notify, like a load balancer that knows
+         * nothing about the TLS session on top. */
+        void dropAllTcpConnections() {
+            for (Socket s : new ArrayList<>(rawOpen)) {
+                try {
+                    s.close();
+                } catch (IOException ignored) {
+                }
+            }
+            rawOpen.clear();
+        }
+
         /** Drops the connection when an insert arrives, after counting it (lost reply). */
         void dropInsertWithoutReply() {
             dropInsertWithoutReply = true;
@@ -169,9 +210,33 @@ public class PooledDriverDroppedConnectionTest {
     }
 
     private void connectDriver() throws Exception {
-        backend = new CannedBackend();
+        connectDriver(new CannedBackend(), null);
+    }
+
+    private void connectTlsDriver(Path dir, String protocol) throws Exception {
+        connectDriver(new CannedBackend(serverSslContext(dir), protocol), SslHelper.createTrustAllSslContext());
+    }
+
+    private static SSLContext serverSslContext(Path dir) throws Exception {
+        String keystore = dir.resolve("server.p12").toString();
+        Process p = new ProcessBuilder(Path.of(System.getProperty("java.home"), "bin", "keytool").toString(),
+                "-genkeypair", "-alias", "test", "-keyalg", "RSA", "-keysize", "2048", "-storetype", "PKCS12",
+                "-keystore", keystore, "-storepass", "changeit", "-dname", "CN=localhost", "-validity", "1")
+                .redirectErrorStream(true).start();
+        String out = new String(p.getInputStream().readAllBytes());
+        assertThat(p.waitFor()).as("keytool: " + out).isZero();
+        return SslHelper.createServerSslContext(keystore, "changeit");
+    }
+
+    private void connectDriver(CannedBackend server, SSLContext clientTls) throws Exception {
+        backend = server;
 
         drv = new PooledDriver();
+        if (clientTls != null) {
+            drv.setUseSSL(true);
+            drv.setSslContext(clientTls);
+            drv.setSslInvalidHostNameAllowed(true);
+        }
         drv.setHostSeed("127.0.0.1:" + backend.port());
         drv.setMinConnectionsPerHost(1);
         drv.setMaxConnectionsPerHost(1);
@@ -278,14 +343,59 @@ public class PooledDriverDroppedConnectionTest {
     @Test
     public void idleConnectionClosedByServerIsReplacedBeforeTheNextWrite() throws Exception {
         connectDriver();
+        assertIdleDropIsReplacedBeforeTheNextWrite(backend::dropAllConnections);
+    }
+
+    /** The same over TLS: closed with a close_notify (server) and as a bare TCP close (load balancer). */
+    @ParameterizedTest
+    @CsvSource({"TLSv1.3,true", "TLSv1.3,false", "TLSv1.2,true", "TLSv1.2,false"})
+    public void idleTlsConnectionClosedByServerIsReplacedBeforeTheNextWrite(String protocol, boolean closeNotify,
+            @TempDir Path dir) throws Exception {
+        connectTlsDriver(dir, protocol);
+        assertIdleDropIsReplacedBeforeTheNextWrite(
+                closeNotify ? backend::dropAllConnections : backend::dropAllTcpConnections);
+    }
+
+    /**
+     * The other half of the probe: its 1 ms read timeout must leave a healthy TLS connection
+     * usable. The same socket is probed several times and has to serve every command.
+     */
+    @ParameterizedTest
+    @ValueSource(strings = {"TLSv1.3", "TLSv1.2"})
+    public void healthyIdleTlsConnectionSurvivesTheProbe(String protocol, @TempDir Path dir) throws Exception {
+        connectTlsDriver(dir, protocol);
+        drv.setIdleProbeAfterMs(0); // probe on every borrow
+        assertThat(drv.listDatabases()).containsExactly("test");
+        int connectionsBefore = backend.accepted.get();
+
+        for (int i = 1; i <= 5; i++) {
+            insertOne(i);
+        }
+
+        assertThat(backend.inserts.get()).isEqualTo(5);
+        assertThat(backend.accepted.get()).as("the probe must not discard a healthy connection")
+                .isEqualTo(connectionsBefore);
+    }
+
+    private void assertIdleDropIsReplacedBeforeTheNextWrite(Runnable drop) throws Exception {
         assertThat(drv.listDatabases()).containsExactly("test");
 
         // let the connection sit idle past the 1 s probe threshold, then the server drops it
         Thread.sleep(1_200);
-        backend.dropAllConnections();
+        drop.run();
 
+        insertOne(1);
+
+        assertThat(backend.inserts.get()).as("the insert reaches the server exactly once").isEqualTo(1);
+        String host = drv.normalizeHostKey("127.0.0.1:" + backend.port());
+        Map<String, Object> pool = drv.getConnectionPoolDetails();
+        assertThat(pool.get(host + ".wait_counter")).as("wait counter must be balanced after the refill").isEqualTo(0);
+        assertThat(pool.get(host + ".COUNTER_DRIFT")).isEqualTo(0);
+    }
+
+    private void insertOne(int id) throws Exception {
         InsertMongoCommand insert = new InsertMongoCommand(drv.getPrimaryConnection(null));
-        insert.setDb("test").setColl("coll").setDocuments(List.of(Doc.of("_id", 1, "val", "x")));
+        insert.setDb("test").setColl("coll").setDocuments(List.of(Doc.of("_id", id, "val", "x")));
         try {
             Map<String, Object> result = insert.execute();
             assertThat(result).as("the idle dead connection must be replaced, not used").isNotNull();
@@ -293,12 +403,6 @@ public class PooledDriverDroppedConnectionTest {
         } finally {
             insert.releaseConnection();
         }
-
-        assertThat(backend.inserts.get()).as("the insert reaches the server exactly once").isEqualTo(1);
-        String host = drv.normalizeHostKey("127.0.0.1:" + backend.port());
-        Map<String, Object> pool = drv.getConnectionPoolDetails();
-        assertThat(pool.get(host + ".wait_counter")).as("wait counter must be balanced after the refill").isEqualTo(0);
-        assertThat(pool.get(host + ".COUNTER_DRIFT")).isEqualTo(0);
     }
 
     /**

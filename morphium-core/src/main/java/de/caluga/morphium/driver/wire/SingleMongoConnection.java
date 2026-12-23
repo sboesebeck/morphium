@@ -441,7 +441,7 @@ public class SingleMongoConnection implements MongoConnection {
      * An idle connection has no data to read, so a 1 ms read timeout means alive; EOF (-1), an
      * unexpected byte or an IOException means dead or an unusable stream. Reads from the socket
      * InputStream (for TLS the SSLSocket stream honors SO_TIMEOUT); the previous timeout is
-     * restored either way. The TLS path is not covered by an active TLS test server.
+     * restored either way.
      */
     boolean looksClosed() {
         Socket sock = s;
