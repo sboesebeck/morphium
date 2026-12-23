@@ -3292,8 +3292,9 @@ unauthenticated PoppyDB to untrusted networks.</p>
 <div class="language-bash highlight"><pre><span></span><code><span id="__span-6-1"><a id="__codelineno-6-1" name="__codelineno-6-1" href="#__codelineno-6-1"></a>java<span class="w"> </span>-jar<span class="w"> </span>poppydb-cli.jar<span class="w"> </span>-p<span class="w"> </span><span class="m">27018</span><span class="w"> </span>--auth<span class="w"> </span>--rootUser<span class="w"> </span>admin<span class="w"> </span>--rootPassword<span class="w"> </span>s3cr3t<span class="w"> </span><span class="se">\</span>
 </span><span id="__span-6-2"><a id="__codelineno-6-2" name="__codelineno-6-2" href="#__codelineno-6-2"></a><span class="w">  </span>--ssl<span class="w"> </span>--sslKeystore<span class="w"> </span>server.jks<span class="w"> </span>--sslKeystorePassword<span class="w"> </span>changeit
 </span></code></pre></div>
-<p>Note that authorization is authentication-only for now: roles are stored but not evaluated,
-and <code>createRole</code> is not implemented. See the <a href="../poppydb/#authentication-auth">PoppyDB documentation</a>
+<p>Note that PoppyDB enforces built-in and custom roles with <code>--auth</code> since 7.0 (see the PoppyDB
+authorization section; custom roles use <code>createRole</code>, <code>updateRole</code>, <code>dropRole</code>, <code>rolesInfo</code>,
+<code>grantRolesToUser</code> and <code>revokeRolesFromUser</code>). See the <a href="../poppydb/#authentication-auth">PoppyDB documentation</a>
 for details, client examples and limitations.</p>
 <h2 id="mongodb-x509-certificate-authentication">MONGODB-X509 Certificate Authentication<a class="headerlink" href="#mongodb-x509-certificate-authentication" title="Permanent link">&para;</a></h2>
 <p>Morphium supports <strong>MONGODB-X509</strong> — the MongoDB authentication mechanism where the client identifies itself with its TLS client certificate instead of a password. This is common in Kubernetes / cloud-native environments where workload identity is expressed by a certificate.</p>
@@ -3448,9 +3449,9 @@ for details, client examples and limitations.</p>
 </span><span id="__span-16-15"><a id="__codelineno-16-15" name="__codelineno-16-15" href="#__codelineno-16-15"></a><span class="w">  </span><span class="nx">roles</span><span class="o">:</span><span class="w"> </span><span class="p">[]</span>
 </span><span id="__span-16-16"><a id="__codelineno-16-16" name="__codelineno-16-16" href="#__codelineno-16-16"></a><span class="p">})</span>
 </span><span id="__span-16-17"><a id="__codelineno-16-17" name="__codelineno-16-17" href="#__codelineno-16-17"></a>
-</span><span id="__span-16-18"><a id="__codelineno-16-18" name="__codelineno-16-18" href="#__codelineno-16-18"></a><span class="c1">// Assign custom role to user</span>
+</span><span id="__span-16-18"><a id="__codelineno-16-18" name="__codelineno-16-18" href="#__codelineno-16-18"></a><span class="c1">// Assign custom role to user (PoppyDB 7.0 implements custom roles too)</span>
 </span><span id="__span-16-19"><a id="__codelineno-16-19" name="__codelineno-16-19" href="#__codelineno-16-19"></a><span class="nx">use</span><span class="w"> </span><span class="nx">myapp_prod</span>
-</span><span id="__span-16-20"><a id="__codelineno-16-20" name="__codelineno-16-20" href="#__codelineno-16-20"></a><span class="nx">db</span><span class="p">.</span><span class="nx">grantRolesToUser</span><span class="p">(</span><span class="s2">"myapp_user"</span><span class="p">,</span><span class="w"> </span><span class="p">[</span><span class="s2">"myAppRole"</span><span class="p">])</span>
+</span><span id="__span-16-20"><a id="__codelineno-16-20" name="__codelineno-16-20" href="#__codelineno-16-20"></a><span class="nx">db</span><span class="p">.</span><span class="nx">grantRolesToUser</span><span class="p">(</span><span class="s2">"myapp_user"</span><span class="p">,</span><span class="w"> </span><span class="p">[{</span><span class="w"> </span><span class="nx">role</span><span class="o">:</span><span class="w"> </span><span class="s2">"myAppRole"</span><span class="p">,</span><span class="w"> </span><span class="nx">db</span><span class="o">:</span><span class="w"> </span><span class="s2">"admin"</span><span class="w"> </span><span class="p">}])</span>
 </span></code></pre></div></p>
 <h2 id="data-protection">Data Protection<a class="headerlink" href="#data-protection" title="Permanent link">&para;</a></h2>
 <h3 id="application-level-encryption">Application-Level Encryption<a class="headerlink" href="#application-level-encryption" title="Permanent link">&para;</a></h3>

@@ -1367,6 +1367,17 @@
 </li>
       
         <li class="md-nav__item">
+  <a href="#13-poppydb-enforces-user-roles-with-auth" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        13. PoppyDB enforces user roles with --auth
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
   <a href="#14-data-and-clients-that-are-not-trusted" class="md-nav__link">
     <span class="md-ellipsis">
       
@@ -2653,6 +2664,17 @@
 </li>
       
         <li class="md-nav__item">
+  <a href="#13-poppydb-enforces-user-roles-with-auth" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        13. PoppyDB enforces user roles with --auth
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
   <a href="#14-data-and-clients-that-are-not-trusted" class="md-nav__link">
     <span class="md-ellipsis">
       
@@ -2805,6 +2827,12 @@ Every item names what changed, how to find the code that is affected, and what t
 <td>reconcile or make the write idempotent; keep <code>replication-flow-control-max-wait</code> below the client's <code>maxWaitTime</code>; set the flags to false for single attempts</td>
 </tr>
 <tr>
+<td>13</td>
+<td>PoppyDB enforces the stored user roles with <code>--auth</code> (<code>--authorization</code> defaults to <code>true</code>)</td>
+<td>you run PoppyDB with <code>--auth</code> and users still have <code>roles: []</code> or the wrong roles</td>
+<td>list users, give every application user the roles it needs (or set them in the users file and raise its <code>version</code>), and use <code>--authorization false</code> only as the temporary fallback (removed in 7.1)</td>
+</tr>
+<tr>
 <td>14</td>
 <td>Java serialization blobs (<code>_b64data</code>) are neither written nor read by default, and with the setting on only for classes with <code>@JavaSerialized</code>; <code>class_name</code> is only accepted for mapped types; PoppyDB members must spell each other as in <code>rs-seed</code></td>
 <td>you store objects that are neither <code>@Entity</code> nor <code>@Embedded</code>, or run a PoppyDB replica set</td>
@@ -2955,6 +2983,30 @@ are now read by the driver: <code>false</code> means one attempt, the error goes
 </ul>
 <p><strong>Find it:</strong> <code>catch (MorphiumDriverException</code> around writes that followed a timeout, and configurations that set <code>retryReads</code>/<code>retryWrites</code> or
 <code>replication-flow-control-max-wait</code>.</p>
+<h2 id="13-poppydb-enforces-user-roles-with-auth">13. PoppyDB enforces user roles with <code>--auth</code><a class="headerlink" href="#13-poppydb-enforces-user-roles-with-auth" title="Permanent link">&para;</a></h2>
+<p>With <code>--auth</code>, users need roles from 7.0 on: PoppyDB evaluates the stored roles
+(<code>read</code>, <code>readWrite</code>, <code>dbAdmin</code>, <code>userAdmin</code>, <code>dbOwner</code>, the <code>*AnyDatabase</code> roles,
+<code>clusterMonitor</code>, <code>clusterAdmin</code>, <code>root</code>) on every command and answers 13 <code>Unauthorized</code>
+when the role is missing. Users with <code>roles: []</code> have <strong>no rights</strong>, exactly as on mongod.
+The configured <code>--rootUser</code> on <code>admin</code> is the cluster identity and always allowed, whatever
+the stored document says. <code>--authorization false</code> restores the 6.x behaviour (any logged-in
+user may run any command), logs a warning at every start and is deprecated; it goes away in 7.1.</p>
+<p>Before upgrading:</p>
+<ol>
+<li>List the users: <code>db.getSiblingDB("admin").runCommand({usersInfo: 1, forAllDBs: true})</code>.</li>
+<li>Give every application user <code>readWrite</code> on its database with <code>updateUser</code>, or set the roles in
+   the users file <strong>and raise its <code>version</code></strong>: without a higher version the file is not applied
+   again.</li>
+<li>Upgrade. If something is missing: <code>--authorization false</code>, repair the roles, switch it on
+   again.</li>
+</ol>
+<p>This works on 6.x beforehand, because 6.x already stores roles. A startup warning names users
+without an effective role and points to this page; <code>getLog: "startupWarnings"</code> has the same list.
+The same matrix of commands and roles is documented in <a href="../../poppydb/#authorization">PoppyDB § Authorization</a>.</p>
+<p>7.0 also supports custom roles (<code>createRole</code>, <code>updateRole</code>, <code>dropRole</code>, <code>rolesInfo</code>,
+<code>grantRolesToUser</code>, <code>revokeRolesFromUser</code>) stored in <code>admin.system.roles</code>. Members on 6.x do <strong>not</strong>
+replicate <code>admin.system.roles</code>: create custom roles only after the whole replica set runs 7.0.
+<code>admin.system.roles</code> survives failovers, initial sync and dump/restore like the users.</p>
 <h2 id="14-data-and-clients-that-are-not-trusted">14. Data and clients that are not trusted<a class="headerlink" href="#14-data-and-clients-that-are-not-trusted" title="Permanent link">&para;</a></h2>
 <ul>
 <li><strong><code>objectMappingSettings().objectSerializationEnabled</code> is <code>false</code></strong> (6.x: <code>true</code>), and it applies to reading as well. 6.x stored an object that is neither <code>@Entity</code> nor <code>@Embedded</code> and has no custom mapper as a Java
@@ -3000,6 +3052,7 @@ are now read by the driver: <code>false</code> means one attempt, the error goes
 <li>Check <code>@Query</code> strings with <code>OR</code> and any <code>@Is</code>/<code>Restriction</code> (item 6); <code>@Version(fieldName)</code> (item 7).
    Store documents with <code>short</code> and <code>BigDecimal</code> fields of 6.x again where a filter or a sort has to see them (items 8, 9).</li>
 <li>Look for <code>_b64data</code> in the stored documents and for field types without annotation (item 14); compare <code>rs-seed</code> on all PoppyDB nodes.</li>
+<li>On PoppyDB with <code>--auth</code>: list the users and assign the roles they need (item 13).</li>
 <li>Run the tests on the InMemoryDriver <strong>and</strong> on a real MongoDB; the first run will show the rejected writes that were silent before.</li>
 </ol>
 

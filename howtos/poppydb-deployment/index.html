@@ -2617,9 +2617,15 @@ step in this playbook (systemd, monitoring, upgrades) assumes.</p>
 everywhere). See <a href="../../poppydb/#replica-set-behavior">PoppyDB § Replica Set Behavior</a>
 for how initial sync and elections work.</p>
 <p><strong>Do not skip <code>auth</code>/<code>ssl</code> in production</strong> — without them, anyone who can reach the port has full
-read/write/admin access in cleartext. Authorization is authentication-only right now (roles are
-stored but not evaluated, see <a href="../../poppydb/#security">PoppyDB § Security</a>) — treat every
-authenticated user as an admin and control access at the network boundary, not by role.</p>
+read/write/admin access in cleartext. With <code>--auth</code>, PoppyDB enforces the stored roles by
+default (<code>--authorization true</code>); give every application user only the roles it needs
+(<code>readWrite</code> on its database, <code>clusterMonitor</code> for monitoring, or a custom role via
+<code>createRole</code>/<code>grantRolesToUser</code>, ...). Users with <code>roles: []</code>
+have no rights, and <code>--authorization false</code> (deprecated, removed in 7.1) is only a temporary
+fallback. Upgrade an existing <code>--auth</code> deployment through item 13 of
+<a href="../migration-v6-to-v7/">Migrating from 6 to 7</a> and see
+<a href="../../poppydb/#authorization">PoppyDB § Authorization</a> for the role matrix, and
+<a href="../../poppydb/#custom-roles">PoppyDB § Custom roles</a> for the action table and escalation rules.</p>
 <p>If you only need a one-off run without a persistent config file (a quick manual test against a
 production-shaped setup, say), the equivalent CLI-only form is
 <code>--port 27017 --bind 0.0.0.0 --auth --rootUser admin --rootPassword "$ROOT_PASSWORD" --ssl --sslKeystore ... --sslKeystorePassword "$KEYSTORE_PASSWORD" --rs-name ... --rs-seed ...</code>
@@ -2809,8 +2815,10 @@ a replacement for reading the sections above.</p>
   exact same version across all replica-set members (see <a href="#8-upgrades">§8</a>).</li>
 <li><strong>Verify backups periodically</strong> (<code>zcat ... | jq .</code>) — a silently-broken dump job is worse than no
   backup, because it hides the gap until you need it (see <a href="#7-backup-and-restore">§7</a>).</li>
-<li>Treat every authenticated user as <strong>fully privileged</strong> — authorization/roles are not enforced
-  yet (see <a href="../../poppydb/#security">PoppyDB § Security</a>); control access at the network boundary.</li>
+<li>Give every application user the <strong>roles it needs</strong> and no more — role enforcement is on by
+  default with <code>--auth</code> (see <a href="../../poppydb/#authorization">PoppyDB § Authorization</a>); prefer a
+  custom role when a built-in role is too broad (see <a href="../../poppydb/#custom-roles">PoppyDB § Custom roles</a>);
+  use <code>--authorization false</code> only as a documented temporary fallback.</li>
 </ul>
 <p><strong>Don't:</strong></p>
 <ul>

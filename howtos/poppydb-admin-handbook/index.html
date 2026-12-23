@@ -2551,7 +2551,7 @@ making sure the shipper can read the (rotated) file.</p>
 </span><span id="__span-2-2"><a id="__codelineno-2-2" name="__codelineno-2-2" href="#__codelineno-2-2"></a>java<span class="w"> </span>-jar<span class="w"> </span>poppydb-cli.jar<span class="w"> </span>--cfg<span class="w"> </span>conf/poppydb.conf<span class="w"> </span>--print-config<span class="w">   </span><span class="c1"># effective config, secrets redacted</span>
 </span></code></pre></div>
 <p><code>--check-config</code> validates syntax, semantic cross-checks, and deep checks (keystore loadable,
-dump-dir usable, users-file parses) <strong>without starting the server</strong> — run it against the new
+dump-dir usable, users-file parses including its <code>customRoles</code>, roles and database/role names) <strong>without starting the server</strong> — run it against the new
 config/JAR before touching a live node. <code>--print-config</code> shows the fully merged effective
 configuration (defaults + file + CLI, with per-key source annotations) — useful for confirming
 what a node will <em>actually</em> run with before you restart it, especially when CLI flags and a config
