@@ -93,6 +93,11 @@ A `java.util.Date` is a BSON date with both settings. Embedded values carry `cla
 commands use the form of the setting for a field that holds one value. **A list is the exception** (MOR-125): `store()` writes an element as a sub-document (`{value: ...}`), a raw `$push` writes a bare date,
 and `f("list").eq(instant)` finds neither.
 
+Reading accepts every stored form with both settings, also inside a container: an element of a `List<Instant>`, a `Set<LocalDateTime>` or a `Map<String, LocalDate>` that is stored in the legacy form without
+`class_name` (the sub-document or the long, as a `$push` through `findOneAndUpdate(Map)` of 6.x or a raw command wrote it) is read through the mapper of the declared element type (MOR-134) and no longer
+handed back as a `HashMap` or a `Long` inside the typed list. An element the mapper cannot read (a sub-document without `seconds`, a string that is no date) now makes the read raise with the
+field and the index or key of the element, as an unreadable field does, instead of staying in the list as it is.
+
 - Remove workarounds such as `Date.from(instant)` and hand-written snake_case keys in updates that go through these entry points.
 - **A document that a `Date.from(...)` workaround wrote holds a BSON date.** It is read back as the `Instant`. With the setting **off**, `f("at").eq(instant)` and `lte(...)` do not find it, because MongoDB
   compares the sub-document of the filter with a date: set the field again with the `Instant` for those documents. With the setting **on** it is found. The reverse holds for documents that hold the
