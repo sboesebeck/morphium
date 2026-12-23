@@ -108,6 +108,7 @@ public class ChangeStreamMonitor implements Runnable, ShutdownListener {
 
         this.batchSize = m.getConfig().driverSettings().getChangeStreamBatchSize();
         mapper = new ObjectMapperImpl();
+        mapper.setMorphium(m); // for the mapping settings; it also sets the helper, so the own one comes after it
         AnnotationAndReflectionHelper hlp = new AnnotationAndReflectionHelper(false);
         mapper.setAnnotationHelper(hlp);
     }
@@ -405,7 +406,19 @@ public class ChangeStreamMonitor implements Runnable, ShutdownListener {
                             data.put("documentKey", Doc.of("_id", data.get("documentKey")));
                         }
 
-                        ChangeStreamEvent evt = mapper.deserialize(ChangeStreamEvent.class, data);
+                        ChangeStreamEvent evt;
+
+                        try {
+                            evt = mapper.deserialize(ChangeStreamEvent.class, data);
+                        } catch (RuntimeException e) {
+                            // a changed field the mapper refuses (e.g. a serialization blob) must not cost the listeners the event
+                            log.warn("Could not map the update description of a change stream event, passing it on unmapped: {}", e.getMessage());
+                            @SuppressWarnings("unchecked")
+                            Map<String, Object> update = (Map<String, Object>) data.remove("updateDescription");
+                            evt = mapper.deserialize(ChangeStreamEvent.class, data);
+                            evt.setUpdateDescription(update);
+                        }
+
                         evt.setFullDocument(obj);
                         evt.setFullDocumentBeforeChange(before);
                         @SuppressWarnings("unchecked")

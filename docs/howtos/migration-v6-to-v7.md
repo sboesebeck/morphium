@@ -22,6 +22,7 @@ Come from 6.2 or older? Do [6.2 to 6.3](migration-v6_2-to-v6_3.md) first.
 | 10 | InMemoryDriver is as strict as mongod | unit tests run on it | fix the test data or the update |
 | 11 | The Quarkus extension needs Quarkus 4 | you build or run the Quarkus extension | move the application to Quarkus 4.0 |
 | 12 | A write whose reply is lost raises `MorphiumWriteStateUnknownException`; retries follow the error phase; slower server replies, PoppyDB flow control and idle dead connections count here too | you retry a write after a network error or timeout, wait on the server longer than `maxWaitTime`, run PoppyDB flow control, or set `retryReads`/`retryWrites` to false | reconcile or make the write idempotent; keep `replication-flow-control-max-wait` below the client's `maxWaitTime`; set the flags to false for single attempts |
+| 14 | Java serialization blobs (`_b64data`) are neither written nor read by default, and with the setting on only for classes with `@JavaSerialized`; `class_name` is only accepted for mapped types; PoppyDB members must spell each other as in `rs-seed` | you store objects that are neither `@Entity` nor `@Embedded`, or run a PoppyDB replica set | map the classes and migrate the documents with `SerializedBlobs` **before** the application runs on them; use one seed list on all nodes |
 
 ## 1. A rejected write raises
 
@@ -173,6 +174,38 @@ are now read by the driver: `false` means one attempt, the error goes out at onc
 **Find it:** `catch (MorphiumDriverException` around writes that followed a timeout, and configurations that set `retryReads`/`retryWrites` or
 `replication-flow-control-max-wait`.
 
+## 14. Data and clients that are not trusted
+
+- **`objectMappingSettings().objectSerializationEnabled` is `false`** (6.x: `true`), and it applies to reading as well. 6.x stored an object that is neither `@Entity` nor `@Embedded` and has no custom mapper as a Java
+  serialization blob (`{_b64data: ...}`) and deserialized every blob it found, whatever the setting said. 7.0 throws an `IllegalArgumentException` in both directions. That includes sets inside lists and maps, which old
+  versions wrote as a blob. The blob of a `short` (item 8) is still read.
+
+  **Migrate the documents** (recommended):
+
+  1. Annotate the class with `@Embedded`, or register a `MorphiumTypeMapper`. Keep `implements Serializable` and change nothing else yet: without a fixed `serialVersionUID`, a new field or method makes the blobs unreadable.
+     The annotation does not.
+  2. Look at what is there, then convert it, while no instance writes to the collection. The setting stays off:
+
+     ```java
+     SerializedBlobs.in(morphium, Owner.class).report();                   // {com.example.Price=1200, java.util.HashSet=3}, writes nothing
+     SerializedBlobs.in(morphium, Owner.class).allow(Price.class).apply(); // number of changed documents
+     ```
+
+     `allow(...)` names the classes that may be created from a blob in this run, with their superclasses and the types of their fields. Enums and the usual JDK types (strings, numbers, dates, collections) need no entry.
+     Every blob is converted before the first write: if one fails, the exception names the document and nothing is written. The documents of the collection are held in memory. A second run finds nothing to do.
+  3. Remove `Serializable` if nothing else needs it.
+
+  Until a document is migrated, reading it fails, also when its class is `@Embedded` by now. It never becomes an empty object.
+
+  **Keep the blobs** only if there is no other way: `setObjectSerializationEnabled(true)`, and `@JavaSerialized` on every class in the blob that is not an enum or a usual JDK type. Any other class is refused when it is
+  written and when it is read, before an object of it is created. A `jdk.serialFilter` of the JVM applies in addition.
+- **`class_name` in a document** is only accepted for `@Entity` and `@Embedded` classes, enums and classes with a custom mapper. Any other class of the classpath is refused.
+- **`mapReduce` on the InMemoryDriver and PoppyDB** runs without access to Java: `Java.type(...)` fails.
+- **PoppyDB** refuses compressed messages that unpack to more than 48 MB, and takes heartbeats and vote requests only from members of its own `rs-seed`. All nodes must use the same spelling of the host names, a node
+  that is listed differently is logged as `not in the seed list of this node`.
+
+**Find it:** `db.collection.find({"field._b64data": {$exists: true}})`, and fields whose type has no Morphium annotation.
+
 ## What does not change
 
 - The storage format, apart from what the update paths write for `java.time` and `BigDecimal` (items 5, 9): enums by **name** (ordinal only as opt-in: `@Enumerated(ORDINAL)` or `enum-type`), `_id`, `class_name`, the names of the stored fields.
@@ -191,4 +224,5 @@ are now read by the driver: `false` means one attempt, the error goes out at onc
 3. Delete `Date.from(...)` and hand-translated keys in update calls; with `useBsonDateForJavaTime` off set the field again in the documents that the workaround wrote (item 5).
 4. Check `@Query` strings with `OR` and any `@Is`/`Restriction` (item 6); `@Version(fieldName)` (item 7).
    Store documents with `short` and `BigDecimal` fields of 6.x again where a filter or a sort has to see them (items 8, 9).
-5. Run the tests on the InMemoryDriver **and** on a real MongoDB; the first run will show the rejected writes that were silent before.
+5. Look for `_b64data` in the stored documents and for field types without annotation (item 14); compare `rs-seed` on all PoppyDB nodes.
+6. Run the tests on the InMemoryDriver **and** on a real MongoDB; the first run will show the rejected writes that were silent before.

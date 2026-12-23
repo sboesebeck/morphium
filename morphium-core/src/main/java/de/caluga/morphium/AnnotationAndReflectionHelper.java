@@ -160,15 +160,19 @@ public class AnnotationAndReflectionHelper {
      * This is necessary for compatibility with frameworks like Quarkus that use isolated classloaders.
      */
     public static Class<?> classForName(String className) throws ClassNotFoundException {
+        return classForName(className, true);
+    }
+
+    private static Class<?> classForName(String className, boolean initialize) throws ClassNotFoundException {
         ClassLoader tcl = Thread.currentThread().getContextClassLoader();
         if (tcl != null) {
             try {
-                return Class.forName(className, true, tcl);
+                return Class.forName(className, initialize, tcl);
             } catch (ClassNotFoundException ignored) {
                 // fall through to default
             }
         }
-        return Class.forName(className);
+        return Class.forName(className, initialize, AnnotationAndReflectionHelper.class.getClassLoader());
     }
 
     public String getTypeIdForClassName(String n) throws ClassNotFoundException {
@@ -197,7 +201,8 @@ public class AnnotationAndReflectionHelper {
         }
 
         String className = classNameByType.get(typeId);
-        Class<?> cls = classForName(className != null ? className : typeId);
+        // not initialized: the name may come from a document, and nobody has checked the class yet
+        Class<?> cls = classForName(className != null ? className : typeId, false);
         typeIdClassCache.put(typeId, cls);
         return cls;
     }

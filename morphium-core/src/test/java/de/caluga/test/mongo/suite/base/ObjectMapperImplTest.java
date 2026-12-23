@@ -1,6 +1,8 @@
 package de.caluga.test.mongo.suite.base;
 
 import de.caluga.morphium.AnnotationAndReflectionHelper;
+import de.caluga.morphium.Morphium;
+import de.caluga.morphium.MorphiumConfig;
 import de.caluga.morphium.MorphiumReference;
 import de.caluga.morphium.Utils;
 import de.caluga.morphium.UtilsMap;
@@ -35,6 +37,26 @@ public class ObjectMapperImplTest {
 
     static final Logger log = LoggerFactory.getLogger(ObjectMapperImpl.class);
     static final ObjectMapperImpl OM = new ObjectMapperImpl();
+
+    /** Java serialization is off by default and switched on by the config only. */
+    public static ObjectMapperImpl mapperWithSerialization() {
+        MorphiumConfig cfg = new MorphiumConfig();
+        cfg.objectMappingSettings().setObjectSerializationEnabled(true);
+        AnnotationAndReflectionHelper helper = new AnnotationAndReflectionHelper(true);
+        ObjectMapperImpl om = new ObjectMapperImpl();
+        om.setMorphium(new Morphium() {
+            @Override
+            public MorphiumConfig getConfig() {
+                return cfg;
+            }
+
+            @Override
+            public AnnotationAndReflectionHelper getARHelper() {
+                return helper;
+            }
+        });
+        return om;
+    }
 
     @Test
     public void idTest() {
@@ -577,7 +599,7 @@ public class ObjectMapperImplTest {
         mapOfSetOfStrings.put("t2", lt2);
         legacyFromDb.put("map_of_set_of_strings", mapOfSetOfStrings);
 
-        SetObject setObject = OM.deserialize(SetObject.class, legacyFromDb);
+        SetObject setObject = mapperWithSerialization().deserialize(SetObject.class, legacyFromDb);
         assertNotNull(setObject);
         ;
         setObject.setOfStrings.contains("test");

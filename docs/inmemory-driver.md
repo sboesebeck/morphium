@@ -171,7 +171,7 @@ MorphiumMessaging msg2 = m2.createMessaging();
 
 ## MapReduce Support
 
-The InMemory driver includes full MapReduce support using JavaScript (GraalJS engine).
+The InMemory driver includes full MapReduce support using JavaScript (GraalJS engine). The scripts have no access to Java classes.
 
 ### Basic MapReduce Example
 

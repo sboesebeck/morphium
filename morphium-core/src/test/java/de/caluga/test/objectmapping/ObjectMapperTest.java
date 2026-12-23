@@ -141,9 +141,7 @@ public class ObjectMapperTest {
 
     @Test
     public void binarySerializedObjectTest() throws Exception {
-        var om = new ObjectMapperImpl();
-        AnnotationAndReflectionHelper an = new AnnotationAndReflectionHelper(true);
-        om.setAnnotationHelper(an);
+        var om = ObjectMapperImplTest.mapperWithSerialization();
         TestClass cl = new TestClass();
         cl.justAString = "str";
         var m = om.serialize(cl);
@@ -156,9 +154,7 @@ public class ObjectMapperTest {
 
     @Test
     public void binarySerializedObjectInEntityTest() throws Exception {
-        var om = new ObjectMapperImpl();
-        AnnotationAndReflectionHelper an = new AnnotationAndReflectionHelper(true);
-        om.setAnnotationHelper(an);
+        var om = ObjectMapperImplTest.mapperWithSerialization();
         TestClass cl = new TestClass();
         cl.justAString = "str";
         TestClassContainer tcc = new TestClassContainer();
@@ -178,9 +174,7 @@ public class ObjectMapperTest {
 
     @Test
     public void binarySerializedObjecListtInEntityTest() throws Exception {
-        var om = new ObjectMapperImpl();
-        AnnotationAndReflectionHelper an = new AnnotationAndReflectionHelper(true);
-        om.setAnnotationHelper(an);
+        var om = ObjectMapperImplTest.mapperWithSerialization();
         List<TestClass> lst = new ArrayList<>();
 
         for (int i = 0; i < 10; i++) {
@@ -224,6 +218,7 @@ public class ObjectMapperTest {
         String id;
     }
 
+    @de.caluga.morphium.annotations.JavaSerialized
     public static class TestClass implements Serializable {
         public String justAString;
     }

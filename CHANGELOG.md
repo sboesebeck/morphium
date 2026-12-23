@@ -122,6 +122,19 @@ An empty builder (it would replace the document), `setOnInsert` without `upsert(
 `FindAndModifyMongoCommand` has an `arrayFilters` field, both `Query.findOneAndUpdate` overloads pass the array filters of the query, and the InMemoryDriver applies them. An update with a
 `$[identifier]` path used to fail with "No array filter found" (the one-argument overload returned `null`).
 
+### Security
+
+#### Untrusted documents, scripts and peers
+- **Breaking:** `objectSerializationEnabled` is `false` by default and applies to reading too: a Java serialization blob (`_b64data`) is no longer deserialized. Switched on, it is limited to classes marked with the new annotation `@JavaSerialized`, checked before an object is created.
+- `SerializedBlobs.in(morphium, Owner.class).allow(Price.class).apply()` migrates stored blobs to the normal format, `report()` lists them.
+- A blob of a class that is `@Embedded` by now is refused; it was read as an empty object.
+- **Breaking:** `class_name` in a document is only accepted for `@Entity`/`@Embedded` classes, enums and classes with a custom mapper.
+- `mapReduce` of the InMemoryDriver and PoppyDB runs without access to the JVM.
+- PoppyDB applies its 48 MB message limit to the unpacked size of compressed messages.
+- PoppyDB takes `appendEntries` and `requestVote` only from members of its seed list.
+
+See item 14 of the [migration guide](docs/howtos/migration-v6-to-v7.md).
+
 ### Changed
 
 #### A missed write concern raises on every write path (#408)

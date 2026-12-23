@@ -14208,7 +14208,8 @@ public class InMemoryDriver implements MorphiumDriver, MongoConnection {
         org.graalvm.polyglot.Context jsContext = null;
         try {
             jsContext = org.graalvm.polyglot.Context.newBuilder("js")
-                                                    .allowAllAccess(true)
+                                                    // the script comes from the client: no access to the JVM, the file system or threads
+                                                    .allowHostAccess(org.graalvm.polyglot.HostAccess.NONE)
                                                     .option("engine.WarnInterpreterOnly", "false")
                                                     .build();
         } catch (Exception e) {

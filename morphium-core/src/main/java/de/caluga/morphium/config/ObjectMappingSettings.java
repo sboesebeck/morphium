@@ -7,7 +7,11 @@ public class ObjectMappingSettings extends Settings {
 
     private boolean checkForNew = true;
     private boolean autoValues = true;
-    private boolean objectSerializationEnabled = true;
+    /**
+     * Store and read objects that are neither entity nor embedded as Java serialization blob, for classes that are marked with
+     * {@link de.caluga.morphium.annotations.JavaSerialized}. Off by default, a mapped class or a type mapper is the better choice.
+     */
+    private boolean objectSerializationEnabled = false;
     private boolean camelCaseConversionEnabled = true;
     private boolean warnOnNoEntitySerialization = false;
     private boolean translateAggregationFieldNames = false;

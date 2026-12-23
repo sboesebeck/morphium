@@ -31,8 +31,6 @@ import java.time.LocalDate;
 import java.time.LocalDateTime;
 import java.time.LocalTime;
 import java.util.*;
-import java.util.Base64.Decoder;
-import java.util.Base64.Encoder;
 import java.util.Map.Entry;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.atomic.AtomicBoolean;
@@ -220,6 +218,38 @@ public class ObjectMapperImpl implements MorphiumObjectMapper {
     private boolean useBsonDecimal128() {
         return morphium != null && morphium.getConfig() != null
             && morphium.getConfig().objectMappingSettings().isUseBsonDecimal128();
+    }
+
+    private boolean objectSerializationEnabled() {
+        return morphium != null && morphium.getConfig() != null
+            && morphium.getConfig().objectMappingSettings().isObjectSerializationEnabled();
+    }
+
+    /** The only place where the mapper deserializes a Java serialization blob of a document. */
+    private Object readSerialized(String b64) throws IOException, ClassNotFoundException {
+        if (!objectSerializationEnabled()) {
+            throw new IllegalArgumentException("The document contains a Java serialization blob (_b64data), and reading it is switched off. Migrate the "
+                + "documents with SerializedBlobs, or mark the class with @JavaSerialized and switch on objectMappingSettings().setObjectSerializationEnabled(true).");
+        }
+
+        return JavaSerialization.read(b64, Set.of());
+    }
+
+    /**
+     * Resolves a class name that a document contains. Only types the mapper writes with their name are accepted, so that a document
+     * cannot make it instantiate any class of the classpath.
+     */
+    private Class<?> classFromDocument(String typeId) throws ClassNotFoundException {
+        Class<?> cls = annotationHelper.getClassForTypeId(typeId);
+
+        if (cls.isEnum() || cls.getSuperclass() != null && cls.getSuperclass().isEnum() || customMappers.containsKey(cls)
+                || annotationHelper.isAnnotationPresentInHierarchy(cls, Entity.class)
+                || annotationHelper.isAnnotationPresentInHierarchy(cls, Embedded.class)) {
+            return cls;
+        }
+
+        throw new IllegalArgumentException("The document names the class " + typeId
+            + ", which is neither @Entity nor @Embedded, no enum and has no custom mapper");
     }
 
     /**
@@ -674,7 +704,7 @@ public class ObjectMapperImpl implements MorphiumObjectMapper {
         Embedded emb = annotationHelper.getAnnotationFromHierarchy(cls, Embedded.class);
         boolean objectIsEntity = e != null || emb != null;
         boolean warnOnNoEntitySerialization = morphium != null && morphium.getConfig() != null && morphium.getConfig().objectMappingSettings().isWarnOnNoEntitySerialization();
-        boolean objectSerializationEnabled = morphium == null || morphium.getConfig() == null || morphium.getConfig().objectMappingSettings().isObjectSerializationEnabled();
+        boolean objectSerializationEnabled = objectSerializationEnabled();
 
         if (!objectIsEntity && !warnOnNoEntitySerialization) {
             if (objectSerializationEnabled) {
@@ -682,13 +712,7 @@ public class ObjectMapperImpl implements MorphiumObjectMapper {
                     try {
                         BinarySerializedObject obj = new BinarySerializedObject();
                         obj.setOriginalClassName(cls.getName());
-                        ByteArrayOutputStream out = new ByteArrayOutputStream();
-                        ObjectOutputStream oout = new ObjectOutputStream(out);
-                        oout.writeObject(o);
-                        oout.flush();
-                        Encoder enc = Base64.getMimeEncoder();
-                        String str = new String(enc.encode(out.toByteArray()));
-                        obj.setB64Data(str);
+                        obj.setB64Data(JavaSerialization.write(o));
                         return serialize(obj);
                     } catch (IOException ex) {
                         throw new IllegalArgumentException("Binary serialization failed! " + cls.getName(), ex);
@@ -1413,7 +1437,7 @@ public class ObjectMapperImpl implements MorphiumObjectMapper {
             Embedded embedded = annotationHelper.getAnnotationFromHierarchy(cls, Embedded.class);
             boolean objectIsEntity = entity != null || embedded != null;
             boolean warnOnNoEntitySerialization = morphium != null && morphium.getConfig() != null && morphium.getConfig().objectMappingSettings().isWarnOnNoEntitySerialization();
-            boolean objectSerializationEnabled = morphium == null || morphium.getConfig() == null || morphium.getConfig().objectMappingSettings().isObjectSerializationEnabled();
+            boolean objectSerializationEnabled = objectSerializationEnabled();
 
             if (!warnOnNoEntitySerialization && objectSerializationEnabled && !objectIsEntity) {
                 cls = BinarySerializedObject.class;
@@ -1434,11 +1458,18 @@ public class ObjectMapperImpl implements MorphiumObjectMapper {
                         cN = Msg.class.getName();
                     }
 
-                    cls = annotationHelper.getClassForTypeId(cN);
+                    cls = classFromDocument(cN);
                 } catch (ClassNotFoundException cnf) {
                     log.warn("Class not found exception", cnf);
                     return null;
                 }
+            }
+
+            Object blob = objectMap.get("_b64data") != null ? objectMap.get("_b64data") : objectMap.get("b64Data");
+
+            // also for a class that is mapped by now: its fields are not in the document, the result would be an empty object that the next store() writes back
+            if (blob instanceof String && (cls == BinarySerializedObject.class || !annotationHelper.getFields(cls).contains("_b64data") && !annotationHelper.getFields(cls).contains("b64Data"))) {
+                return (T) readSerialized((String) blob);
             }
 
             if (cls.isEnum()) {
@@ -1569,7 +1600,7 @@ public class ObjectMapperImpl implements MorphiumObjectMapper {
                             String mapVClassName = (String) mapV.get("class_name");
 
                             if (mapVClassName != null) {
-                                data.put(k, deserialize(annotationHelper.getClassForTypeId(mapVClassName), mapV));
+                                data.put(k, deserialize(classFromDocument(mapVClassName), mapV));
                             } else {
                                 data.put(k, deserializeMap(mapV));
                             }
@@ -1669,10 +1700,10 @@ public class ObjectMapperImpl implements MorphiumObjectMapper {
                                     if (r.getCollectionName() != null) {
                                         collectionName = r.getCollectionName();
                                     } else {
-                                        collectionName = getCollectionName(annotationHelper.getClassForTypeId(r.getClassName()));
+                                        collectionName = getCollectionName(classFromDocument(r.getClassName()));
                                     }
 
-                                    type = annotationHelper.getClassForTypeId(r.getClassName());
+                                    type = classFromDocument(r.getClassName());
                                 } else {
                                     if (annotationHelper.isAnnotationPresentInHierarchy(fldType, Entity.class)) {
                                         collectionName = getCollectionName(fldType);
@@ -1906,9 +1937,7 @@ public class ObjectMapperImpl implements MorphiumObjectMapper {
 
             if (ret instanceof BinarySerializedObject) {
                 BinarySerializedObject bso = (BinarySerializedObject) ret;
-                Decoder dec = Base64.getMimeDecoder();
-                ObjectInputStream in = new ObjectInputStream(new ByteArrayInputStream(dec.decode(bso.getB64Data())));
-                return (T) in.readObject();
+                return (T) readSerialized(bso.getB64Data());
             }
 
             if (sink != null) {
@@ -2145,7 +2174,7 @@ public class ObjectMapperImpl implements MorphiumObjectMapper {
             if (cn != null) {
                 //Entity to map!
                 try {
-                    Class ecls = annotationHelper.getClassForTypeId(cn);
+                    Class ecls = classFromDocument(cn);
                     Object obj = deserialize(ecls, mapVal);
 
                     if (obj != null) {
@@ -2162,12 +2191,8 @@ public class ObjectMapperImpl implements MorphiumObjectMapper {
                 }
 
                 if (d != null) {
-                    Decoder dec = Base64.getMimeDecoder();
-                    ObjectInputStream in;
-
                     try {
-                        in = new ObjectInputStream(new ByteArrayInputStream(dec.decode(d)));
-                        return in.readObject();
+                        return readSerialized(d);
                     } catch (IOException | ClassNotFoundException e) {
                         throw new RuntimeException(e);
                     }
@@ -2203,7 +2228,7 @@ public class ObjectMapperImpl implements MorphiumObjectMapper {
                 Class type;
 
                 try {
-                    type = annotationHelper.getClassForTypeId(r.getClassName());
+                    type = classFromDocument(r.getClassName());
                 } catch (ClassNotFoundException e) {
                     throw new RuntimeException(e);
                 }
@@ -2238,7 +2263,7 @@ public class ObjectMapperImpl implements MorphiumObjectMapper {
                     }
 
                     try {
-                        Class ecls = annotationHelper.getClassForTypeId(cn);
+                        Class ecls = classFromDocument(cn);
                         Object um = deserialize(ecls, (Map<String, Object>) val);
 
                         if (um != null) {

@@ -238,7 +238,7 @@ cfg.objectMappingSettings()
 |--------|---------|-------------|
 | `setCheckForNew(boolean)` | true | Check if entity is new before store |
 | `setAutoValues(boolean)` | true | Enable automatic value generation (@LastChange, etc.) |
-| `setObjectSerializationEnabled(boolean)` | true | Enable object serialization |
+| `setObjectSerializationEnabled(boolean)` | false | Store and read objects of classes marked with `@JavaSerialized` as Java serialization blob (before 7.0: `true`, and for every class). See item 14 of the [migration guide](howtos/migration-v6-to-v7.md) |
 | `setCamelCaseConversionEnabled(boolean)` | true | Convert camelCase to snake_case in MongoDB |
 | `setWarnOnNoEntitySerialization(boolean)` | false | Warn if no entity serialization is available |
 | `setUseBsonDateForJavaTime(boolean)` | false | Store `Instant`, `LocalDate`, `LocalTime` and `LocalDateTime` as native BSON Date instead of Morphium's legacy formats. Mapper path only, see below |
