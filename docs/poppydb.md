@@ -975,13 +975,13 @@ cover:
 |---|---|
 | `find`, `count`, `distinct`, `listIndexes`, `collStats` | `find`, `listIndexes`, `collStats` |
 | `listCollections`, `dbStats`, `dbHash` | `listCollections`, `dbStats`, `dbHash` |
-| `insert`, `update`, `delete` | `insert`, `update`, `remove` |
+| `insert`, `update`, `delete` | `insert`, `update` (plus `insert` with `upsert`), `remove` |
 | `findAndModify` | `find` plus `update` or `remove` (plus `insert` with `upsert`) |
 | `create`, `drop`, `createIndexes`, `dropIndexes` | `createCollection`, `dropCollection`, `createIndex`, `dropIndex` |
 | `aggregate` | `find`; `$out` needs `insert`+`remove` on the target, `$merge` `insert`+`update`, sources (`$lookup`/`$graphLookup`/`$unionWith`) `find`; a change stream needs `changeStream`+`find` |
 | `renameCollection` | `find`, `remove`, `dropCollection` on the source and `insert`, `createCollection` on the target (also accepted: `renameCollectionSameDB`) |
 | `mapReduce` | `find` on the source; `insert`+`remove` for replace/coll, `insert`+`update` for merge/reduce |
-| `bulkWrite` | judged operation by operation (`insert`, `update`, `remove`) |
+| `bulkWrite` | judged operation by operation (`insert`, `update`, `remove`; an upsert needs `insert` too) |
 | `registerMessagingCollection`, `unregisterMessagingSubscriber` | `insert` |
 | `dropDatabase`, `validate` | `dropDatabase`, `validate` |
 | `createUser`, `dropUser`, `usersInfo` | `createUser`, `dropUser`, `viewUser` |
