@@ -3525,7 +3525,7 @@
 </span><span id="__span-7-10"><a id="__codelineno-7-10" name="__codelineno-7-10" href="#__codelineno-7-10"></a><span class="c1">// Broadcast messages delivered to all listeners</span>
 </span></code></pre></div></p>
 <h2 id="mapreduce-support">MapReduce Support<a class="headerlink" href="#mapreduce-support" title="Permanent link">&para;</a></h2>
-<p>The InMemory driver includes full MapReduce support using JavaScript (GraalJS engine).</p>
+<p>The InMemory driver includes full MapReduce support using JavaScript (GraalJS engine). The scripts have no access to Java classes.</p>
 <h3 id="basic-mapreduce-example">Basic MapReduce Example<a class="headerlink" href="#basic-mapreduce-example" title="Permanent link">&para;</a></h3>
 <div class="language-java highlight"><pre><span></span><code><span id="__span-8-1"><a id="__codelineno-8-1" name="__codelineno-8-1" href="#__codelineno-8-1"></a><span class="n">MorphiumConfig</span><span class="w"> </span><span class="n">cfg</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="k">new</span><span class="w"> </span><span class="n">MorphiumConfig</span><span class="p">();</span>
 </span><span id="__span-8-2"><a id="__codelineno-8-2" name="__codelineno-8-2" href="#__codelineno-8-2"></a><span class="n">cfg</span><span class="p">.</span><span class="na">driverSettings</span><span class="p">().</span><span class="na">setDriverName</span><span class="p">(</span><span class="s">"InMemDriver"</span><span class="p">);</span>

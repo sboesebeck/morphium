@@ -1367,6 +1367,17 @@
 </li>
       
         <li class="md-nav__item">
+  <a href="#14-data-and-clients-that-are-not-trusted" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        14. Data and clients that are not trusted
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
   <a href="#what-does-not-change" class="md-nav__link">
     <span class="md-ellipsis">
       
@@ -2642,6 +2653,17 @@
 </li>
       
         <li class="md-nav__item">
+  <a href="#14-data-and-clients-that-are-not-trusted" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        14. Data and clients that are not trusted
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
   <a href="#what-does-not-change" class="md-nav__link">
     <span class="md-ellipsis">
       
@@ -2781,6 +2803,12 @@ Every item names what changed, how to find the code that is affected, and what t
 <td>A write whose reply is lost raises <code>MorphiumWriteStateUnknownException</code>; retries follow the error phase; slower server replies, PoppyDB flow control and idle dead connections count here too</td>
 <td>you retry a write after a network error or timeout, wait on the server longer than <code>maxWaitTime</code>, run PoppyDB flow control, or set <code>retryReads</code>/<code>retryWrites</code> to false</td>
 <td>reconcile or make the write idempotent; keep <code>replication-flow-control-max-wait</code> below the client's <code>maxWaitTime</code>; set the flags to false for single attempts</td>
+</tr>
+<tr>
+<td>14</td>
+<td>Java serialization blobs (<code>_b64data</code>) are neither written nor read by default, and with the setting on only for classes with <code>@JavaSerialized</code>; <code>class_name</code> is only accepted for mapped types; PoppyDB members must spell each other as in <code>rs-seed</code></td>
+<td>you store objects that are neither <code>@Entity</code> nor <code>@Embedded</code>, or run a PoppyDB replica set</td>
+<td>map the classes and migrate the documents with <code>SerializedBlobs</code> <strong>before</strong> the application runs on them; use one seed list on all nodes</td>
 </tr>
 </tbody>
 </table>
@@ -2927,6 +2955,34 @@ are now read by the driver: <code>false</code> means one attempt, the error goes
 </ul>
 <p><strong>Find it:</strong> <code>catch (MorphiumDriverException</code> around writes that followed a timeout, and configurations that set <code>retryReads</code>/<code>retryWrites</code> or
 <code>replication-flow-control-max-wait</code>.</p>
+<h2 id="14-data-and-clients-that-are-not-trusted">14. Data and clients that are not trusted<a class="headerlink" href="#14-data-and-clients-that-are-not-trusted" title="Permanent link">&para;</a></h2>
+<ul>
+<li><strong><code>objectMappingSettings().objectSerializationEnabled</code> is <code>false</code></strong> (6.x: <code>true</code>), and it applies to reading as well. 6.x stored an object that is neither <code>@Entity</code> nor <code>@Embedded</code> and has no custom mapper as a Java
+  serialization blob (<code>{_b64data: ...}</code>) and deserialized every blob it found, whatever the setting said. 7.0 throws an <code>IllegalArgumentException</code> in both directions. That includes sets inside lists and maps, which old
+  versions wrote as a blob. The blob of a <code>short</code> (item 8) is still read.</li>
+</ul>
+<p><strong>Migrate the documents</strong> (recommended):</p>
+<ol>
+<li>Annotate the class with <code>@Embedded</code>, or register a <code>MorphiumTypeMapper</code>. Keep <code>implements Serializable</code> and change nothing else yet: without a fixed <code>serialVersionUID</code>, a new field or method makes the blobs unreadable.
+     The annotation does not.</li>
+<li>
+<p>Look at what is there, then convert it, while no instance writes to the collection. The setting stays off:</p>
+<div class="language-java highlight"><pre><span></span><code><span id="__span-2-1"><a id="__codelineno-2-1" name="__codelineno-2-1" href="#__codelineno-2-1"></a><span class="n">SerializedBlobs</span><span class="p">.</span><span class="na">in</span><span class="p">(</span><span class="n">morphium</span><span class="p">,</span><span class="w"> </span><span class="n">Owner</span><span class="p">.</span><span class="na">class</span><span class="p">).</span><span class="na">report</span><span class="p">();</span><span class="w">                   </span><span class="c1">// {com.example.Price=1200, java.util.HashSet=3}, writes nothing</span>
+</span><span id="__span-2-2"><a id="__codelineno-2-2" name="__codelineno-2-2" href="#__codelineno-2-2"></a><span class="n">SerializedBlobs</span><span class="p">.</span><span class="na">in</span><span class="p">(</span><span class="n">morphium</span><span class="p">,</span><span class="w"> </span><span class="n">Owner</span><span class="p">.</span><span class="na">class</span><span class="p">).</span><span class="na">allow</span><span class="p">(</span><span class="n">Price</span><span class="p">.</span><span class="na">class</span><span class="p">).</span><span class="na">apply</span><span class="p">();</span><span class="w"> </span><span class="c1">// number of changed documents</span>
+</span></code></pre></div>
+<p><code>allow(...)</code> names the classes that may be created from a blob in this run, with their superclasses and the types of their fields. Enums and the usual JDK types (strings, numbers, dates, collections) need no entry.
+ Every blob is converted before the first write: if one fails, the exception names the document and nothing is written. The documents of the collection are held in memory. A second run finds nothing to do.
+  3. Remove <code>Serializable</code> if nothing else needs it.</p>
+</li>
+</ol>
+<p>Until a document is migrated, reading it fails, also when its class is <code>@Embedded</code> by now. It never becomes an empty object.</p>
+<p><strong>Keep the blobs</strong> only if there is no other way: <code>setObjectSerializationEnabled(true)</code>, and <code>@JavaSerialized</code> on every class in the blob that is not an enum or a usual JDK type. Any other class is refused when it is
+  written and when it is read, before an object of it is created. A <code>jdk.serialFilter</code> of the JVM applies in addition.
+- <strong><code>class_name</code> in a document</strong> is only accepted for <code>@Entity</code> and <code>@Embedded</code> classes, enums and classes with a custom mapper. Any other class of the classpath is refused.
+- <strong><code>mapReduce</code> on the InMemoryDriver and PoppyDB</strong> runs without access to Java: <code>Java.type(...)</code> fails.
+- <strong>PoppyDB</strong> refuses compressed messages that unpack to more than 48 MB, and takes heartbeats and vote requests only from members of its own <code>rs-seed</code>. All nodes must use the same spelling of the host names, a node
+  that is listed differently is logged as <code>not in the seed list of this node</code>.</p>
+<p><strong>Find it:</strong> <code>db.collection.find({"field._b64data": {$exists: true}})</code>, and fields whose type has no Morphium annotation.</p>
 <h2 id="what-does-not-change">What does not change<a class="headerlink" href="#what-does-not-change" title="Permanent link">&para;</a></h2>
 <ul>
 <li>The storage format, apart from what the update paths write for <code>java.time</code> and <code>BigDecimal</code> (items 5, 9): enums by <strong>name</strong> (ordinal only as opt-in: <code>@Enumerated(ORDINAL)</code> or <code>enum-type</code>), <code>_id</code>, <code>class_name</code>, the names of the stored fields.</li>
@@ -2943,6 +2999,7 @@ are now read by the driver: <code>false</code> means one attempt, the error goes
 <li>Delete <code>Date.from(...)</code> and hand-translated keys in update calls; with <code>useBsonDateForJavaTime</code> off set the field again in the documents that the workaround wrote (item 5).</li>
 <li>Check <code>@Query</code> strings with <code>OR</code> and any <code>@Is</code>/<code>Restriction</code> (item 6); <code>@Version(fieldName)</code> (item 7).
    Store documents with <code>short</code> and <code>BigDecimal</code> fields of 6.x again where a filter or a sort has to see them (items 8, 9).</li>
+<li>Look for <code>_b64data</code> in the stored documents and for field types without annotation (item 14); compare <code>rs-seed</code> on all PoppyDB nodes.</li>
 <li>Run the tests on the InMemoryDriver <strong>and</strong> on a real MongoDB; the first run will show the rejected writes that were silent before.</li>
 </ol>
 

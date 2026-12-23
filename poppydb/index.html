@@ -3159,8 +3159,8 @@ the primary and answered with <code>ok: 1</code>; a concern that could not be me
 the write was applied on the old primary, and a driver re-sends a write on a top-level
 not-primary error, which would apply a non-idempotent update twice. Whether the write survives
 the leader change depends on whether it reached a secondary before - as with mongod. The Morphium
-driver re-sends the write for neither code; note that it also does not raise either of them to a
-<code>store()</code> caller.</p>
+driver re-sends the write for neither code. Since #408 it raises a <code>WriteConcernNotSatisfiedException</code>
+to the caller; the write was applied, so do not blindly retry it (see <code>docs/developer-guide.md</code>).</p>
 <p>Once its initial sync is complete, a secondary reports its replication progress to the primary at
 least every 5 s even when nothing changed, so on an idle set the primary keeps counting them as live (it drops a secondary
 whose last report is older than 30 s).</p>

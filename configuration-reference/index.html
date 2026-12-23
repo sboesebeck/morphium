@@ -3603,8 +3603,8 @@ before <code>start()</code>; an unset monitor inherits <code>driverSettings().ge
 </tr>
 <tr>
 <td><code>setObjectSerializationEnabled(boolean)</code></td>
-<td>true</td>
-<td>Enable object serialization</td>
+<td>false</td>
+<td>Store and read objects of classes marked with <code>@JavaSerialized</code> as Java serialization blob (before 7.0: <code>true</code>, and for every class). See item 14 of the <a href="../howtos/migration-v6-to-v7/">migration guide</a></td>
 </tr>
 <tr>
 <td><code>setCamelCaseConversionEnabled(boolean)</code></td>
