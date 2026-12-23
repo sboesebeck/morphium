@@ -1264,7 +1264,7 @@ public class InMemoryDriver implements MorphiumDriver, MongoConnection {
                         case "java.util.regex.Pattern": {
                             Object fl = m.get("flags");
                             int flags = fl instanceof Number ? ((Number) fl).intValue() : 0;
-                            return Pattern.compile(v.toString(), flags);
+                            return Pattern.compile(v.toString(), de.caluga.morphium.driver.bson.RegexOptions.restoredFlags(flags));
                         }
 
                         case "de.caluga.morphium.driver.bson.MongoTimestamp":

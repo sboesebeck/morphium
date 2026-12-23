@@ -159,29 +159,8 @@ public class BsonDecoder {
 
                     String opts = new String(in, idx, l, StandardCharsets.UTF_8);
                     idx += l + 1;
-                    int flags = 0;
-
-                    if (opts.contains("i")) {
-                        flags = flags | Pattern.CASE_INSENSITIVE;
-                    }
-
-                    if (opts.contains("m")) {
-                        flags = flags | Pattern.MULTILINE;
-                    }
-
-                    if (opts.contains("l")) {
-                        flags = flags | Pattern.LITERAL;
-                    }
-
-                    if (opts.contains("s")) {
-                        flags = flags | Pattern.DOTALL;
-                    }
-
-                    if (opts.contains("u")) {
-                        flags = flags | Pattern.UNICODE_CASE;
-                    }
-
-                    value = Pattern.compile(pattern, flags);
+                    // MOR-133: i, m, s, u, x; any other letter (also l, which is not LITERAL) is ignored
+                    value = Pattern.compile(pattern, RegexOptions.toFlagsLenient(opts));
                     break;
 
                 case 0x0d:

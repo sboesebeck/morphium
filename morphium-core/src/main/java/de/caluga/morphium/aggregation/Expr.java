@@ -1269,7 +1269,7 @@ public abstract class Expr {
         return s.substring(start, end);
     }
 
-    /** Compiles a $regex* pattern; options is a string of mongod flags (i, m, s, x). */
+    /** Compiles a $regex* pattern; options is a string of mongod flags (i, m, s, x, u). */
     private static java.util.regex.Pattern compileRegex(String op, Object regex, Object options) {
         if (regex instanceof java.util.regex.Pattern pattern) {
             return options == null ? pattern : java.util.regex.Pattern.compile(pattern.pattern(), pattern.flags() | regexFlags(op, options));
@@ -1283,23 +1283,8 @@ public abstract class Expr {
     }
 
     private static int regexFlags(String op, Object options) {
-        int flags = 0;
-
-        if (options == null) {
-            return flags;
-        }
-
-        for (char option : options.toString().toCharArray()) {
-            switch (option) {
-                case 'i': flags |= java.util.regex.Pattern.CASE_INSENSITIVE | java.util.regex.Pattern.UNICODE_CASE; break;
-                case 'm': flags |= java.util.regex.Pattern.MULTILINE; break;
-                case 's': flags |= java.util.regex.Pattern.DOTALL; break;
-                case 'x': flags |= java.util.regex.Pattern.COMMENTS; break;
-                default: throw new IllegalArgumentException(op + ": invalid regex option '" + option + "'");
-            }
-        }
-
-        return flags;
+        // MOR-133: the letters of mongod (i, m, s, x, u), anything else is code 51108; compiled to match as mongod does (Unicode i, only \n ends a line)
+        return de.caluga.morphium.driver.bson.RegexOptions.matchFlags(options == null ? 0 : de.caluga.morphium.driver.bson.RegexOptions.toFlagsStrict(options.toString()));
     }
 
     /** {match, idx, captures} of a $regexFind/$regexFindAll hit; idx counts code points, as in mongod. */

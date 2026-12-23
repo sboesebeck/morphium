@@ -28,6 +28,7 @@ Come from 6.2 or older? Do [6.2 to 6.3](migration-v6_2-to-v6_3.md) first.
 | 16 | A read that could not be executed raises: `Query.countAll()` no longer answers 0 for a failed command; the InMemoryDriver refuses a filter the wire encoder refuses | you read 0 from `countAll()`, `getCount()` or a repository `count`/`exists` as "nothing there" during an outage; unit tests put an `Optional`, a `BigInteger` or a POJO into a query | catch `MorphiumDriverException`; convert the value before it goes into the query |
 | 17 | One exception model: `MorphiumException` is the root, a `MorphiumDriverException` is never wrapped into a `RuntimeException`, `CacheSyncVetoException` is unchecked | you catch `RuntimeException` and look at `getCause()` for the driver error; you compare `getClass()` with `RuntimeException.class`; a `catch (RuntimeException ...)` stands before a `catch (CacheSyncVetoException ...)` | catch `MorphiumDriverException` (or `MorphiumException`) directly; reorder or drop the catch blocks the compiler names |
 | 18 | The deprecated top-level setters and getters of `MorphiumConfig` are removed (146 methods, deprecated since 6.3) | your code calls `cfg.setDatabase(...)`, `cfg.addHostToSeed(...)`, `cfg.setDriverName(...)` and the like on the config itself | call the same method on the settings object: `cfg.connectionSettings().setDatabase(...)`. Properties, JSON, Quarkus and Spring configuration are not affected |
+| 19 | Regular expressions: a `Pattern` flag without a MongoDB option is refused; the InMemoryDriver refuses the `$options` mongod refuses | a `Pattern` with `LITERAL`, `CANON_EQ` or `UNICODE_CHARACTER_CLASS` in a query or a document; tests on the InMemoryDriver with `$options: "I"` or another unknown letter | `Pattern.quote(...)` instead of `LITERAL`; lower-case option letters |
 
 ## 1. A rejected write raises
 
@@ -593,6 +594,22 @@ a name, and it misses a config held in a variable of another name; the compiler 
 | `setCredentialsDecryptionKey(String)` | `encryptionSettings().setCredentialsDecryptionKey(String)` |
 | `getCredentialsEncrypted()` | `encryptionSettings().getCredentialsEncrypted()` |
 | `setCredentialsEncrypted(Boolean)` | `encryptionSettings().setCredentialsEncrypted(Boolean)` |
+## 19. Regular expressions: accepted before, refused now
+
+The flags of a `java.util.regex.Pattern` are sent completely now (MOR-133; before, at most one of them reached the server). What cannot be sent is refused instead of dropped:
+
+- **A `Pattern` with `LITERAL`, `CANON_EQ` or `UNICODE_CHARACTER_CLASS`** (also inline, `(?U)`): MongoDB has no option for them. `f(...).matches(pattern)` raises an
+  `IllegalArgumentException` that names the flag; in a raw filter or in a document that is written, the command fails with `MorphiumDriverException` "Error sending Request: "
+  and that exception as its cause, on every driver. The other flags map to `i`, `m`, `s`, `u`, `x`; `UNIX_LINES` needs no option.
+- **On the InMemoryDriver and PoppyDB**, what mongod always refused: an unknown or upper-case letter in `$options` (code 51108; `$options: "I"` was read as `i`), also in
+  the `options` of `$regexMatch`, `$regexFind` and `$regexFindAll`; `$options` that is not a String; `$options` without `$regex`; flags in a `$regex` Pattern together with
+  `$options`; a Pattern as the operand of `$ne`.
+
+Two things match differently on the InMemoryDriver, as they always did on MongoDB: `i` folds case Unicode-wide, and only `\n` ends a line (`a$` with `m` does not match
+before `\r\n`). A raw `Pattern` as a filter value, in `$in`, `$nin`, `$all` and `$not` is a predicate there now; it matched nothing before.
+
+**Find it:** `Pattern.LITERAL`, `Pattern.CANON_EQ`, `Pattern.UNICODE_CHARACTER_CLASS`, `(?U)`; `$options` and `matches(` with a second argument that is not lower case.
+**What to do:** `Pattern.compile(Pattern.quote(text))` instead of `LITERAL`; write the option letters `i`, `m`, `s`, `x`, `u` in lower case.
 
 ## What does not change
 
@@ -619,4 +636,5 @@ a name, and it misses a config held in a variable of another name; the compiler 
 9. Search for `getCause()` behind a `catch (RuntimeException` around Morphium calls and catch `MorphiumDriverException` directly; let the compiler show the
    `catch (CacheSyncVetoException` blocks that are unreachable now (item 17).
 10. Compile: every removed `MorphiumConfig` setter or getter is a compile error, the table of item 18 names the replacement.
-11. Run the tests on the InMemoryDriver **and** on a real MongoDB; the first run will show the rejected writes and the queries that could not be sent, which were silent before.
+11. Search for `Pattern.LITERAL`, `Pattern.CANON_EQ`, `Pattern.UNICODE_CHARACTER_CLASS` and for regex options that are not lower case (item 19).
+12. Run the tests on the InMemoryDriver **and** on a real MongoDB; the first run will show the rejected writes and the queries that could not be sent, which were silent before.

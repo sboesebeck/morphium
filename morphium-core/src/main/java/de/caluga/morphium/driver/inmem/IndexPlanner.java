@@ -132,9 +132,10 @@ public final class IndexPlanner {
                 break;
             }
             Object v = query.get(field);
-            if (v instanceof Map) {
+            if (v instanceof Map || v instanceof java.util.regex.Pattern) {
                 // Operator expression (or a nested-document equality value - not distinguished,
                 // both are conservatively treated as "can't extend the equality prefix here").
+                // MOR-133: a Pattern is a predicate, not a key.
                 break;
             }
             equalityValues.add(toKeyValue(v));
@@ -195,6 +196,12 @@ public final class IndexPlanner {
         Map.Entry<?, ?> e = raw.entrySet().iterator().next();
         if (!"$in".equals(e.getKey()) || !(e.getValue() instanceof List<?> list)) {
             return null;
+        }
+        for (Object element : list) {
+            if (element instanceof java.util.regex.Pattern) {
+                // MOR-133: a predicate, no point lookup
+                return null;
+            }
         }
         return list;
     }

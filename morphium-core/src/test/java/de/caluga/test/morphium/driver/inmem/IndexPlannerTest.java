@@ -49,6 +49,31 @@ public class IndexPlannerTest {
         return IndexDefinition.fromIndexMap(indexMap);
     }
 
+    // ---------------------------------------------------------------- MOR-133: a Pattern is a predicate, not a key
+
+    @Test
+    void aPatternIsNotPlannedAsAnEqualityKey() {
+        IndexDefinition idx = index("txt_1", "txt", 1);
+        java.util.regex.Pattern p = java.util.regex.Pattern.compile("^ab");
+
+        assertInstanceOf(FullScan.class, IndexPlanner.plan(Map.of("txt", p), List.of(idx)));
+        assertInstanceOf(FullScan.class, IndexPlanner.plan(Map.of("_id", p), List.of(idIndex())));
+        assertInstanceOf(FullScan.class, IndexPlanner.plan(Map.of("txt", Map.of("$in", List.of("a", p))), List.of(idx)), "an $in with a Pattern is no union of point lookups");
+        assertInstanceOf(InUnion.class, IndexPlanner.plan(Map.of("txt", Map.of("$in", List.of("a", "b"))), List.of(idx)));
+    }
+
+    @Test
+    void aPatternBehindAnEqualityPrefixKeepsThePrefix() {
+        IndexDefinition idx = compoundIndex("a_1_b_1", "a", 1, "b", 1);
+        Map<String, Object> query = new LinkedHashMap<>();
+        query.put("a", 1);
+        query.put("b", java.util.regex.Pattern.compile("^ab"));
+
+        RangeScan scan = assertInstanceOf(RangeScan.class, IndexPlanner.plan(query, List.of(idx)));
+        assertEquals(IndexKey.prefixLow(idx, List.of(1)), scan.from());
+        assertEquals(IndexKey.prefixHigh(idx, List.of(1)), scan.to());
+    }
+
     // ---------------------------------------------------------------- equality
 
     @Test

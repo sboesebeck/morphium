@@ -47,6 +47,16 @@ public interface MongoField<T> {
 
     Query<T> mod(int base, int val);
 
+    /**
+     * The field matches the regular expression. The flags of the Pattern are sent as the options of MongoDB: CASE_INSENSITIVE as i, MULTILINE as m, DOTALL as s,
+     * UNICODE_CASE as u, COMMENTS as x (see {@link de.caluga.morphium.driver.bson.RegexOptions}); flags set inline in the pattern count as well. UNIX_LINES needs no
+     * option, it is what the server does anyway.
+     *
+     * <p>Known limits: the i of the server is always Unicode-wide, so CASE_INSENSITIVE without UNICODE_CASE folds more than it does in Java; u changes nothing on the
+     * server; COMMENTS is not exactly the x of PCRE (inside character classes and at a carriage return).
+     *
+     * @throws IllegalArgumentException if the Pattern has a flag MongoDB has no option for (LITERAL, CANON_EQ, UNICODE_CHARACTER_CLASS); the message names the flag
+     */
     Query<T> matches(Pattern p);
 
     Query<T> matches(String ptrn, String options);
