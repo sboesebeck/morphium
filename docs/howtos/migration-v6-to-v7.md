@@ -248,7 +248,7 @@ Most read methods did that in 6.3 already. What changes in 7:
   `Morphium.getCount(Class)`, `QueryIterator.getCount()`, the `count...`/`exists...` methods and the page totals of Jakarta Data repositories, and
   `countAll(AsyncOperationCallback)`, which calls `onOperationError` instead of reporting the count 0 as a success.
 - **`Query.findOneAndDelete()` and `Query.findOneAndUpdate(Map)`** returned `null`; see item 1 (MOR-129).
-- **The InMemoryDriver** does not encode a command, so a filter value the wire encoder refuses (an `Optional`, a `BigInteger`, a POJO) simply matched nothing: `get()` answered `null`,
+- **The InMemoryDriver** does not encode a command, so a filter value the wire encoder refuses (an `Optional`, a `BigInteger`, a POJO, also an `@Embedded` object passed to `f(...).eq(...)`) simply matched nothing: `get()` answered `null`,
   `asList()` an empty list, `countAll()` 0, and `query.set(...)` or `query.delete()` ran and changed nothing. On a real MongoDB the same calls raised (apart from `countAll()`).
   The InMemoryDriver now refuses the filter of a `find`, `count`, `distinct`, `delete` and `explain` like the filter of an `update` and a `findAndModify` (MOR-029): a
   `MorphiumDriverException` "Error sending Request: " whose cause is the `RuntimeException` "Unhandled Data type: ...", before anything is read or written. A delete command with
