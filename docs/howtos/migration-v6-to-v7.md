@@ -18,7 +18,7 @@ Come from 6.2 or older? Do [6.2 to 6.3](migration-v6_2-to-v6_3.md) first.
 | 6 | JDQL: `AND` binds stronger than `OR`, `@Is`/`Restriction`/`@First` are refused | `@Query` with `OR`, Jakarta Data 1.1 types | check the queries, use `@Query` |
 | 7 | `@Version(fieldName)` is stored under that name | an entity has `@Version(fieldName = ...)` | migrate the field |
 | 8 | `short` is stored as a number, `char` is read back | an entity has such a field and documents of 6.x | store those documents again, a filter and a sort do not see the old form |
-| 9 | Every update path writes a `BigDecimal` as a double, like `store()` (`findOneAndUpdate(Map)` of 6.3.17: Decimal128) | an entity has a `BigDecimal` field | keep exact amounts as `String` or `long`, store old documents again |
+| 9 | Every update path writes a `BigDecimal` as a double, like `store()` (`findOneAndUpdate(Map)` of 6.3.17: Decimal128) | an entity has a `BigDecimal` field | switch on `useBsonDecimal128`, or keep exact amounts as `String` or `long`; store old documents again |
 | 10 | InMemoryDriver is as strict as mongod | unit tests run on it | fix the test data or the update |
 | 11 | The Quarkus extension needs Quarkus 4 | you build or run the Quarkus extension | move the application to Quarkus 4.0 |
 | 12 | A write whose reply is lost raises `MorphiumWriteStateUnknownException`; retries follow the error phase; slower server replies, PoppyDB flow control and idle dead connections count here too | you retry a write after a network error or timeout, wait on the server longer than `maxWaitTime`, run PoppyDB flow control, or set `retryReads`/`retryWrites` to false | reconcile or make the write idempotent; keep `replication-flow-control-max-wait` below the client's `maxWaitTime`; set the flags to false for single attempts |
@@ -123,7 +123,9 @@ Store those documents again (load, `store()`), or migrate the field in the datab
 ## 9. `BigDecimal` fields
 
 The mapper (`store()`) writes a `BigDecimal` as a **double**, in 6.x and in 7. 7.0 changes the update paths (`Query.set/push`, `findOneAndUpdate(Map)`, `Query.modify()`, the writers), of which `findOneAndUpdate(Map)` wrote a Decimal128 in 6.3.17 (through the wire encoder),
-and all write the same double as `store()` now (MOR-122 tracks the decision whether the double stays):
+and all write the same double as `store()` now. **To store the exact value, set `objectMappingSettings().setUseBsonDecimal128(true)`:** every typed path then
+writes a Decimal128. It is off by default in 7.x and becomes the default in the next major. Documents that hold a double stay readable; store them again if a
+filter has to find them by the exact decimal value. With the setting off:
 
 - **Precision is lost.** `0.1` reads back as `0.1000000000000000055511151231257827...`, a 29 digit value (`12345678901234567890.123456789`) as `12345678901234567168`. A value that an update path wrote as a Decimal128 kept its digits. Keep exact amounts as a
   `String`, or as a `long` of the smallest unit.

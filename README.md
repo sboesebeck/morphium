@@ -26,6 +26,14 @@ Available languages: English and [Deutsch](README.de.md)
 [![Jakarta Data TCK](https://img.shields.io/badge/Jakarta%20Data%20TCK-73%20of%2073-brightgreen)](#-jakarta-data-and-the-frameworks)
 [![License](https://img.shields.io/badge/License-Apache%202.0-blue.svg)](https://opensource.org/licenses/Apache-2.0)
 
+> ### ⬆️ Coming from Morphium 6? Read [Migrating from 6 to 7](docs/howtos/migration-v6-to-v7.md) first
+>
+> 7.0 keeps the storage format and most applications compile unchanged, but the **write path behaves differently**: rejected
+> writes raise, and a write whose reply is lost is no longer sent again. The page lists every change, how to find the affected
+> code, and what to do. What you get in return: [What’s new in 7.0](#-whats-new-in-v70).
+>
+> 7.0 is the version on `develop`. The dependency snippets on this page name the last release.
+
 ## 🎯 Why Morphium?
 
 Morphium is the only Java ODM that ships a message queue living inside MongoDB. If you already run MongoDB, you can power persistence, messaging, caching, and change streams with a single component.
@@ -192,21 +200,10 @@ try (Morphium morphium = new Morphium(cfg)) {          // cfg points at localhos
 - MongoDB 5.0+ for production deployments
 - Maven
 
-Maven dependencies:
-```xml
-<dependency>
-  <groupId>de.caluga</groupId>
-  <artifactId>morphium</artifactId>
-  <version>[6.2.0,)</version>
-</dependency>
-<dependency>
-  <groupId>org.mongodb</groupId>
-  <artifactId>bson</artifactId>
-  <version>4.7.1</version>
-</dependency>
-```
+- Quarkus 4.0 for the Quarkus extension of 7.0
 
-Migrating from v5? → `docs/howtos/migration-v5-to-v6.md`
+Upgrading? [6 → 7](docs/howtos/migration-v6-to-v7.md) · [6.2 → 6.3](docs/howtos/migration-v6_2-to-v6_3.md) ·
+[5 → 6](docs/howtos/migration-v5-to-v6.md)
 
 ## ⚡ Quick Start
 
@@ -332,7 +329,7 @@ direct access to `Morphium`).
 
 **Conformance:** the standalone entity tests of the **Jakarta Data TCK 1.0.0 pass 73 of 73**, on the in-memory driver
 and on a real MongoDB 8, with an empty exclusion list (CDI, signature and web parts need a Jakarta EE container and are
-not run). This is on `develop` and ships with 7.0. Reproduce it with
+not run). From 7.0. Reproduce it with
 `cd spring-boot-morphium && mvn -nsu test -Dtest=JakartaDataTckTest`; details in the
 [Jakarta Data guide](docs/jakarta-data.md#conformance-jakarta-data-tck).
 
@@ -384,6 +381,7 @@ existing documents are not rewritten, see [Enums](docs/configuration-reference.m
 ### Quick access
 - **[Documentation hub](docs/index.md)** – entry point for all guides
 - **[Overview](docs/overview.md)** – core concepts, quick start, compatibility
+- **[Migrating from 6 to 7](docs/howtos/migration-v6-to-v7.md)** – every behaviour change of 7.0, how to find affected code, what to do
 - **[Upgrade v6.2→v6.3](docs/howtos/migration-v6_2-to-v6_3.md)** – what changes in 6.3.x
 - **[Upgrade v6.1→v6.2](docs/howtos/migration-v6_1-to-v6_2.md)** – migration checklist for 6.2.x
 - **[Migration v5→v6](docs/howtos/migration-v5-to-v6.md)** – step-by-step upgrade guide
@@ -402,69 +400,47 @@ existing documents are not rewritten, see [Enums](docs/configuration-reference.m
 - Monitoring & troubleshooting: `docs/monitoring-metrics-guide.md`
 - Live monitoring & load testing: [Morpheus](https://github.com/sboesebeck/morpheus) — terminal UI/CLI for watching messages, topics and node health in real time, no code required
 
-## 🚀 What’s New in v6.3
+## 🚀 What’s New in v7.0
 
-### About the 6.3.3 → 6.3.6 release storm (August 2026)
+7.0 is about writes you can trust. **[Migrating from 6 to 7](docs/howtos/migration-v6-to-v7.md)** goes through all changes step
+by step; the [CHANGELOG](CHANGELOG.md) has every detail.
 
-Four patch releases in one week is not our usual cadence: an AI-assisted deep-code-review of the
-change-stream and replication path surfaced a class of load-only bugs (silent event loss on
-resume, live events overtaking history replay, unbounded memory pinning) that no user had ever
-reported — exactly the kind that doesn't file an issue, it just shows up months later as quietly
-diverged data. **6.3.4** shipped those fixes but introduced a client-side resume-token loop
-(#329), fixed the same day in **6.3.5**; **6.3.6** then fixed a related connection-pool topology
-bug (#330) found on our own staging cluster. Full story per fix in the [CHANGELOG](CHANGELOG.md).
+### Failures are no longer silent
+- **A rejected write raises.** A violated unique index, a `$pull` on something that is no array or a path below a scalar used to come
+  back in the server's reply and was ignored. Now `Query.set`, `inc`, `push`, `remove`, `store()` of an existing entity and the bulk
+  context throw a `MorphiumDriverException`.
+- **A lost reply is an unknown state.** If the connection dies after a write was sent, Morphium no longer sends it again, which could
+  count an `inc` twice. You get a `MorphiumWriteStateUnknownException` and decide.
+- **One retry mechanism.** Failures are classified by whether the command can have reached the server. `retryReads` and `retryWrites`
+  take effect now, and the retry settings of the configuration reach the driver.
+- **Dead pool connections are found before use.** A connection that the server or a load balancer closed while it was idle is
+  replaced before the next command, over TLS as well.
 
-**If you are on any 6.3.x: upgrade straight to 6.3.6**, in the order below.
+### Atomic updates without driver maps
+- `query.modify().set(...).inc(...).setOnInsert(...).upsert().findOneAndUpdate(ReturnDocument.AFTER)` builds one atomic update with
+  mapped field names and values (incubating).
+- `LeaseManager` provides leases with an owner, an expiry and a fencing token (incubating).
+- Every way to write a value, `store()`, `Query.set`, the builder and `findOneAndUpdate(Map)`, stores it in the same form.
 
-> ⚠️ **Upgrade order matters: clients first, then servers — and skip 6.3.4.**
->
-> Every client up to and including 6.3.4 carries a resume-token bug
-> ([#329](https://github.com/sboesebeck/morphium/issues/329)): when the server ends a stream
-> with `ChangeStreamHistoryLost`, the monitor discards its resume token and immediately
-> resurrects and retries it — forever, with no backoff. A PoppyDB restart (or a MongoDB
-> consumer falling off the oplog) triggers this in every connected pre-6.3.5 client at once,
-> effectively DDoSing the server until each client is restarted by hand.
->
-> **Rollout order: 1)** upgrade all client applications to ≥ 6.3.5 first, **2)** only then
-> restart the PoppyDB servers — a server deployed first arms the loop in any client not yet
-> upgraded.
->
-> From 6.3.5 on, a PoppyDB server with a dump directory also persists its change-stream
-> sequence across restarts, so orderly restarts no longer invalidate resume tokens at all.
+### Object mapping
+- Java `record`s as `@Embedded` values.
+- `@Enumerated(EnumType.ORDINAL)` for enums that sort and filter by the order of their constants.
+- `BigDecimal` can be stored exactly as decimal128: `objectMappingSettings().setUseBsonDecimal128(true)`. Off by default in 7.x.
+- `KeyRename` renames the keys inside embedded documents that are already stored.
 
-### Optional Integration Modules
-`morphium-jakarta-data` implements [Jakarta Data 1.0](https://jakarta.ee/specifications/data/1.0/) on top of Morphium's query engine — `@Repository` interfaces with query derivation from method names, JDQL via `@Query` (including `GROUP BY`/`HAVING` compiled into an aggregation pipeline), offset and cursor/keyset pagination. Two framework modules build on it: `quarkus-morphium` for CDI integration (config mapping, `@MorphiumTransactional`, health checks, Dev Services, Dev UI, GraalVM native-image support, build-time repository generation via Gizmo), and `spring-boot-morphium` for Spring Boot (auto-configuration, type-safe `@ConfigurationProperties`, `@MorphiumTransactional`, an Actuator health indicator) — a Spring Boot app on Morphium, not a Spring Data MongoDB replacement. All three are optional — core has no dependency on any of them, and `-DskipExtensions` still produces a core-only build. See [Jakarta Data](docs/jakarta-data.md), [Quarkus Extension](docs/quarkus-extension.md) and [Spring Boot Starter](docs/spring-boot.md).
+### Jakarta Data, Quarkus and Spring Boot
+- 73 of 73 standalone tests of the Jakarta Data TCK 1.0.0 pass. New are `@AtomicUpdate`, derived `updateBy...` methods, JDQL
+  `UPDATE` and `DELETE`, and repositories without a primary entity. See [Jakarta Data and the Frameworks](#-jakarta-data-and-the-frameworks).
+- The Quarkus extension runs on **Quarkus 4**; Quarkus 3 is not supported. It adds several named Morphium instances and
+  `MorphiumMessaging` as a CDI bean with `@MorphiumMessageListener`.
 
-**Note:** the Quarkus extension moved from `io.quarkiverse.morphium:quarkus-morphium:1.2.0` to `de.caluga:quarkus-morphium:6.3.0`. Coordinates only — no package renames, no API changes.
+### InMemoryDriver and PoppyDB
+- The InMemoryDriver is as strict as mongod in more places. A test that passed on a wrong update may now fail; the migration page
+  names the cases.
+- PoppyDB verifies the checksum of wire messages, and replication flow control releases a held write after 1 s by default, before a
+  client with default settings gives up.
 
-### DualChannelMessaging (beta)
-A third messaging implementation: the standard single collection and cursor for broadcast/topic traffic, plus a dedicated per-recipient collection with its own cursor and dispatcher thread for directed messages and answers. Select it with `cfg.messagingSettings().setMessagingImplementation("DualChannelMessaging")`. Beta on purpose — past saturation it trades a little throughput for markedly better tail latency. See `docs/howtos/messaging-implementations.md`.
-
-> ⚠️ **All messaging participants on a queue must run the same implementation.** This has always been true for `SingleCollectionMessaging` and `MultiCollectionMessaging`, and it applies to `DualChannelMessaging` too: the implementations use different collection layouts and there is no bridge between them. A mismatch fails *silently* — a Standard node waiting for an answer from a Dual Channel responder times out forever, because the answer goes into the requester's DM collection, which Standard never reads. Switch every node together, and drain or pause request/reply traffic while you do.
->
-> Since **6.3.1** a mismatch is *detected*: every instance announces its implementation in a layout-independent `<queue>_participants` collection and checks the other participants on startup — WARN by default; `cfg.messagingSettings().setMessagingImplementationCheck(ImplementationCheck.THROW)` makes a mismatched instance refuse to start instead (#280).
-
-### Messaging Improvements (all implementations)
-One database roundtrip less per non-exclusive message (processed straight from the change-stream `fullDocument`), event-driven delivery of requeued messages, configurable default TTL and fallback-poll cadence, change-stream liveness driving the fallback poll, and a processing decision trace for diagnosing answer timeouts.
-
-### PoppyDB: Operable, Not Just Runnable
-Real SCRAM-SHA-1/SCRAM-SHA-256 authentication with opt-in enforcement (`--auth`), declarative user provisioning from a file (`--users-file`) and users that replicate across the replica set instead of living on one node. Configuration files (`--cfg`, `--print-config`, `--check-config`) keep secrets off the command line, `--log-level` stops the DEBUG firehose, and a DevOps command surface adds live `currentOp`/`killOp`, `rs.conf()`, `listCommands`, `hostInfo`, `dbHash` and a `validate` that really walks the indexes.
-
-### Memory Watermark and Honest Size Limits
-Two heap watermarks (`--memory-warn` / `--memory-reject`, decided on the post-GC live set) reject document-creating writes with a retryable `ExceededMemoryLimit` before the heap dies, while updates, deletes and TTL expiry stay allowed so the system can drain. The 16MB BSON document limit is now enforced like mongod instead of merely advertised, and `maxMessageSizeBytes` is respected end-to-end with byte-aware write-batch splitting.
-
-### InMemoryDriver: Closing the Gap to mongod
-New aggregation stages (`$merge`, `$documents`, `$densify`, `$fill`, `$setWindowFields`, `$collStats`, `$listSessions`, and a real `$out`), ~40 additional expression operators, positional update operators `$`/`$[]`/`$[<identifier>]` with `arrayFilters`, and `$bit`. Plus a long list of correctness fixes — among them `$geoWithin` with `$center`/`$centerSphere`/`$polygon`, which matched *every* document, UTC-correct date operators with a 1-based `$month`, and `$project` inclusion mode actually restricting output.
-
-### Replication and Failover Hardening
-PoppyDB replication is now lossless, order-preserving and covers index definitions. Fixed: a re-syncing secondary broadcasting its initial-sync wipe as change-stream drop events (which could destroy `admin.system.users` cluster-wide during a stepdown), a demoted leader stuck at `primary == true`, `rs.status()` reporting a dead peer as SECONDARY forever, and a plaintext internal election/replication channel that made `--auth`/`--ssl` ineffective on a replica set. On the client side, the failover read path could throw a raw NPE past every retry.
-
-### Performance
-Insert's duplicate-`_id` pre-check is an O(1) index lookup instead of a full scan under the write lock, the change-stream before-image is no longer deep-copied twice per watched update, and the index-store rebuild ping-pong between an open transaction and concurrent readers is gone.
-
-Upgrading is covered step by step in the [migration guide](docs/howtos/migration-v6_2-to-v6_3.md); see [CHANGELOG](CHANGELOG.md) for full details.
-
-Older highlights (6.0 to 6.2) and the upgrade notes for 6.2 are in [what is new in 6.x](docs/releases/whats-new-v6.md).
+Highlights of 6.0 to 6.3 and their upgrade notes: [what is new in 6.x](docs/releases/whats-new-v6.md).
 
 ## 🧪 Tests & Test Runner
 
@@ -624,13 +600,17 @@ We appreciate pull requests! Areas where help is especially welcome:
 - Run `./runtests.sh --tags core` before submitting
 - Update documentation when you change APIs
 
+### Security
+
+Found a vulnerability? Please report it privately as described in the [security policy](SECURITY.md), not in a public issue.
+
 ## 📜 License
 
 Apache License 2.0 – see [LICENSE](LICENSE) for details.
 
 ## 🙏 Thanks
 
-Thanks to every contributor who helped ship the Morphium 6.2.x releases and to the MongoDB community for continuous feedback.
+Thanks to every contributor who helped ship Morphium and to the MongoDB community for continuous feedback.
 
 Since 2026, AI coding agents have been part of the daily work on Morphium and PoppyDB - models from Anthropic and OpenAI as well as open-weight models. They were particularly helpful in debugging: reading cluster logs, reproducing races in tests and tracing failures across driver, server and replication code. Design decisions, reviews and releases remain with the maintainers.
 
@@ -640,7 +620,7 @@ A special thank-you goes to **Heiko Kopp** ([Bardioc1977](https://github.com/Bar
 
 **Questions?** Open an issue on [GitHub](https://github.com/sboesebeck/morphium/issues) or browse the [documentation](docs/index.md).
 
-**Planning an upgrade?** Follow the [migration guide](docs/howtos/migration-v5-to-v6.md).
+**Planning an upgrade?** Follow [Migrating from 6 to 7](docs/howtos/migration-v6-to-v7.md).
 
 Enjoy Morphium! 🚀
 
