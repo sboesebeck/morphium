@@ -247,7 +247,7 @@ public class ReplicationStartRetryTest {
         followerEm.handleAppendEntries(AppendEntriesRequest.heartbeat(term, leaderAddress, 0, 0, 0));
 
         Map<String, Object> createReply = command(leaderPort, Doc.of(
-                "createUser", "retry-user", "pwd", "retry-pw", "roles", List.of(), "$db", "admin"));
+                "createUser", "retry-user", "pwd", "retry-pw", "roles", List.of(Map.of("role", "read", "db", "admin")), "$db", "admin"));
         assertEquals(1.0, okOf(createReply), "createUser on the leader must succeed: " + createReply);
 
         assertTrue(poll(30_000, () -> follower.getReplicationManagerForTest() != null),

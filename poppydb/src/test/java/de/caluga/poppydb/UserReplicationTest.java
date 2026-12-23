@@ -191,7 +191,7 @@ public class UserReplicationTest {
         waitForInitialSync(secondary);
 
         Map<String, Object> reply = command(port1, Doc.of(
-                "createUser", "app1", "pwd", "pw1secret", "roles", List.of(), "$db", "admin"));
+                "createUser", "app1", "pwd", "pw1secret", "roles", List.of(Map.of("role", "read", "db", "admin")), "$db", "admin"));
         assertEquals(1.0, okOf(reply), "createUser on the primary must succeed: " + reply);
 
         // Sanity: the login works against the node the user was created on.
@@ -220,7 +220,7 @@ public class UserReplicationTest {
         waitForInitialSync(secondary);
 
         Map<String, Object> createReply = command(port1, Doc.of(
-                "createUser", "app2", "pwd", "oldpw", "roles", List.of(), "$db", "admin"));
+                "createUser", "app2", "pwd", "oldpw", "roles", List.of(Map.of("role", "read", "db", "admin")), "$db", "admin"));
         assertEquals(1.0, okOf(createReply), "createUser must succeed: " + createReply);
         assertTrue(poll(30_000, () -> scramLoginWorks(port2, "app2", "oldpw")),
                 "initial password must replicate to the secondary before the rotation");
@@ -259,7 +259,7 @@ public class UserReplicationTest {
         waitForInitialSync(secondary);
 
         Map<String, Object> createReply = command(port1, Doc.of(
-                "createUser", "app3", "pwd", "droppw", "roles", List.of(), "$db", "admin"));
+                "createUser", "app3", "pwd", "droppw", "roles", List.of(Map.of("role", "read", "db", "admin")), "$db", "admin"));
         assertEquals(1.0, okOf(createReply), "createUser must succeed: " + createReply);
         assertTrue(poll(30_000, () -> scramLoginWorks(port2, "app3", "droppw")),
                 "user must replicate to the secondary before the drop");
@@ -297,7 +297,7 @@ public class UserReplicationTest {
         waitForInitialSync(node2);
 
         Map<String, Object> reply = command(port1, Doc.of(
-                "createUser", "app3", "pwd", "pw3secret", "roles", List.of(), "$db", "admin"));
+                "createUser", "app3", "pwd", "pw3secret", "roles", List.of(Map.of("role", "read", "db", "admin")), "$db", "admin"));
         assertEquals(1.0, okOf(reply), "createUser must succeed: " + reply);
         assertTrue(poll(10_000, () -> scramLoginWorks(port1, "app3", "pw3secret")),
                 "SCRAM login must work on the primary itself");

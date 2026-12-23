@@ -271,7 +271,7 @@ public class StepdownReplicationTest {
         // Sanity: a user created before the stepdown must reach node1's normal followers -
         // proves steady-state replication works, isolating the stepdown-specific bug below.
         Map<String, Object> preReply = command(port1, Doc.of(
-                "createUser", "pre-stepdown-user", "pwd", "pre-stepdown-pw", "roles", List.of(), "$db", "admin"));
+                "createUser", "pre-stepdown-user", "pwd", "pre-stepdown-pw", "roles", List.of(Map.of("role", "read", "db", "admin")), "$db", "admin"));
         assertEquals(1.0, okOf(preReply), "createUser on the initial primary must succeed: " + preReply);
         assertTrue(poll(30_000, () -> scramLoginWorks(port2, "pre-stepdown-user", "pre-stepdown-pw")),
                 "user created before the stepdown must replicate to node2");
@@ -307,7 +307,7 @@ public class StepdownReplicationTest {
         // primary on its own (this is the crux of the ordering-gap bug: node1 must NOT need a further
         // leader change to start replicating again).
         Map<String, Object> postStepdownReply = command(newPrimaryPort, Doc.of(
-                "createUser", "post-stepdown-user", "pwd", "post-stepdown-pw", "roles", List.of(), "$db", "admin"));
+                "createUser", "post-stepdown-user", "pwd", "post-stepdown-pw", "roles", List.of(Map.of("role", "read", "db", "admin")), "$db", "admin"));
         assertEquals(1.0, okOf(postStepdownReply),
                 "createUser on the new primary must succeed: " + postStepdownReply);
 

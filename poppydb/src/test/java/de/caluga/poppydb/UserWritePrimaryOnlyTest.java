@@ -131,7 +131,7 @@ public class UserWritePrimaryOnlyTest {
             sock.setSoTimeout(15_000);
 
             Map<String, Object> createReply = command(sock, Doc.of(
-                    "createUser", "repltestuser", "pwd", "secretpw", "roles", List.of(), "$db", "admin"));
+                    "createUser", "repltestuser", "pwd", "secretpw", "roles", List.of(Map.of("role", "read", "db", "admin")), "$db", "admin"));
             assertEquals(10107, codeOf(createReply),
                     "secondary must reject createUser with NotWritablePrimary: " + createReply);
             assertEquals("NotWritablePrimary", createReply.get("codeName"));

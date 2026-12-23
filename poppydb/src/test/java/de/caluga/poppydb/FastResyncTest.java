@@ -301,7 +301,7 @@ public class FastResyncTest {
         waitForPrimary(node1);
 
         Map<String, Object> createReply = command(port1, Doc.of(
-                "createUser", "fast-user", "pwd", "fast-pw", "roles", List.of(), "$db", "admin"));
+                "createUser", "fast-user", "pwd", "fast-pw", "roles", List.of(Map.of("role", "read", "db", "admin")), "$db", "admin"));
         assertEquals(1.0, okOf(createReply), "createUser on the primary must succeed: " + createReply);
 
         List<Map<String, Object>> docs = new ArrayList<>();

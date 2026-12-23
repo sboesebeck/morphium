@@ -184,7 +184,7 @@ public class UserFailoverTest {
         waitForPrimary(node1);
 
         Map<String, Object> createReply = command(port1, Doc.of(
-                "createUser", "failover-user", "pwd", "failover-pw", "roles", List.of(), "$db", "admin"));
+                "createUser", "failover-user", "pwd", "failover-pw", "roles", List.of(Map.of("role", "read", "db", "admin")), "$db", "admin"));
         assertEquals(1.0, okOf(createReply), "createUser on the initial primary must succeed: " + createReply);
 
         // Wait until the user has replicated to BOTH secondaries before pulling the rug out -
@@ -211,7 +211,7 @@ public class UserFailoverTest {
         // A user created AFTER the failover must replicate through the new primary just like
         // before - proving the new leader's replication path, not just its pre-existing state.
         Map<String, Object> postFailoverReply = command(port2, Doc.of(
-                "createUser", "post-failover-user", "pwd", "post-failover-pw", "roles", List.of(), "$db", "admin"));
+                "createUser", "post-failover-user", "pwd", "post-failover-pw", "roles", List.of(Map.of("role", "read", "db", "admin")), "$db", "admin"));
         assertEquals(1.0, okOf(postFailoverReply),
                 "createUser on the new primary must succeed: " + postFailoverReply);
 

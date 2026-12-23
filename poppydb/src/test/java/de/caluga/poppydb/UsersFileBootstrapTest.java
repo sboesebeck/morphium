@@ -143,7 +143,7 @@ public class UsersFileBootstrapTest {
     }
 
     private static UserSpec user(String name, String db, String pwd) {
-        return new UserSpec(name, db, pwd, List.of(), List.of());
+        return new UserSpec(name, db, pwd, List.of(Map.of("role", "read", "db", db)), List.of());
     }
 
     private PoppyDB singleNode(int port) {

@@ -101,7 +101,8 @@ public class InitialSyncChangeStreamSilenceTest {
     }
 
     private void createUser(InMemoryDriver drv, String user, String pwd) throws Exception {
-        CreateUserAdminCommand cmd = new CreateUserAdminCommand(null).setUserName(user).setPwd(pwd);
+        CreateUserAdminCommand cmd = new CreateUserAdminCommand(null).setUserName(user).setPwd(pwd)
+                .setRoles(List.of(Map.of("role", "read", "db", "admin")));
         cmd.setDb("admin");
         Map<String, Object> result = drv.readSingleAnswer(drv.runCommand(cmd));
         assertEquals(1.0, result.get("ok"), "createUser must succeed: " + result);
