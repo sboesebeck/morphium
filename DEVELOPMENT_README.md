@@ -97,6 +97,18 @@ in another is found by nobody and nothing says so.
   (a new defect), a line without a cell fails (the defect is fixed: remove the line). Do not add a line to make a run green; add a ledger task first.
 - A pull request that makes the parser, the mapper or a driver refuse an input that was accepted should show the list "accepted before, refused now" in its description.
 
+#### What CI checks against a real MongoDB
+
+The GitHub `Build` workflow starts a standalone `mongo:8` service container and, after the main `mvn verify`, runs one extra step on the PooledDriver against it:
+
+- morphium-core: `ValueParityMatrixTest`, `RawJavaTimeFollowsMapperTest`, `UpdateValueShapeParityTest`, `JavaTimeBsonDateOptInFormatTest`, `CustomMapperUpdateShapeTest`,
+  `JavaTimeInUpdateDocumentTest`, `EnumStorageTest`.
+- morphium-jakarta-data: the classes that read `MORPHIUM_TEST_MONGO` and add a run on MongoDB to their in-memory one.
+
+What CI does **not** run against MongoDB: everything else. The main `mvn verify` step stays on the InMemoryDriver (the container is published on port 27117 and no URI is set at job
+level, because `MultiDriverTestBase` switches drivers as soon as it sees `MONGODB_URI` or `MORPHIUM_URI`). There is no replica set, so `AtomicUpdateTransactionTest` and every test
+that needs transactions or a failover stay skipped, and the SingleMongoConnectDriver is not used. The full matrix of drivers and topologies runs on the test runner, not in CI.
+
 ### Developer Scripts
 
 The `./scripts` directory contains several helpful scripts for developers. These scripts are designed to be run from the root of the project.

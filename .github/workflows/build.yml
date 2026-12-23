@@ -15,6 +15,22 @@ jobs:
     permissions:
       contents: read
 
+    # A standalone MongoDB for the "Value tests against MongoDB" step below (MOR-131).
+    # Published on 27117, not on the default port, and no URI at job level: the main
+    # "Build and test" step must keep running on the InMemoryDriver alone, and
+    # MultiDriverTestBase.isExternalEnabled() switches to the wire drivers as soon as it
+    # sees MONGODB_URI or MORPHIUM_URI in the environment.
+    services:
+      mongo:
+        image: mongo:8
+        ports:
+          - 27117:27017
+        options: >-
+          --health-cmd "mongosh --quiet --eval 'db.runCommand({ping:1}).ok'"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 20
+
     steps:
       - name: Checkout
         uses: actions/checkout@v6
@@ -46,6 +62,24 @@ jobs:
       # harmless there since only Quarkus reads the property at all.
       - name: Build and test
         run: mvn -B verify -Dquarkus.http.test-port=0
+
+      # The stored form of a value is only checked on a wire driver: without a MongoDB the
+      # classes below offer the InMemoryDriver alone, and expectations-PooledDriver.tsv of
+      # ValueParityMatrixTest is never read (#336). This step runs them on the PooledDriver
+      # against the service container. Standalone only: no replica set, no Single driver.
+      #
+      # surefire:test for morphium-core: the classes are compiled by the step above. The
+      # Jakarta Data classes read MORPHIUM_TEST_MONGO and add a "mongo" run to their
+      # in-memory one; they need morphium-core from the reactor, hence -am and the lifecycle.
+      - name: Value tests against MongoDB
+        run: |
+          mvn -B -pl morphium-core surefire:test \
+            -Dmorphium.driver=pooled \
+            -Dmorphium.uri=mongodb://localhost:27117/morphium_tests \
+            -Dtest='ValueParityMatrixTest,RawJavaTimeFollowsMapperTest,UpdateValueShapeParityTest,JavaTimeBsonDateOptInFormatTest,CustomMapperUpdateShapeTest,JavaTimeInUpdateDocumentTest,EnumStorageTest'
+          MORPHIUM_TEST_MONGO=localhost:27117 mvn -B -pl morphium-jakarta-data -am test \
+            -Dmaven.javadoc.skip=true -Dsurefire.failIfNoSpecifiedTests=false \
+            -Dtest='AbstractMorphiumRepositoryOptimisticLockingTest,AtomicUpdateTest,DerivedUpdateTest,JdqlDeleteTest,JdqlOrdinalParametersQueryTest,JdqlUpdateTest,RawWriteJavaTimeRepositoryTest'
 
       - name: Upload test reports
         if: always()
