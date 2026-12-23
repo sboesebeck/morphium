@@ -2230,7 +2230,7 @@ public class ObjectMapperImpl implements MorphiumObjectMapper {
      * in a list, the key in a map); the field read turns it into the message a field of a
      * custom-mapped type gets.
      */
-    private static final class ElementReadException extends RuntimeException {
+    private static final class ElementReadException extends MorphiumException {
         private static final long serialVersionUID = 1L;
         private final String position;
         private final transient Class<?> elementClass;
