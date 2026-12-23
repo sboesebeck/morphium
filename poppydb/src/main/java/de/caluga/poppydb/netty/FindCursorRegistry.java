@@ -38,7 +38,11 @@ public class FindCursorRegistry {
     /** Idle time after which an unexhausted find cursor is reaped (MongoDB default cursorTimeoutMillis = 10 min). */
     static final long FIND_CURSOR_TTL_MS = 10 * 60 * 1000L;
 
-    private final AtomicLong cursorIdSeq = new AtomicLong(1_000_000);
+    // Disjoint from the driver's cursor ids (from 1) and WatchCursorManager's (1L << 40) so a
+    // find cursor id can never collide with another cursor kind's id (#506, below 2^53 so
+    // mongosh keeps representing it exactly).
+    static final long CURSOR_ID_BASE = 1L << 41;
+    private final AtomicLong cursorIdSeq = new AtomicLong(CURSOR_ID_BASE);
     private final ConcurrentHashMap<Long, FindCursorState> findCursors = new ConcurrentHashMap<>();
     private final ScheduledExecutorService sweeper;
 

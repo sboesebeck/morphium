@@ -313,7 +313,9 @@ public class PoppyDB {
         this.driver = new InMemoryDriver();
         this.cursorManager = new WatchCursorManager();
         this.findCursorRegistry = new FindCursorRegistry();
-        this.cursorOwners = new CursorOwners();
+        this.cursorOwners = new CursorOwners(
+                id -> CursorOwners.exists(cursorManager, findCursorRegistry, driver, id),
+                System::currentTimeMillis);
         this.messagingOptimizer = new MessagingOptimizer(driver);
         // Wire up messaging optimizer with cursor manager for fast-path notifications
         messagingOptimizer.setWatchCursorManager(cursorManager);

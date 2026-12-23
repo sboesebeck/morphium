@@ -5888,6 +5888,11 @@ public class InMemoryDriver implements MorphiumDriver, MongoConnection {
         activeQueryCursors.remove(cursorId);
     }
 
+    /** True if a server-side cursor with this id still exists (query cursor or open iteration). */
+    public boolean hasActiveCursor(long cursorId) {
+        return activeQueryCursors.containsKey(cursorId) || iterationCursors.containsKey(cursorId);
+    }
+
     private Map<String, Object> prepareResult() {
         return prepareResult(Doc.of());
     }

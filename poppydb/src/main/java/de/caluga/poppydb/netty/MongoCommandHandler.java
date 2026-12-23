@@ -444,6 +444,10 @@ public class MongoCommandHandler extends ChannelInboundHandlerAdapter {
      * Cursor ownership (#506 package B): getMore, killCursors and poppyCursorAlive belong to the
      * user that opened the cursor; the cluster identity may do everything. Without --auth - or
      * with the check switched off - nothing changes.
+     *
+     * <p>Denied is only a cursor that exists and belongs to somebody else or has no known owner.
+     * An id that exists nowhere (server restarted, failover, cursor already gone) gets the answer
+     * it got before #506 - a 13 there would look like a permanent permission error to a client.
      */
     private boolean mayUseCursor(long cursorId) {
         if (!authorizationEnabled || !authRequired) {
@@ -457,7 +461,12 @@ public class MongoCommandHandler extends ChannelInboundHandlerAdapter {
             return true;
         }
 
-        return caller.equals(cursorOwners.ownerOf(cursorId));
+        if (!CursorOwners.exists(cursorManager, findCursorRegistry, driver, cursorId)) {
+            return true;
+        }
+
+        AuthenticatedUser owner = cursorOwners.ownerOf(cursorId);
+        return owner != null && owner.equals(caller);
     }
 
     /** The user's stored roles as a client sees them: a plain role name means the user's db. */

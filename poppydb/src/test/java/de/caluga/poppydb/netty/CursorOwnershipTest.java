@@ -17,6 +17,7 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicLong;
 
 import static com.ongres.scram.common.StringPreparation.SASL_PREPARATION;
 import static org.assertj.core.api.Assertions.assertThat;
@@ -233,6 +234,137 @@ public class CursorOwnershipTest {
 
         Map<String, Object> refused = send(other, Doc.of("getMore", cursorId, "collection", "1", "$db", "db1"));
         assertThat((Integer) refused.get("code")).as("foreign change stream getMore: " + refused).isEqualTo(13);
+    }
+
+    /** A command that may be answered asynchronously (watch path); pumps the embedded loop. */
+    private Map<String, Object> sendAsync(EmbeddedChannel ch, Map<String, Object> cmd) throws Exception {
+        OpMsg msg = new OpMsg();
+        msg.setMessageId(msgId.incrementAndGet());
+        msg.setFirstDoc(cmd);
+        ch.writeInbound(msg);
+        OpMsg reply = null;
+        long deadline = System.currentTimeMillis() + 3000;
+        while (reply == null && System.currentTimeMillis() < deadline) {
+            ch.runPendingTasks();
+            reply = ch.readOutbound();
+            if (reply == null) {
+                Thread.sleep(10);
+            }
+        }
+        assertThat(reply).as("no reply for " + cmd.keySet().iterator().next()).isNotNull();
+        return reply.getFirstDoc();
+    }
+
+    @SuppressWarnings("unchecked")
+    @Test
+    public void collidingAggregateCursorCannotTakeOverAChangeStream() throws Exception {
+        insertDocs("db1", "coll", 2);
+        createUser("db1", "victim", "pw1");
+        createUser("db1", "attacker", "pw2");
+        EmbeddedChannel victim = loggedIn("victim", "db1", "pw1");
+        EmbeddedChannel attacker = loggedIn("attacker", "db1", "pw2");
+
+        Map<String, Object> cs = send(victim, Doc.of("aggregate", 1,
+                "pipeline", List.of(Doc.of("$changeStream", Doc.of())),
+                "cursor", Doc.of(), "$db", "db1"));
+        assertThat(cs.get("ok")).isEqualTo(1.0);
+        long changeStreamId = ((Number) ((Map<String, Object>) cs.get("cursor")).get("id")).longValue();
+
+        // the attacker walks the driver's cursor id sequence with aggregate cursors: with
+        // overlapping id ranges one of them lands on the change stream's id and takes it over
+        for (int i = 0; i < 1100; i++) {
+            Map<String, Object> agg = send(attacker, Doc.of("aggregate", "coll",
+                    "pipeline", List.of(Doc.of("$match", Doc.of())),
+                    "cursor", Doc.of("batchSize", 1), "$db", "db1"));
+            assertThat(agg.get("ok")).as("aggregate " + i + ": " + agg).isEqualTo(1.0);
+        }
+
+        Map<String, Object> refused = sendAsync(attacker, Doc.of("getMore", changeStreamId, "collection", "1",
+                "maxTimeMS", 50, "$db", "db1"));
+        assertThat(refused.get("ok")).as("attacker reads someone else's change stream: " + refused).isEqualTo(0.0);
+        assertThat((Integer) refused.get("code")).isEqualTo(13);
+    }
+
+    @Test
+    public void getMoreOnAnUnknownCursorAnswersAsWithoutAuth() throws Exception {
+        createUser("db1", "bob", "pw1");
+        EmbeddedChannel auth = loggedIn("bob", "db1", "pw1");
+        EmbeddedChannel open = new EmbeddedChannel(handler(false, null));
+
+        Map<String, Object> cmd = Doc.of("getMore", 987_654_321L, "collection", "coll",
+                "maxTimeMS", 50, "$db", "db1");
+        Map<String, Object> withAuth = send(auth, cmd);
+        Map<String, Object> withoutAuth = send(open, cmd);
+
+        assertThat(withAuth.get("ok")).as("auth: " + withAuth + " / open: " + withoutAuth)
+                .isEqualTo(withoutAuth.get("ok"));
+        assertThat(withAuth.get("code")).isEqualTo(withoutAuth.get("code"));
+
+        Map<String, Object> kill = Doc.of("killCursors", "coll", "cursors", List.of(987_654_321L), "$db", "db1");
+        Map<String, Object> killAuth = send(auth, kill);
+        Map<String, Object> killOpen = send(open, kill);
+        assertThat(killAuth.get("ok")).isEqualTo(killOpen.get("ok"));
+        assertThat(killAuth.get("cursorsNotFound")).as("unknown cursor looks the same as before")
+                .isEqualTo(killOpen.get("cursorsNotFound"));
+    }
+
+    @SuppressWarnings("unchecked")
+    @Test
+    public void ownerStillGetsHistoryLostForAnEndedChangeStream() throws Exception {
+        createUser("db1", "owner", "pw1");
+        createUser("db1", "other", "pw2");
+        EmbeddedChannel owner = loggedIn("owner", "db1", "pw1");
+        EmbeddedChannel other = loggedIn("other", "db1", "pw2");
+
+        Map<String, Object> cs = send(owner, Doc.of("aggregate", 1,
+                "pipeline", List.of(Doc.of("$changeStream", Doc.of())),
+                "cursor", Doc.of(), "$db", "db1"));
+        assertThat(cs.get("ok")).isEqualTo(1.0);
+        long cursorId = ((Number) ((Map<String, Object>) cs.get("cursor")).get("id")).longValue();
+
+        cursorManager.failAllUnservable("ChangeStreamHistoryLost: resume window lost");
+
+        Map<String, Object> refused = send(other, Doc.of("getMore", cursorId, "collection", "1",
+                "maxTimeMS", 50, "$db", "db1"));
+        assertThat((Integer) refused.get("code")).as("foreign user on an ended stream: " + refused).isEqualTo(13);
+
+        Map<String, Object> reply = sendAsync(owner, Doc.of("getMore", cursorId, "collection", "1",
+                "maxTimeMS", 50, "$db", "db1"));
+        assertThat((Integer) reply.get("code")).as("owner still gets the 286: " + reply).isEqualTo(286);
+    }
+
+    @SuppressWarnings("unchecked")
+    @Test
+    public void oldButUsedChangeStreamSurvivesPruning() throws Exception {
+        AtomicLong clock = new AtomicLong(1_000_000L);
+        cursorOwners = new CursorOwners(id -> cursorManager.hasCursor(id) || findCursorRegistry.containsKey(id),
+                clock::get, 2, 1_000L);
+        insertDocs("db1", "coll", 3);
+        createUser("db1", "owner", "pw1");
+        EmbeddedChannel owner = loggedIn("owner", "db1", "pw1");
+
+        Map<String, Object> cs = send(owner, Doc.of("aggregate", 1,
+                "pipeline", List.of(Doc.of("$changeStream", Doc.of())),
+                "cursor", Doc.of(), "$db", "db1"));
+        long csId = ((Number) ((Map<String, Object>) cs.get("cursor")).get("id")).longValue();
+
+        // two hours later - for a messaging change stream that is the normal case
+        clock.addAndGet(7_200_000L);
+
+        // cursors that die without the handler knowing (idle sweeper, driver side close)
+        List<Long> dead = new ArrayList<>();
+        for (int i = 0; i < 3; i++) {
+            dead.add(openFindCursor(owner, "db1", "coll"));
+        }
+        for (Long id : dead) {
+            findCursorRegistry.remove(id);
+        }
+        // one more cursor crosses the bound and triggers the prune
+        openFindCursor(owner, "db1", "coll");
+
+        Map<String, Object> reply = sendAsync(owner, Doc.of("getMore", csId, "collection", "1",
+                "maxTimeMS", 50, "$db", "db1"));
+        assertThat(reply.get("ok")).as("the living change stream kept its owner: " + reply).isEqualTo(1.0);
     }
 
     @SuppressWarnings("unchecked")
