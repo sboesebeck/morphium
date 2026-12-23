@@ -56,9 +56,9 @@ class JdqlLiteralsExecutionTest {
     @BeforeEach
     void setUp() {
         MorphiumConfig cfg = new MorphiumConfig();
-        cfg.setDatabase("mor082_" + System.nanoTime());
-        cfg.addHostToSeed("localhost");
-        cfg.setDriverName(InMemoryDriver.driverName);
+        cfg.connectionSettings().setDatabase("mor082_" + System.nanoTime());
+        cfg.clusterSettings().addHostToSeed("localhost");
+        cfg.driverSettings().setDriverName(InMemoryDriver.driverName);
         morphium = new Morphium(cfg);
         repo = new NumRepo(morphium);
         morphium.store(new Num(1, true, Kind.ONE, "31", "plain"));

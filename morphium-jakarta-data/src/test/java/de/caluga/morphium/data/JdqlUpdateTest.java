@@ -138,15 +138,15 @@ class JdqlUpdateTest {
 
     private static Morphium morphium(String driver) {
         MorphiumConfig cfg = new MorphiumConfig();
-        cfg.setDatabase("mor018_" + System.nanoTime());
+        cfg.connectionSettings().setDatabase("mor018_" + System.nanoTime());
 
         if (driver.equals("mongo")) {
             String[] hp = System.getenv("MORPHIUM_TEST_MONGO").split(":");
-            cfg.addHostToSeed(hp[0], Integer.parseInt(hp[1]));
-            cfg.setDriverName("PooledDriver");
+            cfg.clusterSettings().addHostToSeed(hp[0], Integer.parseInt(hp[1]));
+            cfg.driverSettings().setDriverName("PooledDriver");
         } else {
-            cfg.addHostToSeed("localhost");
-            cfg.setDriverName(InMemoryDriver.driverName);
+            cfg.clusterSettings().addHostToSeed("localhost");
+            cfg.driverSettings().setDriverName(InMemoryDriver.driverName);
         }
 
         return new Morphium(cfg);

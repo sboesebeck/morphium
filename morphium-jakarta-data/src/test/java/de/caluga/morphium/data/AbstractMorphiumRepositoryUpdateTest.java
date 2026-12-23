@@ -62,9 +62,9 @@ class AbstractMorphiumRepositoryUpdateTest {
     @BeforeAll
     static void setUp() {
         MorphiumConfig cfg = new MorphiumConfig();
-        cfg.setDatabase("test");
-        cfg.addHostToSeed("localhost");
-        cfg.setDriverName(InMemoryDriver.driverName);
+        cfg.connectionSettings().setDatabase("test");
+        cfg.clusterSettings().addHostToSeed("localhost");
+        cfg.driverSettings().setDriverName(InMemoryDriver.driverName);
         morphium = new Morphium(cfg);
     }
 

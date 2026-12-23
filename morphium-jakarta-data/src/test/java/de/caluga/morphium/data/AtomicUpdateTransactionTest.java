@@ -68,10 +68,10 @@ class AtomicUpdateTransactionTest {
     private static Morphium connect(String database) {
         String[] hp = System.getenv("MORPHIUM_TEST_MONGO_RS").split(":");
         MorphiumConfig cfg = new MorphiumConfig();
-        cfg.setDatabase(database);
-        cfg.addHostToSeed(hp[0], Integer.parseInt(hp[1]));
-        cfg.setRequiredReplicaSetName(System.getenv().getOrDefault("MORPHIUM_TEST_MONGO_RS_NAME", "rs0"));
-        cfg.setDriverName("PooledDriver");
+        cfg.connectionSettings().setDatabase(database);
+        cfg.clusterSettings().addHostToSeed(hp[0], Integer.parseInt(hp[1]));
+        cfg.clusterSettings().setRequiredReplicaSetName(System.getenv().getOrDefault("MORPHIUM_TEST_MONGO_RS_NAME", "rs0"));
+        cfg.driverSettings().setDriverName("PooledDriver");
         return new Morphium(cfg);
     }
 
