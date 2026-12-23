@@ -22,6 +22,7 @@ Come from 6.2 or older? Do [6.2 to 6.3](migration-v6_2-to-v6_3.md) first.
 | 10 | InMemoryDriver is as strict as mongod | unit tests run on it | fix the test data or the update |
 | 11 | The Quarkus extension needs Quarkus 4 | you build or run the Quarkus extension | move the application to Quarkus 4.0 |
 | 12 | A write whose reply is lost raises `MorphiumWriteStateUnknownException`; retries follow the error phase; slower server replies, PoppyDB flow control and idle dead connections count here too | you retry a write after a network error or timeout, wait on the server longer than `maxWaitTime`, run PoppyDB flow control, or set `retryReads`/`retryWrites` to false | reconcile or make the write idempotent; keep `replication-flow-control-max-wait` below the client's `maxWaitTime`; set the flags to false for single attempts |
+| 13 | PoppyDB enforces the stored user roles with `--auth` (`--authorization` defaults to `true`) | you run PoppyDB with `--auth` and users still have `roles: []` or the wrong roles | list users, give every application user the roles it needs (or set them in the users file and raise its `version`), and use `--authorization false` only as the temporary fallback (removed in 7.1) |
 | 14 | Java serialization blobs (`_b64data`) are neither written nor read by default, and with the setting on only for classes with `@JavaSerialized`; `class_name` is only accepted for mapped types; PoppyDB members must spell each other as in `rs-seed` | you store objects that are neither `@Entity` nor `@Embedded`, or run a PoppyDB replica set | map the classes and migrate the documents with `SerializedBlobs` **before** the application runs on them; use one seed list on all nodes |
 
 ## 1. A rejected write raises
@@ -174,6 +175,29 @@ are now read by the driver: `false` means one attempt, the error goes out at onc
 **Find it:** `catch (MorphiumDriverException` around writes that followed a timeout, and configurations that set `retryReads`/`retryWrites` or
 `replication-flow-control-max-wait`.
 
+## 13. PoppyDB enforces user roles with `--auth`
+
+With `--auth`, users need roles from 7.0 on: PoppyDB evaluates the stored roles
+(`read`, `readWrite`, `dbAdmin`, `userAdmin`, `dbOwner`, the `*AnyDatabase` roles,
+`clusterMonitor`, `clusterAdmin`, `root`) on every command and answers 13 `Unauthorized`
+when the role is missing. Users with `roles: []` have **no rights**, exactly as on mongod.
+The configured `--rootUser` on `admin` is the cluster identity and always allowed, whatever
+the stored document says. `--authorization false` restores the 6.x behaviour (any logged-in
+user may run any command), logs a warning at every start and is deprecated; it goes away in 7.1.
+
+Before upgrading:
+
+1. List the users: `db.getSiblingDB("admin").runCommand({usersInfo: 1, forAllDBs: true})`.
+2. Give every application user `readWrite` on its database with `updateUser`, or set the roles in
+   the users file **and raise its `version`**: without a higher version the file is not applied
+   again.
+3. Upgrade. If something is missing: `--authorization false`, repair the roles, switch it on
+   again.
+
+This works on 6.x beforehand, because 6.x already stores roles. A startup warning names users
+without an effective role and points to this page; `getLog: "startupWarnings"` has the same list.
+The same matrix of commands and roles is documented in [PoppyDB § Authorization](../poppydb.md#authorization).
+
 ## 14. Data and clients that are not trusted
 
 - **`objectMappingSettings().objectSerializationEnabled` is `false`** (6.x: `true`), and it applies to reading as well. 6.x stored an object that is neither `@Entity` nor `@Embedded` and has no custom mapper as a Java
@@ -225,4 +249,5 @@ are now read by the driver: `false` means one attempt, the error goes out at onc
 4. Check `@Query` strings with `OR` and any `@Is`/`Restriction` (item 6); `@Version(fieldName)` (item 7).
    Store documents with `short` and `BigDecimal` fields of 6.x again where a filter or a sort has to see them (items 8, 9).
 5. Look for `_b64data` in the stored documents and for field types without annotation (item 14); compare `rs-seed` on all PoppyDB nodes.
-6. Run the tests on the InMemoryDriver **and** on a real MongoDB; the first run will show the rejected writes that were silent before.
+6. On PoppyDB with `--auth`: list the users and assign the roles they need (item 13).
+7. Run the tests on the InMemoryDriver **and** on a real MongoDB; the first run will show the rejected writes that were silent before.

@@ -178,6 +178,7 @@ max-bson-size = 16777216
 #ssl-keystore = /etc/poppydb/server.p12
 #ssl-keystore-password-file = /run/credentials/poppydb.service/keystore.pw
 #auth = true
+#authorization = true
 #root-user = admin
 #root-password-file = /etc/poppydb/secrets/root.pw
 #users-file = /etc/poppydb/users.json
@@ -248,6 +249,8 @@ case/separator-insensitive) — flags without one are CLI-only (there is nothing
 | `--sslKeystorePassword <pw>` | `ssl-keystore-password` | Password for the keystore. `ssl-keystore-password-file` (config-file only) reads it from a separate file instead. | |
 | `--auth` | `auth` | Require SCRAM authentication (SCRAM-SHA-1 / SCRAM-SHA-256). Unauthenticated connections may only run the handshake/SASL/ping commands. | disabled |
 | `--no-auth` | | Force auth off, overriding a config file's `auth=true`. | |
+| `--authorization <true\|false>` | `authorization` | Enforce the stored user roles when `--auth` is on. `false` restores the 6.x behaviour (any logged-in user may run any command), logs a warning and is deprecated; it goes away in 7.1. See [Authorization](#authorization). | `true` |
+| `--no-authorization` | | Force authorization off, overriding a config file's `authorization=true`. | |
 | `--rootUser <name>` | `root-user` | Initial admin user, created at startup if absent. Required for a fresh `--auth` server — there is no localhost exception. | |
 | `--rootPassword <pw>` | `root-password` | Password for the initial admin user. `root-password-file` (config-file only) reads it from a separate file instead. | |
 | `--users-file <path>` | `users-file` | JSON file declaring users to provision at startup (idempotent upsert, primary-only apply, optional version gate). See [Bootstrapping users](#bootstrapping-users-users-file). | |
@@ -878,9 +881,9 @@ mongosh "mongodb://localhost:27018/test" --eval 'db.coll.find()'
 # Standard clients authenticate as against real MongoDB:
 mongosh "mongodb://admin:s3cr3t@localhost:27018/test?authSource=admin"
 
-# Create additional users the normal way:
+# Create additional users the normal way - roles are enforced, give the user the rights it needs:
 mongosh "mongodb://admin:s3cr3t@localhost:27018/admin?authSource=admin" \
-  --eval 'db.createUser({user: "app", pwd: "apppass", roles: []})'
+  --eval 'db.createUser({user: "app", pwd: "apppass", roles: [{role: "readWrite", db: "test"}]})'
 ```
 
 Morphium clients simply set credentials as usual (`authDb`/user/password in the connection
@@ -900,9 +903,48 @@ server.setRootUser("admin", "s3cr3t");   // created at startup if absent
 server.start();
 ```
 
+### Authorization
+
+With `--auth` and the default `--authorization true`, every command is checked against the
+roles stored on the user (`--authorization false` restores the 6.x behaviour, logs a warning
+and is deprecated; it goes away in 7.1). Users with `roles: []` have no rights, as on mongod.
+Before upgrading an existing `--auth` deployment, follow item 13 of the
+**[migration guide](howtos/migration-v6-to-v7.md)** (list users, assign roles, upgrade).
+
+Supported built-in roles: `read`, `readWrite`, `dbAdmin`, `userAdmin`, `dbOwner`,
+`readAnyDatabase`, `readWriteAnyDatabase`, `dbAdminAnyDatabase`, `userAdminAnyDatabase`,
+`clusterMonitor`, `clusterAdmin`, `root`. A role is `{role, db}` or a plain string (the user's
+database). `AnyDatabase` roles, the cluster roles and `root` only count with `db: "admin"`.
+
+- **Deny by default:** a command the command table does not cover is refused with code 13; a
+  command nobody knows answers 59 `CommandNotFound` without being dispatched.
+- **Data and namespaces:** `$lookup`, `$graphLookup`, `$unionWith`, `$out`, `$merge`,
+  `renameCollection`, `bulkWrite`, `mapReduce` and `explain` are checked for every namespace they
+  touch. `find`, `aggregate` and writes on `system.*` (including `admin.system.users`) are not
+  covered by `read`, `readWrite` or the `AnyDatabase` roles - reading them needs `root`, writing
+  them is refused for everyone but the cluster identity. Change streams on `admin` or the whole
+  cluster are `root`-only, and every `getMore` of a change stream is checked again so a
+  withdrawn role ends the stream.
+- **No escalation:** granting a role needs `userAdmin` on the database of that role, so
+  `userAdmin` on `db1` cannot create a `root`. `userAdmin` on `admin` can grant everything, as
+  on mongod. `createUser`/`updateUser` with an unknown role answers 31 `RoleNotFound` (only to a
+  caller allowed to manage users there; everybody else gets 13).
+- **User commands:** `usersInfo` always allows a user to read their own entry; `showCredentials`
+  needs `root`. A `userAdmin` may not change the password of or drop the configured root user or
+  a user with a role on another database or on `admin` - only the cluster identity or `root` may.
+  Database names in user commands and `saslStart` must not contain `.`, spaces, `/`, `\` or `$`.
+- **Replies filtered:** `listDatabases` lists only databases the user can read (or all for a
+  cluster role); `currentOp` and the `$currentOp` aggregation show only the caller's own
+  operations without `clusterMonitor`. `killOp` needs `clusterAdmin`.
+- **Cursors:** `getMore`, `killCursors` and `poppyCursorAlive` belong to the user who opened the
+  cursor; `clusterAdmin`/root may act on any. The configured `--rootUser` on `admin` is the
+  cluster identity and may do everything, whatever its stored roles say.
+- **Startup warnings:** the server warns about users without an effective role, stored unknown
+  roles and `--authorization false`. `getLog: "startupWarnings"` returns the same list.
+
 **Current limitations:**
-- Authorization is authentication-only: a logged-in user may run any command — roles are
-  stored (`createUser`'s `roles` field, `createRole` is not implemented) but not evaluated.
+- Custom roles (`createRole`) and `grantRolesToUser`/`revokeRolesFromUser` are not implemented;
+  change roles with `updateUser`.
 - X.509 client-certificate authentication is not supported (fails honestly with code 18).
 - Passwords travel SCRAM-hashed, never in the clear — but combine `--auth` with `--ssl` when
   crossing untrusted networks to also encrypt the data itself.
@@ -955,18 +997,22 @@ becomes primary — no manual `createUser` shell commands, no drift between envi
   "users": [
     { "user": "app",     "db": "mydb",  "pwd": "s3cret",
       "roles": [{ "role": "readWrite", "db": "mydb" }] },
-    { "user": "monitor", "pwd": "..." }
+    { "user": "monitor", "pwd": "...", "roles": [{ "role": "clusterMonitor", "db": "admin" }] }
   ] }
 ```
 
 Per entry: `user` and `pwd` are required non-empty strings; `db` defaults to `"admin"`; `roles`
-is optional and stored mongod-shaped but **not enforced** (like everywhere else in PoppyDB —
-see [Current limitations](#authentication-auth) above); `mechanisms` is optional. Any unknown
-field in an entry, or at the top level, is a hard error naming the field (and the entry index)
-instead of being silently ignored. Two entries naming the same `(user, db)` pair are a hard error
-too — mongod identifies a user by that pair, so both would apply to the same principal; without
-this check the file loaded silently with the later entry's password/roles winning, no
-diagnostic at all. `version`, if present, must be a positive integer.
+is a list of supported built-in roles (mongod-shaped `{role, db}` or a plain role name for the
+entry's db) and is enforced like roles from `createUser` (see [Authorization](#authorization));
+a user without roles has no rights. Unknown roles and database names containing `.`, spaces,
+`/`, `\` or `$` are a startup error, and the startup warning names users without an effective
+role. `mechanisms` is optional. Any unknown field in an entry, or at the top level, is a hard
+error naming the field (and the entry index) instead of being silently ignored. Two entries
+naming the same `(user, db)` pair are a hard error too — mongod identifies a user by that pair,
+so both would apply to the same principal; without this check the file loaded silently with the
+later entry's password/roles winning, no diagnostic at all. `version`, if present, must be a
+positive integer - raise it whenever you change roles in the file, otherwise an existing
+version gate skips the apply.
 
 ```bash
 java -jar poppydb-cli.jar --auth --rootUser admin --rootPassword s3cr3t \
@@ -1361,8 +1407,8 @@ sessions automatically, replica-set failover keeps sessions alive across node re
 Session) work unchanged. `$inc` + TTL also cover rate limiting and counters; tiny
 config/feature-flag collections get instant propagation via change streams.
 
-For all production use: enable [`--auth`](#authentication-auth) (note that roles are
-not evaluated yet — isolate the network segment), size the heap deliberately, monitor
+For all production use: enable [`--auth`](#authentication-auth), give every application user
+only the [roles](#authorization) it needs, size the heap deliberately, monitor
 `db.serverStatus().memoryWatermark` and `db.stats()`, and read the loss model above.
 
 ## Performance
@@ -1600,9 +1646,10 @@ db.watch().on('change', console.log);
 - ✅ **TLS/SSL Supported** - Encrypted connections available (since v6.1.0)
 - ✅ **Authentication** - Real SCRAM-SHA-1/SHA-256, opt-in via `--auth` (since v6.3.0) - see
   [Authentication](#authentication-auth)
-- ⚠️ **Authorization not enforced** - roles are stored (`createUser`'s `roles` field) but not
-  evaluated; any authenticated user may run any command. Isolate the network segment if you need
-  fine-grained access control.
+- ✅ **Authorization** - built-in roles are enforced with `--auth` (default
+  `--authorization true`; see [Authorization](#authorization)); the switch `--authorization
+  false` restores the 6.x behaviour until 7.1. Custom roles and `grantRolesToUser` are not
+  implemented.
 
 ## When NOT to Use
 
@@ -1610,7 +1657,7 @@ db.watch().on('change', console.log);
 - Data that must survive a total cluster outage without loss - there is no write-ahead log; see
   the loss model under [Use Cases](#5-message-broker-for-short-lived-messages-production)
 - Datasets exceeding available RAM
-- Fine-grained, per-role authorization (roles are stored but not evaluated - see Security above)
+- Custom roles (`createRole`), `grantRolesToUser`/`revokeRolesFromUser` or server-side X.509 (built-in roles are enforced - see [Authorization](#authorization))
 - MongoDB Atlas-specific features
 - GridFS, advanced full-text search/geospatial, sharding, or distributed transactions
 
@@ -1618,7 +1665,7 @@ db.watch().on('change', console.log);
 - **Durable system-of-record data**: real MongoDB with persistence
 - **Large datasets**: MongoDB with disk storage
 - **Cloud-managed**: MongoDB Atlas
-- **Fine-grained access control**: real MongoDB's role-based access control
+- **Custom roles, LDAP/X.509 and `grantRolesToUser`**: real MongoDB's full role-based access control
 
 Note that PoppyDB *does* support authentication, TLS, and replica-set failover (see above) -
 "avoid for production" is not a blanket rule. For ephemeral messaging and cache/session roles it

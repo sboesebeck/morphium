@@ -112,7 +112,7 @@ java -jar poppydb-cli.jar --cfg conf/poppydb.conf --print-config   # effective c
 ```
 
 `--check-config` validates syntax, semantic cross-checks, and deep checks (keystore loadable,
-dump-dir usable, users-file parses) **without starting the server** — run it against the new
+dump-dir usable, users-file parses including its roles and database names) **without starting the server** — run it against the new
 config/JAR before touching a live node. `--print-config` shows the fully merged effective
 configuration (defaults + file + CLI, with per-key source annotations) — useful for confirming
 what a node will *actually* run with before you restart it, especially when CLI flags and a config
