@@ -387,6 +387,14 @@ public final class IndexKey {
             return Long.compare(aTemporal, bTemporal);
         }
 
+        if (a instanceof java.nio.ByteBuffer x && b instanceof java.nio.ByteBuffer y) {
+            // MOR-137: a byte[] is keyed by its content (normalizeKeyValue wraps it). ByteBuffer's
+            // own compareTo is lexicographic over SIGNED bytes; mongod orders binaries by length,
+            // then by the unsigned bytes - the order the matcher's range operators use, so a range
+            // served from this TreeMap and a collscan agree.
+            return QueryHelper.compareBytes(x.array(), y.array());
+        }
+
         if (a instanceof Comparable && b instanceof Comparable) {
             try {
                 return ((Comparable) a).compareTo(b);
