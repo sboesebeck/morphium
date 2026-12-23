@@ -820,9 +820,12 @@ public class InMemoryDriver implements MorphiumDriver, MongoConnection {
             Morphium m = new Morphium();
             m.setDriver(this);
             // setConfig tells the driver to follow the config of THIS Morphium, whose java.time setting is the default: it would switch the setting of the Morphium that owns the driver off
+            // the same holds for the stored form (#336): the internal Morphium must not switch it back on for an owner that switched it off
             java.util.function.BooleanSupplier owner = javaTimeAsBsonDate;
+            java.util.function.BooleanSupplier ownerStoredForm = storesEncodedForm;
             m.setConfig(cfg);
             javaTimeAsBsonDate = owner;
+            storesEncodedForm = ownerStoredForm;
             return m;
         });
     }
@@ -1971,6 +1974,11 @@ public class InMemoryDriver implements MorphiumDriver, MongoConnection {
 
     @Override
     public void watch(WatchCommand settings) throws MorphiumDriverException {
+        // #336: the pipeline of the subscription is compared with the events in the form a wire driver sends it
+        if (settings != null && storesEncodedForm() && !Boolean.TRUE.equals(ENCODED_FORM_ENTRY.get())) {
+            encodedFormOf(settings);
+        }
+
         watchInternal(settings, null);
     }
 
@@ -2264,18 +2272,85 @@ public class InMemoryDriver implements MorphiumDriver, MongoConnection {
         this.javaTimeAsBsonDate = supplier == null ? () -> false : supplier;
     }
 
+    // ---- #336 (MOR-127): the stored form -------------------------------------------------------
+    // A wire driver sends a command through BsonEncoder, and what it reads back went through BsonDecoder. This driver has no wire: the entry points that take a command of a
+    // caller (sendCommand, the bulk context, the typed aggregation, watch) send the values through both before the command runs, see EncodedForm. The direct public methods
+    // (find, insert, store, update, delete, ..., runCommand) do not: their caller supplies the encoded form (PoppyDB calls them with values decoded from the wire).
+
+    /** true by default; false keeps what a caller supplies as the Java object it is, as before 7.0 */
+    private volatile java.util.function.BooleanSupplier storesEncodedForm = () -> true;
+
+    /**
+     * Set on the thread that runs a command that came through a normalising entry point: its values went through the encoder already, so the handlers do not check them a
+     * second time (requireEncodableCommand), and the entry points below it do not encode them again.
+     */
+    private static final ThreadLocal<Boolean> ENCODED_FORM_ENTRY = new ThreadLocal<>();
+
+    /** the switch as the driver reads it; not deprecated, for the code of this package */
+    boolean storesEncodedForm() {
+        return storesEncodedForm.getAsBoolean();
+    }
+
+    /**
+     * Whether a command that is sent to this driver ({@code sendCommand}, the bulk context, the typed aggregation, {@code watch}) goes through the BSON encoder and decoder
+     * before it runs, so that the driver stores and compares what a wire driver would read back from MongoDB (#336). On by default.
+     *
+     * @return true if the values of a command are stored in their encoded form
+     * @deprecated since 7.0. The switch is a migration aid for tests that rely on the InMemoryDriver keeping the Java object a raw command supplied; it exists for the 7.x
+     *             line and is removed in 8.0, where the encoded form is the only one. No replacement: correct the test (see docs/howtos/migration-v6-to-v7.md).
+     */
+    @Deprecated(since = "7.0", forRemoval = true)
+    public boolean isStoresEncodedForm() {
+        return storesEncodedForm();
+    }
+
+    /**
+     * Switches the encoded form of this driver, see {@link #isStoresEncodedForm()}. A Morphium sets it from {@code driverSettings().inMemoryStoresEncodedForm}; call it
+     * yourself only for a driver that is used without a Morphium.
+     *
+     * @param supplier read for every command; {@code null} restores the default (on)
+     * @deprecated since 7.0. The switch is a migration aid for tests that rely on the InMemoryDriver keeping the Java object a raw command supplied; it exists for the 7.x
+     *             line and is removed in 8.0, where the encoded form is the only one. No replacement: correct the test (see docs/howtos/migration-v6-to-v7.md).
+     */
+    @Deprecated(since = "7.0", forRemoval = true)
+    public void setStoresEncodedForm(java.util.function.BooleanSupplier supplier) {
+        this.storesEncodedForm = supplier == null ? () -> true : supplier;
+    }
+
+    /**
+     * The normalisation of a command of a caller: the java.time rule as the wire driver applies it in MongoCommand.asMap(), then every value through the encoder and the
+     * decoder. What the encoder refuses is refused as a wire driver refuses it, before anything ran.
+     */
+    private void encodedFormOf(MongoCommand<?> cmd) throws MorphiumDriverException {
+        if (isJavaTimeAsBsonDate()) {
+            cmd.applyJavaTimeAsBsonDate();
+        }
+
+        try {
+            cmd.transformValues(EncodedForm::of);
+        } catch (RuntimeException e) {
+            throw EncodedForm.refused(e);
+        }
+    }
+
     @Override
     public  int sendCommand(MongoCommand cmd) throws MorphiumDriverException {
         stats.get(DriverStatsKey.MSG_SENT).incrementAndGet();
+        boolean encodedForm = storesEncodedForm();
 
-        // the wire driver does this in MongoCommand.asMap(); this driver dispatches on the fields of the command and never calls it
-        if (isJavaTimeAsBsonDate()) {
+        if (encodedForm) {
+            encodedFormOf(cmd);
+        } else if (isJavaTimeAsBsonDate()) {
+            // the wire driver does this in MongoCommand.asMap(); this driver dispatches on the fields of the command and never calls it
             cmd.applyJavaTimeAsBsonDate();
         }
 
         if (cmd.asMap().get("$db") == null) {
             throw new IllegalArgumentException("DB cannot be null");
         }
+
+        Boolean outerEntry = ENCODED_FORM_ENTRY.get();
+        ENCODED_FORM_ENTRY.set(encodedForm);
 
         try {
             // Use cached method lookup for lock-free command dispatch
@@ -2307,6 +2382,12 @@ public class InMemoryDriver implements MorphiumDriver, MongoConnection {
                 throw (RuntimeException) t;
             }
             throw new MorphiumException(t);
+        } finally {
+            if (outerEntry == null) {
+                ENCODED_FORM_ENTRY.remove();
+            } else {
+                ENCODED_FORM_ENTRY.set(outerEntry);
+            }
         }
 
         return 0;
@@ -6785,6 +6866,11 @@ public class InMemoryDriver implements MorphiumDriver, MongoConnection {
      * {@code BigInteger}) simply matched nothing here, and the read answered empty where a wire driver raises.
      */
     private static void requireEncodableCommand(Object... parts) throws MorphiumDriverException {
+        if (Boolean.TRUE.equals(ENCODED_FORM_ENTRY.get())) {
+            // #336: the command came through an entry point that sent it through the encoder itself
+            return;
+        }
+
         try {
             for (Object part : parts) {
                 if (part instanceof Map<?, ?> doc) {
@@ -9552,7 +9638,8 @@ public class InMemoryDriver implements MorphiumDriver, MongoConnection {
                     idDuplicatePos.add(objIdx);
                     continue;
                 }
-                o.putIfAbsent("_id", new ObjectId());
+                // #336: the type the decoder returns for an ObjectId, and the one store() generates
+                o.putIfAbsent("_id", new MorphiumId());
             }
             removeWorkingListPositions(objs, origIdx, idDuplicatePos);
             // collectionData already retrieved above
@@ -14680,6 +14767,12 @@ public class InMemoryDriver implements MorphiumDriver, MongoConnection {
         return Map.of("inMem", 1);
     }
 
+    /** the java.time rule for a document of a bulk request, as sendCommand applies it to a command; the document of the caller is not changed */
+    @SuppressWarnings("unchecked")
+    private <T> T bulkJavaTime(T documents) {
+        return isJavaTimeAsBsonDate() ? (T) de.caluga.morphium.driver.JavaTimeBsonDates.normalize(documents) : documents;
+    }
+
     public BulkRequestContext createBulkContext(Morphium m, String db, String collection, boolean ordered,
             WriteConcern wc) {
         return new BulkRequestContext(m) {
@@ -14697,19 +14790,46 @@ public class InMemoryDriver implements MorphiumDriver, MongoConnection {
                 try {
                     for (BulkRequest r : requests) {
                         try {
-                        // MOR-029: refused like a wire driver refuses it, as the failure of this request
+                        // #336: the documents of the request in the form a wire driver sends them (the java.time rule, then the encoder); the request of the caller is
+                        // not changed. What the encoder refuses is the failure of this request (MOR-029), earlier requests have run. With the switch off: the
+                        // pre-check of MOR-029, as before.
+                        boolean encodedForm = storesEncodedForm();
+                        List<Map<String, Object>> toInsert = null;
+                        Map<String, Object> bulkQuery = null;
+                        Map<String, Object> bulkUpdate = null;
+
                         if (r instanceof InsertBulkRequest ibrCheck) {
-                            requireEncodableCommand(ibrCheck.getToInsert());
+                            toInsert = ibrCheck.getToInsert();
+
+                            if (encodedForm) {
+                                toInsert = EncodedForm.ofDocuments(bulkJavaTime(toInsert));
+                            } else {
+                                requireEncodableCommand(toInsert);
+                            }
                         } else if (r instanceof UpdateBulkRequest upCheck) {
-                            requireEncodableCommand(upCheck.getQuery(), upCheck.getCmd());
+                            bulkQuery = upCheck.getQuery();
+                            bulkUpdate = upCheck.getCmd();
+
+                            if (encodedForm) {
+                                bulkQuery = EncodedForm.ofDocument(bulkJavaTime(bulkQuery));
+                                bulkUpdate = EncodedForm.ofDocument(bulkJavaTime(bulkUpdate));
+                            } else {
+                                requireEncodableCommand(bulkQuery, bulkUpdate);
+                            }
                         } else if (r instanceof DeleteBulkRequest delCheck) {
-                            requireEncodableCommand(delCheck.getQuery());
+                            bulkQuery = delCheck.getQuery();
+
+                            if (encodedForm) {
+                                bulkQuery = EncodedForm.ofDocument(bulkJavaTime(bulkQuery));
+                            } else {
+                                requireEncodableCommand(bulkQuery);
+                            }
                         }
 
                         if (r instanceof InsertBulkRequest) {
                             InsertBulkRequest ibr = (InsertBulkRequest) r;
                             // the list holds the write errors of the rejected documents (empty if all were inserted)
-                            List<Map<String, Object>> insertErrors = insert(db, collection, ibr.getToInsert(), null);
+                            List<Map<String, Object>> insertErrors = insert(db, collection, toInsert, null);
                             MorphiumDriverException insertRejected = WriteReplyErrors.rejectionOf(db, collection, Doc.of("n", 0, "writeErrors", insertErrors));
 
                             if (insertRejected != null) {
@@ -14719,7 +14839,7 @@ public class InMemoryDriver implements MorphiumDriver, MongoConnection {
                             insertCount += ibr.getToInsert().size();
                         } else if (r instanceof UpdateBulkRequest) {
                             UpdateBulkRequest up = (UpdateBulkRequest) r;
-                            Map<String, Object> updateResult = update(db, collection, up.getQuery(), null, up.getCmd(),
+                            Map<String, Object> updateResult = update(db, collection, bulkQuery, null, bulkUpdate,
                                                                up.isMultiple(), up.isUpsert(), null, null);
                             if (updateResult.containsKey("n")) {
                                 matchedCount += ((Number) updateResult.get("n")).intValue();
@@ -14742,7 +14862,7 @@ public class InMemoryDriver implements MorphiumDriver, MongoConnection {
                                 throw updateRejected;
                             }
                         } else if (r instanceof DeleteBulkRequest) {
-                            Map<String, Object> delResult = delete (db, collection, ((DeleteBulkRequest) r).getQuery(),
+                            Map<String, Object> delResult = delete (db, collection, bulkQuery,
                                                                     null, ((DeleteBulkRequest) r).isMultiple(), null, null);
                             if (delResult.containsKey("n")) {
                                 delCount += ((Number) delResult.get("n")).intValue();

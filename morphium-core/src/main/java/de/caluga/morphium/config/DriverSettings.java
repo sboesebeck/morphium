@@ -53,6 +53,9 @@ public class DriverSettings extends Settings {
 
     private int serverSelectionTimeout = 30000;
     private boolean inMemorySharedDatabases = false;
+    // #336 (MOR-127): the InMemoryDriver sends a command through the BSON encoder and decoder before it runs it, so that it stores what a wire driver reads back from MongoDB.
+    // A migration switch for the 7.x line, removed in 8.0; the accessors are deprecated from the start, Morphium itself reads the value through them in one place only.
+    private boolean inMemoryStoresEncodedForm = true;
     private boolean sharedConnectionPool = false;
 
     public int getIdleSleepTime() {
@@ -234,6 +237,35 @@ public class DriverSettings extends Settings {
 
     public boolean isInMemorySharedDatabases() {
         return inMemorySharedDatabases;
+    }
+
+    /**
+     * Whether the InMemoryDriver stores and compares the values of a command in the form a wire driver reads back from MongoDB (#336): an enum in a raw map as its String, a
+     * Character as an Integer, a Float as a Double, a Set as a List, an {@code org.bson.types.ObjectId} as a MorphiumId; a value the wire encoder refuses is refused. On by
+     * default. Off restores the behaviour before 7.0: the driver keeps the Java object of a raw command. One rule per driver: instances that share an InMemoryDriver
+     * ({@code inMemorySharedDatabases}, {@code sharedConnectionPool}) must use the same value. No effect on the other drivers.
+     *
+     * @return true if the InMemoryDriver stores the encoded form
+     * @deprecated since 7.0. The switch is a migration aid for tests that rely on the InMemoryDriver keeping the Java object a raw command supplied; it exists for the 7.x
+     *             line and is removed in 8.0, where the encoded form is the only one. No replacement: correct the test (see docs/howtos/migration-v6-to-v7.md).
+     */
+    @Deprecated(since = "7.0", forRemoval = true)
+    public boolean isInMemoryStoresEncodedForm() {
+        return inMemoryStoresEncodedForm;
+    }
+
+    /**
+     * See {@link #isInMemoryStoresEncodedForm()}.
+     *
+     * @param inMemoryStoresEncodedForm false keeps the Java objects of a raw command in the InMemoryDriver, as before 7.0
+     * @return this
+     * @deprecated since 7.0. The switch is a migration aid for tests that rely on the InMemoryDriver keeping the Java object a raw command supplied; it exists for the 7.x
+     *             line and is removed in 8.0, where the encoded form is the only one. No replacement: correct the test (see docs/howtos/migration-v6-to-v7.md).
+     */
+    @Deprecated(since = "7.0", forRemoval = true)
+    public DriverSettings setInMemoryStoresEncodedForm(boolean inMemoryStoresEncodedForm) {
+        this.inMemoryStoresEncodedForm = inMemoryStoresEncodedForm;
+        return this;
     }
 
     public DriverSettings setInMemorySharedDatabases(boolean inMemorySharedDatabases) {

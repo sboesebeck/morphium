@@ -237,17 +237,12 @@ public class RawJavaTimeFollowsMapperTest extends MultiDriverTestBase {
             findAndModify(morphium, Doc.of("name", "a"), Doc.of("$set", Doc.of("at", T1, "ldt", LocalDateTime.of(2026, 3, 1, 10, 0), "day", LocalDate.of(2026, 3, 1))), true);
             Map<String, Object> raw = rawFind(morphium, Doc.of("name", "a")).get(0);
 
-            if (morphium.getDriver() instanceof de.caluga.morphium.driver.inmem.InMemoryDriver) {
-                // the InMemoryDriver keeps the Instant object itself (#336): not what the wire driver stores, and not changed by this setting. The command is untouched all the same.
-                assertEquals(T1, raw.get("at"));
-            } else {
-                // the sub-documents and the long that every version before wrote
-                Map<?, ?> at = assertInstanceOf(Map.class, raw.get("at"));
-                assertEquals("instant", at.get("type"));
-                assertEquals(T1.getEpochSecond(), ((Number) at.get("seconds")).longValue());
-                assertEquals(Map.of("sec", LocalDateTime.of(2026, 3, 1, 10, 0).toEpochSecond(ZoneOffset.UTC), "n", 0), toIntNanos(assertInstanceOf(Map.class, raw.get("ldt"))));
-                assertEquals(LocalDate.of(2026, 3, 1).toEpochDay(), ((Number) raw.get("day")).longValue());
-            }
+            // the sub-documents and the long that every version before wrote; the InMemoryDriver stores them as well since MOR-127 (#336), it used to keep the Instant object
+            Map<?, ?> at = assertInstanceOf(Map.class, raw.get("at"));
+            assertEquals("instant", at.get("type"));
+            assertEquals(T1.getEpochSecond(), ((Number) at.get("seconds")).longValue());
+            assertEquals(Map.of("sec", LocalDateTime.of(2026, 3, 1, 10, 0).toEpochSecond(ZoneOffset.UTC), "n", 0), toIntNanos(assertInstanceOf(Map.class, raw.get("ldt"))));
+            assertEquals(LocalDate.of(2026, 3, 1).toEpochDay(), ((Number) raw.get("day")).longValue());
 
             // and a raw filter with the same Instant finds it, on both
             assertEquals(1, rawCount(morphium, Doc.of("at", T1)));

@@ -274,10 +274,9 @@ public class WriterPathMarshallingTest extends MultiDriverTestBase {
             q(m, "h6").pull("ids", a);
             assertEquals(List.of(b), q(m, "h6").get().ids);
 
-            if (m.getDriver() instanceof InMemoryDriver) {
-                // the stored element type is the one store() writes
-                assertEquals("ObjectId", ((List<?>) raw(m, "h6").get("ids")).get(0).getClass().getSimpleName());
-            }
+            // the stored element is a BSON ObjectId, which every driver reads back as a MorphiumId; the InMemoryDriver used to keep the org.bson ObjectId the mapper
+            // handed it (MOR-127, #336)
+            assertEquals("MorphiumId", ((List<?>) raw(m, "h6").get("ids")).get(0).getClass().getSimpleName());
         }
     }
 

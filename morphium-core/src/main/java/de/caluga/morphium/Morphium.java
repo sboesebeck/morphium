@@ -434,6 +434,20 @@ public class Morphium extends MorphiumBase implements AutoCloseable {
         return getConfig() != null && getConfig().objectMappingSettings().isUseBsonDateForJavaTime();
     }
 
+    /** The stored form of the InMemoryDriver (#336), as this instance is configured. The one place that reads the deprecated migration switch. */
+    @SuppressWarnings("removal")
+    private boolean isInMemoryStoresEncodedFormConfigured() {
+        return getConfig() == null || getConfig().driverSettings().isInMemoryStoresEncodedForm();
+    }
+
+    /** Hands the rule for the stored form to an InMemoryDriver; the other drivers have a wire and no such rule. */
+    @SuppressWarnings("removal")
+    private static void setStoredFormRule(MorphiumDriver driver, java.util.function.BooleanSupplier rule) {
+        if (driver instanceof InMemoryDriver inMem) {
+            inMem.setStoresEncodedForm(rule);
+        }
+    }
+
     /** True when the driver of this instance was taken from the shared ones, so that other instances may use it as well. */
     private boolean usesSharedDriver() {
         if (sharedDriverKey != null) {
@@ -447,6 +461,8 @@ public class Morphium extends MorphiumBase implements AutoCloseable {
      * A raw command is built from a connection of the driver and does not know the instance that issues it, so the java.time rule ({@code useBsonDateForJavaTime}) is one rule per
      * driver. For a shared driver the instances that use it must agree: the one that disagrees is refused here, with the setting named, instead of silently switching the rule of
      * all the others (the instance that was created last used to win).
+     *
+     * <p>The stored form of the InMemoryDriver ({@code inMemoryStoresEncodedForm}, #336) is such a rule as well and is handled the same way, here.
      */
     private void joinSharedJavaTimeRule() {
         synchronized (sharedJavaTimeOwners) {
@@ -462,9 +478,31 @@ public class Morphium extends MorphiumBase implements AutoCloseable {
                 }
             }
 
+            boolean myStoredForm = isInMemoryStoresEncodedFormConfigured();
+
+            if (morphiumDriver instanceof InMemoryDriver) {
+                for (Morphium other : owners) {
+                    if (other.getConfig() != null && other.isInMemoryStoresEncodedFormConfigured() != myStoredForm) {
+                        throw new IllegalStateException("inMemoryStoresEncodedForm is " + myStoredForm + " for this Morphium, but " + other.isInMemoryStoresEncodedFormConfigured()
+                                                        + " for another instance that uses the same shared InMemoryDriver (database '" + getConfig().connectionSettings().getDatabase()
+                                                        + "'). A shared driver stores the values of a raw command one way for all its instances: give every instance that shares the driver the same setting, "
+                                                        + "or do not share the driver (sharedConnectionPool / inMemorySharedDatabases).");
+                    }
+                }
+            }
+
             owners.add(this);
 
             if (owners.size() == 1) {
+                setStoredFormRule(morphiumDriver, () -> {
+                    for (Morphium o : owners) {
+                        if (o.getConfig() != null) {
+                            return o.isInMemoryStoresEncodedFormConfigured();
+                        }
+                    }
+
+                    return true;
+                });
                 // the owners are read live; the rule is the one of the first owner that is still open (all of them agree)
                 morphiumDriver.setJavaTimeAsBsonDate(() -> {
                     for (Morphium o : owners) {
@@ -525,6 +563,7 @@ public class Morphium extends MorphiumBase implements AutoCloseable {
             joinSharedJavaTimeRule();
         } else {
             morphiumDriver.setJavaTimeAsBsonDate(this::isJavaTimeAsBsonDateConfigured);
+            setStoredFormRule(morphiumDriver, this::isInMemoryStoresEncodedFormConfigured);
         }
 
         morphiumDriver.setUseSSL(getConfig().connectionSettings().isUseSSL());
