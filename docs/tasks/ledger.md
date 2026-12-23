@@ -4,21 +4,17 @@ As of 2026-10-15. Generated from `docs/tasks/ledger.yaml` with `python3 scripts/
 
 Sources: [reproduction](../research/reproduction-results.md), [jakarta-data](../research/jakarta-data-1.1.md), [other-clients](../research/other-clients.md)
 
-Status: open 33, blocked 2, done 113
+Status: open 29, blocked 2, done 117
 
 ## Overview
 
 | ID | Status | Prio | Type | Title | Effort | Ticket | Depends on |
 |---|---|---|---|---|---|---|---|
-| MOR-131 | open | 1 | infrastructure | CI runs the value parity matrix and the value tests against a real MongoDB | S |  |  |
 | MOR-132 | open | 2 | defect | Jakarta Data: a derived query with a String for a MorphiumId field finds nothing on MongoDB | S |  |  |
 | MOR-133 | open | 2 | defect | Regular expression flags are lost: BsonEncoder writes one flag at most, Query.matches(Pattern) knows two | S |  |  |
 | MOR-134 | open | 2 | defect | A list element of a custom-mapped type without class_name is read back as a Map | M |  |  |
 | MOR-135 | open | 2 | infrastructure | Version differential: the previous release and the candidate answer the same generated inputs and read the same data | M |  |  |
 | MOR-136 | open | 2 | verification | Value parity matrix for the Jakarta Data ways: derived query, JDQL parameter, JDQL literal | M |  |  |
-| MOR-137 | open | 2 | defect | InMemoryDriver: a byte[] is found only by the same array object | S |  |  |
-| MOR-138 | open | 2 | clarification | Decide: a read that fails raises in 7.0 or in the next major (#211) | S |  |  |
-| MOR-139 | open | 2 | defect | Read side fail-open: Query.countAll() answers 0 for a command that failed, and the InMemoryDriver accepts a filter the wire encoder refuses | S |  | MOR-138 |
 | MOR-151 | open | 2 | defect | InMemoryDriver: a sort over a sub-document and a number raises a ClassCastException | S |  |  |
 | MOR-015 | blocked | 3 | implementation | Option D: opt-in INHERIT mode for @Embedded translateCamelCase | L |  | MOR-001, MOR-014 |
 | MOR-020 | blocked | 3 | implementation | Jakarta Data 1.1: @Is, constraints, @First and attribute-only Restriction | L |  | MOR-019, MOR-023 |
@@ -58,6 +54,7 @@ Status: open 33, blocked 2, done 113
 | MOR-128 | done | 1 | defect | java.time in raw maps: on a shared driver the Morphium instance that was created last decides for all | S |  |  |
 | MOR-129 | done | 1 | defect | Query.findOneAndUpdate(Map) with one argument and Query.findOneAndDelete() swallow a failed command and return null | S |  |  |
 | MOR-130 | done | 1 | documentation | Migration page 6 to 7: an Instant is a BSON date only with useBsonDateForJavaTime, old short documents, BigDecimal in update maps | S |  |  |
+| MOR-131 | done | 1 | infrastructure | CI runs the value parity matrix and the value tests against a real MongoDB | S |  |  |
 | MOR-150 | done | 1 | defect | A primitive short field cannot read a document that 6.x wrote | S |  |  |
 | MOR-005 | done | 2 | verification | Audit Query.set/inc/push write paths for swallowed writeErrors and missing name translation | S |  |  |
 | MOR-007 | done | 2 | implementation | Option A extension: min, max, mul, rename, currentDate, addToSet/push with each | M |  | MOR-006 |
@@ -118,6 +115,9 @@ Status: open 33, blocked 2, done 113
 | MOR-119 | done | 2 | defect | JDQL: an unquoted enum constant in a condition (status = PENDING) is accepted again | S |  |  |
 | MOR-120 | done | 2 | defect | java.time values in hand-built maps are stored and compared like the same value through the mapper | M |  |  |
 | MOR-121 | done | 2 | implementation | Value parity matrix: every value type, written and asked for by every way, on every driver | M |  |  |
+| MOR-137 | done | 2 | defect | InMemoryDriver: a byte[] is found only by the same array object | S |  |  |
+| MOR-138 | done | 2 | clarification | Decide: a read that fails raises in 7.0 or in the next major (#211) | S |  |  |
+| MOR-139 | done | 2 | defect | Read side fail-open: Query.countAll() answers 0 for a command that failed, and the InMemoryDriver accepts a filter the wire encoder refuses | S |  | MOR-138 |
 | MOR-140 | done | 2 | clarification | Decide: is a BigDecimal stored as a double the contract of 7.0, or a defect (blocks MOR-122) | S |  |  |
 | MOR-141 | done | 2 | clarification | Decide: may the InMemoryDriver change what it stores inside 7.x (blocks MOR-127) | S |  |  |
 | MOR-011 | done | 3 | implementation | Typed lease / try-acquire primitive | M |  | MOR-010 |
@@ -2326,9 +2326,11 @@ Commits: 104e51b03
 
 ### MOR-131 CI runs the value parity matrix and the value tests against a real MongoDB
 
-Status **open**, priority 1, type infrastructure, effort S
+Status **done**, priority 1, type infrastructure, effort S
 
 The Build workflow runs mvn -B verify without a MongoDB (.github/workflows/build.yml:48), and without a URI the classes that extend MultiDriverTestBase offer the InMemoryDriver only (MultiDriverTestBase.java:374). The expectations of ValueParityMatrixTest for the PooledDriver are therefore never checked in CI, and a green run says nothing about a stored form (#336). Mutation runs of the note: a drift of the legacy sub-document in BsonEncoder is caught on the wire driver only; the wire driver not normalising java.time is caught by one test instead of eleven without a MongoDB. Add a mongo:8 service container and one more step that runs ValueParityMatrixTest, RawJavaTimeFollowsMapperTest, UpdateValueShapeParityTest, JavaTimeBsonDateOptInFormatTest, CustomMapperUpdateShapeTest, JavaTimeInUpdateDocumentTest and EnumStorageTest with -Dmorphium.driver=pooled -Dmorphium.uri=..., and the Jakarta Data classes that read MORPHIUM_TEST_MONGO. Locally the first two classes take 46 seconds on both drivers including the Maven start. Trap: MultiDriverTestBase.isExternalEnabled() also reads the environment variables MONGODB_URI and MORPHIUM_URI, so the URI must reach the extra step only, not the job.
+
+Evidence: Workflow build.yml starts mongo:8 as a service (port 27117) and runs 7 core classes on the PooledDriver (44 tests) and 7 Jakarta Data classes with MORPHIUM_TEST_MONGO (69 tests; 42 run without the variable) in the step Value tests against MongoDB; the main step is unchanged. Proof of red: run 51430761847 on a20c3c9c3 (one deliberately wrong line in expectations-PooledDriver.tsv) failed in that step naming the cell false/instant/store while Build and test passed; run 51445746464 on the revert 496e65574 is green. Added run time: 46 s (two Maven runs of 23 s and 21 s). DEVELOPMENT_README.md has the section What CI checks against a real MongoDB. Pull request #571.
 
 Acceptance:
 
@@ -2338,6 +2340,8 @@ Acceptance:
 - The added run time is stated in the evidence; DEVELOPMENT_README.md says what CI runs against MongoDB and what it does not (no replica set, no Single driver)
 
 Source: docs/research/value-parity-handover.md (MOR-131), docs/research/value-parity-and-tightening-options.md option J, .github/workflows/build.yml, morphium-core/src/test/java/de/caluga/test/mongo/suite/base/MultiDriverTestBase.java
+
+Commits: 94fc44fce, 77b76d0d7
 
 ### MOR-132 Jakarta Data: a derived query with a String for a MorphiumId field finds nothing on MongoDB
 
@@ -2415,9 +2419,11 @@ Source: docs/research/value-parity-handover.md (MOR-136), docs/research/value-pa
 
 ### MOR-137 InMemoryDriver: a byte[] is found only by the same array object
 
-Status **open**, priority 2, type defect, effort S
+Status **done**, priority 2, type defect, effort S
 
 The InMemoryDriver compares a stored byte[] with the byte[] of a filter by identity. Executed: store() an entity with bytes = {1, 2, 3}; f("bytes").eq(new byte[] {1, 2, 3}) and a raw find with a new equal array answer 0 on the InMemoryDriver and 1 on mongo:8; a range ($gte and $lte with the value) 0 against 1. A test that asks with the array it stored passes for the wrong reason. With every command sent through the encoder (the prototype of MOR-127) the stored array is always a copy and every comparison of a byte[] fails, so MOR-127 depends on this task. QueryHelper special-cases byte[] in two places only (QueryHelper.java:2257 and :3220); the comparison is in matchesQuery (:286) and compareValues (:2906).
+
+Evidence: ByteArrayValueParityTest (13 tests: equality, $ne, $in, $nin, range, sort, distinct, unique index, $addToSet, $pullAll, $group, $expr, $min/$max) and ValueParityMatrixTest are green on the InMemoryDriver and on a real MongoDB; bytes is out of the MOR-127 gap line. Full test runner on integration/7.0-wave1 (7c951b499, 2026-12-23): InMem 473/473, MongoDB replica set 352/352, MongoDB single 352/352, PoppyDB replica set 348/348, PoppyDB single 348/348, 0 flaky, 0 broken, gate passed, extension modules 137/137.
 
 Acceptance:
 
@@ -2427,11 +2433,15 @@ Acceptance:
 
 Source: docs/research/value-parity-handover.md (MOR-137), docs/research/value-parity-and-tightening-options.md G9, morphium-core/src/main/java/de/caluga/morphium/driver/inmem/QueryHelper.java
 
+Commits: 65f9195d9, 2fa8db309
+
 ### MOR-138 Decide: a read that fails raises in 7.0 or in the next major (#211)
 
-Status **open**, priority 2, type clarification, effort S
+Status **done**, priority 2, type clarification, effort S
 
 Query.countAll() returns 0 when the driver fails (Query.java:1582-1583), get() and asList() throw for the same query; #211 (open) asks for one error contract for all read methods. 7.0 already made the write side raise (MOR-059, MOR-064, MOR-065, MOR-129). Raising on the read side is a tightening too: code that relies on 0 after a failure breaks. Recommendation of the note: do it in 7.0 with one item on the migration page, because doing it later means a second round of the same migration for every application. A maintainer decides; an agent may prepare the list of read methods with what each does today.
+
+Evidence: Decision (maintainer, 2026-12-23): the read side raises in 7.0, not in the next major. Scope: Query.countAll() and what is built on it, and the InMemoryDriver pre-check for find, count, distinct, delete and explain; the table of every read method is item 16 of docs/howtos/migration-v6-to-v7.md. Recorded on GitHub #211 and implemented as MOR-139.
 
 Acceptance:
 
@@ -2440,11 +2450,15 @@ Acceptance:
 
 Source: docs/research/value-parity-handover.md (MOR-138, MOR-139), docs/research/value-parity-and-tightening-options.md question 5, GitHub #211
 
+Commits: 2fa8db309
+
 ### MOR-139 Read side fail-open: Query.countAll() answers 0 for a command that failed, and the InMemoryDriver accepts a filter the wire encoder refuses
 
-Status **open**, priority 2, type defect, effort S
+Status **done**, priority 2, type defect, effort S
 
 Executed with query.f("opt").eq(Optional.of("x")), a value BsonEncoder refuses: on mongo:8 countAll() returns 0 (the exception is logged, Query.java:1582-1583) while get() and asList() throw MorphiumDriverException; a rawQuery with a BigInteger behaves the same. On the InMemoryDriver countAll, asList and get all answer 0 or null, because a filter is not checked for encodability (MOR-029 added BsonEncoder.requireEncodable for update documents only). An empty answer for a query that could not be sent is the reason a wrong value form stays unnoticed. Do after MOR-138 is decided; it is a tightening, so run the version differential (MOR-135) first if it exists.
+
+Evidence: ReadErrorContractTest (6 tests) is green on the InMemoryDriver and on a real MongoDB: countAll() raises the MorphiumDriverException that get() raises; the InMemoryDriver refuses an unencodable filter, sort or projection of find, count, distinct, delete and explain before anything is read or written; 36 cells per expectation file moved from 0 to EX[RuntimeException]. The read methods of #211 with their behaviour before and after are the table of item 16 of docs/howtos/migration-v6-to-v7.md; CHANGELOG has the entry. Full test runner on integration/7.0-wave1 (7c951b499, 2026-12-23): all five phases 0 flaky, 0 broken, extension modules 137/137.
 
 Acceptance:
 
@@ -2456,6 +2470,8 @@ Acceptance:
 Depends on: MOR-138
 
 Source: docs/research/value-parity-handover.md (MOR-138, MOR-139), docs/research/value-parity-and-tightening-options.md G8, morphium-core/src/main/java/de/caluga/morphium/query/Query.java, GitHub #211
+
+Commits: d9ad8e389, 35146255b, 6c766def5, 2fa8db309
 
 ### MOR-140 Decide: is a BigDecimal stored as a double the contract of 7.0, or a defect (blocks MOR-122)
 
