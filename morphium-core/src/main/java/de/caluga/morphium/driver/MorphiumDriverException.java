@@ -6,26 +6,20 @@ import java.util.List;
 import java.util.Map;
 
 /**
- * Base exception for all errors that occur while accessing the database through
- * the Morphium driver layer.
- * <p>
- * This is an <b>unchecked</b> exception ({@code RuntimeException}) — consistent
- * with the convention established by the official MongoDB Java driver
- * ({@code com.mongodb.MongoException extends RuntimeException}) and with the
- * general trend in modern Java persistence frameworks (JPA, jOOQ, Spring Data)
- * that treat database errors as unrecoverable at the point of call.
- * <p>
- * Making this unchecked eliminated the pervasive
- * {@code catch (MorphiumDriverException e) { throw new RuntimeException(e); }}
- * pattern that previously existed throughout the codebase wherever a
- * method could not declare checked exceptions — for example in
- * {@link java.util.Iterator} implementations, {@code MorphiumWriter} methods,
- * and lambda callbacks. Those catch-and-wrap blocks have been removed.
+ * Base exception for all errors that occur while accessing the database through the Morphium driver layer.
  *
+ * <p>It is unchecked: a {@link de.caluga.morphium.MorphiumException}, the common root of the errors Morphium raises, and with that a {@code RuntimeException}. That is the convention
+ * of the official MongoDB Java driver ({@code com.mongodb.MongoException extends RuntimeException}) and of JPA, jOOQ and Spring Data.
+ *
+ * <p>Morphium does not wrap it (#210): every read and every write method of {@code Morphium}, {@code Query} and the iterators lets it pass, so
+ * {@code catch (MorphiumDriverException e)} works around each of them. Up to 6.x some methods ({@code Query.asList()}, the iterators, {@code Morphium.reread()}, ...) raised a
+ * {@code RuntimeException} with the driver exception as its cause instead.
+ *
+ * @see de.caluga.morphium.MorphiumException
  * @see MorphiumDriverNetworkException
  * @see FunctionNotSupportedException
  **/
-public class MorphiumDriverException extends RuntimeException {
+public class MorphiumDriverException extends de.caluga.morphium.MorphiumException {
     private String collection;
     private String db;
     private Map<String, Object> query;

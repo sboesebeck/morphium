@@ -40,7 +40,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
  * MOR-139, #211: a read that could not be executed is not an empty answer. No match is {@code null} for a single-result method and an empty list for a list method; a driver error
- * reaches the caller as the unchecked {@link MorphiumDriverException} (some read methods wrap it in a {@code RuntimeException}, see the migration page), on every driver.
+ * reaches the caller as the unchecked {@link MorphiumDriverException} itself (#210: no read method wraps it into a {@code RuntimeException} any more), on every driver.
  *
  * <p>The reproduction is a filter value the wire encoder refuses ({@code Optional}, {@code BigInteger}): the command cannot even be sent. {@code Query.countAll()} used to log that
  * and answer 0, and the InMemoryDriver, which does not encode, used to answer 0, {@code null} or an empty list for every read, and to run an update or a delete with such a filter.
@@ -74,19 +74,10 @@ public class ReadErrorContractTest extends MultiDriverTestBase {
         TestUtils.waitForConditionToBecomeTrue(10000, "the documents did not arrive", () -> m.createQueryFor(UncachedObject.class).countAll() == 5);
     }
 
-    /** the MorphiumDriverException in the cause chain: some read methods wrap it into a RuntimeException (#210 is the task that removes the wrapping) */
-    private static MorphiumDriverException driverException(Throwable t) {
-        for (Throwable c = t; c != null; c = c.getCause()) {
-            if (c instanceof MorphiumDriverException mde) {
-                return mde;
-            }
-        }
-
-        throw new AssertionError("no MorphiumDriverException in the cause chain", t);
-    }
-
+    /** #210: the MorphiumDriverException itself reaches the caller, no read method wraps it into a RuntimeException any more */
     private static void assertUnencodable(Throwable t, String what) {
-        MorphiumDriverException mde = driverException(t);
+        assertTrue(t instanceof MorphiumDriverException, what + " raised " + t.getClass().getName() + " and not a MorphiumDriverException: " + t);
+        MorphiumDriverException mde = (MorphiumDriverException) t;
         assertTrue(mde.getMessage().startsWith("Error sending Request"), what + ": " + mde.getMessage());
         Throwable cause = mde.getCause();
         assertNotNull(cause, what + ": the cause of the refusal");

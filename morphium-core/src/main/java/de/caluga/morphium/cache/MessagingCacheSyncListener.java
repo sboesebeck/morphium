@@ -19,7 +19,7 @@ public interface MessagingCacheSyncListener extends CacheSyncListener {
      * @throws CacheSyncVetoException
      */
     @SuppressWarnings("UnusedParameters")
-    void preSendClearMsg(Class cls, Msg m) throws CacheSyncVetoException;
+    void preSendClearMsg(Class cls, Msg m);
 
     @SuppressWarnings("UnusedParameters")
     void postSendClearMsg(Class cls, Msg m);

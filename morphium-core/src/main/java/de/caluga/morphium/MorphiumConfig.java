@@ -243,7 +243,7 @@ public class MorphiumConfig {
                         f.set(settingObject, setting);
                     }
                 } catch (IllegalAccessException e) {
-                    throw new RuntimeException(e);
+                    throw new MorphiumException(e);
                 }
             }
         }

@@ -2960,13 +2960,13 @@ public class SingleCollectionMessaging extends Thread implements ShutdownListene
         return this;
     }
 
-    public static class MessageTimeoutException extends RuntimeException {
+    public static class MessageTimeoutException extends de.caluga.morphium.MorphiumException {
         public MessageTimeoutException(String msg) {
             super(msg);
         }
     }
 
-    public static class SystemShutdownException extends RuntimeException {
+    public static class SystemShutdownException extends de.caluga.morphium.MorphiumException {
         public SystemShutdownException(String msg) {
             super(msg);
         }

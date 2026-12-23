@@ -1,5 +1,7 @@
 package de.caluga.morphium.driver.bson;
 
+import de.caluga.morphium.MorphiumException;
+
 import de.caluga.morphium.Collation;
 import de.caluga.morphium.driver.Doc;
 import de.caluga.morphium.driver.MorphiumId;
@@ -450,7 +452,7 @@ public class BsonEncoder {
         try {
             out.write(data);
         } catch (IOException e) {
-            throw new RuntimeException(e);
+            throw new MorphiumException(e);
         }
     }
 

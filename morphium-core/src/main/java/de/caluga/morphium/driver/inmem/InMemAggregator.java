@@ -1546,7 +1546,7 @@ public class InMemAggregator<T, R> implements Aggregator<T, R> {
                                 }
 
                                 case "$accumulator":
-                                    throw new RuntimeException(op + " not implemented yet,sorry");
+                                    throw new UnsupportedOperationException(op + " not implemented yet,sorry");
 
                                 default:
                                     if (opValue instanceof Map) {

@@ -41,7 +41,7 @@ public class SaslAuthCommand extends MongoCommand<SaslAuthCommand> {
 
     @Override
     public int executeAsync() throws MorphiumDriverException {
-        throw new RuntimeException("cannot authenticate asynchronously!");
+        throw new UnsupportedOperationException("cannot authenticate asynchronously!");
     }
 
     public String getUser() {

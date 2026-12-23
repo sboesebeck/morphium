@@ -59,7 +59,7 @@ public class CacheImpl<K, CE> implements Cache<K, CacheEntry<CE>> {
 
     @Override
     public void loadAll(Set<? extends K> keys, boolean replaceExistingValues, CompletionListener completionListener) {
-        throw new RuntimeException("not implemented yet,sorry");
+        throw new UnsupportedOperationException("not implemented yet,sorry");
     }
 
     @Override
@@ -232,12 +232,12 @@ public class CacheImpl<K, CE> implements Cache<K, CacheEntry<CE>> {
 
     @Override
     public <T> T invoke(K key, EntryProcessor<K, CacheEntry<CE>, T> entryProcessor, Object... arguments) throws EntryProcessorException {
-        throw new RuntimeException("not implemented yet, sorry");
+        throw new UnsupportedOperationException("not implemented yet, sorry");
     }
 
     @Override
     public <T> Map<K, EntryProcessorResult<T>> invokeAll(Set<? extends K> keys, EntryProcessor<K, CacheEntry<CE>, T> entryProcessor, Object... arguments) {
-        throw new RuntimeException("not implemented yet, sorry");
+        throw new UnsupportedOperationException("not implemented yet, sorry");
     }
 
     @Override

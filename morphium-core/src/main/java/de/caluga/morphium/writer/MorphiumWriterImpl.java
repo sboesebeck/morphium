@@ -1,5 +1,7 @@
 package de.caluga.morphium.writer;
 
+import de.caluga.morphium.MorphiumException;
+
 import java.lang.reflect.Field;
 import java.lang.reflect.Method;
 import java.util.ArrayList;
@@ -326,7 +328,7 @@ public class MorphiumWriterImpl implements MorphiumWriter, ShutdownListener {
                                 try {
                                     setIdIfNull(o);
                                 } catch (IllegalAccessException e) {
-                                    throw new RuntimeException(e);
+                                    throw new MorphiumException(e);
                                 }
 
                                 morphium.inc(StatisticKeys.WRITES);
@@ -403,7 +405,7 @@ public class MorphiumWriterImpl implements MorphiumWriter, ShutdownListener {
                             throw (RuntimeException) e;
                         }
 
-                        throw new RuntimeException(e);
+                        throw new MorphiumException(e);
                     }
 
                 }
@@ -792,7 +794,7 @@ public class MorphiumWriterImpl implements MorphiumWriter, ShutdownListener {
                             if (e instanceof RuntimeException) {
                                 throw (RuntimeException) e;
                             }
-                            throw new RuntimeException(e);
+                            throw new MorphiumException(e);
                         }
                         callback.onOperationError(AsyncOperationType.WRITE, null, System.currentTimeMillis() - allStart, e.getMessage(), e, null, lst);
                     }
@@ -863,7 +865,7 @@ public class MorphiumWriterImpl implements MorphiumWriter, ShutdownListener {
                 try {
                     setIdIfNull(o);
                 } catch (IllegalAccessException e) {
-                    throw new RuntimeException(e);
+                    throw new MorphiumException(e);
                 }
             }
             morphium.firePreStore(o, isn);
@@ -987,7 +989,7 @@ public class MorphiumWriterImpl implements MorphiumWriter, ShutdownListener {
                 } catch (Exception e) {
                     if (!continueOnError) {
                         if (e instanceof RuntimeException re) throw re;
-                        throw new RuntimeException(e);
+                        throw new MorphiumException(e);
                     }
                     failures.add(new FailedStore<>(listIndex, (T) entity, e));
                     failedEntities.add(entity);
@@ -1360,15 +1362,8 @@ public class MorphiumWriterImpl implements MorphiumWriter, ShutdownListener {
             // No retry here: network errors are retried by the driver, everything
             // else (duplicate key, optimistic lock conflict, mapping errors) is a
             // real outcome and repeating it only multiplies writes and callbacks.
-            try {
-                r.run();
-            } catch (VersionMismatchException e) {
-                throw e;
-            } catch (MorphiumDriverException e) {
-                throw e;
-            } catch (Exception e) {
-                throw new RuntimeException(e);
-            }
+            // #210: whatever the task raises reaches the caller as it is (a WriterTask cannot raise a checked exception)
+            r.run();
 
             return r.getReturnObject();
         } else {
@@ -1484,7 +1479,7 @@ public class MorphiumWriterImpl implements MorphiumWriter, ShutdownListener {
 
                         update.put(f, morphium.getMapper().marshallEnumsIn(value, morphium.getARHelper().getFieldOrNull(ent.getClass(), f)));
                     } catch (Exception e) {
-                        throw new RuntimeException(e);
+                        throw MorphiumException.unchecked(e);
                     }
                 }
 
@@ -1585,7 +1580,7 @@ public class MorphiumWriterImpl implements MorphiumWriter, ShutdownListener {
                             throw (RuntimeException) e;
                         }
 
-                        throw new RuntimeException(e);
+                        throw new MorphiumException(e);
                     }
 
                     callback.onOperationError(AsyncOperationType.UPDATE, null, System.currentTimeMillis() - start, e.getMessage(), e, ent, (Object) fields);
@@ -1635,7 +1630,7 @@ public class MorphiumWriterImpl implements MorphiumWriter, ShutdownListener {
                     }
                 } catch (Exception e) {
                     if (callback == null) {
-                        throw new RuntimeException(e);
+                        throw MorphiumException.unchecked(e);
                     }
 
                     callback.onOperationError(AsyncOperationType.REMOVE, null, System.currentTimeMillis() - start, e.getMessage(), e, null, lst);
@@ -1741,7 +1736,7 @@ public class MorphiumWriterImpl implements MorphiumWriter, ShutdownListener {
                             throw (RuntimeException) e;
                         }
 
-                        throw new RuntimeException(e);
+                        throw new MorphiumException(e);
                     }
 
                     callback.onOperationError(AsyncOperationType.REMOVE, q, System.currentTimeMillis() - start, e.getMessage(), e, null);
@@ -1845,7 +1840,7 @@ public class MorphiumWriterImpl implements MorphiumWriter, ShutdownListener {
                             throw (RuntimeException) e;
                         }
 
-                        throw new RuntimeException(e);
+                        throw new MorphiumException(e);
                     }
 
                     callback.onOperationError(AsyncOperationType.REMOVE, null, System.currentTimeMillis() - start, e.getMessage(), e, o);
@@ -1949,25 +1944,25 @@ public class MorphiumWriterImpl implements MorphiumWriter, ShutdownListener {
                         try {
                             f.set(toInc, ((Integer) f.get(toInc)) + amount.intValue());
                         } catch (IllegalAccessException e) {
-                            throw new RuntimeException(e);
+                            throw new MorphiumException(e);
                         }
                     } else if (f.getType().equals(Double.class) || f.getType().equals(double.class)) {
                         try {
                             f.set(toInc, ((Double) f.get(toInc)) + amount.doubleValue());
                         } catch (IllegalAccessException e) {
-                            throw new RuntimeException(e);
+                            throw new MorphiumException(e);
                         }
                     } else if (f.getType().equals(Float.class) || f.getType().equals(float.class)) {
                         try {
                             f.set(toInc, ((Float) f.get(toInc)) + amount.floatValue());
                         } catch (IllegalAccessException e) {
-                            throw new RuntimeException(e);
+                            throw new MorphiumException(e);
                         }
                     } else if (f.getType().equals(Long.class) || f.getType().equals(long.class)) {
                         try {
                             f.set(toInc, ((Long) f.get(toInc)) + amount.longValue());
                         } catch (IllegalAccessException e) {
-                            throw new RuntimeException(e);
+                            throw new MorphiumException(e);
                         }
                     } else {
                         logger.error("Could not set increased value - unsupported type " + cls.getName());
@@ -1990,7 +1985,7 @@ public class MorphiumWriterImpl implements MorphiumWriter, ShutdownListener {
                             throw (RuntimeException) e;
                         }
 
-                        throw new RuntimeException(e);
+                        throw new MorphiumException(e);
                     }
 
                     callback.onOperationError(AsyncOperationType.INC, null, System.currentTimeMillis() - start, e.getMessage(), e, toInc, field, amount);
@@ -2150,7 +2145,7 @@ public class MorphiumWriterImpl implements MorphiumWriter, ShutdownListener {
                             throw (RuntimeException) e;
                         }
 
-                        throw new RuntimeException(e);
+                        throw new MorphiumException(e);
                     }
 
                     callback.onOperationError(AsyncOperationType.INC, query, System.currentTimeMillis() - start, e.getMessage(), e, null, fieldsToInc);
@@ -2327,7 +2322,7 @@ public class MorphiumWriterImpl implements MorphiumWriter, ShutdownListener {
                             throw (RuntimeException) e;
                         }
 
-                        throw new RuntimeException(e);
+                        throw new MorphiumException(e);
                     }
 
                     callback.onOperationError(AsyncOperationType.INC, query, System.currentTimeMillis() - start, e.getMessage(), e, null, field, amount);
@@ -2554,7 +2549,7 @@ public class MorphiumWriterImpl implements MorphiumWriter, ShutdownListener {
                             throw (RuntimeException) e;
                         }
 
-                        throw new RuntimeException(e);
+                        throw new MorphiumException(e);
                     }
 
                     callback.onOperationError(AsyncOperationType.SET, query, System.currentTimeMillis() - start, e.getMessage(), e, null, values, upsert, multiple);
@@ -2670,7 +2665,7 @@ public class MorphiumWriterImpl implements MorphiumWriter, ShutdownListener {
                             throw (RuntimeException) e;
                         }
 
-                        throw new RuntimeException(e);
+                        throw new MorphiumException(e);
                     }
 
                     callback.onOperationError(AsyncOperationType.SET, query, System.currentTimeMillis() - start, e.getMessage(), e, null, fields, false, multiple);
@@ -3351,7 +3346,7 @@ public class MorphiumWriterImpl implements MorphiumWriter, ShutdownListener {
                         throw (RuntimeException) e;
                     }
 
-                    throw new RuntimeException(e);
+                    throw new MorphiumException(e);
                 }
 
                 callback.onOperationError(AsyncOperationType.UNSET, null, System.currentTimeMillis() - start, e.getMessage(), e, toSet, field);

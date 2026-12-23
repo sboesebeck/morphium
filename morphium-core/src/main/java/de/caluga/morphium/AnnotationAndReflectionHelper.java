@@ -1659,7 +1659,7 @@ public class AnnotationAndReflectionHelper {
         }
     }
 
-    private static final class AnnotationAndReflectionException extends RuntimeException {
+    private static final class AnnotationAndReflectionException extends MorphiumException {
 
         private AnnotationAndReflectionException(Exception e) {
             super(e);

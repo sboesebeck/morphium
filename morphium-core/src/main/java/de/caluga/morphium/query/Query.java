@@ -1,5 +1,7 @@
 package de.caluga.morphium.query;
 
+import de.caluga.morphium.MorphiumException;
+
 import java.lang.reflect.Array;
 import java.lang.reflect.Field;
 import java.text.SimpleDateFormat;
@@ -1740,7 +1742,7 @@ public class Query<T> implements Cloneable {
             Map<String, Object> map = (Map<String, Object>) jsonParser.parse(schemaDef);
             return matchesJsonSchema(map);
         } catch (Exception e) {
-            throw new RuntimeException(e);
+            throw MorphiumException.unchecked(e);
         }
     }
 
@@ -1813,8 +1815,6 @@ public class Query<T> implements Cloneable {
 
             try {
                 ret = fnd.execute();
-            } catch (Exception e) {
-                throw new RuntimeException(e);
             } finally {
                 fnd.releaseConnection();
             }
@@ -1843,8 +1843,6 @@ public class Query<T> implements Cloneable {
             try {
                 ret = settings.execute();
                 srv = (String) settings.getMetaData().get("server");
-            } catch (Exception e) {
-                throw new RuntimeException(e);
             } finally {
                 settings.releaseConnection();
             }
@@ -1919,8 +1917,6 @@ public class Query<T> implements Cloneable {
                     morphium.firePostLoadEvent(unmarshall);
                 }
             }
-        } catch (Exception e) {
-            throw new RuntimeException(e);
         } finally {
             if (cmd != null && cmd.getConnection() != null) {
                 cmd.releaseConnection();
@@ -2065,7 +2061,7 @@ public class Query<T> implements Cloneable {
                         con = null;
                     } catch (Exception e) {
                         log.error("Could not set modification time");
-                        throw new RuntimeException(e);
+                        throw MorphiumException.unchecked(e);
                     } finally {
                         if (settings != null) {
                             settings.releaseConnection();
@@ -2325,7 +2321,7 @@ public class Query<T> implements Cloneable {
 
             return ret;
         } catch (CloneNotSupportedException e) {
-            throw new RuntimeException(e);
+            throw new MorphiumException(e);
         }
     }
 
@@ -3004,8 +3000,6 @@ public class Query<T> implements Cloneable {
             }
 
             log.debug("Tail ended!");
-        } catch (Exception e) {
-            throw new RuntimeException("Error running command", e);
         } finally {
             con.getDriver().releaseConnection(con);
         }

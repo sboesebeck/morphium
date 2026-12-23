@@ -1,5 +1,7 @@
 package de.caluga.morphium.driver.commands;
 
+import de.caluga.morphium.MorphiumException;
+
 import de.caluga.morphium.AnnotationAndReflectionHelper;
 import de.caluga.morphium.annotations.Transient;
 import de.caluga.morphium.async.AsyncOperationCallback;
@@ -383,7 +385,7 @@ public abstract class MongoCommand<T extends MongoCommand> {
                     f.set(this, null);
                 }
             } catch (IllegalAccessException e) {
-                throw new RuntimeException(e);
+                throw new MorphiumException(e);
             }
         }
 

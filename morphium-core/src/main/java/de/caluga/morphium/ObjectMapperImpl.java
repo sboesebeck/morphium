@@ -1946,7 +1946,7 @@ public class ObjectMapperImpl implements MorphiumObjectMapper {
 
             return (T) ret;
         } catch (Exception e) {
-            throw new RuntimeException(e);
+            throw MorphiumException.unchecked(e);
         }
 
         //recursively fill class
@@ -2181,7 +2181,7 @@ public class ObjectMapperImpl implements MorphiumObjectMapper {
                         return obj;
                     }
                 } catch (ClassNotFoundException e) {
-                    throw new RuntimeException(e);
+                    throw new MorphiumException(e);
                 }
             } else {
                 String d = (String) mapVal.get("_b64data");
@@ -2194,7 +2194,7 @@ public class ObjectMapperImpl implements MorphiumObjectMapper {
                     try {
                         return readSerialized(d);
                     } catch (IOException | ClassNotFoundException e) {
-                        throw new RuntimeException(e);
+                        throw new MorphiumException(e);
                     }
                 } else {
                     // maybe a normal map --> recurse
@@ -2230,7 +2230,7 @@ public class ObjectMapperImpl implements MorphiumObjectMapper {
                 try {
                     type = classFromDocument(r.getClassName());
                 } catch (ClassNotFoundException e) {
-                    throw new RuntimeException(e);
+                    throw new MorphiumException(e);
                 }
 
                 if (r.getCollectionName() == null) {
