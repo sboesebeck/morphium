@@ -378,6 +378,37 @@ public class MixedTypeSortParityTest extends MultiDriverTestBase {
         }
     }
 
+    /**
+     * A known disagreement, pinned and not fixed here (MOR-127: the InMemoryDriver keeps the live Java object where the wire driver stores the encoded form). The wire
+     * driver writes a {@code Character} as the int32 of its code point, so for mongod 'b' is the number 98 and sorts between 50 and 200. The InMemoryDriver keeps the
+     * {@code Character}, orders it as the string "b" and hands it back as a {@code Character}. When MOR-127 is fixed the InMemoryDriver branch of this test goes away.
+     */
+    @ParameterizedTest
+    @MethodSource("getMorphiumInstancesNoSingle")
+    public void aCharacterNextToNumbers(Morphium m) throws Exception {
+        try (m) {
+            drop(m, COLL);
+            insert(m, COLL, Doc.of("name", "n-200", "v", 200));
+            insert(m, COLL, Doc.of("name", "char-b", "v", 'b'));
+            insert(m, COLL, Doc.of("name", "n-50", "v", 50));
+            insert(m, COLL, Doc.of("name", "s-a", "v", "a"));
+            insert(m, COLL, Doc.of("name", "s-c", "v", "c"));
+            List<String> asc = names(find(m, COLL, Doc.of(), Doc.of("v", 1)));
+            List<String> below100 = names(find(m, COLL, Doc.of("v", Doc.of("$lt", 100)), Doc.of("v", 1)));
+            Object back = find(m, COLL, Doc.of("name", "char-b"), Doc.of("v", 1)).get(0).get("v");
+
+            if (isInMemoryBacked(m)) {
+                assertEquals(List.of("n-50", "n-200", "s-a", "char-b", "s-c"), asc, "InMemoryDriver: the Character is ordered as the string b");
+                assertEquals(List.of("n-50"), below100, "InMemoryDriver: the Character is no number for a range");
+                assertEquals(Character.valueOf('b'), back, "InMemoryDriver: the Character is handed back");
+            } else {
+                assertEquals(List.of("n-50", "char-b", "n-200", "s-a", "s-c"), asc, "mongod: the Character is the number 98");
+                assertEquals(List.of("n-50", "char-b"), below100, "mongod: the Character is found as the number 98");
+                assertEquals(98, back, "mongod: the int32 of the code point comes back");
+            }
+        }
+    }
+
     // ---- arrays ------------------------------------------------------------------------------------------------------------------
 
     private static void fillArrays(Morphium m, String coll) throws Exception {

@@ -2910,6 +2910,10 @@ public class QueryHelper {
      * it keeps the 2^53 collapse out of the index the same way it is kept out of the matcher.
      */
     static Object normalizeNumeric(Object v) {
+        if (v instanceof Long || v instanceof String) {
+            // already the canonical form, and by far the most frequent: skip the cascade
+            return v;
+        }
         if (v instanceof Double) {
             double d = (Double) v;
             return isExactLong(d) ? Long.valueOf((long) d) : v;
@@ -2918,6 +2922,24 @@ public class QueryHelper {
             // content-based key for hash lookups ($in/$nin/$all, index buckets): a byte[] hashes
             // by identity, so a stored array would never equal an equal query array (MOR-137)
             return java.nio.ByteBuffer.wrap(b);
+        }
+        if (v instanceof Float f) {
+            // MOR-151: the wire driver writes a float as a double, and compareNumbers compares it as one
+            return normalizeNumeric((double) f);
+        }
+        if (v instanceof java.util.concurrent.atomic.AtomicLong || v instanceof java.util.concurrent.atomic.AtomicInteger) {
+            return Long.valueOf(((Number) v).longValue());
+        }
+        if (v instanceof BigInteger bi) {
+            v = new BigDecimal(bi);
+        } else if (v instanceof org.bson.types.Decimal128 d) {
+            // MOR-151: a live Decimal128 (a raw command on the InMemoryDriver; the wire decoder hands out a BigDecimal) is the
+            // number it holds. NaN, the infinities and -0 have no BigDecimal and stay a key of their own.
+            try {
+                v = d.bigDecimalValue();
+            } catch (ArithmeticException e) {
+                return v;
+            }
         }
         if (v instanceof BigDecimal bd) {
             // MOR-143: a BigDecimal that equals a Double/Long exactly must hash to the same key
@@ -2994,8 +3016,22 @@ public class QueryHelper {
         if (a instanceof Double && b instanceof Double) {
             return Integer.signum(Double.compare((Double) a, (Double) b));
         }
+        if (isAtomicIntegral(a) || isAtomicIntegral(b)) {
+            // MOR-151: an AtomicLong or AtomicInteger is the long it holds - exact past 2^53, as the
+            // sort of the InMemoryDriver compared it before it came here. Down here, behind the
+            // wrapper types a document really holds, so that they do not pay for the check.
+            return compareNumbers(unwrapAtomic(a), unwrapAtomic(b));
+        }
 
         return Integer.signum(Double.compare(a.doubleValue(), b.doubleValue()));
+    }
+
+    private static boolean isAtomicIntegral(Number n) {
+        return n instanceof java.util.concurrent.atomic.AtomicLong || n instanceof java.util.concurrent.atomic.AtomicInteger;
+    }
+
+    private static Number unwrapAtomic(Number n) {
+        return isAtomicIntegral(n) ? Long.valueOf(n.longValue()) : n;
     }
 
     /**

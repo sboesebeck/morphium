@@ -163,6 +163,35 @@ public final class BsonOrder {
      */
     @SuppressWarnings({"unchecked", "rawtypes"})
     public static int compare(Object a, Object b, Collator coll) {
+        // Two values of one of the classes nearly every key and every sort value has: no ranks, no cascade. This is the path of every comparison in the ordered map of
+        // an index (IndexKey lifts integral numbers to Long), so it is taken for every insert and every range. Each line gives what the general path below gives for
+        // the pair (BsonSortOrderTest holds them against each other).
+        if (a != null && b != null) {
+            Class<?> ca = a.getClass();
+
+            if (ca == b.getClass()) {
+                if (ca == Long.class) {
+                    return Long.compare((Long) a, (Long) b);
+                }
+
+                if (ca == String.class) {
+                    return Integer.signum(coll != null ? coll.compare((String) a, (String) b) : ((String) a).compareTo((String) b));
+                }
+
+                if (ca == ObjectId.class) {
+                    return Integer.signum(((ObjectId) a).compareTo((ObjectId) b));
+                }
+
+                if (ca == Integer.class) {
+                    return Integer.compare((Integer) a, (Integer) b);
+                }
+
+                if (ca == Double.class) {
+                    return Integer.signum(Double.compare((Double) a, (Double) b));
+                }
+            }
+        }
+
         int ra = typeRank(a);
         int rb = typeRank(b);
 
@@ -176,8 +205,8 @@ public final class BsonOrder {
                     return QueryHelper.compareNumbers(na, nb);
                 }
 
-                // a LocalDate or a LocalTime, live or as the long the mapper stores
-                return Long.compare(QueryHelper.toTemporalNumber(a), QueryHelper.toTemporalNumber(b));
+                // a live LocalDate or LocalTime is the long the mapper stores for it; that long is a number like any other
+                return QueryHelper.compareNumbers(encodedNumber(a), encodedNumber(b));
 
             case STRING: {
                 String sa = a.toString();
@@ -332,18 +361,11 @@ public final class BsonOrder {
     }
 
     /**
-     * A live {@code LocalDateTime} or {@code Instant} (a query value, or a document that was written with a raw command) against another one or against the document the
-     * mapper stores for it ({@code {sec, n}}, {@code {type: "instant", seconds, nanos}}): chronologically. Against any other document it is compared as the document the
-     * wire driver would write for it.
+     * A live {@code LocalDateTime} or {@code Instant} (a query value, or a document that was written with a raw command) is compared as the document the mapper and the
+     * wire driver write for it: {@code {sec, n}}, {@code {type: "instant", seconds, nanos}}. Two of them, and one against the stored form, order chronologically that
+     * way, and the order stays total, which an index needs: an order of its own for live values next to the order of documents is not transitive.
      */
     private static int compareTemporalDocuments(Object a, Object b, Collator coll) {
-        Long ta = QueryHelper.toTemporalNumber(a);
-        Long tb = QueryHelper.toTemporalNumber(b);
-
-        if (ta != null && tb != null) {
-            return Long.compare(ta, tb);
-        }
-
         return compareDocuments(encodedTemporal(a), encodedTemporal(b), coll);
     }
 
@@ -357,6 +379,14 @@ public final class BsonOrder {
         }
 
         return (Map<?, ?>) o;
+    }
+
+    private static Number encodedNumber(Object o) {
+        if (o instanceof Number n) {
+            return n;
+        }
+
+        return o instanceof java.time.LocalDate ld ? ld.toEpochDay() : ((java.time.LocalTime) o).toNanoOfDay();
     }
 
     @SuppressWarnings({"unchecked", "rawtypes"})

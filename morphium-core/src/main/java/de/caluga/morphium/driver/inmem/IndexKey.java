@@ -313,10 +313,16 @@ public final class IndexKey {
      * buckets, exactly as they are unequal in the matcher.
      */
     private static Object normalizeKeyValue(Object v) {
-        if (v instanceof MorphiumId) {
+        if (v instanceof String || v instanceof Long || v instanceof ObjectId) {
+            // what nearly every key is: nothing to normalize, and this runs for every insert and every lookup
+            return v;
+        }
+
+        if (v instanceof MorphiumId id) {
             // MOR-151: the ObjectId, not its hex string. As a string the id had the place of a string in the
-            // order of the index, and was equal to a string of the same 24 digits.
-            return new ObjectId(v.toString());
+            // order of the index, and was equal to a string of the same 24 digits. From the 12 bytes, without
+            // the detour over the hex digits: every _id lookup of the object mapper comes through here.
+            return new ObjectId(id.getBytes());
         }
 
         return QueryHelper.normalizeNumeric(v);
