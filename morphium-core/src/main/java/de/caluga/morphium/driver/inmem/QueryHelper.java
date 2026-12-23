@@ -2885,66 +2885,16 @@ public class QueryHelper {
     }
 
     /**
-     * BSON document comparison for the range operators (MOR-142): fields in document order, first
-     * the field name, then its value; a document that is a prefix of the other is smaller. Equal
-     * documents (in any key order) compare 0.
+     * BSON document comparison for the range operators (MOR-142): fields in document order, for
+     * every pair of fields the type of the value first, then the field name, then the value; a
+     * document that is a prefix of the other is smaller. Equal documents (in any key order)
+     * compare 0. The order is the one of {@link BsonOrder} (MOR-151).
      */
     static int compareDocuments(Map<?, ?> a, Map<?, ?> b) {
         if (a.equals(b)) {
             return 0;
         }
-        java.util.Iterator<? extends Map.Entry<?, ?>> ia = a.entrySet().iterator();
-        java.util.Iterator<? extends Map.Entry<?, ?>> ib = b.entrySet().iterator();
-        while (ia.hasNext() && ib.hasNext()) {
-            Map.Entry<?, ?> ea = ia.next();
-            Map.Entry<?, ?> eb = ib.next();
-            int c = String.valueOf(ea.getKey()).compareTo(String.valueOf(eb.getKey()));
-            if (c != 0) {
-                return c < 0 ? -1 : 1;
-            }
-            c = compareDocumentValues(ea.getValue(), eb.getValue());
-            if (c != 0) {
-                return c;
-            }
-        }
-        if (ia.hasNext()) {
-            return 1;
-        }
-        return ib.hasNext() ? -1 : 0;
-    }
-
-    private static int compareDocumentValues(Object a, Object b) {
-        if (a == null || b == null) {
-            return a == b ? 0 : (a == null ? -1 : 1);
-        }
-        if (a instanceof Number na && b instanceof Number nb) {
-            return compareNumbers(na, nb);
-        }
-        if (a instanceof byte[] x && b instanceof byte[] y) {
-            return compareBytes(x, y);
-        }
-        if (a instanceof Map<?, ?> ma && b instanceof Map<?, ?> mb) {
-            return compareDocuments(ma, mb);
-        }
-        if (a instanceof java.util.List<?> la && b instanceof java.util.List<?> lb) {
-            int n = Math.min(la.size(), lb.size());
-            for (int i = 0; i < n; i++) {
-                int c = compareDocumentValues(la.get(i), lb.get(i));
-                if (c != 0) {
-                    return c;
-                }
-            }
-            return Integer.compare(la.size(), lb.size());
-        }
-        if (a instanceof Comparable && b instanceof Comparable) {
-            try {
-                //noinspection unchecked
-                return Integer.signum(((Comparable<Object>) a).compareTo(b));
-            } catch (ClassCastException ignored) {
-                // fall through
-            }
-        }
-        return a.getClass().getName().compareTo(b.getClass().getName());
+        return BsonOrder.compare(a, b);
     }
 
     private static boolean doubleEqualsLong(double d, long l) {
@@ -3253,95 +3203,38 @@ public class QueryHelper {
         final List<Object> values = new ArrayList<>();
     }
 
-    @SuppressWarnings("unchecked")
+    /**
+     * {@code $lt} (offset -1) and {@code $lte} (offset 0). A range operator only compares values
+     * of the type of its operand (type bracketing, as mongod does): numbers with numbers by exact
+     * value across the wrapper types (#379), binaries by length and unsigned bytes (MOR-137), two
+     * documents field by field (MOR-142), a live java.time value with the form the mapper stores
+     * for it. Which values are of one type and how they order is decided by {@link BsonOrder}
+     * (MOR-151), the same place the sort and the index ask. An array is never compared as a whole
+     * here: the callers compare its elements.
+     */
     static boolean compareLessThan(Object left, Object right, int offset, Collator coll) {
-        if (left == null || right == null) {
+        if (!rangeComparable(left, right)) {
             return false;
         }
 
-        if (left instanceof String && right instanceof String && coll != null) {
-            return coll.compare((String) left, (String) right) <= offset;
-        }
-
-        if (left instanceof Number && right instanceof Number) {
-            // #379: exact ordering across wrapper types, see compareNumbers.
-            return compareNumbers((Number) left, (Number) right) <= offset;
-        }
-
-        if (left instanceof byte[] x && right instanceof byte[] y) {
-            return compareBytes(x, y) <= offset;
-        }
-
-        // MOR-142: two documents compare field by field, as mongod does - not chronologically,
-        // so a stored {seconds,type,nanos,class_name} no longer equals a query without the
-        // extra key. Only a raw java.time value against its Map-encoded form takes the temporal
-        // path below.
-        if (left instanceof Map<?, ?> ma && right instanceof Map<?, ?> mb) {
-            return compareDocuments(ma, mb) <= offset;
-        }
-
-        // Temporal types: normalise both sides to a comparable Long.
-        // Handles mixed forms: raw java.time objects (query filters) vs
-        // Map/Long-encoded values (stored documents).
-        Long leftNum = toTemporalNumber(left);
-        Long rightNum = toTemporalNumber(right);
-        if (leftNum != null && rightNum != null) {
-            return Long.compare(leftNum, rightNum) <= offset;
-        }
-
-        if (left instanceof Comparable && right instanceof Comparable) {
-            try {
-                //noinspection unchecked
-                return ((Comparable) left).compareTo(right) <= offset;
-            } catch (ClassCastException ignored) {
-                return false;
-            }
-        }
-
-        return false;
+        return BsonOrder.compare(left, right, coll) <= offset;
     }
 
-    @SuppressWarnings("unchecked")
+    /** {@code $gt} (offset 1) and {@code $gte} (offset 0), see {@link #compareLessThan} */
     static boolean compareGreaterThan(Object left, Object right, int offset, Collator coll) {
+        if (!rangeComparable(left, right)) {
+            return false;
+        }
+
+        return BsonOrder.compare(left, right, coll) >= offset;
+    }
+
+    private static boolean rangeComparable(Object left, Object right) {
         if (left == null || right == null) {
             return false;
         }
 
-        if (left instanceof String && right instanceof String && coll != null) {
-            return coll.compare((String) left, (String) right) >= offset;
-        }
-
-        if (left instanceof Number && right instanceof Number) {
-            // #379: exact ordering across wrapper types, see compareNumbers.
-            return compareNumbers((Number) left, (Number) right) >= offset;
-        }
-
-        if (left instanceof byte[] x && right instanceof byte[] y) {
-            return compareBytes(x, y) >= offset;
-        }
-
-        // MOR-142: two documents compare field by field, as mongod does
-        if (left instanceof Map<?, ?> ma && right instanceof Map<?, ?> mb) {
-            return compareDocuments(ma, mb) >= offset;
-        }
-
-        // Temporal types: normalise both sides to a comparable Long.
-        Long leftNum = toTemporalNumber(left);
-        Long rightNum = toTemporalNumber(right);
-        if (leftNum != null && rightNum != null) {
-            return Long.compare(leftNum, rightNum) >= offset;
-        }
-
-        if (left instanceof Comparable && right instanceof Comparable) {
-            try {
-                //noinspection unchecked
-                return ((Comparable) left).compareTo(right) >= offset;
-            } catch (ClassCastException ignored) {
-                return false;
-            }
-        }
-
-        return false;
+        return BsonOrder.sameBracket(left, right) && BsonOrder.typeRank(left) != BsonOrder.ARRAY;
     }
 
     /**

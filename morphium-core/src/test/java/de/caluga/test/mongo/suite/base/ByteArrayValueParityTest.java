@@ -213,44 +213,29 @@ public class ByteArrayValueParityTest extends MultiDriverTestBase {
      * a missing field, which a range on a binary must not match.
      */
     private static void fill(Morphium m, String coll) throws Exception {
-        fill(m, coll, null);
-    }
-
-    /** as {@link #fill(Morphium, String)}, without the document of that name */
-    private static void fill(Morphium m, String coll, String without) throws Exception {
         drop(m, coll);
-        String skip = String.valueOf(without);
-        insertUnless(skip, m, coll, Doc.of("_id", 1, "name", "abc", "bytes", b(1, 2, 3)));
-        insertUnless(skip, m, coll, Doc.of("_id", 2, "name", "abc-twin", "bytes", b(1, 2, 3)));
-        insertUnless(skip, m, coll, Doc.of("_id", 3, "name", "abd", "bytes", b(1, 2, 4)));
-        insertUnless(skip, m, coll, Doc.of("_id", 4, "name", "empty", "bytes", b()));
-        insertUnless(skip, m, coll, Doc.of("_id", 5, "name", "four-zeros", "bytes", b(0, 0, 0, 0)));
-        insertUnless(skip, m, coll, Doc.of("_id", 6, "name", "high-bit", "bytes", b(0x80, 0, 0)));
-        insertUnless(skip, m, coll, Doc.of("_id", 7, "name", "one", "bytes", b(2)));
-        insertUnless(skip, m, coll, Doc.of("_id", 8, "name", "z-string", "bytes", "abc"));
-        insertUnless(skip, m, coll, Doc.of("_id", 9, "name", "z-number", "bytes", 5));
-        insertUnless(skip, m, coll, Doc.of("_id", 10, "name", "z-null", "bytes", null));
-        insertUnless(skip, m, coll, Doc.of("_id", 11, "name", "z-missing"));
-    }
-
-    private static void insertUnless(String skip, Morphium m, String coll, Map<String, Object> doc) throws Exception {
-        if (!skip.equals(doc.get("name"))) {
-            insert(m, coll, doc);
-        }
+        insert(m, coll, Doc.of("_id", 1, "name", "abc", "bytes", b(1, 2, 3)));
+        insert(m, coll, Doc.of("_id", 2, "name", "abc-twin", "bytes", b(1, 2, 3)));
+        insert(m, coll, Doc.of("_id", 3, "name", "abd", "bytes", b(1, 2, 4)));
+        insert(m, coll, Doc.of("_id", 4, "name", "empty", "bytes", b()));
+        insert(m, coll, Doc.of("_id", 5, "name", "four-zeros", "bytes", b(0, 0, 0, 0)));
+        insert(m, coll, Doc.of("_id", 6, "name", "high-bit", "bytes", b(0x80, 0, 0)));
+        insert(m, coll, Doc.of("_id", 7, "name", "one", "bytes", b(2)));
+        insert(m, coll, Doc.of("_id", 8, "name", "z-string", "bytes", "abc"));
+        insert(m, coll, Doc.of("_id", 9, "name", "z-number", "bytes", 5));
+        insert(m, coll, Doc.of("_id", 10, "name", "z-null", "bytes", null));
+        insert(m, coll, Doc.of("_id", 11, "name", "z-missing"));
     }
 
     /**
-     * A sort: null and missing first, then numbers, strings, and binaries by length and then by the unsigned bytes. The collection holds the string OR the number next to the
-     * binaries, never both: a sort over a field that holds a string and a number is refused by the InMemoryDriver whatever else the field holds (compareSortValues casts one to
-     * the other, MOR-151), which is no question of a byte[].
+     * A sort: null and missing first, then the number, the string, and the binaries by length and then by the unsigned bytes. The number and the string are in the one
+     * collection since MOR-151 (the InMemoryDriver refused a sort over a field that holds a string and a number, whatever else the field held).
      */
     private static void assertSort(Morphium m, String coll, String how) throws Exception {
-        boolean string = !find(m, coll, Doc.of("name", "z-string"), null).isEmpty();
-        String other = string ? "z-string" : "z-number";
-        assertEquals(List.of("z-missing", "z-null", other, "empty", "one", "abc", "abc-twin", "abd", "high-bit", "four-zeros"),
-                     names(find(m, coll, Doc.of(), Doc.of("bytes", 1, "name", 1))), how + ": sort ascending next to " + other);
-        assertEquals(List.of("four-zeros", "high-bit", "abd", "abc", "abc-twin", "one", "empty", other, "z-missing", "z-null"),
-                     names(find(m, coll, Doc.of(), Doc.of("bytes", -1, "name", 1))), how + ": sort descending next to " + other);
+        assertEquals(List.of("z-missing", "z-null", "z-number", "z-string", "empty", "one", "abc", "abc-twin", "abd", "high-bit", "four-zeros"),
+                     names(find(m, coll, Doc.of(), Doc.of("bytes", 1, "name", 1))), how + ": sort ascending");
+        assertEquals(List.of("four-zeros", "high-bit", "abd", "abc", "abc-twin", "one", "empty", "z-string", "z-number", "z-missing", "z-null"),
+                     names(find(m, coll, Doc.of(), Doc.of("bytes", -1, "name", 1))), how + ": sort descending");
         assertEquals(List.of("abd", "high-bit", "four-zeros"), names(find(m, coll, Doc.of("bytes", Doc.of("$gt", b(1, 2, 3))), Doc.of("bytes", 1))), how + ": a range, sorted");
         assertEquals(List.of("four-zeros", "high-bit"), names(find(m, coll, Doc.of("bytes", Doc.of("$gt", b(1, 2, 4))), Doc.of("bytes", -1))), how + ": a range, sorted descending");
     }
@@ -293,9 +278,6 @@ public class ByteArrayValueParityTest extends MultiDriverTestBase {
         try (m) {
             fill(m, COLL);
             assertQueries(m, COLL, "collection scan");
-            fill(m, COLL, "z-number");
-            assertSort(m, COLL, "collection scan");
-            fill(m, COLL, "z-string");
             assertSort(m, COLL, "collection scan");
         }
     }
@@ -316,12 +298,8 @@ public class ByteArrayValueParityTest extends MultiDriverTestBase {
             }
 
             assertQueries(m, COLL + "_idx", "index on bytes, filled by inserts");
-
-            for (String without : List.of("z-number", "z-string")) {
-                fill(m, COLL, without);
-                createIndex(m, COLL, Doc.of("bytes", 1), false);
-                assertSort(m, COLL, "index on bytes");
-            }
+            assertSort(m, COLL, "index on bytes");
+            assertSort(m, COLL + "_idx", "index on bytes, filled by inserts");
         }
     }
 
