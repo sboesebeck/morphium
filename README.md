@@ -88,7 +88,8 @@ Testcontainers, no MongoDB installation.
 - **Replica-set emulation** with real leader election and automatic failover
 - **SCRAM authentication + TLS** (6.3.0) — `mongosh` logs in exactly as against real MongoDB
 - **Role authorization** (7.0) — stored roles are enforced with `--auth`; assign `readWrite` per
-  database, `--authorization false` is the temporary fallback until 7.1
+  database, custom roles with `createRole`/`grantRolesToUser`, `--authorization false` is the
+  temporary fallback until 7.1
 - **Declarative user provisioning** (6.3.0) via `--users-file` — idempotent, replicated, version-gated
 - **Snapshot persistence** — periodic dumps, automatic restore on startup
 - **Messaging backend** — server-side optimizations specifically for Morphium Messaging
@@ -439,8 +440,8 @@ by step; the [CHANGELOG](CHANGELOG.md) has every detail.
 ### InMemoryDriver and PoppyDB
 - The InMemoryDriver is as strict as mongod in more places. A test that passed on a wrong update may now fail; the migration page
   names the cases.
-- PoppyDB enforces the stored user roles with `--auth` from 7.0 on: users without roles have no
-  rights, `system.*` and the user store need `root`, and `--authorization false` restores the 6.x
+- PoppyDB enforces the stored user and custom roles with `--auth` from 7.0 on: users without roles have no
+  rights, `system.*` and the user/role store need `root`, and `--authorization false` restores the 6.x
   behaviour for one release (with a warning). Existing deployments follow item 13 of the
   [migration guide](docs/howtos/migration-v6-to-v7.md).
 - PoppyDB verifies the checksum of wire messages, and replication flow control releases a held write after 1 s by default, before a

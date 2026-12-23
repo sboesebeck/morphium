@@ -68,11 +68,13 @@ for how initial sync and elections work.
 **Do not skip `auth`/`ssl` in production** — without them, anyone who can reach the port has full
 read/write/admin access in cleartext. With `--auth`, PoppyDB enforces the stored roles by
 default (`--authorization true`); give every application user only the roles it needs
-(`readWrite` on its database, `clusterMonitor` for monitoring, ...). Users with `roles: []`
+(`readWrite` on its database, `clusterMonitor` for monitoring, or a custom role via
+`createRole`/`grantRolesToUser`, ...). Users with `roles: []`
 have no rights, and `--authorization false` (deprecated, removed in 7.1) is only a temporary
 fallback. Upgrade an existing `--auth` deployment through item 13 of
 [Migrating from 6 to 7](migration-v6-to-v7.md) and see
-[PoppyDB § Authorization](../poppydb.md#authorization) for the role matrix.
+[PoppyDB § Authorization](../poppydb.md#authorization) for the role matrix, and
+[PoppyDB § Custom roles](../poppydb.md#custom-roles) for the action table and escalation rules.
 
 If you only need a one-off run without a persistent config file (a quick manual test against a
 production-shaped setup, say), the equivalent CLI-only form is
@@ -282,8 +284,9 @@ a replacement for reading the sections above.
 - **Verify backups periodically** (`zcat ... | jq .`) — a silently-broken dump job is worse than no
   backup, because it hides the gap until you need it (see [§7](#7-backup-and-restore)).
 - Give every application user the **roles it needs** and no more — role enforcement is on by
-  default with `--auth` (see [PoppyDB § Authorization](../poppydb.md#authorization)); use
-  `--authorization false` only as a documented temporary fallback.
+  default with `--auth` (see [PoppyDB § Authorization](../poppydb.md#authorization)); prefer a
+  custom role when a built-in role is too broad (see [PoppyDB § Custom roles](../poppydb.md#custom-roles));
+  use `--authorization false` only as a documented temporary fallback.
 
 **Don't:**
 

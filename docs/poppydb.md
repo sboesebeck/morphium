@@ -942,15 +942,113 @@ database). `AnyDatabase` roles, the cluster roles and `root` only count with `db
 - **Startup warnings:** the server warns about users without an effective role, stored unknown
   roles and `--authorization false`. `getLog: "startupWarnings"` returns the same list.
 
+### Custom roles
+
+Custom roles live in `admin.system.roles` in mongod's shape (`{_id: "<db>.<role>", role, db,
+privileges: [{resource, actions}], roles: [{role, db}]}`). A role on a database other than `admin`
+may only name resources and inherited roles on its own database, and built-in role names are
+reserved. Role documents are validated like user documents: database and role names follow the
+user database rules (no `.`, space, `/`, `\`, `$`), the `_id` is unique, unknown fields or a
+second field differing only in case are refused, and an inheritance cycle (also an indirect one
+created through `updateRole`) is rejected. Resolution is depth-limited, so a cycle from an old
+dump or a direct write cannot loop forever.
+
+Supported commands: `createRole`, `updateRole`, `dropRole`, `rolesInfo`,
+`grantRolesToUser`, `revokeRolesFromUser`. (`grantPrivilegesToRole`,
+`revokePrivilegesFromRole`, `grantRolesToRole`, `revokeRolesFromRole` and
+`dropAllRolesFromDatabase` are not implemented and answer 59; use `updateRole`.)
+`createRole` requires `privileges` and `roles` (both may be empty). Unknown actions are an error
+naming the action; unknown resources are `BadValue`; an existing role answers 51002; `updateRole`,
+`dropRole` and `grantRolesToUser` on a missing role/user answer 31 `RoleNotFound` or 11
+`UserNotFound`. `dropRole` removes the role from every user and every other role that inherits
+it, even when the caller could not modify that user (it only takes rights away).
+`rolesInfo` supports a name, `{role, db}`, a list, `1`, `showPrivileges` and `showBuiltinRoles`;
+everybody may query roles they hold, all others need `userAdmin` (or `viewRole`) on that
+database. `connectionStatus` lists inherited roles too.
+
+**Actions.** A privilege is one of `{db, collection}` (empty `collection` means every normal
+collection of the database; empty `db` means every database and counts like `anyResource`),
+`{cluster: true}`, or `{anyResource: true}`. The accepted action names and the commands they
+cover:
+
+| Command / area | Actions |
+|---|---|
+| `find`, `count`, `distinct`, `listIndexes`, `collStats` | `find`, `listIndexes`, `collStats` |
+| `listCollections`, `dbStats`, `dbHash` | `listCollections`, `dbStats`, `dbHash` |
+| `insert`, `update`, `delete` | `insert`, `update`, `remove` |
+| `findAndModify` | `find` plus `update` or `remove` (plus `insert` with `upsert`) |
+| `create`, `drop`, `createIndexes`, `dropIndexes` | `createCollection`, `dropCollection`, `createIndex`, `dropIndex` |
+| `aggregate` | `find`; `$out` needs `insert`+`remove` on the target, `$merge` `insert`+`update`, sources (`$lookup`/`$graphLookup`/`$unionWith`) `find`; a change stream needs `changeStream`+`find` |
+| `renameCollection` | `find`, `remove`, `dropCollection` on the source and `insert`, `createCollection` on the target (also accepted: `renameCollectionSameDB`) |
+| `mapReduce` | `find` on the source; `insert`+`remove` for replace/coll, `insert`+`update` for merge/reduce |
+| `bulkWrite` | judged operation by operation (`insert`, `update`, `remove`) |
+| `registerMessagingCollection`, `unregisterMessagingSubscriber` | `insert` |
+| `dropDatabase`, `validate` | `dropDatabase`, `validate` |
+| `createUser`, `dropUser`, `usersInfo` | `createUser`, `dropUser`, `viewUser` |
+| `updateUser` | `changePassword`/`changeCustomData` for pwd/customData, `grantRole` for roles |
+| `createRole`, `updateRole`, `dropRole`, `rolesInfo` | `createRole`, `grantRole`/`createRole`, `dropRole`, `viewRole` |
+| `grantRolesToUser`, `revokeRolesFromUser` | `grantRole`, `revokeRole` |
+| `serverStatus`, `getLog`, `hostInfo`, `getParameter`, `currentOp`, `replSetGetStatus`, `replSetGetConfig`, `getMessagingStats`, `dumpStatus`, `getCmdLineOpts` | `serverStatus`, `getLog`, `hostInfo`, `getParameter`, `inprog`, `replSetGetStatus`, `replSetGetConfig` |
+| `shutdown`, `dumpNow`, `setParameter`, `killOp`, `replSetStepDown`, `replSetFreeze`, `poppyAcceptPartialRestore` | `shutdown`, `setParameter`, `killop`, `replSetStateChange` |
+| `listDatabases` | `listDatabases` |
+
+A command is allowed when the built-in rules allow it **or** the custom privileges cover every
+`(action, namespace)` it needs; per namespace the two combine (for example `$merge` from a
+collection readable through a custom role into a database with `readWrite`). Built-in grants
+inherited through custom roles count as built-in grants. **Never grantable by a custom role,
+whatever it says (`anyResource` included):** `system.*` collections, `admin` change streams and
+cluster-wide change streams, `dropDatabase` on `admin`, the commands between cluster members
+and an aggregate with `poppyReplicationWatch`.
+
+**No escalation.** Creating or changing a role needs `userAdmin` on its database (or
+the `createRole`/`grantRole` action there), and additionally the caller must be allowed to hand
+out everything the role contains: inherited roles by the `mayGrant` rule, privileges on a database
+only with `userAdmin` on that database, `{cluster: true}` only with `userAdmin` on `admin`, and
+`{anyResource: true}` or an empty `db` only as `root`/cluster identity. `grantRolesToUser`
+follows `mayGrant` (which resolves custom roles, so a stored role on `db1` that reaches into
+`db2` cannot be granted by a `db1` `userAdmin`), and `mayModifyExistingUser` applies to
+`grantRolesToUser`/`revokeRolesFromUser` too, so the configured root user stays untouchable.
+`updateRole`/`dropRole` on a role that contains more than the caller may hand out answer 13.
+Role changes are read by all connections through the same at-most-1-second lookup as users, so
+a changed or dropped role takes effect on open connections and ends an open change stream.
+
+Roles replicate like users (`admin.system.roles` is part of the replicated admin system
+collections, is cleared before a resync and included in dump/restore); role writes are refused
+on a secondary with 10107. Create custom roles only when the whole replica set runs 7.0:
+6.x members do not replicate `admin.system.roles`.
+
+**Messaging example:** a role that may use only one queue's collections (`mmsg_<queue>`,
+`mmsg_<queue>_lck`, `mmsg_<queue>_participants`) with `StandardMessaging`:
+
+```javascript
+use appdb
+db.createRole({
+  role: "queueOnly",
+  privileges: [
+    { resource: { db: "appdb", collection: "mmsg_myq" },              actions: ["find", "insert", "update", "remove", "changeStream", "createIndex"] },
+    { resource: { db: "appdb", collection: "mmsg_myq_lck" },           actions: ["find", "insert", "update", "remove", "changeStream", "createIndex"] },
+    { resource: { db: "appdb", collection: "mmsg_myq_participants" },  actions: ["find", "insert", "update", "remove", "changeStream", "createIndex"] }
+  ],
+  roles: []
+})
+db.grantRolesToUser("app", [{ role: "queueOnly", db: "appdb" }])
+```
+
+That role sends, receives and answers with the standard implementation. (`Morphium`'s connect
+checks also call `listCollections`; without that action the client logs the denial and continues
+- add `listCollections` on the database if you want a quiet client log.)
+
 **Current limitations:**
-- Custom roles (`createRole`) and `grantRolesToUser`/`revokeRolesFromUser` are not implemented;
-  change roles with `updateUser`.
+- `grantPrivilegesToRole`, `revokePrivilegesFromRole`, `grantRolesToRole`,
+  `revokeRolesFromRole` and `dropAllRolesFromDatabase` are not implemented; `updateRole`
+  replaces privileges and inherited roles in one step.
 - X.509 client-certificate authentication is not supported (fails honestly with code 18).
 - Passwords travel SCRAM-hashed, never in the clear — but combine `--auth` with `--ssl` when
   crossing untrusted networks to also encrypt the data itself.
 
-**User replication:** in a replica set, `admin.system.users` is the one system collection that
-replicates — users created, updated or removed via `createUser`/`updateUser`/`dropUser` reach
+**User replication:** in a replica set, `admin.system.users` and `admin.system.roles` (and the
+users-file version document in `admin.system.version`) are the replicated admin system
+collections — users and custom roles created, updated or removed via the user/role commands reach
 every member, and (like all writes) only the primary accepts these commands; a secondary answers
 them with `NotWritablePrimary`. This means logins survive failover: a user created before a leadership
 change can still authenticate against the new primary and against every secondary, and a dump
@@ -990,23 +1088,34 @@ provisioning of the application's actual user set, point `--users-file <path>` (
 becomes primary — no manual `createUser` shell commands, no drift between environments.
 
 **File format** — either a bare JSON array (unversioned), or an object wrapping it with a
-`version`:
+`version` and an optional `customRoles` array:
 
 ```json
 { "version": 3,
+  "customRoles": [
+    { "role": "readC", "db": "mydb",
+      "privileges": [{ "resource": { "db": "mydb", "collection": "c" }, "actions": ["find"] }],
+      "roles": [] }
+  ],
   "users": [
     { "user": "app",     "db": "mydb",  "pwd": "s3cret",
       "roles": [{ "role": "readWrite", "db": "mydb" }] },
+    { "user": "svc",     "db": "mydb",  "pwd": "...",
+      "roles": [{ "role": "readC", "db": "mydb" }] },
     { "user": "monitor", "pwd": "...", "roles": [{ "role": "clusterMonitor", "db": "admin" }] }
   ] }
 ```
 
-Per entry: `user` and `pwd` are required non-empty strings; `db` defaults to `"admin"`; `roles`
-is a list of supported built-in roles (mongod-shaped `{role, db}` or a plain role name for the
-entry's db) and is enforced like roles from `createUser` (see [Authorization](#authorization));
-a user without roles has no rights. Unknown roles and database names containing `.`, spaces,
-`/`, `\` or `$` are a startup error, and the startup warning names users without an effective
-role. `mechanisms` is optional. Any unknown field in an entry, or at the top level, is a hard
+`customRoles` entries are `{role, db, privileges, roles}` (`db` defaults to `"admin"`) and are
+validated and applied like `createRole`/`updateRole` **before** the users, under the same
+`version` gate. Per user entry: `user` and `pwd` are required non-empty strings; `db` defaults to
+`"admin"`; `roles` is a list of built-in roles, roles from `customRoles` or roles that already
+exist on the server (mongod-shaped `{role, db}` or a plain role name for the entry's db) and is
+enforced like roles from `createUser` (see [Authorization](#authorization)); a user without roles
+has no rights. A role that is neither built-in nor defined in `customRoles` is a **warning** at
+load time and in `--check-config` (it may exist on the server) and fails that entry when the file
+is applied with 31 `RoleNotFound`. Database and role names containing `.`, spaces, `/`, `\` or
+`$` are a startup error, and the startup warning names users without an effective role. `mechanisms` is optional. Any unknown field in an entry, or at the top level, is a hard
 error naming the field (and the entry index) instead of being silently ignored. Two entries
 naming the same `(user, db)` pair are a hard error too — mongod identifies a user by that pair,
 so both would apply to the same principal; without this check the file loaded silently with the
@@ -1082,12 +1191,11 @@ server.start();
 ```
 
 **Out of scope (by design):** the file has no reconciliation-delete — it only ever adds/updates,
-so removing a user means an explicit `dropUser` command against the primary (which replicates
-like any other user write; merely deleting the entry from the file does NOT remove the user);
-no role *enforcement* (same limitation as
-`createUser`'s `roles` field everywhere else); no environment-variable substitution inside the
-file; and no file-watching — a changed file only takes effect on the next apply (restart, or the
-next leadership change in election mode), never live.
+so removing a user or role means an explicit `dropUser`/`dropRole` command against the primary
+(which replicates like any other user/role write; merely deleting the entry from the file does
+NOT remove it); no environment-variable substitution inside the file; and no file-watching — a
+changed file only takes effect on the next apply (restart, or the next leadership change in
+election mode), never live.
 
 ### Constructor Options
 
@@ -1646,10 +1754,9 @@ db.watch().on('change', console.log);
 - ✅ **TLS/SSL Supported** - Encrypted connections available (since v6.1.0)
 - ✅ **Authentication** - Real SCRAM-SHA-1/SHA-256, opt-in via `--auth` (since v6.3.0) - see
   [Authentication](#authentication-auth)
-- ✅ **Authorization** - built-in roles are enforced with `--auth` (default
+- ✅ **Authorization** - built-in and custom roles are enforced with `--auth` (default
   `--authorization true`; see [Authorization](#authorization)); the switch `--authorization
-  false` restores the 6.x behaviour until 7.1. Custom roles and `grantRolesToUser` are not
-  implemented.
+  false` restores the 6.x behaviour until 7.1.
 
 ## When NOT to Use
 
@@ -1657,7 +1764,7 @@ db.watch().on('change', console.log);
 - Data that must survive a total cluster outage without loss - there is no write-ahead log; see
   the loss model under [Use Cases](#5-message-broker-for-short-lived-messages-production)
 - Datasets exceeding available RAM
-- Custom roles (`createRole`), `grantRolesToUser`/`revokeRolesFromUser` or server-side X.509 (built-in roles are enforced - see [Authorization](#authorization))
+- Server-side X.509 client certificates (SCRAM authentication and built-in/custom roles are supported - see [Authorization](#authorization))
 - MongoDB Atlas-specific features
 - GridFS, advanced full-text search/geospatial, sharding, or distributed transactions
 
@@ -1665,7 +1772,7 @@ db.watch().on('change', console.log);
 - **Durable system-of-record data**: real MongoDB with persistence
 - **Large datasets**: MongoDB with disk storage
 - **Cloud-managed**: MongoDB Atlas
-- **Custom roles, LDAP/X.509 and `grantRolesToUser`**: real MongoDB's full role-based access control
+- **LDAP/X.509 and MongoDB's full role-maintenance command set** (`grantPrivilegesToRole`, `dropAllRolesFromDatabase`, ...): real MongoDB
 
 Note that PoppyDB *does* support authentication, TLS, and replica-set failover (see above) -
 "avoid for production" is not a blanket rule. For ephemeral messaging and cache/session roles it

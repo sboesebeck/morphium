@@ -198,6 +198,11 @@ This works on 6.x beforehand, because 6.x already stores roles. A startup warnin
 without an effective role and points to this page; `getLog: "startupWarnings"` has the same list.
 The same matrix of commands and roles is documented in [PoppyDB § Authorization](../poppydb.md#authorization).
 
+7.0 also supports custom roles (`createRole`, `updateRole`, `dropRole`, `rolesInfo`,
+`grantRolesToUser`, `revokeRolesFromUser`) stored in `admin.system.roles`. Members on 6.x do **not**
+replicate `admin.system.roles`: create custom roles only after the whole replica set runs 7.0.
+`admin.system.roles` survives failovers, initial sync and dump/restore like the users.
+
 ## 14. Data and clients that are not trusted
 
 - **`objectMappingSettings().objectSerializationEnabled` is `false`** (6.x: `true`), and it applies to reading as well. 6.x stored an object that is neither `@Entity` nor `@Embedded` and has no custom mapper as a Java

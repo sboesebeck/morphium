@@ -84,7 +84,7 @@ Docker, kein Testcontainers, keine MongoDB-Installation.
 
 - Wire Protocol, Change Streams, Aggregation Pipeline, Indizes, Transaktionen
 - **Replica-Set-Emulation** mit echter Leader Election und automatischem Failover
-- **Rollen-Autorisierung** (7.0) — gespeicherte Rollen werden mit `--auth` durchgesetzt; pro Datenbank `readWrite` vergeben, `--authorization false` ist der vorübergehende Ausweg bis 7.1
+- **Rollen-Autorisierung** (7.0) — gespeicherte Rollen werden mit `--auth` durchgesetzt; pro Datenbank `readWrite` vergeben, eigene Rollen mit `createRole`/`grantRolesToUser`, `--authorization false` ist der vorübergehende Ausweg bis 7.1
 - **Deklaratives User-Provisioning** (6.3.0) via `--users-file` — idempotent, repliziert, versions-geschützt
 - **Snapshot-Persistenz** — periodische Dumps, automatisches Restore beim Start
 - **Messaging-Backend** — serverseitige Optimierungen speziell für Morphium Messaging
@@ -254,8 +254,8 @@ In 7.0 geht es um Schreibzugriffe, auf die man sich verlassen kann. **[Migrating
 ### InMemoryDriver und PoppyDB
 - Der InMemoryDriver ist an mehr Stellen so streng wie mongod. Ein Test, der mit einem falschen Update durchlief, kann jetzt fehlschlagen.
   Die Migrationsseite nennt die Fälle.
-- PoppyDB setzt die gespeicherten Nutzerrollen ab 7.0 mit `--auth` durch: Nutzer ohne Rollen haben keine Rechte,
-  `system.*` und der Nutzer-Store brauchen `root`, und `--authorization false` stellt das 6.x-Verhalten für eine
+- PoppyDB setzt die gespeicherten Nutzer- und eigenen Rollen ab 7.0 mit `--auth` durch: Nutzer ohne Rollen haben keine Rechte,
+  `system.*` und der Nutzer-/Rollen-Store brauchen `root`, und `--authorization false` stellt das 6.x-Verhalten für eine
   Version wieder her (mit Warnung). Bestehende Installationen folgen Punkt 13 der
   [Migrationsanleitung](docs/howtos/migration-v6-to-v7.md).
 - PoppyDB prüft die Prüfsumme der Wire-Nachrichten. Die Replikationsbremse gibt einen zurückgehaltenen Write standardmäßig nach 1 s frei, also

@@ -141,8 +141,9 @@ java -jar poppydb-cli.jar -p 27018 --auth --rootUser admin --rootPassword s3cr3t
   --ssl --sslKeystore server.jks --sslKeystorePassword changeit
 ```
 
-Note that PoppyDB enforces stored roles with `--auth` since 7.0 (see the PoppyDB authorization
-section), and `createRole` is not implemented. See the [PoppyDB documentation](poppydb.md#authentication-auth)
+Note that PoppyDB enforces built-in and custom roles with `--auth` since 7.0 (see the PoppyDB
+authorization section; custom roles use `createRole`, `updateRole`, `dropRole`, `rolesInfo`,
+`grantRolesToUser` and `revokeRolesFromUser`). See the [PoppyDB documentation](poppydb.md#authentication-auth)
 for details, client examples and limitations.
 
 ## MONGODB-X509 Certificate Authentication
@@ -331,9 +332,9 @@ db.createRole({
   roles: []
 })
 
-// Assign custom role to user
+// Assign custom role to user (PoppyDB 7.0 implements custom roles too)
 use myapp_prod
-db.grantRolesToUser("myapp_user", ["myAppRole"])
+db.grantRolesToUser("myapp_user", [{ role: "myAppRole", db: "admin" }])
 ```
 
 ## Data Protection
