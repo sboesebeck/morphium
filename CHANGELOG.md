@@ -296,6 +296,17 @@ context keep their own key handling.
 #### `AnnotationAndReflectionHelper`: the default constructor uses a thread safe `realClassCache`
 `getRealClass` writes that map on the first use of a class from any thread; it was a plain `HashMap`.
 
+#### Behaviour change: the write buffer count includes a flush in progress (MOR-176)
+`Morphium.getWriteBufferCount()`, `getBufferedWriterBufferCount()`, `writeBufferCount()` and the statistics value `WRITE_BUFFER_ENTRIES`
+dropped to 0 when the buffered writer STARTED a flush, because the queue leaves the buffer before it is written. A caller that waited for 0
+went on while the bulk was still on its way, the callbacks were running and the cache clear after the bulk was still to come; a result it
+cached in that gap was cleared a moment later (seen as a flaky `IdCacheTest`, where a flush took longer than the 1.5 s the test helper adds).
+The entries of a flush now count until the flush has finished, including callbacks and the cache clear, and also when the flush fails. 0
+means: nothing buffered and no flush in progress. Consequences: the count stays above 0 for the whole duration of a flush, so code that
+waits for 0 waits longer than before; and a write callback or storage listener of a buffered entity must not wait for 0 itself, because it
+runs inside the flush it would be waiting for (nothing in Morphium does). The cache of the type is also cleared before the success callbacks
+of a bulk run (and again at the end of the flush), so a success callback of a buffered write means "written and cache cleared".
+
 ### Deprecated
 
 #### `DriverSettings#setInMemoryStoresEncodedForm` / `#isInMemoryStoresEncodedForm`, `InMemoryDriver#setStoresEncodedForm` / `#isStoresEncodedForm` (#336, MOR-127)
