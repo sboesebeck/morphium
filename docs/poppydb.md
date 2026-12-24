@@ -185,6 +185,7 @@ max-bson-size = 16777216
 #dump-dir = /var/lib/poppydb/data
 #dump-interval = 300
 #replay-buffer = 256m
+#replay-buffer-events = 100000
 #event-queue-budget = 256m
 #cursor-queue-budget = 64m
 #cursor-queue-events = 10000
@@ -457,6 +458,7 @@ retains its full document - bulk writes of large documents otherwise pin gigabyt
 | Option | Default | Bounds |
 |---|---|---|
 | `--replay-buffer` | `256m` | the change-stream replay buffer backing replication resume |
+| `--replay-buffer-events` | `100000` | count bound of the replay buffer and event capacity of a replication watch cursor |
 | `--event-queue-budget` | `256m` | the secondary's queue of events waiting to be applied |
 
 `0` disables the byte bound and leaves only the count limit. They behave differently on
@@ -503,7 +505,8 @@ replay buffer frees nothing while a cursor still references the payload:
 | Option | Default | Bounds |
 |---|---|---|
 | `--cursor-queue-budget` | `64m` | one watch cursor's buffered, undelivered events |
-| `--cursor-queue-events` | `10000` | one watch cursor's queue, as an event count; a resume whose replay would not fit either bound is answered `ChangeStreamHistoryLost` (286) up front |
+| `--cursor-queue-events` | `10000` | one CLIENT watch cursor's queue, as an event count; a resume whose replay would not fit either bound is answered `ChangeStreamHistoryLost` (286) up front |
+| `--replay-buffer-events` | `100000` | one REPLICATION watch cursor's queue, as an event count (the same cap as the replay buffer); in the standard wiring it sets both the history limit and the replication cap, so a replication resume is refused up front only by the byte bound |
 | `--global-cursor-budget` | `0` (off) | the fleet total across ALL watch cursors |
 
 `0` disables the bound. On overflow a cursor is killed (the client sees it die and re-establishes
@@ -514,12 +517,26 @@ global budget kills the cursor that currently holds the most buffered bytes, not
 happened to receive the triggering event - the replication watch receives every event and is
 rarely the culprit, while a genuinely slow consumer is the largest holder. The per-cursor budget
 bounds a single slow consumer; the global budget bounds their sum, which the per-cursor bound alone
-cannot. A replication resume whose replay backlog would exceed either bound is answered
-ChangeStreamHistoryLost up front instead of being admitted and then killed mid-replay (see the
-resume-window discussion above). That comparison is deliberately conservative - a live consumer
+cannot. Replication watch cursors have a larger event count cap (`--replay-buffer-events`, default
+100000) than client cursors (`--cursor-queue-events`, default 10000), so one large insert command
+does not overflow a live replication cursor while the byte budget still bounds memory. A single
+command with more events than the cap still kills the cursor; because the same
+`--replay-buffer-events` value bounds the replay buffer, such a command also exceeds the replay
+buffer and leads to a full re-sync. A replication resume whose replay backlog would exceed either
+bound is answered ChangeStreamHistoryLost up front instead of being admitted and then killed
+mid-replay (see the resume-window discussion above). In the standard wiring `replay-buffer-events`
+sets both the history limit and the replication cap, so a replication resume is refused up front
+only by the byte bound, not by the event cap (a backlog beyond the event cap has already been
+evicted from the history). That comparison is deliberately conservative - a live consumer
 can drain while the replay runs, so a backlog that would in practice fit can still trigger a
 re-sync; the node is not electable while it syncs, which is the accepted price of never admitting
 a replay that would livelock instead.
+
+**Upgrade note:** the replication cursor cap no longer follows `--cursor-queue-events`. A deployment
+that raised `--cursor-queue-events` above `--replay-buffer-events` to protect replication, or
+lowered `--replay-buffer-events` below 10000, gets a smaller replication cap than before and should
+set `--replay-buffer-events`. With `--cursor-queue-budget = 0` a replication cursor can now hold ten
+times as many events (100000 instead of 10000 by default).
 
 ### Replication flow control
 
@@ -540,8 +557,12 @@ timeout.
 
 How it works: the signal is the queued bytes of the replication watch cursors (the aggregates a
 secondary registers with the `poppyReplicationWatch` marker), relative to `cursor-queue-budget`;
-the slowest secondary decides. Above high-water the gate closes: data writes (`insert`, `update`,
-`delete`, `findAndModify`, `bulkWrite`) are parked before they are applied, the connection stops
+the slowest secondary decides. Flow control measures bytes only, not the event count: with the
+default budgets (64m, high water 50 percent, 100000-event replication cap) an event below about
+335 bytes can still reach the count cap before the byte high-water mark, so a burst of very small
+events is bound by the count cap and the re-sync that follows a kill, not by the brake. Above
+high-water the gate closes: data writes (`insert`, `update`, `delete`, `findAndModify`,
+`bulkWrite`) are parked before they are applied, the connection stops
 reading from its socket, and the client's driver simply sees a slower write. Everything behind a
 parked write on the same connection waits with it, reads included, so read-after-write on one
 connection stays intact. Below low-water the gate opens and parked writes run in order. A write is

@@ -335,6 +335,7 @@ public class PoppyDB {
         // deliberate (availability over resumability).
         driver.setChangeStreamHistoryLimit(REPLICATION_REPLAY_BUFFER_EVENTS);
         driver.setChangeStreamHistoryByteBudget(REPLICATION_REPLAY_BUFFER_BYTES);
+        cursorManager.setReplicationCursorQueueSize(REPLICATION_REPLAY_BUFFER_EVENTS);
         this.roleLookup = new RoleLookup(driver, this::isSecondarySyncing);
     }
 
@@ -392,8 +393,10 @@ public class PoppyDB {
     }
 
     /**
-     * Count cap of one watch cursor's event queue ({@code cursor-queue-events}) - see
-     * WatchCursorManager.setMaxCursorQueueSize. Applies to cursors created from now on.
+     * Count cap of one client watch cursor's event queue ({@code cursor-queue-events}) - see
+     * WatchCursorManager.setMaxCursorQueueSize. Replication watch cursors use
+     * {@code replay-buffer-events} instead (see setReplayBufferEvents). Applies to cursors created
+     * from now on.
      */
     public void setCursorQueueEvents(int maxEvents) {
         cursorManager.setMaxCursorQueueSize(maxEvents);
@@ -433,14 +436,17 @@ public class PoppyDB {
 
     /**
      * Replay-buffer count bound (change-stream history events) - see
-     * InMemoryDriver.setChangeStreamHistoryLimit. Independent of the byte budget: the ring buffer
-     * evicts on overflow of either, so on a busy bus the count cap is the harder limit.
+     * InMemoryDriver.setChangeStreamHistoryLimit - and the event capacity of newly created
+     * replication cursor queues (MOR-181) - see
+     * WatchCursorManager.setReplicationCursorQueueSize. Independent of the byte budget: the ring
+     * buffer evicts on overflow of either, so on a busy bus the count cap is the harder limit.
      */
     public void setReplayBufferEvents(int events) {
         if (events < 1) {
             throw new IllegalArgumentException("replay-buffer-events must be >= 1, got: " + events);
         }
         driver.setChangeStreamHistoryLimit(events);
+        cursorManager.setReplicationCursorQueueSize(events);
     }
 
     /** Effective startup options snapshot backing getCmdLineOpts (#511). */
