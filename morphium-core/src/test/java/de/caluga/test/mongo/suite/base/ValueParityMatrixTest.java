@@ -142,11 +142,20 @@ public class ValueParityMatrixTest extends MultiDriverTestBase {
         public List<Color> ens;
         public List<BigDecimal> bds;
         public List<UUID> uuids;
+        public List<Short> shorts;
         public Map<String, Object> payload;
     }
 
-    /** one value type: the Java field, the value that is written, the path that is asked for (field plus suffix) and the value it is asked with. {@code match} builds a NEW object each time. */
-    private record Case(String name, String field, Supplier<Object> write, String suffix, Supplier<Object> match) {
+    /**
+     * one value type: the Java field, the value that is written, the path that is asked for (field plus suffix), the value it is asked with and the value the field is read back as.
+     * {@code match} builds a NEW object each time. {@code read} is {@code write} for every case but one: a {@code Short} in a {@code Map<String, Object>} is stored as an int32 and
+     * read as an {@code Integer}, because BSON has no short and the map declares no type (MOR-173, migration guide item 8). That is the documented answer, not a gap.
+     */
+    private record Case(String name, String field, Supplier<Object> write, String suffix, Supplier<Object> match, Supplier<Object> read) {
+        Case(String name, String field, Supplier<Object> write, String suffix, Supplier<Object> match) {
+            this(name, field, write, suffix, match, write);
+        }
+
         static Case of(String field, Supplier<Object> value) {
             return new Case(field, field, value, "", value);
         }
@@ -193,6 +202,9 @@ public class ValueParityMatrixTest extends MultiDriverTestBase {
         c.add(new Case("payload.e", "payload", () -> new LinkedHashMap<>(Map.of("e", Color.RED)), ".e", () -> Color.RED));
         c.add(new Case("payload.bd", "payload", () -> new LinkedHashMap<>(Map.of("bd", new BigDecimal("0.1"))), ".bd", () -> new BigDecimal("0.1")));
         c.add(new Case("payload.u", "payload", () -> new LinkedHashMap<>(Map.of("u", U)), ".u", () -> U));
+        // MOR-173: appended, so that the cells before keep their numbers
+        c.add(new Case("shorts[elem]", "shorts", () -> new ArrayList<>(List.of((short) 7)), "", () -> (short) 7));
+        c.add(new Case("payload.sh", "payload", () -> new LinkedHashMap<>(Map.of("sh", (short) 7)), ".sh", () -> (short) 7, () -> new LinkedHashMap<>(Map.of("sh", 7))));
         return c;
     }
 
@@ -403,7 +415,7 @@ public class ValueParityMatrixTest extends MultiDriverTestBase {
             }
 
             Object got = Probe.class.getField(c.field()).get(p);
-            return sameValue(got, c.write().get()) ? "same" : "DIFF:" + describe(got);
+            return sameValue(got, c.read().get()) ? "same" : "DIFF:" + describe(got);
         }));
         StringBuilder line = new StringBuilder();
         r.forEach((k, v) -> line.append(k).append('=').append(v).append(' '));
