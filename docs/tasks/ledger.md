@@ -4,7 +4,7 @@ As of 2026-10-15. Generated from `docs/tasks/ledger.yaml` with `python3 scripts/
 
 Sources: [reproduction](../research/reproduction-results.md), [jakarta-data](../research/jakarta-data-1.1.md), [other-clients](../research/other-clients.md)
 
-Status: open 58, blocked 2, done 133
+Status: open 57, blocked 2, done 134
 
 ## Overview
 
@@ -18,7 +18,6 @@ Status: open 58, blocked 2, done 133
 | MOR-161 | open | 2 | implementation | InMemoryDriver: a find by _id is a collection scan, and a one-sided range with sort and limit collects the whole index tail | M |  |  |
 | MOR-162 | open | 2 | verification | BsonEncoder: check the per-class cache of requireEncodable, the length of a MongoJSScript with scope, enum toString() against name() | S |  |  |
 | MOR-175 | open | 2 | clarification | Decide the remaining UNREVIEWED rows of the version differential: created >= 2, and the pushed Instant that eq does not find | S |  |  |
-| MOR-181 | open | 2 | defect | PoppyDB RS: a secondary that loses the resume window replays the bulk load so slowly that writes with w:all time out | M |  |  |
 | MOR-182 | open | 2 | defect | AggregationCountTest is flaky on the MongoDB replica set: the aggregation sees 489 of 1000 documents right after the insert returned | M |  |  |
 | MOR-192 | open | 2 | defect | Morphium.store(List, String, callback) hands the whole list to the writer of the first element | S |  |  |
 | MOR-196 | open | 2 | defect | InMemoryDriver: an index lookup ignores the collation, so a case-insensitive equality on an indexed String loses matches | M |  |  |
@@ -160,6 +159,7 @@ Status: open 58, blocked 2, done 133
 | MOR-176 | done | 2 | defect | IdCacheTest is flaky: the buffered writer clears the cache after the test has cached its query | S |  |  |
 | MOR-177 | done | 2 | defect | Buffered store() of an existing entity maps the fields by hand instead of through the object mapper | M |  |  |
 | MOR-179 | done | 2 | defect | InMemoryDriver: $pull with an operator condition removes nothing from a list of wrapped elements | S |  |  |
+| MOR-181 | done | 2 | defect | PoppyDB RS: a secondary that loses the resume window replays the bulk load so slowly that writes with w:all time out | M |  |  |
 | MOR-184 | done | 2 | defect | Buffered writer: @Version is written as a plain field and store(T) sets no auto values | M |  |  |
 | MOR-185 | done | 2 | defect | Buffered writer: isNew is decided on the default collection, and store(List) collapses equal entities | S |  |  |
 | MOR-188 | done | 2 | defect | Direct writer: store(List) calls the post store listeners with isNew true for every entity and twice for updated ones | M |  |  |
@@ -3106,9 +3106,11 @@ Source: morphium-core/src/main/java/de/caluga/morphium/objectmapping/JavaSeriali
 
 ### MOR-181 PoppyDB RS: a secondary that loses the resume window replays the bulk load so slowly that writes with w:all time out
 
-Status **open**, priority 2, type defect, effort M
+Status **done**, priority 2, type defect, effort M
 
 Flaky in the full run on db349ce3a, phase PoppyDB RS, pass 1: IteratorTest had 4 errors (iteratorByIdTest, iteratorRepeatTest, iteratorBoundaryTest, expectedBehaviorTest), each a WriteConcernNotSatisfiedException "waiting for replication timed out (code 64)" after the 10 s of @WriteSafety on UncachedObject; green in the retry. Root cause from the node logs (~/poppydb/logs, 2026-12-24 08:49:16 to 08:50:18): concurrentAccessTest of the same class loads 25000 documents into test_uc. Both secondaries log "replication cannot keep up" and "Primary signalled resume window lost at sequence 155729 - falling back to full re-sync (#2)" (the second resync within 6 s). After the full sync the change stream replays inserts that the sync already copied: every batch of 100 hits "Duplicate _id" (99 batches on rs2) and falls back to the per-document replay, which takes about 300 ms per batch; the node logs a slow query "stage=COLLSCAN, docsExamined=25000, filterShape={_id: ?}" there, so the lookup by _id on the secondary is a collection scan. The primary reports the secondaries 3000 to 7000 sequences behind for 52 s ("Write concern timeout: seq=195231, w=3 ... 127.0.0.1:17018 seq=188415"), and every write with w:3 of the following tests times out. Not a regression of the commits under test (they do not touch poppydb or the InMemoryDriver); the same pattern is in the logs of 2026-12-21 (62 duplicate batches on test_uc, 10 write concern timeouts). Three separate questions: why the flow control of the primary does not keep the secondaries inside the resume window under this load; why the replay after a full sync starts before the position the sync covered; why the per-document replay scans the collection for an _id. Seen again in the full run on d4a0a1b92 (2026-12-24, phase PoppyDB RS, pass 1): the same class, 5 errors (iteratorByIdTest, iteratorRepeatTest, iteratorBoundaryTest, expectedBehaviorTest, iterableTest), each code 64 after 10 s; green in the retry.
+
+Evidence: Full run on b380864ec: InMem 494, MongoDB RS 369, MongoDB single 369, PoppyDB RS 365, PoppyDB single 365, extensions 139/139, 0 flaky, 0 broken. Node logs of the 3 node PoppyDB replica set during that run: 0 replication cursor kills (exceeded max buffer size), the only 2 resume window lost lines belong to the deliberate failover test, 13 duplicate batches (12 on the lease collection, 1 failover). Acceptance: IteratorTest 5 times against the PoppyDB replica set, 15 tests each, 0 failures, 0 WriteConcernNotSatisfied, 0 resync or duplicate lines in the node logs. Scope: InMemoryDriver uses the _id index for plain top level id lookups, replication cursors get their own queue capacity (default 100000). Limits: ReplicationBulkInsertResyncE2ETest is red on the old code only with 1 worker thread; why node replay was slow is not explained (100 upserts on 25000 docs take 5 to 6 ms locally) and moved to MOR-194; flow control by count is MOR-195.
 
 Acceptance:
 
@@ -3118,6 +3120,8 @@ Acceptance:
 - IteratorTest is green 5 times in a row against the PoppyDB replica set with the other slots of the run under load
 
 Source: poppydb/src/main/java/de/caluga/poppydb/ReplicationManager.java, poppydb/src/main/java/de/caluga/poppydb/ReplicationCoordinator.java, morphium-core/src/test/java/de/caluga/test/mongo/suite/base/IteratorTest.java
+
+Commits: 1b814489f, 27502e79c, 4c0e4c46e
 
 ### MOR-182 AggregationCountTest is flaky on the MongoDB replica set: the aggregation sees 489 of 1000 documents right after the insert returned
 
