@@ -317,20 +317,19 @@ jdql	WHERE id = 'j5' OR created = :p AND id <> 'j2' [String:2020-09-13T12:26:40Z
 data-write	findOneAndUpdate.push.instants[elem]	written	refused	MOR-129, migration guide item 1: findOneAndUpdate(Map) raises for a command the server refuses ($push onto null); 6.3.17 logged it and returned null
 data-read-typed	store.short	refused:RuntimeException	Short:7	MOR-150 (CHANGELOG): a primitive short field reads the blob of 6.x; 6.3.17 could not read its own document
 data-read-typed	store.char	refused:RuntimeException	Character:65	MOR-078 (7343fafec), migration guide item 8: a char field is read back; 6.3.17 could not read its own document
-data-read-typed	store.shorts[elem]	List[Short:7]	refused:IllegalArgumentException	UNREVIEWED
-data-read-typed	store.payload.sh	Short:7	refused:IllegalArgumentException	UNREVIEWED
 data-read-typed	findOneAndUpdate.pushToEmpty.instants[elem]	List[Map{nanos=Integer:123000000, seconds=Long:1600000000, type=String:instant}]	List[Instant:2020-09-13T12:26:40.123Z]	MOR-134 (1c7e123de, 67af5efc5): a list element without class_name is read through the mapper of the declared element type
 data-read-eq	store.char	refused:RuntimeException	found	MOR-078 (7343fafec), migration guide item 8: a char field is read back; 6.3.17 could not read its own document
 data-stored	store.sh	Map{_b64data=String:rO0ABXNyAA9qYXZhLmxhbmcuU2hvcnRoTTcTNGDaUgIAAVMABXZhbHVleHIAEGphdmEubGFuZy5O  dW1iZXKGrJUdC5TgiwIAAHhwAAc=}	Integer:7	MOR-084 (55a26d2fb), migration guide item 8 (MOR-130): a short is stored as a number, 6.x wrote a blob
 data-stored	store.short	Map{_b64data=String:rO0ABXNyAA9qYXZhLmxhbmcuU2hvcnRoTTcTNGDaUgIAAVMABXZhbHVleHIAEGphdmEubGFuZy5O  dW1iZXKGrJUdC5TgiwIAAHhwAAc=}	Integer:7	MOR-084 (55a26d2fb), migration guide item 8 (MOR-130): a short is stored as a number, 6.x wrote a blob
-data-stored	store.shorts[elem]	List[Map{_b64data=String:rO0ABXNyAA9qYXZhLmxhbmcuU2hvcnRoTTcTNGDaUgIAAVMABXZhbHVleHIAEGphdmEubGFuZy5O  dW1iZXKGrJUdC5TgiwIAAHhwAAc=}]	List[Map{value=Integer:7}]	UNREVIEWED
-data-stored	store.payload.sh	Map{sh=Map{_b64data=String:rO0ABXNyAA9qYXZhLmxhbmcuU2hvcnRoTTcTNGDaUgIAAVMABXZhbHVleHIAEGphdmEubGFuZy5O  dW1iZXKGrJUdC5TgiwIAAHhwAAc=}}	Map{sh=Map{value=Integer:7}}	UNREVIEWED
+data-stored	store.shorts[elem]	List[Map{_b64data=String:rO0ABXNyAA9qYXZhLmxhbmcuU2hvcnRoTTcTNGDaUgIAAVMABXZhbHVleHIAEGphdmEubGFuZy5O  dW1iZXKGrJUdC5TgiwIAAHhwAAc=}]	List[Integer:7]	MOR-173 (9dbe85911), migration guide item 8: a Short in a list is stored as a number like a Short field, 6.x wrote a blob
+data-stored	store.payload.sh	Map{sh=Map{_b64data=String:rO0ABXNyAA9qYXZhLmxhbmcuU2hvcnRoTTcTNGDaUgIAAVMABXZhbHVleHIAEGphdmEubGFuZy5O  dW1iZXKGrJUdC5TgiwIAAHhwAAc=}}	Map{sh=Integer:7}	MOR-173 (9dbe85911), migration guide item 8: a Short in a Map<String, Object> is stored as a number, 6.x wrote a blob
 data-stored	findOneAndUpdate.bd	BigDecimal:0.1	Double:0.1	migration guide item 9 (MOR-130, MOR-122): every update path writes a BigDecimal as a double like store(); findOneAndUpdate(Map) of 6.3.17 wrote a Decimal128
 data-stored	findOneAndUpdate.pushToEmpty.instants[elem]	List[Map{nanos=Integer:123000000, seconds=Long:1600000000, type=String:instant}]	List[Map{class_name=String:java.time.Instant, nanos=Integer:123000000, seconds=Long:1600000000, type=String:instant}]	UNREVIEWED
-data-own-typed	store.shorts[elem]	refused:IllegalArgumentException	List[Short:7]	UNREVIEWED
-data-own-typed	store.payload.sh	refused:IllegalArgumentException	Map{value=Integer:7}	UNREVIEWED
+data-own-typed	store.payload.sh	Short:7	Integer:7	MOR-173 (9dbe85911), migration guide item 8: without a declared type the number is read as an Integer (BSON has no short); 6.x read its blob as a Short
 data-own-typed	findOneAndUpdate.bd	BigDecimal:0.1	BigDecimal:0.1000000000000000055511151231257827021181583404541015625	migration guide item 9 (MOR-130): a Decimal128 keeps its digits, the double that 7.x writes does not
 data-own-eq	store.sh	not found	found	migration guide item 8 (MOR-130): a filter does not find the short blob of 6.x, store the documents again
 data-own-eq	store.short	not found	found	migration guide item 8 (MOR-130): a filter does not find the short blob of 6.x, store the documents again
+data-own-eq	store.shorts[elem]	not found	found	MOR-173 (9dbe85911), migration guide item 8: f(...).eq finds the number in a list; it does not find the short blob of 6.x, store the documents again or run SerializedBlobs
+data-own-eq	store.payload.sh	not found	found	MOR-173 (9dbe85911), migration guide item 8: f(...).eq finds the number in a map; it does not find the short blob of 6.x, store the documents again or run SerializedBlobs
 data-own-eq	findOneAndUpdate.bd	not found	found	migration guide item 9 (MOR-130): f(...).eq does not find a document written as a Decimal128, store the documents again
 data-own-eq	findOneAndUpdate.pushToEmpty.instants[elem]	found	not found	UNREVIEWED
