@@ -563,6 +563,48 @@ public class DirectStoreListListenerTest extends MultiDriverTestBase {
         }
     }
 
+    // review of MOR-188: a class with more entities than cursorBatchSize is written in chunks; the entities of an accepted chunk keep their call
+    @ParameterizedTest
+    @MethodSource("getMorphiumInstances")
+    public void mor188_aRejectedSecondChunkKeepsThePostStoreOfTheFirstChunk(Morphium m) throws Exception {
+        try (m) {
+            prepare(m);
+            List<UniquePlain> all = new ArrayList<>();
+
+            for (int i = 0; i < 5; i++) {
+                all.add(new UniquePlain("u" + i, "c" + i));
+            }
+
+            insertAll(m, new ArrayList<>(all));
+            all.get(0).code = "c0b";
+            all.get(1).code = "c1b";
+            all.get(2).code = "c2b";
+            all.get(3).code = "c4"; // the code of u4, which is not in the list
+            Recorder rec = new Recorder();
+            m.addListener(rec);
+            int batchSize = m.getConfig().getCursorBatchSize();
+            m.getConfig().setCursorBatchSize(2); // read by the writer for every store: chunks [u0, u1] and [u2, u3]
+
+            try {
+                MorphiumDriverException e = assertThrows(MorphiumDriverException.class, () -> storeAll(m, new ArrayList<>(all.subList(0, 4)), null));
+                assertTrue(e.isDuplicateKey(), String.valueOf(e));
+                m.getConfig().setCursorBatchSize(batchSize);
+
+                assertEquals("c0b", rawById(m, UNIQUE_COLL, "u0").get("code"), "first chunk written");
+                assertEquals("c1b", rawById(m, UNIQUE_COLL, "u1").get("code"), "first chunk written");
+                assertEquals("c3", rawById(m, UNIQUE_COLL, "u3").get("code"), "the rejected update changed nothing");
+                assertEquals(EXISTING, rec.of(all.get(0)), "first entity of the accepted chunk");
+                assertEquals(EXISTING, rec.of(all.get(1)), "second entity of the accepted chunk");
+                assertEquals(List.of("pre isNew=false"), rec.of(all.get(2)), "no entity of the rejected chunk has a post store call");
+                assertEquals(List.of("pre isNew=false"), rec.of(all.get(3)), "the rejected entity has no post store call");
+                assertEquals(List.of(), rec.mapArguments(), "no listener argument is a Map");
+            } finally {
+                m.getConfig().setCursorBatchSize(batchSize);
+                m.removeListener(rec);
+            }
+        }
+    }
+
     // row 7
     @ParameterizedTest
     @MethodSource("getMorphiumInstances")

@@ -789,13 +789,16 @@ In 6.x the direct writer called the post store listeners of `store(List)` from t
 A listener that is typed to an entity class and overrides `postStore(Morphium, MyEntity, boolean)` could not take the `Map`: the call failed with a
 `ClassCastException`, for the store of an existing entity of any class, and the caller of `store()` got that exception after the document was written.
 
-In 7 an entity gets one call, when its write succeeded: a versioned update right after its update, the other entities of a class after the bulk update or the insert
-of that class was not rejected. An entity whose write failed or was not reached gets none. The reply of a rejected bulk is not read per document: no entity of that
-bulk gets a call, although the documents before the rejected one may be applied.
+In 7 an entity gets one call, when its write succeeded: a versioned update right after its update, the existing entities of a class after each update
+command that was not rejected, the new entities of a class after their insert was not rejected. A class with more existing entities than `cursorBatchSize` is written
+in several update commands with one reply each: the entities of an accepted command keep their call when a later one is rejected. The insert of a class is one
+command. An entity whose write failed or was not reached gets none. The reply of a rejected command is not read per document: no entity of that command gets a
+call, although the documents before the rejected one may be applied.
 
-**The callback** of `store(list, callback)`: `onOperationSucceeded` is called once, after all writes and all post store calls. In 6.x new entities got their post
-store call after the callback and updated ones before it. A listener that throws now leads to `onOperationError` alone; in 6.x it could be `onOperationSucceeded`
-followed by `onOperationError`.
+**The callback** of `store(list, callback)`: `onOperationSucceeded` is called once, after all writes and all post store calls. In 6.x the callback ran
+between the calls of the table above: a new entity got its call after the callback; an existing entity without `@Version` got the `Map` call before the callback and
+the call with the entity after it; a versioned update got the call with `isNew == false` before and the one with `isNew == true` after it. A listener that throws
+now leads to `onOperationError` alone; in 6.x one that threw in a call after the callback led to `onOperationSucceeded` followed by `onOperationError`.
 
 **`insert(List)`** on the direct writer: two instances that are equal by `equals`/`hashCode` are two entries of the map the listeners get
 (`preStore(morphium, Map)`, `postStore(morphium, Map)`), in list order. In 6.x they were one entry, and the second instance got no call.

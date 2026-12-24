@@ -513,10 +513,12 @@ public class MorphiumWriterImpl implements MorphiumWriter, ShutdownListener {
      *
      * <p><strong>Post store calls (MOR-188):</strong> an entity gets one post store call (listeners and
      * {@code @PostStore}) when its write is known to have succeeded, with the entity and with the isNew of
-     * its pre store call: a versioned update right after its update, the other entities of a class after
-     * the bulk update or the insert of that class returned without a rejection. An entity whose write
-     * failed or was not reached gets none. The reply of a rejected bulk is not read per document, so no
-     * entity of that bulk gets a call, although the documents before the rejected one may be applied.
+     * its pre store call: a versioned update right after its update, the existing entities of a class after
+     * each update command that was not rejected (a class with more entities than the cursor batch size is
+     * written in several commands, one reply each), the new entities of a class after their insert, which
+     * is one command, returned without a rejection. An entity whose write failed or was not reached gets
+     * none. The reply of a rejected command is not read per document, so no entity of that command gets a
+     * call, although the documents before the rejected one may be applied.
      * {@code callback.onOperationSucceeded} is called once, after all writes and all post store calls.</p>
      *
      * @param lst      the entities to store
@@ -680,11 +682,14 @@ public class MorphiumWriterImpl implements MorphiumWriter, ShutdownListener {
                             lst.addAll(es.getValue());
                             MongoConnection con = null;
                             StoreMongoCommand settings = null;
+                            List<Object> chunkEntities = toUpdateEntities.getOrDefault(c, List.of()); // same order as the documents
+                            int offset = 0; // position of the first document of the current chunk in chunkEntities
 
                             try {
                                 con = morphium.getDriver().getPrimaryConnection(wc);
                                 while (!lst.isEmpty()) {
                                     settings = new StoreMongoCommand(con).setRaiseOnWriteErrors(false).setDb(morphium.getConfig().connectionSettings().getDatabase()).setColl(coll);
+                                    int remaining = lst.size();
 
                                     if (lst.size() > morphium.getConfig().getCursorBatchSize()) {
                                         settings.setDocuments(lst.subList(0, morphium.getConfig().getCursorBatchSize()));
@@ -713,12 +718,23 @@ public class MorphiumWriterImpl implements MorphiumWriter, ShutdownListener {
 
                                         throw rejected;
                                     }
+
+                                    var cache = morphium.getCache();
+                                    if (cache != null) {
+                                        cache.clearCacheIfNecessary(c);
+                                    }
+
+                                    // MOR-188: this chunk was not rejected, its entities are written and keep their call when a later chunk fails;
+                                    // the entity, not the serialized map, and not as new
+                                    int chunkSize = remaining - lst.size();
+
+                                    for (int i = offset; i < offset + chunkSize && i < chunkEntities.size(); i++) {
+                                        morphium.firePostStore(chunkEntities.get(i), false);
+                                    }
+
+                                    offset += chunkSize;
                                 }
 
-                                var cache = morphium.getCache();
-                                if (cache != null) {
-                                    cache.clearCacheIfNecessary(c);
-                                }
                                 long dur = System.currentTimeMillis() - start;
                                 // bulk insert
                                 // morphium.fireProfilingWriteEvent(
@@ -728,8 +744,6 @@ public class MorphiumWriterImpl implements MorphiumWriter, ShutdownListener {
                                 // true,
                                 // WriteAccessType.BULK_INSERT);
                                 // null because key changed => mongo _id
-                                // MOR-188: the bulk of this class was not rejected; the entity, not the serialized map, and not as new
-                                toUpdateEntities.getOrDefault(c, List.of()).forEach(entity -> morphium.firePostStore(entity, false));
                             } finally {
                                 if (settings != null) {
                                     settings.releaseConnection();
