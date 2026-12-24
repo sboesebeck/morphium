@@ -28,6 +28,7 @@ import org.bson.types.ObjectId;
 import java.lang.reflect.Field;
 import java.util.*;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.stream.Stream;
 
 /**
@@ -46,6 +47,10 @@ public class BufferedMorphiumWriterImpl implements MorphiumWriter, ShutdownListe
     private final Map < Class<?>, List<WriteBufferEntry>> opLog = new ConcurrentHashMap<>(); // synced
     private final List<UnresolvedWrite> unresolvedWrites = Collections.synchronizedList(new ArrayList<>());
     private final Map < Class<?>, Long> lastRun = new ConcurrentHashMap<>();
+    // Entries that were taken out of opLog and are being flushed right now: the bulk is on its way,
+    // callbacks are running or the cache clear after the bulk is still pending. Counted in
+    // writeBufferCount() so that "count == 0" means "nothing buffered and no flush in progress".
+    private final AtomicInteger inFlight = new AtomicInteger();
     private Morphium morphium;
     private MorphiumWriter directWriter;
     private Thread housekeeping;
@@ -186,6 +191,9 @@ public class BufferedMorphiumWriterImpl implements MorphiumWriter, ShutdownListe
             if (!failedContexts.contains(context)) {
                 try {
                     checkBulkResult(context.execute());
+                    // Clear before the callbacks run, so that a success callback means "written and
+                    // cache cleared". The loop below clears again; it also covers the failed entries.
+                    clearCacheAfterBulk(entries);
                     for (WriteBufferEntry entry : entries) {
                         reportSuccess(entry);
                     }
@@ -208,6 +216,54 @@ public class BufferedMorphiumWriterImpl implements MorphiumWriter, ShutdownListe
             }
 
             q.remove(entry);
+        }
+    }
+
+    private void clearCacheAfterBulk(List<WriteBufferEntry> entries) {
+        if (morphium.getCache() == null) {
+            return;
+        }
+
+        Set<Class<?>> cleared = new HashSet<>();
+
+        for (WriteBufferEntry entry : entries) {
+            if (cleared.add(entry.getEntityType())) {
+                try {
+                    morphium.clearCacheforClassIfNecessary(entry.getEntityType());
+                } catch (RuntimeException e) {
+                    logger.warn("Could not clear cache after buffered bulk execution", e);
+                }
+            }
+        }
+    }
+
+    /**
+     * Takes the queue of the given type out of opLog and flushes it. The entries are added to the
+     * in-flight counter before they leave opLog and stay there until the flush has finished,
+     * including callbacks and cache clear, and also when the flush throws.
+     */
+    private void detachAndFlush(Class<?> type) {
+        List<WriteBufferEntry> queue;
+        int detached;
+        synchronized (opLog) {
+            queue = opLog.get(type);
+
+            if (queue == null) {
+                return;
+            }
+
+            detached = queue.size();
+            // order matters: writeBufferCount() reads opLog first and the counter second, without
+            // the lock. Counting before the remove means it can see the entries twice for a moment,
+            // but never not at all.
+            inFlight.addAndGet(detached);
+            opLog.remove(type);
+        }
+
+        try {
+            flushQueueToMongo(queue);
+        } finally {
+            inFlight.addAndGet(-detached);
         }
     }
 
@@ -978,12 +1034,7 @@ public class BufferedMorphiumWriterImpl implements MorphiumWriter, ShutdownListe
 
                 private void runIt(Class<?> clz) {
                     lastRun.put(clz, System.currentTimeMillis());
-                    List<WriteBufferEntry> localQueue;
-                    synchronized (opLog) {
-                        localQueue = opLog.remove(clz);
-                    }
-                    flushQueueToMongo(localQueue);
-
+                    detachAndFlush(clz);
                 }
             };
             housekeeping.setDaemon(true);
@@ -1299,7 +1350,8 @@ public class BufferedMorphiumWriterImpl implements MorphiumWriter, ShutdownListe
         }
 
         //        }
-        return cnt;
+        // opLog first, the in-flight counter second - see detachAndFlush
+        return cnt + inFlight.get();
     }
 
     @Override
@@ -1318,31 +1370,13 @@ public class BufferedMorphiumWriterImpl implements MorphiumWriter, ShutdownListe
             // only one will receive the list — the other gets null and skips.
             // This prevents both threads from processing the same entries and causing
             // duplicate-key errors on insert.
-            List<WriteBufferEntry> queue;
-            synchronized (opLog) {
-                queue = opLog.remove(clz);
-            }
-            if (queue == null || queue.isEmpty()) {
-                continue;
-            }
-
-            flushQueueToMongo(queue);
-
+            detachAndFlush(clz);
         }
     }
 
     @Override
     public void flush(Class type) {
-        List<WriteBufferEntry> queue;
-        synchronized (opLog) {
-            queue = opLog.remove(type);
-        }
-        if (queue == null || queue.isEmpty()) {
-            return;
-        }
-
-        flushQueueToMongo(queue);
-
+        detachAndFlush(type);
     }
 
     @Override

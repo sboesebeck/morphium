@@ -4,7 +4,7 @@ As of 2026-10-15. Generated from `docs/tasks/ledger.yaml` with `python3 scripts/
 
 Sources: [reproduction](../research/reproduction-results.md), [jakarta-data](../research/jakarta-data-1.1.md), [other-clients](../research/other-clients.md)
 
-Status: open 47, blocked 2, done 124
+Status: open 51, blocked 2, done 126
 
 ## Overview
 
@@ -17,9 +17,11 @@ Status: open 47, blocked 2, done 124
 | MOR-160 | open | 2 | defect | Mappers: a cast to Long fails for an int32, wildcard element types, an ObjectId field cannot be stored | M |  |  |
 | MOR-161 | open | 2 | implementation | InMemoryDriver: a find by _id is a collection scan, and a one-sided range with sort and limit collects the whole index tail | M |  |  |
 | MOR-162 | open | 2 | verification | BsonEncoder: check the per-class cache of requireEncodable, the length of a MongoJSScript with scope, enum toString() against name() | S |  |  |
-| MOR-173 | open | 2 | defect | A Short in a List or in a Map<String, Object> is stored as {value: 7}, and the form 6.x wrote is refused on read | M |  |  |
 | MOR-175 | open | 2 | clarification | Decide the remaining UNREVIEWED rows of the version differential: created >= 2, and the pushed Instant that eq does not find | S |  |  |
-| MOR-176 | open | 2 | defect | IdCacheTest is flaky: the buffered writer clears the cache after the test has cached its query | S |  |  |
+| MOR-177 | open | 2 | defect | Buffered store() of an existing entity maps the fields by hand instead of through the object mapper | M |  |  |
+| MOR-179 | open | 2 | defect | InMemoryDriver: $pull with an operator condition removes nothing from a list of wrapped elements | S |  |  |
+| MOR-181 | open | 2 | defect | PoppyDB RS: a secondary that loses the resume window replays the bulk load so slowly that writes with w:all time out | M |  |  |
+| MOR-182 | open | 2 | defect | AggregationCountTest is flaky on the MongoDB replica set: the aggregation sees 489 of 1000 documents right after the insert returned | M |  |  |
 | MOR-015 | blocked | 3 | implementation | Option D: opt-in INHERIT mode for @Embedded translateCamelCase | L |  | MOR-001, MOR-014 |
 | MOR-020 | blocked | 3 | implementation | Jakarta Data 1.1: @Is, constraints, @First and attribute-only Restriction | L |  | MOR-019, MOR-023 |
 | MOR-103 | open | 3 | defect | Writer path: guard the numeric operators on an @Encrypted field | S |  |  |
@@ -59,6 +61,8 @@ Status: open 47, blocked 2, done 124
 | MOR-171 | open | 3 | defect | JDQL: an enum constant as a literal for a List<Enum> field is refused (bare) or finds nothing (qualified) | S |  |  |
 | MOR-172 | open | 3 | defect | Jakarta Data: a derived method that names a path into an embedded object or a map returns nothing, without an error | M |  |  |
 | MOR-174 | open | 3 | defect | JDQL: the boolean literal true is refused in IN, BETWEEN and LIKE | S |  |  |
+| MOR-178 | open | 3 | defect | @Encrypted: a Short field cannot be read back, a List<Short> comes back as raw JSON values | S |  |  |
+| MOR-180 | open | 3 | defect | JavaSerialization.read sets no array or size limits: a blob can declare a huge primitive array | S |  |  |
 | MOR-001 | done | 1 | analysis | Decide the serialisation approach for update operator maps (options A to E) | S |  |  |
 | MOR-002 | done | 1 | defect | Option B: marshal every operator map in Query.findOneAndUpdate | M |  | MOR-001 |
 | MOR-003 | done | 1 | defect | findOneAndUpdate with a compound filter and upsert collides on _id (code 66) | S |  |  |
@@ -144,6 +148,8 @@ Status: open 47, blocked 2, done 124
 | MOR-140 | done | 2 | clarification | Decide: is a BigDecimal stored as a double the contract of 7.0, or a defect (blocks MOR-122) | S |  |  |
 | MOR-141 | done | 2 | clarification | Decide: may the InMemoryDriver change what it stores inside 7.x (blocks MOR-127) | S |  |  |
 | MOR-151 | done | 2 | defect | InMemoryDriver: a sort over a sub-document and a number raises a ClassCastException | S |  |  |
+| MOR-173 | done | 2 | defect | A Short in a List or in a Map<String, Object> is stored as {value: 7}, and the form 6.x wrote is refused on read | M |  |  |
+| MOR-176 | done | 2 | defect | IdCacheTest is flaky: the buffered writer clears the cache after the test has cached its query | S |  |  |
 | MOR-011 | done | 3 | implementation | Typed lease / try-acquire primitive | M |  | MOR-010 |
 | MOR-012 | done | 3 | implementation | Builder accepts type-safe field references | M |  | MOR-006 |
 | MOR-013 | done | 3 | implementation | findOneAndUpdate(Map) accepts a plain field map (auto $set) | S |  | MOR-002 |
@@ -2964,9 +2970,11 @@ Source: morphium-jakarta-data/src/main/java/de/caluga/morphium/data/QueryMethodB
 
 ### MOR-173 A Short in a List or in a Map<String, Object> is stored as {value: 7}, and the form 6.x wrote is refused on read
 
-Status **open**, priority 2, type defect, effort M
+Status **done**, priority 2, type defect, effort M
 
 Found by the version differential (MOR-135) against v6.3.17 on mongod. MOR-084 made a Short field an int32, but not an element: store() of a List<Short> writes [{value: 7}] and of a Short in a Map<String, Object> writes {sh: {value: 7}}; 6.3.17 wrote the _b64data blob of Java serialization for both. (1) The candidate refuses a document 6.3.17 wrote with an IllegalArgumentException for both shapes; 6.3.17 read them. (2) The candidate reads its own List<Short> back, but its own Short in a Map<String, Object> comes back as Map{value=7}. The migration guide (item 8) speaks of fields only. Rows data-read-typed, data-stored and data-own-typed of store.shorts[elem] and store.payload.sh in scripts/compat/accepted-differences.tsv are UNREVIEWED because of this.
+
+Evidence: Agent: ShortCollectionsTest red on the base (15 failures and 2 errors of 27), after the fix and the review follow-up 78 tests green on the InMemoryDriver and on MongoDB (ShortCollectionsTest 30, UntrustedDocumentTest, value matrix with shorts[elem] and payload.sh); version-differential.sh v6.3.17 exits 0 with the Short differences decided in accepted-differences.tsv. Own rerun of the wide mapper set against mongod 9.0.4: 377 tests, 0 failures, 4 skipped. Full run on db349ce3a: all five phases passed, extensions 139/139. Not fixed here and tracked: buffered store of an existing entity (MOR-177), @Encrypted Short (MOR-178), array limits with Java serialization on (MOR-180).
 
 Acceptance:
 
@@ -2975,6 +2983,8 @@ Acceptance:
 - The UNREVIEWED rows of store.shorts[elem] and store.payload.sh in accepted-differences.tsv have a reason or are gone
 
 Source: morphium-core/src/main/java/de/caluga/morphium/ObjectMapperImpl.java, morphium-core/src/test/java/de/caluga/test/compat/VersionDifferentialDataTest.java, scripts/compat/accepted-differences.tsv
+
+Commits: 9dbe85911, e6eae18c9, dae696a92
 
 ### MOR-174 JDQL: the boolean literal true is refused in IN, BETWEEN and LIKE
 
@@ -3004,9 +3014,11 @@ Source: scripts/compat/accepted-differences.tsv, scripts/compat/version-differen
 
 ### MOR-176 IdCacheTest is flaky: the buffered writer clears the cache after the test has cached its query
 
-Status **open**, priority 2, type defect, effort S
+Status **done**, priority 2, type defect, effort S
 
 Flaky in the full run on 2e76f842b, phase MongoDB single, pass 1: IdCacheTest.idTest:74 "Object differ?" (findById returned another instance than the cached query result); green in the retry and in the four other phases. Root cause from the code and the pass-1 log, not reproduced on purpose yet: CachedObject is @WriteBuffer and @Cache. BufferedMorphiumWriterImpl executes the bulk and clears the cache of the type afterwards (the loop over localQueue behind context.execute()). The test waits until countAll() is 99, which is true as soon as the last bulk is executed, and queries at once; the pass-1 log shows the buffer being flushed entry by entry while the test polls (count 92 to 98 in 13 ms steps). The clear of the last flush then arrives after q.asList() has filled the cache, and findById 1.1 s later reads a new instance. For the product the order is the harmless one (a reader loses a cache entry, it never keeps a stale one); the test has no signal for "the writer is done including its cache clear". The merge that showed it (wave 4) changed test code and scripts only. Pass-1 report: /tmp/claude-pass1-w4/mongodb_single on gandalf.
+
+Evidence: Agent: reproduced 5 of 5 red with a 900 ms delay in the flush (IdCacheTest.idTest Object differ), 20 of 20 green with the fix, with and without the delay; BufferedWriterInFlightCountTest (5 tests) green; 399 tests green on the InMemoryDriver and on MongoDB. Full run on db349ce3a: InMem 487/487, MongoDB RS 363/363, MongoDB single 363/363, PoppyDB RS 359/359, PoppyDB single 359/359, extensions 139/139; IdCacheTest not retried in any phase. Two other classes were flaky in that run and are tracked as MOR-181 and MOR-182.
 
 Acceptance:
 
@@ -3015,4 +3027,87 @@ Acceptance:
 - IdCacheTest is green 20 times in a row against a standalone MongoDB with the reproduction switched on
 
 Source: morphium-core/src/test/java/de/caluga/test/mongo/suite/base/IdCacheTest.java, morphium-core/src/main/java/de/caluga/morphium/writer/BufferedMorphiumWriterImpl.java
+
+Commits: bf97c8e93
+
+### MOR-177 Buffered store() of an existing entity maps the fields by hand instead of through the object mapper
+
+Status **open**, priority 2, type defect, effort M
+
+BufferedMorphiumWriterImpl.store(T, String, AsyncOperationCallback) builds the $set of an entity that is not new field by field (the loop over getFields and handleList), not with the object mapper. Seen while implementing and reviewing MOR-173: (1) a Map field ends in mapper.serialize(map) and raises IllegalArgumentException "Object is no entity: LinkedHashMap" on mongod; the write is retained as unresolved and never arrives (the same test passed on the InMemoryDriver, which bypasses the buffered writer). (2) handleList writes a MorphiumId element as {"morphium id": text} and every other element through serialize(), so a Short element is {value: n} here although MOR-173 made it a number everywhere else, and enum, java.time and custom-mapped elements follow none of the mapper rules. (3) A field of a type outside java.lang (a custom-mapped scalar, an embedded object) goes through serialize() as well. ShortCollectionsTest.theBufferedWriterWritesAnInt32 covers only the insert of a new entity.
+
+Acceptance:
+
+- The buffered store of an existing entity writes for every field what the direct writer writes for the same entity: compared document by document for an entity with scalar, Map, List, Set, array, enum, java.time, MorphiumId, Short and embedded fields, on a real MongoDB
+- The hand-written field loop and handleList are gone or delegate to the object mapper
+- A test stores an existing @WriteBuffer entity with a Map field and with a List<Short> field against MongoDB and reads both back
+
+Source: morphium-core/src/main/java/de/caluga/morphium/writer/BufferedMorphiumWriterImpl.java, morphium-core/src/test/java/de/caluga/test/mongo/suite/base/ShortCollectionsTest.java
+
+### MOR-178 @Encrypted: a Short field cannot be read back, a List<Short> comes back as raw JSON values
+
+Status **open**, priority 3, type defect, effort S
+
+Seen while implementing MOR-173, present before it. An @Encrypted Short field is written as the JSON of the mapper wrapper and cannot be read ("custom mapper could not unmarshall value"). An @Encrypted List<Short> is read back as the raw JSON values (Strings of the wrapper before MOR-173, Longs after it), not as Shorts. Probably every custom-mapped type behaves like this in an encrypted field; check before fixing one type.
+
+Acceptance:
+
+- An @Encrypted field of Short, List<Short> and of one other custom-mapped type (BigDecimal or Instant) is read back equal to what was stored, on both drivers
+- Documents written before the fix are still read, or the migration guide says what to do
+
+Source: morphium-core/src/main/java/de/caluga/morphium/ObjectMapperImpl.java
+
+### MOR-179 InMemoryDriver: $pull with an operator condition removes nothing from a list of wrapped elements
+
+Status **open**, priority 2, type defect, effort S
+
+For a list whose elements are stored as the wrapper {value: scalar} (every scalar custom-mapped type in a container, MOR-125), the object mapper sends a $pull with an operator condition as {value: {$gte: n}}. mongod removes the matching elements, the InMemoryDriver removes nothing. Seen twice while implementing MOR-173 (on the base for Short, and with a replaced scalar Short mapper); the test there was changed to a pull by element, so nothing pins it yet.
+
+Acceptance:
+
+- $pull with {value: {$gte: n}} and with a condition over two keys of a sub-document removes the same elements on the InMemoryDriver as on mongod, in a test that runs on both
+
+Source: morphium-core/src/main/java/de/caluga/morphium/driver/inmem/InMemoryDriver.java, morphium-core/src/test/java/de/caluga/test/mongo/suite/base/ShortCollectionsTest.java
+
+### MOR-180 JavaSerialization.read sets no array or size limits: a blob can declare a huge primitive array
+
+Status **open**, priority 3, type defect, effort S
+
+Found by the review of MOR-173. With objectSerializationEnabled switched on, a _b64data blob is read by JavaSerialization.read, whose filter strips the array dimensions and lets every primitive array through, without maxarray, maxdepth or maxbytes. A small blob that declares int[Integer.MAX_VALUE - 8] is allocated before anything refuses it. MOR-173 closed the same hole for the path that is open while serialization is off (ShortMapper filter with limits; UntrustedDocumentTest.aBlobThatDeclaresAHugeArrayIsRefusedWithoutAllocatingIt). Whoever switches Java serialization on trusts the documents more, but an allocation of 8 GB from a 60 byte blob is still not what the allow list promises.
+
+Acceptance:
+
+- JavaSerialization.read refuses an array whose declared length exceeds a configurable limit before it is allocated, and limits depth and stream size; the defaults are documented
+- UntrustedDocumentTest has the huge-array case with serialization switched on
+
+Source: morphium-core/src/main/java/de/caluga/morphium/objectmapping/JavaSerialization.java, morphium-core/src/test/java/de/caluga/test/mongo/suite/inmem/UntrustedDocumentTest.java
+
+### MOR-181 PoppyDB RS: a secondary that loses the resume window replays the bulk load so slowly that writes with w:all time out
+
+Status **open**, priority 2, type defect, effort M
+
+Flaky in the full run on db349ce3a, phase PoppyDB RS, pass 1: IteratorTest had 4 errors (iteratorByIdTest, iteratorRepeatTest, iteratorBoundaryTest, expectedBehaviorTest), each a WriteConcernNotSatisfiedException "waiting for replication timed out (code 64)" after the 10 s of @WriteSafety on UncachedObject; green in the retry. Root cause from the node logs (~/poppydb/logs, 2026-12-24 08:49:16 to 08:50:18): concurrentAccessTest of the same class loads 25000 documents into test_uc. Both secondaries log "replication cannot keep up" and "Primary signalled resume window lost at sequence 155729 - falling back to full re-sync (#2)" (the second resync within 6 s). After the full sync the change stream replays inserts that the sync already copied: every batch of 100 hits "Duplicate _id" (99 batches on rs2) and falls back to the per-document replay, which takes about 300 ms per batch; the node logs a slow query "stage=COLLSCAN, docsExamined=25000, filterShape={_id: ?}" there, so the lookup by _id on the secondary is a collection scan. The primary reports the secondaries 3000 to 7000 sequences behind for 52 s ("Write concern timeout: seq=195231, w=3 ... 127.0.0.1:17018 seq=188415"), and every write with w:3 of the following tests times out. Not a regression of the commits under test (they do not touch poppydb or the InMemoryDriver); the same pattern is in the logs of 2026-12-21 (62 duplicate batches on test_uc, 10 write concern timeouts). Three separate questions: why the flow control of the primary does not keep the secondaries inside the resume window under this load; why the replay after a full sync starts before the position the sync covered; why the per-document replay scans the collection for an _id.
+
+Acceptance:
+
+- The cause of the collection scan for an _id lookup in the per-document replay is found and the lookup uses the _id index; measured on a collection of 25000 documents
+- A test or a script loads 25000 documents the way IteratorTest.concurrentAccessTest does against a three node PoppyDB replica set and shows whether a secondary loses the resume window; if it does, the flow control or the window is corrected so that it does not
+- After a full sync the replay starts behind the position the sync covered, or the duplicates are skipped without the per-document path; no "Duplicate _id" batch in the node log for the load above
+- IteratorTest is green 5 times in a row against the PoppyDB replica set with the other slots of the run under load
+
+Source: poppydb/src/main/java/de/caluga/poppydb/ReplicationManager.java, poppydb/src/main/java/de/caluga/poppydb/ReplicationCoordinator.java, morphium-core/src/test/java/de/caluga/test/mongo/suite/base/IteratorTest.java
+
+### MOR-182 AggregationCountTest is flaky on the MongoDB replica set: the aggregation sees 489 of 1000 documents right after the insert returned
+
+Status **open**, priority 2, type defect, effort M
+
+Flaky in the full run on db349ce3a, phase MongoDB RS (primary, secondary, arbiter on 127.0.0.1:27017 to 27019), pass 1: AggregationCountTest.testCount:34 "expected: <989> but was: <489>"; green in the retry and not reproduced in 15 repeats against the idle replica set. From the pass-1 log: createUncachedObjects reports "created 1000 objects, total now 1000" at 08:31:53.945 and the aggregation answers 30 ms later with 489 documents. UncachedObject is @DefaultReadPreference(NEAREST) and @WriteSafety(WAIT_FOR_ALL_SLAVES, timeout 10000); the count of the helper and the aggregation both take a read connection by that preference, so they can land on different members. The aggregation therefore read a secondary that did not show an acknowledged write yet. NOT established which of these it was: (a) the write concern was w:1 for that instance because Morphium.getWriteConcernForClass derives w from PooledDriver.getNumReachableHosts and a heartbeat under load had marked the secondary unreachable (on the idle set a probe shows reachable=2 and rsSize=2 from the first millisecond after connect, so this is not a plain startup gap); (b) the write was acknowledged with w:2, but the aggregation sends the read concern of the class and the snapshot of the secondary for that read concern had not advanced yet. Not a regression of the commits under test (mapper and buffered writer only). The helper waits with a count that may be served by the primary, so it proves nothing about the member the test then reads.
+
+Acceptance:
+
+- The failure is reproduced on purpose (load on the replica set, or a delayed secondary) and the log shows the write concern that was sent and the member that served the count and the aggregation
+- It is decided and written down whether the product is at fault (w derived from a momentary reachable count, read concern on a secondary) or the test helper (waits on another member than the test reads)
+- AggregationCountTest is green 20 times in a row against the replica set under the load that reproduced the failure
+
+Source: morphium-core/src/test/java/de/caluga/test/mongo/suite/base/AggregationCountTest.java, morphium-core/src/test/java/de/caluga/test/mongo/suite/base/MultiDriverTestBase.java, morphium-core/src/main/java/de/caluga/morphium/Morphium.java, morphium-core/src/main/java/de/caluga/morphium/driver/wire/PooledDriver.java
 
