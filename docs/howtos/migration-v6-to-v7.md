@@ -30,6 +30,7 @@ Come from 6.2 or older? Do [6.2 to 6.3](migration-v6_2-to-v6_3.md) first.
 | 18 | The deprecated top-level setters and getters of `MorphiumConfig` are removed (146 methods, deprecated since 6.3) | your code calls `cfg.setDatabase(...)`, `cfg.addHostToSeed(...)`, `cfg.setDriverName(...)` and the like on the config itself | call the same method on the settings object: `cfg.connectionSettings().setDatabase(...)`. Properties, JSON, Quarkus and Spring configuration are not affected |
 | 19 | Regular expressions: a `Pattern` flag without a MongoDB option is refused; the InMemoryDriver refuses the `$options` mongod refuses | a `Pattern` with `LITERAL`, `CANON_EQ` or `UNICODE_CHARACTER_CLASS` in a query or a document; tests on the InMemoryDriver with `$options: "I"` or another unknown letter | `Pattern.quote(...)` instead of `LITERAL`; lower-case option letters |
 | 20 | The InMemoryDriver stores what a wire driver reads back: a raw enum is a `String`, a `Set` a `List`, a `Float` a `Double`, an `ObjectId` a `MorphiumId`; values the wire encoder refuses are refused | tests on the InMemoryDriver hand raw maps to driver commands, `rawQuery` or raw aggregation stages and assert the Java type they read back, or rely on an unencodable value being accepted | expect what MongoDB stores; `driverSettings.inMemoryStoresEncodedForm=false` (deprecated, 7.x only) buys time |
+| 21 | The buffered store of an existing entity writes what `store()` writes; before, it stored an `@Encrypted` String in plaintext, a null as `{}`, a reference as the whole document, a `List<MorphiumId>` as `{"morphium id": ...}` documents, and lost writes with a `Map`, a list of Strings, a `Date` or an enum | an entity has `@WriteBuffer` and is stored again after it has an id, or you call `storeBuffered()` | look for the old forms in those collections and store the documents again |
 
 ## 1. A rejected write raises
 
@@ -673,6 +674,56 @@ The bulk context applies `useBsonDateForJavaTime` now, as the wire bulk always d
 deprecated from the start, exists for the 7.x line and is removed in 8.0. Instances that share an InMemoryDriver must use the same value. Details:
 [InMemory Driver](../inmemory-driver.md).
 
+## 21. The buffered store of an existing entity
+
+Up to 6.x the buffered writer inserted a new entity through the object mapper, but built the update of an entity that already had an id field by field, with rules of its own
+(MOR-177). In 7 it sends what the direct writer sends: `{$set: <the serialized entity>}` on the `_id`, with upsert. Nothing changes in the API.
+
+**Affected:** `store()` of an entity with `@WriteBuffer` that already has an id, on a wire driver (the InMemoryDriver always used the direct writer for `store()`), and
+`storeBuffered()` on every driver. The first store of an entity without an id was an insert through the mapper and is not affected.
+
+**Writes that were lost.** If the entity had a `Map`, a `List<String>`, a `Set<Integer>`, a list of enums, a `String[]`, an `int[]`, a `Date` or an enum that was not null, the
+update raised `IllegalArgumentException: Object is no entity: ...` inside the flush. 6.x logged it (`could not write`) and sent the update with the fields the loop had reached
+before the failing one, so such a document holds a mix: some fields of the second store, in the forms of the table below, and the rest as the insert wrote them. Which fields
+depends on the order of the fields in the class. The log of the application shows the affected writes. Store the entity again.
+
+**Forms the old code left in the database**, and what reading them does in 7 (pinned in `BufferedStoreExistingEntityTest`):
+
+| field | stored as | read |
+|---|---|---|
+| `@Encrypted` String | the plaintext String | fails: `IllegalArgumentException: Illegal base64 character` (a String in an encrypted field is taken for Base64 of the encrypted bytes) |
+| a field that was null: `String`, number, `Date`, `List` | `{}` | fails: `AnnotationAndReflectionException: could not set field ...` (a `List`: `ClassCastException`) |
+| a `Map` or an `@Embedded` field that was null | `{}` | an empty map, an object with default values; not null |
+| `@IgnoreNullFromDB` field that was null | `{}`, over the stored value | as the row above for its type; the old value is gone |
+| `@ReadOnly` field | the value of the entity, over the stored one | read as stored |
+| `@Reference` | the whole referenced document | the field is null, without an error |
+| `@Reference` list | the whole referenced documents | fails: `NullPointerException` |
+| `List<MorphiumId>` | `[{"morphium id": "<hex>"}]` | the list holds maps; the first use of an element as a `MorphiumId` is a `ClassCastException` |
+| `LocalDate`, `BigDecimal` field | `{value: ...}` | fails: `custom mapper could not unmarshall value` |
+| `List<Short>` | `[{value: n}]` | read as `Short` (item 8); an element query does not find it |
+| `Instant` field, list of `@Embedded` | an extra `class_name`, no `class_name` | read |
+
+**Find it** (mongosh; use the stored field names, `id_list` for `idList`):
+
+```javascript
+db.coll.find({secret: {$type: "string"}})                  // @Encrypted in plaintext: an encrypted value is binary
+db.coll.find({name: {$type: "object"}})                    // {} or {value: ...} in a field that is no map and no embedded object
+db.coll.find({"id_list.morphium id": {$exists: true}})     // List<MorphiumId> of the old code
+db.coll.find({ref: {$type: "object"}})                     // a reference stored as the whole document
+```
+
+**Repair:** store the entity again with 7; the `$set` overwrites every old form with the right one. Where the document cannot be read through the mapper, take the value out of the
+raw document first:
+
+- `@Encrypted` in plaintext: read the plaintext with the type query above, set the field to null (`db.coll.updateOne({_id: ...}, {$set: {secret: null}})`), read the entity, set
+  the value and `store()` it. `Query.set` refuses a plaintext for an encrypted field (item 4). Treat the value as disclosed to everyone who could read the collection.
+- `{}` for a null: `db.coll.updateMany({name: {}}, {$set: {name: null}})` per affected field, or `$unset` it.
+- `List<MorphiumId>`: read the entity, replace each map by `new MorphiumId((String) map.get("morphium id"))`, `store()`.
+- a reference stored as a document: its `_id` is the id that belongs there; `$set` the field to it for a single reference, or set the references in the entity and `store()`.
+
+**Still different from `store()` of the direct writer**, as in 6.x: the buffered writer does not check or increment a `@Version` field and raises no `VersionMismatchException`, and
+its single `store()` does not set `@LastChange`, `@CreationTime` and `@AutoSequence` values. Do not combine `@WriteBuffer` with `@Version`.
+
 ## What does not change
 
 - The storage format, apart from what the update paths write for `java.time` and `BigDecimal` (items 5, 9): enums by **name** (ordinal only as opt-in: `@Enumerated(ORDINAL)` or `enum-type`), `_id`, `class_name`, the names of the stored fields.
@@ -700,4 +751,5 @@ deprecated from the start, exists for the 7.x line and is removed in 8.0. Instan
 10. Compile: every removed `MorphiumConfig` setter or getter is a compile error, the table of item 18 names the replacement.
 11. Search for `Pattern.LITERAL`, `Pattern.CANON_EQ`, `Pattern.UNICODE_CHARACTER_CLASS` and for regex options that are not lower case (item 19).
 12. Run the tests on the InMemoryDriver and correct the ones that assert the Java type of a raw value or relied on an unencodable value (item 20).
-13. Run the tests on the InMemoryDriver **and** on a real MongoDB; the first run will show the rejected writes and the queries that could not be sent, which were silent before.
+13. For every entity with `@WriteBuffer` (and every `storeBuffered()` call): look for the old forms in its collection and store those documents again (item 21).
+14. Run the tests on the InMemoryDriver **and** on a real MongoDB; the first run will show the rejected writes and the queries that could not be sent, which were silent before.

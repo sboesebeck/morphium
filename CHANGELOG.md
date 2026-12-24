@@ -332,6 +332,26 @@ The mapper wrote every `BigDecimal` as a `double`, so precision was gone at writ
 
 ### Fixed
 
+#### The buffered store of an existing entity goes through the object mapper (MOR-177)
+`BufferedMorphiumWriterImpl.store()` inserted a new entity with `mapper.serialize()`, but for an entity that already had an id it built the `$set` field by field, with rules of its own (a loop from 2018, also in every 6.x release). It is reached by `store()` of a `@WriteBuffer` entity on a wire driver and by `storeBuffered()` on every driver; the InMemoryDriver routes `store()` to the direct writer, so tests on it never saw the loop. Compared with the direct writer, field by field (`BufferedStoreExistingEntityTest`, on the InMemoryDriver and on MongoDB):
+
+- **Writes that never arrived.** A field with a `Map`, a `List<String>`, a `Set<Integer>`, a `List` of enums, a `String[]`, an `int[]`, a `Date` or an enum that was not null raised `IllegalArgumentException: Object is no entity: ...` inside the flush. On the 7.0 snapshots the whole write was retained as unresolved (the callback got `onOperationError`); without a callback nothing but a log line said so. 6.x logged `could not write` and sent the update with the fields the loop had reached before it failed (read from the source of 6.3.18, `flushQueueToMongo`; not run): part of the entity, in the forms below.
+- **An `@Encrypted` String field was stored as the plaintext String.**
+- **A field that was null was stored as an empty sub-document `{}`**, also in an `@IgnoreNullFromDB` field (the stored value was overwritten) and in an `@Encrypted` field. A document with `{}` in a `String`, number, `Date` or `List` field cannot be read afterwards (`AnnotationAndReflectionException: could not set field ...`).
+- **A `@ReadOnly` field was written**, over the value in the database.
+- **A `@Reference` was stored as the whole referenced document**, not as the id (single reference) or the reference document (list).
+- **A `List<MorphiumId>` was stored as a list of `{"morphium id": "<hex>"}` documents**, which nothing reads.
+- **Custom-mapped values**: a `List<Short>` as `[{value: n}]` (a number since MOR-173), `LocalDate` and `BigDecimal` fields as `{value: ...}`, an `Instant` with an extra `class_name`, the elements of a list of embedded objects without `class_name`.
+- Unchanged before and after: `String`, numbers, `boolean`, a `MorphiumId` field, a single `@Embedded` object.
+
+The existing entity is now stored as the direct writer stores it: `{$set: mapper.serialize(entity)}` on its `_id`, with upsert. Nothing is replaced and nothing is unset, so a `@ReadOnly` field, a null in an `@IgnoreNullFromDB` field and a key the class does not know keep their stored value.
+
+`store(List)` of the buffered writer handed every existing entity of the list to `store(T)` again, from inside the flush. That wrote it to the default collection of the class instead of the `collectionName` of the call, queued it for the next flush instead of the running one, called the store listeners a second time for it (pre and post store twice per existing entity) and called the callback once more per existing entity (three times for a list with two of them). The existing entities are now part of the bulk of the list: the given collection, one flush, the listeners once per entity, the callback once.
+
+**Still different from the direct writer** (not changed here): the buffered writer writes a `@Version` field as a plain field (no check, no increment, no `VersionMismatchException`); the single `store(T)` does not set the auto values (`@LastChange`, `@CreationTime`, `@AutoSequence`), `store(List)` does.
+
+**Who is affected:** applications that store a `@WriteBuffer` entity again after it has an id, or call `storeBuffered()`. Documents the old code wrote stay as they are; how to find and repair them: migration guide, item 21. Tests: `BufferedStoreExistingEntityTest`, `ListTests.idListTest`, `SetsTests.idListTest`.
+
 #### A `Short` in a list, a set, an array or a map is stored as a number (MOR-173)
 MOR-084 made a `short`/`Short` FIELD a number. As a member of a container it was not: 6.x wrote the element of a `List<Short>` and the value of a `Map<String, Object>` as a Java-serialization blob (`{_b64data: ...}`), and the 7.0 snapshots wrote the wrapper `{value: 7}` that every scalar custom mapper gets in a container. `f("list").eq((short) 7)` asks with the number and found neither, 7.0 refused to read the blob of 6.x (`IllegalArgumentException`, Java serialization is off by default), and a `Short` that 7.0 itself stored in a `Map<String, Object>` came back as the map `{value=7}`. Found by `scripts/compat/version-differential.sh` (MOR-135).
 
