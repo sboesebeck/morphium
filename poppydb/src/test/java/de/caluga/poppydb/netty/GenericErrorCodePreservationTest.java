@@ -3,7 +3,10 @@ package de.caluga.poppydb.netty;
 import de.caluga.morphium.driver.MorphiumDriverException;
 import org.junit.jupiter.api.Test;
 
+import java.util.Map;
+
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNull;
 
 /**
@@ -49,5 +52,37 @@ public class GenericErrorCodePreservationTest {
         Throwable noCode = new RuntimeException("boom", new IllegalStateException("inner"));
         assertNull(MongoCommandHandler.deepestMongoCode(noCode));
         assertNull(MongoCommandHandler.deepestMongoCode(coded("no code set", null)));
+    }
+
+    // ---- the answer of the catch sites outside the generic path (find, count, distinct, getMore, a parked command) ----
+
+    @Test
+    public void aCodedFailureIsAnsweredWithItsCodeAndWithoutAPrefix() {
+        Map<String, Object> answer = MongoCommandHandler.errorAnswer(coded("invalid flag in regex options: q", 51108), "Internal error: ");
+        assertEquals(0.0, answer.get("ok"));
+        assertEquals(51108, answer.get("code"));
+        assertEquals("invalid flag in regex options: q", answer.get("errmsg"), "mongod sends the message without a prefix");
+    }
+
+    @Test
+    public void theCodeAndTheMessageComeFromTheSameExceptionOfTheCauseChain() {
+        Throwable wrapped = new RuntimeException("outer", new IllegalStateException("mid", coded("Can't have regex as arg to $ne.", 2)));
+        Map<String, Object> answer = MongoCommandHandler.errorAnswer(wrapped, "Internal error: ");
+        assertEquals(2, answer.get("code"));
+        assertEquals("Can't have regex as arg to $ne.", answer.get("errmsg"));
+    }
+
+    @Test
+    public void aCodeThatIsANumberInAStringIsAnsweredAsANumber() {
+        assertEquals(9, MongoCommandHandler.errorAnswer(coded("refused", "9"), "").get("code"));
+    }
+
+    @Test
+    public void aFailureWithoutACodeKeepsItsPrefixAndHasNoCode() {
+        Map<String, Object> answer = MongoCommandHandler.errorAnswer(new IllegalStateException("boom"), "Internal error: ");
+        assertEquals(0.0, answer.get("ok"));
+        assertEquals("Internal error: boom", answer.get("errmsg"));
+        assertFalse(answer.containsKey("code"), "no code is made up for a failure that has none");
+        assertFalse(MongoCommandHandler.errorAnswer(coded("no code set", null), "").containsKey("code"));
     }
 }

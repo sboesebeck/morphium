@@ -191,6 +191,14 @@ public abstract class Expr {
                 }
             }
 
+            // An operator with ONE operand ({$max: "$arr"} or {$max: ["$arr"]}) matches both overloads of a builder that has a
+            // single-operand form and a varargs form (avg, max, min, sum, stdDevPop, stdDevSamp, mergeObjects). Only the
+            // single-operand form walks into an array, which is what mongod does for one operand; the varargs form takes the
+            // array as one value. getDeclaredMethods() has no defined order, so which overload won changed from one JVM to the
+            // next. The varargs form is therefore only kept as a fallback and used when no other overload took the operand.
+            Method varargsFallback = null;
+            Expr varargsOperand = null;
+
             for (Method m : Expr.class.getDeclaredMethods()) {
                 if (Modifier.isStatic(m.getModifiers())) {
                     if (k.equals("toString")) {
@@ -235,8 +243,12 @@ public abstract class Expr {
                                 log.debug("Wrong method, maybe... method needs more than one param, but we only have one");
                                 continue;
                             } else if (m.getParameterCount() == 1 && m.getParameterTypes()[0].isArray() && !p.getClass().isArray()) {
-                                m.setAccessible(true);
-                                return (Expr) m.invoke(null, (Object) new Expr[] {(Expr) p});
+                                if (varargsFallback == null) {
+                                    varargsFallback = m;
+                                    varargsOperand = (Expr) p;
+                                }
+
+                                continue;
                             }
 
                             if (m.getParameterCount() > 1 && p.getClass().isArray()) {
@@ -256,6 +268,15 @@ public abstract class Expr {
                             log.error("Error during parsing of expr", e);
                         }
                     }
+                }
+            }
+
+            if (varargsFallback != null) {
+                try {
+                    varargsFallback.setAccessible(true);
+                    return (Expr) varargsFallback.invoke(null, (Object) new Expr[] {varargsOperand});
+                } catch (Exception e) {
+                    log.error("Error during parsing of expr", e);
                 }
             }
 
