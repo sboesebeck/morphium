@@ -4,7 +4,7 @@ As of 2026-10-15. Generated from `docs/tasks/ledger.yaml` with `python3 scripts/
 
 Sources: [reproduction](../research/reproduction-results.md), [jakarta-data](../research/jakarta-data-1.1.md), [other-clients](../research/other-clients.md)
 
-Status: open 51, blocked 2, done 126
+Status: open 55, blocked 2, done 126
 
 ## Overview
 
@@ -22,6 +22,8 @@ Status: open 51, blocked 2, done 126
 | MOR-179 | open | 2 | defect | InMemoryDriver: $pull with an operator condition removes nothing from a list of wrapped elements | S |  |  |
 | MOR-181 | open | 2 | defect | PoppyDB RS: a secondary that loses the resume window replays the bulk load so slowly that writes with w:all time out | M |  |  |
 | MOR-182 | open | 2 | defect | AggregationCountTest is flaky on the MongoDB replica set: the aggregation sees 489 of 1000 documents right after the insert returned | M |  |  |
+| MOR-184 | open | 2 | defect | Buffered writer: @Version is written as a plain field and store(T) sets no auto values | M |  |  |
+| MOR-185 | open | 2 | defect | Buffered writer: isNew is decided on the default collection, and store(List) collapses equal entities | S |  |  |
 | MOR-015 | blocked | 3 | implementation | Option D: opt-in INHERIT mode for @Embedded translateCamelCase | L |  | MOR-001, MOR-014 |
 | MOR-020 | blocked | 3 | implementation | Jakarta Data 1.1: @Is, constraints, @First and attribute-only Restriction | L |  | MOR-019, MOR-023 |
 | MOR-103 | open | 3 | defect | Writer path: guard the numeric operators on an @Encrypted field | S |  |  |
@@ -63,6 +65,8 @@ Status: open 51, blocked 2, done 126
 | MOR-174 | open | 3 | defect | JDQL: the boolean literal true is refused in IN, BETWEEN and LIKE | S |  |  |
 | MOR-178 | open | 3 | defect | @Encrypted: a Short field cannot be read back, a List<Short> comes back as raw JSON values | S |  |  |
 | MOR-180 | open | 3 | defect | JavaSerialization.read sets no array or size limits: a blob can declare a huge primitive array | S |  |  |
+| MOR-183 | open | 3 | defect | InMemoryDriver: $pull with a top-level $elemMatch removes document elements, mongod does not | S |  |  |
+| MOR-186 | open | 3 | implementation | Reading a document with a wrong stored form fails without naming the field | M |  |  |
 | MOR-001 | done | 1 | analysis | Decide the serialisation approach for update operator maps (options A to E) | S |  |  |
 | MOR-002 | done | 1 | defect | Option B: marshal every operator map in Query.findOneAndUpdate | M |  | MOR-001 |
 | MOR-003 | done | 1 | defect | findOneAndUpdate with a compound filter and upsert collides on _id (code 66) | S |  |  |
@@ -3110,4 +3114,58 @@ Acceptance:
 - AggregationCountTest is green 20 times in a row against the replica set under the load that reproduced the failure
 
 Source: morphium-core/src/test/java/de/caluga/test/mongo/suite/base/AggregationCountTest.java, morphium-core/src/test/java/de/caluga/test/mongo/suite/base/MultiDriverTestBase.java, morphium-core/src/main/java/de/caluga/morphium/Morphium.java, morphium-core/src/main/java/de/caluga/morphium/driver/wire/PooledDriver.java
+
+### MOR-183 InMemoryDriver: $pull with a top-level $elemMatch removes document elements, mongod does not
+
+Status **open**, priority 3, type defect, effort S
+
+Measured while implementing MOR-179 on mongod 9.0.4: {$pull: {arr: {$elemMatch: {score: 8, item: "B"}}}} applies $elemMatch to the elements of arr, so it matches elements that are arrays themselves; a document element {score: 8, item: "B"} is NOT removed. The InMemoryDriver (path of GitHub #249 in the $pull case of the update code) removes the matching document element, and UpdateOperatorTest depends on that. MOR-179 left the path unchanged on purpose; PullConditionParityTest.row10 only pins criteria that match nothing, where both agree. PoppyDB runs the same code.
+
+Acceptance:
+
+- A parity test pins what mongod does for a top-level $elemMatch in $pull on document elements and on nested array elements, and runs green on mongod, the InMemoryDriver and PoppyDB
+- It is checked what GitHub #249 asked for and whether the test in UpdateOperatorTest pins a behaviour mongod does not have; the decision is written down
+
+Source: morphium-core/src/main/java/de/caluga/morphium/driver/inmem/InMemoryDriver.java, morphium-core/src/test/java/de/caluga/test/mongo/suite/base/PullConditionParityTest.java
+
+### MOR-184 Buffered writer: @Version is written as a plain field and store(T) sets no auto values
+
+Status **open**, priority 2, type defect, effort M
+
+Left out of MOR-177 on purpose. BufferedMorphiumWriterImpl stores an entity with @Version without the check and the increment of the direct writer: the version is written as a plain field and no VersionMismatchException can occur. The buffered store(T) does not call setAutoValues (@LastChange, @CreationTime and the like), while the buffered store(List) does. The cache clear in store(T) is commented out; the flush clears the cache afterwards, and it was not verified whether a gap remains.
+
+Acceptance:
+
+- A test stores an entity with @Version and @WriteBuffer twice and shows what happens to the version today; then either the buffered writer handles @Version like the direct writer or the combination is refused with a message that says so, and the migration guide names it
+- The buffered store(T) and store(List) set the auto values the same way the direct writer does, compared field by field for @CreationTime, @LastChange and @LastAccess on a real MongoDB
+- It is shown by a test whether a cached read between the queued store and the flush can return the old entity; the result is written down
+
+Source: morphium-core/src/main/java/de/caluga/morphium/writer/BufferedMorphiumWriterImpl.java
+
+### MOR-185 Buffered writer: isNew is decided on the default collection, and store(List) collapses equal entities
+
+Status **open**, priority 2, type defect, effort S
+
+Seen while implementing and reviewing MOR-177. (1) The buffered store(T, collection, callback) decides isNew for an id that is not a MorphiumId with a count on the default collection of the class, not on the collection argument: a store into another collection is always taken as new, and a second store of the same entity there is an insert with a duplicate key. (2) store(List) only checks id == null, so the listeners get another isNew for the same entity depending on the method. (3) store(List) keeps its entities in a HashMap<Object, Boolean>: two entities that are equal collapse into one write and the order of the list is lost.
+
+Acceptance:
+
+- A test stores an entity with a String id twice into a collection that is not the default one through the buffered writer and the second store updates; red before the change
+- store(T) and store(List) of the buffered writer report the same isNew to the listeners for the same entity, and it matches the direct writer
+- A list with two entities that are equal but not the same instance is stored as two writes in list order
+
+Source: morphium-core/src/main/java/de/caluga/morphium/writer/BufferedMorphiumWriterImpl.java
+
+### MOR-186 Reading a document with a wrong stored form fails without naming the field
+
+Status **open**, priority 3, type implementation, effort M
+
+Seen while implementing MOR-177: the documents the old buffered store left behind are read harshly. An empty document {} in a scalar field makes the whole entity unreadable, a plaintext String in an @Encrypted field fails with a bare "Illegal base64 character" without the name of the field or the class, a single @Reference stored as a document is read as null without an error and a reference list in that form raises a NullPointerException. Whether a tolerant read or a migration helper in the manner of SerializedBlobs is wanted is a decision; that the message names class and field is not.
+
+Acceptance:
+
+- Every failure of ObjectMapperImpl.deserialize caused by the stored form of one field names the entity class, the field and the stored type in its message; pinned by a test for the forms named above
+- It is decided and written down whether the forms of the old buffered store are read tolerantly, repaired by a helper, or only documented (migration guide item 21)
+
+Source: morphium-core/src/main/java/de/caluga/morphium/objectmapping/ObjectMapperImpl.java, docs/howtos/migration-v6-to-v7.md
 

@@ -621,61 +621,27 @@ public class BufferedMorphiumWriterImpl implements MorphiumWriter, ShutdownListe
                 objToInsert.add(Doc.of(morphium.getMapper().serialize(o)));
                 InsertBulkRequest ins = ctx.addInsertBulkRequest(objToInsert);
             } else {
-                UpdateBulkRequest up = ctx.addUpdateBulkRequest();
-                up.setMultiple(false);
-                up.setUpsert(true); // insert for non-objectId
-                up.setQuery(Doc.of((morphium.createQueryFor(o.getClass()).f(morphium.getARHelper().getIdFieldName(o)).eq(morphium.getARHelper().getId(o))).toQueryObject()));
-                Doc cmd = new Doc();
-                up.setCmd(Doc.of("$set", cmd));
-
-                //noinspection unchecked
-                for (String f : morphium.getARHelper().getFields(o.getClass())) {
-                    try {
-                        Object serialize = null;
-                        Field field = morphium.getARHelper().getField(o.getClass(), f);
-
-                        if (field.getType().getName().startsWith("java.lang") || field.getType().isPrimitive() || MorphiumId.class.isAssignableFrom(field.getType())) {
-                            if (!(Map.class.isAssignableFrom(field.getType())) && !(Map.class.isAssignableFrom(field.getType())) && !field.getType().isArray()) {
-                                serialize = field.get(o);
-                            }
-                        } else if (field.get(o) instanceof Collection) {
-                            serialize = handleList((Collection) field.get(o));
-                        }
-
-                        if (serialize == null) {
-                            serialize = morphium.getMapper().serialize(field.get(o));
-                        }
-
-                        cmd.put(morphium.getARHelper().getMongoFieldName(o.getClass(), f), serialize);
-                    } catch (IllegalAccessException e) {
-                        //swallow
-                    }
-                }
+                addUpdateOfExistingEntity(ctx, o);
             }
             //                morphium.clearCacheforClassIfNecessary(o.getClass());
             morphium.firePostStore(o, isNew);
         }, c, AsyncOperationType.WRITE);
     }
 
-    @SuppressWarnings("unchecked")
-    private List handleList(Collection o) {
-        List lst = new ArrayList();
-
-        for (Object el : o) {
-            if (el instanceof Collection) {
-                //noinspection unchecked
-                lst.add(handleList((Collection) el));
-            } else if (el instanceof MorphiumId) {
-                Map m = UtilsMap.of("morphium id", el.toString());
-                //noinspection unchecked
-                lst.add(m);
-            } else {
-                //noinspection unchecked
-                lst.add(morphium.getMapper().serialize(el));
-            }
-        }
-
-        return lst;
+    /**
+     * Queues the store of an entity that is not new: the update the direct writer sends for it ({@code StoreMongoCommand}), {@code {$set: <the serialized entity>}} on its
+     * {@code _id}, with upsert. The object mapper decides what every field looks like; a field it leaves out ({@code @ReadOnly}, a null in an {@code @IgnoreNullFromDB}
+     * field) and a key the class does not know keep their stored value, because nothing is replaced or unset.
+     * <p>
+     * Still not what the direct writer does: {@code @Version} is written as a plain field (no check, no increment), and the caller decides whether the auto values are set.
+     */
+    private void addUpdateOfExistingEntity(BulkRequestContext ctx, Object o) {
+        Map<String, Object> serialized = morphium.getMapper().serialize(o);
+        UpdateBulkRequest up = ctx.addUpdateBulkRequest();
+        up.setMultiple(false);
+        up.setUpsert(true); // an id that was set by the application may not be stored yet
+        up.setQuery(Doc.of("_id", serialized.get("_id")));
+        up.setCmd(Doc.of("$set", Doc.of(serialized)));
     }
 
     @SuppressWarnings("unchecked")
@@ -711,7 +677,6 @@ public class BufferedMorphiumWriterImpl implements MorphiumWriter, ShutdownListe
             }
         }
 
-        final AsyncOperationCallback<T> finalC = c;
         addToWriteQueue(lstSnapshot.get(0).getClass(), collectionName, ctx -> {
             Map<Object, Boolean> map = new HashMap<>();
 
@@ -731,8 +696,8 @@ public class BufferedMorphiumWriterImpl implements MorphiumWriter, ShutdownListe
 
                     toInsert.add(Doc.of(morphium.getMapper().serialize(entry.getKey())));
                 } else {
-                    //noinspection unchecked
-                    store((T) entry.getKey(), morphium.getMapper().getCollectionName(entry.getKey().getClass()), finalC);
+                    // into the bulk of this entry: same collection, same callback, and the listeners above and below are the only ones
+                    addUpdateOfExistingEntity(ctx, entry.getKey());
                 }
             }
             if (!toInsert.isEmpty()) {
