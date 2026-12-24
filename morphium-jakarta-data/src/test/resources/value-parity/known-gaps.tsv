@@ -1,0 +1,12 @@
+# Cells of JakartaValueParityMatrixTest that are WRONG today: a stored value that a Jakarta Data way of asking does not find (or, for a negation, does not exclude), or that it answers
+# differently than Query.f(). A wrong cell without a line here fails the test, and a line that explains no cell fails it too. The ledger task is the place where the gap is decided;
+# remove the line when it is fixed. MOR-NEW-<n> is the placeholder of a gap whose task is not created yet.
+# ledger	flag(any|true|false)	case (regex)	way of asking (regex)	driver (regex)	the two answers the gap explains (regex)	note
+MOR-125	any	instants\[elem\]|bds\[elem\]|payload\.(when|e|bd)	.*\.(EQ|IN|BETWEEN|GTE)	.*	answer=none ref=none	custom-mapped values in a list and in a Map<String, Object> are not found by value: the mapper writes them as a sub-document; Query.f() does not find them either
+MOR-125	any	instants\[elem\]|bds\[elem\]|payload\.(when|e|bd)	.*\.NE	.*	answer=found ref=found	the same defect under a negation: the document that holds the value is not excluded
+MOR-126	any	cal	.*\.(EQ|IN|BETWEEN|GTE)	.*	answer=refused:AnnotationAndReflectionException ref=refused:AnnotationAndReflectionException	Calendar: stored as a date and matched, but the entity cannot be read back
+MOR-126	any	emb	.*	.*	answer=refused:RuntimeException ref=refused:RuntimeException	@Embedded equality: a filter with an embedded object is refused, by Query.f() as well
+MOR-NEW-1	any	bi	jdql\.literal\.EQ	.*	answer=refused:NumberFormatException ref=found	a JDQL integer literal beyond the range of a long is refused, also for a BigInteger field
+MOR-NEW-2	any	fl	jdql\.literal\.EQ	.*	answer=none ref=found	a JDQL fraction literal without a suffix is a double and is not brought to the type of a Float field: fl = 0.1 finds nothing, fl = 0.1f does
+MOR-NEW-3	any	ens\[elem\]	jdql\.literal\.bare\.EQ	.*	answer=refused:IllegalArgumentException ref=found	an enum constant as a JDQL literal for a List<Enum> field: the bare name is refused, the type of the field is the list
+MOR-NEW-3	any	ens\[elem\]	jdql\.literal\.qualified\.EQ	.*	answer=none ref=found	the same for the qualified name: it is not taken as the constant and finds nothing
