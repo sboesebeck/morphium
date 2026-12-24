@@ -1044,9 +1044,42 @@ public class BufferedStoreExistingEntityTest extends MultiDriverTestBase {
         }
     }
 
+    /** what a read of one old form has to do: the answer is null if it did, what was different otherwise */
+    private interface ReadCheck {
+        String problem(Wide read, Exception raised);
+    }
+
+    /** the exception by its simple name: AnnotationAndReflectionException is a private class of the helper (a MorphiumException) */
+    private static ReadCheck fails(String type, String messagePart) {
+        return (read, raised) -> {
+            if (raised == null) {
+                return "expected " + type + " with '" + messagePart + "', but the read succeeded";
+            }
+
+            return raised.getClass().getSimpleName().equals(type) && String.valueOf(raised.getMessage()).contains(messagePart) ? null
+                   : "expected " + type + " with '" + messagePart + "', but got " + raised.getClass().getSimpleName() + ": " + raised.getMessage();
+        };
+    }
+
+    private static ReadCheck reads(String field, Object expected) {
+        return (read, raised) -> {
+            if (raised != null) {
+                return "expected " + describe(expected) + ", but got " + raised.getClass().getSimpleName() + ": " + raised.getMessage();
+            }
+
+            try {
+                Object value = Wide.class.getDeclaredField(field).get(read);
+                boolean sameElementTypes = !(value instanceof List<?> l) || !(expected instanceof List<?> x) || l.isEmpty() || l.get(0).getClass().equals(x.get(0).getClass());
+                return Objects.equals(expected, value) && sameElementTypes ? null : "expected " + describe(expected) + ", but read " + describe(value);
+            } catch (ReflectiveOperationException e) {
+                return e.toString();
+            }
+        };
+    }
+
     /**
-     * The other forms the old code left behind, one field per document, and what a read does with each today: "throws" (the document cannot be read), "reads" (a value comes
-     * back) or "null" (the read succeeds and the field is empty). The migration guide (item 21) is written from this list.
+     * The forms the old code left behind, one field per document, and what a read does with each today: the exception and the part of its message the migration guide (item 21)
+     * names, or the value that comes back. The table of the guide is written from this list; a row that is not here is marked there as not pinned.
      */
     @ParameterizedTest
     @MethodSource("getMorphiumInstances")
@@ -1057,45 +1090,48 @@ public class BufferedStoreExistingEntityTest extends MultiDriverTestBase {
             // field -> {what the old code stored, what the read does}
             Map<String, Object[]> forms = new LinkedHashMap<>();
             // a field that was null was stored as an empty sub-document
-            forms.put("str", new Object[] {Doc.of(), "throws"});
-            forms.put("boxed", new Object[] {Doc.of(), "throws"});
-            forms.put("date", new Object[] {Doc.of(), "throws"});
-            forms.put("strList", new Object[] {Doc.of(), "throws"});
-            forms.put("objMap", new Object[] {Doc.of(), "reads"});
-            forms.put("part", new Object[] {Doc.of(), "reads"});
+            forms.put("str", new Object[] {Doc.of(), fails("AnnotationAndReflectionException", "could not set field str")});
+            forms.put("boxed", new Object[] {Doc.of(), fails("AnnotationAndReflectionException", "could not set field boxed")});
+            forms.put("date", new Object[] {Doc.of(), fails("AnnotationAndReflectionException", "could not set field date")});
+            forms.put("strList", new Object[] {Doc.of(), fails("ClassCastException", "cannot be cast to class java.util.List")});
+            forms.put("ignoreNull", new Object[] {Doc.of(), fails("AnnotationAndReflectionException", "could not set field ignore_null")});
+            forms.put("secret", new Object[] {Doc.of(), fails("RuntimeException", "Decryption not possible")});
+            forms.put("objMap", new Object[] {Doc.of(), reads("objMap", new LinkedHashMap<>())});
+            forms.put("part", new Object[] {Doc.of(), reads("part", new Part(null, 0))});
             // custom-mapped values with the wrapper of a container element
-            forms.put("shortList", new Object[] {new ArrayList<>(List.of(Doc.of("value", 3))), "reads"});
-            forms.put("localDate", new Object[] {Doc.of("value", 20820L), "throws"});
-            forms.put("decimal", new Object[] {Doc.of("value", 99.25), "throws"});
-            forms.put("instant", new Object[] {Doc.of("class_name", "java.time.Instant", "nanos", 0, "seconds", 1710000001L, "type", "instant"), "reads"});
-            forms.put("partList", new Object[] {new ArrayList<>(List.of(Doc.of("amount", 12, "label", "twelve"))), "reads"});
+            forms.put("shortList", new Object[] {new ArrayList<>(List.of(Doc.of("value", 3))), reads("shortList", List.of((short) 3))});
+            forms.put("localDate", new Object[] {Doc.of("value", 20820L), fails("RuntimeException", "custom mapper could not unmarshall value")});
+            forms.put("decimal", new Object[] {Doc.of("value", 99.25), fails("RuntimeException", "custom mapper could not unmarshall value")});
+            forms.put("instant", new Object[] {Doc.of("class_name", "java.time.Instant", "nanos", 0, "seconds", 1710000001L, "type", "instant"), reads("instant", Instant.ofEpochSecond(1710000001L))});
+            forms.put("partList", new Object[] {new ArrayList<>(List.of(Doc.of("amount", 12, "label", "twelve"))), reads("partList", List.of(new Part("twelve", 12)))});
             // a reference was stored as the whole referenced document
-            forms.put("ref", new Object[] {Doc.of("_id", "t2", "name", "second target"), "null"});
-            forms.put("refList", new Object[] {new ArrayList<>(List.of(Doc.of("_id", "t1", "name", "first target"))), "throws"});
+            forms.put("ref", new Object[] {Doc.of("_id", "t2", "name", "second target"), reads("ref", null)});
+            forms.put("refList", new Object[] {new ArrayList<>(List.of(Doc.of("_id", "t1", "name", "first target"))), fails("NullPointerException", "")});
             List<String> problems = new ArrayList<>();
 
             for (Map.Entry<String, Object[]> e : forms.entrySet()) {
                 MorphiumId id = new MorphiumId();
-                Field f = Wide.class.getDeclaredField(e.getKey());
                 rawInsert(m, BUFFERED, Doc.of("_id", new ObjectId(id.toString()), key(m, Wide.class, e.getKey()), e.getValue()[0]));
-                String outcome;
-                String detail;
+                Wide read = null;
+                Exception raised = null;
 
                 try {
-                    Wide w = m.createQueryFor(Wide.class).setCollectionName(BUFFERED).f("_id").eq(id).get();
-                    outcome = f.get(w) == null ? "null" : "reads";
-                    detail = describe(f.get(w));
+                    read = m.createQueryFor(Wide.class).setCollectionName(BUFFERED).f("_id").eq(id).get();
                 } catch (Exception ex) {
-                    outcome = "throws";
-                    detail = ex.getClass().getSimpleName() + ": " + ex.getMessage();
+                    raised = ex;
                 }
 
-                if (!outcome.equals(e.getValue()[1])) {
-                    problems.add(e.getKey() + " stored as " + e.getValue()[0] + ": expected '" + e.getValue()[1] + "', but it " + outcome + " (" + detail + ")");
+                String problem = ((ReadCheck) e.getValue()[1]).problem(read, raised);
+
+                if (problem != null) {
+                    problems.add(e.getKey() + " stored as " + e.getValue()[0] + ": " + problem);
                 }
             }
 
             assertTrue(problems.isEmpty(), "the migration guide says something else:\n" + String.join("\n", problems));
+            // the wrapper in a List<Short> is read, but an element query asks with the number and does not see it
+            assertEquals(1, rawAll(m, BUFFERED, Doc.of(key(m, Wide.class, "shortList") + ".value", 3)).size());
+            assertEquals(0, m.createQueryFor(Wide.class).setCollectionName(BUFFERED).f("shortList").eq((short) 3).countAll());
         }
     }
 }

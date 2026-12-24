@@ -687,39 +687,62 @@ update raised `IllegalArgumentException: Object is no entity: ...` inside the fl
 before the failing one, so such a document holds a mix: some fields of the second store, in the forms of the table below, and the rest as the insert wrote them. Which fields
 depends on the order of the fields in the class. The log of the application shows the affected writes. Store the entity again.
 
-**Forms the old code left in the database**, and what reading them does in 7 (pinned in `BufferedStoreExistingEntityTest`):
+**Forms the old code left in the database**, and what reading them does in 7. The column "read" is pinned in `BufferedStoreExistingEntityTest`
+(`theOtherFormsOfTheOldCodeAreReadAsTheMigrationGuideSays` and the two tests next to it); the column "stored as" is what the test showed while it ran against the old writer.
+`AnnotationAndReflectionException` is a `MorphiumException`.
 
 | field | stored as | read |
 |---|---|---|
 | `@Encrypted` String | the plaintext String | fails: `IllegalArgumentException: Illegal base64 character` (a String in an encrypted field is taken for Base64 of the encrypted bytes) |
-| a field that was null: `String`, number, `Date`, `List` | `{}` | fails: `AnnotationAndReflectionException: could not set field ...` (a `List`: `ClassCastException`) |
-| a `Map` or an `@Embedded` field that was null | `{}` | an empty map, an object with default values; not null |
-| `@IgnoreNullFromDB` field that was null | `{}`, over the stored value | as the row above for its type; the old value is gone |
-| `@ReadOnly` field | the value of the entity, over the stored one | read as stored |
+| `@Encrypted` field that was null | `{}` | fails: `RuntimeException: Decryption not possible, value is no byte array or base64 string!` |
+| a `String`, number or `Date` field that was null | `{}` | fails: `AnnotationAndReflectionException: could not set field ...` |
+| a `List` field that was null | `{}` | fails: `ClassCastException` (`... cannot be cast to class java.util.List`) |
+| a `Map` field that was null | `{}` | an empty map, not null |
+| an `@Embedded` field that was null | `{}` | an object with default values, not null |
+| `@IgnoreNullFromDB` String field that was null | `{}`, over the stored value | fails: `AnnotationAndReflectionException: could not set field ...`; the value that was stored before is gone |
+| `@ReadOnly` field | the value of the entity, over the stored one | read as stored (nothing in the document says that it was overwritten) |
 | `@Reference` | the whole referenced document | the field is null, without an error |
 | `@Reference` list | the whole referenced documents | fails: `NullPointerException` |
 | `List<MorphiumId>` | `[{"morphium id": "<hex>"}]` | the list holds maps; the first use of an element as a `MorphiumId` is a `ClassCastException` |
-| `LocalDate`, `BigDecimal` field | `{value: ...}` | fails: `custom mapper could not unmarshall value` |
-| `List<Short>` | `[{value: n}]` | read as `Short` (item 8); an element query does not find it |
-| `Instant` field, list of `@Embedded` | an extra `class_name`, no `class_name` | read |
+| `LocalDate`, `BigDecimal` field | `{value: ...}` | fails: `RuntimeException: Deserialization failed for field ...: custom mapper could not unmarshall value` |
+| `List<Short>` | `[{value: n}]` | read as a list of `Short`; an element query (`f("list").eq((short) n)`) does not find the document |
+| `Instant` field | the sub-document with an extra `class_name` | read as the `Instant` |
+| list of `@Embedded` | the elements without `class_name` | read as the embedded objects |
 
-**Find it** (mongosh; use the stored field names, `id_list` for `idList`):
+**Find it** (mongosh; use the stored field names, `id_list` for `idList`; each query was run against documents in the old form):
 
 ```javascript
 db.coll.find({secret: {$type: "string"}})                  // @Encrypted in plaintext: an encrypted value is binary
-db.coll.find({name: {$type: "object"}})                    // {} or {value: ...} in a field that is no map and no embedded object
+db.coll.find({secret: {$type: "object"}})                  // @Encrypted that was null
+db.coll.find({name: {$type: "object"}})                    // {} in a field that is no map and no embedded object
+db.coll.find({"local_date.value": {$exists: true}})        // LocalDate or BigDecimal as {value: ...}
 db.coll.find({"id_list.morphium id": {$exists: true}})     // List<MorphiumId> of the old code
 db.coll.find({ref: {$type: "object"}})                     // a reference stored as the whole document
+db.coll.find({"ref_list._id": {$exists: true}})            // a reference list stored as whole documents
 ```
 
-**Repair:** store the entity again with 7; the `$set` overwrites every old form with the right one. Where the document cannot be read through the mapper, take the value out of the
-raw document first:
+**Repair.** A document that can be read (the rows that do not say "fails", except `@ReadOnly` and `@Reference`) is repaired by storing the entity again with 7: the `$set`
+overwrites the old form (a `Map` or `@Embedded` field that was null is then stored empty, not as null, unless you set it to null first). A document that cannot be read has to be corrected in the database first. The statements below were run in mongosh against documents in the old form,
+and the entity was read through the mapper afterwards:
 
-- `@Encrypted` in plaintext: read the plaintext with the type query above, set the field to null (`db.coll.updateOne({_id: ...}, {$set: {secret: null}})`), read the entity, set
-  the value and `store()` it. `Query.set` refuses a plaintext for an encrypted field (item 4). Treat the value as disclosed to everyone who could read the collection.
-- `{}` for a null: `db.coll.updateMany({name: {}}, {$set: {name: null}})` per affected field, or `$unset` it.
-- `List<MorphiumId>`: read the entity, replace each map by `new MorphiumId((String) map.get("morphium id"))`, `store()`.
-- a reference stored as a document: its `_id` is the id that belongs there; `$set` the field to it for a single reference, or set the references in the entity and `store()`.
+- `{}` for a null, also in an `@IgnoreNullFromDB` field: `db.coll.updateMany({name: {}}, {$set: {name: null}})` per affected field, or `$unset` it. The value an
+  `@IgnoreNullFromDB` field had before is not in the document any more.
+- `@Encrypted` that was null: `db.coll.updateMany({secret: {}}, {$unset: {secret: ""}})`.
+- `@Encrypted` in plaintext: read the plaintext with the type query above, `db.coll.updateOne({_id: ...}, {$set: {secret: null}})`, read the entity, set the value and `store()`
+  it (the last three steps are part of the test). `Query.set` refuses a plaintext for an encrypted field (item 4). Treat the value as disclosed to everyone who could read the
+  collection.
+- `LocalDate`, `BigDecimal` as `{value: ...}`: `db.coll.updateMany({"local_date.value": {$exists: true}}, [{$set: {local_date: "$local_date.value"}}])`.
+- `List<MorphiumId>`: `db.coll.updateMany({"id_list.morphium id": {$exists: true}}, [{$set: {id_list: {$map: {input: "$id_list", as: "e", in: {$toObjectId: {$getField:
+  {field: "morphium id", input: "$$e"}}}}}}}])`, or in Java: read the entity, replace each map by `new MorphiumId((String) map.get("morphium id"))`, `store()`.
+- a single reference stored as a document: `db.coll.updateMany({ref: {$type: "object"}}, [{$set: {ref: "$ref._id"}}])`. The read does not fail here, but the field is null, so
+  a `store()` of the entity as it was read would write null over the reference.
+- a reference list stored as documents: `db.coll.updateMany({"ref_list._id": {$exists: true}}, [{$set: {ref_list: {$map: {input: "$ref_list", as: "r", in:
+  {referenced_class_name: {$literal: "com.example.Target"}, collection_name: null, lazy: false, refid: "$$r._id"}}}}}])` with the class name of the referenced entity. This is
+  the form `store()` wrote in the test for a list of references without `lazyLoading`; if yours differ (compare with a document that was only inserted), `$unset` the list
+  instead, read the entity, set the references and `store()` it.
+- `@ReadOnly`: `store()` never writes such a field, so storing the entity again does **not** restore it. Write the right value in the database:
+  `db.coll.updateOne({_id: ...}, {$set: {read_only: <value>}})`. The value the field had before the old code overwrote it is not in the document; it has to come from the
+  system that owns the field.
 
 **Still different from `store()` of the direct writer**, as in 6.x: the buffered writer does not check or increment a `@Version` field and raises no `VersionMismatchException`, and
 its single `store()` does not set `@LastChange`, `@CreationTime` and `@AutoSequence` values. Do not combine `@WriteBuffer` with `@Version`.
