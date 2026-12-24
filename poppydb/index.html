@@ -2793,14 +2793,15 @@ non-POSIX filesystems (Windows) the check is skipped.</p>
 </span><span id="__span-3-49"><a id="__codelineno-3-49" name="__codelineno-3-49" href="#__codelineno-3-49"></a><span class="c1">#dump-dir = /var/lib/poppydb/data</span>
 </span><span id="__span-3-50"><a id="__codelineno-3-50" name="__codelineno-3-50" href="#__codelineno-3-50"></a><span class="c1">#dump-interval = 300</span>
 </span><span id="__span-3-51"><a id="__codelineno-3-51" name="__codelineno-3-51" href="#__codelineno-3-51"></a><span class="c1">#replay-buffer = 256m</span>
-</span><span id="__span-3-52"><a id="__codelineno-3-52" name="__codelineno-3-52" href="#__codelineno-3-52"></a><span class="c1">#event-queue-budget = 256m</span>
-</span><span id="__span-3-53"><a id="__codelineno-3-53" name="__codelineno-3-53" href="#__codelineno-3-53"></a><span class="c1">#cursor-queue-budget = 64m</span>
-</span><span id="__span-3-54"><a id="__codelineno-3-54" name="__codelineno-3-54" href="#__codelineno-3-54"></a><span class="c1">#cursor-queue-events = 10000</span>
-</span><span id="__span-3-55"><a id="__codelineno-3-55" name="__codelineno-3-55" href="#__codelineno-3-55"></a><span class="c1">#global-cursor-budget = 0</span>
-</span><span id="__span-3-56"><a id="__codelineno-3-56" name="__codelineno-3-56" href="#__codelineno-3-56"></a><span class="c1">#replication-flow-control = true</span>
-</span><span id="__span-3-57"><a id="__codelineno-3-57" name="__codelineno-3-57" href="#__codelineno-3-57"></a><span class="c1">#replication-flow-control-high-water = 50</span>
-</span><span id="__span-3-58"><a id="__codelineno-3-58" name="__codelineno-3-58" href="#__codelineno-3-58"></a><span class="c1">#replication-flow-control-low-water = 25</span>
-</span><span id="__span-3-59"><a id="__codelineno-3-59" name="__codelineno-3-59" href="#__codelineno-3-59"></a><span class="c1">#replication-flow-control-max-wait = 1s</span>
+</span><span id="__span-3-52"><a id="__codelineno-3-52" name="__codelineno-3-52" href="#__codelineno-3-52"></a><span class="c1">#replay-buffer-events = 100000</span>
+</span><span id="__span-3-53"><a id="__codelineno-3-53" name="__codelineno-3-53" href="#__codelineno-3-53"></a><span class="c1">#event-queue-budget = 256m</span>
+</span><span id="__span-3-54"><a id="__codelineno-3-54" name="__codelineno-3-54" href="#__codelineno-3-54"></a><span class="c1">#cursor-queue-budget = 64m</span>
+</span><span id="__span-3-55"><a id="__codelineno-3-55" name="__codelineno-3-55" href="#__codelineno-3-55"></a><span class="c1">#cursor-queue-events = 10000</span>
+</span><span id="__span-3-56"><a id="__codelineno-3-56" name="__codelineno-3-56" href="#__codelineno-3-56"></a><span class="c1">#global-cursor-budget = 0</span>
+</span><span id="__span-3-57"><a id="__codelineno-3-57" name="__codelineno-3-57" href="#__codelineno-3-57"></a><span class="c1">#replication-flow-control = true</span>
+</span><span id="__span-3-58"><a id="__codelineno-3-58" name="__codelineno-3-58" href="#__codelineno-3-58"></a><span class="c1">#replication-flow-control-high-water = 50</span>
+</span><span id="__span-3-59"><a id="__codelineno-3-59" name="__codelineno-3-59" href="#__codelineno-3-59"></a><span class="c1">#replication-flow-control-low-water = 25</span>
+</span><span id="__span-3-60"><a id="__codelineno-3-60" name="__codelineno-3-60" href="#__codelineno-3-60"></a><span class="c1">#replication-flow-control-max-wait = 1s</span>
 </span></code></pre></div>
 <p>Load it explicitly, or drop it at one of the default search paths:</p>
 <div class="language-bash highlight"><pre><span></span><code><span id="__span-4-1"><a id="__codelineno-4-1" name="__codelineno-4-1" href="#__codelineno-4-1"></a>java<span class="w"> </span>-jar<span class="w"> </span>poppydb-cli.jar<span class="w"> </span>--cfg<span class="w"> </span>/etc/poppydb/config
@@ -3244,6 +3245,11 @@ retains its full document - bulk writes of large documents otherwise pin gigabyt
 <td>the change-stream replay buffer backing replication resume</td>
 </tr>
 <tr>
+<td><code>--replay-buffer-events</code></td>
+<td><code>100000</code></td>
+<td>count bound of the replay buffer and event capacity of a replication watch cursor</td>
+</tr>
+<tr>
 <td><code>--event-queue-budget</code></td>
 <td><code>256m</code></td>
 <td>the secondary's queue of events waiting to be applied</td>
@@ -3323,7 +3329,12 @@ replay buffer frees nothing while a cursor still references the payload:</p>
 <tr>
 <td><code>--cursor-queue-events</code></td>
 <td><code>10000</code></td>
-<td>one watch cursor's queue, as an event count; a resume whose replay would not fit either bound is answered <code>ChangeStreamHistoryLost</code> (286) up front</td>
+<td>one CLIENT watch cursor's queue, as an event count; a resume whose replay would not fit either bound is answered <code>ChangeStreamHistoryLost</code> (286) up front</td>
+</tr>
+<tr>
+<td><code>--replay-buffer-events</code></td>
+<td><code>100000</code></td>
+<td>one REPLICATION watch cursor's queue, as an event count (the same cap as the replay buffer); in the standard wiring it sets both the history limit and the replication cap, so a replication resume is refused up front only by the byte bound</td>
 </tr>
 <tr>
 <td><code>--global-cursor-budget</code></td>
@@ -3340,12 +3351,25 @@ global budget kills the cursor that currently holds the most buffered bytes, not
 happened to receive the triggering event - the replication watch receives every event and is
 rarely the culprit, while a genuinely slow consumer is the largest holder. The per-cursor budget
 bounds a single slow consumer; the global budget bounds their sum, which the per-cursor bound alone
-cannot. A replication resume whose replay backlog would exceed either bound is answered
-ChangeStreamHistoryLost up front instead of being admitted and then killed mid-replay (see the
-resume-window discussion above). That comparison is deliberately conservative - a live consumer
+cannot. Replication watch cursors have a larger event count cap (<code>--replay-buffer-events</code>, default
+100000) than client cursors (<code>--cursor-queue-events</code>, default 10000), so one large insert command
+does not overflow a live replication cursor while the byte budget still bounds memory. A single
+command with more events than the cap still kills the cursor; because the same
+<code>--replay-buffer-events</code> value bounds the replay buffer, such a command also exceeds the replay
+buffer and leads to a full re-sync. A replication resume whose replay backlog would exceed either
+bound is answered ChangeStreamHistoryLost up front instead of being admitted and then killed
+mid-replay (see the resume-window discussion above). In the standard wiring <code>replay-buffer-events</code>
+sets both the history limit and the replication cap, so a replication resume is refused up front
+only by the byte bound, not by the event cap (a backlog beyond the event cap has already been
+evicted from the history). That comparison is deliberately conservative - a live consumer
 can drain while the replay runs, so a backlog that would in practice fit can still trigger a
 re-sync; the node is not electable while it syncs, which is the accepted price of never admitting
 a replay that would livelock instead.</p>
+<p><strong>Upgrade note:</strong> the replication cursor cap no longer follows <code>--cursor-queue-events</code>. A deployment
+that raised <code>--cursor-queue-events</code> above <code>--replay-buffer-events</code> to protect replication, or
+lowered <code>--replay-buffer-events</code> below 10000, gets a smaller replication cap than before and should
+set <code>--replay-buffer-events</code>. With <code>--cursor-queue-budget = 0</code> a replication cursor can now hold ten
+times as many events (100000 instead of 10000 by default).</p>
 <h3 id="replication-flow-control">Replication flow control<a class="headerlink" href="#replication-flow-control" title="Permanent link">&para;</a></h3>
 <p>The budgets above are the last line of defence. Before a <em>replication</em> watch gets anywhere near
 its budget, a primary brakes the writers instead - the same idea as MongoDB's flow control (4.2+),
@@ -3387,8 +3411,12 @@ timeout.</p>
 </table>
 <p>How it works: the signal is the queued bytes of the replication watch cursors (the aggregates a
 secondary registers with the <code>poppyReplicationWatch</code> marker), relative to <code>cursor-queue-budget</code>;
-the slowest secondary decides. Above high-water the gate closes: data writes (<code>insert</code>, <code>update</code>,
-<code>delete</code>, <code>findAndModify</code>, <code>bulkWrite</code>) are parked before they are applied, the connection stops
+the slowest secondary decides. Flow control measures bytes only, not the event count: with the
+default budgets (64m, high water 50 percent, 100000-event replication cap) an event below about
+335 bytes can still reach the count cap before the byte high-water mark, so a burst of very small
+events is bound by the count cap and the re-sync that follows a kill, not by the brake. Above
+high-water the gate closes: data writes (<code>insert</code>, <code>update</code>, <code>delete</code>, <code>findAndModify</code>,
+<code>bulkWrite</code>) are parked before they are applied, the connection stops
 reading from its socket, and the client's driver simply sees a slower write. Everything behind a
 parked write on the same connection waits with it, reads included, so read-after-write on one
 connection stays intact. Below low-water the gate opens and parked writes run in order. A write is
