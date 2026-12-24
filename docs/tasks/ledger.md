@@ -4,14 +4,12 @@ As of 2026-10-15. Generated from `docs/tasks/ledger.yaml` with `python3 scripts/
 
 Sources: [reproduction](../research/reproduction-results.md), [jakarta-data](../research/jakarta-data-1.1.md), [other-clients](../research/other-clients.md)
 
-Status: open 48, blocked 2, done 122
+Status: open 47, blocked 2, done 124
 
 ## Overview
 
 | ID | Status | Prio | Type | Title | Effort | Ticket | Depends on |
 |---|---|---|---|---|---|---|---|
-| MOR-135 | open | 2 | infrastructure | Version differential: the previous release and the candidate answer the same generated inputs and read the same data | M |  |  |
-| MOR-136 | open | 2 | verification | Value parity matrix for the Jakarta Data ways: derived query, JDQL parameter, JDQL literal | M |  |  |
 | MOR-152 | open | 2 | defect | BsonDecoder returns a BSON timestamp as a Long, so PoppyDB stores and sorts it as a number | M |  |  |
 | MOR-155 | open | 2 | defect | InMemoryDriver: commands that answer differently from mongod (createIndexes, distinct, $literal, aggregation $match) | M |  |  |
 | MOR-157 | open | 2 | defect | Failures that are still swallowed: aggregate with a callback, complexQueryOne, messaging reread, two mappers | M |  |  |
@@ -21,6 +19,7 @@ Status: open 48, blocked 2, done 122
 | MOR-162 | open | 2 | verification | BsonEncoder: check the per-class cache of requireEncodable, the length of a MongoJSScript with scope, enum toString() against name() | S |  |  |
 | MOR-173 | open | 2 | defect | A Short in a List or in a Map<String, Object> is stored as {value: 7}, and the form 6.x wrote is refused on read | M |  |  |
 | MOR-175 | open | 2 | clarification | Decide the remaining UNREVIEWED rows of the version differential: created >= 2, and the pushed Instant that eq does not find | S |  |  |
+| MOR-176 | open | 2 | defect | IdCacheTest is flaky: the buffered writer clears the cache after the test has cached its query | S |  |  |
 | MOR-015 | blocked | 3 | implementation | Option D: opt-in INHERIT mode for @Embedded translateCamelCase | L |  | MOR-001, MOR-014 |
 | MOR-020 | blocked | 3 | implementation | Jakarta Data 1.1: @Is, constraints, @First and attribute-only Restriction | L |  | MOR-019, MOR-023 |
 | MOR-103 | open | 3 | defect | Writer path: guard the numeric operators on an @Encrypted field | S |  |  |
@@ -137,6 +136,8 @@ Status: open 48, blocked 2, done 122
 | MOR-132 | done | 2 | defect | Jakarta Data: a derived query with a String for a MorphiumId field finds nothing on MongoDB | S |  |  |
 | MOR-133 | done | 2 | defect | Regular expression flags are lost: BsonEncoder writes one flag at most, Query.matches(Pattern) knows two | S |  |  |
 | MOR-134 | done | 2 | defect | A list element of a custom-mapped type without class_name is read back as a Map | M |  |  |
+| MOR-135 | done | 2 | infrastructure | Version differential: the previous release and the candidate answer the same generated inputs and read the same data | M |  |  |
+| MOR-136 | done | 2 | verification | Value parity matrix for the Jakarta Data ways: derived query, JDQL parameter, JDQL literal | M |  |  |
 | MOR-137 | done | 2 | defect | InMemoryDriver: a byte[] is found only by the same array object | S |  |  |
 | MOR-138 | done | 2 | clarification | Decide: a read that fails raises in 7.0 or in the next major (#211) | S |  |  |
 | MOR-139 | done | 2 | defect | Read side fail-open: Query.countAll() answers 0 for a command that failed, and the InMemoryDriver accepts a filter the wire encoder refuses | S |  | MOR-138 |
@@ -2429,9 +2430,11 @@ Commits: 1c7e123de, 67af5efc5
 
 ### MOR-135 Version differential: the previous release and the candidate answer the same generated inputs and read the same data
 
-Status **open**, priority 2, type infrastructure, effort M
+Status **done**, priority 2, type infrastructure, effort M
 
 MOR-075 refused inputs that 6.x accepted (MOR-119), although it had a positive list of operands: the list came from the grammar, not from what the previous version did. A hand-kept corpus would not have helped either: the 116 JDQL texts in the sources of 6.3.17 contain no bare word operand. Executed prototype: one test file that compiles against v6.3.17 and 7.x ran 66 JDQL texts against five documents (InMemoryDriver): 14 returned rows on 6.3.17 and were refused on 80f9411e7 (13 with a bare enum constant, restored by MOR-119, and WHERE name = PENDING, which stays refused and is documented by MOR-119), 8 returned nothing and are refused now (the purpose of MOR-075), 8 returned nothing and return rows now, 1 returns other rows (operator precedence, MOR-082), 10 were refused before, 25 are identical. Data written by 6.3.17 and read by 7.x on mongo:8 (30 cells) showed the short blob, the Decimal128 of findOneAndUpdate(Map) and the list element without class_name (MOR-130, MOR-134). Build it as a tool: a generator test for JDQL (operand shape x field type x operator) in morphium-jakarta-data, a write/read data test in morphium-core, a script that checks the previous tag out into a worktree under /tmp, runs both sides with mvn -o test (never install) and prints four classes (accepted before and refused now, refused before and accepted now, both accept with a different result, identical), and a checked-in file of accepted differences.
+
+Evidence: scripts/compat/version-differential.sh with the recorders VersionDifferentialJdqlTest and VersionDifferentialDataTest (tag compat, excluded from the normal suites in pom.xml and runtests.sh). Run against v6.3.17 with --mongo 127.0.0.1:27020 (mongod 9.0.4): exit 0, 838 JDQL texts (530 identical, 308 different), 34 data cases (21 differences); of 328 differences 307 carry a proven reason in scripts/compat/accepted-differences.tsv and 21 are UNREVIEWED, tracked as MOR-173, MOR-174 and MOR-175. Against the parent of cd9773918 (MOR-119) the script exits 1 and lists the 12 bare enum constants on the enum field as returned rows before, refused now: it finds the regression it was built for. Full run on 2e76f842b: no phase ran a compat class, all phases passed (1 flaky, MOR-176, unrelated).
 
 Acceptance:
 
@@ -2443,11 +2446,15 @@ Acceptance:
 
 Source: docs/research/value-parity-handover.md (MOR-135), docs/research/value-parity-and-tightening-options.md option F, section 4.5, morphium-jakarta-data/src/main/java/de/caluga/morphium/data/JdqlMethodBridge.java, DEVELOPMENT_README.md
 
+Commits: b5c11eb1c, 374355adf, ead5d3c3a
+
 ### MOR-136 Value parity matrix for the Jakarta Data ways: derived query, JDQL parameter, JDQL literal
 
-Status **open**, priority 2, type verification, effort M
+Status **done**, priority 2, type verification, effort M
 
 ValueParityMatrixTest (MOR-121) does not cover Jakarta Data. A probe for a stored document and 13 field types (Instant, LocalDate, enum by name and by ordinal, UUID, BigDecimal, BigInteger, Character, Short, Timestamp, MorphiumId, List<Instant>, List<enum>) on mongo:8 and on the InMemoryDriver: derived EQ, IN and BETWEEN, JDQL = ?1, IN ?1 and BETWEEN, and JDQL literals agree with f().eq on MongoDB except for a String argument for a MorphiumId field (MOR-132) and the list of Instant (MOR-125); on the InMemoryDriver BETWEEN on a BigInteger and on a MorphiumId finds nothing where MongoDB finds the document (MOR-142, MOR-144). PR #403 and MOR-090 were defects of exactly this kind (operator arguments of a derived query not mapped). Build the matrix with the mechanics of MOR-121 (an expectation file per driver, a gap file whose lines name ledger tasks) in morphium-jakarta-data, driven by MORPHIUM_TEST_MONGO.
+
+Evidence: JakartaValueParityMatrixTest: 858 cells per driver (40 value cases, derived queries, JDQL parameters and JDQL literals, both settings of useBsonDateForJavaTime), green on the InMemoryDriver and against mongod 9.0.4 (MORPHIUM_TEST_MONGO), expectations identical on both drivers. 103 wrong cells are explained by known-gaps.tsv: MOR-125, MOR-126 and three new defects MOR-169, MOR-170, MOR-171. With QueryExecutor.mapValue and mapCollection switched off 38 cells per driver turn red (BigDecimal, Timestamp, BigInteger). The class is part of the CI step Value tests against MongoDB (91 tests of the Jakarta list green on 2e76f842b). Full run on 2e76f842b: extensions 139/139.
 
 Acceptance:
 
@@ -2456,6 +2463,8 @@ Acceptance:
 - With the argument mapping of QueryExecutor (mapValue, mapCollection) switched off cells move (stated in the evidence)
 
 Source: docs/research/value-parity-handover.md (MOR-136), docs/research/value-parity-and-tightening-options.md section 2.1, morphium-core/src/test/java/de/caluga/test/mongo/suite/base/ValueParityMatrixTest.java, morphium-jakarta-data/src/main/java/de/caluga/morphium/data/QueryExecutor.java
+
+Commits: 095eb500c, 1eeddf8c8, 2e76f842b
 
 ### MOR-137 InMemoryDriver: a byte[] is found only by the same array object
 
@@ -2992,4 +3001,18 @@ Acceptance:
 - scripts/compat/version-differential.sh v6.3.17 --mongo reports no UNREVIEWED row that is not named in an open ledger task
 
 Source: scripts/compat/accepted-differences.tsv, scripts/compat/version-differential.sh
+
+### MOR-176 IdCacheTest is flaky: the buffered writer clears the cache after the test has cached its query
+
+Status **open**, priority 2, type defect, effort S
+
+Flaky in the full run on 2e76f842b, phase MongoDB single, pass 1: IdCacheTest.idTest:74 "Object differ?" (findById returned another instance than the cached query result); green in the retry and in the four other phases. Root cause from the code and the pass-1 log, not reproduced on purpose yet: CachedObject is @WriteBuffer and @Cache. BufferedMorphiumWriterImpl executes the bulk and clears the cache of the type afterwards (the loop over localQueue behind context.execute()). The test waits until countAll() is 99, which is true as soon as the last bulk is executed, and queries at once; the pass-1 log shows the buffer being flushed entry by entry while the test polls (count 92 to 98 in 13 ms steps). The clear of the last flush then arrives after q.asList() has filled the cache, and findById 1.1 s later reads a new instance. For the product the order is the harmless one (a reader loses a cache entry, it never keeps a stale one); the test has no signal for "the writer is done including its cache clear". The merge that showed it (wave 4) changed test code and scripts only. Pass-1 report: /tmp/claude-pass1-w4/mongodb_single on gandalf.
+
+Acceptance:
+
+- The race is reproduced on purpose (a delay before the cache clear in the buffered writer, or a test hook) and the test fails with the same message
+- The test waits for a signal that the buffered writer has finished including the cache clear, not for a sleep; if the writer has no such signal, it gets one
+- IdCacheTest is green 20 times in a row against a standalone MongoDB with the reproduction switched on
+
+Source: morphium-core/src/test/java/de/caluga/test/mongo/suite/base/IdCacheTest.java, morphium-core/src/main/java/de/caluga/morphium/writer/BufferedMorphiumWriterImpl.java
 
