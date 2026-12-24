@@ -4,7 +4,7 @@ As of 2026-10-15. Generated from `docs/tasks/ledger.yaml` with `python3 scripts/
 
 Sources: [reproduction](../research/reproduction-results.md), [jakarta-data](../research/jakarta-data-1.1.md), [other-clients](../research/other-clients.md)
 
-Status: open 57, blocked 2, done 133
+Status: open 58, blocked 2, done 133
 
 ## Overview
 
@@ -21,6 +21,7 @@ Status: open 57, blocked 2, done 133
 | MOR-181 | open | 2 | defect | PoppyDB RS: a secondary that loses the resume window replays the bulk load so slowly that writes with w:all time out | M |  |  |
 | MOR-182 | open | 2 | defect | AggregationCountTest is flaky on the MongoDB replica set: the aggregation sees 489 of 1000 documents right after the insert returned | M |  |  |
 | MOR-192 | open | 2 | defect | Morphium.store(List, String, callback) hands the whole list to the writer of the first element | S |  |  |
+| MOR-196 | open | 2 | defect | InMemoryDriver: an index lookup ignores the collation, so a case-insensitive equality on an indexed String loses matches | M |  |  |
 | MOR-015 | blocked | 3 | implementation | Option D: opt-in INHERIT mode for @Embedded translateCamelCase | L |  | MOR-001, MOR-014 |
 | MOR-020 | blocked | 3 | implementation | Jakarta Data 1.1: @Is, constraints, @First and attribute-only Restriction | L |  | MOR-019, MOR-023 |
 | MOR-103 | open | 3 | defect | Writer path: guard the numeric operators on an @Encrypted field | S |  |  |
@@ -3302,7 +3303,7 @@ Source: morphium-core/src/main/java/de/caluga/morphium/writer/MorphiumWriterImpl
 
 Status **open**, priority 3, type defect, effort M
 
-Split off from MOR-181. After a full re-sync the buffered events overlap with the copied data (intended, ReplicationManager comments near the sync code). applyBulkInserts sends each batch as an ordered insert; the first existing id throws and every event of the batch goes through the idempotent upsert. Sending the batch unordered and replaying only the reported duplicates was reviewed and found unsafe as a plain change: only a duplicate of a stored _id carries keyPattern, a duplicate inside the batch and a unique index violation do not; a capped collection drops documents without a write error; and inserting the non-duplicates before the duplicates are replayed changes the per-event order, which with a unique secondary index can leave two documents with the same unique value because the upsert path skips that check. A safe form splits the batch at the duplicate positions or keeps the whole-batch fallback when the collection has a unique secondary index or is capped. The sequence bookkeeping (lastAppliedSequence stops at the last success) must stay as ReplicationOrderingTest pins it.
+Split off from MOR-181. After a full re-sync the buffered events overlap with the copied data (intended, ReplicationManager comments near the sync code). applyBulkInserts sends each batch as an ordered insert; the first existing id throws and every event of the batch goes through the idempotent upsert. Sending the batch unordered and replaying only the reported duplicates was reviewed and found unsafe as a plain change: only a duplicate of a stored _id carries keyPattern, a duplicate inside the batch and a unique index violation do not; a capped collection drops documents without a write error; and inserting the non-duplicates before the duplicates are replayed changes the per-event order, which with a unique secondary index can leave two documents with the same unique value because the upsert path skips that check. A safe form splits the batch at the duplicate positions or keeps the whole-batch fallback when the collection has a unique secondary index or is capped. The sequence bookkeeping (lastAppliedSequence stops at the last success) must stay as ReplicationOrderingTest pins it. Open question from MOR-181: on the nodes a batch of 100 per-document upserts took 490 to 640 ms, but 100 upserts by _id on 25000 documents take 5 to 6 ms in a local InMemoryDriver with or without the collection scan, so the scan alone does not explain the time; what makes the replay slow on a node (the write lock held by the running load, the change events of each upsert, the idempotent path itself) has to be measured first.
 
 Acceptance:
 
@@ -3328,4 +3329,18 @@ Acceptance:
 Depends on: MOR-181
 
 Source: poppydb/src/main/java/de/caluga/poppydb/netty/ReplicationFlowControl.java, poppydb/src/main/java/de/caluga/poppydb/netty/WatchCursorManager.java
+
+### MOR-196 InMemoryDriver: an index lookup ignores the collation, so a case-insensitive equality on an indexed String loses matches
+
+Status **open**, priority 2, type defect, effort M
+
+Shown by a test during MOR-181 (not committed). selectIndexCandidates and getDataFromIndex plan a query without looking at the collation; the collation is only applied by the matcher afterwards, which cannot bring back documents the index prefilter left out. On a collection with a second plannable index, {s: "a"} with the collation {locale: "en", strength: 2} over the stored values "a" and "A" returns one document instead of two, and so does {_id: "a"} over the ids "a" and "A". The _id-only lookup of MOR-181 bypasses the index for any collation, so collections with only the _id index are not affected. PoppyDB runs the same code. mongod uses an index for such a query only when the index has the same collation.
+
+Acceptance:
+
+- A test shows the wrong result for an equality, an $in and a range on an indexed String field and on _id with a case-insensitive collation, on a collection with a second index
+- A query with a collation gets the result of the scan; whether an index with a matching collation is used is decided and documented
+- find, count, update, delete, findAndModify and the leading $match of an aggregation have a row each
+
+Source: morphium-core/src/main/java/de/caluga/morphium/driver/inmem/InMemoryDriver.java, morphium-core/src/main/java/de/caluga/morphium/driver/inmem/IndexPlanner.java
 

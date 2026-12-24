@@ -3437,7 +3437,7 @@ tasks:
   status: open
   priority: 3
   effort: M
-  description: 'Split off from MOR-181. After a full re-sync the buffered events overlap with the copied data (intended, ReplicationManager comments near the sync code). applyBulkInserts sends each batch as an ordered insert; the first existing id throws and every event of the batch goes through the idempotent upsert. Sending the batch unordered and replaying only the reported duplicates was reviewed and found unsafe as a plain change: only a duplicate of a stored _id carries keyPattern, a duplicate inside the batch and a unique index violation do not; a capped collection drops documents without a write error; and inserting the non-duplicates before the duplicates are replayed changes the per-event order, which with a unique secondary index can leave two documents with the same unique value because the upsert path skips that check. A safe form splits the batch at the duplicate positions or keeps the whole-batch fallback when the collection has a unique secondary index or is capped. The sequence bookkeeping (lastAppliedSequence stops at the last success) must stay as ReplicationOrderingTest pins it.'
+  description: 'Split off from MOR-181. After a full re-sync the buffered events overlap with the copied data (intended, ReplicationManager comments near the sync code). applyBulkInserts sends each batch as an ordered insert; the first existing id throws and every event of the batch goes through the idempotent upsert. Sending the batch unordered and replaying only the reported duplicates was reviewed and found unsafe as a plain change: only a duplicate of a stored _id carries keyPattern, a duplicate inside the batch and a unique index violation do not; a capped collection drops documents without a write error; and inserting the non-duplicates before the duplicates are replayed changes the per-event order, which with a unique secondary index can leave two documents with the same unique value because the upsert path skips that check. A safe form splits the batch at the duplicate positions or keeps the whole-batch fallback when the collection has a unique secondary index or is capped. The sequence bookkeeping (lastAppliedSequence stops at the last success) must stay as ReplicationOrderingTest pins it. Open question from MOR-181: on the nodes a batch of 100 per-document upserts took 490 to 640 ms, but 100 upserts by _id on 25000 documents take 5 to 6 ms in a local InMemoryDriver with or without the collection scan, so the scan alone does not explain the time; what makes the replay slow on a node (the write lock held by the running load, the change events of each upsert, the idempotent path itself) has to be measured first.'
   acceptance:
   - 'A batch of 100 insert events of which k exist already sends k events through the per-document path, shown by a counter'
   - 'The example with a unique secondary index (replayed X takes the value an inserted Y2 has) ends in the same state as the per-document replay of the whole batch'
@@ -3462,3 +3462,17 @@ tasks:
   source:
   - poppydb/src/main/java/de/caluga/poppydb/netty/ReplicationFlowControl.java
   - poppydb/src/main/java/de/caluga/poppydb/netty/WatchCursorManager.java
+- id: MOR-196
+  title: 'InMemoryDriver: an index lookup ignores the collation, so a case-insensitive equality on an indexed String loses matches'
+  type: defect
+  status: open
+  priority: 2
+  effort: M
+  description: 'Shown by a test during MOR-181 (not committed). selectIndexCandidates and getDataFromIndex plan a query without looking at the collation; the collation is only applied by the matcher afterwards, which cannot bring back documents the index prefilter left out. On a collection with a second plannable index, {s: "a"} with the collation {locale: "en", strength: 2} over the stored values "a" and "A" returns one document instead of two, and so does {_id: "a"} over the ids "a" and "A". The _id-only lookup of MOR-181 bypasses the index for any collation, so collections with only the _id index are not affected. PoppyDB runs the same code. mongod uses an index for such a query only when the index has the same collation.'
+  acceptance:
+  - 'A test shows the wrong result for an equality, an $in and a range on an indexed String field and on _id with a case-insensitive collation, on a collection with a second index'
+  - 'A query with a collation gets the result of the scan; whether an index with a matching collation is used is decided and documented'
+  - 'find, count, update, delete, findAndModify and the leading $match of an aggregation have a row each'
+  source:
+  - morphium-core/src/main/java/de/caluga/morphium/driver/inmem/InMemoryDriver.java
+  - morphium-core/src/main/java/de/caluga/morphium/driver/inmem/IndexPlanner.java
