@@ -11,6 +11,7 @@ import de.caluga.morphium.annotations.AutoSequence;
 import de.caluga.morphium.annotations.CreationTime;
 import de.caluga.morphium.annotations.Entity;
 import de.caluga.morphium.annotations.Id;
+import de.caluga.morphium.annotations.Index;
 import de.caluga.morphium.annotations.LastAccess;
 import de.caluga.morphium.annotations.LastChange;
 import de.caluga.morphium.annotations.Version;
@@ -23,6 +24,7 @@ import de.caluga.morphium.driver.Doc;
 import de.caluga.morphium.driver.MorphiumId;
 import de.caluga.morphium.driver.commands.DropMongoCommand;
 import de.caluga.morphium.driver.commands.FindCommand;
+import de.caluga.morphium.driver.commands.InsertMongoCommand;
 import de.caluga.morphium.driver.commands.UpdateMongoCommand;
 import de.caluga.morphium.driver.inmem.InMemoryDriver;
 import de.caluga.morphium.query.Query;
@@ -37,6 +39,7 @@ import org.slf4j.LoggerFactory;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.IdentityHashMap;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.TreeMap;
@@ -75,7 +78,11 @@ public class BufferedVersionAndAutoValuesTest extends MultiDriverTestBase {
     private static final String AUTO_CONTROL = "mor184_auto_control";
     private static final String CACHED_BUFFERED = "mor184_cached_buffered";
     private static final String CACHED_DEFAULT = "mor184_cached_default";
+    private static final String VERSIONED_LONG = "mor184_versioned_long";
+    private static final String CACHED_UNIQUE = "mor184_cached_unique";
     private static final long SENTINEL = 1L;
+    // null in $in matches a stored null and a missing field
+    private static final Map<String, Object> REPAIR_FILTER = Doc.of("version", Doc.of("$in", java.util.Arrays.asList(0L, null)));
 
     @Entity(collectionName = VERSIONED)
     @NoCache
@@ -214,6 +221,33 @@ public class BufferedVersionAndAutoValuesTest extends MultiDriverTestBase {
     public static class CachedDefaultEntity extends CachedBase {
     }
 
+    @Entity(collectionName = CACHED_UNIQUE)
+    @Cache
+    @WriteBuffer
+    public static class CachedUniqueEntity extends CachedBase {
+        @Index(options = {"unique:1"})
+        public String key;
+
+        public CachedUniqueEntity() {
+        }
+
+        public CachedUniqueEntity(String name, String key) {
+            this.name = name;
+            this.key = key;
+        }
+    }
+
+    @Entity(collectionName = VERSIONED_LONG)
+    @NoCache
+    @WriteBuffer(size = 1000, timeout = 600000)
+    public static class VersionedLongEntity {
+        @Id
+        public MorphiumId id;
+        @Version
+        public Long version;
+        public String name;
+    }
+
     private static class Outcome<T> implements AsyncOperationCallback<T> {
         final CountDownLatch done = new CountDownLatch(1);
         volatile Throwable error;
@@ -270,7 +304,7 @@ public class BufferedVersionAndAutoValuesTest extends MultiDriverTestBase {
 
     private static Morphium prepare(Morphium m) {
         for (String coll : List.of(VERSIONED, VERSIONED_CONTROL, VERSIONED_STRING, VERSIONED_STRING_CONTROL, UNBUFFERED, PLAIN, AUTO, AUTO_CONTROL, CACHED_BUFFERED,
-                CACHED_DEFAULT)) {
+                CACHED_DEFAULT, VERSIONED_LONG, CACHED_UNIQUE)) {
             DropMongoCommand drop = null;
 
             try {
@@ -511,15 +545,7 @@ public class BufferedVersionAndAutoValuesTest extends MultiDriverTestBase {
             assertTrue(String.valueOf(rejected.getMessage()).toLowerCase().contains("duplicate"), "a duplicate key: " + rejected);
             assertEquals(Map.of("written by 6.x", 0L), rawVersions(m, VERSIONED), "the document is unchanged");
 
-            // the statement of the migration guide: db.coll.updateMany({version: 0}, {$set: {version: 1}})
-            UpdateMongoCommand repair = new UpdateMongoCommand(m.getDriver().getPrimaryConnection(null)).setDb(m.getDatabase()).setColl(VERSIONED);
-
-            try {
-                repair.addUpdate(Doc.of("version", 0L), Doc.of("$set", Doc.of("version", 1L)), null, false, true, null, null, null);
-                repair.execute();
-            } finally {
-                repair.releaseConnection();
-            }
+            repairVersions(m, VERSIONED);
 
             VersionedEntity repaired = m.createQueryFor(VersionedEntity.class, VERSIONED).get();
             assertEquals(1L, repaired.version, "version after the repair");
@@ -527,6 +553,76 @@ public class BufferedVersionAndAutoValuesTest extends MultiDriverTestBase {
             buffered(m).store(repaired, VERSIONED, null);
             assertEquals(2L, repaired.version, "version on the entity");
             assertEquals(Map.of("changed", 2L), rawVersions(m, VERSIONED), "version in the database");
+        }
+    }
+
+    /** the statement of the migration guide: db.coll.updateMany({version: {$in: [0, null]}}, {$set: {version: 1}}) */
+    private static void repairVersions(Morphium m, String collection) throws Exception {
+        UpdateMongoCommand repair = new UpdateMongoCommand(m.getDriver().getPrimaryConnection(null)).setDb(m.getDatabase()).setColl(collection);
+
+        try {
+            repair.addUpdate(REPAIR_FILTER, Doc.of("$set", Doc.of("version", 1L)), null, false, true, null, null, null);
+            repair.execute();
+        } finally {
+            repair.releaseConnection();
+        }
+    }
+
+    private static void rawInsert(Morphium m, String collection, Map<String, Object> doc) throws Exception {
+        InsertMongoCommand insert = new InsertMongoCommand(m.getDriver().getPrimaryConnection(null)).setDb(m.getDatabase()).setColl(collection);
+
+        try {
+            insert.setDocuments(List.of(doc));
+            insert.execute();
+        } finally {
+            insert.releaseConnection();
+        }
+    }
+
+    /**
+     * A {@code @Version Long} field that 6.x wrote as null, and a document from before the class had the field: the direct writer reads both as version 0, so they are
+     * "new" to it like a stored 0, and the repair has to reach all three.
+     */
+    @ParameterizedTest
+    @MethodSource("getMorphiumInstances")
+    public void aStoredDocumentWithoutAVersionHasToBeSetToOneFirst(Morphium m) throws Exception {
+        try (m) {
+            prepare(m);
+            Map<String, Object> withNull = new LinkedHashMap<>();
+            withNull.put("_id", new MorphiumId());
+            withNull.put("name", "version null");
+            withNull.put("version", null);
+            rawInsert(m, VERSIONED_LONG, withNull);
+            Map<String, Object> withoutField = new LinkedHashMap<>();
+            withoutField.put("_id", new MorphiumId());
+            withoutField.put("name", "no version field");
+            rawInsert(m, VERSIONED_LONG, withoutField);
+            Map<String, Object> withZero = new LinkedHashMap<>();
+            withZero.put("_id", new MorphiumId());
+            withZero.put("name", "version zero");
+            withZero.put("version", 0L);
+            rawInsert(m, VERSIONED_LONG, withZero);
+            List<String> names = List.of("no version field", "version null", "version zero");
+            assertEquals(3, rawAll(m, VERSIONED_LONG).size(), "documents in " + VERSIONED_LONG);
+            assertTrue(rawAll(m, VERSIONED_LONG).stream().anyMatch(d -> !d.containsKey("version")), "one document has no version field");
+
+            for (String name : names) {
+                VersionedLongEntity e = m.createQueryFor(VersionedLongEntity.class, VERSIONED_LONG).f("name").eq(name).get();
+                assertNotNull(e, name);
+                RuntimeException rejected = assertThrows(RuntimeException.class, () -> buffered(m).store(e, VERSIONED_LONG, null), "before the repair: " + name);
+                assertTrue(String.valueOf(rejected.getMessage()).toLowerCase().contains("duplicate"), name + ", a duplicate key: " + rejected);
+            }
+
+            repairVersions(m, VERSIONED_LONG);
+            assertEquals(Map.of("no version field", 1L, "version null", 1L, "version zero", 1L), rawVersions(m, VERSIONED_LONG), "versions after the repair");
+
+            for (String name : names) {
+                VersionedLongEntity e = m.createQueryFor(VersionedLongEntity.class, VERSIONED_LONG).f("name").eq(name).get();
+                buffered(m).store(e, VERSIONED_LONG, null);
+                assertEquals(2L, e.version, "after the repair, version on the entity: " + name);
+            }
+
+            assertEquals(Map.of("no version field", 2L, "version null", 2L, "version zero", 2L), rawVersions(m, VERSIONED_LONG), "versions after the stores");
         }
     }
 
@@ -782,6 +878,42 @@ public class BufferedVersionAndAutoValuesTest extends MultiDriverTestBase {
             assertEquals(0, buffered(m).writeBufferCount(), "the default @WriteBuffer does not buffer");
             assertEquals("new", rawOne(m, CACHED_DEFAULT).get("name"));
             assertEquals(List.of("new"), names(m, CachedDefaultEntity.class), "read after the store");
+        }
+    }
+
+    /**
+     * The outcome of a write that failed is unknown (the connection may be lost after the request was sent), so the cache is cleared after the attempt as well, as the
+     * flush does it. Here the store is rejected by a unique index; the read after it must not come from the cache.
+     */
+    @ParameterizedTest
+    @MethodSource("getMorphiumInstances")
+    public void theCacheIsClearedByAnImmediateStoreThatFails(Morphium m) throws Exception {
+        try (m) {
+            Assumptions.assumeFalse(isInMem(m), "the InMemoryDriver never reads from the cache, there is nothing to see");
+            prepare(m);
+            m.ensureIndicesFor(CachedUniqueEntity.class);
+            CachedUniqueEntity a = new CachedUniqueEntity("a", "key 1");
+            CachedUniqueEntity b = new CachedUniqueEntity("b", "key 2");
+            buffered(m).store(a, null, null);
+            buffered(m).store(b, null, null);
+            flushAndWait(m);
+            assertEquals(List.of("a", "b"), names(m, CachedUniqueEntity.class).stream().sorted().toList(), "first read");
+            double hits = stat(m, StatisticKeys.CHITS);
+            assertEquals(List.of("a", "b"), names(m, CachedUniqueEntity.class).stream().sorted().toList(), "second read");
+            assertTrue(stat(m, StatisticKeys.CHITS) > hits, "the second read is served from the cache");
+
+            b.key = "key 1";
+            Outcome<CachedUniqueEntity> outcome = new Outcome<>();
+            buffered(m).store(b, null, outcome);
+            outcome.await();
+            assertNotNull(outcome.error, "the store that violates the unique index fails");
+            BufferedMorphiumWriterImpl bw = buffered(m);
+            assertEquals(1, bw.getUnresolvedWrites().size(), "unresolved writes");
+            bw.getUnresolvedWrites().forEach(bw::discardUnresolvedWrite);
+
+            hits = stat(m, StatisticKeys.CHITS);
+            assertEquals(List.of("a", "b"), names(m, CachedUniqueEntity.class).stream().sorted().toList(), "read after the failed store");
+            assertEquals(hits, stat(m, StatisticKeys.CHITS), "the read after the failed store is not served from the cache");
         }
     }
 

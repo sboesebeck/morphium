@@ -30,7 +30,7 @@ Come from 6.2 or older? Do [6.2 to 6.3](migration-v6_2-to-v6_3.md) first.
 | 18 | The deprecated top-level setters and getters of `MorphiumConfig` are removed (146 methods, deprecated since 6.3) | your code calls `cfg.setDatabase(...)`, `cfg.addHostToSeed(...)`, `cfg.setDriverName(...)` and the like on the config itself | call the same method on the settings object: `cfg.connectionSettings().setDatabase(...)`. Properties, JSON, Quarkus and Spring configuration are not affected |
 | 19 | Regular expressions: a `Pattern` flag without a MongoDB option is refused; the InMemoryDriver refuses the `$options` mongod refuses | a `Pattern` with `LITERAL`, `CANON_EQ` or `UNICODE_CHARACTER_CLASS` in a query or a document; tests on the InMemoryDriver with `$options: "I"` or another unknown letter | `Pattern.quote(...)` instead of `LITERAL`; lower-case option letters |
 | 20 | The InMemoryDriver stores what a wire driver reads back: a raw enum is a `String`, a `Set` a `List`, a `Float` a `Double`, an `ObjectId` a `MorphiumId`; values the wire encoder refuses are refused | tests on the InMemoryDriver hand raw maps to driver commands, `rawQuery` or raw aggregation stages and assert the Java type they read back, or rely on an unencodable value being accepted | expect what MongoDB stores; `driverSettings.inMemoryStoresEncodedForm=false` (deprecated, 7.x only) buys time |
-| 21 | The buffered store of an existing entity writes what `store()` writes; before, it stored an `@Encrypted` String in plaintext, a null as `{}`, a reference as the whole document, a `List<MorphiumId>` as `{"morphium id": ...}` documents, and lost writes with a `Map`, a list of Strings, a `Date` or an enum. An entity with `@Version` is written directly instead of buffered, and the single buffered store sets the auto values | an entity has `@WriteBuffer` and is stored again after it has an id, or you call `storeBuffered()`; an entity has `@WriteBuffer` and `@Version` | look for the old forms in those collections and store the documents again; set `version: 0` documents to 1 and check the ordering limit |
+| 21 | The buffered store of an existing entity writes what `store()` writes; before, it stored an `@Encrypted` String in plaintext, a null as `{}`, a reference as the whole document, a `List<MorphiumId>` as `{"morphium id": ...}` documents, and lost writes with a `Map`, a list of Strings, a `Date` or an enum. An entity with `@Version` is written directly instead of buffered, and the single buffered store sets the auto values | an entity has `@WriteBuffer` and is stored again after it has an id, or you call `storeBuffered()`; an entity has `@WriteBuffer` and `@Version` | look for the old forms in those collections and store the documents again; set the version of documents with `version` 0, null or missing to 1 and check the ordering limit |
 
 ## 1. A rejected write raises
 
@@ -754,16 +754,18 @@ the direct writer in the calling thread, so the version is initialised to 1, che
   operations (`set`, `inc`, `remove`, ...) of the class are still buffered.
 - **Ordering limit:** nothing is flushed before the direct write. An operation that is still in the write buffer for the class (a `set`, an `inc`, a `remove` queued earlier)
   runs after a store that was called later. Call `morphium.flush(Entity.class)` first where the order matters, or take `@WriteBuffer` off the class.
-- Documents that 6.x wrote through the buffer have `version: 0`. The direct writer takes an entity with an id and version 0 for new and inserts it, which ends in a duplicate
-  key for a document that exists. Set the version of those documents once: `db.coll.updateMany({version: 0}, {$set: {version: 1}})` (use the stored name of the version
-  field). `BufferedVersionAndAutoValuesTest.aStoredDocumentWithVersionZeroHasToBeSetToOneFirst` pins the duplicate key and the repair.
+- Documents that 6.x wrote through the buffer have `version: 0`, with a `Long` field `version: null`, and a document from before the class had the field has none. The
+  direct writer reads all three as version 0, takes an entity with an id and version 0 for new and inserts it, which ends in a duplicate key for a document that exists.
+  Set the version of those documents once: `db.coll.updateMany({version: {$in: [0, null]}}, {$set: {version: 1}})` (use the stored name of the version field; `null` in
+  `$in` matches a stored null and a missing field). `BufferedVersionAndAutoValuesTest.aStoredDocumentWithVersionZeroHasToBeSetToOneFirst` and
+  `aStoredDocumentWithoutAVersionHasToBeSetToOneFirst` pin the duplicate key and the repair, on the InMemoryDriver and on MongoDB.
 
 **Auto values on the single buffered store** (MOR-184). In 6.x only the buffered `store(List)` and `insert(List)` set `@CreationTime`, `@LastChange` and `@AutoSequence`; a
 single `store()` or `insert()` of a `@WriteBuffer` entity stored them as they were (0 or null for a new entity). In 7 the single calls set them as well, in the calling thread
 before the write is queued, unless the auto values are off for the thread. With `@AutoSequence` that is the round trip to the sequence in the calling thread, with
 `@CreationTime(checkForNew = true)` and a preset id a `findById`. `@LastAccess` is written on read, by no writer.
 
-**The cache** of a `@Cache` class is cleared after the write is in the database: after the bulk of a flush, and in 7 also after a write the buffered writer executes
+**The cache** of a `@Cache` class is cleared after the write was sent, also when it failed (its outcome is unknown then): after the bulk of a flush, and in 7 also after a write the buffered writer executes
 immediately (the default `@WriteBuffer` without `size`, the strategies `WRITE_NEW` and `WRITE_OLD`). In 6.x a store of an existing entity that was executed immediately left
 the cache as it was, and a cached query kept answering the old entity.
 
@@ -797,5 +799,5 @@ the cache as it was, and a cached query kept answering the old entity.
 11. Search for `Pattern.LITERAL`, `Pattern.CANON_EQ`, `Pattern.UNICODE_CHARACTER_CLASS` and for regex options that are not lower case (item 19).
 12. Run the tests on the InMemoryDriver and correct the ones that assert the Java type of a raw value or relied on an unencodable value (item 20).
 13. For every entity with `@WriteBuffer` (and every `storeBuffered()` call): look for the old forms in its collection and store those documents again (item 21).
-    Search for classes with `@WriteBuffer` and `@Version`: their stores are direct now, and their documents of 6.x have `version: 0` (item 21).
+    Search for classes with `@WriteBuffer` and `@Version`: their stores are direct now, and their documents of 6.x have `version` 0, null or no version field; set it to 1 with `{version: {$in: [0, null]}}` (item 21).
 14. Run the tests on the InMemoryDriver **and** on a real MongoDB; the first run will show the rejected writes and the queries that could not be sent, which were silent before.

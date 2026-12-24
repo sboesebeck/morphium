@@ -354,9 +354,15 @@ public class BufferedMorphiumWriterImpl implements MorphiumWriter, ShutdownListe
                     morphium.getConfig().connectionSettings().getDatabase(), entry.getCollectionName(),
                     ordered, morphium.getWriteConcernForClass(entry.getEntityType()));
             entry.getToRun().queue(context);
-            checkBulkResult(context.execute());
-            // after the write and before the callback, as the flush does it (clearCacheAfterBulk)
-            clearCacheAfterBulk(List.of(entry));
+
+            try {
+                checkBulkResult(context.execute());
+            } finally {
+                // After the attempt and before the callback, whatever the result, as the flush does it: the outcome of a write that failed is unknown (the
+                // connection may be lost after the request was sent, a writeConcernError reports a write that was applied).
+                clearCacheAfterBulk(List.of(entry));
+            }
+
             reportSuccess(entry);
         } catch (Exception e) {
             failEntry(entry, e);
@@ -706,7 +712,7 @@ public class BufferedMorphiumWriterImpl implements MorphiumWriter, ShutdownListe
             } else {
                 addUpdateOfExistingEntity(ctx, o);
             }
-            // the cache is cleared after the bulk: clearCacheAfterBulk in flushQueueToMongo and in executeImmediately
+            // the cache is cleared after the bulk was sent, also when it failed: clearCacheAfterBulk and the loop at the end of flushQueueToMongo, executeImmediately
             morphium.firePostStore(o, isNew);
         }, c, AsyncOperationType.WRITE);
     }
