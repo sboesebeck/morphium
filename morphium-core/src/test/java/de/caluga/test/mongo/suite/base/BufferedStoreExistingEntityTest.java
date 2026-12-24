@@ -62,8 +62,8 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
  * ({@code Morphium.getWriterForClass}) and the comparison would be the direct writer with itself. The write buffer of the entities here is flushed by the test only (the timeout
  * is far away), so nothing depends on the housekeeping thread.
  * <p>
- * Not covered, because the buffered writer still differs from the direct one there: {@code @Version}, the auto values ({@code @LastChange}, {@code @CreationTime},
- * {@code @AutoSequence}) and the cache clear. None of the entities has such a field and all of them are {@code @NoCache}.
+ * Not covered here: {@code @Version} (such an entity is handed to the direct writer), the auto values ({@code @LastChange}, {@code @CreationTime}, {@code @AutoSequence})
+ * and the cache clear. {@code BufferedVersionAndAutoValuesTest} has them (MOR-184). None of the entities here has such a field and all of them are {@code @NoCache}.
  */
 @Tag("core")
 public class BufferedStoreExistingEntityTest extends MultiDriverTestBase {

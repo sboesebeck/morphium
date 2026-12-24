@@ -23,6 +23,7 @@ import de.caluga.morphium.driver.Doc;
 import de.caluga.morphium.driver.MorphiumId;
 import de.caluga.morphium.driver.commands.DropMongoCommand;
 import de.caluga.morphium.driver.commands.FindCommand;
+import de.caluga.morphium.driver.commands.UpdateMongoCommand;
 import de.caluga.morphium.driver.inmem.InMemoryDriver;
 import de.caluga.morphium.query.Query;
 import de.caluga.morphium.writer.BufferedMorphiumWriterImpl;
@@ -113,6 +114,23 @@ public class BufferedVersionAndAutoValuesTest extends MultiDriverTestBase {
 
         public VersionedStringIdEntity(String id, String name) {
             this.id = id;
+            this.name = name;
+        }
+    }
+
+    /** what a 6.x application left in the collection of {@link VersionedEntity}: the version as a plain field that was never set */
+    @Entity(collectionName = VERSIONED)
+    @NoCache
+    public static class DocumentOfTheOldWriter {
+        @Id
+        public MorphiumId id;
+        public long version;
+        public String name;
+
+        public DocumentOfTheOldWriter() {
+        }
+
+        public DocumentOfTheOldWriter(String name) {
             this.name = name;
         }
     }
@@ -325,26 +343,562 @@ public class BufferedVersionAndAutoValuesTest extends MultiDriverTestBase {
         return v == null ? 0 : v;
     }
 
+    private List<ILoggingEvent> versionWarningsOf(ThrowingRunnable body) throws Exception {
+        ch.qos.logback.classic.Logger logger = (ch.qos.logback.classic.Logger) LoggerFactory.getLogger(BufferedMorphiumWriterImpl.class);
+        ListAppender<ILoggingEvent> appender = new ListAppender<>();
+        appender.list = new CopyOnWriteArrayList<>();
+        appender.start();
+        logger.addAppender(appender);
+
+        try {
+            body.run();
+            return appender.list.stream().filter(e -> e.getLevel() == Level.WARN && e.getFormattedMessage().contains("@Version")).toList();
+        } finally {
+            logger.detachAppender(appender);
+        }
+    }
+
+    private interface ThrowingRunnable {
+        void run() throws Exception;
+    }
+
     // ------------------------------------------------------------------ row 1
 
     @ParameterizedTest
     @MethodSource("getMorphiumInstances")
-    public void aBufferedStoreWritesTheVersionAsAPlainFieldToday(Morphium m) throws Exception {
+    public void aBufferedStoreInitialisesAndIncrementsTheVersion(Morphium m) throws Exception {
         try (m) {
             prepare(m);
+            Recorder recorder = new Recorder();
+            m.addListener(recorder);
             VersionedEntity e = new VersionedEntity("first");
+            VersionedEntity control = new VersionedEntity("first");
             buffered(m).store(e, VERSIONED, null);
-            flushAndWait(m);
-            assertEquals(0L, e.version, "version on the entity after the first store");
-            assertEquals(0L, num(rawOne(m, VERSIONED), "version"), "version in the database after the first store");
+            assertEquals(0, buffered(m).writeBufferCount(), "nothing is buffered for a class with @Version");
+            direct(m).store(control, VERSIONED_CONTROL, null);
+            assertEquals(1L, control.version, "control: version after the first store");
+            assertEquals(1L, e.version, "version on the entity after the first store");
+            assertEquals(1L, num(rawOne(m, VERSIONED), "version"), "version in the database after the first store");
 
             e.name = "second";
+            control.name = "second";
             buffered(m).store(e, VERSIONED, null);
-            flushAndWait(m);
-            assertEquals(0L, e.version, "version on the entity after the second store");
+            direct(m).store(control, VERSIONED_CONTROL, null);
+            assertEquals(2L, control.version, "control: version after the second store");
+            assertEquals(2L, e.version, "version on the entity after the second store");
             Map<String, Object> doc = rawOne(m, VERSIONED);
             assertEquals("second", doc.get("name"));
-            assertEquals(0L, num(doc, "version"), "version in the database after the second store");
+            assertEquals(2L, num(doc, "version"), "version in the database after the second store");
+            assertEquals(recorder.of(control), recorder.of(e), "listener calls as with the direct writer");
+        }
+    }
+
+    // ------------------------------------------------------------------ row 2
+
+    @ParameterizedTest
+    @MethodSource("getMorphiumInstances")
+    public void aStaleCopyRaisesAVersionMismatchInTheCallingThread(Morphium m) throws Exception {
+        try (m) {
+            prepare(m);
+            buffered(m).store(new VersionedEntity("seed"), VERSIONED, null);
+            flushAndWait(m);
+            direct(m).store(new VersionedEntity("seed"), VERSIONED_CONTROL, null);
+
+            VersionedEntity a = m.createQueryFor(VersionedEntity.class, VERSIONED).get();
+            VersionedEntity b = m.createQueryFor(VersionedEntity.class, VERSIONED).get();
+            VersionedEntity controlA = m.createQueryFor(VersionedEntity.class, VERSIONED_CONTROL).get();
+            VersionedEntity controlB = m.createQueryFor(VersionedEntity.class, VERSIONED_CONTROL).get();
+            assertNotNull(a, "seed of the buffered writer");
+            assertNotNull(controlA, "seed of the direct writer");
+
+            a.name = "value of A";
+            controlA.name = "value of A";
+            buffered(m).store(a, VERSIONED, null);
+            flushAndWait(m);
+            direct(m).store(controlA, VERSIONED_CONTROL, null);
+
+            b.name = "value of B";
+            controlB.name = "value of B";
+            RuntimeException expected = assertThrows(RuntimeException.class, () -> direct(m).store(controlB, VERSIONED_CONTROL, null), "control: stale copy");
+            assertInstanceOf(VersionMismatchException.class, expected, "control: stale copy");
+            RuntimeException thrown = assertThrows(RuntimeException.class, () -> buffered(m).store(b, VERSIONED, null), "stale copy through the buffered writer");
+            assertEquals(expected.getClass(), thrown.getClass(), "same exception as the direct writer");
+            flushAndWait(m);
+
+            assertEquals(rawVersions(m, VERSIONED_CONTROL), rawVersions(m, VERSIONED), "document as with the direct writer");
+            assertEquals(Map.of("value of A", 2L), rawVersions(m, VERSIONED), "the document keeps the values of A");
+        }
+    }
+
+    @ParameterizedTest
+    @MethodSource("getMorphiumInstances")
+    public void aStaleCopyReportsAVersionMismatchToTheCallback(Morphium m) throws Exception {
+        try (m) {
+            prepare(m);
+            buffered(m).store(new VersionedEntity("seed"), VERSIONED, null);
+            flushAndWait(m);
+            direct(m).store(new VersionedEntity("seed"), VERSIONED_CONTROL, null);
+
+            VersionedEntity a = m.createQueryFor(VersionedEntity.class, VERSIONED).get();
+            VersionedEntity b = m.createQueryFor(VersionedEntity.class, VERSIONED).get();
+            VersionedEntity controlA = m.createQueryFor(VersionedEntity.class, VERSIONED_CONTROL).get();
+            VersionedEntity controlB = m.createQueryFor(VersionedEntity.class, VERSIONED_CONTROL).get();
+
+            a.name = "value of A";
+            controlA.name = "value of A";
+            Outcome<VersionedEntity> storedA = new Outcome<>();
+            buffered(m).store(a, VERSIONED, storedA);
+            flushAndWait(m);
+            storedA.await();
+            assertTrue(storedA.succeeded, "store of A: " + storedA.error);
+            Outcome<VersionedEntity> storedControlA = new Outcome<>();
+            direct(m).store(controlA, VERSIONED_CONTROL, storedControlA);
+            storedControlA.await();
+            assertTrue(storedControlA.succeeded, "control: store of A: " + storedControlA.error);
+
+            b.name = "value of B";
+            controlB.name = "value of B";
+            Outcome<VersionedEntity> expected = new Outcome<>();
+            direct(m).store(controlB, VERSIONED_CONTROL, expected);
+            expected.await();
+            assertInstanceOf(VersionMismatchException.class, expected.error, "control: stale copy");
+            Outcome<VersionedEntity> outcome = new Outcome<>();
+            buffered(m).store(b, VERSIONED, outcome);
+            flushAndWait(m);
+            outcome.await();
+            assertNotNull(outcome.error, "stale copy through the buffered writer: the callback got no error");
+            assertEquals(expected.error.getClass(), outcome.error.getClass(), "same error as the direct writer");
+
+            assertEquals(rawVersions(m, VERSIONED_CONTROL), rawVersions(m, VERSIONED), "document as with the direct writer");
+            assertEquals(Map.of("value of A", 2L), rawVersions(m, VERSIONED), "the document keeps the values of A");
+        }
+    }
+
+    // ------------------------------------------------------------------ row 3
+
+    @ParameterizedTest
+    @MethodSource("getMorphiumInstances")
+    public void aPresetIdWithVersionZeroIsInsertedWithVersionOne(Morphium m) throws Exception {
+        try (m) {
+            prepare(m);
+            VersionedStringIdEntity e = new VersionedStringIdEntity("preset-1", "preset");
+            VersionedStringIdEntity control = new VersionedStringIdEntity("preset-1", "preset");
+            buffered(m).store(e, VERSIONED_STRING, null);
+            flushAndWait(m);
+            direct(m).store(control, VERSIONED_STRING_CONTROL, null);
+
+            assertEquals(1L, control.version, "control: version on the entity");
+            assertEquals(control.version, e.version, "version on the entity");
+            assertEquals(rawVersions(m, VERSIONED_STRING_CONTROL), rawVersions(m, VERSIONED_STRING), "version in the database");
+            assertEquals("preset-1", rawOne(m, VERSIONED_STRING).get("_id"));
+        }
+    }
+
+    // ------------------------------------------------------------------ the documents of 6.x (migration guide, item 21)
+
+    @ParameterizedTest
+    @MethodSource("getMorphiumInstances")
+    public void aStoredDocumentWithVersionZeroHasToBeSetToOneFirst(Morphium m) throws Exception {
+        try (m) {
+            prepare(m);
+            direct(m).store(new DocumentOfTheOldWriter("written by 6.x"), VERSIONED, null);
+            assertEquals(Map.of("written by 6.x", 0L), rawVersions(m, VERSIONED), "the document as the buffered writer of 6.x left it");
+
+            // id and version 0 mean "new" to the direct writer: an insert, and the document exists
+            VersionedEntity e = m.createQueryFor(VersionedEntity.class, VERSIONED).get();
+            e.name = "changed";
+            RuntimeException rejected = assertThrows(RuntimeException.class, () -> buffered(m).store(e, VERSIONED, null), "store of a document with version 0");
+            assertTrue(String.valueOf(rejected.getMessage()).toLowerCase().contains("duplicate"), "a duplicate key: " + rejected);
+            assertEquals(Map.of("written by 6.x", 0L), rawVersions(m, VERSIONED), "the document is unchanged");
+
+            // the statement of the migration guide: db.coll.updateMany({version: 0}, {$set: {version: 1}})
+            UpdateMongoCommand repair = new UpdateMongoCommand(m.getDriver().getPrimaryConnection(null)).setDb(m.getDatabase()).setColl(VERSIONED);
+
+            try {
+                repair.addUpdate(Doc.of("version", 0L), Doc.of("$set", Doc.of("version", 1L)), null, false, true, null, null, null);
+                repair.execute();
+            } finally {
+                repair.releaseConnection();
+            }
+
+            VersionedEntity repaired = m.createQueryFor(VersionedEntity.class, VERSIONED).get();
+            assertEquals(1L, repaired.version, "version after the repair");
+            repaired.name = "changed";
+            buffered(m).store(repaired, VERSIONED, null);
+            assertEquals(2L, repaired.version, "version on the entity");
+            assertEquals(Map.of("changed", 2L), rawVersions(m, VERSIONED), "version in the database");
+        }
+    }
+
+    // ------------------------------------------------------------------ row 4
+
+    @ParameterizedTest
+    @MethodSource("getMorphiumInstances")
+    public void storeListOfVersionedEntitiesGoesToTheDirectWriter(Morphium m) throws Exception {
+        try (m) {
+            prepare(m);
+            List<VersionedEntity> lst = List.of(new VersionedEntity("a"), new VersionedEntity("b"), new VersionedEntity("c"));
+            List<VersionedEntity> control = List.of(new VersionedEntity("a"), new VersionedEntity("b"), new VersionedEntity("c"));
+            buffered(m).store(lst, VERSIONED, (AsyncOperationCallback<VersionedEntity>) null);
+            assertEquals(0, buffered(m).writeBufferCount(), "nothing stays in the buffer");
+            direct(m).store(control, VERSIONED_CONTROL, (AsyncOperationCallback<VersionedEntity>) null);
+            assertEquals(Map.of("a", 1L, "b", 1L, "c", 1L), rawVersions(m, VERSIONED_CONTROL), "control: versions after the first store");
+            assertEquals(rawVersions(m, VERSIONED_CONTROL), rawVersions(m, VERSIONED), "versions in the database after the first store");
+            assertEquals(control.stream().map(c -> c.version).toList(), lst.stream().map(c -> c.version).toList(), "versions on the entities after the first store");
+
+            buffered(m).store(lst, VERSIONED, (AsyncOperationCallback<VersionedEntity>) null);
+            assertEquals(0, buffered(m).writeBufferCount(), "nothing stays in the buffer");
+            direct(m).store(control, VERSIONED_CONTROL, (AsyncOperationCallback<VersionedEntity>) null);
+            assertEquals(Map.of("a", 2L, "b", 2L, "c", 2L), rawVersions(m, VERSIONED_CONTROL), "control: versions after the second store");
+            assertEquals(rawVersions(m, VERSIONED_CONTROL), rawVersions(m, VERSIONED), "versions in the database after the second store");
+            assertEquals(control.stream().map(c -> c.version).toList(), lst.stream().map(c -> c.version).toList(), "versions on the entities after the second store");
+        }
+    }
+
+    @ParameterizedTest
+    @MethodSource("getMorphiumInstances")
+    public void insertListOfVersionedEntitiesGoesToTheDirectWriter(Morphium m) throws Exception {
+        try (m) {
+            prepare(m);
+            List<VersionedEntity> lst = List.of(new VersionedEntity("a"), new VersionedEntity("b"));
+            List<VersionedEntity> control = List.of(new VersionedEntity("a"), new VersionedEntity("b"));
+            buffered(m).insert(lst, VERSIONED, (AsyncOperationCallback<VersionedEntity>) null);
+            assertEquals(0, buffered(m).writeBufferCount(), "nothing stays in the buffer");
+            direct(m).insert(control, VERSIONED_CONTROL, (AsyncOperationCallback<VersionedEntity>) null);
+            assertEquals(Map.of("a", 1L, "b", 1L), rawVersions(m, VERSIONED_CONTROL), "control: versions");
+            assertEquals(rawVersions(m, VERSIONED_CONTROL), rawVersions(m, VERSIONED), "versions in the database");
+            assertEquals(control.stream().map(c -> c.version).toList(), lst.stream().map(c -> c.version).toList(), "versions on the entities");
+
+            // insert(List, callback) without a collection name
+            List<VersionedStringIdEntity> defaultCollection = List.of(new VersionedStringIdEntity("ins-1", "x"), new VersionedStringIdEntity("ins-2", "y"));
+            buffered(m).insert(defaultCollection, null);
+            assertEquals(0, buffered(m).writeBufferCount(), "nothing stays in the buffer");
+            assertEquals(Map.of("x", 1L, "y", 1L), rawVersions(m, VERSIONED_STRING), "versions of insert(List, callback)");
+        }
+    }
+
+    // ------------------------------------------------------------------ row 5
+
+    @ParameterizedTest
+    @MethodSource("getMorphiumInstances")
+    public void aClassWithoutVersionIsStillBuffered(Morphium m) throws Exception {
+        try (m) {
+            prepare(m);
+            buffered(m).store(new PlainEntity("buffered"), PLAIN, null);
+            assertTrue(buffered(m).writeBufferCount() > 0, "the store is in the buffer");
+            assertTrue(rawAll(m, PLAIN).isEmpty(), "nothing is written before the flush");
+            flushAndWait(m);
+            assertEquals("buffered", rawOne(m, PLAIN).get("name"));
+        }
+    }
+
+    // ------------------------------------------------------------------ row 6
+
+    @ParameterizedTest
+    @MethodSource("getMorphiumInstances")
+    public void theHandOverIsLoggedOncePerClass(Morphium m) throws Exception {
+        try (m) {
+            prepare(m);
+            List<ILoggingEvent> warnings = versionWarningsOf(() -> {
+                VersionedEntity e = new VersionedEntity("first");
+                buffered(m).store(e, VERSIONED, null);
+                buffered(m).store(e, VERSIONED, null);
+                buffered(m).insert(new VersionedEntity("second"), VERSIONED, null);
+                buffered(m).store(List.of(new VersionedEntity("third")), VERSIONED, (AsyncOperationCallback<VersionedEntity>) null);
+                buffered(m).store(new VersionedStringIdEntity("warn-1", "other class"), VERSIONED_STRING, null);
+                buffered(m).store(new PlainEntity("no version"), PLAIN, null);
+                flushAndWait(m);
+            });
+            List<String> messages = warnings.stream().map(ILoggingEvent::getFormattedMessage).toList();
+            assertEquals(2, messages.size(), "one warning per class with @Version: " + messages);
+            assertEquals(1, messages.stream().filter(s -> s.contains(VersionedEntity.class.getName())).count(), messages.toString());
+            assertEquals(1, messages.stream().filter(s -> s.contains(VersionedStringIdEntity.class.getName())).count(), messages.toString());
+        }
+    }
+
+    // ------------------------------------------------------------------ row 7
+
+    @ParameterizedTest
+    @MethodSource("getMorphiumInstances")
+    public void aBufferedSingleStoreSetsTheAutoValues(Morphium m) throws Exception {
+        try (m) {
+            prepare(m);
+            AutoEntity e = new AutoEntity("auto");
+            AutoEntity control = new AutoEntity("auto");
+            direct(m).store(control, AUTO_CONTROL, null);
+            assertTrue(control.created != 0, "control: @CreationTime set");
+            assertTrue(control.changed != 0, "control: @LastChange set");
+            assertTrue(control.seq != 0, "control: @AutoSequence set");
+            assertEquals(0L, control.accessed, "control: @LastAccess is not set by a store");
+
+            buffered(m).store(e, AUTO, null);
+            // set in the calling thread, before the flush
+            assertTrue(e.created != 0, "@CreationTime set by the first buffered store");
+            assertTrue(e.changed != 0, "@LastChange set by the first buffered store");
+            assertTrue(e.seq != 0, "@AutoSequence set by the first buffered store");
+            assertNotEquals(control.seq, e.seq, "a sequence value of its own");
+            assertEquals(0L, e.accessed, "@LastAccess is not set by a store");
+            flushAndWait(m);
+            Map<String, Object> doc = rawOne(m, AUTO);
+            assertEquals(e.created, num(doc, "created"), "@CreationTime in the database");
+            assertEquals(e.changed, num(doc, "changed"), "@LastChange in the database");
+            assertEquals(e.seq, num(doc, "seq"), "@AutoSequence in the database");
+            assertEquals(0L, num(doc, "accessed"), "@LastAccess in the database");
+
+            long created = e.created;
+            long controlCreated = control.created;
+            long seq = e.seq;
+            e.changed = SENTINEL;
+            control.changed = SENTINEL;
+            e.name = "auto, second store";
+            control.name = "auto, second store";
+            direct(m).store(control, AUTO_CONTROL, null);
+            assertNotEquals(SENTINEL, control.changed, "control: @LastChange moves on the second store");
+            assertEquals(controlCreated, control.created, "control: @CreationTime stays");
+
+            buffered(m).store(e, AUTO, null);
+            assertNotEquals(SENTINEL, e.changed, "@LastChange moves on the second buffered store");
+            assertEquals(created, e.created, "@CreationTime stays");
+            assertEquals(seq, e.seq, "@AutoSequence stays");
+            flushAndWait(m);
+            doc = rawOne(m, AUTO);
+            assertEquals("auto, second store", doc.get("name"));
+            assertEquals(e.changed, num(doc, "changed"), "@LastChange in the database after the second store");
+            assertEquals(created, num(doc, "created"), "@CreationTime in the database after the second store");
+            assertEquals(seq, num(doc, "seq"), "@AutoSequence in the database after the second store");
+            assertEquals(0L, num(doc, "accessed"), "@LastAccess in the database after the second store");
+        }
+    }
+
+    @ParameterizedTest
+    @MethodSource("getMorphiumInstances")
+    public void aBufferedSingleInsertSetsTheAutoValues(Morphium m) throws Exception {
+        try (m) {
+            prepare(m);
+            AutoEntity e = new AutoEntity("auto");
+            AutoEntity control = new AutoEntity("auto");
+            direct(m).insert(control, AUTO_CONTROL, null);
+            assertTrue(control.created != 0, "control: @CreationTime set");
+            assertTrue(control.changed != 0, "control: @LastChange set");
+            assertTrue(control.seq != 0, "control: @AutoSequence set");
+            assertEquals(0L, control.accessed, "control: @LastAccess is not set by an insert");
+
+            buffered(m).insert(e, AUTO, null);
+            assertTrue(e.created != 0, "@CreationTime set by the buffered insert");
+            assertTrue(e.changed != 0, "@LastChange set by the buffered insert");
+            assertTrue(e.seq != 0, "@AutoSequence set by the buffered insert");
+            assertEquals(0L, e.accessed, "@LastAccess is not set by an insert");
+            flushAndWait(m);
+            Map<String, Object> doc = rawOne(m, AUTO);
+            assertEquals(e.created, num(doc, "created"), "@CreationTime in the database");
+            assertEquals(e.changed, num(doc, "changed"), "@LastChange in the database");
+            assertEquals(e.seq, num(doc, "seq"), "@AutoSequence in the database");
+        }
+    }
+
+    // ------------------------------------------------------------------ row 8
+
+    @ParameterizedTest
+    @MethodSource("getMorphiumInstances")
+    public void noAutoValuesWhenTheyAreOffForTheThread(Morphium m) throws Exception {
+        try (m) {
+            prepare(m);
+            m.disableAutoValuesForThread();
+
+            try {
+                AutoEntity control = new AutoEntity("off");
+                direct(m).store(control, AUTO_CONTROL, null);
+                assertEquals(List.of(0L, 0L, 0L, 0L), List.of(control.created, control.changed, control.accessed, control.seq), "control: created, changed, accessed, seq");
+
+                AutoEntity stored = new AutoEntity("off, store");
+                buffered(m).store(stored, AUTO, null);
+                AutoEntity inserted = new AutoEntity("off, insert");
+                buffered(m).insert(inserted, AUTO, null);
+                flushAndWait(m);
+                assertEquals(List.of(0L, 0L, 0L, 0L), List.of(stored.created, stored.changed, stored.accessed, stored.seq), "store: created, changed, accessed, seq");
+                assertEquals(List.of(0L, 0L, 0L, 0L), List.of(inserted.created, inserted.changed, inserted.accessed, inserted.seq), "insert: created, changed, accessed, seq");
+
+                List<Map<String, Object>> docs = rawAll(m, AUTO);
+                assertEquals(2, docs.size(), "documents in " + AUTO);
+
+                for (Map<String, Object> doc : docs) {
+                    assertEquals(List.of(0L, 0L, 0L, 0L), List.of(num(doc, "created"), num(doc, "changed"), num(doc, "accessed"), num(doc, "seq")),
+                            "database, " + doc.get("name") + ": created, changed, accessed, seq");
+                }
+            } finally {
+                m.enableAutoValuesForThread();
+            }
+        }
+    }
+
+    // ------------------------------------------------------------------ row 9
+
+    /** all names of the collection, read through a query of the class, and so through the cache where the driver uses one */
+    private static <T extends CachedBase> List<String> names(Morphium m, Class<T> type) {
+        return m.createQueryFor(type).asList().stream().map(c -> c.name).toList();
+    }
+
+    /** stores a first value and reads it twice; the second read comes from the cache (the InMemoryDriver never reads from it) */
+    private static <T extends CachedBase> void storeAndReadIntoTheCache(Morphium m, T o) {
+        o.name = "old";
+        buffered(m).store(o, null, null);
+        flushAndWait(m);
+        assertNotNull(o.id, "id after the first store");
+        assertEquals(List.of("old"), names(m, o.getClass()), "first read");
+        double hits = stat(m, StatisticKeys.CHITS);
+        assertEquals(List.of("old"), names(m, o.getClass()), "second read");
+        assertEquals(!isInMem(m), stat(m, StatisticKeys.CHITS) > hits, "the second read is served from the cache (never with the InMemoryDriver)");
+    }
+
+    @ParameterizedTest
+    @MethodSource("getMorphiumInstances")
+    public void theCacheIsClearedByTheFlushOfABufferedStore(Morphium m) throws Exception {
+        try (m) {
+            prepare(m);
+            CachedBufferedEntity o = new CachedBufferedEntity();
+            storeAndReadIntoTheCache(m, o);
+
+            o.name = "new";
+            buffered(m).store(o, null, null);
+            assertTrue(buffered(m).writeBufferCount() > 0, "the store is in the buffer");
+            // not in the database yet either
+            assertEquals(List.of("old"), names(m, CachedBufferedEntity.class), "read before the flush");
+            flushAndWait(m);
+            assertEquals("new", rawOne(m, CACHED_BUFFERED).get("name"));
+            assertEquals(List.of("new"), names(m, CachedBufferedEntity.class), "read after the flush");
+        }
+    }
+
+    @ParameterizedTest
+    @MethodSource("getMorphiumInstances")
+    public void theCacheIsClearedByAStoreThatIsExecutedImmediately(Morphium m) throws Exception {
+        try (m) {
+            prepare(m);
+            CachedDefaultEntity o = new CachedDefaultEntity();
+            storeAndReadIntoTheCache(m, o);
+
+            o.name = "new";
+            buffered(m).store(o, null, null);
+            assertEquals(0, buffered(m).writeBufferCount(), "the default @WriteBuffer does not buffer");
+            assertEquals("new", rawOne(m, CACHED_DEFAULT).get("name"));
+            assertEquals(List.of("new"), names(m, CachedDefaultEntity.class), "read after the store");
+        }
+    }
+
+    // ------------------------------------------------------------------ row 10
+
+    @ParameterizedTest
+    @MethodSource("getMorphiumInstances")
+    public void insertOfAVersionedEntityGoesToTheDirectWriter(Morphium m) throws Exception {
+        try (m) {
+            prepare(m);
+            Recorder recorder = new Recorder();
+            m.addListener(recorder);
+            VersionedEntity e = new VersionedEntity("inserted");
+            VersionedEntity control = new VersionedEntity("inserted");
+            buffered(m).insert(e, VERSIONED, null);
+            assertEquals(0, buffered(m).writeBufferCount(), "nothing stays in the buffer");
+            direct(m).insert(control, VERSIONED_CONTROL, null);
+
+            assertEquals(1L, control.version, "control: version");
+            assertEquals(control.version, e.version, "version on the entity");
+            assertTrue(control.created != 0 && control.changed != 0, "control: auto values set");
+            assertTrue(e.created != 0, "@CreationTime set");
+            assertTrue(e.changed != 0, "@LastChange set");
+            Map<String, Object> doc = rawOne(m, VERSIONED);
+            assertEquals(1L, num(doc, "version"), "version in the database");
+            assertEquals(e.created, num(doc, "created"), "@CreationTime in the database");
+            assertEquals(e.changed, num(doc, "changed"), "@LastChange in the database");
+            assertEquals(recorder.of(control), recorder.of(e), "listener calls as with the direct writer");
+        }
+    }
+
+    // ------------------------------------------------------------------ row 11
+
+    @ParameterizedTest
+    @MethodSource("getMorphiumInstances")
+    public void storeThroughThePublicApiTwice(Morphium m) throws Exception {
+        try (m) {
+            // the InMemoryDriver never gets the buffered writer from Morphium.getWriterForClass
+            Assumptions.assumeFalse(isInMem(m), "pooled driver only");
+            prepare(m);
+            VersionedEntity e = new VersionedEntity("first");
+            m.store(e);
+            e.name = "second";
+            m.store(e);
+            flushAndWait(m);
+
+            assertEquals(2L, e.version, "version on the entity");
+            assertEquals(Map.of("second", 2L), rawVersions(m, VERSIONED), "version in the database");
+        }
+    }
+
+    // ------------------------------------------------------------------ row 12
+
+    @ParameterizedTest
+    @MethodSource("getMorphiumInstances")
+    public void aMixedListGoesToTheDirectWriterAsAWhole(Morphium m) throws Exception {
+        try (m) {
+            prepare(m);
+            PlainEntity plain = new PlainEntity("mixed, plain");
+            VersionedEntity versioned = new VersionedEntity("mixed, versioned");
+            List<Object> lst = List.of(plain, versioned);
+            storeList(buffered(m), lst);
+            assertEquals(0, buffered(m).writeBufferCount(), "nothing stays in the buffer");
+
+            assertEquals(1L, versioned.version, "version on the entity");
+            assertEquals(Map.of("mixed, versioned", 1L), rawVersions(m, VERSIONED), "the versioned entity in its collection");
+            assertEquals("mixed, plain", rawOne(m, PLAIN).get("name"), "the plain entity in its collection");
+        }
+    }
+
+    /** store(List) without a collection name and without a callback; the type variable keeps the call from matching store(T) */
+    private static <T> void storeList(MorphiumWriter writer, List<T> lst) {
+        AsyncOperationCallback<T> none = null;
+        writer.store(lst, null, none);
+    }
+
+    // ------------------------------------------------------------------ row 13
+
+    @ParameterizedTest
+    @MethodSource("getMorphiumInstances")
+    public void storeBufferedOfAVersionedClassWithoutWriteBuffer(Morphium m) throws Exception {
+        try (m) {
+            prepare(m);
+            UnbufferedVersionedEntity e = new UnbufferedVersionedEntity("first");
+            m.storeBuffered(e);
+            flushAndWait(m);
+            assertEquals(1L, e.version, "version on the entity after the first store");
+            assertEquals(Map.of("first", 1L), rawVersions(m, UNBUFFERED), "version in the database after the first store");
+
+            e.name = "second";
+            m.storeBuffered(e);
+            flushAndWait(m);
+            assertEquals(2L, e.version, "version on the entity after the second store");
+            assertEquals(Map.of("second", 2L), rawVersions(m, UNBUFFERED), "version in the database after the second store");
+        }
+    }
+
+    // ------------------------------------------------------------------ row 14
+
+    @ParameterizedTest
+    @MethodSource("getMorphiumInstances")
+    public void aHandOverDoesNotCountAsACachedWrite(Morphium m) throws Exception {
+        try (m) {
+            prepare(m);
+            double before = stat(m, StatisticKeys.WRITES_CACHED);
+            VersionedEntity e = new VersionedEntity("stored");
+            buffered(m).store(e, VERSIONED, null);
+            buffered(m).store(e, VERSIONED, null);
+            buffered(m).insert(new VersionedEntity("inserted"), VERSIONED, null);
+            buffered(m).store(List.of(new VersionedEntity("stored list")), VERSIONED, (AsyncOperationCallback<VersionedEntity>) null);
+            buffered(m).insert(List.of(new VersionedEntity("inserted list")), VERSIONED, (AsyncOperationCallback<VersionedEntity>) null);
+            flushAndWait(m);
+            assertEquals(before, stat(m, StatisticKeys.WRITES_CACHED), "WRITES_CACHED after five hand-overs");
+
+            buffered(m).store(new PlainEntity("buffered"), PLAIN, null);
+            flushAndWait(m);
+            assertEquals(before + 1, stat(m, StatisticKeys.WRITES_CACHED), "WRITES_CACHED after one buffered store");
         }
     }
 }

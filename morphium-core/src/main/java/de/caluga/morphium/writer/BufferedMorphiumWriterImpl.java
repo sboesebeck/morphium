@@ -4,6 +4,7 @@ import static de.caluga.morphium.annotations.caching.WriteBuffer.STRATEGY.JUST_W
 
 import de.caluga.morphium.*;
 import de.caluga.morphium.annotations.Capped;
+import de.caluga.morphium.annotations.Version;
 import de.caluga.morphium.annotations.caching.WriteBuffer;
 import de.caluga.morphium.async.AsyncOperationCallback;
 import de.caluga.morphium.async.AsyncOperationType;
@@ -51,6 +52,8 @@ public class BufferedMorphiumWriterImpl implements MorphiumWriter, ShutdownListe
     // callbacks are running or the cache clear after the bulk is still pending. Counted in
     // writeBufferCount() so that "count == 0" means "nothing buffered and no flush in progress".
     private final AtomicInteger inFlight = new AtomicInteger();
+    // Names of the classes with a @Version field whose writes were handed to the direct writer; one WARN per class.
+    private final Set<String> versionedClassesWrittenDirectly = ConcurrentHashMap.newKeySet();
     private Morphium morphium;
     private MorphiumWriter directWriter;
     private Thread housekeeping;
@@ -352,6 +355,8 @@ public class BufferedMorphiumWriterImpl implements MorphiumWriter, ShutdownListe
                     ordered, morphium.getWriteConcernForClass(entry.getEntityType()));
             entry.getToRun().queue(context);
             checkBulkResult(context.execute());
+            // after the write and before the callback, as the flush does it (clearCacheAfterBulk)
+            clearCacheAfterBulk(List.of(entry));
             reportSuccess(entry);
         } catch (Exception e) {
             failEntry(entry, e);
@@ -483,13 +488,81 @@ public class BufferedMorphiumWriterImpl implements MorphiumWriter, ShutdownListe
         //        }
     }
 
+    /**
+     * An entity of a class with a {@code @Version} field is not buffered. The bulk of a flush has one result for all its requests and runs later on another thread, so it
+     * cannot tell the caller which entity lost against a newer version. {@code insert(T)}, {@code store(T)}, {@code store(List)} and {@code insert(List)} therefore hand
+     * such an entity to the direct writer, which initialises, checks and increments the version and raises {@link VersionMismatchException} exactly as without
+     * {@code @WriteBuffer}.
+     * <p>
+     * Nothing is flushed first: an operation that was queued earlier for the class ({@code set}, {@code inc}, {@code remove}) may run after this direct write.
+     *
+     * @return true if the class of the entity has a {@code @Version} field; the first time per class this is logged as a warning
+     */
+    private boolean isWrittenDirectly(Object o) {
+        if (o == null) {
+            return false;
+        }
+
+        Class<?> type = morphium.getARHelper().getRealClass(o.getClass());
+
+        if (morphium.getARHelper().getFields(type, Version.class).isEmpty()) {
+            return false;
+        }
+
+        if (versionedClassesWrittenDirectly.add(type.getName())) {
+            logger.warn("Entities of " + type.getName() + " have a @Version field: they are written directly, not buffered. An operation that is still in the write"
+                    + " buffer for this class may run after such a write.");
+        }
+
+        return true;
+    }
+
+    /** The decision is made per call: one entity of a class with {@code @Version} sends the whole list to the direct writer, so that the order of the writes is kept. */
+    private boolean isWrittenDirectly(List<?> lst) {
+        if (lst == null) {
+            return false;
+        }
+
+        boolean ret = false;
+
+        for (Object o : lst) {
+            // no short cut: every class of the list gets its warning
+            ret |= isWrittenDirectly(o);
+        }
+
+        return ret;
+    }
+
+    /**
+     * Sets {@code @CreationTime}, {@code @LastChange} and {@code @AutoSequence} of an entity in the calling thread, before the write is queued, as the list methods do.
+     * What {@code setAutoValues} returns ("is new", for {@code @CreationTime(checkForNew = true)} the answer of a {@code findById}) is not used: the buffered writer
+     * decides isNew from the id alone (MOR-185).
+     */
+    private void setAutoValuesBeforeQueueing(Object o) {
+        if (!morphium.isAutoValuesEnabledForThread()) {
+            return;
+        }
+
+        try {
+            morphium.setAutoValues(o);
+        } catch (IllegalAccessException e) {
+            logger.error("Could not set auto variables", e);
+        }
+    }
+
     @Override
     public <T> void insert(T o, String collection, AsyncOperationCallback<T> c) {
+        if (isWrittenDirectly(o)) {
+            directWriter.insert(o, collection, c);
+            return;
+        }
+
         if (c == null) {
             c = new AsyncOpAdapter<>();
         }
 
         morphium.inc(StatisticKeys.WRITES_CACHED);
+        setAutoValuesBeforeQueueing(o);
         addToWriteQueue(o.getClass(), collection, ctx -> {
             // do nothing
             morphium.firePreStore(o, true);
@@ -530,11 +603,21 @@ public class BufferedMorphiumWriterImpl implements MorphiumWriter, ShutdownListe
 
     @Override
     public <T> void insert(List<T> o, AsyncOperationCallback<T> callback) {
+        if (isWrittenDirectly(o)) {
+            directWriter.insert(o, callback);
+            return;
+        }
+
         store(o, null, callback);
     }
 
     @Override
     public <T> void insert(List<T> lst, String collectionName, AsyncOperationCallback<T> c) {
+        if (isWrittenDirectly(lst)) {
+            directWriter.insert(lst, collectionName, c);
+            return;
+        }
+
         if (lst == null || lst.isEmpty()) {
             if (c != null) {
                 c.onOperationSucceeded(AsyncOperationType.WRITE, null, 0, lst, null);
@@ -594,11 +677,17 @@ public class BufferedMorphiumWriterImpl implements MorphiumWriter, ShutdownListe
     @Override
     @SuppressWarnings("unchecked")
     public <T> void store(final T o, final String collection, AsyncOperationCallback<T> c) {
+        if (isWrittenDirectly(o)) {
+            directWriter.store(o, collection, c);
+            return;
+        }
+
         if (c == null) {
             c = new AsyncOpAdapter<>();
         }
 
         morphium.inc(StatisticKeys.WRITES_CACHED);
+        setAutoValuesBeforeQueueing(o);
         addToWriteQueue(o.getClass(), collection, ctx -> {
             boolean isNew = morphium.getARHelper().getId(o) == null;
             morphium.firePreStore(o, isNew);
@@ -617,7 +706,7 @@ public class BufferedMorphiumWriterImpl implements MorphiumWriter, ShutdownListe
             } else {
                 addUpdateOfExistingEntity(ctx, o);
             }
-            //                morphium.clearCacheforClassIfNecessary(o.getClass());
+            // the cache is cleared after the bulk: clearCacheAfterBulk in flushQueueToMongo and in executeImmediately
             morphium.firePostStore(o, isNew);
         }, c, AsyncOperationType.WRITE);
     }
@@ -627,7 +716,8 @@ public class BufferedMorphiumWriterImpl implements MorphiumWriter, ShutdownListe
      * {@code _id}, with upsert. The object mapper decides what every field looks like; a field it leaves out ({@code @ReadOnly}, a null in an {@code @IgnoreNullFromDB}
      * field) and a key the class does not know keep their stored value, because nothing is replaced or unset.
      * <p>
-     * Still not what the direct writer does: {@code @Version} is written as a plain field (no check, no increment), and the caller decides whether the auto values are set.
+     * An entity of a class with {@code @Version} never gets here: it is handed to the direct writer before anything is queued ({@code isWrittenDirectly}). The auto values
+     * are set by the calling method in the calling thread, before the write is queued.
      */
     private void addUpdateOfExistingEntity(BulkRequestContext ctx, Object o) {
         Map<String, Object> serialized = morphium.getMapper().serialize(o);
@@ -641,6 +731,11 @@ public class BufferedMorphiumWriterImpl implements MorphiumWriter, ShutdownListe
     @SuppressWarnings("unchecked")
     @Override
     public <T> void store(final List<T> lst, final String collectionName, AsyncOperationCallback<T> c) {
+        if (isWrittenDirectly(lst)) {
+            directWriter.store(lst, collectionName, c);
+            return;
+        }
+
         if (lst == null || lst.isEmpty()) {
             if (c != null) {
                 c.onOperationSucceeded(AsyncOperationType.WRITE, null, 0, lst, null);
