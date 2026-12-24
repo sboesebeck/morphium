@@ -3325,3 +3325,19 @@ tasks:
   source:
   - morphium-core/src/main/java/de/caluga/morphium/objectmapping/ObjectMapperImpl.java
   - docs/howtos/migration-v6-to-v7.md
+- id: MOR-187
+  title: 'CI: StoredFormEntryPointsTest watch test fails on the standalone MongoDB of the value step'
+  type: defect
+  status: done
+  priority: 1
+  effort: S
+  description: 'StoredFormEntryPointsTest.theWatchPipelineIsComparedInTheEncodedForm opens a change stream, which mongod answers with error 40573 on a standalone server. The value step of build.yml (MOR-131) runs against a standalone mongo:8, so the Build workflow of develop was red from the run of wave 3 on (24 December 2026, three runs with the same test). The test skips for a wire driver that is not a replica set now; the InMemoryDriver and PoppyDB serve a change stream without one and keep running it.'
+  acceptance:
+  - 'The test is skipped on a standalone MongoDB and runs on a replica set and on the InMemoryDriver'
+  - 'The Build workflow of develop is green again'
+  evidence: 'StoredFormEntryPointsTest on a standalone mongo:8 (pooled) and the InMemoryDriver: 26 runs, 1 skipped, 0 failures; on a single-node replica set (mongo:8, --replSet) and the InMemoryDriver: 26 runs, 0 skipped, 0 failures. Failed in the CI runs 51506187209, 51525537574 and 51553652080 with error 40573.'
+  commits:
+  - 6052bec40
+  source:
+  - morphium-core/src/test/java/de/caluga/test/mongo/suite/base/StoredFormEntryPointsTest.java
+  - .github/workflows/build.yml

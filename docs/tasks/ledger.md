@@ -4,7 +4,7 @@ As of 2026-10-15. Generated from `docs/tasks/ledger.yaml` with `python3 scripts/
 
 Sources: [reproduction](../research/reproduction-results.md), [jakarta-data](../research/jakarta-data-1.1.md), [other-clients](../research/other-clients.md)
 
-Status: open 53, blocked 2, done 128
+Status: open 53, blocked 2, done 129
 
 ## Overview
 
@@ -80,6 +80,7 @@ Status: open 53, blocked 2, done 128
 | MOR-130 | done | 1 | documentation | Migration page 6 to 7: an Instant is a BSON date only with useBsonDateForJavaTime, old short documents, BigDecimal in update maps | S |  |  |
 | MOR-131 | done | 1 | infrastructure | CI runs the value parity matrix and the value tests against a real MongoDB | S |  |  |
 | MOR-150 | done | 1 | defect | A primitive short field cannot read a document that 6.x wrote | S |  |  |
+| MOR-187 | done | 1 | defect | CI: StoredFormEntryPointsTest watch test fails on the standalone MongoDB of the value step | S |  |  |
 | MOR-005 | done | 2 | verification | Audit Query.set/inc/push write paths for swallowed writeErrors and missing name translation | S |  |  |
 | MOR-007 | done | 2 | implementation | Option A extension: min, max, mul, rename, currentDate, addToSet/push with each | M |  | MOR-006 |
 | MOR-008 | done | 2 | implementation | Options object for findAndModify and a defined result for upsert without returnNew | S |  | MOR-006 |
@@ -3176,4 +3177,21 @@ Acceptance:
 - It is decided and written down whether the forms of the old buffered store are read tolerantly, repaired by a helper, or only documented (migration guide item 21)
 
 Source: morphium-core/src/main/java/de/caluga/morphium/objectmapping/ObjectMapperImpl.java, docs/howtos/migration-v6-to-v7.md
+
+### MOR-187 CI: StoredFormEntryPointsTest watch test fails on the standalone MongoDB of the value step
+
+Status **done**, priority 1, type defect, effort S
+
+StoredFormEntryPointsTest.theWatchPipelineIsComparedInTheEncodedForm opens a change stream, which mongod answers with error 40573 on a standalone server. The value step of build.yml (MOR-131) runs against a standalone mongo:8, so the Build workflow of develop was red from the run of wave 3 on (24 December 2026, three runs with the same test). The test skips for a wire driver that is not a replica set now; the InMemoryDriver and PoppyDB serve a change stream without one and keep running it.
+
+Evidence: StoredFormEntryPointsTest on a standalone mongo:8 (pooled) and the InMemoryDriver: 26 runs, 1 skipped, 0 failures; on a single-node replica set (mongo:8, --replSet) and the InMemoryDriver: 26 runs, 0 skipped, 0 failures. Failed in the CI runs 51506187209, 51525537574 and 51553652080 with error 40573.
+
+Acceptance:
+
+- The test is skipped on a standalone MongoDB and runs on a replica set and on the InMemoryDriver
+- The Build workflow of develop is green again
+
+Source: morphium-core/src/test/java/de/caluga/test/mongo/suite/base/StoredFormEntryPointsTest.java, .github/workflows/build.yml
+
+Commits: 6052bec40
 

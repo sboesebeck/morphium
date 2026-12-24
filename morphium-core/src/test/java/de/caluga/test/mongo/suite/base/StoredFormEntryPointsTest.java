@@ -39,6 +39,7 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.junit.jupiter.api.Assumptions.assumeTrue;
 
 /**
  * MOR-127 (#336): a value that a caller supplies in a raw map reaches the store, the matcher and the aggregation of the InMemoryDriver as what a wire driver reads back from
@@ -370,6 +371,8 @@ public class StoredFormEntryPointsTest extends MultiDriverTestBase {
     @MethodSource("getMorphiumInstancesNoSingle")
     public void theWatchPipelineIsComparedInTheEncodedForm(Morphium m) throws Exception {
         try (m) {
+            // mongod answers $changeStream with error 40573 on a standalone server; the InMemoryDriver and PoppyDB serve it without a replica set
+            assumeTrue(isInMemoryBacked(m) || m.getDriver().isReplicaSet(), "a change stream needs a replica set; this server is standalone");
             String coll = "sf_watch";
             seed(m, coll, "w0");
             List<Map<String, Object>> events = new CopyOnWriteArrayList<>();
