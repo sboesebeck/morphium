@@ -4,7 +4,7 @@ As of 2026-10-15. Generated from `docs/tasks/ledger.yaml` with `python3 scripts/
 
 Sources: [reproduction](../research/reproduction-results.md), [jakarta-data](../research/jakarta-data-1.1.md), [other-clients](../research/other-clients.md)
 
-Status: open 55, blocked 2, done 131
+Status: open 57, blocked 2, done 131
 
 ## Overview
 
@@ -22,6 +22,7 @@ Status: open 55, blocked 2, done 131
 | MOR-182 | open | 2 | defect | AggregationCountTest is flaky on the MongoDB replica set: the aggregation sees 489 of 1000 documents right after the insert returned | M |  |  |
 | MOR-188 | open | 2 | defect | Direct writer: store(List) calls the post store listeners with isNew true for every entity and twice for updated ones | M |  |  |
 | MOR-190 | open | 2 | defect | Morphium.saveList with a collection and no callback seems to log and swallow the exception of the writer | S |  |  |
+| MOR-192 | open | 2 | defect | Morphium.store(List, String, callback) hands the whole list to the writer of the first element | S |  |  |
 | MOR-015 | blocked | 3 | implementation | Option D: opt-in INHERIT mode for @Embedded translateCamelCase | L |  | MOR-001, MOR-014 |
 | MOR-020 | blocked | 3 | implementation | Jakarta Data 1.1: @Is, constraints, @First and attribute-only Restriction | L |  | MOR-019, MOR-023 |
 | MOR-103 | open | 3 | defect | Writer path: guard the numeric operators on an @Encrypted field | S |  |  |
@@ -67,6 +68,7 @@ Status: open 55, blocked 2, done 131
 | MOR-186 | open | 3 | implementation | Reading a document with a wrong stored form fails without naming the field | M |  |  |
 | MOR-189 | open | 3 | defect | Buffered writer: set and updateUsingFields do not set @LastChange, the direct writer does | S |  |  |
 | MOR-191 | open | 3 | defect | AutoSequenceAnnotationTest.storeList_fasterThanNIndividualStores compares two single wall clock measurements and is flaky under load | S |  |  |
+| MOR-193 | open | 3 | defect | Direct insert(List) reports isNew false for a preset id and calls onOperationSucceeded once per class | S |  |  |
 | MOR-001 | done | 1 | analysis | Decide the serialisation approach for update operator maps (options A to E) | S |  |  |
 | MOR-002 | done | 1 | defect | Option B: marshal every operator map in Query.findOneAndUpdate | M |  | MOR-001 |
 | MOR-003 | done | 1 | defect | findOneAndUpdate with a compound filter and upsert collides on _id (code 66) | S |  |  |
@@ -3259,4 +3261,30 @@ Acceptance:
 - It is green in 50 repeats on the InMemoryDriver while a full run is in progress
 
 Source: morphium-core/src/test/java/de/caluga/test/morphium/AutoSequenceAnnotationTest.java
+
+### MOR-192 Morphium.store(List, String, callback) hands the whole list to the writer of the first element
+
+Status **open**, priority 2, type defect, effort S
+
+Read from the code during MOR-190, not yet shown by a test. Morphium.store(List<T>, String, AsyncOperationCallback<T>) takes the writer of the class of the first element and gives it the whole list. A statically typed List with a callback of its element type binds to this overload and not to saveList(List, String, callback), which groups by class. A list that mixes a class with @WriteBuffer and one without is then written entirely by the writer of the first class, so buffered entities can be written directly or direct ones queued, and a @Version class behind a buffered first element depends on the hand-over of MOR-184 alone.
+
+Acceptance:
+
+- A test stores a list of a buffered and a direct class through this overload, in both orders, and shows which writer each entity reaches
+- The overload groups by class as saveList does, or delegates to it
+
+Source: morphium-core/src/main/java/de/caluga/morphium/Morphium.java
+
+### MOR-193 Direct insert(List) reports isNew false for a preset id and calls onOperationSucceeded once per class
+
+Status **open**, priority 3, type defect, effort S
+
+Read from the code during MOR-188, not yet shown by a test of its own. MorphiumWriterImpl.insert(List) takes the isNew of the listener calls from setAutoValues, which is false for an entity with a preset id, although an insert always creates the document; the buffered insert(List) always reports true. The same method calls callback.onOperationSucceeded once per class of the list instead of once per call. It also has a return inside the class loop for an empty group, which cannot be reached.
+
+Acceptance:
+
+- A test compares isNew of pre and post store for insert(List) with and without a preset id on the direct and the buffered writer
+- Both writers report the same isNew, and the callback is called once per insert(List) call
+
+Source: morphium-core/src/main/java/de/caluga/morphium/writer/MorphiumWriterImpl.java
 

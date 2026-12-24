@@ -3400,3 +3400,27 @@ tasks:
   - 'It is green in 50 repeats on the InMemoryDriver while a full run is in progress'
   source:
   - morphium-core/src/test/java/de/caluga/test/morphium/AutoSequenceAnnotationTest.java
+- id: MOR-192
+  title: 'Morphium.store(List, String, callback) hands the whole list to the writer of the first element'
+  type: defect
+  status: open
+  priority: 2
+  effort: S
+  description: 'Read from the code during MOR-190, not yet shown by a test. Morphium.store(List<T>, String, AsyncOperationCallback<T>) takes the writer of the class of the first element and gives it the whole list. A statically typed List with a callback of its element type binds to this overload and not to saveList(List, String, callback), which groups by class. A list that mixes a class with @WriteBuffer and one without is then written entirely by the writer of the first class, so buffered entities can be written directly or direct ones queued, and a @Version class behind a buffered first element depends on the hand-over of MOR-184 alone.'
+  acceptance:
+  - 'A test stores a list of a buffered and a direct class through this overload, in both orders, and shows which writer each entity reaches'
+  - 'The overload groups by class as saveList does, or delegates to it'
+  source:
+  - morphium-core/src/main/java/de/caluga/morphium/Morphium.java
+- id: MOR-193
+  title: 'Direct insert(List) reports isNew false for a preset id and calls onOperationSucceeded once per class'
+  type: defect
+  status: open
+  priority: 3
+  effort: S
+  description: 'Read from the code during MOR-188, not yet shown by a test of its own. MorphiumWriterImpl.insert(List) takes the isNew of the listener calls from setAutoValues, which is false for an entity with a preset id, although an insert always creates the document; the buffered insert(List) always reports true. The same method calls callback.onOperationSucceeded once per class of the list instead of once per call. It also has a return inside the class loop for an empty group, which cannot be reached.'
+  acceptance:
+  - 'A test compares isNew of pre and post store for insert(List) with and without a preset id on the direct and the buffered writer'
+  - 'Both writers report the same isNew, and the callback is called once per insert(List) call'
+  source:
+  - morphium-core/src/main/java/de/caluga/morphium/writer/MorphiumWriterImpl.java
