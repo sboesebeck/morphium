@@ -4,19 +4,26 @@ import de.caluga.morphium.annotations.Entity;
 import de.caluga.morphium.annotations.Id;
 import de.caluga.morphium.annotations.ReadPreferenceLevel;
 import de.caluga.morphium.annotations.caching.WriteBuffer;
+import de.caluga.morphium.driver.Doc;
 import de.caluga.morphium.driver.MorphiumId;
+import de.caluga.morphium.driver.commands.FindCommand;
 import de.caluga.morphium.query.Query;
 import de.caluga.test.mongo.suite.data.EmbeddedObject;
 import de.caluga.test.mongo.suite.data.ExtendedEmbeddedObject;
 import de.caluga.test.mongo.suite.data.SetContainer;
 import de.caluga.test.mongo.suite.data.UncachedObject;
 
+import org.bson.types.ObjectId;
 import org.junit.jupiter.api.Tag;
 import org.junit.jupiter.api.Test;
 
+import java.util.ArrayList;
 import java.util.LinkedHashSet;
+import java.util.List;
+import java.util.Map;
 import java.util.Set;
 
+import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.MethodSource;
@@ -262,6 +269,37 @@ public class SetsTests extends MultiDriverTestBase {
         morphium.store(ilst2);
         assertTrue((ilst2.idList.toArray()[0] instanceof MorphiumId));
         assertTrue((ilst2.idList.toArray()[0].equals(ilst.idList.toArray()[0])));
+        // MOR-177: the second store is the buffered store of an existing entity; what counts is what arrived in the database
+        morphium.flush();
+        TestUtils.waitForWrites(morphium, log);
+        FindCommand find = new FindCommand(morphium.getDriver().getPrimaryConnection(null)).setDb(morphium.getDatabase())
+                .setColl(morphium.getMapper().getCollectionName(MyIdSetContainer.class)).setFilter(Doc.of("_id", new ObjectId(expectedId.toString())));
+        List<Map<String, Object>> stored;
+
+        try {
+            stored = find.execute();
+        } finally {
+            find.releaseConnection();
+        }
+
+        assertEquals(1, stored.size());
+        assertEquals(234, stored.get(0).get("number"));
+        List<String> expected = new ArrayList<>();
+
+        for (MorphiumId id : ilst2.idList) {
+            expected.add(id.toString());
+        }
+
+        List<String> storedIds = new ArrayList<>();
+
+        for (Object o : (List<?>) stored.get(0).get("id_list")) {
+            // the drivers answer a BSON ObjectId as a MorphiumId or as an ObjectId; the old code stored the document {"morphium id": ...}
+            assertTrue(o instanceof MorphiumId || o instanceof ObjectId, "stored as " + o.getClass().getSimpleName() + " " + o + ", not as an ObjectId");
+            storedIds.add(o.toString());
+        }
+
+        assertEquals(5, expected.size());
+        assertEquals(expected, storedIds);
     }
 
 
