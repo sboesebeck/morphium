@@ -6,7 +6,7 @@ MOR-125	any	instants\[elem\]|bds\[elem\]|payload\.(when|e|bd)	.*\.(EQ|IN|BETWEEN
 MOR-125	any	instants\[elem\]|bds\[elem\]|payload\.(when|e|bd)	.*\.NE	.*	answer=found ref=found	the same defect under a negation: the document that holds the value is not excluded
 MOR-126	any	cal	.*\.(EQ|IN|BETWEEN|GTE)	.*	answer=refused:AnnotationAndReflectionException ref=refused:AnnotationAndReflectionException	Calendar: stored as a date and matched, but the entity cannot be read back
 MOR-126	any	emb	.*	.*	answer=refused:RuntimeException ref=refused:RuntimeException	@Embedded equality: a filter with an embedded object is refused, by Query.f() as well
-MOR-NEW-1	any	bi	jdql\.literal\.EQ	.*	answer=refused:NumberFormatException ref=found	a JDQL integer literal beyond the range of a long is refused, also for a BigInteger field
-MOR-NEW-2	any	fl	jdql\.literal\.EQ	.*	answer=none ref=found	a JDQL fraction literal without a suffix is a double and is not brought to the type of a Float field: fl = 0.1 finds nothing, fl = 0.1f does
-MOR-NEW-3	any	ens\[elem\]	jdql\.literal\.bare\.EQ	.*	answer=refused:IllegalArgumentException ref=found	an enum constant as a JDQL literal for a List<Enum> field: the bare name is refused, the type of the field is the list
-MOR-NEW-3	any	ens\[elem\]	jdql\.literal\.qualified\.EQ	.*	answer=none ref=found	the same for the qualified name: it is not taken as the constant and finds nothing
+MOR-169	any	bi	jdql\.literal\.EQ	.*	answer=refused:NumberFormatException ref=found	a JDQL integer literal beyond the range of a long is refused, also for a BigInteger field
+MOR-170	any	fl	jdql\.literal\.EQ	.*	answer=none ref=found	a JDQL fraction literal without a suffix is a double and is not brought to the type of a Float field: fl = 0.1 finds nothing, fl = 0.1f does
+MOR-171	any	ens\[elem\]	jdql\.literal\.bare\.EQ	.*	answer=refused:IllegalArgumentException ref=found	an enum constant as a JDQL literal for a List<Enum> field: the bare name is refused, the type of the field is the list
+MOR-171	any	ens\[elem\]	jdql\.literal\.qualified\.EQ	.*	answer=none ref=found	the same for the qualified name: it is not taken as the constant and finds nothing
