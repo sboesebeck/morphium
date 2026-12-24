@@ -4413,6 +4413,7 @@ public class InMemoryDriver implements MorphiumDriver, MongoConnection {
         Map<String, Object> sort = null;
         Integer skip = null;
         Integer limit = null;
+        Map<String, Object> collation = null;
 
         if (innerCmd != null) {
             if (innerCmd.containsKey("find")) {
@@ -4425,6 +4426,10 @@ public class InMemoryDriver implements MorphiumDriver, MongoConnection {
                 if (s instanceof Map) {
                     sort = (Map<String, Object>) s;
                 }
+                Object c = innerCmd.get("collation");
+                if (c instanceof Map) {
+                    collation = (Map<String, Object>) c;
+                }
                 skip = toNullableInt(innerCmd.get("skip"));
                 limit = toNullableInt(innerCmd.get("limit"));
             } else if (innerCmd.containsKey("count")) {
@@ -4433,6 +4438,10 @@ public class InMemoryDriver implements MorphiumDriver, MongoConnection {
                 if (q instanceof Map) {
                     query = (Map<String, Object>) q;
                 }
+                Object c = innerCmd.get("collation");
+                if (c instanceof Map) {
+                    collation = (Map<String, Object>) c;
+                }
             }
         }
 
@@ -4440,8 +4449,7 @@ public class InMemoryDriver implements MorphiumDriver, MongoConnection {
         // planningDefinitions(), not definitions(): a multikey index cannot answer a lookup and
         // would silently report zero candidates (#289).
         Collection<IndexDefinition> defs = store.planningDefinitions();
-        IndexPlanner.IndexPlan plan = (query.isEmpty() || defs.size() <= 1)
-                ? IndexPlanner.FullScan.INSTANCE : IndexPlanner.plan(query, defs);
+        IndexPlanner.IndexPlan plan = planQuery(defs, query, collation, true);
 
         Map<String, Object> winningPlan = buildWinningPlan(plan);
 
@@ -8199,7 +8207,7 @@ public class InMemoryDriver implements MorphiumDriver, MongoConnection {
             QueryHelper.validateQuery(query);
 
             query = rewriteTextSearch(db, collection, query);
-            partialHitData = selectIndexCandidates(db, collection, query);
+            partialHitData = selectIndexCandidates(db, collection, query, collation);
             // Index-backed sort (Phase B1, Task 6): when `sort` is a prefix of some index (in
             // matching or exactly-reversed direction) AND the filter's own plan is either a
             // FullScan or targets that SAME index, the whole filter+sort+skip+limit dance below
@@ -9230,7 +9238,8 @@ public class InMemoryDriver implements MorphiumDriver, MongoConnection {
      * scan the collection", a non-null (possibly empty) list is the complete candidate set.
      */
     @SuppressWarnings("unchecked")
-    private List<Map<String, Object>> selectIndexCandidates(String db, String collection, Map<String, Object> query)
+    private List<Map<String, Object>> selectIndexCandidates(String db, String collection, Map<String, Object> query,
+            Map<String, Object> collation)
     throws MorphiumDriverException {
         // NOTE: dotted query keys (e.g. "meta.source" or "stringMap.key1") are matched as-is
         // against the stored documents. Query and stored field names are both produced by the
@@ -9243,7 +9252,7 @@ public class InMemoryDriver implements MorphiumDriver, MongoConnection {
 
             if (m != null && !m.isEmpty()) {
                 for (Map<String, Object> subquery : m) {
-                    List<Map<String, Object>> dataFromIndex = getDataFromIndex(db, collection, subquery);
+                    List<Map<String, Object>> dataFromIndex = getDataFromIndex(db, collection, subquery, collation, false);
 
                     // one and-query result is enough to find candidates!
                     if (dataFromIndex != null) {
@@ -9271,7 +9280,7 @@ public class InMemoryDriver implements MorphiumDriver, MongoConnection {
             Set<Map<String, Object>> seen = Collections.newSetFromMap(new IdentityHashMap<>());
 
             for (Map<String, Object> subquery : m) {
-                List<Map<String, Object>> dataFromIndex = getDataFromIndex(db, collection, subquery);
+                List<Map<String, Object>> dataFromIndex = getDataFromIndex(db, collection, subquery, collation, false);
 
                 if (dataFromIndex == null) {
                     return null; // fall back to full scan for correctness
@@ -9287,7 +9296,7 @@ public class InMemoryDriver implements MorphiumDriver, MongoConnection {
             return collected;
         }
 
-        return getDataFromIndex(db, collection, query);
+        return getDataFromIndex(db, collection, query, collation, true);
     }
 
     /**
@@ -9324,7 +9333,7 @@ public class InMemoryDriver implements MorphiumDriver, MongoConnection {
             QueryHelper.validateQuery(query);
             query = rewriteTextSearch(db, collection, query);
 
-            List<Map<String, Object>> candidates = query.isEmpty() ? null : selectIndexCandidates(db, collection, query);
+            List<Map<String, Object>> candidates = query.isEmpty() ? null : selectIndexCandidates(db, collection, query, collation);
             List<Map<String, Object>> source;
             String stage;
 
@@ -9380,22 +9389,64 @@ public class InMemoryDriver implements MorphiumDriver, MongoConnection {
      * (see {@link IndexPlanner}'s class Javadoc), so an empty prefilter can only mean the true
      * result is also empty - scanning the rest of the collection could never find more.
      */
-    private List<Map<String, Object>> getDataFromIndex(String db, String collection, Map<String, Object> query) throws MorphiumDriverException {
+    private List<Map<String, Object>> getDataFromIndex(String db, String collection, Map<String, Object> query,
+            Map<String, Object> collation, boolean allowIdOnlyLookup) throws MorphiumDriverException {
         CollectionIndexStore store = getIndexStore(db, collection);
         // planningDefinitions(), not definitions(): a multikey index holds each array as ONE key,
         // so a scalar lookup key never matches and the prefilter would come back empty - which
         // the contract above then takes as the authoritative (empty) result (#289).
         Collection<IndexDefinition> defs = store.planningDefinitions();
-        if (defs.size() <= 1) {
-            return null; // only the default _id index exists - never worth planning
-        }
-
-        IndexPlanner.IndexPlan plan = IndexPlanner.plan(query, defs);
+        IndexPlanner.IndexPlan plan = planQuery(defs, query, collation, allowIdOnlyLookup);
         if (plan instanceof IndexPlanner.FullScan) {
             return null;
         }
 
         return executeIndexPlan(store, plan);
+    }
+
+    /**
+     * The plan for a query against the plannable index definitions. With more than one plannable
+     * index this is {@link IndexPlanner#plan} unchanged. When only the built-in _id index is
+     * plannable, a plain top-level {@code _id} equality ({@code {_id: v}} or
+     * {@code {_id: v, other: ...}}) is still worth using the index for: when the value is not a
+     * 24-hex String that the planner expands into String and ObjectId keys, the lookup yields at
+     * most one candidate document, so the result order cannot change. A 24-hex String does expand
+     * into both keys and can match two stored documents (an ObjectId and its String hex), so it
+     * keeps scanning. Operator maps, $in/ranges, $and/$or subqueries, document or list values,
+     * null and any collation (including an empty non-null map, for which the matcher resolves a
+     * ROOT collator while an index key comparison ignores the collation) keep scanning as before.
+     */
+    private static IndexPlanner.IndexPlan planQuery(Collection<IndexDefinition> defs, Map<String, Object> query,
+            Map<String, Object> collation, boolean allowIdOnlyLookup) {
+        if (query == null || query.isEmpty() || defs == null || defs.isEmpty()) {
+            return IndexPlanner.FullScan.INSTANCE;
+        }
+        if (defs.size() <= 1 && !idOnlyLookupAllowed(defs, query, collation, allowIdOnlyLookup)) {
+            return IndexPlanner.FullScan.INSTANCE;
+        }
+        return IndexPlanner.plan(query, defs);
+    }
+
+    private static boolean idOnlyLookupAllowed(Collection<IndexDefinition> defs, Map<String, Object> query,
+            Map<String, Object> collation, boolean allowIdOnlyLookup) {
+        if (!allowIdOnlyLookup || defs.size() != 1) {
+            return false;
+        }
+        IndexDefinition def = defs.iterator().next();
+        if (def.fields().size() != 1 || !"_id".equals(def.fields().get(0))) {
+            return false;
+        }
+        if (collation != null) {
+            return false;
+        }
+        Object idValue = query.get("_id");
+        if (idValue == null || idValue instanceof Map || idValue instanceof List) {
+            return false;
+        }
+        // The planner expands a 24-hex String into a String and an ObjectId key (see
+        // IndexPlanner.hasIdDigits), so the lookup can yield two documents and their order would
+        // depend on the union key order rather than insertion order. Keep scanning for it.
+        return !IndexPlanner.isIdDigits(idValue);
     }
 
     /**
@@ -9435,7 +9486,7 @@ public class InMemoryDriver implements MorphiumDriver, MongoConnection {
             // Same null/empty candidate-selection reasoning as find() - see getDataFromIndex's
             // Javadoc: null means scan everything, a non-null (possibly empty) list is already
             // the final candidate set.
-            List<Map<String, Object>> candidates = getDataFromIndex(db, collection, query);
+            List<Map<String, Object>> candidates = getDataFromIndex(db, collection, query, collation, true);
             List<Map<String, Object>> data;
             String __stage;
             if (candidates == null) {

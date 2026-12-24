@@ -99,6 +99,14 @@ public class ReplayBacklogGateTest {
         return Doc.of("_data", String.format(Locale.ROOT, "%016x", sequence));
     }
 
+    private void storeSmallEvents(int count) throws Exception {
+        java.util.List<Map<String, Object>> docs = new java.util.ArrayList<>(count);
+        for (int i = 0; i < count; i++) {
+            docs.add(Doc.of("_id", i, "v", i));
+        }
+        drv.store(DB, COLL, docs, null);
+    }
+
     /** The registration a replication watch sends: marked with poppyReplicationWatch and its member. */
     private static Map<String, Object> markedRegistration(Map<String, Object> resumeAfter) {
         Map<String, Object> cmd = changeStreamRegistration(resumeAfter);
@@ -355,5 +363,45 @@ public class ReplayBacklogGateTest {
         Map<String, Object> reply = sendCommand(changeStreamRegistration(token(resumeFrom)));
 
         assertThat(reply.get("ok")).as("full reply was: " + reply).isEqualTo(1.0);
+    }
+
+    /**
+     * MOR-181 part C: a replication resume whose backlog is above the client cap (10000) but
+     * within the replication capacity (replay-buffer-events, default 100000) must be served,
+     * not refused with HistoryLost.
+     */
+    @Test
+    public void replicationResumeWithBacklogBetweenClientAndReplicationCapacityIsServed() throws Exception {
+        long resumeFrom = drv.getChangeStreamSequence();
+        drv.setChangeStreamHistoryLimit(20_000);
+        cursorManager.setCursorQueueByteBudget(0);
+        storeSmallEvents(10_005);
+
+        Map<String, Object> reply = sendCommand(markedRegistration(dataOnlyToken(resumeFrom)));
+
+        assertThat(reply.get("ok")).as("replication resume with 10005 events must be served: " + reply).isEqualTo(1.0);
+        assertThat(reply).containsKey("cursor");
+    }
+
+    /**
+     * MOR-181 part C: a replication resume above the replication capacity is still refused, and
+     * the message names replay-buffer-events (the option that bounds replication cursors), not
+     * cursor-queue-events.
+     */
+    @Test
+    public void replicationResumeAboveTheReplicationCapacityIsHistoryLost() throws Exception {
+        long resumeFrom = drv.getChangeStreamSequence();
+        drv.setChangeStreamHistoryLimit(110_000);
+        cursorManager.setCursorQueueByteBudget(0);
+        storeSmallEvents(100_005);
+
+        Map<String, Object> reply = sendCommand(markedRegistration(dataOnlyToken(resumeFrom)));
+
+        assertThat(reply.get("ok")).as("full reply was: " + reply).isEqualTo(0.0);
+        assertThat(codeOf(reply)).isEqualTo(286);
+        assertThat(String.valueOf(reply.get("errmsg")))
+                .as("the replication resume refusal must name replay-buffer-events")
+                .contains("replay-buffer-events")
+                .contains("100000");
     }
 }
