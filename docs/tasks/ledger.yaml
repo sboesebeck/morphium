@@ -3266,3 +3266,55 @@ tasks:
   - morphium-core/src/test/java/de/caluga/test/mongo/suite/base/MultiDriverTestBase.java
   - morphium-core/src/main/java/de/caluga/morphium/Morphium.java
   - morphium-core/src/main/java/de/caluga/morphium/driver/wire/PooledDriver.java
+- id: MOR-183
+  title: 'InMemoryDriver: $pull with a top-level $elemMatch removes document elements, mongod does not'
+  type: defect
+  status: open
+  priority: 3
+  effort: S
+  description: 'Measured while implementing MOR-179 on mongod 9.0.4: {$pull: {arr: {$elemMatch: {score: 8, item: "B"}}}} applies $elemMatch to the elements of arr, so it matches elements that are arrays themselves; a document element {score: 8, item: "B"} is NOT removed. The InMemoryDriver (path of GitHub #249 in the $pull case of the update code) removes the matching document element, and UpdateOperatorTest depends on that. MOR-179 left the path unchanged on purpose; PullConditionParityTest.row10 only pins criteria that match nothing, where both agree. PoppyDB runs the same code.'
+  acceptance:
+  - 'A parity test pins what mongod does for a top-level $elemMatch in $pull on document elements and on nested array elements, and runs green on mongod, the InMemoryDriver and PoppyDB'
+  - 'It is checked what GitHub #249 asked for and whether the test in UpdateOperatorTest pins a behaviour mongod does not have; the decision is written down'
+  source:
+  - morphium-core/src/main/java/de/caluga/morphium/driver/inmem/InMemoryDriver.java
+  - morphium-core/src/test/java/de/caluga/test/mongo/suite/base/PullConditionParityTest.java
+- id: MOR-184
+  title: 'Buffered writer: @Version is written as a plain field and store(T) sets no auto values'
+  type: defect
+  status: open
+  priority: 2
+  effort: M
+  description: 'Left out of MOR-177 on purpose. BufferedMorphiumWriterImpl stores an entity with @Version without the check and the increment of the direct writer: the version is written as a plain field and no VersionMismatchException can occur. The buffered store(T) does not call setAutoValues (@LastChange, @CreationTime and the like), while the buffered store(List) does. The cache clear in store(T) is commented out; the flush clears the cache afterwards, and it was not verified whether a gap remains.'
+  acceptance:
+  - 'A test stores an entity with @Version and @WriteBuffer twice and shows what happens to the version today; then either the buffered writer handles @Version like the direct writer or the combination is refused with a message that says so, and the migration guide names it'
+  - 'The buffered store(T) and store(List) set the auto values the same way the direct writer does, compared field by field for @CreationTime, @LastChange and @LastAccess on a real MongoDB'
+  - 'It is shown by a test whether a cached read between the queued store and the flush can return the old entity; the result is written down'
+  source:
+  - morphium-core/src/main/java/de/caluga/morphium/writer/BufferedMorphiumWriterImpl.java
+- id: MOR-185
+  title: 'Buffered writer: isNew is decided on the default collection, and store(List) collapses equal entities'
+  type: defect
+  status: open
+  priority: 2
+  effort: S
+  description: 'Seen while implementing and reviewing MOR-177. (1) The buffered store(T, collection, callback) decides isNew for an id that is not a MorphiumId with a count on the default collection of the class, not on the collection argument: a store into another collection is always taken as new, and a second store of the same entity there is an insert with a duplicate key. (2) store(List) only checks id == null, so the listeners get another isNew for the same entity depending on the method. (3) store(List) keeps its entities in a HashMap<Object, Boolean>: two entities that are equal collapse into one write and the order of the list is lost.'
+  acceptance:
+  - 'A test stores an entity with a String id twice into a collection that is not the default one through the buffered writer and the second store updates; red before the change'
+  - 'store(T) and store(List) of the buffered writer report the same isNew to the listeners for the same entity, and it matches the direct writer'
+  - 'A list with two entities that are equal but not the same instance is stored as two writes in list order'
+  source:
+  - morphium-core/src/main/java/de/caluga/morphium/writer/BufferedMorphiumWriterImpl.java
+- id: MOR-186
+  title: 'Reading a document with a wrong stored form fails without naming the field'
+  type: implementation
+  status: open
+  priority: 3
+  effort: M
+  description: 'Seen while implementing MOR-177: the documents the old buffered store left behind are read harshly. An empty document {} in a scalar field makes the whole entity unreadable, a plaintext String in an @Encrypted field fails with a bare "Illegal base64 character" without the name of the field or the class, a single @Reference stored as a document is read as null without an error and a reference list in that form raises a NullPointerException. Whether a tolerant read or a migration helper in the manner of SerializedBlobs is wanted is a decision; that the message names class and field is not.'
+  acceptance:
+  - 'Every failure of ObjectMapperImpl.deserialize caused by the stored form of one field names the entity class, the field and the stored type in its message; pinned by a test for the forms named above'
+  - 'It is decided and written down whether the forms of the old buffered store are read tolerantly, repaired by a helper, or only documented (migration guide item 21)'
+  source:
+  - morphium-core/src/main/java/de/caluga/morphium/objectmapping/ObjectMapperImpl.java
+  - docs/howtos/migration-v6-to-v7.md
