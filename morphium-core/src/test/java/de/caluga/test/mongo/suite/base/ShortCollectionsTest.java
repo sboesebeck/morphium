@@ -62,6 +62,7 @@ public class ShortCollectionsTest extends MultiDriverTestBase {
         public Map<String, Object> payload;
         public List<Object> objects;
         public List<Byte> bytes;
+        public List<Integer> ints;
     }
 
     @Entity(collectionName = "short_in_containers_buffered")
@@ -93,6 +94,19 @@ public class ShortCollectionsTest extends MultiDriverTestBase {
         @Override
         public Short unmarshall(Object d) {
             return d instanceof Map<?, ?> m ? Short.valueOf(((Number) m.get("s")).shortValue()) : Short.valueOf(((Number) d).shortValue());
+        }
+    }
+
+    /** a mapper a user may register instead of the built-in one that writes a scalar of its own: what it writes only it can read, so the element keeps the wrapper */
+    public static class TimesTenShortMapper implements MorphiumTypeMapper<Short> {
+        @Override
+        public Object marshall(Short o) {
+            return o * 10;
+        }
+
+        @Override
+        public Short unmarshall(Object d) {
+            return d == null ? null : Short.valueOf((short) (((Number) d).intValue() / 10));
         }
     }
 
@@ -283,6 +297,46 @@ public class ShortCollectionsTest extends MultiDriverTestBase {
                 assertEquals(new LinkedHashMap<>(element), new LinkedHashMap<>((Map<?, ?>) ((Map<?, ?>) doc.get("payload")).get("sh")));
                 assertEquals(List.of((short) 7, (short) 8), read(m, "r").list);
                 assertEquals((short) 7, read(m, "r").payload.get("sh"));
+            } finally {
+                m.getMapper().registerCustomMapperFor(Short.class, new ShortMapper());
+            }
+        }
+    }
+
+    @ParameterizedTest
+    @MethodSource("getMorphiumInstances")
+    public void aReplacedMapperThatWritesAScalarKeepsTheWrapper(Morphium m) throws Exception {
+        try (m) {
+            prepare(m);
+            m.getMapper().registerCustomMapperFor(Short.class, new TimesTenShortMapper());
+
+            try {
+                Holder h = new Holder();
+                h.id = "s";
+                h.list = new ArrayList<>(List.of((short) 7));
+                h.map = new LinkedHashMap<>(Map.of("a", (short) 7));
+                h.boxedArr = new Short[] {7};
+                h.payload = new LinkedHashMap<>(Map.of("sh", (short) 7));
+                m.store(h);
+                byId(m, "s").push("list", (short) 8);
+                Map<String, Object> doc = raw(m, Holder.class, "s");
+                // only the mapper that wrote the 70 knows that it is a 7: the number is not stored bare, the read goes through the mapper as it did
+                assertEquals(List.of(Map.of("value", 70), Map.of("value", 80)), doc.get("list"));
+                assertEquals(Map.of("a", Map.of("value", 70)), doc.get("map"));
+                assertEquals(List.of(Map.of("value", 70)), doc.get(stored(m, "boxedArr")));
+                assertEquals(Map.of("sh", Map.of("value", 70)), doc.get("payload"));
+                ObjectMapperImpl mapper = (ObjectMapperImpl) m.getMapper();
+                assertEquals(Map.of("value", 70), mapper.marshallIfNecessary((short) 7));
+                assertEquals(Map.of("value", Map.of("$gte", 50)), mapper.marshallUpdatePullOperand(new LinkedHashMap<>(Map.of("$gte", (short) 5))));
+
+                Holder back = read(m, "s");
+                assertEquals(List.of((short) 7, (short) 8), back.list);
+                assertEquals(Map.of("a", (short) 7), back.map);
+                assertArrayEquals(new Short[] {7}, back.boxedArr);
+
+                // pull by the element removes it, as for every wrapped type
+                byId(m, "s").pull("list", (short) 8);
+                assertEquals(List.of((short) 7), read(m, "s").list);
             } finally {
                 m.getMapper().registerCustomMapperFor(Short.class, new ShortMapper());
             }
@@ -483,6 +537,65 @@ public class ShortCollectionsTest extends MultiDriverTestBase {
                 Throwable t = assertThrows(RuntimeException.class, () -> byId(m, id).get(), id + ": the number must be refused");
                 assertTrue(messages(t).contains("is no short"), id + ": " + messages(t));
             }
+        }
+    }
+
+    /** a Number that comes out of a document in the container (a blob of another numeric class, an element with class_name) is a Short in the end, or refused */
+    @ParameterizedTest
+    @MethodSource("getMorphiumInstances")
+    public void aNumberOutOfADocumentInAContainerOfShortIsAShort(Morphium m) throws Exception {
+        try (m) {
+            prepare(m);
+            Map<String, Object> integer = Doc.of("_b64data", JavaSerialization.write(Integer.valueOf(7)));
+            Map<String, Object> atomic = Doc.of("class_name", "java.util.concurrent.atomic.AtomicInteger", "value", 7);
+            Map<String, Object> tooBig = Doc.of("_b64data", JavaSerialization.write(Integer.valueOf(70000)));
+
+            for (Map<String, Object> element : List.of(integer, atomic)) {
+                String id = element == integer ? "integerBlob" : "className";
+                rawInsert(m, Holder.class, doc("_id", id, "list", new ArrayList<>(List.of(new LinkedHashMap<>(element))), "map", Doc.of("a", new LinkedHashMap<>(element)),
+                    "set", new ArrayList<>(List.of(new LinkedHashMap<>(element))), "arr", new ArrayList<>(List.of(new LinkedHashMap<>(element))),
+                    stored(m, "boxedArr"), new ArrayList<>(List.of(new LinkedHashMap<>(element))), "nested", new ArrayList<>(List.of(new ArrayList<>(List.of(new LinkedHashMap<>(element)))))));
+            }
+
+            rawInsert(m, Holder.class, Doc.of("_id", "bigList", "list", new ArrayList<>(List.of(tooBig))));
+            rawInsert(m, Holder.class, Doc.of("_id", "bigMap", "map", Doc.of("a", tooBig)));
+            withSerialization(m, true, () -> {
+                for (String id : List.of("integerBlob", "className")) {
+                    Holder back = read(m, id);
+                    Object first = back.list.get(0);
+                    assertEquals(Short.class, first.getClass(), id + ": list");
+                    assertEquals(List.of((short) 7), back.list, id);
+                    Object value = back.map.get("a");
+                    assertEquals(Short.class, value.getClass(), id + ": map");
+                    assertEquals(Map.of("a", (short) 7), back.map, id);
+                    Object inSet = back.set.iterator().next();
+                    assertEquals(Short.class, inSet.getClass(), id + ": set");
+                    assertArrayEquals(new short[] {7}, back.arr, id);
+                    assertArrayEquals(new Short[] {7}, back.boxedArr, id);
+                    Object inner = back.nested.get(0).get(0);
+                    assertEquals(Short.class, inner.getClass(), id + ": nested");
+                }
+
+                Throwable list = assertThrows(RuntimeException.class, () -> byId(m, "bigList").get());
+                assertTrue(messages(list).contains("is no short") && messages(list).contains("[0]"), messages(list));
+                Throwable map = assertThrows(RuntimeException.class, () -> byId(m, "bigMap").get());
+                assertTrue(messages(map).contains("is no short") && messages(map).contains("['a']"), messages(map));
+            });
+        }
+    }
+
+    /** accepted with MOR-173: the blob of a Short is decoded wherever it stands in a container, so in a container of another numeric type it is converted, not refused */
+    @ParameterizedTest
+    @MethodSource("getMorphiumInstances")
+    public void theBlobOfAShortInAContainerOfAnotherNumberIsConverted(Morphium m) throws Exception {
+        try (m) {
+            prepare(m);
+            rawInsert(m, Holder.class, Doc.of("_id", "other", "bytes", new ArrayList<>(List.of(blobOf7())), "ints", new ArrayList<>(List.of(blobOf7()))));
+            withSerialization(m, false, () -> {
+                Holder back = read(m, "other");
+                assertEquals(List.of((byte) 7), back.bytes);
+                assertEquals(List.of(7), back.ints);
+            });
         }
     }
 
