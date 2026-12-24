@@ -262,8 +262,9 @@ public class ExceptionModelTest extends MultiDriverTestBase {
             assertSame(refused, assertThrows(Throwable.class, () -> m.distinct("counter", UncachedObject.class, broken)), "Morphium.distinct(key, class, collation)");
             assertSame(refused, assertThrows(Throwable.class, () -> m.distinct("counter", coll, broken)), "Morphium.distinct(key, collection, collation)");
 
-            if (!(m.getDriver() instanceof InMemoryDriver)) {
-                // a locale no server knows: the distinct command itself is rejected (the InMemoryDriver accepts every locale)
+            if (!m.getDriver().isPoppyDB()) {
+                // a locale MongoDB does not know: the distinct command itself is rejected. The InMemoryDriver accepts every locale, and so does PoppyDB,
+                // which is built on it (isPoppyDB() is true for both)
                 Collation unknown = new Collation().locale("no_such_locale_xx");
                 assertRaisesDriverException("Morphium.distinct(key, class, collation)", () -> m.distinct("counter", UncachedObject.class, unknown));
                 assertRaisesDriverException("Morphium.distinct(key, collection, collation)", () -> m.distinct("counter", coll, unknown));
