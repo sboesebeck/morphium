@@ -108,7 +108,8 @@ public class ExceptionModelTest extends MultiDriverTestBase {
 
     @Test
     public void everyThrowableOfMorphiumCoreIsAMorphiumExceptionOrAListedException() throws Exception {
-        Path classes = new File(MorphiumException.class.getProtectionDomain().getCodeSource().getLocation().toURI()).toPath();
+        // the real path: a test runner may give the class directory as a symbolic link, and Files.walk does not follow one
+        Path classes = new File(MorphiumException.class.getProtectionDomain().getCodeSource().getLocation().toURI()).toPath().toRealPath();
         assertTrue(Files.isDirectory(classes), "morphium-core is expected as a class directory in this test: " + classes);
         Set<String> outside = new TreeSet<>();
         Set<String> listedAndSeen = new TreeSet<>();
