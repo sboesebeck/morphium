@@ -2908,9 +2908,9 @@ Every item names what changed, how to find the code that is affected, and what t
 </tr>
 <tr>
 <td>8</td>
-<td><code>short</code> is stored as a number, <code>char</code> is read back</td>
-<td>an entity has such a field and documents of 6.x</td>
-<td>store those documents again, a filter and a sort do not see the old form</td>
+<td><code>short</code> is stored as a number (as a field and in a list, a set, an array or a map), <code>char</code> is read back</td>
+<td>an entity has such a field or container and documents of 6.x; code reads a <code>Short</code> out of a <code>Map&lt;String, Object&gt;</code></td>
+<td>store those documents again or run <code>SerializedBlobs</code>, a filter and a sort do not see the old form; read the value of an untyped map as a <code>Number</code></td>
 </tr>
 <tr>
 <td>9</td>
@@ -3086,6 +3086,20 @@ and are not found by a filter on the stored name. Rename the field in those docu
 <p>A <code>short</code>/<code>Short</code> field was written as a Base64 Java-serialization blob (<code>{_b64data: ...}</code>) and is a number now. A document that 6.x wrote is <strong>read</strong> for a <code>short</code> and for a <code>Short</code> field, but a
 filter does not find it and a sort puts it behind every number (on MongoDB and, since MOR-151, on the InMemoryDriver, which raised an error for such a sort before): MongoDB compares a sub-document with a number, and a sub-document is after a number. <code>f("sh").eq((short) 7)</code> finds the new documents only.
 Store those documents again (load, <code>store()</code>), or migrate the field in the database. A field that you queried by hand as a blob has to be queried as a number. <code>char</code>/<code>Character</code> is read back.</p>
+<p><strong>A <code>Short</code> in a container</strong> (MOR-173) follows the field: the element of a <code>List&lt;Short&gt;</code>, a <code>Set&lt;Short&gt;</code>, a <code>short[]</code> or a <code>Short[]</code> and the value of a <code>Map&lt;String, Short&gt;</code> or of a
+<code>Map&lt;String, Object&gt;</code> is stored as a number (an int32), by <code>store()</code> and by every update (<code>push</code>, <code>addToSet</code>, <code>$each</code>, <code>set</code> of a whole list or map, a positional target, bulk requests, the buffered
+writer). 6.x wrote each of them as the blob.</p>
+<ul>
+<li><strong>What is read.</strong> With a declared element type (<code>List&lt;Short&gt;</code>, <code>Map&lt;String, Short&gt;</code>, <code>short[]</code>, ...) the number and the blob of 6.x are read as a <code>Short</code>, the blob whatever
+  <code>objectSerializationEnabled</code> says (item 14). A number that is no short (70000, 1.5) is refused, as it is for a field.</li>
+<li><strong>Without a declared type</strong> (<code>Map&lt;String, Object&gt;</code>, <code>List&lt;Object&gt;</code>) the number is read as an <strong><code>Integer</code></strong>: BSON has no short, and nothing says that the value was one. 6.x returned a <code>Short</code> there,
+  so <code>(Short) map.get("k")</code> fails with a <code>ClassCastException</code> for a document that 7.0 wrote; read it as <code>((Number) map.get("k")).shortValue()</code>, which is right for both. The blob of 6.x is still read
+  as a <code>Short</code> in such a position, so a collection holds both until the documents are stored again.</li>
+<li><strong>What a filter finds.</strong> <code>f("list").eq((short) 7)</code>, <code>in</code>, a range and an aggregation <code>$match</code> find the number. They do not find the blob of 6.x, as for a field: store those documents again, or run
+  <code>SerializedBlobs.in(morphium, Entity.class).apply()</code> (item 14), which writes the number in place of every <code>Short</code> blob.</li>
+<li><code>pull("list", (short) 7)</code> removes the number; it does not remove a blob.</li>
+<li>Every other type keeps the form it had in a container (a <code>Character</code> or a <code>LocalDate</code> element is still <code>{value: ...}</code>, see the <a href="../update-pitfalls/">update pitfalls</a>, section 9).</li>
+</ul>
 <h2 id="9-bigdecimal-fields">9. <code>BigDecimal</code> fields<a class="headerlink" href="#9-bigdecimal-fields" title="Permanent link">&para;</a></h2>
 <p>The mapper (<code>store()</code>) writes a <code>BigDecimal</code> as a <strong>double</strong>, in 6.x and in 7. 7.0 changes the update paths (<code>Query.set/push</code>, <code>findOneAndUpdate(Map)</code>, <code>Query.modify()</code>, the writers), of which <code>findOneAndUpdate(Map)</code> wrote a Decimal128 in 6.3.17 (through the wire encoder),
 and all write the same double as <code>store()</code> now. <strong>To store the exact value, set <code>objectMappingSettings().setUseBsonDecimal128(true)</code>:</strong> every typed path then
@@ -3161,7 +3175,7 @@ replicate <code>admin.system.roles</code>: create custom roles only after the wh
 <ul>
 <li><strong><code>objectMappingSettings().objectSerializationEnabled</code> is <code>false</code></strong> (6.x: <code>true</code>), and it applies to reading as well. 6.x stored an object that is neither <code>@Entity</code> nor <code>@Embedded</code> and has no custom mapper as a Java
   serialization blob (<code>{_b64data: ...}</code>) and deserialized every blob it found, whatever the setting said. 7.0 throws an <code>IllegalArgumentException</code> in both directions. That includes sets inside lists and maps, which old
-  versions wrote as a blob. The blob of a <code>short</code> (item 8) is still read.</li>
+  versions wrote as a blob. The blob of a <code>short</code> (item 8) is still read: in a field, a list or a map.</li>
 </ul>
 <p><strong>Migrate the documents</strong> (recommended):</p>
 <ol>

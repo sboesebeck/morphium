@@ -2712,10 +2712,13 @@ are marshalled alike: an embedded value or an entity is a document with <code>cl
 value, and <code>pull</code> of that value removes it. MongoDB compares whole documents, field by field, so the equality is lost when the array holds
 another shape of the same element: a document written by a raw command, by another application or by an update path before 7.0 (a custom-mapped
 scalar was written flat then; <code>pull</code> removes both forms). <code>addToSet</code> adds a second copy and <code>pull</code> by element leaves the old one.</p>
+<p><strong>A <code>Short</code> is the exception: it is not wrapped</strong> (MOR-173). The element is the number, as <code>store()</code> writes it into a <code>List&lt;Short&gt;</code> or a <code>Map&lt;String, Object&gt;</code>, so <code>addToSet((short) 7)</code> and a 7 that
+a raw command or another application stored are the same element, and <code>f("list").eq((short) 7)</code> finds it. A <code>pull</code> condition on a <code>Short</code> (<code>pull("list", Map.of("$gte", (short) 5))</code>) is sent as it is
+and compares the numbers. <code>pull("list", (short) 7)</code> removes the number and also <code>{"value": 7}</code>, which only a 7.0 snapshot before MOR-173 wrote; a filter and a <code>pull</code> condition do not see that form.</p>
 <p>To remove an element whatever shape it has, pull by a condition on its fields (<code>pull("items", Map.of("name", "x"))</code>). To keep an array free of
 duplicates when the shapes may differ, make the update conditional on the key (<code>f("items.name").ne("x").push("items", item)</code>) instead of relying on
 <code>addToSet</code>.</p>
-<p>Tests: <code>UpdateDocumentMapperKeyTest</code> (the keys of a <code>$pull</code> condition), <code>UpdateValueMarshallingTest</code> (the shape of the elements).</p>
+<p>Tests: <code>UpdateDocumentMapperKeyTest</code> (the keys of a <code>$pull</code> condition), <code>UpdateValueMarshallingTest</code> (the shape of the elements), <code>ShortCollectionsTest</code> (a <code>Short</code>).</p>
 <h2 id="checklist">Checklist<a class="headerlink" href="#checklist" title="Permanent link">&para;</a></h2>
 <ul>
 <li>Prefer <code>store()</code> for whole entities, the builder for partial updates.</li>
