@@ -4,18 +4,21 @@ As of 2026-10-15. Generated from `docs/tasks/ledger.yaml` with `python3 scripts/
 
 Sources: [reproduction](../research/reproduction-results.md), [jakarta-data](../research/jakarta-data-1.1.md), [other-clients](../research/other-clients.md)
 
-Status: open 29, blocked 2, done 117
+Status: open 41, blocked 2, done 122
 
 ## Overview
 
 | ID | Status | Prio | Type | Title | Effort | Ticket | Depends on |
 |---|---|---|---|---|---|---|---|
-| MOR-132 | open | 2 | defect | Jakarta Data: a derived query with a String for a MorphiumId field finds nothing on MongoDB | S |  |  |
-| MOR-133 | open | 2 | defect | Regular expression flags are lost: BsonEncoder writes one flag at most, Query.matches(Pattern) knows two | S |  |  |
-| MOR-134 | open | 2 | defect | A list element of a custom-mapped type without class_name is read back as a Map | M |  |  |
 | MOR-135 | open | 2 | infrastructure | Version differential: the previous release and the candidate answer the same generated inputs and read the same data | M |  |  |
 | MOR-136 | open | 2 | verification | Value parity matrix for the Jakarta Data ways: derived query, JDQL parameter, JDQL literal | M |  |  |
-| MOR-151 | open | 2 | defect | InMemoryDriver: a sort over a sub-document and a number raises a ClassCastException | S |  |  |
+| MOR-152 | open | 2 | defect | BsonDecoder returns a BSON timestamp as a Long, so PoppyDB stores and sorts it as a number | M |  |  |
+| MOR-155 | open | 2 | defect | InMemoryDriver: commands that answer differently from mongod (createIndexes, distinct, $literal, aggregation $match) | M |  |  |
+| MOR-157 | open | 2 | defect | Failures that are still swallowed: aggregate with a callback, complexQueryOne, messaging reread, two mappers | M |  |  |
+| MOR-159 | open | 2 | defect | Settings: equals answers true early, encryptionSettings are not read from properties or JSON, documentation names a method that does not exist | M |  |  |
+| MOR-160 | open | 2 | defect | Mappers: a cast to Long fails for an int32, wildcard element types, an ObjectId field cannot be stored | M |  |  |
+| MOR-161 | open | 2 | implementation | InMemoryDriver: a find by _id is a collection scan, and a one-sided range with sort and limit collects the whole index tail | M |  |  |
+| MOR-162 | open | 2 | verification | BsonEncoder: check the per-class cache of requireEncodable, the length of a MongoJSScript with scope, enum toString() against name() | S |  |  |
 | MOR-015 | blocked | 3 | implementation | Option D: opt-in INHERIT mode for @Embedded translateCamelCase | L |  | MOR-001, MOR-014 |
 | MOR-020 | blocked | 3 | implementation | Jakarta Data 1.1: @Is, constraints, @First and attribute-only Restriction | L |  | MOR-019, MOR-023 |
 | MOR-103 | open | 3 | defect | Writer path: guard the numeric operators on an @Encrypted field | S |  |  |
@@ -32,7 +35,6 @@ Status: open 29, blocked 2, done 117
 | MOR-124 | open | 3 | defect | java.sql.Timestamp: the mapper stores a long, a raw map a date | S |  |  |
 | MOR-125 | open | 3 | defect | Custom-mapped values in a list and in a Map<String, Object> cannot be found by their value | M |  |  |
 | MOR-126 | open | 3 | defect | Values that cannot be found by value or read back: @Embedded equality, BigInteger, Calendar | M |  |  |
-| MOR-127 | open | 3 | defect | InMemoryDriver stores and compares live Java objects where the wire driver stores the encoded form (#336) | L |  | MOR-137, MOR-141 |
 | MOR-142 | open | 3 | defect | InMemoryDriver: a sub-document is equal whatever its key order, and ranges on sub-documents differ from mongod | M |  |  |
 | MOR-143 | open | 3 | defect | InMemoryDriver: a Decimal128 and a double are not compared by value | S |  |  |
 | MOR-144 | open | 3 | defect | InMemoryDriver: a String filter matches a stored ObjectId, and a range on an ObjectId finds nothing | S |  |  |
@@ -41,6 +43,16 @@ Status: open 29, blocked 2, done 117
 | MOR-147 | open | 3 | defect | An Optional field is refused by the driver with Error sending Request instead of by the mapper with the field | S |  |  |
 | MOR-148 | open | 3 | defect | driverSettings().setUuidRepresentation(...) has no effect | S |  |  |
 | MOR-149 | open | 3 | analysis | Plan: one place that computes the stored form of a value for every way | L |  |  |
+| MOR-153 | open | 3 | defect | PoppyDB: malformed wire messages get no answer, and the InvalidBSON answer may never reach the client | M |  |  |
+| MOR-154 | open | 3 | defect | PoppyDB and the InMemoryDriver accept an unknown collation locale | S |  |  |
+| MOR-156 | open | 3 | defect | Regular expressions and array ranges: remaining differences between the InMemoryDriver and mongod | M |  |  |
+| MOR-158 | open | 3 | cleanup | Exception model: the remaining bare RuntimeExceptions and IllegalArgumentExceptions | M |  |  |
+| MOR-163 | open | 3 | defect | PoppyDB: dropCollection through Morphium did not drop, role documents differ between primary and secondary | M |  |  |
+| MOR-164 | open | 3 | infrastructure | Test runner: it kills every surefire of the user at start, the module suite counts 147 of 155 classes | S |  |  |
+| MOR-165 | open | 3 | cleanup | InMemoryDriver stored form: follow-ups of MOR-127 | M |  |  |
+| MOR-166 | open | 3 | defect | PoppyDB error answers: no codeName, and an uncoded engine failure from a compressing client is labelled as a decompression failure | S |  |  |
+| MOR-167 | open | 3 | defect | Expr.allElementsTrue treats its one array argument as a single boolean operand | S |  |  |
+| MOR-168 | open | 3 | defect | Expr.avg and Expr.sum with one operand answer another type than mongod | S |  |  |
 | MOR-001 | done | 1 | analysis | Decide the serialisation approach for update operator maps (options A to E) | S |  |  |
 | MOR-002 | done | 1 | defect | Option B: marshal every operator map in Query.findOneAndUpdate | M |  | MOR-001 |
 | MOR-003 | done | 1 | defect | findOneAndUpdate with a compound filter and upsert collides on _id (code 66) | S |  |  |
@@ -115,11 +127,15 @@ Status: open 29, blocked 2, done 117
 | MOR-119 | done | 2 | defect | JDQL: an unquoted enum constant in a condition (status = PENDING) is accepted again | S |  |  |
 | MOR-120 | done | 2 | defect | java.time values in hand-built maps are stored and compared like the same value through the mapper | M |  |  |
 | MOR-121 | done | 2 | implementation | Value parity matrix: every value type, written and asked for by every way, on every driver | M |  |  |
+| MOR-132 | done | 2 | defect | Jakarta Data: a derived query with a String for a MorphiumId field finds nothing on MongoDB | S |  |  |
+| MOR-133 | done | 2 | defect | Regular expression flags are lost: BsonEncoder writes one flag at most, Query.matches(Pattern) knows two | S |  |  |
+| MOR-134 | done | 2 | defect | A list element of a custom-mapped type without class_name is read back as a Map | M |  |  |
 | MOR-137 | done | 2 | defect | InMemoryDriver: a byte[] is found only by the same array object | S |  |  |
 | MOR-138 | done | 2 | clarification | Decide: a read that fails raises in 7.0 or in the next major (#211) | S |  |  |
 | MOR-139 | done | 2 | defect | Read side fail-open: Query.countAll() answers 0 for a command that failed, and the InMemoryDriver accepts a filter the wire encoder refuses | S |  | MOR-138 |
 | MOR-140 | done | 2 | clarification | Decide: is a BigDecimal stored as a double the contract of 7.0, or a defect (blocks MOR-122) | S |  |  |
 | MOR-141 | done | 2 | clarification | Decide: may the InMemoryDriver change what it stores inside 7.x (blocks MOR-127) | S |  |  |
+| MOR-151 | done | 2 | defect | InMemoryDriver: a sort over a sub-document and a number raises a ClassCastException | S |  |  |
 | MOR-011 | done | 3 | implementation | Typed lease / try-acquire primitive | M |  | MOR-010 |
 | MOR-012 | done | 3 | implementation | Builder accepts type-safe field references | M |  | MOR-006 |
 | MOR-013 | done | 3 | implementation | findOneAndUpdate(Map) accepts a plain field map (auto $set) | S |  | MOR-002 |
@@ -158,6 +174,7 @@ Status: open 29, blocked 2, done 117
 | MOR-113 | done | 3 | implementation | The showcase application becomes an optional module of the repository | M |  |  |
 | MOR-115 | done | 3 | documentation | Showcase: the pages say what holds for 7.0, a page for atomic updates, a migration page 6 to 7 | M |  |  |
 | MOR-122 | done | 3 | defect | BigDecimal: the mapper stores a double, a raw map a Decimal128 | M |  | MOR-140 |
+| MOR-127 | done | 3 | defect | InMemoryDriver stores and compares live Java objects where the wire driver stores the encoded form (#336) | L |  | MOR-137, MOR-141 |
 
 ## Details
 
@@ -2251,9 +2268,11 @@ Source: docs/research/value-parity-handover.md (the tasks that already existed),
 
 ### MOR-127 InMemoryDriver stores and compares live Java objects where the wire driver stores the encoded form (#336)
 
-Status **open**, priority 3, type defect, effort L
+Status **done**, priority 3, type defect, effort L
 
 The InMemoryDriver does not encode a raw map: an enum, a Character, a byte[], a java.time value (without the setting) is stored as the Java object and compared with equals(), so a raw filter and a typed filter disagree with what mongod does (a byte[] is found by identity, a Decimal128 never equals a stored double, an enum written raw is not read as the string that the mapper wrote). A test that is green on the InMemoryDriver says little about the stored form. Send every command through BsonEncoder and BsonDecoder (option C of docs/research/value-parity-and-tightening-options.md), behind a switch at first.
+
+Evidence: Full run on a37a65723: InMem 486/486, MongoDB RS 363/363, MongoDB single 363/363, PoppyDB RS 359/359, PoppyDB single 359/359, 0 flaky, 0 broken. The InMemoryDriver passes every command through encode and decode (driver/inmem/EncodedForm.java); expectations-InMemDriver.tsv is identical to expectations-PooledDriver.tsv (372 rows), known-gaps.tsv has no MOR-127 line and no InMem-only line left. StoredFormEntryPointsTest and StoredFormRefusalsTest run on both drivers and are part of the CI value step. Deviation from the first plan: a MongoTimestamp stays a MongoTimestamp on the InMemoryDriver, as on mongod. The switch DriverSettings.inMemoryStoresEncodedForm (default true) is deprecated for removal; migration guide item 20.
 
 Acceptance:
 
@@ -2263,6 +2282,8 @@ Acceptance:
 Depends on: MOR-137, MOR-141
 
 Source: docs/research/value-parity-handover.md (MOR-141, MOR-127), morphium-core/src/test/java/de/caluga/test/mongo/suite/base/ValueParityMatrixTest.java, docs/research/value-parity-and-tightening-options.md option C, G9, GitHub #336
+
+Commits: d37f34e6e, 754df8a16, 94a7084dd, adec6a2d2, 67d1e444e
 
 ### MOR-128 java.time in raw maps: on a shared driver the Morphium instance that was created last decides for all
 
@@ -2345,9 +2366,11 @@ Commits: 94fc44fce, 77b76d0d7
 
 ### MOR-132 Jakarta Data: a derived query with a String for a MorphiumId field finds nothing on MongoDB
 
-Status **open**, priority 2, type defect, effort S
+Status **done**, priority 2, type defect, effort S
 
 Query.f(...) and a JDQL parameter turn a String into the id when the field is a MorphiumId (MongoFieldImpl.java:163-169); the derived query path does not, QueryExecutor.mapValue knows no field (QueryExecutor.java:398-405). Executed for an entity with a MorphiumId field owner and the argument "64f0000000000000000000ab": f("owner").eq(string) 1, JDQL WHERE owner = ?1 1, derived findByOwner (QueryExecutor.execute with Condition("owner", EQ, 0)) 0 on mongo:8. On the InMemoryDriver all three answer 1, because it matches a String against an ObjectId (MOR-144), so a test on the InMemoryDriver cannot see this defect.
+
+Evidence: QueryExecutorIdStringTest runs in memory and with MORPHIUM_TEST_MONGO against mongod 9.0.4 (27020): the derived query finds the document for EQ, NE, IN and NIN; the InMemoryDriver run alone proves nothing here, it compared the id text before. The class is part of the CI value step (89 tests of the Jakarta list green against MongoDB on 965c25b22). Jakarta module suite in the full run on a37a65723: extensions 138/138.
 
 Acceptance:
 
@@ -2357,11 +2380,15 @@ Acceptance:
 
 Source: docs/research/value-parity-handover.md (MOR-132), docs/research/value-parity-and-tightening-options.md G10, morphium-jakarta-data/src/main/java/de/caluga/morphium/data/QueryExecutor.java, morphium-core/src/main/java/de/caluga/morphium/query/MongoFieldImpl.java
 
+Commits: 6387a34ec, 67af5efc5
+
 ### MOR-133 Regular expression flags are lost: BsonEncoder writes one flag at most, Query.matches(Pattern) knows two
 
-Status **open**, priority 2, type defect, effort S
+Status **done**, priority 2, type defect, effort S
 
 BsonEncoder turns the flags of a java.util.regex.Pattern into options with an else-if chain (BsonEncoder.java:329-345), so a Pattern with CASE_INSENSITIVE and MULTILINE is sent as m only. MongoFieldImpl.buildPatternOptions (MongoFieldImpl.java:226-236) knows i and m and drops DOTALL, COMMENTS and UNICODE_CASE. BsonDecoder reads i, m, l, s and u. Executed on mongo:8 and on the InMemoryDriver: document {txt: "x\nab"}, raw filter {txt: Pattern.compile("^AB", CASE_INSENSITIVE | MULTILINE)} 0 hits where {txt: {$regex: "^AB", $options: "im"}} has 1; document "a\nb", f("name").matches(Pattern.compile("a.b", DOTALL)) 0 hits on both; the raw Pattern with DOTALL 1 on mongo:8 and 0 on the InMemoryDriver. No error in any of them.
+
+Evidence: One mapping of Java flags to the options i, m, s, x, u in BsonEncoder and Query.matches, written in alphabetical order; a flag without a MongoDB option (LITERAL, CANON_EQ, UNICODE_CHARACTER_CLASS) is refused with a message. UNIX_LINES is accepted and written without an option: it changes no match on MongoDB. RegexTests green on all five phases of the full run on a37a65723 (0 flaky, 0 broken), including PoppyDB after the error code fix afcb7e75d.
 
 Acceptance:
 
@@ -2372,11 +2399,15 @@ Acceptance:
 
 Source: docs/research/value-parity-handover.md (MOR-133), docs/research/value-parity-and-tightening-options.md G13, morphium-core/src/main/java/de/caluga/morphium/driver/bson/BsonEncoder.java, morphium-core/src/main/java/de/caluga/morphium/query/MongoFieldImpl.java, morphium-core/src/main/java/de/caluga/morphium/driver/inmem/QueryHelper.java
 
+Commits: f48332b07, a37a65723
+
 ### MOR-134 A list element of a custom-mapped type without class_name is read back as a Map
 
-Status **open**, priority 2, type defect, effort M
+Status **done**, priority 2, type defect, effort M
 
 store() writes an element of a List<Instant> as {type, seconds, nanos, class_name} (setting off) or {value: date} (setting on) and reads both. An element in the legacy form without class_name is not given to the type mapper: executed on mongo:8 and on the InMemoryDriver, a raw insert {instants: [{type: "instant", seconds: 1600000000, nanos: 0}]} into an entity with List<Instant> instants reads back with a HashMap {type=instant, nanos=0, seconds=1600000000} as the element, although the declared element type is Instant. That is the form a $push through findOneAndUpdate(Map) of 6.3.17 left in existing collections (executed: 6.3.17 wrote, 7.x read) and what a raw command writes with the setting off. The application gets a ClassCastException far from the read. ObjectMapperImpl unwraps only the {value: x} wrapper for container elements (around ObjectMapperImpl.java:2242 and :2491).
+
+Evidence: ContainerElementLegacyFormTest runs on both drivers and both settings of useBsonDateForJavaTime, part of the CI value step (92 tests of the core list green against mongod 9.0.4 on 965c25b22). An element that cannot be read through its mapper raises a MorphiumException instead of being handed back as a Map. Criterion 4: the two rows instants[elem] rawUpdate and rawInsert of expectations-PooledDriver.tsv changed from back=DIFF to back=same, and the MOR-125 line in known-gaps.tsv is narrowed to the ways store, query.set, builder.set and findOneAndUpdate; those cells stay with MOR-125 because the value is still not found by value. Full run on a37a65723: all phases green.
 
 Acceptance:
 
@@ -2386,6 +2417,8 @@ Acceptance:
 - The cells of the column back that this fixes are taken out of the gap line of MOR-125 in known-gaps.tsv
 
 Source: docs/research/value-parity-handover.md (MOR-134), docs/research/value-parity-and-tightening-options.md section 4.5, morphium-core/src/main/java/de/caluga/morphium/ObjectMapperImpl.java
+
+Commits: 1c7e123de, 67af5efc5
 
 ### MOR-135 Version differential: the previous release and the candidate answer the same generated inputs and read the same data
 
@@ -2633,9 +2666,11 @@ Commits: 946b366cc
 
 ### MOR-151 InMemoryDriver: a sort over a sub-document and a number raises a ClassCastException
 
-Status **open**, priority 2, type defect, effort S
+Status **done**, priority 2, type defect, effort S
 
 A collection with a number and a sub-document in the same field (a short field that 6.x wrote as {_b64data: ...} next to a number) cannot be sorted on the InMemoryDriver: InMemoryDriver.compareSortValues casts a LinkedHashMap to Integer and the query fails with "internal error". mongod sorts by the order of the BSON types (a sub-document after a number). Found while writing PrimitiveShortOldDocumentTest (MOR-150); the sort test is skipped on the InMemoryDriver until this is fixed.
+
+Evidence: MixedTypeSortParityTest compares the sort order of mixed BSON types on all drivers; green on InMem, MongoDB RS, MongoDB single, PoppyDB RS and PoppyDB single in the full run on a37a65723. The assumption in PrimitiveShortOldDocumentTest.aDocumentOf6xSortsAfterEveryNumber is removed. One difference is pinned in the test and tracked as MOR-152: PoppyDB sorts a timestamp that arrived over the wire as a number.
 
 Acceptance:
 
@@ -2643,4 +2678,219 @@ Acceptance:
 - The assumption in PrimitiveShortOldDocumentTest.aDocumentOf6xSortsAfterEveryNumber is removed
 
 Source: morphium-core/src/main/java/de/caluga/morphium/driver/inmem/InMemoryDriver.java, morphium-core/src/test/java/de/caluga/test/mongo/suite/base/PrimitiveShortOldDocumentTest.java
+
+Commits: 19e692002, 9dc066488, a37a65723
+
+### MOR-152 BsonDecoder returns a BSON timestamp as a Long, so PoppyDB stores and sorts it as a number
+
+Status **open**, priority 2, type defect, effort M
+
+BsonDecoder (case 0x11 falls through to the int64 case) hands a BSON timestamp back as a Long. A client cannot tell it from an int64, and the PoppyDB server, which decodes the wire with the same decoder, stores a Long: on PoppyDB a timestamp sorts among the numbers and matches a number, on mongod it sorts after the dates and matches no number. MOR-127 added BsonDecoder.decodeDocumentKeepingTimestamps for the InMemoryDriver; the PoppyDB server path does not use it. MixedTypeSortParityTest pins the PoppyDB order with a branch that names this task. Changing what a client reads is a breaking change and needs a decision.
+
+Acceptance:
+
+- PoppyDB stores a timestamp that arrives over the wire as a MongoTimestamp and sorts it after the dates
+- The PoppyDB branch in MixedTypeSortParityTest is removed
+- It is decided and documented what a client reads for a BSON timestamp
+
+Source: morphium-core/src/main/java/de/caluga/morphium/driver/bson/BsonDecoder.java, morphium-core/src/test/java/de/caluga/test/mongo/suite/base/MixedTypeSortParityTest.java
+
+### MOR-153 PoppyDB: malformed wire messages get no answer, and the InvalidBSON answer may never reach the client
+
+Status **open**, priority 3, type defect, effort M
+
+Found in the review of #209 (legacy opcodes). Not reproduced in a test yet. (1) The InvalidBSON answer of the wire decoder is probably never written to the channel. (2) A malformed OP_QUERY or OP_COMPRESSED gets no answer, the client waits for its timeout. (3) OpQuery.getPayload() does not write what parsePayload reads (not round-trippable).
+
+Acceptance:
+
+- A test sends a malformed OP_MSG, OP_QUERY and OP_COMPRESSED to PoppyDB and reads an error answer for each
+- OpQuery is round-trippable or the method is removed
+
+Source: poppydb/src/main/java/de/caluga/poppydb/netty/MongoWireProtocolDecoder.java
+
+### MOR-154 PoppyDB and the InMemoryDriver accept an unknown collation locale
+
+Status **open**, priority 3, type defect, effort S
+
+mongod refuses a command with a collation whose locale it does not know. The InMemoryDriver and PoppyDB accept every locale. ExceptionModelTest.aFailedDistinctWithACollationRaisesTheDriverExceptionItself asserts the refusal against MongoDB only for that reason.
+
+Acceptance:
+
+- find, count, distinct, aggregate, update and delete with an unknown collation locale are refused on the InMemoryDriver and on PoppyDB with the code mongod answers
+- The condition in ExceptionModelTest is removed
+
+Source: morphium-core/src/test/java/de/caluga/test/mongo/suite/base/ExceptionModelTest.java
+
+### MOR-155 InMemoryDriver: commands that answer differently from mongod (createIndexes, distinct, $literal, aggregation $match)
+
+Status **open**, priority 2, type defect, effort M
+
+Collected in the reviews of the 7.0 waves, each seen in code or in a run, none fixed. (1) createIndexes with unique over existing duplicates is not refused. (2) distinct drops null. (3) InMemAggregator does not know $literal (could not parse operation literal), and a top-level constant in $addFields/$set that is no map, no Expr and no $-string is silently ignored. (4) The expression parser does not accept every literal form mongod accepts. (5) A Character next to numbers and similar cases are covered by MOR-127 and are not part of this task.
+
+Acceptance:
+
+- One parity test per point, green on the InMemoryDriver and on MongoDB
+
+Source: morphium-core/src/main/java/de/caluga/morphium/driver/inmem/InMemoryDriver.java, morphium-core/src/main/java/de/caluga/morphium/driver/inmem/InMemAggregator.java
+
+### MOR-156 Regular expressions and array ranges: remaining differences between the InMemoryDriver and mongod
+
+Status **open**, priority 3, type defect, effort M
+
+Left over from MOR-133 and MOR-151. (1) $eq with a Pattern compares by identity on the InMemoryDriver. (2) $regex on a value that is no String matches its toString(). (3) $regex over a dotted path through arrays differs. (4) Expr.compileRegex combines the flags of the pattern and of options, mongod refuses that (51107). (5) MongoFieldImpl.matches(String, String) does not check the options. (6) The flag l of a stored regex is lost in a read-modify-write. (7) The matcher never compares whole arrays in a range.
+
+Acceptance:
+
+- One parity test per point, green on the InMemoryDriver and on MongoDB, or a line in known-gaps with the reason
+
+Source: morphium-core/src/main/java/de/caluga/morphium/driver/bson/RegexOptions.java, morphium-core/src/main/java/de/caluga/morphium/driver/inmem/CompiledQuery.java
+
+### MOR-157 Failures that are still swallowed: aggregate with a callback, complexQueryOne, messaging reread, two mappers
+
+Status **open**, priority 2, type defect, effort M
+
+Found while implementing the read error contract (MOR-139) and the exception model (#210). (1) AggregatorImpl.aggregate(callback) swallows the exception of the command. (2) Query.complexQueryOne(Map) raises a NullPointerException without a sort. (3) MultiCollectionMessaging: a failed reread is swallowed since the re-wraps were removed. (4) AtomicBooleanMapper and BsonGeoMapper answer silently for a value they cannot read. (5) On the InMemoryDriver an aggregation $match with a value the encoder refuses answered empty; check after MOR-127.
+
+Acceptance:
+
+- Each point raises a MorphiumException with the cause, with a test, or is shown to be correct as it is
+
+Source: morphium-core/src/main/java/de/caluga/morphium/aggregation/AggregatorImpl.java, morphium-core/src/main/java/de/caluga/morphium/query/Query.java
+
+### MOR-158 Exception model: the remaining bare RuntimeExceptions and IllegalArgumentExceptions
+
+Status **open**, priority 3, type cleanup, effort M
+
+Left over from #210. Bare RuntimeExceptions remain in main code; the JMS classes throw IllegalArgumentException for not implemented; Morphium.java raises the wrong type for Cannot check indices. ExceptionModelTest scans the types that exist, not the throw sites.
+
+Acceptance:
+
+- A scan of the throw sites in morphium-core main code lists no new RuntimeException(...) outside a documented list
+
+Source: morphium-core/src/test/java/de/caluga/test/mongo/suite/base/ExceptionModelTest.java
+
+### MOR-159 Settings: equals answers true early, encryptionSettings are not read from properties or JSON, documentation names a method that does not exist
+
+Status **open**, priority 2, type defect, effort M
+
+Found while removing the deprecated MorphiumConfig delegates (#172). (1) Settings.equals has an early return true. (2) encryptionSettings are not read from properties or JSON. (3) The documentation calls connectionSettings().addHost(...), which does not exist. (4) setDefaultReadPreferenceType is marked forRemoval against the deprecation policy. (5) setUuidRepresentation has no getter (see MOR-148).
+
+Acceptance:
+
+- Each point is fixed with a test, or closed with the reason
+
+Source: morphium-core/src/main/java/de/caluga/morphium/config/Settings.java
+
+### MOR-160 Mappers: a cast to Long fails for an int32, wildcard element types, an ObjectId field cannot be stored
+
+Status **open**, priority 2, type defect, effort M
+
+Found in MOR-132 and MOR-134. (1) The mappers of LocalDate, LocalTime, Timestamp and AtomicLong cast the stored value to Long and fail for an int32 (InstantMapper and LocalDateTimeMapper read a Number since MOR-134). (2) getElementClass/getKeyClass resolve a wildcard type wrongly. (3) An entity field of the type org.bson.types.ObjectId cannot be stored, and f().eq does not convert for it.
+
+Acceptance:
+
+- A test per point; the mappers read every number type
+
+Source: morphium-core/src/main/java/de/caluga/morphium/ObjectMapperImpl.java
+
+### MOR-161 InMemoryDriver: a find by _id is a collection scan, and a one-sided range with sort and limit collects the whole index tail
+
+Status **open**, priority 2, type implementation, effort M
+
+Measured in MOR-127 and MOR-151. The InMemoryDriver has no index on _id: every find by id and every upsert of store() scans the collection (about 0.4 ms at 10000 documents). A find with a one-sided range, a sort and a limit collects the whole tail of the index before it cuts. PoppyDB inherits both.
+
+Acceptance:
+
+- StoredFormBenchmark: find by id and store do not grow with the size of the collection
+- IndexHotPathBenchmark: range with sort and limit reads no more index entries than the limit needs
+
+Source: morphium-core/src/main/java/de/caluga/morphium/driver/inmem/InMemoryDriver.java, morphium-core/src/test/java/de/caluga/morphium/driver/inmem/StoredFormBenchmark.java
+
+### MOR-162 BsonEncoder: check the per-class cache of requireEncodable, the length of a MongoJSScript with scope, enum toString() against name()
+
+Status **open**, priority 2, type verification, effort S
+
+Read in the code during MOR-127, not reproduced. (1) BsonEncoder.requireEncodable caches whether a leaf class is encodable; for BigDecimal the first value seen would decide for every later one (a 40 digit value first would refuse all, a small one first would accept all). (2) A MongoJSScript with a scope is written with a one byte length. (3) An enum in a raw map is written with toString(), the mapper uses name() (see MOR-123).
+
+Acceptance:
+
+- A test per point shows the defect or shows that there is none; defects get their own task or are fixed
+
+Source: morphium-core/src/main/java/de/caluga/morphium/driver/bson/BsonEncoder.java
+
+### MOR-163 PoppyDB: dropCollection through Morphium did not drop, role documents differ between primary and secondary
+
+Status **open**, priority 3, type defect, effort M
+
+Seen during MOR-127, not analysed. (1) m.dropCollection(Map.class, name, null) against PoppyDB left the collection (duplicate _id in the next round of StoredFormPoppyDbBenchmark, which uses DropMongoCommand instead). (2) createUserInternal writes role sub-documents as Map.of/JSONObject past insert into admin.system.users on the primary, the secondaries hold Doc. (3) createIndex keeps index definitions in a HashMap (key order).
+
+Acceptance:
+
+- A test reproduces point 1 or shows the mistake in the benchmark
+- Points 2 and 3 are fixed or closed with the reason
+
+Source: poppydb/src/main/java/de/caluga/poppydb/PoppyDB.java
+
+### MOR-164 Test runner: it kills every surefire of the user at start, the module suite counts 147 of 155 classes
+
+Status **open**, priority 3, type infrastructure, effort S
+
+run-morphium-tests.sh runs pkill -f surefire at start and kills Maven test runs of other sessions and agents. The PoppyDB module suite reports 147 of 155 classes done in a passed run; the gap is not explained. The Jakarta alias test takes about 10 s on MongoDB.
+
+Acceptance:
+
+- The runner kills only its own processes
+- The counter is explained or corrected
+
+Source: ci/run-morphium-tests.sh
+
+### MOR-165 InMemoryDriver stored form: follow-ups of MOR-127
+
+Status **open**, priority 3, type cleanup, effort M
+
+Left open by MOR-127 on purpose. (1) Values inside an Expr of a typed pipeline are not normalised. (2) GenericCommand.cmdData is not reached by the java.time rule on any driver. (3) Results alias stored documents; restore from a dump does not normalise. (4) createBulkContext is not covered by the reflective guard test. (5) The migration page does not say that a raw insert without _id no longer puts the generated _id into the map of the caller.
+
+Acceptance:
+
+- Each point is fixed with a test or closed with the reason
+
+Source: morphium-core/src/main/java/de/caluga/morphium/driver/inmem/EncodedForm.java, docs/howtos/migration-v6-to-v7.md
+
+### MOR-166 PoppyDB error answers: no codeName, and an uncoded engine failure from a compressing client is labelled as a decompression failure
+
+Status **open**, priority 3, type defect, effort S
+
+Seen while fixing the error code parity of PoppyDB (MongoCommandHandler.errorAnswer). (1) A coded answer carries code and errmsg but no codeName; mongod sends all three, and some clients print the codeName. (2) When a command of a client that uses compression fails in the engine without a code, the answer reads "Failed to decompress message: ...", although the message was decompressed and the command failed afterwards. Neither is covered by a test: the OP_COMPRESSED path and the parked-replay path were not run with a coded error either.
+
+Acceptance:
+
+- An error answer of PoppyDB carries the codeName that mongod sends for the code, for the codes Morphium raises
+- An engine failure of a command that arrived compressed is answered with the message of the failure, not with a decompression message
+- A test sends a failing command compressed and one through the parked path and reads code and message
+
+Source: poppydb/src/main/java/de/caluga/poppydb/netty/MongoCommandHandler.java
+
+### MOR-167 Expr.allElementsTrue treats its one array argument as a single boolean operand
+
+Status **open**, priority 3, type defect, effort S
+
+{$allElementsTrue: ["$arr"]} evaluates to false for arr = [2, 4, 9] on the InMemoryDriver and on PoppyDB: the varargs builder treats the array as one boolean operand. mongod takes one array argument and answers true. Seen while writing the parser test for the varargs fallback in Expr.parse; $anyElementTrue is built the same way and has to be checked with it.
+
+Acceptance:
+
+- $allElementsTrue and $anyElementTrue over a field that holds an array answer what mongod answers, in a test that runs against MongoDB and the InMemoryDriver
+
+Source: morphium-core/src/main/java/de/caluga/morphium/aggregation/Expr.java
+
+### MOR-168 Expr.avg and Expr.sum with one operand answer another type than mongod
+
+Status **open**, priority 3, type defect, effort S
+
+Expr.avg(Expr) on an operand that is not an array returns the value itself: an int stays an int, a string stays a string; mongod answers a double, or null for a value that is not a number. Expr.sum(Expr) answers a double for an array of ints where mongod answers an int. Since the fix of the overload choice in Expr.parse both are reached deterministically; before, it depended on the order in which the JVM listed the methods.
+
+Acceptance:
+
+- $avg and $sum with one operand (a number, a string, an array of ints, an array of mixed numbers) answer the value and the BSON type mongod answers, in a test that runs against MongoDB and the InMemoryDriver
+
+Source: morphium-core/src/main/java/de/caluga/morphium/aggregation/Expr.java
 
