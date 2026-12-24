@@ -4,7 +4,7 @@ As of 2026-10-15. Generated from `docs/tasks/ledger.yaml` with `python3 scripts/
 
 Sources: [reproduction](../research/reproduction-results.md), [jakarta-data](../research/jakarta-data-1.1.md), [other-clients](../research/other-clients.md)
 
-Status: open 57, blocked 2, done 131
+Status: open 57, blocked 2, done 133
 
 ## Overview
 
@@ -20,8 +20,6 @@ Status: open 57, blocked 2, done 131
 | MOR-175 | open | 2 | clarification | Decide the remaining UNREVIEWED rows of the version differential: created >= 2, and the pushed Instant that eq does not find | S |  |  |
 | MOR-181 | open | 2 | defect | PoppyDB RS: a secondary that loses the resume window replays the bulk load so slowly that writes with w:all time out | M |  |  |
 | MOR-182 | open | 2 | defect | AggregationCountTest is flaky on the MongoDB replica set: the aggregation sees 489 of 1000 documents right after the insert returned | M |  |  |
-| MOR-188 | open | 2 | defect | Direct writer: store(List) calls the post store listeners with isNew true for every entity and twice for updated ones | M |  |  |
-| MOR-190 | open | 2 | defect | Morphium.saveList with a collection and no callback seems to log and swallow the exception of the writer | S |  |  |
 | MOR-192 | open | 2 | defect | Morphium.store(List, String, callback) hands the whole list to the writer of the first element | S |  |  |
 | MOR-015 | blocked | 3 | implementation | Option D: opt-in INHERIT mode for @Embedded translateCamelCase | L |  | MOR-001, MOR-014 |
 | MOR-020 | blocked | 3 | implementation | Jakarta Data 1.1: @Is, constraints, @First and attribute-only Restriction | L |  | MOR-019, MOR-023 |
@@ -69,6 +67,8 @@ Status: open 57, blocked 2, done 131
 | MOR-189 | open | 3 | defect | Buffered writer: set and updateUsingFields do not set @LastChange, the direct writer does | S |  |  |
 | MOR-191 | open | 3 | defect | AutoSequenceAnnotationTest.storeList_fasterThanNIndividualStores compares two single wall clock measurements and is flaky under load | S |  |  |
 | MOR-193 | open | 3 | defect | Direct insert(List) reports isNew false for a preset id and calls onOperationSucceeded once per class | S |  |  |
+| MOR-194 | open | 3 | defect | PoppyDB: a replay batch with duplicate ids replays all 100 events per document instead of only the duplicates | M |  | MOR-181 |
+| MOR-195 | open | 3 | defect | PoppyDB flow control measures bytes only: small events reach the event cap of a replication cursor before the writers are braked | M |  | MOR-181 |
 | MOR-001 | done | 1 | analysis | Decide the serialisation approach for update operator maps (options A to E) | S |  |  |
 | MOR-002 | done | 1 | defect | Option B: marshal every operator map in Query.findOneAndUpdate | M |  | MOR-001 |
 | MOR-003 | done | 1 | defect | findOneAndUpdate with a compound filter and upsert collides on _id (code 66) | S |  |  |
@@ -161,6 +161,8 @@ Status: open 57, blocked 2, done 131
 | MOR-179 | done | 2 | defect | InMemoryDriver: $pull with an operator condition removes nothing from a list of wrapped elements | S |  |  |
 | MOR-184 | done | 2 | defect | Buffered writer: @Version is written as a plain field and store(T) sets no auto values | M |  |  |
 | MOR-185 | done | 2 | defect | Buffered writer: isNew is decided on the default collection, and store(List) collapses equal entities | S |  |  |
+| MOR-188 | done | 2 | defect | Direct writer: store(List) calls the post store listeners with isNew true for every entity and twice for updated ones | M |  |  |
+| MOR-190 | done | 2 | defect | Morphium.saveList with a collection and no callback seems to log and swallow the exception of the writer | S |  |  |
 | MOR-011 | done | 3 | implementation | Typed lease / try-acquire primitive | M |  | MOR-010 |
 | MOR-012 | done | 3 | implementation | Builder accepts type-safe field references | M |  | MOR-006 |
 | MOR-013 | done | 3 | implementation | findOneAndUpdate(Map) accepts a plain field map (auto $set) | S |  | MOR-002 |
@@ -3211,9 +3213,11 @@ Commits: 6052bec40
 
 ### MOR-188 Direct writer: store(List) calls the post store listeners with isNew true for every entity and twice for updated ones
 
-Status **open**, priority 2, type defect, effort M
+Status **done**, priority 2, type defect, effort M
 
 Read from the code during the review of MOR-185, not yet shown by a test. MorphiumWriterImpl.store(List) fires firePostStore(entity, false) for an entity it updated on the versioned path, then firePostStore(record, true) for the entities of each collection after the insert bulk, and at the end firePostStore(record, true) again for the whole list. A listener would then see isNew true for an update and more than one post store call per entity, while firePreStore got the real isNew. The first step is a test that records the listener calls of store(List) on the direct writer for new, existing and versioned entities; the buffered writer (MOR-185) and the single store are the reference.
+
+Evidence: Agent: red before the fix 10 rows of DirectStoreListListenerTest on the InMemoryDriver and on MongoDB (Map argument, isNew true for an update, two post store calls, success followed by error); after the fix and the review follow-up (post store calls per accepted update chunk) 16 tests green on both. Own run on the merged tree: 309 tests, 0 failures, 0 errors on the InMemoryDriver and on MongoDB. Full run on bc4821e99: InMem 493/493, MongoDB RS 369/369, MongoDB single 369/369, PoppyDB RS 365/365, PoppyDB single 365/365, extensions 139/139, no class retried.
 
 Acceptance:
 
@@ -3222,6 +3226,8 @@ Acceptance:
 - An entity whose write failed gets no post store call
 
 Source: morphium-core/src/main/java/de/caluga/morphium/writer/MorphiumWriterImpl.java, morphium-core/src/test/java/de/caluga/test/mongo/suite/base/BufferedIsNewAndListIdentityTest.java
+
+Commits: bb0faf46f, 475c58652
 
 ### MOR-189 Buffered writer: set and updateUsingFields do not set @LastChange, the direct writer does
 
@@ -3238,9 +3244,11 @@ Source: morphium-core/src/main/java/de/caluga/morphium/writer/BufferedMorphiumWr
 
 ### MOR-190 Morphium.saveList with a collection and no callback seems to log and swallow the exception of the writer
 
-Status **open**, priority 2, type defect, effort S
+Status **done**, priority 2, type defect, effort S
 
 Read from the code during MOR-184, not yet shown by a test. Morphium.saveList(lst, collection, callback) catches Exception around the writer call, logs it and, when the callback is null, does not rethrow. A VersionMismatchException or a duplicate key of a list store on this path would then not reach the caller. The first step is a test that stores a list with a stale @Version entity and one with a unique index violation through this method and shows what the caller gets.
+
+Evidence: Agent: red before the fix 5 rows of SaveListErrorPropagationTest on both drivers (storeList with a collection did not throw for a stale version, a rejected update, a failing first class, a buffered class with a version, a throwing listener); after the fix 9 tests green on both. Own run on the merged tree: 309 tests, 0 failures, 0 errors on the InMemoryDriver and on MongoDB. Full run on bc4821e99: all five phases and the extensions green, no class retried.
 
 Acceptance:
 
@@ -3248,6 +3256,8 @@ Acceptance:
 - Without a callback the exception reaches the caller, as on the other store paths (MOR-064)
 
 Source: morphium-core/src/main/java/de/caluga/morphium/Morphium.java
+
+Commits: 86fea465d
 
 ### MOR-191 AutoSequenceAnnotationTest.storeList_fasterThanNIndividualStores compares two single wall clock measurements and is flaky under load
 
@@ -3287,4 +3297,35 @@ Acceptance:
 - Both writers report the same isNew, and the callback is called once per insert(List) call
 
 Source: morphium-core/src/main/java/de/caluga/morphium/writer/MorphiumWriterImpl.java
+
+### MOR-194 PoppyDB: a replay batch with duplicate ids replays all 100 events per document instead of only the duplicates
+
+Status **open**, priority 3, type defect, effort M
+
+Split off from MOR-181. After a full re-sync the buffered events overlap with the copied data (intended, ReplicationManager comments near the sync code). applyBulkInserts sends each batch as an ordered insert; the first existing id throws and every event of the batch goes through the idempotent upsert. Sending the batch unordered and replaying only the reported duplicates was reviewed and found unsafe as a plain change: only a duplicate of a stored _id carries keyPattern, a duplicate inside the batch and a unique index violation do not; a capped collection drops documents without a write error; and inserting the non-duplicates before the duplicates are replayed changes the per-event order, which with a unique secondary index can leave two documents with the same unique value because the upsert path skips that check. A safe form splits the batch at the duplicate positions or keeps the whole-batch fallback when the collection has a unique secondary index or is capped. The sequence bookkeeping (lastAppliedSequence stops at the last success) must stay as ReplicationOrderingTest pins it.
+
+Acceptance:
+
+- A batch of 100 insert events of which k exist already sends k events through the per-document path, shown by a counter
+- The example with a unique secondary index (replayed X takes the value an inserted Y2 has) ends in the same state as the per-document replay of the whole batch
+- Capped collections, a duplicate inside the batch and an oversized document have a row each; ReplicationOrderingTest is unchanged and green
+
+Depends on: MOR-181
+
+Source: poppydb/src/main/java/de/caluga/poppydb/ReplicationManager.java, morphium-core/src/main/java/de/caluga/morphium/driver/inmem/InMemoryDriver.java
+
+### MOR-195 PoppyDB flow control measures bytes only: small events reach the event cap of a replication cursor before the writers are braked
+
+Status **open**, priority 3, type defect, effort M
+
+Split off from MOR-181. ReplicationFlowControl computes the fill of the slowest replication cursor in bytes against cursor-queue-budget (high water 50 percent), and it is checked once per command before dispatch. The event cap of the queue is a separate limit. For events below roughly 335 bytes (with the replication cap of 100000 events and 64 MB) the count cap is reached before the byte high-water mark, so the cursor is killed without the writers ever being braked; a single command with more events than the cap kills it in any case. Open questions from the review: whether the count part may engage when the byte budget is 0 (today the gate is off then), how max-wait (1 s) lets a stalled secondary still reach the cap, and whether a replication cursor should be bounded by bytes alone.
+
+Acceptance:
+
+- A test with many single inserts of small documents shows the gate engaging before the cursor reaches its event cap, red before
+- The behaviour for one command larger than the cap is decided and documented in docs/poppydb.md
+
+Depends on: MOR-181
+
+Source: poppydb/src/main/java/de/caluga/poppydb/netty/ReplicationFlowControl.java, poppydb/src/main/java/de/caluga/poppydb/netty/WatchCursorManager.java
 
