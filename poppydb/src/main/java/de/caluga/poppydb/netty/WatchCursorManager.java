@@ -57,6 +57,13 @@ public class WatchCursorManager {
     // the two-node scenarios of #322) need to shrink it without buffering 10,000 real events.
     private volatile int maxCursorQueueSize = MAX_CURSOR_QUEUE_SIZE;
 
+    // MOR-181: a replication cursor's event capacity is the replay-buffer event count
+    // (replay-buffer-events, default 100000), not the 10000-event client cursor cap: one large
+    // insert command can deliver its events synchronously on the writer thread before the
+    // secondary drains a single one. The byte budget remains the hard memory bound.
+    static final int DEFAULT_REPLICATION_CURSOR_QUEUE_SIZE = 100_000;
+    private volatile int maxReplicationCursorQueueSize = DEFAULT_REPLICATION_CURSOR_QUEUE_SIZE;
+
     /** Per-cursor byte budget for buffered, undelivered events; 0 disables the byte bound. */
     public void setCursorQueueByteBudget(long bytes) {
         if (bytes < 0) {
@@ -305,6 +312,24 @@ public class WatchCursorManager {
         return maxCursorQueueSize;
     }
 
+    /**
+     * Count cap for newly created REPLICATION cursors' event queues - the
+     * {@code replay-buffer-events} option (default 100000). Client cursors keep
+     * {@link #setMaxCursorQueueSize}. Applied to cursors created from now on.
+     */
+    public void setReplicationCursorQueueSize(int maxEvents) {
+        if (maxEvents < 1) {
+            throw new IllegalArgumentException("maxReplicationCursorQueueSize must be >= 1");
+        }
+
+        this.maxReplicationCursorQueueSize = maxEvents;
+    }
+
+    /** The count cap a newly created replication cursor's event queue gets. */
+    public int getReplicationCursorQueueSize() {
+        return maxReplicationCursorQueueSize;
+    }
+
     /** Namespace and owner of a cursor for log lines: {@code db.coll client 10.1.2.3:4567} or {@code db.coll replication watch of host:port}. */
     static String describe(WatchCursorState state) {
         String owner = state.replication
@@ -506,7 +531,8 @@ public class WatchCursorManager {
     public long createWatchCursor(InMemoryDriver driver, WatchCommand wcmd, boolean replication, String memberAddress,
                                   String clientAddress) {
         long cursorId = nextCursorId();
-        WatchCursorState state = new WatchCursorState(cursorId, wcmd.getDb(), wcmd.getColl(), maxCursorQueueSize,
+        int queueCapacity = replication ? maxReplicationCursorQueueSize : maxCursorQueueSize;
+        WatchCursorState state = new WatchCursorState(cursorId, wcmd.getDb(), wcmd.getColl(), queueCapacity,
                 replication, memberAddress, clientAddress);
         watchCursors.put(cursorId, state);
 
@@ -1277,11 +1303,11 @@ public class WatchCursorManager {
                 queuedBytesAfterOffer = state.queuedBytes.get();
             } else {
                 log.warn("Change stream cursor {} ({}) exceeded max buffer size {} ({} bytes buffered) - killing cursor (slow/absent consumer)",
-                        state.cursorId, describe(state), maxCursorQueueSize, state.queuedBytes.get());
+                        state.cursorId, describe(state), state.queueCapacity, state.queuedBytes.get());
                 WatchCursorState removed = removeWatchCursor(state.cursorId);
                 if (removed != null) {
                     failPending(removed.pendingGetMores,
-                            "cursor killed: event buffer overflow (max " + maxCursorQueueSize + " buffered events)");
+                            "cursor killed: event buffer overflow (max " + state.queueCapacity + " buffered events)");
                 }
                 return false;
             }
@@ -1589,6 +1615,9 @@ public class WatchCursorManager {
         volatile Map<String, Object> registrationCommand;
         // Bounded so a slow/absent consumer cannot grow the buffer without limit.
         // offer() returns false at capacity; the caller then kills the cursor.
+        // The capacity this cursor was created with (MOR-181: client cursors use
+        // cursor-queue-events, replication cursors replay-buffer-events), named in kill logs.
+        final int queueCapacity;
         final Queue<QueuedEvent> events;
         // #321: estimated bytes of everything in `events` - offer-time add, drain-time subtract.
         final AtomicLong queuedBytes = new AtomicLong(0);
@@ -1609,6 +1638,7 @@ public class WatchCursorManager {
             this.replication = replication;
             this.memberAddress = memberAddress;
             this.clientAddress = clientAddress;
+            this.queueCapacity = queueCapacity;
             this.events = new LinkedBlockingQueue<>(queueCapacity);
         }
     }

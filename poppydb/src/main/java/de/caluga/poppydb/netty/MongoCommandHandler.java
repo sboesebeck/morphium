@@ -2792,7 +2792,8 @@ public class MongoCommandHandler extends ChannelInboundHandlerAdapter {
      *
      * <p>Two bounds, both have to fit:
      * <ul>
-     *   <li>the count cap ({@code cursor-queue-events}, the queue's capacity), and</li>
+     *   <li>the count cap (the queue's capacity: {@code replay-buffer-events} for a replication
+     *       cursor, {@code cursor-queue-events} for a client cursor), and</li>
      *   <li>the effective byte bound: the tighter of the per-cursor budget and the fleet headroom
      *       under the global budget (see WatchCursorManager). With {@code global-cursor-budget} the
      *       binding constraint is the headroom - a replay that fits this cursor but pushes the fleet
@@ -2826,7 +2827,10 @@ public class MongoCommandHandler extends ChannelInboundHandlerAdapter {
             effective = cursorBudget == 0 ? headroom : Math.min(cursorBudget, headroom);
         }
 
-        int maxEvents = cursorManager.getMaxCursorQueueSize();
+        int maxEvents = replicationResume
+                ? cursorManager.getReplicationCursorQueueSize()
+                : cursorManager.getMaxCursorQueueSize();
+        String eventOption = replicationResume ? "replay-buffer-events" : "cursor-queue-events";
         InMemoryDriver.ReplayBacklog backlog = replicationResume
                 ? driver.estimateReplayBacklog(resumeSeq, null, null, maxEvents, effective)
                 : driver.estimateReplayBacklog(resumeSeq, wcmd.getDb(), wcmd.getColl(), maxEvents, effective);
@@ -2835,7 +2839,7 @@ public class MongoCommandHandler extends ChannelInboundHandlerAdapter {
             log.warn("Resume (seq {}) of {} would replay {} events > cursor queue capacity {} - answering HistoryLost instead of a replay that is killed mid-way",
                     resumeSeq, who, backlog.events(), maxEvents);
             return historyLostReply("resume backlog of " + backlog.events()
-                    + " events exceeds the cursor queue capacity of " + maxEvents + " (cursor-queue-events)");
+                    + " events exceeds the cursor queue capacity of " + maxEvents + " (" + eventOption + ")");
         }
         if (effective > 0 && backlog.bytes() > effective) {
             log.warn("Resume (seq {}) of {} covers ~{} bytes of backlog > {} byte effective cursor budget - answering HistoryLost instead of a replay that is killed mid-way",
