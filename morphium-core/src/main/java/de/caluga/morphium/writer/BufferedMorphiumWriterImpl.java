@@ -567,7 +567,7 @@ public class BufferedMorphiumWriterImpl implements MorphiumWriter, ShutdownListe
 
         final AsyncOperationCallback<T> finalC = c;
         addToWriteQueue(lstSnapshot.get(0).getClass(), collectionName, ctx -> {
-            Map<Object, Boolean> map = new HashMap<>();
+            Map<Object, Boolean> map = new IdentityOrderMap<>();
             List<Map<String, Object>> marshalled = new ArrayList<>();
 
             for (T o : lstSnapshot) {
@@ -600,13 +600,7 @@ public class BufferedMorphiumWriterImpl implements MorphiumWriter, ShutdownListe
 
         morphium.inc(StatisticKeys.WRITES_CACHED);
         addToWriteQueue(o.getClass(), collection, ctx -> {
-            // do nothing
             boolean isNew = morphium.getARHelper().getId(o) == null;
-
-            if (!isNew && !morphium.getARHelper().getIdField(o).getType().equals(MorphiumId.class)) {
-                // need to check if type is not MongoId
-                isNew = (morphium.createQueryFor(o.getClass()).f("_id").eq(morphium.getId(o)).countAll() == 0);
-            }
             morphium.firePreStore(o, isNew);
 
             if (isNew) {
@@ -678,7 +672,7 @@ public class BufferedMorphiumWriterImpl implements MorphiumWriter, ShutdownListe
         }
 
         addToWriteQueue(lstSnapshot.get(0).getClass(), collectionName, ctx -> {
-            Map<Object, Boolean> map = new HashMap<>();
+            Map<Object, Boolean> map = new IdentityOrderMap<>();
 
             for (T o : lstSnapshot) {
                 map.put(o, morphium.getARHelper().getId(o) == null);
@@ -696,6 +690,10 @@ public class BufferedMorphiumWriterImpl implements MorphiumWriter, ShutdownListe
 
                     toInsert.add(Doc.of(morphium.getMapper().serialize(entry.getKey())));
                 } else {
+                    if (!toInsert.isEmpty()) {
+                        ctx.addInsertBulkRequest(toInsert);
+                        toInsert = new ArrayList<>();
+                    }
                     // into the bulk of this entry: same collection, same callback, and the listeners above and below are the only ones
                     addUpdateOfExistingEntity(ctx, entry.getKey());
                 }
@@ -1363,6 +1361,82 @@ public class BufferedMorphiumWriterImpl implements MorphiumWriter, ShutdownListe
 
     private interface BufferedBulkOp {
         void queue(BulkRequestContext ctx);
+    }
+
+    /**
+     * A map for the listener calls of a list: keys are told apart by identity, not by equals, and
+     * the iteration order is the order of first occurrence in the list.
+     */
+    private static final class IdentityOrderMap<V> extends AbstractMap<Object, V> {
+        private final Map<Object, V> values = new IdentityHashMap<>();
+        private final List<Object> order = new ArrayList<>();
+
+        @Override
+        public V put(Object key, V value) {
+            boolean seen = values.containsKey(key);
+            V old = values.put(key, value);
+            if (!seen) {
+                order.add(key);
+            }
+            return old;
+        }
+
+        @Override
+        public V get(Object key) {
+            return values.get(key);
+        }
+
+        @Override
+        public boolean containsKey(Object key) {
+            return values.containsKey(key);
+        }
+
+        @Override
+        public V remove(Object key) {
+            if (!values.containsKey(key)) {
+                return null;
+            }
+            V old = values.remove(key);
+            for (int i = 0; i < order.size(); i++) {
+                if (order.get(i) == key) {
+                    order.remove(i);
+                    break;
+                }
+            }
+            return old;
+        }
+
+        @Override
+        public int size() {
+            return order.size();
+        }
+
+        @Override
+        public Set<Entry<Object, V>> entrySet() {
+            return new AbstractSet<>() {
+                @Override
+                public Iterator<Entry<Object, V>> iterator() {
+                    Iterator<Object> it = order.iterator();
+                    return new Iterator<>() {
+                        @Override
+                        public boolean hasNext() {
+                            return it.hasNext();
+                        }
+
+                        @Override
+                        public Entry<Object, V> next() {
+                            Object key = it.next();
+                            return new SimpleEntry<>(key, values.get(key));
+                        }
+                    };
+                }
+
+                @Override
+                public int size() {
+                    return order.size();
+                }
+            };
+        }
     }
 
     private static class WriteBufferEntry {
