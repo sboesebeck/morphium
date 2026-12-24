@@ -151,6 +151,7 @@ The InMemoryDriver kept the Java objects of a raw command: an enum, a `Character
 - The bulk context of the InMemoryDriver applies `useBsonDateForJavaTime` to the documents, queries and updates of its requests, as the wire bulk does.
 - `MongoCommand#applyJavaTimeAsBsonDate()` no longer swallows the `IllegalArgumentException` for an `Instant` outside of the range of a BSON date; the command was refused one step later before, by the same exception.
 - New: `MongoCommand#transformValues(UnaryOperator)`, `BsonDecoder#decodeDocumentKeepingTimestamps(byte[])` (a BSON timestamp stays a `MongoTimestamp`; the InMemoryDriver uses it, because the server orders a timestamp as a timestamp).
+- An `_id` of a mapped entity is stored as a `MorphiumId` now (the mapper hands the driver an `ObjectId`, which the round trip turns into what a wire driver reads back). The InMemoryDriver compares ids by their text for every document of a scan, so `MorphiumId#toString()` builds its 24 hex digits without intermediate Strings and the matcher builds the text of the filter value once per query; a find by `_id` over 10000 documents is faster than before the change.
 - `InMemoryWireShapeParityTest` is enabled; the value parity matrix has the same stored shape on both drivers in every row.
 
 #### A missed write concern raises on every write path (#408)

@@ -227,19 +227,19 @@ public class MorphiumId implements Comparable<MorphiumId>, Serializable {
         return machineId;
     }
 
+    private static final char[] HEX_DIGITS = "0123456789abcdef".toCharArray();
+
+    /** the 24 lower case hex digits of the twelve bytes; the InMemoryDriver compares ids by this text for every document of a scan, so it is built without intermediate Strings */
     public String toString() {
-        String[] chars = {"0", "1", "2", "3", "4", "5", "6", "7", "8", "9", "a", "b", "c", "d", "e", "f",};
         byte[] b = getBytes();
+        char[] text = new char[24];
 
-        StringBuilder bld = new StringBuilder();
-
-        for (byte by : b) {
-            int idx = (by >>> 4) & 0x0f;
-            bld.append(chars[idx]);
-            idx = by & 0x0f;
-            bld.append(chars[idx]);
+        for (int i = 0; i < 12; i++) {
+            text[2 * i] = HEX_DIGITS[(b[i] >>> 4) & 0x0f];
+            text[2 * i + 1] = HEX_DIGITS[b[i] & 0x0f];
         }
-        return bld.toString();
+
+        return new String(text);
     }
 
     @Override
