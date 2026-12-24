@@ -3175,3 +3175,54 @@ tasks:
   source:
   - morphium-core/src/test/java/de/caluga/test/mongo/suite/base/IdCacheTest.java
   - morphium-core/src/main/java/de/caluga/morphium/writer/BufferedMorphiumWriterImpl.java
+- id: MOR-177
+  title: 'Buffered store() of an existing entity maps the fields by hand instead of through the object mapper'
+  type: defect
+  status: open
+  priority: 2
+  effort: M
+  description: 'BufferedMorphiumWriterImpl.store(T, String, AsyncOperationCallback) builds the $set of an entity that is not new field by field (the loop over getFields and handleList), not with the object mapper. Seen while implementing and reviewing MOR-173: (1) a Map field ends in mapper.serialize(map) and raises IllegalArgumentException "Object is no entity: LinkedHashMap" on mongod; the write is retained as unresolved and never arrives (the same test passed on the InMemoryDriver, which bypasses the buffered writer). (2) handleList writes a MorphiumId element as {"morphium id": text} and every other element through serialize(), so a Short element is {value: n} here although MOR-173 made it a number everywhere else, and enum, java.time and custom-mapped elements follow none of the mapper rules. (3) A field of a type outside java.lang (a custom-mapped scalar, an embedded object) goes through serialize() as well. ShortCollectionsTest.theBufferedWriterWritesAnInt32 covers only the insert of a new entity.'
+  acceptance:
+  - 'The buffered store of an existing entity writes for every field what the direct writer writes for the same entity: compared document by document for an entity with scalar, Map, List, Set, array, enum, java.time, MorphiumId, Short and embedded fields, on a real MongoDB'
+  - 'The hand-written field loop and handleList are gone or delegate to the object mapper'
+  - 'A test stores an existing @WriteBuffer entity with a Map field and with a List<Short> field against MongoDB and reads both back'
+  source:
+  - morphium-core/src/main/java/de/caluga/morphium/writer/BufferedMorphiumWriterImpl.java
+  - morphium-core/src/test/java/de/caluga/test/mongo/suite/base/ShortCollectionsTest.java
+- id: MOR-178
+  title: '@Encrypted: a Short field cannot be read back, a List<Short> comes back as raw JSON values'
+  type: defect
+  status: open
+  priority: 3
+  effort: S
+  description: 'Seen while implementing MOR-173, present before it. An @Encrypted Short field is written as the JSON of the mapper wrapper and cannot be read ("custom mapper could not unmarshall value"). An @Encrypted List<Short> is read back as the raw JSON values (Strings of the wrapper before MOR-173, Longs after it), not as Shorts. Probably every custom-mapped type behaves like this in an encrypted field; check before fixing one type.'
+  acceptance:
+  - 'An @Encrypted field of Short, List<Short> and of one other custom-mapped type (BigDecimal or Instant) is read back equal to what was stored, on both drivers'
+  - 'Documents written before the fix are still read, or the migration guide says what to do'
+  source:
+  - morphium-core/src/main/java/de/caluga/morphium/ObjectMapperImpl.java
+- id: MOR-179
+  title: 'InMemoryDriver: $pull with an operator condition removes nothing from a list of wrapped elements'
+  type: defect
+  status: open
+  priority: 2
+  effort: S
+  description: 'For a list whose elements are stored as the wrapper {value: scalar} (every scalar custom-mapped type in a container, MOR-125), the object mapper sends a $pull with an operator condition as {value: {$gte: n}}. mongod removes the matching elements, the InMemoryDriver removes nothing. Seen twice while implementing MOR-173 (on the base for Short, and with a replaced scalar Short mapper); the test there was changed to a pull by element, so nothing pins it yet.'
+  acceptance:
+  - '$pull with {value: {$gte: n}} and with a condition over two keys of a sub-document removes the same elements on the InMemoryDriver as on mongod, in a test that runs on both'
+  source:
+  - morphium-core/src/main/java/de/caluga/morphium/driver/inmem/InMemoryDriver.java
+  - morphium-core/src/test/java/de/caluga/test/mongo/suite/base/ShortCollectionsTest.java
+- id: MOR-180
+  title: 'JavaSerialization.read sets no array or size limits: a blob can declare a huge primitive array'
+  type: defect
+  status: open
+  priority: 3
+  effort: S
+  description: 'Found by the review of MOR-173. With objectSerializationEnabled switched on, a _b64data blob is read by JavaSerialization.read, whose filter strips the array dimensions and lets every primitive array through, without maxarray, maxdepth or maxbytes. A small blob that declares int[Integer.MAX_VALUE - 8] is allocated before anything refuses it. MOR-173 closed the same hole for the path that is open while serialization is off (ShortMapper filter with limits; UntrustedDocumentTest.aBlobThatDeclaresAHugeArrayIsRefusedWithoutAllocatingIt). Whoever switches Java serialization on trusts the documents more, but an allocation of 8 GB from a 60 byte blob is still not what the allow list promises.'
+  acceptance:
+  - 'JavaSerialization.read refuses an array whose declared length exceeds a configurable limit before it is allocated, and limits depth and stream size; the defaults are documented'
+  - 'UntrustedDocumentTest has the huge-array case with serialization switched on'
+  source:
+  - morphium-core/src/main/java/de/caluga/morphium/objectmapping/JavaSerialization.java
+  - morphium-core/src/test/java/de/caluga/test/mongo/suite/inmem/UntrustedDocumentTest.java
