@@ -3123,7 +3123,7 @@ tasks:
 - id: MOR-173
   title: 'A Short in a List or in a Map<String, Object> is stored as {value: 7}, and the form 6.x wrote is refused on read'
   type: defect
-  status: open
+  status: done
   priority: 2
   effort: M
   description: 'Found by the version differential (MOR-135) against v6.3.17 on mongod. MOR-084 made a Short field an int32, but not an element: store() of a List<Short> writes [{value: 7}] and of a Short in a Map<String, Object> writes {sh: {value: 7}}; 6.3.17 wrote the _b64data blob of Java serialization for both. (1) The candidate refuses a document 6.3.17 wrote with an IllegalArgumentException for both shapes; 6.3.17 read them. (2) The candidate reads its own List<Short> back, but its own Short in a Map<String, Object> comes back as Map{value=7}. The migration guide (item 8) speaks of fields only. Rows data-read-typed, data-stored and data-own-typed of store.shorts[elem] and store.payload.sh in scripts/compat/accepted-differences.tsv are UNREVIEWED because of this.'
@@ -3131,6 +3131,11 @@ tasks:
   - 'A Short (and a Byte, if it behaves the same: check) as a list element and as a map value is stored as an int32 and read back as what was stored'
   - 'A document of 6.x with the _b64data blob in a list or a map is read, or the migration guide says how to convert it and the read refusal names the field'
   - 'The UNREVIEWED rows of store.shorts[elem] and store.payload.sh in accepted-differences.tsv have a reason or are gone'
+  evidence: 'Agent: ShortCollectionsTest red on the base (15 failures and 2 errors of 27), after the fix and the review follow-up 78 tests green on the InMemoryDriver and on MongoDB (ShortCollectionsTest 30, UntrustedDocumentTest, value matrix with shorts[elem] and payload.sh); version-differential.sh v6.3.17 exits 0 with the Short differences decided in accepted-differences.tsv. Own rerun of the wide mapper set against mongod 9.0.4: 377 tests, 0 failures, 4 skipped. Full run on db349ce3a: all five phases passed, extensions 139/139. Not fixed here and tracked: buffered store of an existing entity (MOR-177), @Encrypted Short (MOR-178), array limits with Java serialization on (MOR-180).'
+  commits:
+  - 9dbe85911
+  - e6eae18c9
+  - dae696a92
   source:
   - morphium-core/src/main/java/de/caluga/morphium/ObjectMapperImpl.java
   - morphium-core/src/test/java/de/caluga/test/compat/VersionDifferentialDataTest.java
@@ -3164,7 +3169,7 @@ tasks:
 - id: MOR-176
   title: 'IdCacheTest is flaky: the buffered writer clears the cache after the test has cached its query'
   type: defect
-  status: open
+  status: done
   priority: 2
   effort: S
   description: 'Flaky in the full run on 2e76f842b, phase MongoDB single, pass 1: IdCacheTest.idTest:74 "Object differ?" (findById returned another instance than the cached query result); green in the retry and in the four other phases. Root cause from the code and the pass-1 log, not reproduced on purpose yet: CachedObject is @WriteBuffer and @Cache. BufferedMorphiumWriterImpl executes the bulk and clears the cache of the type afterwards (the loop over localQueue behind context.execute()). The test waits until countAll() is 99, which is true as soon as the last bulk is executed, and queries at once; the pass-1 log shows the buffer being flushed entry by entry while the test polls (count 92 to 98 in 13 ms steps). The clear of the last flush then arrives after q.asList() has filled the cache, and findById 1.1 s later reads a new instance. For the product the order is the harmless one (a reader loses a cache entry, it never keeps a stale one); the test has no signal for "the writer is done including its cache clear". The merge that showed it (wave 4) changed test code and scripts only. Pass-1 report: /tmp/claude-pass1-w4/mongodb_single on gandalf.'
@@ -3172,6 +3177,9 @@ tasks:
   - 'The race is reproduced on purpose (a delay before the cache clear in the buffered writer, or a test hook) and the test fails with the same message'
   - 'The test waits for a signal that the buffered writer has finished including the cache clear, not for a sleep; if the writer has no such signal, it gets one'
   - 'IdCacheTest is green 20 times in a row against a standalone MongoDB with the reproduction switched on'
+  evidence: 'Agent: reproduced 5 of 5 red with a 900 ms delay in the flush (IdCacheTest.idTest Object differ), 20 of 20 green with the fix, with and without the delay; BufferedWriterInFlightCountTest (5 tests) green; 399 tests green on the InMemoryDriver and on MongoDB. Full run on db349ce3a: InMem 487/487, MongoDB RS 363/363, MongoDB single 363/363, PoppyDB RS 359/359, PoppyDB single 359/359, extensions 139/139; IdCacheTest not retried in any phase. Two other classes were flaky in that run and are tracked as MOR-181 and MOR-182.'
+  commits:
+  - bf97c8e93
   source:
   - morphium-core/src/test/java/de/caluga/test/mongo/suite/base/IdCacheTest.java
   - morphium-core/src/main/java/de/caluga/morphium/writer/BufferedMorphiumWriterImpl.java
@@ -3226,3 +3234,35 @@ tasks:
   source:
   - morphium-core/src/main/java/de/caluga/morphium/objectmapping/JavaSerialization.java
   - morphium-core/src/test/java/de/caluga/test/mongo/suite/inmem/UntrustedDocumentTest.java
+- id: MOR-181
+  title: 'PoppyDB RS: a secondary that loses the resume window replays the bulk load so slowly that writes with w:all time out'
+  type: defect
+  status: open
+  priority: 2
+  effort: M
+  description: 'Flaky in the full run on db349ce3a, phase PoppyDB RS, pass 1: IteratorTest had 4 errors (iteratorByIdTest, iteratorRepeatTest, iteratorBoundaryTest, expectedBehaviorTest), each a WriteConcernNotSatisfiedException "waiting for replication timed out (code 64)" after the 10 s of @WriteSafety on UncachedObject; green in the retry. Root cause from the node logs (~/poppydb/logs, 2026-12-24 08:49:16 to 08:50:18): concurrentAccessTest of the same class loads 25000 documents into test_uc. Both secondaries log "replication cannot keep up" and "Primary signalled resume window lost at sequence 155729 - falling back to full re-sync (#2)" (the second resync within 6 s). After the full sync the change stream replays inserts that the sync already copied: every batch of 100 hits "Duplicate _id" (99 batches on rs2) and falls back to the per-document replay, which takes about 300 ms per batch; the node logs a slow query "stage=COLLSCAN, docsExamined=25000, filterShape={_id: ?}" there, so the lookup by _id on the secondary is a collection scan. The primary reports the secondaries 3000 to 7000 sequences behind for 52 s ("Write concern timeout: seq=195231, w=3 ... 127.0.0.1:17018 seq=188415"), and every write with w:3 of the following tests times out. Not a regression of the commits under test (they do not touch poppydb or the InMemoryDriver); the same pattern is in the logs of 2026-12-21 (62 duplicate batches on test_uc, 10 write concern timeouts). Three separate questions: why the flow control of the primary does not keep the secondaries inside the resume window under this load; why the replay after a full sync starts before the position the sync covered; why the per-document replay scans the collection for an _id.'
+  acceptance:
+  - 'The cause of the collection scan for an _id lookup in the per-document replay is found and the lookup uses the _id index; measured on a collection of 25000 documents'
+  - 'A test or a script loads 25000 documents the way IteratorTest.concurrentAccessTest does against a three node PoppyDB replica set and shows whether a secondary loses the resume window; if it does, the flow control or the window is corrected so that it does not'
+  - 'After a full sync the replay starts behind the position the sync covered, or the duplicates are skipped without the per-document path; no "Duplicate _id" batch in the node log for the load above'
+  - 'IteratorTest is green 5 times in a row against the PoppyDB replica set with the other slots of the run under load'
+  source:
+  - poppydb/src/main/java/de/caluga/poppydb/ReplicationManager.java
+  - poppydb/src/main/java/de/caluga/poppydb/ReplicationCoordinator.java
+  - morphium-core/src/test/java/de/caluga/test/mongo/suite/base/IteratorTest.java
+- id: MOR-182
+  title: 'AggregationCountTest is flaky on the MongoDB replica set: the aggregation sees 489 of 1000 documents right after the insert returned'
+  type: defect
+  status: open
+  priority: 2
+  effort: M
+  description: 'Flaky in the full run on db349ce3a, phase MongoDB RS (primary, secondary, arbiter on 127.0.0.1:27017 to 27019), pass 1: AggregationCountTest.testCount:34 "expected: <989> but was: <489>"; green in the retry and not reproduced in 15 repeats against the idle replica set. From the pass-1 log: createUncachedObjects reports "created 1000 objects, total now 1000" at 08:31:53.945 and the aggregation answers 30 ms later with 489 documents. UncachedObject is @DefaultReadPreference(NEAREST) and @WriteSafety(WAIT_FOR_ALL_SLAVES, timeout 10000); the count of the helper and the aggregation both take a read connection by that preference, so they can land on different members. The aggregation therefore read a secondary that did not show an acknowledged write yet. NOT established which of these it was: (a) the write concern was w:1 for that instance because Morphium.getWriteConcernForClass derives w from PooledDriver.getNumReachableHosts and a heartbeat under load had marked the secondary unreachable (on the idle set a probe shows reachable=2 and rsSize=2 from the first millisecond after connect, so this is not a plain startup gap); (b) the write was acknowledged with w:2, but the aggregation sends the read concern of the class and the snapshot of the secondary for that read concern had not advanced yet. Not a regression of the commits under test (mapper and buffered writer only). The helper waits with a count that may be served by the primary, so it proves nothing about the member the test then reads.'
+  acceptance:
+  - 'The failure is reproduced on purpose (load on the replica set, or a delayed secondary) and the log shows the write concern that was sent and the member that served the count and the aggregation'
+  - 'It is decided and written down whether the product is at fault (w derived from a momentary reachable count, read concern on a secondary) or the test helper (waits on another member than the test reads)'
+  - 'AggregationCountTest is green 20 times in a row against the replica set under the load that reproduced the failure'
+  source:
+  - morphium-core/src/test/java/de/caluga/test/mongo/suite/base/AggregationCountTest.java
+  - morphium-core/src/test/java/de/caluga/test/mongo/suite/base/MultiDriverTestBase.java
+  - morphium-core/src/main/java/de/caluga/morphium/Morphium.java
+  - morphium-core/src/main/java/de/caluga/morphium/driver/wire/PooledDriver.java
