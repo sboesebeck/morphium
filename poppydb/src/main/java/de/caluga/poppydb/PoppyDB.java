@@ -393,8 +393,10 @@ public class PoppyDB {
     }
 
     /**
-     * Count cap of one watch cursor's event queue ({@code cursor-queue-events}) - see
-     * WatchCursorManager.setMaxCursorQueueSize. Applies to cursors created from now on.
+     * Count cap of one client watch cursor's event queue ({@code cursor-queue-events}) - see
+     * WatchCursorManager.setMaxCursorQueueSize. Replication watch cursors use
+     * {@code replay-buffer-events} instead (see setReplayBufferEvents). Applies to cursors created
+     * from now on.
      */
     public void setCursorQueueEvents(int maxEvents) {
         cursorManager.setMaxCursorQueueSize(maxEvents);

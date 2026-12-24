@@ -318,7 +318,7 @@ public final class IndexPlanner {
     }
 
     /** a string that is the 24 hex digits of an ObjectId: the matcher takes a stored id of these digits for equal to it */
-    private static boolean isIdDigits(Object v) {
+    static boolean isIdDigits(Object v) {
         return v instanceof String s && s.length() == 24 && ObjectId.isValid(s);
     }
 

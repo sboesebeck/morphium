@@ -75,7 +75,10 @@ public class ReplicationBulkInsertResyncE2ETest {
         nodes.add(srv);
         // One worker thread: the insert command delivers its 25000 change events synchronously on
         // the event loop, with no second worker draining the replication cursor concurrently -
-        // the incident's "synchronously on the writer thread" condition.
+        // the incident's "synchronously on the writer thread" condition. Without workerThreads=1
+        // this test is green on the old code as well, because the in-process secondary drains
+        // concurrently; the property makes it the deterministic worst case (no drain during the
+        // insert).
         String previousWorkers = System.getProperty("morphiumserver.workerThreads");
         System.setProperty("morphiumserver.workerThreads", "1");
         try {

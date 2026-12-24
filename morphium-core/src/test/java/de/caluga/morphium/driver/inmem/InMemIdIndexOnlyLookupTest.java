@@ -110,6 +110,69 @@ public class InMemIdIndexOnlyLookupTest {
     }
 
     @Test
+    void twentyFourHexStringIdLookupScansBecauseThePlannerExpandsIdVariants() throws Exception {
+        InMemoryDriver drv = newDriver();
+        String hex = "0123456789abcdef01234567";
+        drv.insert(DB, COLL, List.of(
+                Doc.of("_id", new ObjectId(hex), "which", "objectid", "updated", false),
+                Doc.of("_id", hex, "which", "string", "updated", false)), null);
+
+        long fullScansBefore = drv.fullScans;
+        long indexHitsBefore = drv.indexHits;
+
+        List<Map<String, Object>> found = drv.find(DB, COLL, Doc.of("_id", hex), null, null, 0, 0);
+        assertEquals(2, found.size(), "both the ObjectId and the String hex id must match {_id: hex}");
+        assertEquals("objectid", found.get(0).get("which"),
+                "the scan returns both documents in insertion order");
+        assertEquals("string", found.get(1).get("which"),
+                "the scan returns both documents in insertion order");
+        assertEquals(fullScansBefore + 1, drv.fullScans,
+                "a 24-hex String _id lookup must bypass the _id-only index and scan");
+        assertEquals(indexHitsBefore, drv.indexHits,
+                "a 24-hex String _id lookup must not count as an index hit");
+
+        drv.update(DB, COLL, Doc.of("_id", hex), null,
+                Doc.of("$set", Doc.of("updated", true)), false, false, null, null);
+        assertEquals(fullScansBefore + 2, drv.fullScans,
+                "an update by 24-hex String _id must bypass the _id-only index and scan");
+        assertEquals(indexHitsBefore, drv.indexHits,
+                "an update by 24-hex String _id must not count as an index hit");
+
+        List<Map<String, Object>> after = drv.find(DB, COLL, Doc.of("_id", hex), null, null, 0, 0);
+        assertEquals(Boolean.TRUE, after.get(0).get("updated"),
+                "multi=false update must modify the first inserted document, the one the scan picks");
+        assertEquals(Boolean.FALSE, after.get(1).get("updated"),
+                "the second inserted document must stay unchanged");
+    }
+
+    @Test
+    void emptyCollationBypassesIdOnlyLookupForFindAndCount() throws Exception {
+        InMemoryDriver drv = newDriver();
+        drv.insert(DB, COLL, docsWithIds("a", "a\u0001"), null);
+        Map<String, Object> emptyCollation = new java.util.HashMap<>();
+
+        long fullScansBefore = drv.fullScans;
+        long indexHitsBefore = drv.indexHits;
+
+        List<Map<String, Object>> found = drv.find(DB, COLL, Doc.of("_id", "a"),
+                null, null, emptyCollation, 0, 0);
+        assertEquals(2, found.size(),
+                "an empty non-null collation resolves a ROOT collator, so {_id: \"a\"} matches both ids");
+        assertEquals(fullScansBefore + 1, drv.fullScans,
+                "an empty non-null collation must bypass the _id-only lookup and scan");
+        assertEquals(indexHitsBefore, drv.indexHits,
+                "an empty non-null collation must not count as an index hit");
+
+        long count = drv.countWithCollation(DB, COLL, Doc.of("_id", "a"), emptyCollation, null);
+        assertEquals(2, count,
+                "count with an empty non-null collation must return the scan result");
+        assertEquals(fullScansBefore + 2, drv.fullScans,
+                "count with an empty non-null collation must bypass the _id-only lookup and scan");
+        assertEquals(indexHitsBefore, drv.indexHits,
+                "count with an empty non-null collation must not count as an index hit");
+    }
+
+    @Test
     void findByIdWithNonMatchingSecondFieldIsEmpty() throws Exception {
         InMemoryDriver drv = newDriver();
         drv.insert(DB, COLL, List.of(Doc.of("_id", "id-1", "x", 2)), null);

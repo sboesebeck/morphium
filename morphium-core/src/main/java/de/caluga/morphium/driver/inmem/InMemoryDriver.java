@@ -9408,11 +9408,13 @@ public class InMemoryDriver implements MorphiumDriver, MongoConnection {
      * The plan for a query against the plannable index definitions. With more than one plannable
      * index this is {@link IndexPlanner#plan} unchanged. When only the built-in _id index is
      * plannable, a plain top-level {@code _id} equality ({@code {_id: v}} or
-     * {@code {_id: v, other: ...}}) is still worth using the index for: unlike the general
-     * planner shapes it can only ever yield a single candidate document, so the result order
-     * cannot change. Operator maps, $in/ranges, $and/$or subqueries, document or list values,
-     * null and a non-empty collation keep scanning as before (an index key comparison ignores the
-     * collation, so e.g. a case-insensitive String id would lose a match).
+     * {@code {_id: v, other: ...}}) is still worth using the index for: when the value is not a
+     * 24-hex String that the planner expands into String and ObjectId keys, the lookup yields at
+     * most one candidate document, so the result order cannot change. A 24-hex String does expand
+     * into both keys and can match two stored documents (an ObjectId and its String hex), so it
+     * keeps scanning. Operator maps, $in/ranges, $and/$or subqueries, document or list values,
+     * null and any collation (including an empty non-null map, for which the matcher resolves a
+     * ROOT collator while an index key comparison ignores the collation) keep scanning as before.
      */
     private static IndexPlanner.IndexPlan planQuery(Collection<IndexDefinition> defs, Map<String, Object> query,
             Map<String, Object> collation, boolean allowIdOnlyLookup) {
@@ -9434,11 +9436,17 @@ public class InMemoryDriver implements MorphiumDriver, MongoConnection {
         if (def.fields().size() != 1 || !"_id".equals(def.fields().get(0))) {
             return false;
         }
-        if (collation != null && !collation.isEmpty()) {
+        if (collation != null) {
             return false;
         }
         Object idValue = query.get("_id");
-        return idValue != null && !(idValue instanceof Map) && !(idValue instanceof List);
+        if (idValue == null || idValue instanceof Map || idValue instanceof List) {
+            return false;
+        }
+        // The planner expands a 24-hex String into a String and an ObjectId key (see
+        // IndexPlanner.hasIdDigits), so the lookup can yield two documents and their order would
+        // depend on the union key order rather than insertion order. Keep scanning for it.
+        return !IndexPlanner.isIdDigits(idValue);
     }
 
     /**
