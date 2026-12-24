@@ -2564,6 +2564,11 @@ They carry <code>forRemoval = false</code> and a Javadoc line saying so.</p>
 </ul>
 <p>"Somebody out there might still use it" is not a reason. That is what the deprecation
 cycle was for.</p>
+<p>One exception to "no <code>forRemoval = true</code> left after a major": a migration switch that the
+major itself introduces. It restores an old behaviour for one major line, is deprecated with
+<code>forRemoval = true</code> from its first release and is removed by the next major. Today that is
+<code>DriverSettings#setInMemoryStoresEncodedForm</code> (and its getter, with
+<code>InMemoryDriver#setStoresEncodedForm</code>): introduced in 7.0, removed in 8.0.</p>
 <h2 id="checklist-deprecating-something">Checklist: deprecating something<a class="headerlink" href="#checklist-deprecating-something" title="Permanent link">&para;</a></h2>
 <ul>
 <li>[ ] <code>@Deprecated(since = "&lt;version&gt;", forRemoval = true)</code> (or <code>false</code> plus a reason, see rule 3)</li>
@@ -2579,7 +2584,8 @@ cycle was for.</p>
 <li>[ ] for each remaining one: remove it, or document the reason it stays (rule 3)</li>
 <li>[ ] the migration guide (<code>docs/howtos/migration-vX-to-vY.md</code>) lists every removal with
       its replacement, so the compile errors people hit are searchable</li>
-<li>[ ] afterwards: no <code>forRemoval = true</code> left in <code>src/main/java</code></li>
+<li>[ ] afterwards: no <code>forRemoval = true</code> left in <code>src/main/java</code>, except a migration switch
+      this major introduced (rule 3)</li>
 </ul>
 <h2 id="what-this-means-when-you-upgrade">What this means when you upgrade<a class="headerlink" href="#what-this-means-when-you-upgrade" title="Permanent link">&para;</a></h2>
 <p>Minor and patch upgrades never remove API. Deprecation warnings that appear there are the

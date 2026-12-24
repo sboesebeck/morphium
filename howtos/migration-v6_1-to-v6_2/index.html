@@ -2795,6 +2795,9 @@
 </span><span id="__span-4-5"><a id="__codelineno-4-5" name="__codelineno-4-5" href="#__codelineno-4-5"></a><span class="n">cfg</span><span class="p">.</span><span class="na">messagingSettings</span><span class="p">().</span><span class="na">setMessagingStatusInfoListenerEnabled</span><span class="p">(</span><span class="kc">true</span><span class="p">);</span>
 </span></code></pre></div>
 <p>The core config methods (<code>setDatabase()</code>, <code>addHostToSeed()</code>, etc.) were already migrated to sub-objects in 6.0 and remain available as convenience delegates.</p>
+<blockquote>
+<p>Morphium 7.0 removes all of these delegates, see item 18 of <a href="../migration-v6-to-v7/">Migrating from Morphium 6 to 7</a>.</p>
+</blockquote>
 <h2 id="new-features">New Features<a class="headerlink" href="#new-features" title="Permanent link">&para;</a></h2>
 <h3 id="reference-cascade-deletestore">@Reference Cascade Delete/Store<a class="headerlink" href="#reference-cascade-deletestore" title="Permanent link">&para;</a></h3>
 <p><code>@Reference</code> now supports automatic lifecycle management:</p>

@@ -3270,6 +3270,11 @@
 <td>Share InMemoryDriver instance across Morphium instances with same database</td>
 </tr>
 <tr>
+<td><code>setInMemoryStoresEncodedForm(boolean)</code></td>
+<td>true</td>
+<td>InMemoryDriver: store and compare the values of a command in the form a wire driver reads back from MongoDB (7.0, #336). <code>false</code> restores the behaviour of 6.x. Deprecated from the start: a migration aid for the 7.x line, removed in 8.0. Instances that share an InMemoryDriver must agree. See <a href="../inmemory-driver/">InMemory Driver</a></td>
+</tr>
+<tr>
 <td><code>setServerSelectionTimeout(int)</code></td>
 <td>30000</td>
 <td>Server selection timeout (ms)</td>
@@ -3667,6 +3672,7 @@ the documents that were written before keep their form, and a query finds only t
 </span><span id="__span-14-2"><a id="__codelineno-14-2" name="__codelineno-14-2" href="#__codelineno-14-2"></a><span class="kd">var</span><span class="w"> </span><span class="n">update</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="n">Map</span><span class="p">.</span><span class="o">&lt;</span><span class="n">String</span><span class="p">,</span><span class="w"> </span><span class="n">Object</span><span class="o">&gt;</span><span class="n">of</span><span class="p">(</span><span class="s">"$set"</span><span class="p">,</span><span class="w"> </span><span class="n">Map</span><span class="p">.</span><span class="na">of</span><span class="p">(</span><span class="s">"expiresAt"</span><span class="p">,</span><span class="w"> </span><span class="n">Instant</span><span class="p">.</span><span class="na">now</span><span class="p">().</span><span class="na">plus</span><span class="p">(</span><span class="n">leaseDuration</span><span class="p">)));</span>
 </span></code></pre></div>
 <p><strong>Shared drivers.</strong> The rule for the maps above belongs to the driver. Instances that share a driver (<code>sharedConnectionPool</code>, <code>inMemorySharedDatabases</code>) must use the same value of <code>useBsonDateForJavaTime</code>: an instance that starts with another value than the instances that already use the driver is refused with an <code>IllegalStateException</code>. Set the flag in the configuration of every instance, and do not change it at runtime on one of them.</p>
+<p>The same holds for <code>inMemoryStoresEncodedForm</code> (the stored form of the InMemoryDriver, #336): it is one rule per driver, and an instance that starts with another value than the instances that already use a shared InMemoryDriver is refused with an <code>IllegalStateException</code>.</p>
 <p>With the flag off (the default) a raw map stays raw: <code>Instant</code> and <code>LocalDateTime</code> are sub-documents, <code>LocalDate</code> and <code>LocalTime</code> longs, as before. The flag is read for every command, so it can be changed at runtime.</p>
 <p>What the conversion does and does not do:</p>
 <ul>

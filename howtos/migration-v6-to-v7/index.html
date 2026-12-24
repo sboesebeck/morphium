@@ -1411,6 +1411,39 @@
 </li>
       
         <li class="md-nav__item">
+  <a href="#17-one-exception-model-morphiumexception-no-wrapping-unchecked-vetoes" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        17. One exception model: MorphiumException, no wrapping, unchecked vetoes
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#18-the-deprecated-top-level-setters-and-getters-of-morphiumconfig-are-removed" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        18. The deprecated top-level setters and getters of MorphiumConfig are removed
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#20-the-inmemorydriver-stores-what-a-wire-driver-reads-back" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        20. The InMemoryDriver stores what a wire driver reads back
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
   <a href="#what-does-not-change" class="md-nav__link">
     <span class="md-ellipsis">
       
@@ -2730,6 +2763,39 @@
 </li>
       
         <li class="md-nav__item">
+  <a href="#17-one-exception-model-morphiumexception-no-wrapping-unchecked-vetoes" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        17. One exception model: MorphiumException, no wrapping, unchecked vetoes
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#18-the-deprecated-top-level-setters-and-getters-of-morphiumconfig-are-removed" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        18. The deprecated top-level setters and getters of MorphiumConfig are removed
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#20-the-inmemorydriver-stores-what-a-wire-driver-reads-back" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        20. The InMemoryDriver stores what a wire driver reads back
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
   <a href="#what-does-not-change" class="md-nav__link">
     <span class="md-ellipsis">
       
@@ -2784,7 +2850,7 @@
 
 <h1 id="migrating-from-morphium-6-to-7">Migrating from Morphium 6 to 7<a class="headerlink" href="#migrating-from-morphium-6-to-7" title="Permanent link">&para;</a></h1>
 <p>Morphium 7.0 keeps the storage format of 6.x and changes behaviour in the <strong>write path</strong>: a rejected write is no longer silent, update documents are mapped
-like <code>store()</code> maps, a few things that used to run wrongly are refused. On the read side a count that failed is no longer 0 (item 16). Most applications compile unchanged and need a pass over the places listed here.
+like <code>store()</code> maps, a few things that used to run wrongly are refused. On the read side a count that failed is no longer 0 (item 16). Most applications compile unchanged (unless they still call the deprecated top-level setters of <code>MorphiumConfig</code>, item 18) and need a pass over the places listed here.
 Every item names what changed, how to find the code that is affected, and what to do. The complete list with the reasons is the <code>CHANGELOG.md</code> ("7.0.0").</p>
 <p>Come from 6.2 or older? Do <a href="../migration-v6_2-to-v6_3/">6.2 to 6.3</a> first.</p>
 <h2 id="at-a-glance">At a glance<a class="headerlink" href="#at-a-glance" title="Permanent link">&para;</a></h2>
@@ -2894,6 +2960,30 @@ Every item names what changed, how to find the code that is affected, and what t
 <td>you read 0 from <code>countAll()</code>, <code>getCount()</code> or a repository <code>count</code>/<code>exists</code> as "nothing there" during an outage; unit tests put an <code>Optional</code>, a <code>BigInteger</code> or a POJO into a query</td>
 <td>catch <code>MorphiumDriverException</code>; convert the value before it goes into the query</td>
 </tr>
+<tr>
+<td>17</td>
+<td>One exception model: <code>MorphiumException</code> is the root, a <code>MorphiumDriverException</code> is never wrapped into a <code>RuntimeException</code>, <code>CacheSyncVetoException</code> is unchecked</td>
+<td>you catch <code>RuntimeException</code> and look at <code>getCause()</code> for the driver error; you compare <code>getClass()</code> with <code>RuntimeException.class</code>; a <code>catch (RuntimeException ...)</code> stands before a <code>catch (CacheSyncVetoException ...)</code></td>
+<td>catch <code>MorphiumDriverException</code> (or <code>MorphiumException</code>) directly; reorder or drop the catch blocks the compiler names</td>
+</tr>
+<tr>
+<td>18</td>
+<td>The deprecated top-level setters and getters of <code>MorphiumConfig</code> are removed (146 methods, deprecated since 6.3)</td>
+<td>your code calls <code>cfg.setDatabase(...)</code>, <code>cfg.addHostToSeed(...)</code>, <code>cfg.setDriverName(...)</code> and the like on the config itself</td>
+<td>call the same method on the settings object: <code>cfg.connectionSettings().setDatabase(...)</code>. Properties, JSON, Quarkus and Spring configuration are not affected</td>
+</tr>
+<tr>
+<td>19</td>
+<td>Regular expressions: a <code>Pattern</code> flag without a MongoDB option is refused; the InMemoryDriver refuses the <code>$options</code> mongod refuses</td>
+<td>a <code>Pattern</code> with <code>LITERAL</code>, <code>CANON_EQ</code> or <code>UNICODE_CHARACTER_CLASS</code> in a query or a document; tests on the InMemoryDriver with <code>$options: "I"</code> or another unknown letter</td>
+<td><code>Pattern.quote(...)</code> instead of <code>LITERAL</code>; lower-case option letters</td>
+</tr>
+<tr>
+<td>20</td>
+<td>The InMemoryDriver stores what a wire driver reads back: a raw enum is a <code>String</code>, a <code>Set</code> a <code>List</code>, a <code>Float</code> a <code>Double</code>, an <code>ObjectId</code> a <code>MorphiumId</code>; values the wire encoder refuses are refused</td>
+<td>tests on the InMemoryDriver hand raw maps to driver commands, <code>rawQuery</code> or raw aggregation stages and assert the Java type they read back, or rely on an unencodable value being accepted</td>
+<td>expect what MongoDB stores; <code>driverSettings.inMemoryStoresEncodedForm=false</code> (deprecated, 7.x only) buys time</td>
+</tr>
 </tbody>
 </table>
 <h2 id="1-a-rejected-write-raises">1. A rejected write raises<a class="headerlink" href="#1-a-rejected-write-raises" title="Permanent link">&para;</a></h2>
@@ -2964,6 +3054,10 @@ and <strong>translate the keys</strong> to the stored names (<code>expiresAt</co
 <p>A <code>java.util.Date</code> is a BSON date with both settings. Embedded values carry <code>class_name</code>. <code>store()</code>, the update paths, filters built with <code>f(...)</code> and, since 7.0, the <code>java.time</code> values in the maps of raw
 commands use the form of the setting for a field that holds one value. <strong>A list is the exception</strong> (MOR-125): <code>store()</code> writes an element as a sub-document (<code>{value: ...}</code>), a raw <code>$push</code> writes a bare date,
 and <code>f("list").eq(instant)</code> finds neither.</p>
+<p>Reading accepts every stored form with both settings, also inside a container: an element of a <code>List&lt;Instant&gt;</code>, a <code>Set&lt;LocalDateTime&gt;</code> or a <code>Map&lt;String, LocalDate&gt;</code> that is stored in the legacy form without
+<code>class_name</code> (the sub-document or the long, as a <code>$push</code> through <code>findOneAndUpdate(Map)</code> of 6.x or a raw command wrote it) is read through the mapper of the declared element type (MOR-134) and no longer
+handed back as a <code>HashMap</code> or a <code>Long</code> inside the typed list. An element the mapper cannot read (a sub-document without <code>seconds</code>, a string that is no date) now makes the read raise with the
+field and the index or key of the element, as an unreadable field does, instead of staying in the list as it is.</p>
 <ul>
 <li>Remove workarounds such as <code>Date.from(instant)</code> and hand-written snake_case keys in updates that go through these entry points.</li>
 <li><strong>A document that a <code>Date.from(...)</code> workaround wrote holds a BSON date.</strong> It is read back as the <code>Instant</code>. With the setting <strong>off</strong>, <code>f("at").eq(instant)</code> and <code>lte(...)</code> do not find it, because MongoDB
@@ -2990,7 +3084,7 @@ and <code>f("list").eq(instant)</code> finds neither.</p>
 and are not found by a filter on the stored name. Rename the field in those documents, or remove the <code>fieldName</code>.</p>
 <h2 id="8-short-and-char-fields">8. <code>short</code> and <code>char</code> fields<a class="headerlink" href="#8-short-and-char-fields" title="Permanent link">&para;</a></h2>
 <p>A <code>short</code>/<code>Short</code> field was written as a Base64 Java-serialization blob (<code>{_b64data: ...}</code>) and is a number now. A document that 6.x wrote is <strong>read</strong> for a <code>short</code> and for a <code>Short</code> field, but a
-filter does not find it and a sort on MongoDB puts it behind every number (the InMemoryDriver raises an error for such a sort, MOR-151): MongoDB compares a sub-document with a number, and a sub-document is after a number. <code>f("sh").eq((short) 7)</code> finds the new documents only.
+filter does not find it and a sort puts it behind every number (on MongoDB and, since MOR-151, on the InMemoryDriver, which raised an error for such a sort before): MongoDB compares a sub-document with a number, and a sub-document is after a number. <code>f("sh").eq((short) 7)</code> finds the new documents only.
 Store those documents again (load, <code>store()</code>), or migrate the field in the database. A field that you queried by hand as a blob has to be queried as a number. <code>char</code>/<code>Character</code> is read back.</p>
 <h2 id="9-bigdecimal-fields">9. <code>BigDecimal</code> fields<a class="headerlink" href="#9-bigdecimal-fields" title="Permanent link">&para;</a></h2>
 <p>The mapper (<code>store()</code>) writes a <code>BigDecimal</code> as a <strong>double</strong>, in 6.x and in 7. 7.0 changes the update paths (<code>Query.set/push</code>, <code>findOneAndUpdate(Map)</code>, <code>Query.modify()</code>, the writers), of which <code>findOneAndUpdate(Map)</code> wrote a Decimal128 in 6.3.17 (through the wire encoder),
@@ -3025,8 +3119,8 @@ are now read by the driver: <code>false</code> means one attempt, the error goes
   twice). Reconcile, or make the operation idempotent, before you send it again. A failure while connecting or sending, a step-down rejection, a database that is
   being dropped, a heap-watermark refuse, and a WriteConflict or NoSuchTransaction outside a transaction are retried.</li>
 <li><strong>251 outside a transaction</strong> is retried on a fresh connection (poisoned session), inside a transaction it propagates to the transaction layer like 112.</li>
-<li><strong>The writer no longer repeats a failed task.</strong> A <code>MorphiumDriverException</code> or a <code>VersionMismatchException</code> is reported once, everything else is wrapped in a
-  <code>RuntimeException</code>; retrying a network error is the driver's job.</li>
+<li><strong>The writer no longer repeats a failed task.</strong> Whatever the task raises is reported once and as it is (no <code>RuntimeException</code> around it, item 17); retrying a
+  network error is the driver's job.</li>
 <li><strong>A write that takes longer on the server than the client's <code>connectionSettings.maxWaitTime</code></strong> (default 2000 ms) ends the same way: the client times out waiting
   for the reply and throws <code>MorphiumWriteStateUnknownException</code>; the server may still execute it. That is not a retry, it is the same unknown state as a lost
   connection.</li>
@@ -3084,7 +3178,7 @@ replicate <code>admin.system.roles</code>: create custom roles only after the wh
 </li>
 </ol>
 <p>Until a document is migrated, reading it fails, also when its class is <code>@Embedded</code> by now. It never becomes an empty object.</p>
-<p><strong>Keep the blobs</strong> only if there is no other way: <code>setObjectSerializationEnabled(true)</code>, and <code>@JavaSerialized</code> on every class in the blob that is not an enum or a usual JDK type. Any other class is refused when it is
+<p><strong>Keep the blobs</strong> only if there is no other way: <code>objectMappingSettings().setObjectSerializationEnabled(true)</code>, and <code>@JavaSerialized</code> on every class in the blob that is not an enum or a usual JDK type. Any other class is refused when it is
   written and when it is read, before an object of it is created. A <code>jdk.serialFilter</code> of the JVM applies in addition.
 - <strong><code>class_name</code> in a document</strong> is only accepted for <code>@Entity</code> and <code>@Embedded</code> classes, enums and classes with a custom mapper. Any other class of the classpath is refused.
 - <strong><code>mapReduce</code> on the InMemoryDriver and PoppyDB</strong> runs without access to Java: <code>Java.type(...)</code> fails.
@@ -3117,7 +3211,7 @@ It is not logged and turned into <code>null</code>, an empty list or 0.</p>
   several statements is refused as a whole.</li>
 </ul>
 <p>Every read method, with what it did for a read that could not be executed (6.3 and the 7.0 snapshots before this change) and what it does now. "wrapped" means a
-<code>RuntimeException</code> whose cause is the <code>MorphiumDriverException</code>; that wrapping is unchanged here and is removed with the exception model of #210.</p>
+<code>RuntimeException</code> whose cause is the <code>MorphiumDriverException</code>; 7.0 removes that wrapping, see item 17.</p>
 <table>
 <thead>
 <tr>
@@ -3173,13 +3267,13 @@ It is not logged and turned into <code>null</code>, an empty list or 0.</p>
 <tr>
 <td><code>Query.asList()</code>, <code>Morphium.find(Query)</code>, <code>Morphium.readAll(...)</code>, <code>Morphium.findByField(...)</code></td>
 <td>raised, wrapped</td>
-<td>unchanged: wrapped</td>
+<td>raises <code>MorphiumDriverException</code> itself (item 17)</td>
 <td>empty list</td>
 </tr>
 <tr>
 <td><code>Query.asMapList()</code></td>
 <td>raised, wrapped</td>
-<td>unchanged: wrapped</td>
+<td>raises <code>MorphiumDriverException</code> itself (item 17)</td>
 <td>empty list</td>
 </tr>
 <tr>
@@ -3197,13 +3291,13 @@ It is not logged and turned into <code>null</code>, an empty list or 0.</p>
 <tr>
 <td><code>Morphium.distinct(String, Class, Collation)</code>, <code>Morphium.distinct(String, String, Collation)</code></td>
 <td>raised, wrapped</td>
-<td>unchanged: wrapped</td>
+<td>raises <code>MorphiumDriverException</code> itself (item 17)</td>
 <td>empty list</td>
 </tr>
 <tr>
 <td><code>Query.asIterable(...)</code>, <code>asMapIterable()</code>, <code>stream(...)</code>, <code>Morphium.iterateAll(...)</code>: <code>hasNext()</code>, <code>next()</code>, <code>nextMap()</code>, <code>available()</code></td>
 <td>raised on the first access, wrapped</td>
-<td>unchanged: wrapped</td>
+<td>raises <code>MorphiumDriverException</code> itself (item 17)</td>
 <td><code>hasNext()</code> is <code>false</code></td>
 </tr>
 <tr>
@@ -3227,7 +3321,7 @@ It is not logged and turned into <code>null</code>, an empty list or 0.</p>
 <tr>
 <td><code>Query.tail(...)</code></td>
 <td>raised, wrapped ("Error running command")</td>
-<td>unchanged: wrapped</td>
+<td>raises <code>MorphiumDriverException</code> itself (item 17)</td>
 <td>returns when the cursor ends</td>
 </tr>
 <tr>
@@ -3239,7 +3333,7 @@ It is not logged and turned into <code>null</code>, an empty list or 0.</p>
 <tr>
 <td><code>Morphium.reread(...)</code></td>
 <td>raised, wrapped</td>
-<td>unchanged: wrapped</td>
+<td>raises <code>MorphiumDriverException</code> itself (item 17)</td>
 <td><code>null</code></td>
 </tr>
 <tr>
@@ -3264,6 +3358,872 @@ It is not logged and turned into <code>null</code>, an empty list or 0.</p>
 <code>Optional</code>, a <code>BigInteger</code> or an own class into <code>f(...).eq(...)</code> or a <code>rawQuery</code>.
 <strong>What to do:</strong> catch <code>MorphiumDriverException</code> where "the count failed" needs an answer of its own. In the query pass a value the encoder takes: <code>optional.orElse(null)</code>,
 <code>bigInteger.longValue()</code> or a <code>Decimal128</code>, the id instead of the object.</p>
+<h2 id="17-one-exception-model-morphiumexception-no-wrapping-unchecked-vetoes">17. One exception model: <code>MorphiumException</code>, no wrapping, unchecked vetoes<a class="headerlink" href="#17-one-exception-model-morphiumexception-no-wrapping-unchecked-vetoes" title="Permanent link">&para;</a></h2>
+<p>Up to 6.x the exceptions of Morphium had no common type, some read methods hid the driver error inside a <code>RuntimeException</code>, and of the two veto exceptions one was checked
+and one was not (#210). In 7.0:</p>
+<p><strong>A common root.</strong> <code>de.caluga.morphium.MorphiumException extends RuntimeException</code>. <code>MorphiumDriverException</code> (with <code>MorphiumDriverNetworkException</code>,
+<code>MorphiumDriverNoReplyException</code>, <code>MorphiumWriteStateUnknownException</code>, <code>MorphiumDocumentTooLargeException</code>, <code>WriteConcernNotSatisfiedException</code>, <code>BulkWriteException</code>,
+<code>FunctionNotSupportedException</code>, <code>OpMsgChecksumException</code>), <code>VersionMismatchException</code>, <code>MorphiumAccessVetoException</code>, <code>CacheSyncVetoException</code>, <code>MessageRejectedException</code>
+and <code>SingleCollectionMessaging.MessageTimeoutException</code>/<code>SystemShutdownException</code> extend it. All of them were <code>RuntimeException</code>s before (apart from
+<code>CacheSyncVetoException</code>, see below) and still are, so <code>catch (RuntimeException e)</code> and <code>catch (Exception e)</code> catch what they caught. Errors in the arguments of a call stay
+<code>IllegalArgumentException</code>, <code>NullPointerException</code> and <code>UnsupportedOperationException</code>; <code>CacheEventVetoException</code> stays a JCache <code>CacheEntryListenerException</code>.</p>
+<p><strong>No wrapping.</strong> These methods raised <code>new RuntimeException(e)</code> with the real exception as the cause; they raise the exception itself now:</p>
+<table>
+<thead>
+<tr>
+<th>Method</th>
+<th>6.x</th>
+<th>7.0</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>Query.asList()</code> and what calls it (<code>Morphium.find(Query)</code>, <code>readAll(...)</code>, <code>findByField(...)</code>)</td>
+<td><code>RuntimeException</code>, cause <code>MorphiumDriverException</code></td>
+<td><code>MorphiumDriverException</code></td>
+</tr>
+<tr>
+<td><code>Query.asMapList()</code></td>
+<td><code>RuntimeException</code>, cause <code>MorphiumDriverException</code></td>
+<td><code>MorphiumDriverException</code></td>
+</tr>
+<tr>
+<td><code>QueryIterator</code> (<code>asIterable(...)</code>, <code>asMapIterable()</code>, <code>stream(...)</code>, <code>Morphium.iterateAll(...)</code>): <code>hasNext()</code>, <code>next()</code>, <code>nextMap()</code>, <code>available()</code></td>
+<td><code>RuntimeException</code> around everything, also around a <code>MorphiumAccessVetoException</code> of a <code>@PostLoad</code> method</td>
+<td>the exception itself</td>
+</tr>
+<tr>
+<td><code>Query.tail(...)</code></td>
+<td><code>RuntimeException</code> "Error running command"</td>
+<td>the exception itself</td>
+</tr>
+<tr>
+<td><code>Morphium.reread(...)</code></td>
+<td><code>RuntimeException</code></td>
+<td>the exception itself; a checked one (or an <code>Error</code>) as the cause of a <code>MorphiumException</code></td>
+</tr>
+<tr>
+<td><code>Morphium.distinct(String, Class, Collation)</code>, <code>distinct(String, String, Collation)</code></td>
+<td><code>RuntimeException</code></td>
+<td><code>MorphiumDriverException</code></td>
+</tr>
+<tr>
+<td><code>Morphium.ensureCapped(...)</code>, <code>Morphium.insertList(List, String, callback)</code>, <code>MorphiumWriter.remove(List, callback)</code> without a callback</td>
+<td><code>RuntimeException</code></td>
+<td>the exception itself</td>
+</tr>
+<tr>
+<td>every synchronous write, for an exception that is neither a <code>MorphiumDriverException</code> nor a <code>VersionMismatchException</code> (an <code>IllegalArgumentException</code> of the mapper, a <code>MorphiumAccessVetoException</code> of a storage listener, ...)</td>
+<td><code>RuntimeException</code> with that exception as the cause</td>
+<td>the exception itself</td>
+</tr>
+<tr>
+<td>reading a document that cannot be mapped (<code>ObjectMapper.deserialize</code>), a lazy reference that cannot be loaded</td>
+<td><code>RuntimeException</code> around the cause</td>
+<td>a <code>RuntimeException</code> of the mapper or the driver itself; a checked cause inside a <code>MorphiumException</code></td>
+</tr>
+</tbody>
+</table>
+<p>A checked exception that Morphium cannot pass on (reflection, I/O, an interrupt) is the cause of a <code>MorphiumException</code> where it was the cause of a bare <code>RuntimeException</code>.</p>
+<div class="language-java highlight"><pre><span></span><code><span id="__span-4-1"><a id="__codelineno-4-1" name="__codelineno-4-1" href="#__codelineno-4-1"></a><span class="c1">// 6.x</span>
+</span><span id="__span-4-2"><a id="__codelineno-4-2" name="__codelineno-4-2" href="#__codelineno-4-2"></a><span class="k">try</span><span class="w"> </span><span class="p">{</span>
+</span><span id="__span-4-3"><a id="__codelineno-4-3" name="__codelineno-4-3" href="#__codelineno-4-3"></a><span class="w">    </span><span class="n">orders</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="n">query</span><span class="p">.</span><span class="na">asList</span><span class="p">();</span>
+</span><span id="__span-4-4"><a id="__codelineno-4-4" name="__codelineno-4-4" href="#__codelineno-4-4"></a><span class="p">}</span><span class="w"> </span><span class="k">catch</span><span class="w"> </span><span class="p">(</span><span class="n">RuntimeException</span><span class="w"> </span><span class="n">e</span><span class="p">)</span><span class="w"> </span><span class="p">{</span>
+</span><span id="__span-4-5"><a id="__codelineno-4-5" name="__codelineno-4-5" href="#__codelineno-4-5"></a><span class="w">    </span><span class="k">if</span><span class="w"> </span><span class="p">(</span><span class="n">e</span><span class="p">.</span><span class="na">getCause</span><span class="p">()</span><span class="w"> </span><span class="k">instanceof</span><span class="w"> </span><span class="n">MorphiumDriverException</span><span class="w"> </span><span class="n">mde</span><span class="w"> </span><span class="o">&amp;&amp;</span><span class="w"> </span><span class="n">mde</span><span class="p">.</span><span class="na">isDuplicateKey</span><span class="p">())</span><span class="w"> </span><span class="p">{</span><span class="w"> </span><span class="p">...</span><span class="w"> </span><span class="p">}</span><span class="w">   </span><span class="c1">// 7.0: e IS the MorphiumDriverException, getCause() is something else</span>
+</span><span id="__span-4-6"><a id="__codelineno-4-6" name="__codelineno-4-6" href="#__codelineno-4-6"></a><span class="p">}</span>
+</span><span id="__span-4-7"><a id="__codelineno-4-7" name="__codelineno-4-7" href="#__codelineno-4-7"></a>
+</span><span id="__span-4-8"><a id="__codelineno-4-8" name="__codelineno-4-8" href="#__codelineno-4-8"></a><span class="c1">// 7.0</span>
+</span><span id="__span-4-9"><a id="__codelineno-4-9" name="__codelineno-4-9" href="#__codelineno-4-9"></a><span class="k">try</span><span class="w"> </span><span class="p">{</span>
+</span><span id="__span-4-10"><a id="__codelineno-4-10" name="__codelineno-4-10" href="#__codelineno-4-10"></a><span class="w">    </span><span class="n">orders</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="n">query</span><span class="p">.</span><span class="na">asList</span><span class="p">();</span>
+</span><span id="__span-4-11"><a id="__codelineno-4-11" name="__codelineno-4-11" href="#__codelineno-4-11"></a><span class="p">}</span><span class="w"> </span><span class="k">catch</span><span class="w"> </span><span class="p">(</span><span class="n">MorphiumDriverException</span><span class="w"> </span><span class="n">e</span><span class="p">)</span><span class="w"> </span><span class="p">{</span>
+</span><span id="__span-4-12"><a id="__codelineno-4-12" name="__codelineno-4-12" href="#__codelineno-4-12"></a><span class="w">    </span><span class="p">...</span>
+</span><span id="__span-4-13"><a id="__codelineno-4-13" name="__codelineno-4-13" href="#__codelineno-4-13"></a><span class="p">}</span>
+</span></code></pre></div>
+<p><strong>Vetoes are unchecked.</strong> <code>CacheSyncVetoException</code> extends <code>MorphiumException</code> like <code>MorphiumAccessVetoException</code>; it was a checked <code>Exception</code>. The <code>throws</code> clauses of
+<code>CacheSyncListener.preClear(Class)</code> and <code>MessagingCacheSyncListener.preSendClearMsg(Class, Msg)</code> (and of <code>MessagingCacheSynchronizer.firePreSendEvent</code>,
+<code>AbstractCacheSynchronizer.firePreClearEvent</code>) are gone. A listener that declares <code>throws CacheSyncVetoException</code> still compiles, and so does a <code>catch
+(CacheSyncVetoException e)</code>. What does not compile any more: a <code>catch (CacheSyncVetoException e)</code> that stands <strong>behind</strong> a <code>catch (RuntimeException e)</code> of the same <code>try</code>
+("exception has already been caught"). And a <code>catch (RuntimeException e)</code> around your own call of a listener now catches the veto, too.</p>
+<p><strong>Unsupported operations</strong> raise <code>UnsupportedOperationException</code> instead of a bare <code>RuntimeException</code>: <code>Statistics.put/putAll/remove</code>, <code>loadAll</code>, <code>invoke</code> and <code>invokeAll</code> of
+the JCache <code>CacheImpl</code>, <code>$accumulator</code> in a <code>$group</code> on the InMemoryDriver, <code>SaslAuthCommand.executeAsync()</code>.</p>
+<p><strong>Find it:</strong> <code>getCause()</code> near a call of Morphium, especially <code>getCause() instanceof MorphiumDriverException</code>; <code>e.getClass() == RuntimeException.class</code> and
+<code>assertEquals(RuntimeException.class, ...)</code> or <code>hasCauseInstanceOf(...)</code> in tests; <code>catch (CacheSyncVetoException</code>.
+<strong>What to do:</strong> catch <code>MorphiumDriverException</code> for "the database could not do it", <code>MorphiumException</code> for "Morphium could not do it". Code that walks the whole cause
+chain for a <code>MorphiumDriverException</code> works unchanged. Nothing changes on the wire or in stored data: no exception is stored or sent as a serialized object.</p>
+<h2 id="18-the-deprecated-top-level-setters-and-getters-of-morphiumconfig-are-removed">18. The deprecated top-level setters and getters of <code>MorphiumConfig</code> are removed<a class="headerlink" href="#18-the-deprecated-top-level-setters-and-getters-of-morphiumconfig-are-removed" title="Permanent link">&para;</a></h2>
+<p><code>MorphiumConfig</code> is a holder of eleven settings objects since 6.0 (<code>connectionSettings()</code>, <code>clusterSettings()</code>, <code>driverSettings()</code>, <code>authSettings()</code>, <code>cacheSettings()</code>,
+<code>writerSettings()</code>, <code>threadPoolSettings()</code>, <code>objectMappingSettings()</code>, <code>collectionCheckSettings()</code>, <code>messagingSettings()</code>, <code>encryptionSettings()</code>). The old setters and getters
+on the config itself only passed the call on. They are deprecated since 6.3 and removed in 7.0 (#172): 146 methods, the complete list is below.</p>
+<div class="language-java highlight"><pre><span></span><code><span id="__span-5-1"><a id="__codelineno-5-1" name="__codelineno-5-1" href="#__codelineno-5-1"></a><span class="c1">// 6.x</span>
+</span><span id="__span-5-2"><a id="__codelineno-5-2" name="__codelineno-5-2" href="#__codelineno-5-2"></a><span class="n">MorphiumConfig</span><span class="w"> </span><span class="n">cfg</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="k">new</span><span class="w"> </span><span class="n">MorphiumConfig</span><span class="p">();</span>
+</span><span id="__span-5-3"><a id="__codelineno-5-3" name="__codelineno-5-3" href="#__codelineno-5-3"></a><span class="n">cfg</span><span class="p">.</span><span class="na">setDatabase</span><span class="p">(</span><span class="s">"mydb"</span><span class="p">);</span>
+</span><span id="__span-5-4"><a id="__codelineno-5-4" name="__codelineno-5-4" href="#__codelineno-5-4"></a><span class="n">cfg</span><span class="p">.</span><span class="na">addHostToSeed</span><span class="p">(</span><span class="s">"localhost"</span><span class="p">,</span><span class="w"> </span><span class="mi">27017</span><span class="p">);</span>
+</span><span id="__span-5-5"><a id="__codelineno-5-5" name="__codelineno-5-5" href="#__codelineno-5-5"></a><span class="n">cfg</span><span class="p">.</span><span class="na">setDriverName</span><span class="p">(</span><span class="s">"PooledDriver"</span><span class="p">);</span>
+</span><span id="__span-5-6"><a id="__codelineno-5-6" name="__codelineno-5-6" href="#__codelineno-5-6"></a><span class="n">cfg</span><span class="p">.</span><span class="na">setMaxConnections</span><span class="p">(</span><span class="mi">50</span><span class="p">).</span><span class="na">setRetriesOnNetworkError</span><span class="p">(</span><span class="mi">3</span><span class="p">);</span>
+</span><span id="__span-5-7"><a id="__codelineno-5-7" name="__codelineno-5-7" href="#__codelineno-5-7"></a><span class="kt">int</span><span class="w"> </span><span class="n">window</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="n">morphium</span><span class="p">.</span><span class="na">getConfig</span><span class="p">().</span><span class="na">getMessagingWindowSize</span><span class="p">();</span>
+</span><span id="__span-5-8"><a id="__codelineno-5-8" name="__codelineno-5-8" href="#__codelineno-5-8"></a>
+</span><span id="__span-5-9"><a id="__codelineno-5-9" name="__codelineno-5-9" href="#__codelineno-5-9"></a><span class="c1">// 7.0</span>
+</span><span id="__span-5-10"><a id="__codelineno-5-10" name="__codelineno-5-10" href="#__codelineno-5-10"></a><span class="n">MorphiumConfig</span><span class="w"> </span><span class="n">cfg</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="k">new</span><span class="w"> </span><span class="n">MorphiumConfig</span><span class="p">();</span>
+</span><span id="__span-5-11"><a id="__codelineno-5-11" name="__codelineno-5-11" href="#__codelineno-5-11"></a><span class="n">cfg</span><span class="p">.</span><span class="na">connectionSettings</span><span class="p">().</span><span class="na">setDatabase</span><span class="p">(</span><span class="s">"mydb"</span><span class="p">);</span>
+</span><span id="__span-5-12"><a id="__codelineno-5-12" name="__codelineno-5-12" href="#__codelineno-5-12"></a><span class="n">cfg</span><span class="p">.</span><span class="na">clusterSettings</span><span class="p">().</span><span class="na">addHostToSeed</span><span class="p">(</span><span class="s">"localhost"</span><span class="p">,</span><span class="w"> </span><span class="mi">27017</span><span class="p">);</span>
+</span><span id="__span-5-13"><a id="__codelineno-5-13" name="__codelineno-5-13" href="#__codelineno-5-13"></a><span class="n">cfg</span><span class="p">.</span><span class="na">driverSettings</span><span class="p">().</span><span class="na">setDriverName</span><span class="p">(</span><span class="s">"PooledDriver"</span><span class="p">);</span>
+</span><span id="__span-5-14"><a id="__codelineno-5-14" name="__codelineno-5-14" href="#__codelineno-5-14"></a><span class="n">cfg</span><span class="p">.</span><span class="na">connectionSettings</span><span class="p">().</span><span class="na">setMaxConnections</span><span class="p">(</span><span class="mi">50</span><span class="p">).</span><span class="na">setRetriesOnNetworkError</span><span class="p">(</span><span class="mi">3</span><span class="p">);</span>
+</span><span id="__span-5-15"><a id="__codelineno-5-15" name="__codelineno-5-15" href="#__codelineno-5-15"></a><span class="kt">int</span><span class="w"> </span><span class="n">window</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="n">morphium</span><span class="p">.</span><span class="na">getConfig</span><span class="p">().</span><span class="na">messagingSettings</span><span class="p">().</span><span class="na">getMessagingWindowSize</span><span class="p">();</span>
+</span></code></pre></div>
+<p>The methods of the settings objects exist since 6.0, so the code can be changed on 6.3 first and compiles on both.</p>
+<p><strong>Only Java calls are affected.</strong> The keys of a properties file, of <code>MorphiumConfig.fromProperties(...)</code>, <code>createFromJson(...)</code>, <code>asProperties()</code> and <code>toString()</code> are the names
+of the fields of the settings objects (<code>maxConnections</code>, <code>max_connections</code>, also with a prefix), not names of setters: every key of 6.3 is read as before.
+<code>quarkus.morphium.*</code> and the <code>morphium.*</code> properties of the Spring Boot starter are unchanged as well.</p>
+<p>Three things differ from a plain "put the settings object in between":</p>
+<ul>
+<li><strong>A chain ends at the settings object.</strong> The old setters returned the <code>MorphiumConfig</code>, the setters of a settings object return that settings object (a few return <code>void</code>).
+  <code>cfg.setDatabase("x").setDriverName("y")</code> becomes two statements, because the two values live in different settings objects.</li>
+<li><strong>Eleven methods have another name:</strong> <code>setReplicasetMonitoring(b)</code> is <code>clusterSettings().setReplicaset(b)</code>, <code>isAutoValuesEnabled()</code> / <code>setAutoValuesEnabled(b)</code> are
+  <code>objectMappingSettings().isAutoValues()</code> / <code>setAutoValues(b)</code>, and the <code>enable...()</code> / <code>disable...()</code> pairs are the setter with <code>true</code> / <code>false</code>.</li>
+<li><strong><code>heartbeatFrequency</code> exists three times.</strong> <code>setHeartbeatFrequency(int)</code> on the config set the one of <code>driverSettings()</code>; <code>connectionSettings()</code> and <code>clusterSettings()</code>
+  have a field of the same name. Take <code>driverSettings()</code> to keep the behaviour.</li>
+</ul>
+<p><strong>Stays deprecated:</strong> <code>MorphiumConfig.setDefaultReadPreferenceType(String)</code> is the one deprecated delegate that is still there. It is not a pure delegation: it throws a
+<code>RuntimeException</code> for an unknown type name, <code>driverSettings().setDefaultReadPreferenceType(String)</code> logs the name and keeps the previous read preference. Move to the settings
+method where a wrong name cannot occur (a constant), and keep in mind that the check is gone where the name comes from outside.</p>
+<p><strong>Not deprecated, still on the config:</strong> <code>getCursorBatchSize()</code> / <code>setCursorBatchSize(int)</code>, <code>getSslContext()</code> / <code>setSslContext(SSLContext)</code>, <code>isUseSSL()</code> / <code>setUseSSL(boolean)</code>,
+<code>isSslInvalidHostNameAllowed()</code> / <code>setSslInvalidHostNameAllowed(boolean)</code>, <code>getAuthMechanism()</code> / <code>setAuthMechanism(String)</code>, <code>setUuidRepresentation(String)</code>,
+<code>isAutoIndexAndCappedCreationOnWrite()</code> / <code>setAutoIndexAndCappedCreationOnWrite(boolean)</code>, <code>getRestoreData()</code> / <code>setRestoreData(Map)</code>.</p>
+<p><strong>Find it:</strong> compile. Every call is a <code>cannot find symbol ... location: class MorphiumConfig</code>, and the table names the replacement. To see the size of the job before the
+upgrade, compile on 6.3 with <code>-Xlint:removal -Xmaxwarns 10000</code> (every call is a warning "... in MorphiumConfig has been deprecated and marked for removal"), or search with</p>
+<div class="language-text highlight"><pre><span></span><code><span id="__span-6-1"><a id="__codelineno-6-1" name="__codelineno-6-1" href="#__codelineno-6-1"></a>grep -rnE '(getConfig\(\)|[cC]onfig|[cC]fg)\.(set|get|is|add|enable|disable)[A-Z][A-Za-z]*\(' --include='*.java' src
+</span></code></pre></div>
+<p>which finds the calls on a variable or field whose name ends in <code>config</code> or <code>cfg</code> and on <code>getConfig()</code>. It also finds the methods that stay and calls on other classes with such
+a name, and it misses a config held in a variable of another name; the compiler does not.</p>
+<table>
+<thead>
+<tr>
+<th>Removed from <code>MorphiumConfig</code></th>
+<th>Use instead</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><strong><code>connectionSettings()</code></strong></td>
+<td></td>
+</tr>
+<tr>
+<td><code>getRetriesOnNetworkError()</code></td>
+<td><code>connectionSettings().getRetriesOnNetworkError()</code></td>
+</tr>
+<tr>
+<td><code>setRetriesOnNetworkError(int)</code></td>
+<td><code>connectionSettings().setRetriesOnNetworkError(int)</code></td>
+</tr>
+<tr>
+<td><code>getSleepBetweenNetworkErrorRetries()</code></td>
+<td><code>connectionSettings().getSleepBetweenNetworkErrorRetries()</code></td>
+</tr>
+<tr>
+<td><code>setSleepBetweenNetworkErrorRetries(int)</code></td>
+<td><code>connectionSettings().setSleepBetweenNetworkErrorRetries(int)</code></td>
+</tr>
+<tr>
+<td><code>getConnectionTimeout()</code></td>
+<td><code>connectionSettings().getConnectionTimeout()</code></td>
+</tr>
+<tr>
+<td><code>setConnectionTimeout(int)</code></td>
+<td><code>connectionSettings().setConnectionTimeout(int)</code></td>
+</tr>
+<tr>
+<td><code>getMaxWaitTime()</code></td>
+<td><code>connectionSettings().getMaxWaitTime()</code></td>
+</tr>
+<tr>
+<td><code>setMaxWaitTime(int)</code></td>
+<td><code>connectionSettings().setMaxWaitTime(int)</code></td>
+</tr>
+<tr>
+<td><code>getMaxConnections()</code></td>
+<td><code>connectionSettings().getMaxConnections()</code></td>
+</tr>
+<tr>
+<td><code>setMaxConnections(int)</code></td>
+<td><code>connectionSettings().setMaxConnections(int)</code></td>
+</tr>
+<tr>
+<td><code>getDatabase()</code></td>
+<td><code>connectionSettings().getDatabase()</code></td>
+</tr>
+<tr>
+<td><code>setDatabase(String)</code></td>
+<td><code>connectionSettings().setDatabase(String)</code></td>
+</tr>
+<tr>
+<td><code>setMinConnections(int)</code></td>
+<td><code>connectionSettings().setMinConnections(int)</code></td>
+</tr>
+<tr>
+<td><code>getMinConnections()</code></td>
+<td><code>connectionSettings().getMinConnections()</code></td>
+</tr>
+<tr>
+<td><strong><code>clusterSettings()</code></strong></td>
+<td></td>
+</tr>
+<tr>
+<td><code>isReplicaset()</code></td>
+<td><code>clusterSettings().isReplicaset()</code></td>
+</tr>
+<tr>
+<td><code>setReplicasetMonitoring(boolean)</code></td>
+<td><code>clusterSettings().setReplicaset(boolean)</code></td>
+</tr>
+<tr>
+<td><code>setHostSeed(List)</code></td>
+<td><code>clusterSettings().setHostSeed(List)</code></td>
+</tr>
+<tr>
+<td><code>setHostSeed(List, List)</code></td>
+<td><code>clusterSettings().setHostSeed(List, List)</code></td>
+</tr>
+<tr>
+<td><code>getHostSeed()</code></td>
+<td><code>clusterSettings().getHostSeed()</code></td>
+</tr>
+<tr>
+<td><code>setHostSeed(String...)</code></td>
+<td><code>clusterSettings().setHostSeed(String...)</code></td>
+</tr>
+<tr>
+<td><code>setHostSeed(String)</code></td>
+<td><code>clusterSettings().setHostSeed(String)</code></td>
+</tr>
+<tr>
+<td><code>setHostSeed(String, String)</code></td>
+<td><code>clusterSettings().setHostSeed(String, String)</code></td>
+</tr>
+<tr>
+<td><code>addHostToSeed(String, int)</code></td>
+<td><code>clusterSettings().addHostToSeed(String, int)</code></td>
+</tr>
+<tr>
+<td><code>addHostToSeed(String)</code></td>
+<td><code>clusterSettings().addHostToSeed(String)</code></td>
+</tr>
+<tr>
+<td><code>getRequiredReplicaSetName()</code></td>
+<td><code>clusterSettings().getRequiredReplicaSetName()</code></td>
+</tr>
+<tr>
+<td><code>setRequiredReplicaSetName(String)</code></td>
+<td><code>clusterSettings().setRequiredReplicaSetName(String)</code></td>
+</tr>
+<tr>
+<td><strong><code>driverSettings()</code></strong></td>
+<td></td>
+</tr>
+<tr>
+<td><code>getCompressionType()</code></td>
+<td><code>driverSettings().getCompressionType()</code></td>
+</tr>
+<tr>
+<td><code>setCompressionType(CompressionType)</code></td>
+<td><code>driverSettings().setCompressionType(CompressionType)</code></td>
+</tr>
+<tr>
+<td><code>getDriverName()</code></td>
+<td><code>driverSettings().getDriverName()</code></td>
+</tr>
+<tr>
+<td><code>setDriverName(String)</code></td>
+<td><code>driverSettings().setDriverName(String)</code></td>
+</tr>
+<tr>
+<td><code>getServerSelectionTimeout()</code></td>
+<td><code>driverSettings().getServerSelectionTimeout()</code></td>
+</tr>
+<tr>
+<td><code>setServerSelectionTimeout(int)</code></td>
+<td><code>driverSettings().setServerSelectionTimeout(int)</code></td>
+</tr>
+<tr>
+<td><code>getDefaultReadPreference()</code></td>
+<td><code>driverSettings().getDefaultReadPreference()</code></td>
+</tr>
+<tr>
+<td><code>setDefaultReadPreference(ReadPreference)</code></td>
+<td><code>driverSettings().setDefaultReadPreference(ReadPreference)</code></td>
+</tr>
+<tr>
+<td><code>getDefaultReadPreferenceType()</code></td>
+<td><code>driverSettings().getDefaultReadPreferenceType()</code></td>
+</tr>
+<tr>
+<td><code>getHeartbeatFrequency()</code></td>
+<td><code>driverSettings().getHeartbeatFrequency()</code></td>
+</tr>
+<tr>
+<td><code>setHeartbeatFrequency(int)</code></td>
+<td><code>driverSettings().setHeartbeatFrequency(int)</code></td>
+</tr>
+<tr>
+<td><code>getLocalThreshold()</code></td>
+<td><code>driverSettings().getLocalThreshold()</code></td>
+</tr>
+<tr>
+<td><code>setLocalThreshold(int)</code></td>
+<td><code>driverSettings().setLocalThreshold(int)</code></td>
+</tr>
+<tr>
+<td><code>getMaxConnectionIdleTime()</code></td>
+<td><code>driverSettings().getMaxConnectionIdleTime()</code></td>
+</tr>
+<tr>
+<td><code>setMaxConnectionIdleTime(int)</code></td>
+<td><code>driverSettings().setMaxConnectionIdleTime(int)</code></td>
+</tr>
+<tr>
+<td><code>getMaxConnectionLifeTime()</code></td>
+<td><code>driverSettings().getMaxConnectionLifeTime()</code></td>
+</tr>
+<tr>
+<td><code>setMaxConnectionLifeTime(int)</code></td>
+<td><code>driverSettings().setMaxConnectionLifeTime(int)</code></td>
+</tr>
+<tr>
+<td><code>getReadTimeout()</code></td>
+<td><code>driverSettings().getReadTimeout()</code></td>
+</tr>
+<tr>
+<td><code>setReadTimeout(int)</code></td>
+<td><code>driverSettings().setReadTimeout(int)</code></td>
+</tr>
+<tr>
+<td><code>isRetryReads()</code></td>
+<td><code>driverSettings().isRetryReads()</code></td>
+</tr>
+<tr>
+<td><code>setRetryReads(boolean)</code></td>
+<td><code>driverSettings().setRetryReads(boolean)</code></td>
+</tr>
+<tr>
+<td><code>isRetryWrites()</code></td>
+<td><code>driverSettings().isRetryWrites()</code></td>
+</tr>
+<tr>
+<td><code>setRetryWrites(boolean)</code></td>
+<td><code>driverSettings().setRetryWrites(boolean)</code></td>
+</tr>
+<tr>
+<td><code>getUuidRepresentation()</code></td>
+<td><code>driverSettings().getUuidRepresentation()</code></td>
+</tr>
+<tr>
+<td><code>getIdleSleepTime()</code></td>
+<td><code>driverSettings().getIdleSleepTime()</code></td>
+</tr>
+<tr>
+<td><code>setIdleSleepTime(int)</code></td>
+<td><code>driverSettings().setIdleSleepTime(int)</code></td>
+</tr>
+<tr>
+<td><strong><code>authSettings()</code></strong></td>
+<td></td>
+</tr>
+<tr>
+<td><code>getMongoAuthDb()</code></td>
+<td><code>authSettings().getMongoAuthDb()</code></td>
+</tr>
+<tr>
+<td><code>setMongoAuthDb(String)</code></td>
+<td><code>authSettings().setMongoAuthDb(String)</code></td>
+</tr>
+<tr>
+<td><code>getMongoLogin()</code></td>
+<td><code>authSettings().getMongoLogin()</code></td>
+</tr>
+<tr>
+<td><code>setMongoLogin(String)</code></td>
+<td><code>authSettings().setMongoLogin(String)</code></td>
+</tr>
+<tr>
+<td><code>getMongoPassword()</code></td>
+<td><code>authSettings().getMongoPassword()</code></td>
+</tr>
+<tr>
+<td><code>setMongoPassword(String)</code></td>
+<td><code>authSettings().setMongoPassword(String)</code></td>
+</tr>
+<tr>
+<td><strong><code>cacheSettings()</code></strong></td>
+<td></td>
+</tr>
+<tr>
+<td><code>getCache()</code></td>
+<td><code>cacheSettings().getCache()</code></td>
+</tr>
+<tr>
+<td><code>setCache(MorphiumCache)</code></td>
+<td><code>cacheSettings().setCache(MorphiumCache)</code></td>
+</tr>
+<tr>
+<td><code>getWriteCacheTimeout()</code></td>
+<td><code>cacheSettings().getWriteCacheTimeout()</code></td>
+</tr>
+<tr>
+<td><code>setWriteCacheTimeout(int)</code></td>
+<td><code>cacheSettings().setWriteCacheTimeout(int)</code></td>
+</tr>
+<tr>
+<td><code>getHousekeepingTimeout()</code></td>
+<td><code>cacheSettings().getHousekeepingTimeout()</code></td>
+</tr>
+<tr>
+<td><code>setHousekeepingTimeout(int)</code></td>
+<td><code>cacheSettings().setHousekeepingTimeout(int)</code></td>
+</tr>
+<tr>
+<td><code>getGlobalCacheValidTime()</code></td>
+<td><code>cacheSettings().getGlobalCacheValidTime()</code></td>
+</tr>
+<tr>
+<td><code>setGlobalCacheValidTime(int)</code></td>
+<td><code>cacheSettings().setGlobalCacheValidTime(int)</code></td>
+</tr>
+<tr>
+<td><code>isReadCacheEnabled()</code></td>
+<td><code>cacheSettings().isReadCacheEnabled()</code></td>
+</tr>
+<tr>
+<td><code>setReadCacheEnabled(boolean)</code></td>
+<td><code>cacheSettings().setReadCacheEnabled(boolean)</code></td>
+</tr>
+<tr>
+<td><code>disableReadCache()</code></td>
+<td><code>cacheSettings().setReadCacheEnabled(false)</code></td>
+</tr>
+<tr>
+<td><code>enableReadCache()</code></td>
+<td><code>cacheSettings().setReadCacheEnabled(true)</code></td>
+</tr>
+<tr>
+<td><code>isAsyncWritesEnabled()</code></td>
+<td><code>cacheSettings().isAsyncWritesEnabled()</code></td>
+</tr>
+<tr>
+<td><code>setAsyncWritesEnabled(boolean)</code></td>
+<td><code>cacheSettings().setAsyncWritesEnabled(boolean)</code></td>
+</tr>
+<tr>
+<td><code>disableAsyncWrites()</code></td>
+<td><code>cacheSettings().setAsyncWritesEnabled(false)</code></td>
+</tr>
+<tr>
+<td><code>enableAsyncWrites()</code></td>
+<td><code>cacheSettings().setAsyncWritesEnabled(true)</code></td>
+</tr>
+<tr>
+<td><code>isBufferedWritesEnabled()</code></td>
+<td><code>cacheSettings().isBufferedWritesEnabled()</code></td>
+</tr>
+<tr>
+<td><code>setBufferedWritesEnabled(boolean)</code></td>
+<td><code>cacheSettings().setBufferedWritesEnabled(boolean)</code></td>
+</tr>
+<tr>
+<td><code>disableBufferedWrites()</code></td>
+<td><code>cacheSettings().setBufferedWritesEnabled(false)</code></td>
+</tr>
+<tr>
+<td><code>enableBufferedWrites()</code></td>
+<td><code>cacheSettings().setBufferedWritesEnabled(true)</code></td>
+</tr>
+<tr>
+<td><strong><code>writerSettings()</code></strong></td>
+<td></td>
+</tr>
+<tr>
+<td><code>getWriteBufferTimeGranularity()</code></td>
+<td><code>writerSettings().getWriteBufferTimeGranularity()</code></td>
+</tr>
+<tr>
+<td><code>setWriteBufferTimeGranularity(int)</code></td>
+<td><code>writerSettings().setWriteBufferTimeGranularity(int)</code></td>
+</tr>
+<tr>
+<td><code>getWriteBufferTime()</code></td>
+<td><code>writerSettings().getWriteBufferTime()</code></td>
+</tr>
+<tr>
+<td><code>setWriteBufferTime(int)</code></td>
+<td><code>writerSettings().setWriteBufferTime(int)</code></td>
+</tr>
+<tr>
+<td><code>getBufferedWriter()</code></td>
+<td><code>writerSettings().getBufferedWriter()</code></td>
+</tr>
+<tr>
+<td><code>setBufferedWriter(MorphiumWriter)</code></td>
+<td><code>writerSettings().setBufferedWriter(MorphiumWriter)</code></td>
+</tr>
+<tr>
+<td><code>getWriter()</code></td>
+<td><code>writerSettings().getWriter()</code></td>
+</tr>
+<tr>
+<td><code>setWriter(MorphiumWriter)</code></td>
+<td><code>writerSettings().setWriter(MorphiumWriter)</code></td>
+</tr>
+<tr>
+<td><code>setThreadConnectionMultiplier(int)</code></td>
+<td><code>writerSettings().setThreadConnectionMultiplier(int)</code></td>
+</tr>
+<tr>
+<td><code>getThreadConnectionMultiplier()</code></td>
+<td><code>writerSettings().getThreadConnectionMultiplier()</code></td>
+</tr>
+<tr>
+<td><code>getAsyncWriter()</code></td>
+<td><code>writerSettings().getAsyncWriter()</code></td>
+</tr>
+<tr>
+<td><code>setAsyncWriter(MorphiumWriter)</code></td>
+<td><code>writerSettings().setAsyncWriter(MorphiumWriter)</code></td>
+</tr>
+<tr>
+<td><code>getMaximumRetriesBufferedWriter()</code></td>
+<td><code>writerSettings().getMaximumRetriesBufferedWriter()</code></td>
+</tr>
+<tr>
+<td><code>setMaximumRetriesBufferedWriter(int)</code></td>
+<td><code>writerSettings().setMaximumRetriesBufferedWriter(int)</code></td>
+</tr>
+<tr>
+<td><code>getMaximumRetriesWriter()</code></td>
+<td><code>writerSettings().getMaximumRetriesWriter()</code></td>
+</tr>
+<tr>
+<td><code>setMaximumRetriesWriter(int)</code></td>
+<td><code>writerSettings().setMaximumRetriesWriter(int)</code></td>
+</tr>
+<tr>
+<td><code>getMaximumRetriesAsyncWriter()</code></td>
+<td><code>writerSettings().getMaximumRetriesAsyncWriter()</code></td>
+</tr>
+<tr>
+<td><code>setMaximumRetriesAsyncWriter(int)</code></td>
+<td><code>writerSettings().setMaximumRetriesAsyncWriter(int)</code></td>
+</tr>
+<tr>
+<td><code>getRetryWaitTimeBufferedWriter()</code></td>
+<td><code>writerSettings().getRetryWaitTimeBufferedWriter()</code></td>
+</tr>
+<tr>
+<td><code>setRetryWaitTimeBufferedWriter(int)</code></td>
+<td><code>writerSettings().setRetryWaitTimeBufferedWriter(int)</code></td>
+</tr>
+<tr>
+<td><code>getRetryWaitTimeWriter()</code></td>
+<td><code>writerSettings().getRetryWaitTimeWriter()</code></td>
+</tr>
+<tr>
+<td><code>setRetryWaitTimeWriter(int)</code></td>
+<td><code>writerSettings().setRetryWaitTimeWriter(int)</code></td>
+</tr>
+<tr>
+<td><code>getRetryWaitTimeAsyncWriter()</code></td>
+<td><code>writerSettings().getRetryWaitTimeAsyncWriter()</code></td>
+</tr>
+<tr>
+<td><code>setRetryWaitTimeAsyncWriter(int)</code></td>
+<td><code>writerSettings().setRetryWaitTimeAsyncWriter(int)</code></td>
+</tr>
+<tr>
+<td><strong><code>threadPoolSettings()</code></strong></td>
+<td></td>
+</tr>
+<tr>
+<td><code>getThreadPoolAsyncOpCoreSize()</code></td>
+<td><code>threadPoolSettings().getThreadPoolAsyncOpCoreSize()</code></td>
+</tr>
+<tr>
+<td><code>setThreadPoolAsyncOpCoreSize(int)</code></td>
+<td><code>threadPoolSettings().setThreadPoolAsyncOpCoreSize(int)</code></td>
+</tr>
+<tr>
+<td><code>getThreadPoolAsyncOpMaxSize()</code></td>
+<td><code>threadPoolSettings().getThreadPoolAsyncOpMaxSize()</code></td>
+</tr>
+<tr>
+<td><code>setThreadPoolAsyncOpMaxSize(int)</code></td>
+<td><code>threadPoolSettings().setThreadPoolAsyncOpMaxSize(int)</code></td>
+</tr>
+<tr>
+<td><code>getThreadPoolAsyncOpKeepAliveTime()</code></td>
+<td><code>threadPoolSettings().getThreadPoolAsyncOpKeepAliveTime()</code></td>
+</tr>
+<tr>
+<td><code>setThreadPoolAsyncOpKeepAliveTime(long)</code></td>
+<td><code>threadPoolSettings().setThreadPoolAsyncOpKeepAliveTime(long)</code></td>
+</tr>
+<tr>
+<td><strong><code>objectMappingSettings()</code></strong></td>
+<td></td>
+</tr>
+<tr>
+<td><code>isWarnOnNoEntitySerialization()</code></td>
+<td><code>objectMappingSettings().isWarnOnNoEntitySerialization()</code></td>
+</tr>
+<tr>
+<td><code>setWarnOnNoEntitySerialization(boolean)</code></td>
+<td><code>objectMappingSettings().setWarnOnNoEntitySerialization(boolean)</code></td>
+</tr>
+<tr>
+<td><code>isCheckForNew()</code></td>
+<td><code>objectMappingSettings().isCheckForNew()</code></td>
+</tr>
+<tr>
+<td><code>setCheckForNew(boolean)</code></td>
+<td><code>objectMappingSettings().setCheckForNew(boolean)</code></td>
+</tr>
+<tr>
+<td><code>isAutoValuesEnabled()</code></td>
+<td><code>objectMappingSettings().isAutoValues()</code></td>
+</tr>
+<tr>
+<td><code>setAutoValuesEnabled(boolean)</code></td>
+<td><code>objectMappingSettings().setAutoValues(boolean)</code></td>
+</tr>
+<tr>
+<td><code>enableAutoValues()</code></td>
+<td><code>objectMappingSettings().setAutoValues(true)</code></td>
+</tr>
+<tr>
+<td><code>disableAutoValues()</code></td>
+<td><code>objectMappingSettings().setAutoValues(false)</code></td>
+</tr>
+<tr>
+<td><code>isCamelCaseConversionEnabled()</code></td>
+<td><code>objectMappingSettings().isCamelCaseConversionEnabled()</code></td>
+</tr>
+<tr>
+<td><code>setCamelCaseConversionEnabled(boolean)</code></td>
+<td><code>objectMappingSettings().setCamelCaseConversionEnabled(boolean)</code></td>
+</tr>
+<tr>
+<td><code>isObjectSerializationEnabled()</code></td>
+<td><code>objectMappingSettings().isObjectSerializationEnabled()</code></td>
+</tr>
+<tr>
+<td><code>setObjectSerializationEnabled(boolean)</code></td>
+<td><code>objectMappingSettings().setObjectSerializationEnabled(boolean)</code></td>
+</tr>
+<tr>
+<td><strong><code>collectionCheckSettings()</code></strong></td>
+<td></td>
+</tr>
+<tr>
+<td><code>getIndexCheck()</code></td>
+<td><code>collectionCheckSettings().getIndexCheck()</code></td>
+</tr>
+<tr>
+<td><code>setIndexCheck(IndexCheck)</code></td>
+<td><code>collectionCheckSettings().setIndexCheck(IndexCheck)</code></td>
+</tr>
+<tr>
+<td><code>getCappedCheck()</code></td>
+<td><code>collectionCheckSettings().getCappedCheck()</code></td>
+</tr>
+<tr>
+<td><code>setCappedCheck(CappedCheck)</code></td>
+<td><code>collectionCheckSettings().setCappedCheck(CappedCheck)</code></td>
+</tr>
+<tr>
+<td><strong><code>messagingSettings()</code></strong></td>
+<td></td>
+</tr>
+<tr>
+<td><code>isMessagingStatusInfoListenerEnabled()</code></td>
+<td><code>messagingSettings().isMessagingStatusInfoListenerEnabled()</code></td>
+</tr>
+<tr>
+<td><code>setMessagingStatusInfoListenerEnabled(boolean)</code></td>
+<td><code>messagingSettings().setMessagingStatusInfoListenerEnabled(boolean)</code></td>
+</tr>
+<tr>
+<td><code>getMessagingStatusInfoListenerName()</code></td>
+<td><code>messagingSettings().getMessagingStatusInfoListenerName()</code></td>
+</tr>
+<tr>
+<td><code>setMessagingStatusInfoListenerName(String)</code></td>
+<td><code>messagingSettings().setMessagingStatusInfoListenerName(String)</code></td>
+</tr>
+<tr>
+<td><code>getMessagingWindowSize()</code></td>
+<td><code>messagingSettings().getMessagingWindowSize()</code></td>
+</tr>
+<tr>
+<td><code>setMessagingWindowSize(int)</code></td>
+<td><code>messagingSettings().setMessagingWindowSize(int)</code></td>
+</tr>
+<tr>
+<td><code>getThreadPoolMessagingCoreSize()</code></td>
+<td><code>messagingSettings().getThreadPoolMessagingCoreSize()</code></td>
+</tr>
+<tr>
+<td><code>setThreadPoolMessagingCoreSize(int)</code></td>
+<td><code>messagingSettings().setThreadPoolMessagingCoreSize(int)</code></td>
+</tr>
+<tr>
+<td><code>getThreadPoolMessagingMaxSize()</code></td>
+<td><code>messagingSettings().getThreadPoolMessagingMaxSize()</code></td>
+</tr>
+<tr>
+<td><code>setThreadPoolMessagingMaxSize(int)</code></td>
+<td><code>messagingSettings().setThreadPoolMessagingMaxSize(int)</code></td>
+</tr>
+<tr>
+<td><code>getThreadPoolMessagingKeepAliveTime()</code></td>
+<td><code>messagingSettings().getThreadPoolMessagingKeepAliveTime()</code></td>
+</tr>
+<tr>
+<td><code>setThreadPoolMessagingKeepAliveTime(long)</code></td>
+<td><code>messagingSettings().setThreadPoolMessagingKeepAliveTime(long)</code></td>
+</tr>
+<tr>
+<td><strong><code>encryptionSettings()</code></strong></td>
+<td></td>
+</tr>
+<tr>
+<td><code>getValueEncryptionProviderClass()</code></td>
+<td><code>encryptionSettings().getValueEncryptionProviderClass()</code></td>
+</tr>
+<tr>
+<td><code>setValueEncryptionProviderClass(Class)</code></td>
+<td><code>encryptionSettings().setValueEncryptionProviderClass(Class)</code></td>
+</tr>
+<tr>
+<td><code>getEncryptionKeyProviderClass()</code></td>
+<td><code>encryptionSettings().getEncryptionKeyProviderClass()</code></td>
+</tr>
+<tr>
+<td><code>setEncryptionKeyProviderClass(Class)</code></td>
+<td><code>encryptionSettings().setEncryptionKeyProviderClass(Class)</code></td>
+</tr>
+<tr>
+<td><code>getCredentialsEncryptionKey()</code></td>
+<td><code>encryptionSettings().getCredentialsEncryptionKey()</code></td>
+</tr>
+<tr>
+<td><code>setCredentialsEncryptionKey(String)</code></td>
+<td><code>encryptionSettings().setCredentialsEncryptionKey(String)</code></td>
+</tr>
+<tr>
+<td><code>getCredentialsDecryptionKey()</code></td>
+<td><code>encryptionSettings().getCredentialsDecryptionKey()</code></td>
+</tr>
+<tr>
+<td><code>setCredentialsDecryptionKey(String)</code></td>
+<td><code>encryptionSettings().setCredentialsDecryptionKey(String)</code></td>
+</tr>
+<tr>
+<td><code>getCredentialsEncrypted()</code></td>
+<td><code>encryptionSettings().getCredentialsEncrypted()</code></td>
+</tr>
+<tr>
+<td><code>setCredentialsEncrypted(Boolean)</code></td>
+<td><code>encryptionSettings().setCredentialsEncrypted(Boolean)</code></td>
+</tr>
+<tr>
+<td>## 19. Regular expressions: accepted before, refused now</td>
+<td></td>
+</tr>
+</tbody>
+</table>
+<p>The flags of a <code>java.util.regex.Pattern</code> are sent completely now (MOR-133; before, at most one of them reached the server). What cannot be sent is refused instead of dropped:</p>
+<ul>
+<li><strong>A <code>Pattern</code> with <code>LITERAL</code>, <code>CANON_EQ</code> or <code>UNICODE_CHARACTER_CLASS</code></strong> (also inline, <code>(?U)</code>): MongoDB has no option for them. <code>f(...).matches(pattern)</code> raises an
+  <code>IllegalArgumentException</code> that names the flag; in a raw filter or in a document that is written, the command fails with <code>MorphiumDriverException</code> "Error sending Request: "
+  and that exception as its cause, on every driver. The other flags map to <code>i</code>, <code>m</code>, <code>s</code>, <code>u</code>, <code>x</code>; <code>UNIX_LINES</code> needs no option.</li>
+<li><strong>On the InMemoryDriver and PoppyDB</strong>, what mongod always refused: an unknown or upper-case letter in <code>$options</code> (code 51108; <code>$options: "I"</code> was read as <code>i</code>), also in
+  the <code>options</code> of <code>$regexMatch</code>, <code>$regexFind</code> and <code>$regexFindAll</code>; <code>$options</code> that is not a String; <code>$options</code> without <code>$regex</code>; flags in a <code>$regex</code> Pattern together with
+  <code>$options</code>; a Pattern as the operand of <code>$ne</code>.</li>
+</ul>
+<p>Two things match differently on the InMemoryDriver, as they always did on MongoDB: <code>i</code> folds case Unicode-wide, and only <code>\n</code> ends a line (<code>a$</code> with <code>m</code> does not match
+before <code>\r\n</code>). A raw <code>Pattern</code> as a filter value, in <code>$in</code>, <code>$nin</code>, <code>$all</code> and <code>$not</code> is a predicate there now; it matched nothing before.</p>
+<p><strong>Find it:</strong> <code>Pattern.LITERAL</code>, <code>Pattern.CANON_EQ</code>, <code>Pattern.UNICODE_CHARACTER_CLASS</code>, <code>(?U)</code>; <code>$options</code> and <code>matches(</code> with a second argument that is not lower case.
+<strong>What to do:</strong> <code>Pattern.compile(Pattern.quote(text))</code> instead of <code>LITERAL</code>; write the option letters <code>i</code>, <code>m</code>, <code>s</code>, <code>x</code>, <code>u</code> in lower case.</p>
+<h2 id="20-the-inmemorydriver-stores-what-a-wire-driver-reads-back">20. The InMemoryDriver stores what a wire driver reads back<a class="headerlink" href="#20-the-inmemorydriver-stores-what-a-wire-driver-reads-back" title="Permanent link">&para;</a></h2>
+<p>Up to 6.x the InMemoryDriver kept the Java objects of a raw command, while a wire driver sends every command through the BSON encoder and MongoDB stores BSON (#336). A test
+on the InMemoryDriver could pass on a shape that no server ever holds. In 7 the driver sends the values of a command through the encoder and the decoder before it runs it:
+commands (<code>sendCommand</code>, so everything Morphium and the command objects do), the bulk context, the typed aggregation and the pipeline of <code>watch</code>.</p>
+<p><strong>Not affected:</strong> everything written through the normal Morphium API (<code>store()</code>, the type-safe query API, the update APIs). The mapper produced those values on every driver
+before. Affected is what reaches the driver unmapped: a document in <code>InsertMongoCommand</code>, a <code>$set</code> or a filter built by hand, <code>Query#rawQuery(Map)</code>, a raw stage of an
+aggregation.</p>
+<p>What such a test reads back now, on the InMemoryDriver as on MongoDB:</p>
+<table>
+<thead>
+<tr>
+<th>raw value</th>
+<th>reads back as</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>enum constant</td>
+<td><code>String</code> (<code>toString()</code>)</td>
+</tr>
+<tr>
+<td><code>Set</code>, an array</td>
+<td><code>List</code></td>
+</tr>
+<tr>
+<td><code>Float</code></td>
+<td><code>Double</code></td>
+</tr>
+<tr>
+<td><code>Short</code>, <code>Byte</code>, <code>Character</code></td>
+<td><code>Integer</code></td>
+</tr>
+<tr>
+<td><code>Calendar</code>, <code>java.sql.Timestamp</code></td>
+<td><code>Date</code></td>
+</tr>
+<tr>
+<td><code>org.bson.types.ObjectId</code> (also the <code>_id</code> the driver generates for a raw insert)</td>
+<td><code>MorphiumId</code></td>
+</tr>
+<tr>
+<td><code>org.bson.types.Decimal128</code></td>
+<td><code>BigDecimal</code></td>
+</tr>
+<tr>
+<td><code>Instant</code>, <code>LocalDateTime</code></td>
+<td>sub-document (a <code>Date</code> with <code>useBsonDateForJavaTime</code>)</td>
+</tr>
+<tr>
+<td><code>LocalDate</code>, <code>LocalTime</code></td>
+<td><code>Long</code> (a <code>Date</code> with <code>useBsonDateForJavaTime</code>)</td>
+</tr>
+</tbody>
+</table>
+<p>A filter goes the same way, so a raw filter with an enum still finds the document that was written with the enum; a filter with the <code>String</code> finds it too now, as on MongoDB.</p>
+<p><strong>Accepted before, refused now</strong> (on the InMemoryDriver; a wire driver always refused them). Each fails with a <code>MorphiumDriverException</code> whose message starts with
+<code>Error sending Request:</code> and whose cause is the exception of the encoder, before the command runs:</p>
+<ul>
+<li>a map with a key that is not a <code>String</code> (<code>Map&lt;Integer, ...&gt;</code>), anywhere in a command;</li>
+<li>a <code>BigDecimal</code> that does not fit a Decimal128 (more than 34 digits). 6.x refused it or not depending on which <code>BigDecimal</code> the driver had checked first in that JVM;</li>
+<li><code>MongoMaxKey</code> as a value (the encoder cannot write it), outside of the documents of an insert or update, where it was refused already;</li>
+<li>a value the encoder cannot write (a POJO, <code>new Object()</code>) in a part of a command that was never checked: the pipeline of an aggregate, <code>partialFilterExpression</code> and the
+  other options of <code>createIndexes</code>, <code>hint</code>, <code>collation</code>, <code>let</code>, <code>min</code> and <code>max</code> of a find, the <code>scope</code> of a <code>mapReduce</code>, the data of a <code>GenericCommand</code>. An aggregate with such
+  a value raises instead of answering <code>ok: 0</code>.</li>
+</ul>
+<p>The bulk context applies <code>useBsonDateForJavaTime</code> now, as the wire bulk always did.</p>
+<p><strong>Find it:</strong> run the tests on the InMemoryDriver. A test that is affected fails on an assertion about a type (<code>instanceof</code>, <code>assertSame</code>, a cast: <code>ClassCastException</code> from
+<code>ObjectId</code>, <code>Set</code>, <code>Float</code> or an enum) or on <code>Error sending Request</code>. Search the tests for <code>InsertMongoCommand</code>, <code>UpdateMongoCommand</code>, <code>rawQuery(</code>, <code>addOperator(</code> and
+<code>getDriver()</code> next to enums, sets, floats, <code>ObjectId</code> and <code>Calendar</code>.
+<strong>What to do:</strong> assert what MongoDB stores; the test then holds on both drivers. Code that calls the public methods of the driver directly (<code>driver.insert(...)</code>,
+<code>driver.find(...)</code>) is not normalised and has to supply the encoded form itself: use the command objects.
+<strong>Buying time:</strong> <code>cfg.driverSettings().setInMemoryStoresEncodedForm(false)</code> (property <code>driverSettings.inMemoryStoresEncodedForm</code>) restores the behaviour of 6.x. The switch is
+deprecated from the start, exists for the 7.x line and is removed in 8.0. Instances that share an InMemoryDriver must use the same value. Details:
+<a href="../../inmemory-driver/">InMemory Driver</a>.</p>
 <h2 id="what-does-not-change">What does not change<a class="headerlink" href="#what-does-not-change" title="Permanent link">&para;</a></h2>
 <ul>
 <li>The storage format, apart from what the update paths write for <code>java.time</code> and <code>BigDecimal</code> (items 5, 9): enums by <strong>name</strong> (ordinal only as opt-in: <code>@Enumerated(ORDINAL)</code> or <code>enum-type</code>), <code>_id</code>, <code>class_name</code>, the names of the stored fields.</li>
@@ -3284,6 +4244,11 @@ It is not logged and turned into <code>null</code>, an empty list or 0.</p>
 <li>On PoppyDB with <code>--auth</code>: list the users and assign the roles they need (item 13).</li>
 <li>Search for the removed opcode classes if you have code on the wire-protocol level (item 15).</li>
 <li>Search for <code>countAll()</code>, <code>getCount(</code> and repository <code>count</code>/<code>exists</code> calls whose 0 starts something, and catch the <code>MorphiumDriverException</code> there (item 16).</li>
+<li>Search for <code>getCause()</code> behind a <code>catch (RuntimeException</code> around Morphium calls and catch <code>MorphiumDriverException</code> directly; let the compiler show the
+   <code>catch (CacheSyncVetoException</code> blocks that are unreachable now (item 17).</li>
+<li>Compile: every removed <code>MorphiumConfig</code> setter or getter is a compile error, the table of item 18 names the replacement.</li>
+<li>Search for <code>Pattern.LITERAL</code>, <code>Pattern.CANON_EQ</code>, <code>Pattern.UNICODE_CHARACTER_CLASS</code> and for regex options that are not lower case (item 19).</li>
+<li>Run the tests on the InMemoryDriver and correct the ones that assert the Java type of a raw value or relied on an unencodable value (item 20).</li>
 <li>Run the tests on the InMemoryDriver <strong>and</strong> on a real MongoDB; the first run will show the rejected writes and the queries that could not be sent, which were silent before.</li>
 </ol>
 
