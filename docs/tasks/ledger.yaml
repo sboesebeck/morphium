@@ -3358,3 +3358,28 @@ tasks:
   source:
   - morphium-core/src/main/java/de/caluga/morphium/writer/MorphiumWriterImpl.java
   - morphium-core/src/test/java/de/caluga/test/mongo/suite/base/BufferedIsNewAndListIdentityTest.java
+- id: MOR-189
+  title: 'Buffered writer: set and updateUsingFields do not set @LastChange, the direct writer does'
+  type: defect
+  status: open
+  priority: 3
+  effort: S
+  description: 'Read from the code during MOR-184, not yet shown by a test. MorphiumWriterImpl sets the @LastChange field in updateUsingFields and in set of an entity; BufferedMorphiumWriterImpl queues both without it, so the same call leaves @LastChange untouched for a class with @WriteBuffer. The migration guide names it as a remaining difference (item 21).'
+  acceptance:
+  - 'A test compares @LastChange after set and updateUsingFields of the buffered writer with the direct writer, on the InMemoryDriver and on MongoDB'
+  - 'Both writers set it the same way, and the sentence in the migration guide is removed'
+  source:
+  - morphium-core/src/main/java/de/caluga/morphium/writer/BufferedMorphiumWriterImpl.java
+  - morphium-core/src/main/java/de/caluga/morphium/writer/MorphiumWriterImpl.java
+- id: MOR-190
+  title: 'Morphium.saveList with a collection and no callback seems to log and swallow the exception of the writer'
+  type: defect
+  status: open
+  priority: 2
+  effort: S
+  description: 'Read from the code during MOR-184, not yet shown by a test. Morphium.saveList(lst, collection, callback) catches Exception around the writer call, logs it and, when the callback is null, does not rethrow. A VersionMismatchException or a duplicate key of a list store on this path would then not reach the caller. The first step is a test that stores a list with a stale @Version entity and one with a unique index violation through this method and shows what the caller gets.'
+  acceptance:
+  - 'A test shows what the caller of saveList gets today for a version mismatch and for a rejected write, with and without a callback'
+  - 'Without a callback the exception reaches the caller, as on the other store paths (MOR-064)'
+  source:
+  - morphium-core/src/main/java/de/caluga/morphium/Morphium.java

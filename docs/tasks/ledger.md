@@ -4,7 +4,7 @@ As of 2026-10-15. Generated from `docs/tasks/ledger.yaml` with `python3 scripts/
 
 Sources: [reproduction](../research/reproduction-results.md), [jakarta-data](../research/jakarta-data-1.1.md), [other-clients](../research/other-clients.md)
 
-Status: open 53, blocked 2, done 130
+Status: open 55, blocked 2, done 130
 
 ## Overview
 
@@ -22,6 +22,7 @@ Status: open 53, blocked 2, done 130
 | MOR-182 | open | 2 | defect | AggregationCountTest is flaky on the MongoDB replica set: the aggregation sees 489 of 1000 documents right after the insert returned | M |  |  |
 | MOR-184 | open | 2 | defect | Buffered writer: @Version is written as a plain field and store(T) sets no auto values | M |  |  |
 | MOR-188 | open | 2 | defect | Direct writer: store(List) calls the post store listeners with isNew true for every entity and twice for updated ones | M |  |  |
+| MOR-190 | open | 2 | defect | Morphium.saveList with a collection and no callback seems to log and swallow the exception of the writer | S |  |  |
 | MOR-015 | blocked | 3 | implementation | Option D: opt-in INHERIT mode for @Embedded translateCamelCase | L |  | MOR-001, MOR-014 |
 | MOR-020 | blocked | 3 | implementation | Jakarta Data 1.1: @Is, constraints, @First and attribute-only Restriction | L |  | MOR-019, MOR-023 |
 | MOR-103 | open | 3 | defect | Writer path: guard the numeric operators on an @Encrypted field | S |  |  |
@@ -65,6 +66,7 @@ Status: open 53, blocked 2, done 130
 | MOR-180 | open | 3 | defect | JavaSerialization.read sets no array or size limits: a blob can declare a huge primitive array | S |  |  |
 | MOR-183 | open | 3 | defect | InMemoryDriver: $pull with a top-level $elemMatch removes document elements, mongod does not | S |  |  |
 | MOR-186 | open | 3 | implementation | Reading a document with a wrong stored form fails without naming the field | M |  |  |
+| MOR-189 | open | 3 | defect | Buffered writer: set and updateUsingFields do not set @LastChange, the direct writer does | S |  |  |
 | MOR-001 | done | 1 | analysis | Decide the serialisation approach for update operator maps (options A to E) | S |  |  |
 | MOR-002 | done | 1 | defect | Option B: marshal every operator map in Query.findOneAndUpdate | M |  | MOR-001 |
 | MOR-003 | done | 1 | defect | findOneAndUpdate with a compound filter and upsert collides on _id (code 66) | S |  |  |
@@ -3213,4 +3215,30 @@ Acceptance:
 - An entity whose write failed gets no post store call
 
 Source: morphium-core/src/main/java/de/caluga/morphium/writer/MorphiumWriterImpl.java, morphium-core/src/test/java/de/caluga/test/mongo/suite/base/BufferedIsNewAndListIdentityTest.java
+
+### MOR-189 Buffered writer: set and updateUsingFields do not set @LastChange, the direct writer does
+
+Status **open**, priority 3, type defect, effort S
+
+Read from the code during MOR-184, not yet shown by a test. MorphiumWriterImpl sets the @LastChange field in updateUsingFields and in set of an entity; BufferedMorphiumWriterImpl queues both without it, so the same call leaves @LastChange untouched for a class with @WriteBuffer. The migration guide names it as a remaining difference (item 21).
+
+Acceptance:
+
+- A test compares @LastChange after set and updateUsingFields of the buffered writer with the direct writer, on the InMemoryDriver and on MongoDB
+- Both writers set it the same way, and the sentence in the migration guide is removed
+
+Source: morphium-core/src/main/java/de/caluga/morphium/writer/BufferedMorphiumWriterImpl.java, morphium-core/src/main/java/de/caluga/morphium/writer/MorphiumWriterImpl.java
+
+### MOR-190 Morphium.saveList with a collection and no callback seems to log and swallow the exception of the writer
+
+Status **open**, priority 2, type defect, effort S
+
+Read from the code during MOR-184, not yet shown by a test. Morphium.saveList(lst, collection, callback) catches Exception around the writer call, logs it and, when the callback is null, does not rethrow. A VersionMismatchException or a duplicate key of a list store on this path would then not reach the caller. The first step is a test that stores a list with a stale @Version entity and one with a unique index violation through this method and shows what the caller gets.
+
+Acceptance:
+
+- A test shows what the caller of saveList gets today for a version mismatch and for a rejected write, with and without a callback
+- Without a callback the exception reaches the caller, as on the other store paths (MOR-064)
+
+Source: morphium-core/src/main/java/de/caluga/morphium/Morphium.java
 
