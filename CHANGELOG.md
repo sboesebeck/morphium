@@ -332,6 +332,19 @@ The mapper wrote every `BigDecimal` as a `double`, so precision was gone at writ
 
 ### Fixed
 
+#### Direct writer: one post store call per entity, with the entity and the real `isNew` (MOR-188)
+`MorphiumWriterImpl.store(List)` called the post store listeners (`MorphiumStorageListener.postStore` and `@PostStore`) from three places, and the single `store(T)` is a list of one, so every direct store of an entity that already existed was affected:
+
+- an existing entity without `@Version` got a call with the **serialized map** instead of the entity and with `isNew == true`, and then a second call with the entity, again with `isNew == true`. A listener typed to an entity class (`MorphiumStorageAdapter<MyEntity>` that overrides `postStore`) failed on the map with a `ClassCastException`, which reached the caller of `store()` after the document was written;
+- an existing entity with `@Version` got its call with `isNew == false` and a second one with `isNew == true`, so a `@PostStore` method ran twice;
+- only a new entity got the one call it should get.
+
+Now an entity gets its post store call once, with the entity and with the `isNew` of its pre store call, when its write is known to have succeeded: a versioned update right after its update, the other entities of a class right after the bulk update or the insert of that class returned without a rejection. An entity whose write failed or was not reached gets none; entities written before a later failure keep theirs. **Approximation:** the reply of a rejected bulk is not read per document, so no entity of that bulk gets a call, although the documents before the rejected one may have been applied.
+
+**Behaviour change, order of the callback:** `callback.onOperationSucceeded` is called once, after all writes and all post store calls. Before, new entities got their post store call after the callback and updated ones before it, and a listener that threw led to `onOperationSucceeded` followed by `onOperationError`; it is `onOperationError` alone now.
+
+Also: `insert(List)` of the direct writer handed the listeners a `HashMap`, so two instances that are equal by `equals`/`hashCode` were one entry and the second one got no listener call and no `@PreStore`/`@PostStore`; the map now has one entry per instance in list order (`IdentityOrderMap`, shared with the buffered writer, MOR-185). `storeList(list, collection, true)` kept the rejected entities in a `HashSet`, so an entity that equals a rejected one lost its post store call; it is an identity set now. Not changed: `storeList(list, collection, false)` fires after all writes, so when it throws no entity gets a post store call, also the ones written before the failure. Tests: `DirectStoreListListenerTest` (InMemoryDriver and MongoDB).
+
 #### Buffered writer: `@Version` entities are written directly, the single store sets the auto values, the cache is cleared after an immediate write (MOR-184)
 Three places where `BufferedMorphiumWriterImpl` still differed from the direct writer (`BufferedVersionAndAutoValuesTest`, on the InMemoryDriver and on MongoDB):
 
