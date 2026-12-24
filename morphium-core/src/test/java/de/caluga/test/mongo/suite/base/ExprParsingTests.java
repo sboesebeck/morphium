@@ -11,11 +11,38 @@ import org.slf4j.LoggerFactory;
 import java.lang.reflect.Method;
 import java.lang.reflect.Modifier;
 import java.util.*;
+import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 @Tag("core")
 public class ExprParsingTests {
     private final Logger log = LoggerFactory.getLogger(ExprParsingTests.class);
+
+    /**
+     * avg, max, min, sum, stdDevPop and stdDevSamp have a builder for one operand and a varargs builder. Only the first walks into an array, which is what mongod
+     * does for ONE operand, written {@code {$max: "$arr"}} or {@code {$max: ["$arr"]}} (checked against mongod 9.0.4). The parser took whichever of the two
+     * {@code getDeclaredMethods()} listed first, an order that changes from one JVM to the next: on a PoppyDB server {@code {$max: "$arr"}} answered the array.
+     */
+    @Test
+    public void oneOperandWalksIntoAnArrayWhateverTheOrderOfTheReflectedMethods() {
+        Map<String, Object> context = UtilsMap.of("arr", (Object) Arrays.asList(2, 4, 9));
+
+        for (Object operand : new Object[] {"$arr", List.of("$arr")}) {
+            String how = " of " + operand;
+            assertEquals(9, Expr.parse(UtilsMap.of("$max", operand)).evaluate(context), "$max" + how);
+            assertEquals(2, Expr.parse(UtilsMap.of("$min", operand)).evaluate(context), "$min" + how);
+            assertEquals(15.0, ((Number) Expr.parse(UtilsMap.of("$sum", operand)).evaluate(context)).doubleValue(), "$sum" + how);
+            assertEquals(5.0, ((Number) Expr.parse(UtilsMap.of("$avg", operand)).evaluate(context)).doubleValue(), "$avg" + how);
+            assertEquals(Math.sqrt(26.0 / 3), ((Number) Expr.parse(UtilsMap.of("$stdDevPop", operand)).evaluate(context)).doubleValue(), 1e-9, "$stdDevPop" + how);
+            assertEquals(Math.sqrt(13.0), ((Number) Expr.parse(UtilsMap.of("$stdDevSamp", operand)).evaluate(context)).doubleValue(), 1e-9, "$stdDevSamp" + how);
+        }
+
+        // several operands: an array is one value and is not walked into
+        assertEquals(Arrays.asList(2, 4, 9), Expr.parse(UtilsMap.of("$max", (Object) Arrays.asList("$arr", 1))).evaluate(context), "$max of two operands");
+        // an operator that only has the varargs builder still takes one operand
+        assertEquals("x", Expr.parse(UtilsMap.of("$concat", (Object) "x")).evaluate(context), "$concat of one operand");
+        assertEquals("x", Expr.parse(UtilsMap.of("$concat", (Object) List.of("x"))).evaluate(context), "$concat of a list of one operand");
+    }
 
     @Test
     public void parseMod() {
