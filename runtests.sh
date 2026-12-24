@@ -777,6 +777,16 @@ if [[ ! "$includeTags" == *"benchmark"* ]]; then
 	fi
 fi
 
+# 'compat' tagged tests are the recorders of scripts/compat/version-differential.sh (MOR-135): they
+# only run from that script. Same mechanism as 'manual' and 'benchmark' above.
+if [[ ! "$includeTags" == *"compat"* ]]; then
+	if [ -z "$excludeTags" ]; then
+		excludeTags="compat"
+	elif [[ ! "$excludeTags" == *"compat"* ]]; then
+		excludeTags="$excludeTags,compat"
+	fi
+fi
+
 # Handle --rerunfailed option early to bypass interactive prompts
 if [ "$rerunfailed" -eq 1 ]; then
 	echo -e "${MG}Rerunning${CL} ${CN}failed tests...${CL}"
