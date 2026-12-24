@@ -4,7 +4,7 @@ As of 2026-10-15. Generated from `docs/tasks/ledger.yaml` with `python3 scripts/
 
 Sources: [reproduction](../research/reproduction-results.md), [jakarta-data](../research/jakarta-data-1.1.md), [other-clients](../research/other-clients.md)
 
-Status: open 41, blocked 2, done 122
+Status: open 48, blocked 2, done 122
 
 ## Overview
 
@@ -19,6 +19,8 @@ Status: open 41, blocked 2, done 122
 | MOR-160 | open | 2 | defect | Mappers: a cast to Long fails for an int32, wildcard element types, an ObjectId field cannot be stored | M |  |  |
 | MOR-161 | open | 2 | implementation | InMemoryDriver: a find by _id is a collection scan, and a one-sided range with sort and limit collects the whole index tail | M |  |  |
 | MOR-162 | open | 2 | verification | BsonEncoder: check the per-class cache of requireEncodable, the length of a MongoJSScript with scope, enum toString() against name() | S |  |  |
+| MOR-173 | open | 2 | defect | A Short in a List or in a Map<String, Object> is stored as {value: 7}, and the form 6.x wrote is refused on read | M |  |  |
+| MOR-175 | open | 2 | clarification | Decide the remaining UNREVIEWED rows of the version differential: created >= 2, and the pushed Instant that eq does not find | S |  |  |
 | MOR-015 | blocked | 3 | implementation | Option D: opt-in INHERIT mode for @Embedded translateCamelCase | L |  | MOR-001, MOR-014 |
 | MOR-020 | blocked | 3 | implementation | Jakarta Data 1.1: @Is, constraints, @First and attribute-only Restriction | L |  | MOR-019, MOR-023 |
 | MOR-103 | open | 3 | defect | Writer path: guard the numeric operators on an @Encrypted field | S |  |  |
@@ -53,6 +55,11 @@ Status: open 41, blocked 2, done 122
 | MOR-166 | open | 3 | defect | PoppyDB error answers: no codeName, and an uncoded engine failure from a compressing client is labelled as a decompression failure | S |  |  |
 | MOR-167 | open | 3 | defect | Expr.allElementsTrue treats its one array argument as a single boolean operand | S |  |  |
 | MOR-168 | open | 3 | defect | Expr.avg and Expr.sum with one operand answer another type than mongod | S |  |  |
+| MOR-169 | open | 3 | defect | JDQL: an integer literal beyond the range of a long is refused, also for a BigInteger field | S |  |  |
+| MOR-170 | open | 3 | defect | JDQL: a fraction literal without a suffix is not brought to the type of a Float field | S |  |  |
+| MOR-171 | open | 3 | defect | JDQL: an enum constant as a literal for a List<Enum> field is refused (bare) or finds nothing (qualified) | S |  |  |
+| MOR-172 | open | 3 | defect | Jakarta Data: a derived method that names a path into an embedded object or a map returns nothing, without an error | M |  |  |
+| MOR-174 | open | 3 | defect | JDQL: the boolean literal true is refused in IN, BETWEEN and LIKE | S |  |  |
 | MOR-001 | done | 1 | analysis | Decide the serialisation approach for update operator maps (options A to E) | S |  |  |
 | MOR-002 | done | 1 | defect | Option B: marshal every operator map in Query.findOneAndUpdate | M |  | MOR-001 |
 | MOR-003 | done | 1 | defect | findOneAndUpdate with a compound filter and upsert collides on _id (code 66) | S |  |  |
@@ -2893,4 +2900,96 @@ Acceptance:
 - $avg and $sum with one operand (a number, a string, an array of ints, an array of mixed numbers) answer the value and the BSON type mongod answers, in a test that runs against MongoDB and the InMemoryDriver
 
 Source: morphium-core/src/main/java/de/caluga/morphium/aggregation/Expr.java
+
+### MOR-169 JDQL: an integer literal beyond the range of a long is refused, also for a BigInteger field
+
+Status **open**, priority 3, type defect, effort S
+
+JdqlLiterals.number() parses an integer literal with Long.parseLong, so WHERE bi = 12345678901234567890 is refused with a NumberFormatException although the field is a BigInteger and Query.f() finds the value. Pinned by JakartaValueParityMatrixTest (case bi, jdql.literal.EQ) on both drivers.
+
+Acceptance:
+
+- An integer literal beyond the range of a long finds the document for a BigInteger field, and is refused with a message that names the literal for a field that cannot hold it
+- The line of this task in morphium-jakarta-data/src/test/resources/value-parity/known-gaps.tsv is removed
+
+Source: morphium-jakarta-data/src/main/java/de/caluga/morphium/data/JdqlMethodBridge.java, morphium-jakarta-data/src/test/java/de/caluga/morphium/data/JakartaValueParityMatrixTest.java
+
+### MOR-170 JDQL: a fraction literal without a suffix is not brought to the type of a Float field
+
+Status **open**, priority 3, type defect, effort S
+
+A fraction literal without a suffix becomes a Double; JdqlMethodBridge.resolveValue coerces a literal only for enum and char fields. WHERE fl = 0.1 on a Float field finds nothing, WHERE fl = 0.1f finds the document, and so does Query.f(). Pinned by JakartaValueParityMatrixTest (case fl, jdql.literal.EQ) on both drivers.
+
+Acceptance:
+
+- WHERE fl = 0.1 finds the document whose Float field holds 0.1f, on MongoDB and on the InMemoryDriver
+- The line of this task in known-gaps.tsv of the Jakarta matrix is removed
+
+Source: morphium-jakarta-data/src/main/java/de/caluga/morphium/data/JdqlMethodBridge.java
+
+### MOR-171 JDQL: an enum constant as a literal for a List<Enum> field is refused (bare) or finds nothing (qualified)
+
+Status **open**, priority 3, type defect, effort S
+
+JdqlMethodBridge.resolveValue and bareEnumConstant test fieldType.isEnum(); for a List<Enum> field the type is the list. The bare constant is refused with an IllegalArgumentException, the qualified constant finds nothing, only the quoted name finds the document. Why the qualified name finds nothing is not traced yet. Pinned by JakartaValueParityMatrixTest (case ens[elem]) on both drivers.
+
+Acceptance:
+
+- A bare and a qualified enum constant find the document for a List<Enum> field, as the quoted name does
+- The two lines of this task in known-gaps.tsv of the Jakarta matrix are removed
+
+Source: morphium-jakarta-data/src/main/java/de/caluga/morphium/data/JdqlMethodBridge.java
+
+### MOR-172 Jakarta Data: a derived method that names a path into an embedded object or a map returns nothing, without an error
+
+Status **open**, priority 3, type defect, effort M
+
+Seen in a throwaway probe while building the Jakarta matrix (MOR-136), not pinned by a test: findByCellAndEmb_Name, findByCellAndEmbName and findByCellAndPayload_U return 0 rows and raise nothing, where the JDQL path emb.name finds the document. A method name that cannot be resolved to a field should be refused, and the underscore form of the Jakarta Data specification should resolve.
+
+Acceptance:
+
+- A derived method with the underscore path of an @Embedded field finds the document, in a test on both drivers
+- A derived method whose property cannot be resolved is refused with a message that names the property
+
+Source: morphium-jakarta-data/src/main/java/de/caluga/morphium/data/QueryMethodBridge.java
+
+### MOR-173 A Short in a List or in a Map<String, Object> is stored as {value: 7}, and the form 6.x wrote is refused on read
+
+Status **open**, priority 2, type defect, effort M
+
+Found by the version differential (MOR-135) against v6.3.17 on mongod. MOR-084 made a Short field an int32, but not an element: store() of a List<Short> writes [{value: 7}] and of a Short in a Map<String, Object> writes {sh: {value: 7}}; 6.3.17 wrote the _b64data blob of Java serialization for both. (1) The candidate refuses a document 6.3.17 wrote with an IllegalArgumentException for both shapes; 6.3.17 read them. (2) The candidate reads its own List<Short> back, but its own Short in a Map<String, Object> comes back as Map{value=7}. The migration guide (item 8) speaks of fields only. Rows data-read-typed, data-stored and data-own-typed of store.shorts[elem] and store.payload.sh in scripts/compat/accepted-differences.tsv are UNREVIEWED because of this.
+
+Acceptance:
+
+- A Short (and a Byte, if it behaves the same: check) as a list element and as a map value is stored as an int32 and read back as what was stored
+- A document of 6.x with the _b64data blob in a list or a map is read, or the migration guide says how to convert it and the read refusal names the field
+- The UNREVIEWED rows of store.shorts[elem] and store.payload.sh in accepted-differences.tsv have a reason or are gone
+
+Source: morphium-core/src/main/java/de/caluga/morphium/ObjectMapperImpl.java, morphium-core/src/test/java/de/caluga/test/compat/VersionDifferentialDataTest.java, scripts/compat/accepted-differences.tsv
+
+### MOR-174 JDQL: the boolean literal true is refused in IN, BETWEEN and LIKE
+
+Status **open**, priority 3, type defect, effort S
+
+Found by the version differential (MOR-135). WHERE active IN (true) is refused on develop with "the operand true is neither a parameter nor a literal", although the migration guide names true as a literal and active = true works. Against the parent of cd9773918 (MOR-119) the same text is accepted, so MOR-119 is the likely cause; not investigated further. BETWEEN true AND true and LIKE true are refused the same way; 6.3.17 accepted them (12 UNREVIEWED rows in scripts/compat/accepted-differences.tsv). For LIKE a refusal may be the right answer, with another message.
+
+Acceptance:
+
+- active IN (true), NOT IN (true) and BETWEEN false AND true answer what the same query with parameters answers
+- LIKE with a boolean literal is either answered or refused with a message that says why; the rows in accepted-differences.tsv have a reason
+
+Source: morphium-jakarta-data/src/main/java/de/caluga/morphium/data/JdqlMethodBridge.java, scripts/compat/accepted-differences.tsv
+
+### MOR-175 Decide the remaining UNREVIEWED rows of the version differential: created >= 2, and the pushed Instant that eq does not find
+
+Status **open**, priority 2, type clarification, effort S
+
+Two differences against v6.3.17 in scripts/compat/accepted-differences.tsv have no proven reason. (1) JDQL WHERE created >= 2 (a date field against a number) returned every row on the InMemoryDriver of 6.3.17 and returns none now; this is probably MOR-127 (mongod compares within a type) and then right, but nobody has proven it. (2) findOneAndUpdate with $push of an Instant onto an empty list: 6.3.17 stored the element without class_name, the candidate stores it with class_name, and eq with the Instant finds the element in the old form but not in the form the candidate writes itself. The second one looks like a regression in what a query finds and belongs next to MOR-125.
+
+Acceptance:
+
+- Each of the rows has a reason with a commit or a ledger task in accepted-differences.tsv, or a defect task of its own
+- scripts/compat/version-differential.sh v6.3.17 --mongo reports no UNREVIEWED row that is not named in an open ledger task
+
+Source: scripts/compat/accepted-differences.tsv, scripts/compat/version-differential.sh
 

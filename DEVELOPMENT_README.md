@@ -111,6 +111,37 @@ What CI does **not** run against MongoDB: everything else. The main `mvn verify`
 level, because `MultiDriverTestBase` switches drivers as soon as it sees `MONGODB_URI` or `MORPHIUM_URI`). There is no replica set, so `AtomicUpdateTransactionTest` and every test
 that needs transactions or a failover stay skipped, and the SingleMongoConnectDriver is not used. The full matrix of drivers and topologies runs on the test runner, not in CI.
 
+### The version differential
+
+`scripts/compat/version-differential.sh` answers, for the tag of the previous release and a candidate checkout: which inputs were accepted before and are refused now, which were
+refused and are accepted, which are accepted by both with another result, and what differs in the data the two versions write and read. It is run by hand before a release and
+for a pull request that tightens input checking. It is not part of `runtests.sh`, of the test runner or of CI.
+
+```bash
+scripts/compat/version-differential.sh v6.3.17                            # JDQL part only (InMemoryDriver)
+scripts/compat/version-differential.sh v6.3.17 --mongo 127.0.0.1:27017    # plus the data part on a real MongoDB
+scripts/compat/version-differential.sh v6.3.17 --candidate ../other-checkout --keep
+```
+
+- It checks the tag out into a git worktree (`$COMPAT_TMP`, default `/tmp`, `morphium-compat-<tag>`), copies the two recorder classes into it and runs them on both sides with
+  `mvn -o -pl ... test`, each side built by its own reactor. Nothing is installed and no artefact of this project is taken from `~/.m2`. One Maven runs at a time; a full run
+  takes about two minutes. The worktree and the two databases (`$COMPAT_DB_PREFIX`, default `compat`, `_old_<pid>` and `_new_<pid>`) are removed at the end unless `--keep` is given.
+- **Do not run it while the test runner starts a run:** the test runner kills every surefire process of the user, and the tool then reports "run incomplete".
+- The recorders are `VersionDifferentialJdqlTest` (morphium-jakarta-data: operand shape x field type x operator, about 840 JDQL texts against five documents) and
+  `VersionDifferentialDataTest` (morphium-core: one document per value type and way of writing). They assert nothing, they write what the version answers. They are tagged `compat`,
+  which the pom and `runtests.sh` exclude, and skip themselves without `-Dcompat.out`. **They are compiled against the previous release too:** use only API that both versions have.
+- The classes of the report. JDQL: *accepted before and refused now* (in two groups: returned rows before, returned nothing before), *refused before and accepted now*, *accepted by
+  both with a different result*, *identical*. A text is refused when it throws; which exception is printed and not compared. Data: (a) the documents of the tag read by the tag and
+  by the candidate, (b) the stored form the tag wrote and the candidate writes, (c) the candidate on the documents of the tag and on its own.
+- `scripts/compat/accepted-differences.tsv` holds the differences that are known, each with the reason that makes it intended (a ledger task with its commit, a CHANGELOG entry,
+  an item of the migration guide). A difference without a line makes the tool exit with 1 and is written to `not-accepted.tsv` in the output directory, ready to be reviewed and
+  added. `UNREVIEWED` as the reason means that nobody has decided yet; the report lists these lines every time. Do not write a reason to get exit 0. Exit 2 means that a run
+  did not finish (Maven failed, an artefact is missing offline, a recorder was skipped): that is not a difference.
+- **The rule: a pull request that makes the parser, the mapper or a driver refuse an input shows the list "accepted before and refused now" of this tool in its description.**
+- What the generator does not produce is not checked: subqueries, functions, arithmetic, ORDER BY, SELECT clauses and aggregates, UPDATE and DELETE statements, paging, nested
+  properties and collection fields in JDQL; `@Embedded`, `@Reference`, polymorphic entities, `@Enumerated`, `Optional`, raw driver writes, the update builder and aggregation in
+  the data part. Derived queries (method names) are not generated at all.
+
 ### Developer Scripts
 
 The `./scripts` directory contains several helpful scripts for developers. These scripts are designed to be run from the root of the project.

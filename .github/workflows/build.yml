@@ -79,7 +79,7 @@ jobs:
             -Dtest='ValueParityMatrixTest,RawJavaTimeFollowsMapperTest,UpdateValueShapeParityTest,JavaTimeBsonDateOptInFormatTest,CustomMapperUpdateShapeTest,JavaTimeInUpdateDocumentTest,EnumStorageTest,ContainerElementLegacyFormTest,StoredFormEntryPointsTest,StoredFormRefusalsTest,MixedTypeSortParityTest'
           MORPHIUM_TEST_MONGO=localhost:27117 mvn -B -pl morphium-jakarta-data -am test \
             -Dmaven.javadoc.skip=true -Dsurefire.failIfNoSpecifiedTests=false \
-            -Dtest='AbstractMorphiumRepositoryOptimisticLockingTest,AtomicUpdateTest,DerivedUpdateTest,JdqlDeleteTest,JdqlOrdinalParametersQueryTest,JdqlUpdateTest,RawWriteJavaTimeRepositoryTest,QueryExecutorIdStringTest'
+            -Dtest='AbstractMorphiumRepositoryOptimisticLockingTest,AtomicUpdateTest,DerivedUpdateTest,JdqlDeleteTest,JdqlOrdinalParametersQueryTest,JdqlUpdateTest,RawWriteJavaTimeRepositoryTest,QueryExecutorIdStringTest,JakartaValueParityMatrixTest'
 
       - name: Upload test reports
         if: always()
