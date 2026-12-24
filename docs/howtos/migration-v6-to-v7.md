@@ -31,6 +31,8 @@ Come from 6.2 or older? Do [6.2 to 6.3](migration-v6_2-to-v6_3.md) first.
 | 19 | Regular expressions: a `Pattern` flag without a MongoDB option is refused; the InMemoryDriver refuses the `$options` mongod refuses | a `Pattern` with `LITERAL`, `CANON_EQ` or `UNICODE_CHARACTER_CLASS` in a query or a document; tests on the InMemoryDriver with `$options: "I"` or another unknown letter | `Pattern.quote(...)` instead of `LITERAL`; lower-case option letters |
 | 20 | The InMemoryDriver stores what a wire driver reads back: a raw enum is a `String`, a `Set` a `List`, a `Float` a `Double`, an `ObjectId` a `MorphiumId`; values the wire encoder refuses are refused | tests on the InMemoryDriver hand raw maps to driver commands, `rawQuery` or raw aggregation stages and assert the Java type they read back, or rely on an unencodable value being accepted | expect what MongoDB stores; `driverSettings.inMemoryStoresEncodedForm=false` (deprecated, 7.x only) buys time |
 | 21 | The buffered store of an existing entity writes what `store()` writes; before, it stored an `@Encrypted` String in plaintext, a null as `{}`, a reference as the whole document, a `List<MorphiumId>` as `{"morphium id": ...}` documents, and lost writes with a `Map`, a list of Strings, a `Date` or an enum. An entity with `@Version` is written directly instead of buffered, and the single buffered store sets the auto values | an entity has `@WriteBuffer` and is stored again after it has an id, or you call `storeBuffered()`; an entity has `@WriteBuffer` and `@Version` | look for the old forms in those collections and store the documents again; set the version of documents with `version` 0, null or missing to 1 and check the ordering limit |
+| 22 | The post store listeners of `store()` and `store(List)` are called once per entity, with the entity and the real `isNew`, and before `onOperationSucceeded` | a `MorphiumStorageListener.postStore` or a `@PostStore` method reacts to the store of an entity that already exists, counts calls, checks `isNew` or the type of its argument; a callback relies on running before the listeners | remove the workarounds (a filter for `Map` arguments, a guard against the second call); read `isNew == false` as "updated" |
+| 23 | `storeList(list, collection)`, `saveList(list, collection)` and `store(list, collection)` throw what the writer throws; the classes of a mixed list are written in list order and not after a failure | you store lists into a named collection without a callback and never saw an exception there (6.x logged "AWrite failed" and returned) | catch `VersionMismatchException` and `MorphiumDriverException` there as around a single `store()`; do not rely on the rest of a mixed list being written |
 
 ## 1. A rejected write raises
 
@@ -771,6 +773,62 @@ the cache as it was, and a cached query kept answering the old entity.
 
 **Still different from the direct writer:** the buffered `set` and `updateUsingFields` do not set `@LastChange`.
 
+## 22. Post store listeners of `store()` and `store(List)`
+
+In 6.x the direct writer called the post store listeners of `store(List)` from three places (MOR-188). The single `store()` is a list of one, so this is every
+`store()` of an entity that is not buffered, and on the InMemoryDriver every `store()`.
+
+**What a listener saw in 6.x** for an entity that already existed (`MorphiumStorageListener.postStore(morphium, o, isNew)` and the `@PostStore` method):
+
+| entity | 6.x | 7 |
+|---|---|---|
+| new | one call, the entity, `isNew == true` | the same |
+| existing, without `@Version` | a call with the serialized document (a `Map`) and `isNew == true`, then a call with the entity and `isNew == true` | one call, the entity, `isNew == false` |
+| existing, with `@Version` | a call with the entity and `isNew == false`, then a second one with `isNew == true`; `@PostStore` ran twice | one call, the entity, `isNew == false` |
+
+A listener that is typed to an entity class and overrides `postStore(Morphium, MyEntity, boolean)` could not take the `Map`: the call failed with a
+`ClassCastException`, for the store of an existing entity of any class, and the caller of `store()` got that exception after the document was written.
+
+In 7 an entity gets one call, when its write succeeded: a versioned update right after its update, the existing entities of a class after each update
+command that was not rejected, the new entities of a class after their insert was not rejected. A class with more existing entities than `cursorBatchSize` is written
+in several update commands with one reply each: the entities of an accepted command keep their call when a later one is rejected. The insert of a class is one
+command. An entity whose write failed or was not reached gets none. The reply of a rejected command is not read per document: no entity of that command gets a
+call, although the documents before the rejected one may be applied.
+
+**The callback** of `store(list, callback)`: `onOperationSucceeded` is called once, after all writes and all post store calls. In 6.x the callback ran
+between the calls of the table above: a new entity got its call after the callback; an existing entity without `@Version` got the `Map` call before the callback and
+the call with the entity after it; a versioned update got the call with `isNew == false` before and the one with `isNew == true` after it. A listener that throws
+now leads to `onOperationError` alone; in 6.x one that threw in a call after the callback led to `onOperationSucceeded` followed by `onOperationError`.
+
+**`insert(List)`** on the direct writer: two instances that are equal by `equals`/`hashCode` are two entries of the map the listeners get
+(`preStore(morphium, Map)`, `postStore(morphium, Map)`), in list order. In 6.x they were one entry, and the second instance got no call.
+
+**Do:** remove code that skipped `Map` arguments or the second call. A listener that took `isNew == true` in `postStore` for "inserted" now sees `false` for an
+update; one that counted calls sees half of them for updates.
+
+## 23. List stores into a named collection throw
+
+In 6.x `saveList(list, collection, callback)` caught whatever the writer threw, logged it (`AWrite failed for ...`) and returned (MOR-190). Without a callback
+nobody was told: a stale `@Version`, a unique index violation on an update (item 1) or a listener that threw ended in a normal return, and the list was not
+stored or stored in part.
+
+**Affected:** the calls without a callback that end in that method:
+
+- `storeList(list, collection)`, `saveList(list, collection)`, and both with a `null` callback;
+- `store(o, collection)` when `o` is a `List` or another `Collection`, and `store(o, collection, null)`, `save(o, collection, null)` for such an `o`.
+
+Not affected, they threw in 6.3 already: `store(list)`, `storeList(list)`, `saveList(list)`, `saveList(list, callback)`, `storeList(list, collection,
+continueOnError)`, and `store(list, collection, callback)` with a `List` and a callback of its element type (the compiler binds it to another method).
+
+**In 7** the exception of the writer reaches the caller unchanged, with the type a single `store()` throws: `VersionMismatchException`,
+`MorphiumDriverException`, or what a post store listener throws (item 22). A list with entities of several classes is written class by class, in the order in
+which the classes first occur in the list (6.x: the order of a `HashMap`); when a class fails, the classes after it are **not** written, where 6.x went on
+with them. With a callback nothing changes: `onOperationError` once, no exception. A class with `@WriteBuffer` and `@Version` throws as well (item 21); a
+buffered class without `@Version` is queued as before.
+
+**Do:** handle the exception at these calls as around a single `store()`. Where the old behaviour was wanted (store what can be stored), use
+`storeList(list, collection, true)` and read the returned `FailedStore` list.
+
 ## What does not change
 
 - The storage format, apart from what the update paths write for `java.time` and `BigDecimal` (items 5, 9): enums by **name** (ordinal only as opt-in: `@Enumerated(ORDINAL)` or `enum-type`), `_id`, `class_name`, the names of the stored fields.
@@ -800,4 +858,7 @@ the cache as it was, and a cached query kept answering the old entity.
 12. Run the tests on the InMemoryDriver and correct the ones that assert the Java type of a raw value or relied on an unencodable value (item 20).
 13. For every entity with `@WriteBuffer` (and every `storeBuffered()` call): look for the old forms in its collection and store those documents again (item 21).
     Search for classes with `@WriteBuffer` and `@Version`: their stores are direct now, and their documents of 6.x have `version` 0, null or no version field; set it to 1 with `{version: {$in: [0, null]}}` (item 21).
-14. Run the tests on the InMemoryDriver **and** on a real MongoDB; the first run will show the rejected writes and the queries that could not be sent, which were silent before.
+14. Search for `postStore(` in your `MorphiumStorageListener` implementations and for `@PostStore`: an update is one call with the entity and `isNew == false` now
+    (item 22).
+15. Search for `storeList(`, `saveList(` and `store(` with a list and a collection name and no callback: they throw now (item 23).
+16. Run the tests on the InMemoryDriver **and** on a real MongoDB; the first run will show the rejected writes and the queries that could not be sent, which were silent before.

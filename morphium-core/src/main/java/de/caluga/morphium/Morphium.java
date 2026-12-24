@@ -3094,9 +3094,24 @@ public class Morphium extends MorphiumBase implements AutoCloseable {
     }
 
 
+    /**
+     * Stores all elements of the list into the given collection. The elements are grouped by class and handed to the
+     * writer of their class; the classes are written one after the other, in the order of their first occurrence in
+     * the list.
+     * <p>
+     * Without a callback, what the writer throws ({@link VersionMismatchException}, the
+     * {@link MorphiumDriverException} of a rejected write, what a listener throws) reaches the caller unchanged, as
+     * on the store of a single entity, and the classes after the failing one are not written (MOR-190). With a
+     * callback the error is reported to {@code onOperationError} and nothing is thrown.
+     *
+     * @param lst        the entities to store
+     * @param collection the collection to store into ({@code null}: the collection of each class)
+     * @param callback   optional callback ({@code null}: the direct writer writes in the calling thread)
+     */
     public <T> void saveList(List<T> lst, String collection, AsyncOperationCallback<T> callback) {
-        Map < Class<?>, MorphiumWriter> writers = new HashMap<>();
-        Map < Class<?>, List<Object >> values = new HashMap<>();
+        // insertion order: the classes are written in the order of their first occurrence in the list
+        Map < Class<?>, MorphiumWriter> writers = new LinkedHashMap<>();
+        Map < Class<?>, List<Object >> values = new LinkedHashMap<>();
 
         for (Object o : lst) {
             writers.putIfAbsent(o.getClass(), getWriterForClass(o.getClass()));
@@ -3106,12 +3121,14 @@ public class Morphium extends MorphiumBase implements AutoCloseable {
         for (@SuppressWarnings("rawtypes") Class cls : writers.keySet()) {
             try {
                 writers.get(cls).store((List<T>) values.get(cls), collection, callback);
-            } catch (Exception e) {
-                log.error("AWrite failed for " + cls.getName() + " lst of size " + values.get(cls).size(), e);
-
-                if (callback != null) {
-                    callback.onOperationError(AsyncOperationType.WRITE, null, 0, e.getMessage(), e, null, cls);
+            } catch (RuntimeException e) {
+                if (callback == null) {
+                    // MOR-190: nobody else is told about the failure
+                    throw e;
                 }
+
+                log.error("AWrite failed for " + cls.getName() + " lst of size " + values.get(cls).size(), e);
+                callback.onOperationError(AsyncOperationType.WRITE, null, 0, e.getMessage(), e, null, cls);
             }
         }
     }
