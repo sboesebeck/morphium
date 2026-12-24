@@ -3302,7 +3302,7 @@ tasks:
 - id: MOR-185
   title: 'Buffered writer: isNew is decided on the default collection, and store(List) collapses equal entities'
   type: defect
-  status: open
+  status: done
   priority: 2
   effort: S
   description: 'Seen while implementing and reviewing MOR-177. (1) The buffered store(T, collection, callback) decides isNew for an id that is not a MorphiumId with a count on the default collection of the class, not on the collection argument: a store into another collection is always taken as new, and a second store of the same entity there is an insert with a duplicate key. (2) store(List) only checks id == null, so the listeners get another isNew for the same entity depending on the method. (3) store(List) keeps its entities in a HashMap<Object, Boolean>: two entities that are equal collapse into one write and the order of the list is lost.'
@@ -3310,6 +3310,9 @@ tasks:
   - 'A test stores an entity with a String id twice into a collection that is not the default one through the buffered writer and the second store updates; red before the change'
   - 'store(T) and store(List) of the buffered writer report the same isNew to the listeners for the same entity, and it matches the direct writer'
   - 'A list with two entities that are equal but not the same instance is stored as two writes in list order'
+  evidence: 'Full run on 6513c03a6: InMem 490/490, MongoDB RS 366/366, MongoDB single 366/366, PoppyDB RS 362/362, PoppyDB single 362/362, extensions 139/139, 0 flaky, 0 broken. BufferedIsNewAndListIdentityTest 8/8 on the InMemoryDriver and on mongod; before the fix 6 of 8 red on both.'
+  commits:
+  - 7d047e69b
   source:
   - morphium-core/src/main/java/de/caluga/morphium/writer/BufferedMorphiumWriterImpl.java
 - id: MOR-186

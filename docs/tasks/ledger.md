@@ -4,7 +4,7 @@ As of 2026-10-15. Generated from `docs/tasks/ledger.yaml` with `python3 scripts/
 
 Sources: [reproduction](../research/reproduction-results.md), [jakarta-data](../research/jakarta-data-1.1.md), [other-clients](../research/other-clients.md)
 
-Status: open 54, blocked 2, done 129
+Status: open 53, blocked 2, done 130
 
 ## Overview
 
@@ -21,7 +21,6 @@ Status: open 54, blocked 2, done 129
 | MOR-181 | open | 2 | defect | PoppyDB RS: a secondary that loses the resume window replays the bulk load so slowly that writes with w:all time out | M |  |  |
 | MOR-182 | open | 2 | defect | AggregationCountTest is flaky on the MongoDB replica set: the aggregation sees 489 of 1000 documents right after the insert returned | M |  |  |
 | MOR-184 | open | 2 | defect | Buffered writer: @Version is written as a plain field and store(T) sets no auto values | M |  |  |
-| MOR-185 | open | 2 | defect | Buffered writer: isNew is decided on the default collection, and store(List) collapses equal entities | S |  |  |
 | MOR-188 | open | 2 | defect | Direct writer: store(List) calls the post store listeners with isNew true for every entity and twice for updated ones | M |  |  |
 | MOR-015 | blocked | 3 | implementation | Option D: opt-in INHERIT mode for @Embedded translateCamelCase | L |  | MOR-001, MOR-014 |
 | MOR-020 | blocked | 3 | implementation | Jakarta Data 1.1: @Is, constraints, @First and attribute-only Restriction | L |  | MOR-019, MOR-023 |
@@ -156,6 +155,7 @@ Status: open 54, blocked 2, done 129
 | MOR-176 | done | 2 | defect | IdCacheTest is flaky: the buffered writer clears the cache after the test has cached its query | S |  |  |
 | MOR-177 | done | 2 | defect | Buffered store() of an existing entity maps the fields by hand instead of through the object mapper | M |  |  |
 | MOR-179 | done | 2 | defect | InMemoryDriver: $pull with an operator condition removes nothing from a list of wrapped elements | S |  |  |
+| MOR-185 | done | 2 | defect | Buffered writer: isNew is decided on the default collection, and store(List) collapses equal entities | S |  |  |
 | MOR-011 | done | 3 | implementation | Typed lease / try-acquire primitive | M |  | MOR-010 |
 | MOR-012 | done | 3 | implementation | Builder accepts type-safe field references | M |  | MOR-006 |
 | MOR-013 | done | 3 | implementation | findOneAndUpdate(Map) accepts a plain field map (auto $set) | S |  | MOR-002 |
@@ -3154,9 +3154,11 @@ Source: morphium-core/src/main/java/de/caluga/morphium/writer/BufferedMorphiumWr
 
 ### MOR-185 Buffered writer: isNew is decided on the default collection, and store(List) collapses equal entities
 
-Status **open**, priority 2, type defect, effort S
+Status **done**, priority 2, type defect, effort S
 
 Seen while implementing and reviewing MOR-177. (1) The buffered store(T, collection, callback) decides isNew for an id that is not a MorphiumId with a count on the default collection of the class, not on the collection argument: a store into another collection is always taken as new, and a second store of the same entity there is an insert with a duplicate key. (2) store(List) only checks id == null, so the listeners get another isNew for the same entity depending on the method. (3) store(List) keeps its entities in a HashMap<Object, Boolean>: two entities that are equal collapse into one write and the order of the list is lost.
+
+Evidence: Full run on 6513c03a6: InMem 490/490, MongoDB RS 366/366, MongoDB single 366/366, PoppyDB RS 362/362, PoppyDB single 362/362, extensions 139/139, 0 flaky, 0 broken. BufferedIsNewAndListIdentityTest 8/8 on the InMemoryDriver and on mongod; before the fix 6 of 8 red on both.
 
 Acceptance:
 
@@ -3165,6 +3167,8 @@ Acceptance:
 - A list with two entities that are equal but not the same instance is stored as two writes in list order
 
 Source: morphium-core/src/main/java/de/caluga/morphium/writer/BufferedMorphiumWriterImpl.java
+
+Commits: 7d047e69b
 
 ### MOR-186 Reading a document with a wrong stored form fails without naming the field
 
