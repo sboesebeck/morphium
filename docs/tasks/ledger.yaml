@@ -3341,3 +3341,17 @@ tasks:
   source:
   - morphium-core/src/test/java/de/caluga/test/mongo/suite/base/StoredFormEntryPointsTest.java
   - .github/workflows/build.yml
+- id: MOR-188
+  title: 'Direct writer: store(List) calls the post store listeners with isNew true for every entity and twice for updated ones'
+  type: defect
+  status: open
+  priority: 2
+  effort: M
+  description: 'Read from the code during the review of MOR-185, not yet shown by a test. MorphiumWriterImpl.store(List) fires firePostStore(entity, false) for an entity it updated on the versioned path, then firePostStore(record, true) for the entities of each collection after the insert bulk, and at the end firePostStore(record, true) again for the whole list. A listener would then see isNew true for an update and more than one post store call per entity, while firePreStore got the real isNew. The first step is a test that records the listener calls of store(List) on the direct writer for new, existing and versioned entities; the buffered writer (MOR-185) and the single store are the reference.'
+  acceptance:
+  - 'A test records the pre and post store calls of the direct store(List) for new, existing and versioned entities and shows what happens today'
+  - 'Every entity of the list gets one post store call, with the isNew the pre store call had'
+  - 'An entity whose write failed gets no post store call'
+  source:
+  - morphium-core/src/main/java/de/caluga/morphium/writer/MorphiumWriterImpl.java
+  - morphium-core/src/test/java/de/caluga/test/mongo/suite/base/BufferedIsNewAndListIdentityTest.java

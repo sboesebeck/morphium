@@ -4,7 +4,7 @@ As of 2026-10-15. Generated from `docs/tasks/ledger.yaml` with `python3 scripts/
 
 Sources: [reproduction](../research/reproduction-results.md), [jakarta-data](../research/jakarta-data-1.1.md), [other-clients](../research/other-clients.md)
 
-Status: open 53, blocked 2, done 129
+Status: open 54, blocked 2, done 129
 
 ## Overview
 
@@ -22,6 +22,7 @@ Status: open 53, blocked 2, done 129
 | MOR-182 | open | 2 | defect | AggregationCountTest is flaky on the MongoDB replica set: the aggregation sees 489 of 1000 documents right after the insert returned | M |  |  |
 | MOR-184 | open | 2 | defect | Buffered writer: @Version is written as a plain field and store(T) sets no auto values | M |  |  |
 | MOR-185 | open | 2 | defect | Buffered writer: isNew is decided on the default collection, and store(List) collapses equal entities | S |  |  |
+| MOR-188 | open | 2 | defect | Direct writer: store(List) calls the post store listeners with isNew true for every entity and twice for updated ones | M |  |  |
 | MOR-015 | blocked | 3 | implementation | Option D: opt-in INHERIT mode for @Embedded translateCamelCase | L |  | MOR-001, MOR-014 |
 | MOR-020 | blocked | 3 | implementation | Jakarta Data 1.1: @Is, constraints, @First and attribute-only Restriction | L |  | MOR-019, MOR-023 |
 | MOR-103 | open | 3 | defect | Writer path: guard the numeric operators on an @Encrypted field | S |  |  |
@@ -3194,4 +3195,18 @@ Acceptance:
 Source: morphium-core/src/test/java/de/caluga/test/mongo/suite/base/StoredFormEntryPointsTest.java, .github/workflows/build.yml
 
 Commits: 6052bec40
+
+### MOR-188 Direct writer: store(List) calls the post store listeners with isNew true for every entity and twice for updated ones
+
+Status **open**, priority 2, type defect, effort M
+
+Read from the code during the review of MOR-185, not yet shown by a test. MorphiumWriterImpl.store(List) fires firePostStore(entity, false) for an entity it updated on the versioned path, then firePostStore(record, true) for the entities of each collection after the insert bulk, and at the end firePostStore(record, true) again for the whole list. A listener would then see isNew true for an update and more than one post store call per entity, while firePreStore got the real isNew. The first step is a test that records the listener calls of store(List) on the direct writer for new, existing and versioned entities; the buffered writer (MOR-185) and the single store are the reference.
+
+Acceptance:
+
+- A test records the pre and post store calls of the direct store(List) for new, existing and versioned entities and shows what happens today
+- Every entity of the list gets one post store call, with the isNew the pre store call had
+- An entity whose write failed gets no post store call
+
+Source: morphium-core/src/main/java/de/caluga/morphium/writer/MorphiumWriterImpl.java, morphium-core/src/test/java/de/caluga/test/mongo/suite/base/BufferedIsNewAndListIdentityTest.java
 
