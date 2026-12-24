@@ -680,7 +680,7 @@ Up to 6.x the buffered writer inserted a new entity through the object mapper, b
 (MOR-177). In 7 it sends what the direct writer sends: `{$set: <the serialized entity>}` on the `_id`, with upsert. Nothing changes in the API.
 
 **Affected:** `store()` of an entity with `@WriteBuffer` that already has an id, on a wire driver (the InMemoryDriver always used the direct writer for `store()`), and
-`storeBuffered()` on every driver. The first store of an entity without an id was an insert through the mapper and is not affected.
+`storeBuffered()` on every driver. The first store of an entity without an id was an insert through the mapper and is not affected. Storing an entity with a preset id that is not a `MorphiumId` into a collection other than its default collection no longer inserts on the second store and fails with a duplicate key (MOR-185).
 
 **Writes that were lost.** If the entity had a `Map`, a `List<String>`, a `Set<Integer>`, a list of enums, a `String[]`, an `int[]`, a `Date` or an enum that was not null, the
 update raised `IllegalArgumentException: Object is no entity: ...` inside the flush. 6.x logged it (`could not write`) and sent the update with the fields the loop had reached

@@ -184,7 +184,7 @@ public class BufferedStoreExistingEntityTest extends MultiDriverTestBase {
         public String secret;
     }
 
-    /** the default collection is the one the buffered side writes to: the buffered writer decides "new or not" for a String id with a count on the default collection */
+    /** a String id: the buffered writer decides "new or not" by the id alone, as for every id type (MOR-185) */
     @Entity(collectionName = "mor177_string_id")
     @NoCache
     @WriteBuffer(size = 1000, timeout = 600000)
@@ -910,7 +910,7 @@ public class BufferedStoreExistingEntityTest extends MultiDriverTestBase {
 
     @ParameterizedTest
     @MethodSource("getMorphiumInstances")
-    public void theListenersOfASingleStoreAreCalledOnceWithTheIsNewTheyAlwaysGot(Morphium m) throws Exception {
+    public void theListenersOfASingleStoreAreCalledOnceWithTheIsNewTheyGet(Morphium m) throws Exception {
         try (m) {
             prepare(m);
             StoreCounter counter = new StoreCounter();
@@ -931,14 +931,14 @@ public class BufferedStoreExistingEntityTest extends MultiDriverTestBase {
             assertNull(storeBuffered(m, withId, BUFFERED));
             assertEquals(List.of("pre isNew=false", "post isNew=false", "pre isNew=false", "post isNew=false"), counter.of(withId));
 
-            // another id type: new as long as the default collection has no such document
+            // another id type: a preset id is not new, whether the document is there or not (MOR-185)
             StringId s = new StringId();
             s.id = "listener";
             s.name = "string id";
             assertNull(storeBuffered(m, s, null));
-            assertEquals(List.of("pre isNew=true", "post isNew=true"), counter.of(s));
+            assertEquals(List.of("pre isNew=false", "post isNew=false"), counter.of(s));
             assertNull(storeBuffered(m, s, null));
-            assertEquals(List.of("pre isNew=true", "post isNew=true", "pre isNew=false", "post isNew=false"), counter.of(s));
+            assertEquals(List.of("pre isNew=false", "post isNew=false", "pre isNew=false", "post isNew=false"), counter.of(s));
         }
     }
 
