@@ -4,7 +4,7 @@ As of 2026-10-15. Generated from `docs/tasks/ledger.yaml` with `python3 scripts/
 
 Sources: [reproduction](../research/reproduction-results.md), [jakarta-data](../research/jakarta-data-1.1.md), [other-clients](../research/other-clients.md)
 
-Status: open 55, blocked 2, done 126
+Status: open 53, blocked 2, done 128
 
 ## Overview
 
@@ -18,8 +18,6 @@ Status: open 55, blocked 2, done 126
 | MOR-161 | open | 2 | implementation | InMemoryDriver: a find by _id is a collection scan, and a one-sided range with sort and limit collects the whole index tail | M |  |  |
 | MOR-162 | open | 2 | verification | BsonEncoder: check the per-class cache of requireEncodable, the length of a MongoJSScript with scope, enum toString() against name() | S |  |  |
 | MOR-175 | open | 2 | clarification | Decide the remaining UNREVIEWED rows of the version differential: created >= 2, and the pushed Instant that eq does not find | S |  |  |
-| MOR-177 | open | 2 | defect | Buffered store() of an existing entity maps the fields by hand instead of through the object mapper | M |  |  |
-| MOR-179 | open | 2 | defect | InMemoryDriver: $pull with an operator condition removes nothing from a list of wrapped elements | S |  |  |
 | MOR-181 | open | 2 | defect | PoppyDB RS: a secondary that loses the resume window replays the bulk load so slowly that writes with w:all time out | M |  |  |
 | MOR-182 | open | 2 | defect | AggregationCountTest is flaky on the MongoDB replica set: the aggregation sees 489 of 1000 documents right after the insert returned | M |  |  |
 | MOR-184 | open | 2 | defect | Buffered writer: @Version is written as a plain field and store(T) sets no auto values | M |  |  |
@@ -154,6 +152,8 @@ Status: open 55, blocked 2, done 126
 | MOR-151 | done | 2 | defect | InMemoryDriver: a sort over a sub-document and a number raises a ClassCastException | S |  |  |
 | MOR-173 | done | 2 | defect | A Short in a List or in a Map<String, Object> is stored as {value: 7}, and the form 6.x wrote is refused on read | M |  |  |
 | MOR-176 | done | 2 | defect | IdCacheTest is flaky: the buffered writer clears the cache after the test has cached its query | S |  |  |
+| MOR-177 | done | 2 | defect | Buffered store() of an existing entity maps the fields by hand instead of through the object mapper | M |  |  |
+| MOR-179 | done | 2 | defect | InMemoryDriver: $pull with an operator condition removes nothing from a list of wrapped elements | S |  |  |
 | MOR-011 | done | 3 | implementation | Typed lease / try-acquire primitive | M |  | MOR-010 |
 | MOR-012 | done | 3 | implementation | Builder accepts type-safe field references | M |  | MOR-006 |
 | MOR-013 | done | 3 | implementation | findOneAndUpdate(Map) accepts a plain field map (auto $set) | S |  | MOR-002 |
@@ -3036,9 +3036,11 @@ Commits: bf97c8e93
 
 ### MOR-177 Buffered store() of an existing entity maps the fields by hand instead of through the object mapper
 
-Status **open**, priority 2, type defect, effort M
+Status **done**, priority 2, type defect, effort M
 
 BufferedMorphiumWriterImpl.store(T, String, AsyncOperationCallback) builds the $set of an entity that is not new field by field (the loop over getFields and handleList), not with the object mapper. Seen while implementing and reviewing MOR-173: (1) a Map field ends in mapper.serialize(map) and raises IllegalArgumentException "Object is no entity: LinkedHashMap" on mongod; the write is retained as unresolved and never arrives (the same test passed on the InMemoryDriver, which bypasses the buffered writer). (2) handleList writes a MorphiumId element as {"morphium id": text} and every other element through serialize(), so a Short element is {value: n} here although MOR-173 made it a number everywhere else, and enum, java.time and custom-mapped elements follow none of the mapper rules. (3) A field of a type outside java.lang (a custom-mapped scalar, an embedded object) goes through serialize() as well. ShortCollectionsTest.theBufferedWriterWritesAnInt32 covers only the insert of a new entity.
+
+Evidence: Full run on c1d312eac: InMem 489/489, MongoDB RS 365/365, MongoDB single 365/365, PoppyDB RS 361/361, PoppyDB single 361/361, extensions 139/139, 0 flaky, 0 broken. BufferedStoreExistingEntityTest 12/12 on the InMemoryDriver and on mongod; before the fix 10 of 13 red on mongod and 8 of 13 on the InMemoryDriver.
 
 Acceptance:
 
@@ -3047,6 +3049,8 @@ Acceptance:
 - A test stores an existing @WriteBuffer entity with a Map field and with a List<Short> field against MongoDB and reads both back
 
 Source: morphium-core/src/main/java/de/caluga/morphium/writer/BufferedMorphiumWriterImpl.java, morphium-core/src/test/java/de/caluga/test/mongo/suite/base/ShortCollectionsTest.java
+
+Commits: 4cd1c42a0, cb660bde8
 
 ### MOR-178 @Encrypted: a Short field cannot be read back, a List<Short> comes back as raw JSON values
 
@@ -3063,15 +3067,19 @@ Source: morphium-core/src/main/java/de/caluga/morphium/ObjectMapperImpl.java
 
 ### MOR-179 InMemoryDriver: $pull with an operator condition removes nothing from a list of wrapped elements
 
-Status **open**, priority 2, type defect, effort S
+Status **done**, priority 2, type defect, effort S
 
 For a list whose elements are stored as the wrapper {value: scalar} (every scalar custom-mapped type in a container, MOR-125), the object mapper sends a $pull with an operator condition as {value: {$gte: n}}. mongod removes the matching elements, the InMemoryDriver removes nothing. Seen twice while implementing MOR-173 (on the base for Short, and with a replaced scalar Short mapper); the test there was changed to a pull by element, so nothing pins it yet.
+
+Evidence: Full run on c1d312eac: InMem 489/489, MongoDB RS 365/365, MongoDB single 365/365, PoppyDB RS 361/361, PoppyDB single 361/361, extensions 139/139, 0 flaky, 0 broken. PullConditionParityTest 15/15 on the InMemoryDriver and on mongod; before the fix 7 of 15 red on the InMemoryDriver.
 
 Acceptance:
 
 - $pull with {value: {$gte: n}} and with a condition over two keys of a sub-document removes the same elements on the InMemoryDriver as on mongod, in a test that runs on both
 
 Source: morphium-core/src/main/java/de/caluga/morphium/driver/inmem/InMemoryDriver.java, morphium-core/src/test/java/de/caluga/test/mongo/suite/base/ShortCollectionsTest.java
+
+Commits: db512629c
 
 ### MOR-180 JavaSerialization.read sets no array or size limits: a blob can declare a huge primitive array
 

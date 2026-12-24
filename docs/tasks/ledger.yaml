@@ -3186,7 +3186,7 @@ tasks:
 - id: MOR-177
   title: 'Buffered store() of an existing entity maps the fields by hand instead of through the object mapper'
   type: defect
-  status: open
+  status: done
   priority: 2
   effort: M
   description: 'BufferedMorphiumWriterImpl.store(T, String, AsyncOperationCallback) builds the $set of an entity that is not new field by field (the loop over getFields and handleList), not with the object mapper. Seen while implementing and reviewing MOR-173: (1) a Map field ends in mapper.serialize(map) and raises IllegalArgumentException "Object is no entity: LinkedHashMap" on mongod; the write is retained as unresolved and never arrives (the same test passed on the InMemoryDriver, which bypasses the buffered writer). (2) handleList writes a MorphiumId element as {"morphium id": text} and every other element through serialize(), so a Short element is {value: n} here although MOR-173 made it a number everywhere else, and enum, java.time and custom-mapped elements follow none of the mapper rules. (3) A field of a type outside java.lang (a custom-mapped scalar, an embedded object) goes through serialize() as well. ShortCollectionsTest.theBufferedWriterWritesAnInt32 covers only the insert of a new entity.'
@@ -3194,6 +3194,10 @@ tasks:
   - 'The buffered store of an existing entity writes for every field what the direct writer writes for the same entity: compared document by document for an entity with scalar, Map, List, Set, array, enum, java.time, MorphiumId, Short and embedded fields, on a real MongoDB'
   - 'The hand-written field loop and handleList are gone or delegate to the object mapper'
   - 'A test stores an existing @WriteBuffer entity with a Map field and with a List<Short> field against MongoDB and reads both back'
+  evidence: 'Full run on c1d312eac: InMem 489/489, MongoDB RS 365/365, MongoDB single 365/365, PoppyDB RS 361/361, PoppyDB single 361/361, extensions 139/139, 0 flaky, 0 broken. BufferedStoreExistingEntityTest 12/12 on the InMemoryDriver and on mongod; before the fix 10 of 13 red on mongod and 8 of 13 on the InMemoryDriver.'
+  commits:
+  - 4cd1c42a0
+  - cb660bde8
   source:
   - morphium-core/src/main/java/de/caluga/morphium/writer/BufferedMorphiumWriterImpl.java
   - morphium-core/src/test/java/de/caluga/test/mongo/suite/base/ShortCollectionsTest.java
@@ -3212,12 +3216,15 @@ tasks:
 - id: MOR-179
   title: 'InMemoryDriver: $pull with an operator condition removes nothing from a list of wrapped elements'
   type: defect
-  status: open
+  status: done
   priority: 2
   effort: S
   description: 'For a list whose elements are stored as the wrapper {value: scalar} (every scalar custom-mapped type in a container, MOR-125), the object mapper sends a $pull with an operator condition as {value: {$gte: n}}. mongod removes the matching elements, the InMemoryDriver removes nothing. Seen twice while implementing MOR-173 (on the base for Short, and with a replaced scalar Short mapper); the test there was changed to a pull by element, so nothing pins it yet.'
   acceptance:
   - '$pull with {value: {$gte: n}} and with a condition over two keys of a sub-document removes the same elements on the InMemoryDriver as on mongod, in a test that runs on both'
+  evidence: 'Full run on c1d312eac: InMem 489/489, MongoDB RS 365/365, MongoDB single 365/365, PoppyDB RS 361/361, PoppyDB single 361/361, extensions 139/139, 0 flaky, 0 broken. PullConditionParityTest 15/15 on the InMemoryDriver and on mongod; before the fix 7 of 15 red on the InMemoryDriver.'
+  commits:
+  - db512629c
   source:
   - morphium-core/src/main/java/de/caluga/morphium/driver/inmem/InMemoryDriver.java
   - morphium-core/src/test/java/de/caluga/test/mongo/suite/base/ShortCollectionsTest.java
