@@ -330,8 +330,8 @@ public class IndexEqualKeysParityTest extends MultiDriverTestBase {
             assertBothStay(m, "BigDecimal 1.50 and double 1.5", new BigDecimal("1.50"), 1.5, true);
             assertBothStay(m, "Decimal128 1 and long 1", new Decimal128(1L), 1L, true);
             assertBothStay(m, "Decimal128 2.5 and double 2.5", new Decimal128(new BigDecimal("2.5")), 2.5, true);
-            // equal for mongod, which stores a double for both. The matcher of the InMemoryDriver keeps the live Float apart from the Double (MOR-127)
-            assertBothStay(m, "float 1.5 and double 1.5", 1.5f, 1.5, false);
+            // equal for mongod, which stores a double for both; for the InMemoryDriver too since MOR-127 (it kept the live Float apart from the Double before)
+            assertBothStay(m, "float 1.5 and double 1.5", 1.5f, 1.5, true);
             assertBothStay(m, "long 2^53+1 and double 2^53", 9007199254740993L, 9007199254740992.0, false);
         }
     }

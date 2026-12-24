@@ -398,26 +398,84 @@ public abstract class MongoCommand<T extends MongoCommand> {
      * fields get a copy. Safe to call twice.
      */
     public void applyJavaTimeAsBsonDate() {
-        for (Field f : an.getAllFields(this.getClass())) {
-            if (Modifier.isStatic(f.getModifiers()) || f.isAnnotationPresent(Transient.class)
-                || f.getName().equals("metaData") || f.getName().equals("readPreference") || f.getName().equals("connection")) {
-                continue;
-            }
-
-            if (!Map.class.isAssignableFrom(f.getType()) && !java.util.Collection.class.isAssignableFrom(f.getType()) && f.getType() != Object.class && !f.getType().isArray()) {
-                continue;
-            }
+        for (Field f : valueFields()) {
+            Object v;
 
             try {
-                f.setAccessible(true);
-                Object v = f.get(this);
-                Object n = JavaTimeBsonDates.normalize(v);
+                v = f.get(this);
+            } catch (IllegalAccessException e) {
+                getLog().error("Cannot normalise java.time values of " + f.getName(), e);
+                continue;
+            }
 
+            // a value outside of the range of a date is refused by the mapper (Date.from): that exception is the answer, as in asMap()
+            Object n = JavaTimeBsonDates.normalize(v);
+
+            try {
                 if (n != v) {
                     f.set(this, n);
                 }
             } catch (IllegalAccessException | IllegalArgumentException e) {
                 getLog().error("Cannot normalise java.time values of " + f.getName(), e);
+            }
+        }
+    }
+
+    /** the value fields of a command class, see {@link #valueFields()} */
+    @Transient
+    private static final java.util.concurrent.ConcurrentHashMap<Class<?>, Field[]> VALUE_FIELDS = new java.util.concurrent.ConcurrentHashMap<>();
+
+    /**
+     * The fields of this command that carry what the caller supplies as documents: every field of the type Map, Collection, Object or array that {@link #asMap()} sends.
+     * {@link #applyJavaTimeAsBsonDate()} and {@link #transformValues(java.util.function.UnaryOperator)} walk the same fields.
+     */
+    private Field[] valueFields() {
+        return VALUE_FIELDS.computeIfAbsent(this.getClass(), cls -> {
+            List<Field> ret = new java.util.ArrayList<>();
+
+            for (Field f : an.getAllFields(cls)) {
+                if (Modifier.isStatic(f.getModifiers()) || f.isAnnotationPresent(Transient.class)
+                    || f.getName().equals("metaData") || f.getName().equals("readPreference") || f.getName().equals("connection")) {
+                    continue;
+                }
+
+                if (!Map.class.isAssignableFrom(f.getType()) && !java.util.Collection.class.isAssignableFrom(f.getType()) && f.getType() != Object.class && !f.getType().isArray()) {
+                    continue;
+                }
+
+                f.setAccessible(true);
+                ret.add(f);
+            }
+
+            return ret.toArray(new Field[0]);
+        });
+    }
+
+    /**
+     * Sends the value of every field that carries documents of the caller (the fields {@link #applyJavaTimeAsBsonDate()} walks: Map, Collection, Object and array fields that
+     * {@link #asMap()} sends) through the given function and keeps the answer in the field. A driver that reads the fields of the command instead of sending
+     * {@link #asMap()} uses it to give the command the form it would have after the wire: the InMemoryDriver sends every value through the encoder and the decoder (#336).
+     * The maps the caller handed in are not changed as long as the function does not change them; the fields get what the function returns. An answer that the field cannot
+     * hold (a List for an array field) is not kept. A {@code null} value is not sent to the function.
+     *
+     * @param fn the function; an exception it throws is passed on and leaves the fields that were not reached as they were
+     */
+    public void transformValues(java.util.function.UnaryOperator<Object> fn) {
+        for (Field f : valueFields()) {
+            try {
+                Object v = f.get(this);
+
+                if (v == null) {
+                    continue;
+                }
+
+                Object n = fn.apply(v);
+
+                if (n != v && n != null && f.getType().isInstance(n)) {
+                    f.set(this, n);
+                }
+            } catch (IllegalAccessException e) {
+                throw new MorphiumException(e);
             }
         }
     }

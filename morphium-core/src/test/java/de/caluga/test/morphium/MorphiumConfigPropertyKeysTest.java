@@ -70,6 +70,7 @@ public class MorphiumConfigPropertyKeysTest {
             "driverSettings.defaultReadPreferenceType",
             "driverSettings.serverSelectionTimeout",
             "driverSettings.inMemorySharedDatabases",
+            "driverSettings.inMemoryStoresEncodedForm",
             "driverSettings.sharedConnectionPool",
             "connectionSettings.maxWaitTime",
             "connectionSettings.defaultQueryTimeoutMS",
@@ -292,8 +293,8 @@ public class MorphiumConfigPropertyKeysTest {
             }
         }
 
-        // 95 fields; every one has at least its own name as a key
-        assertThat(KEYS).hasSize(95);
+        // 96 fields; every one has at least its own name as a key
+        assertThat(KEYS).hasSize(96);
         assertThat(checked).isGreaterThanOrEqualTo(2 * KEYS.size());
     }
 

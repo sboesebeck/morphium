@@ -29,6 +29,7 @@ Come from 6.2 or older? Do [6.2 to 6.3](migration-v6_2-to-v6_3.md) first.
 | 17 | One exception model: `MorphiumException` is the root, a `MorphiumDriverException` is never wrapped into a `RuntimeException`, `CacheSyncVetoException` is unchecked | you catch `RuntimeException` and look at `getCause()` for the driver error; you compare `getClass()` with `RuntimeException.class`; a `catch (RuntimeException ...)` stands before a `catch (CacheSyncVetoException ...)` | catch `MorphiumDriverException` (or `MorphiumException`) directly; reorder or drop the catch blocks the compiler names |
 | 18 | The deprecated top-level setters and getters of `MorphiumConfig` are removed (146 methods, deprecated since 6.3) | your code calls `cfg.setDatabase(...)`, `cfg.addHostToSeed(...)`, `cfg.setDriverName(...)` and the like on the config itself | call the same method on the settings object: `cfg.connectionSettings().setDatabase(...)`. Properties, JSON, Quarkus and Spring configuration are not affected |
 | 19 | Regular expressions: a `Pattern` flag without a MongoDB option is refused; the InMemoryDriver refuses the `$options` mongod refuses | a `Pattern` with `LITERAL`, `CANON_EQ` or `UNICODE_CHARACTER_CLASS` in a query or a document; tests on the InMemoryDriver with `$options: "I"` or another unknown letter | `Pattern.quote(...)` instead of `LITERAL`; lower-case option letters |
+| 20 | The InMemoryDriver stores what a wire driver reads back: a raw enum is a `String`, a `Set` a `List`, a `Float` a `Double`, an `ObjectId` a `MorphiumId`; values the wire encoder refuses are refused | tests on the InMemoryDriver hand raw maps to driver commands, `rawQuery` or raw aggregation stages and assert the Java type they read back, or rely on an unencodable value being accepted | expect what MongoDB stores; `driverSettings.inMemoryStoresEncodedForm=false` (deprecated, 7.x only) buys time |
 
 ## 1. A rejected write raises
 
@@ -611,6 +612,53 @@ before `\r\n`). A raw `Pattern` as a filter value, in `$in`, `$nin`, `$all` and 
 **Find it:** `Pattern.LITERAL`, `Pattern.CANON_EQ`, `Pattern.UNICODE_CHARACTER_CLASS`, `(?U)`; `$options` and `matches(` with a second argument that is not lower case.
 **What to do:** `Pattern.compile(Pattern.quote(text))` instead of `LITERAL`; write the option letters `i`, `m`, `s`, `x`, `u` in lower case.
 
+## 20. The InMemoryDriver stores what a wire driver reads back
+
+Up to 6.x the InMemoryDriver kept the Java objects of a raw command, while a wire driver sends every command through the BSON encoder and MongoDB stores BSON (#336). A test
+on the InMemoryDriver could pass on a shape that no server ever holds. In 7 the driver sends the values of a command through the encoder and the decoder before it runs it:
+commands (`sendCommand`, so everything Morphium and the command objects do), the bulk context, the typed aggregation and the pipeline of `watch`.
+
+**Not affected:** everything written through the normal Morphium API (`store()`, the type-safe query API, the update APIs). The mapper produced those values on every driver
+before. Affected is what reaches the driver unmapped: a document in `InsertMongoCommand`, a `$set` or a filter built by hand, `Query#rawQuery(Map)`, a raw stage of an
+aggregation.
+
+What such a test reads back now, on the InMemoryDriver as on MongoDB:
+
+| raw value | reads back as |
+|---|---|
+| enum constant | `String` (`toString()`) |
+| `Set`, an array | `List` |
+| `Float` | `Double` |
+| `Short`, `Byte`, `Character` | `Integer` |
+| `Calendar`, `java.sql.Timestamp` | `Date` |
+| `org.bson.types.ObjectId` (also the `_id` the driver generates for a raw insert) | `MorphiumId` |
+| `org.bson.types.Decimal128` | `BigDecimal` |
+| `Instant`, `LocalDateTime` | sub-document (a `Date` with `useBsonDateForJavaTime`) |
+| `LocalDate`, `LocalTime` | `Long` (a `Date` with `useBsonDateForJavaTime`) |
+
+A filter goes the same way, so a raw filter with an enum still finds the document that was written with the enum; a filter with the `String` finds it too now, as on MongoDB.
+
+**Accepted before, refused now** (on the InMemoryDriver; a wire driver always refused them). Each fails with a `MorphiumDriverException` whose message starts with
+`Error sending Request: ` and whose cause is the exception of the encoder, before the command runs:
+
+- a map with a key that is not a `String` (`Map<Integer, ...>`), anywhere in a command;
+- a `BigDecimal` that does not fit a Decimal128 (more than 34 digits). 6.x refused it or not depending on which `BigDecimal` the driver had checked first in that JVM;
+- `MongoMaxKey` as a value (the encoder cannot write it), outside of the documents of an insert or update, where it was refused already;
+- a value the encoder cannot write (a POJO, `new Object()`) in a part of a command that was never checked: the pipeline of an aggregate, `partialFilterExpression` and the
+  other options of `createIndexes`, `hint`, `collation`, `let`, `min` and `max` of a find, the `scope` of a `mapReduce`, the data of a `GenericCommand`. An aggregate with such
+  a value raises instead of answering `ok: 0`.
+
+The bulk context applies `useBsonDateForJavaTime` now, as the wire bulk always did.
+
+**Find it:** run the tests on the InMemoryDriver. A test that is affected fails on an assertion about a type (`instanceof`, `assertSame`, a cast: `ClassCastException` from
+`ObjectId`, `Set`, `Float` or an enum) or on `Error sending Request`. Search the tests for `InsertMongoCommand`, `UpdateMongoCommand`, `rawQuery(`, `addOperator(` and
+`getDriver()` next to enums, sets, floats, `ObjectId` and `Calendar`.
+**What to do:** assert what MongoDB stores; the test then holds on both drivers. Code that calls the public methods of the driver directly (`driver.insert(...)`,
+`driver.find(...)`) is not normalised and has to supply the encoded form itself: use the command objects.
+**Buying time:** `cfg.driverSettings().setInMemoryStoresEncodedForm(false)` (property `driverSettings.inMemoryStoresEncodedForm`) restores the behaviour of 6.x. The switch is
+deprecated from the start, exists for the 7.x line and is removed in 8.0. Instances that share an InMemoryDriver must use the same value. Details:
+[InMemory Driver](../inmemory-driver.md).
+
 ## What does not change
 
 - The storage format, apart from what the update paths write for `java.time` and `BigDecimal` (items 5, 9): enums by **name** (ordinal only as opt-in: `@Enumerated(ORDINAL)` or `enum-type`), `_id`, `class_name`, the names of the stored fields.
@@ -637,4 +685,5 @@ before `\r\n`). A raw `Pattern` as a filter value, in `$in`, `$nin`, `$all` and 
    `catch (CacheSyncVetoException` blocks that are unreachable now (item 17).
 10. Compile: every removed `MorphiumConfig` setter or getter is a compile error, the table of item 18 names the replacement.
 11. Search for `Pattern.LITERAL`, `Pattern.CANON_EQ`, `Pattern.UNICODE_CHARACTER_CLASS` and for regex options that are not lower case (item 19).
-12. Run the tests on the InMemoryDriver **and** on a real MongoDB; the first run will show the rejected writes and the queries that could not be sent, which were silent before.
+12. Run the tests on the InMemoryDriver and correct the ones that assert the Java type of a raw value or relied on an unencodable value (item 20).
+13. Run the tests on the InMemoryDriver **and** on a real MongoDB; the first run will show the rejected writes and the queries that could not be sent, which were silent before.

@@ -1064,6 +1064,9 @@ public final class CompiledQuery {
         // here while it resolves to "no collation" everywhere else in matchesFieldCondition.
         Collator collUnchecked = ctx.collUnchecked;
         Map<String, Object> collationMap = ctx.collationMap;
+        // the text an id is compared with is the same for every document of the scan: built once (MOR-127: a find by _id is a scan, and since the stored _id is a
+        // MorphiumId its text costs more than that of the ObjectId the mapper used to hand to this driver)
+        String expectedIdText = expected instanceof MorphiumId || expected instanceof ObjectId || expected instanceof String ? expected.toString() : null;
 
         return doc -> {
             Object docValue = doc.get(key);
@@ -1079,7 +1082,7 @@ public final class CompiledQuery {
                 if (expected == null) {
                     return false;
                 }
-                return docValue.toString().equals(expected.toString());
+                return docValue.toString().equals(expectedIdText != null ? expectedIdText : expected.toString());
             }
 
             if (docValue instanceof List) {

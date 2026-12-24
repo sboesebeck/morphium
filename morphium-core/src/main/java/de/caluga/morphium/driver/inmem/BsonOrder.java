@@ -37,7 +37,8 @@ import java.util.regex.Pattern;
  *   <li>binaries by length, then by subtype, then by the bytes as unsigned values ({@link QueryHelper#compareBytes})</li>
  * </ul>
  *
- * <p>The InMemoryDriver keeps live Java objects where the wire driver stores an encoded form (#336). A value has the rank of the form the wire driver would store:
+ * <p>A value that did not go through the encoder (a direct method of the driver, a restored dump, or the deprecated switch {@code inMemoryStoresEncodedForm} off, #336) can be
+ * a live Java object where the wire driver stores an encoded form. A value has the rank of the form the wire driver would store:
  * a {@code LocalDate} or {@code LocalTime} is a number, a {@code LocalDateTime} or an {@code Instant} is a document, an enum is a string.
  */
 public final class BsonOrder {

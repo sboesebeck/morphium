@@ -85,6 +85,7 @@ cfg.driverSettings()
 | `setIdleSleepTime(int)` | 20 | Sleep time between idle checks (ms) |
 | `setSharedConnectionPool(boolean)` | false | Share driver/connection pool across Morphium instances with same hosts+database |
 | `setInMemorySharedDatabases(boolean)` | false | Share InMemoryDriver instance across Morphium instances with same database |
+| `setInMemoryStoresEncodedForm(boolean)` | true | InMemoryDriver: store and compare the values of a command in the form a wire driver reads back from MongoDB (7.0, #336). `false` restores the behaviour of 6.x. Deprecated from the start: a migration aid for the 7.x line, removed in 8.0. Instances that share an InMemoryDriver must agree. See [InMemory Driver](./inmemory-driver.md) |
 | `setServerSelectionTimeout(int)` | 30000 | Server selection timeout (ms) |
 | `setHeartbeatFrequency(int)` | 1000 | Heartbeat frequency (ms) |
 | `setRetryReads(boolean)` | true | Retry read operations (7.0) |
@@ -272,6 +273,8 @@ var update = Map.<String, Object>of("$set", Map.of("expiresAt", Instant.now().pl
 ```
 
 **Shared drivers.** The rule for the maps above belongs to the driver. Instances that share a driver (`sharedConnectionPool`, `inMemorySharedDatabases`) must use the same value of `useBsonDateForJavaTime`: an instance that starts with another value than the instances that already use the driver is refused with an `IllegalStateException`. Set the flag in the configuration of every instance, and do not change it at runtime on one of them.
+
+The same holds for `inMemoryStoresEncodedForm` (the stored form of the InMemoryDriver, #336): it is one rule per driver, and an instance that starts with another value than the instances that already use a shared InMemoryDriver is refused with an `IllegalStateException`.
 
 With the flag off (the default) a raw map stays raw: `Instant` and `LocalDateTime` are sub-documents, `LocalDate` and `LocalTime` longs, as before. The flag is read for every command, so it can be changed at runtime.
 

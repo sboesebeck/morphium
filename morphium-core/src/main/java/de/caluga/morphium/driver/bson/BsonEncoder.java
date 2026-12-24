@@ -51,9 +51,12 @@ public class BsonEncoder {
 
     /**
      * Best-effort variant of {@link #documentSize(Map)}: 0 for documents containing values
-     * BSON cannot encode. The embedded InMemoryDriver accepts arbitrary Java objects as
-     * values (nothing is ever serialized there) - size gates must skip such documents
-     * instead of breaking a historically legal write.
+     * BSON cannot encode. The direct methods of the InMemoryDriver ({@code insert}, {@code store},
+     * {@code update}) do not send a document through the encoder, and neither does a command when
+     * the deprecated switch {@code inMemoryStoresEncodedForm} is off: a document can hold a value
+     * BSON cannot encode there, and a size gate skips it instead of failing the write for a reason
+     * that is not its size. A command that came through {@code sendCommand} was encoded once
+     * already (#336) and never gets here with such a value.
      */
     public static int documentSizeOrZero(Map<String, Object> m) {
         try {
