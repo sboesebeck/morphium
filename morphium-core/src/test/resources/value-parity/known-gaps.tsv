@@ -6,7 +6,5 @@ MOR-122	any	bd|bdBig|bds\[elem\]|payload\.bd	.*	.*	.*	BigDecimal: the mapper sto
 MOR-123	any	enOrd|enToString	.*	.*	.*	enum: ordinal and toString() differ between the mapper and a raw map
 MOR-124	any	ts	.*	.*	.*	java.sql.Timestamp: the mapper stores a long, a raw map a date
 MOR-125	any	instants\[elem\]	store|query\.set|builder\.set|findOneAndUpdate	.*	.*	custom-mapped values in a list are not found by value: the mapper writes an element as a sub-document
-MOR-125	false	instants\[elem\]	rawUpdate|rawInsert	InMem.*	.*	custom-mapped values in a list are not found by value: the InMemoryDriver keeps the Instant of a raw command as an object
 MOR-125	any	payload\.when|payload\.e	.*	.*	.*	custom-mapped values in a Map<String, Object> are not found by value
 MOR-126	any	emb|bi|cal	.*	.*	.*	@Embedded equality, BigInteger, Calendar
-MOR-127	any	bdExact|ch|en|ens\[elem\]|instant|instantNanos|ld|ldt|lt	.*	InMem.*	.*	InMemoryDriver keeps live Java objects where the wire driver stores the encoded form (#336)

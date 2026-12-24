@@ -144,6 +144,15 @@ See item 14 of the [migration guide](docs/howtos/migration-v6-to-v7.md).
 
 ### Changed
 
+#### The InMemoryDriver stores the encoded form of a command (#336, MOR-127, breaking for tests)
+The InMemoryDriver kept the Java objects of a raw command: an enum, a `Character`, a `Float`, a `Set`, a `Calendar`, an `org.bson` `ObjectId` handed to `InsertMongoCommand`, a `$set` built by hand or a raw aggregation stage stayed what they were, while a wire driver sends the command through `BsonEncoder` and MongoDB stores BSON. A test on the InMemoryDriver could therefore pass on a shape that never exists on a server. The driver now sends the values of a command through the encoder and the decoder before it runs it, after the java.time rule: it stores, matches, indexes and aggregates what a wire driver would read back (an enum as its `String`, a `Character` as an `Integer`, a `Float` as a `Double`, a `Set` or an array as a `List`, a `Calendar` as a `Date`, an `ObjectId` as a `MorphiumId`, a `Decimal128` as a `BigDecimal`). Four entry points do this: `sendCommand` (every command object, and with it Morphium), the bulk context, the typed aggregation and `watch`. The direct public methods of the driver (`find`, `insert`, `store`, `update`, ..., `runCommand`) are unchanged: their caller supplies the encoded form, as PoppyDB does. Everything written through the normal Morphium API is unaffected, the mapper produced those values on every driver before.
+- A value the encoder cannot write is refused like on a wire driver (`MorphiumDriverException` "Error sending Request: ", the cause kept), also where the InMemoryDriver accepted it before: a map with a key that is not a `String`, a `BigDecimal` with more than 34 digits, `MongoMaxKey`, and an unencodable value in an aggregate pipeline, in `createIndexes`, `hint`, `collation`, `let`, `min`/`max`, `mapReduce` or a generic command. The list is on the migration page (item 20).
+- A raw insert without `_id` gets a `MorphiumId` (it was an `org.bson.types.ObjectId`), like `store()` and like the id a wire driver reads back.
+- The bulk context of the InMemoryDriver applies `useBsonDateForJavaTime` to the documents, queries and updates of its requests, as the wire bulk does.
+- `MongoCommand#applyJavaTimeAsBsonDate()` no longer swallows the `IllegalArgumentException` for an `Instant` outside of the range of a BSON date; the command was refused one step later before, by the same exception.
+- New: `MongoCommand#transformValues(UnaryOperator)`, `BsonDecoder#decodeDocumentKeepingTimestamps(byte[])` (a BSON timestamp stays a `MongoTimestamp`; the InMemoryDriver uses it, because the server orders a timestamp as a timestamp).
+- `InMemoryWireShapeParityTest` is enabled; the value parity matrix has the same stored shape on both drivers in every row.
+
 #### A missed write concern raises on every write path (#408)
 A write that the server applied but could not acknowledge under the requested write concern (`writeConcernError` in an `ok: 1` reply, e.g. code 64 `WriteConcernFailed` or 189 `PrimarySteppedDown`) used to be treated as success wherever the reply was read directly - especially `insert`, `store`, `storeMap`/`saveMap`, `findAndModify`, direct write commands and the writer's bulk insert. All write commands now turn `writeErrors` and `writeConcernError` into the exception of `WriteReplyErrors` in the command result handling, covering `PooledDriver`, `SingleMongoConnectDriver` and the `InMemoryDriver` alike: a missed concern throws `WriteConcernNotSatisfiedException` (a `MorphiumDriverException`) carrying the full applied reply in `getWriteResult()` and the code in `getMongoCode()`; the write **was applied**, so callers must not blindly retry non-idempotent updates. Every missed concern increments the new `DriverStatsKey.WRITE_CONCERN_ERRORS` driver stat even when a caller suppresses the exception (`Query.setRaiseOnWriteErrors(false)`, bulk contexts, writer/query paths that inspect the reply for cache and event ordering first). Bulk writes still wrap the failure in one `BulkWriteException` with the counts of what was applied. `docs/developer-guide.md` no longer says Morphium ignores this. Tests: `WriteConcernErrorToleranceTest` (no re-send, exception carries the reply, stat counter), `WriteReplyErrorsTest`, `WriteConcernSurfaceTest` (insert/store/storeMap/findOneAndUpdate/raw command paths and the per-query override), plus the existing replica-set and PoppyDB write-concern tests.
 
@@ -285,6 +294,11 @@ context keep their own key handling.
 
 #### `AnnotationAndReflectionHelper`: the default constructor uses a thread safe `realClassCache`
 `getRealClass` writes that map on the first use of a class from any thread; it was a plain `HashMap`.
+
+### Deprecated
+
+#### `DriverSettings#setInMemoryStoresEncodedForm` / `#isInMemoryStoresEncodedForm`, `InMemoryDriver#setStoresEncodedForm` / `#isStoresEncodedForm` (#336, MOR-127)
+The switch that restores the stored form of the InMemoryDriver of 6.x (property `driverSettings.inMemoryStoresEncodedForm`, default `true`; `false` keeps the Java objects of a raw command and the narrower check of unencodable values). It is a migration aid for test suites that relied on the old behaviour and is deprecated with `forRemoval = true` from its first release: it exists for the 7.x line and is removed in 8.0. There is no replacement; make the tests expect what MongoDB stores. Instances that share an InMemoryDriver must use the same value.
 
 ### Removed
 

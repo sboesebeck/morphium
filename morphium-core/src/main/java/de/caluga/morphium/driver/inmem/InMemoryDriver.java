@@ -156,6 +156,13 @@ import io.github.classgraph.ScanResult;
  * InMemory implementation of the MorphiumDriver interface. can be used for
  * testing or caching. Does not cover all
  * functionality yet.
+ * <p>
+ * <b>The stored form (#336).</b> The driver stores and compares values in the form a wire driver reads back from MongoDB. Four entry points take values of any caller and
+ * send them through {@code BsonEncoder} and {@code BsonDecoder} first: {@link #sendCommand(MongoCommand)} (every command object, and with it Morphium), the bulk context of
+ * {@link #createBulkContext}, the typed aggregation ({@link InMemAggregator}) and {@link #watch(WatchCommand)}. Every other public method that takes documents
+ * ({@code find}, {@code insert}, {@code store}, {@code update}, {@code delete}, {@code findAndOneAndUpdate}, {@code createIndex}, the {@code runCommand} handlers, ...)
+ * does <b>not</b> normalise: <em>its caller supplies the encoded form</em>, that is values as the decoder returns them. PoppyDB calls them with what it read from the wire.
+ * Application code and tests use the command objects. {@code StoredFormEntryGuardTest} lists every public method on one of the two sides.
  */
 @SuppressWarnings({ "WeakerAccess", "EmptyMethod", "BusyWait" })
 @Driver(name = "InMemDriver", description = "in memory driver for simple test")
@@ -8086,6 +8093,7 @@ public class InMemoryDriver implements MorphiumDriver, MongoConnection {
         return next;
     }
 
+    /** A direct method: the caller supplies the query in the encoded form (see the class comment, #336). */
     public List<Map<String, Object>> find(String db, String collection, Map<String, Object> query,
                                           Map<String, Object> sort, Map<String, Object> projection, int skip, int limit)
     throws MorphiumDriverException {
@@ -9505,6 +9513,7 @@ public class InMemoryDriver implements MorphiumDriver, MongoConnection {
         }
     }
 
+    /** A direct method: the caller supplies the documents in the encoded form, they are stored as they are (see the class comment, #336). */
     @SuppressWarnings("unchecked")
     public List<Map<String, Object>> insert(String db, String collection, List<Map<String, Object>> objs,
                                             Map<String, Object> wc) throws MorphiumDriverException {
@@ -9798,6 +9807,7 @@ public class InMemoryDriver implements MorphiumDriver, MongoConnection {
         }
     }
 
+    /** A direct method: the caller supplies the documents in the encoded form, they are stored as they are (see the class comment, #336). */
     public Map<String, Integer> store(String db, String collection, List<Map<String, Object>> objs,
                                       Map<String, Object> wc) throws MorphiumDriverException {
         checkMemoryWatermark();
@@ -10006,6 +10016,7 @@ public class InMemoryDriver implements MorphiumDriver, MongoConnection {
 
     @SuppressWarnings("ConstantConditions")
 
+    /** A direct method: the caller supplies the query and the update in the encoded form (see the class comment, #336). */
     public Map<String, Object> update(String db, String collection, Map<String, Object> query, Map<String, Object> sort,
                                       Map<String, Object> op, boolean multiple, boolean upsert,
                                       Map<String, Object> collation, Map<String, Object> wc) throws MorphiumDriverException {

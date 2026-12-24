@@ -69,7 +69,8 @@ import static org.junit.jupiter.api.Assertions.fail;
  *       task. A wrong cell without a gap fails (a new defect), and a gap without a cell fails (a fixed defect whose line has to go). A snapshot alone would bless the defects.</li>
  * </ul>
  * One {@code Morphium} per driver serves all cells on purpose: a defect that depends on what ran before (a raw aggregate on the InMemoryDriver switched a setting off) shows only then.
- * Run it on the InMemoryDriver (default) and on MongoDB ({@code -Dmorphium.driver=pooled -Dmorphium.uri=...}); the InMemoryDriver alone says nothing about the stored form (#336).
+ * Run it on the InMemoryDriver (default) and on MongoDB ({@code -Dmorphium.driver=pooled -Dmorphium.uri=...}); MongoDB is the reference for the stored form. Since MOR-127 (#336) the InMemoryDriver sends a command
+ * through the encoder too, and the {@code shape=} column of the two expectation files is the same; a row where it differs is a defect of the InMemoryDriver.
  */
 @Tag("core")
 public class ValueParityMatrixTest extends MultiDriverTestBase {

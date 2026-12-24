@@ -88,6 +88,12 @@ Rules for keeping one:
 "Somebody out there might still use it" is not a reason. That is what the deprecation
 cycle was for.
 
+One exception to "no `forRemoval = true` left after a major": a migration switch that the
+major itself introduces. It restores an old behaviour for one major line, is deprecated with
+`forRemoval = true` from its first release and is removed by the next major. Today that is
+`DriverSettings#setInMemoryStoresEncodedForm` (and its getter, with
+`InMemoryDriver#setStoresEncodedForm`): introduced in 7.0, removed in 8.0.
+
 ## Checklist: deprecating something
 
 - [ ] `@Deprecated(since = "<version>", forRemoval = true)` (or `false` plus a reason, see rule 3)
@@ -103,7 +109,8 @@ cycle was for.
 - [ ] for each remaining one: remove it, or document the reason it stays (rule 3)
 - [ ] the migration guide (`docs/howtos/migration-vX-to-vY.md`) lists every removal with
       its replacement, so the compile errors people hit are searchable
-- [ ] afterwards: no `forRemoval = true` left in `src/main/java`
+- [ ] afterwards: no `forRemoval = true` left in `src/main/java`, except a migration switch
+      this major introduced (rule 3)
 
 ## What this means when you upgrade
 
