@@ -300,8 +300,15 @@ public class MongoCommandHandler extends ChannelInboundHandlerAdapter {
         try {
             processMessage(ctx, wireMsg);
         } catch (Exception e) {
-            log.error("Error processing message: {}", e.getMessage(), e);
-            sendError(ctx, wireMsg.getMessageId(), "Internal error: " + e.getMessage());
+            // A failure the engine raised with a code of mongod (a filter mongod refuses: 2, 9, 51091, 51108, ...) is an
+            // answer to the client, not a defect of the server: it is logged without the stack trace and answered with the code.
+            if (deepestMongoCode(e) != null) {
+                log.debug("Command refused: {}", e.getMessage());
+            } else {
+                log.error("Error processing message: {}", e.getMessage(), e);
+            }
+
+            sendResponse(ctx, wireMsg.getMessageId(), errorAnswer(e, "Internal error: "));
         }
     }
 
@@ -334,8 +341,9 @@ public class MongoCommandHandler extends ChannelInboundHandlerAdapter {
                         compressed.getMessageId(), e.getMessage());
                 ctx.close();
             } catch (Exception e) {
+                // this catch also sees what the unwrapped command itself raised: a coded refusal keeps its code
                 log.error("Failed to unwrap compressed message: {}", e.getMessage(), e);
-                sendError(ctx, compressed.getMessageId(), "Failed to decompress message: " + e.getMessage());
+                sendResponse(ctx, compressed.getMessageId(), errorAnswer(e, "Failed to decompress message: "));
             }
             return;
         }
@@ -1602,7 +1610,7 @@ public class MongoCommandHandler extends ChannelInboundHandlerAdapter {
             dispatchOpMsgNow(ctx, entry.doc(), entry.cmd(), entry.requestId());
         } catch (Exception e) {
             log.error("Error executing parked command {}: {}", entry.cmd(), e.getMessage(), e);
-            sendError(ctx, entry.requestId(), e.getMessage());
+            sendResponse(ctx, entry.requestId(), errorAnswer(e, ""));
         } finally {
             // Same rule as processOpMsg's finally: a replay runs on the event-loop thread
             // OUTSIDE that wrapper, so the per-command transaction context must be cleared here
@@ -1735,7 +1743,7 @@ public class MongoCommandHandler extends ChannelInboundHandlerAdapter {
                 sendResponse(ctx, requestId, answer);
             } catch (Exception e) {
                 log.error("getMore error: {}", e.getMessage());
-                sendError(ctx, requestId, e.getMessage());
+                sendResponse(ctx, requestId, errorAnswer(e, ""));
             }
         }
     }
@@ -2328,6 +2336,39 @@ public class MongoCommandHandler extends ChannelInboundHandlerAdapter {
     }
 
     /**
+     * The {@code ok: 0} answer for a failure that left a command. A {@link MorphiumDriverException} with a mongo code (the
+     * failure itself or one in its cause chain, the deepest one) is answered the way mongod answers a refused command:
+     * {@code code} as a number and the message of that exception as {@code errmsg}, without a prefix, so that the client
+     * raises it with a {@code getMongoCode()} and with the text mongod would have sent. A failure without a code keeps the
+     * message of the failure behind {@code uncodedPrefix} and carries no {@code code}. Package-private for a direct unit test.
+     */
+    static Map<String, Object> errorAnswer(Throwable e, String uncodedPrefix) {
+        MorphiumDriverException coded = null;
+
+        for (Throwable current = e; current != null; current = current.getCause()) {
+            if (current instanceof MorphiumDriverException mde && mde.getMongoCode() != null) {
+                coded = mde;
+            }
+        }
+
+        if (coded == null) {
+            return Doc.of("ok", 0.0, "errmsg", uncodedPrefix + e.getMessage());
+        }
+
+        Object code = coded.getMongoCode();
+
+        if (!(code instanceof Number)) {
+            try {
+                code = Integer.valueOf(code.toString().trim());
+            } catch (NumberFormatException notANumber) {
+                // not a code of mongod: answered as it is, the client reads it as an object
+            }
+        }
+
+        return Doc.of("ok", 0.0, "errmsg", String.valueOf(coded.getMessage()), "code", code);
+    }
+
+    /**
      * Shared command middleware run before every dispatch variant (the fast-path executors
      * and the generic {@link #processDefaultCommandAsync}). In order:
      * <ol>
@@ -2702,7 +2743,7 @@ public class MongoCommandHandler extends ChannelInboundHandlerAdapter {
                     "poppyPrimarySequence", primarySequenceAtRegistration);
         } catch (Exception e) {
             log.error("Error setting up change stream: {}", e.getMessage(), e);
-            return Doc.of("ok", 0.0, "errmsg", e.getMessage());
+            return errorAnswer(e, "");
         }
     }
 
