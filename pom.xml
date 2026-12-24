@@ -104,9 +104,11 @@
          manual    = process-killing / hardcoded-local tests, NEVER in CI
          benchmark = timing-sensitive perf benchmarks (e.g. PerformanceBenchmarkTest), not part
                      of the regular suite; run explicitly via -Dtest=(class name) or the
-                     "tags benchmark" runtests.sh option -->
+                     "tags benchmark" runtests.sh option
+         compat    = recorders of scripts/compat/version-differential.sh (MOR-135), run by that
+                     script only -->
     <test.includeTags />
-    <test.excludeTags>external,manual,benchmark</test.excludeTags>
+    <test.excludeTags>external,manual,benchmark,compat</test.excludeTags>
     <!-- Extension module property for morphium-jakarta-data.
          Deliberately only the version, no Quarkus/Spring BOM (see I4). -->
     <jakarta.data.version>1.0.0</jakarta.data.version>
@@ -428,8 +430,8 @@
     <profile>
       <id>external</id>
       <properties>
-        <!-- enable external-tagged tests, but manual/benchmark tests stay excluded -->
-        <test.excludeTags>manual,benchmark</test.excludeTags>
+        <!-- enable external-tagged tests, but manual/benchmark/compat tests stay excluded -->
+        <test.excludeTags>manual,benchmark,compat</test.excludeTags>
       </properties>
       <build>
         <plugins>

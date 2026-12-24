@@ -1,0 +1,336 @@
+# Accepted differences of scripts/compat/version-differential.sh (MOR-135).
+#
+# <part> TAB <key> TAB <answer before> TAB <answer now> TAB <reason>
+#
+# A difference of a run that has no line here makes the tool exit with 1. A line that matches no difference is a
+# warning only: the file serves several tags. The reason names what makes the difference intended (a ledger task with
+# its commit, a CHANGELOG entry, an item of the migration guide). UNREVIEWED means: seen, nobody has decided yet that
+# it is intended; the tool lists these lines in every report. Do not write a reason to reach exit 0.
+jdql	WHERE name IN ('PENDING') []	refused	rows:j1	MOR-082 (440d21e65, 03ebb57f5): IN takes a list of literals and parameters
+jdql	WHERE name NOT IN ('PENDING') []	refused	rows:j2,j3,j4,j5	MOR-082 (440d21e65, 03ebb57f5): IN takes a list of literals and parameters
+jdql	WHERE name = 'PENDING' AND id <> 'j2' OR id = 'j5' []	rows:j5	rows:j1,j5	MOR-082 (440d21e65, 03ebb57f5): AND binds stronger than OR; 6.3.17 split at the OR and the AND part failed
+jdql	WHERE id = 'j5' OR name = 'PENDING' AND id <> 'j2' []	rows:j5	rows:j1,j5	MOR-082 (440d21e65, 03ebb57f5): AND binds stronger than OR; 6.3.17 split at the OR and the AND part failed
+jdql	WHERE qty IN ('PENDING') []	refused	rows:	MOR-082 (440d21e65, 03ebb57f5): IN takes a list of literals and parameters
+jdql	WHERE qty NOT IN ('PENDING') []	refused	rows:j1,j2,j3,j4,j5	MOR-082 (440d21e65, 03ebb57f5): IN takes a list of literals and parameters
+jdql	WHERE total IN ('PENDING') []	refused	rows:	MOR-082 (440d21e65, 03ebb57f5): IN takes a list of literals and parameters
+jdql	WHERE total NOT IN ('PENDING') []	refused	rows:j1,j2,j3,j4,j5	MOR-082 (440d21e65, 03ebb57f5): IN takes a list of literals and parameters
+jdql	WHERE active IN ('PENDING') []	refused	rows:	MOR-082 (440d21e65, 03ebb57f5): IN takes a list of literals and parameters
+jdql	WHERE active NOT IN ('PENDING') []	refused	rows:j1,j2,j3,j4,j5	MOR-082 (440d21e65, 03ebb57f5): IN takes a list of literals and parameters
+jdql	WHERE status IN ('PENDING') []	refused	rows:j2,j3	MOR-082 (440d21e65, 03ebb57f5): IN takes a list of literals and parameters
+jdql	WHERE status NOT IN ('PENDING') []	refused	rows:j1,j4,j5	MOR-082 (440d21e65, 03ebb57f5): IN takes a list of literals and parameters
+jdql	WHERE status = 'PENDING' AND id <> 'j2' OR id = 'j5' []	rows:j5	rows:j3,j5	MOR-082 (440d21e65, 03ebb57f5): AND binds stronger than OR; 6.3.17 split at the OR and the AND part failed
+jdql	WHERE id = 'j5' OR status = 'PENDING' AND id <> 'j2' []	rows:j5	rows:j3,j5	MOR-082 (440d21e65, 03ebb57f5): AND binds stronger than OR; 6.3.17 split at the OR and the AND part failed
+jdql	WHERE created IN ('PENDING') []	refused	rows:	MOR-082 (440d21e65, 03ebb57f5): IN takes a list of literals and parameters
+jdql	WHERE created NOT IN ('PENDING') []	refused	rows:j1,j2,j3,j4,j5	MOR-082 (440d21e65, 03ebb57f5): IN takes a list of literals and parameters
+jdql	WHERE name IN ('2') []	refused	rows:j3	MOR-082 (440d21e65, 03ebb57f5): IN takes a list of literals and parameters
+jdql	WHERE name NOT IN ('2') []	refused	rows:j1,j2,j4,j5	MOR-082 (440d21e65, 03ebb57f5): IN takes a list of literals and parameters
+jdql	WHERE name = '2' AND id <> 'j2' OR id = 'j5' []	rows:j5	rows:j3,j5	MOR-082 (440d21e65, 03ebb57f5): AND binds stronger than OR; 6.3.17 split at the OR and the AND part failed
+jdql	WHERE id = 'j5' OR name = '2' AND id <> 'j2' []	rows:j5	rows:j3,j5	MOR-082 (440d21e65, 03ebb57f5): AND binds stronger than OR; 6.3.17 split at the OR and the AND part failed
+jdql	WHERE qty IN ('2') []	refused	rows:	MOR-082 (440d21e65, 03ebb57f5): IN takes a list of literals and parameters
+jdql	WHERE qty NOT IN ('2') []	refused	rows:j1,j2,j3,j4,j5	MOR-082 (440d21e65, 03ebb57f5): IN takes a list of literals and parameters
+jdql	WHERE total IN ('2') []	refused	rows:	MOR-082 (440d21e65, 03ebb57f5): IN takes a list of literals and parameters
+jdql	WHERE total NOT IN ('2') []	refused	rows:j1,j2,j3,j4,j5	MOR-082 (440d21e65, 03ebb57f5): IN takes a list of literals and parameters
+jdql	WHERE active IN ('2') []	refused	rows:	MOR-082 (440d21e65, 03ebb57f5): IN takes a list of literals and parameters
+jdql	WHERE active NOT IN ('2') []	refused	rows:j1,j2,j3,j4,j5	MOR-082 (440d21e65, 03ebb57f5): IN takes a list of literals and parameters
+jdql	WHERE status IN ('2') []	refused	rows:	MOR-082 (440d21e65, 03ebb57f5): IN takes a list of literals and parameters
+jdql	WHERE status NOT IN ('2') []	refused	rows:j1,j2,j3,j4,j5	MOR-082 (440d21e65, 03ebb57f5): IN takes a list of literals and parameters
+jdql	WHERE created IN ('2') []	refused	rows:	MOR-082 (440d21e65, 03ebb57f5): IN takes a list of literals and parameters
+jdql	WHERE created NOT IN ('2') []	refused	rows:j1,j2,j3,j4,j5	MOR-082 (440d21e65, 03ebb57f5): IN takes a list of literals and parameters
+jdql	WHERE name IN (2) []	refused	rows:	MOR-082 (440d21e65, 03ebb57f5): IN takes a list of literals and parameters
+jdql	WHERE name NOT IN (2) []	refused	rows:j1,j2,j3,j4,j5	MOR-082 (440d21e65, 03ebb57f5): IN takes a list of literals and parameters
+jdql	WHERE qty IN (2) []	refused	rows:j2	MOR-082 (440d21e65, 03ebb57f5): IN takes a list of literals and parameters
+jdql	WHERE qty NOT IN (2) []	refused	rows:j1,j3,j4,j5	MOR-082 (440d21e65, 03ebb57f5): IN takes a list of literals and parameters
+jdql	WHERE total IN (2) []	refused	rows:j2	MOR-082 (440d21e65, 03ebb57f5): IN takes a list of literals and parameters
+jdql	WHERE total NOT IN (2) []	refused	rows:j1,j3,j4,j5	MOR-082 (440d21e65, 03ebb57f5): IN takes a list of literals and parameters
+jdql	WHERE active IN (2) []	refused	rows:	MOR-082 (440d21e65, 03ebb57f5): IN takes a list of literals and parameters
+jdql	WHERE active NOT IN (2) []	refused	rows:j1,j2,j3,j4,j5	MOR-082 (440d21e65, 03ebb57f5): IN takes a list of literals and parameters
+jdql	WHERE status IN (2) []	refused	rows:	MOR-082 (440d21e65, 03ebb57f5): IN takes a list of literals and parameters
+jdql	WHERE status NOT IN (2) []	refused	rows:j1,j2,j3,j4,j5	MOR-082 (440d21e65, 03ebb57f5): IN takes a list of literals and parameters
+jdql	WHERE created >= 2 []	rows:j1,j2,j3,j4	rows:	UNREVIEWED
+jdql	WHERE created IN (2) []	refused	rows:	MOR-082 (440d21e65, 03ebb57f5): IN takes a list of literals and parameters
+jdql	WHERE created NOT IN (2) []	refused	rows:j1,j2,j3,j4,j5	MOR-082 (440d21e65, 03ebb57f5): IN takes a list of literals and parameters
+jdql	WHERE name BETWEEN true AND true []	rows:j4	refused	UNREVIEWED
+jdql	WHERE name LIKE true []	rows:j4	refused	UNREVIEWED
+jdql	WHERE qty BETWEEN true AND true []	rows:	refused	UNREVIEWED
+jdql	WHERE qty LIKE true []	rows:	refused	UNREVIEWED
+jdql	WHERE total BETWEEN true AND true []	rows:	refused	UNREVIEWED
+jdql	WHERE total LIKE true []	rows:	refused	UNREVIEWED
+jdql	WHERE active BETWEEN true AND true []	rows:	refused	UNREVIEWED
+jdql	WHERE active LIKE true []	rows:j1,j3,j5	refused	UNREVIEWED
+jdql	WHERE active = true AND id <> 'j2' OR id = 'j5' []	rows:j5	rows:j1,j3,j5	MOR-082 (440d21e65, 03ebb57f5): AND binds stronger than OR; 6.3.17 split at the OR and the AND part failed
+jdql	WHERE id = 'j5' OR active = true AND id <> 'j2' []	rows:j5	rows:j1,j3,j5	MOR-082 (440d21e65, 03ebb57f5): AND binds stronger than OR; 6.3.17 split at the OR and the AND part failed
+jdql	WHERE status BETWEEN true AND true []	rows:	refused	UNREVIEWED
+jdql	WHERE status LIKE true []	rows:	refused	UNREVIEWED
+jdql	WHERE created BETWEEN true AND true []	rows:	refused	UNREVIEWED
+jdql	WHERE created LIKE true []	rows:	refused	UNREVIEWED
+jdql	WHERE name = alpha []	rows:j2	refused	MOR-075 (181e299c8): an operand that is neither a parameter nor a literal is a parse error; MOR-119 (cd9773918): a bare name for a field that is not an enum is refused, quote the string
+jdql	WHERE name <> alpha []	rows:j1,j3,j4,j5	refused	MOR-075 (181e299c8): an operand that is neither a parameter nor a literal is a parse error; MOR-119 (cd9773918): a bare name for a field that is not an enum is refused, quote the string
+jdql	WHERE name < alpha []	rows:j1,j3	refused	MOR-075 (181e299c8): an operand that is neither a parameter nor a literal is a parse error; MOR-119 (cd9773918): a bare name for a field that is not an enum is refused, quote the string
+jdql	WHERE name >= alpha []	rows:j2,j4	refused	MOR-075 (181e299c8): an operand that is neither a parameter nor a literal is a parse error; MOR-119 (cd9773918): a bare name for a field that is not an enum is refused, quote the string
+jdql	WHERE name BETWEEN alpha AND alpha []	rows:j2	refused	MOR-075 (181e299c8): an operand that is neither a parameter nor a literal is a parse error; MOR-119 (cd9773918): a bare name for a field that is not an enum is refused, quote the string
+jdql	WHERE name LIKE alpha []	rows:j2	refused	MOR-075 (181e299c8): an operand that is neither a parameter nor a literal is a parse error; MOR-119 (cd9773918): a bare name for a field that is not an enum is refused, quote the string
+jdql	WHERE NOT name = alpha []	rows:j1,j3,j4,j5	refused	MOR-075 (181e299c8): an operand that is neither a parameter nor a literal is a parse error; MOR-119 (cd9773918): a bare name for a field that is not an enum is refused, quote the string
+jdql	WHERE NOT (name = alpha) []	rows:j1,j3,j4,j5	refused	MOR-075 (181e299c8): an operand that is neither a parameter nor a literal is a parse error; MOR-119 (cd9773918): a bare name for a field that is not an enum is refused, quote the string
+jdql	WHERE name = alpha AND id <> 'j2' OR id = 'j5' []	rows:j5	refused	MOR-075 (181e299c8): an operand that is neither a parameter nor a literal is a parse error; MOR-119 (cd9773918): a bare name for a field that is not an enum is refused, quote the string
+jdql	WHERE name = alpha AND (id <> 'j2' OR id = 'j5') []	rows:	refused	MOR-075 (181e299c8): an operand that is neither a parameter nor a literal is a parse error; MOR-119 (cd9773918): a bare name for a field that is not an enum is refused, quote the string
+jdql	WHERE id = 'j5' OR name = alpha AND id <> 'j2' []	rows:j5	refused	MOR-075 (181e299c8): an operand that is neither a parameter nor a literal is a parse error; MOR-119 (cd9773918): a bare name for a field that is not an enum is refused, quote the string
+jdql	WHERE (id = 'j5' OR name = alpha) AND id <> 'j2' []	rows:j5	refused	MOR-075 (181e299c8): an operand that is neither a parameter nor a literal is a parse error; MOR-119 (cd9773918): a bare name for a field that is not an enum is refused, quote the string
+jdql	WHERE qty = alpha []	rows:	refused	MOR-075 (181e299c8): an operand that is neither a parameter nor a literal is a parse error; MOR-119 (cd9773918): a bare name for a field that is not an enum is refused, quote the string
+jdql	WHERE qty <> alpha []	rows:j1,j2,j3,j4,j5	refused	MOR-075 (181e299c8): an operand that is neither a parameter nor a literal is a parse error; MOR-119 (cd9773918): a bare name for a field that is not an enum is refused, quote the string
+jdql	WHERE qty < alpha []	rows:	refused	MOR-075 (181e299c8): an operand that is neither a parameter nor a literal is a parse error; MOR-119 (cd9773918): a bare name for a field that is not an enum is refused, quote the string
+jdql	WHERE qty >= alpha []	rows:	refused	MOR-075 (181e299c8): an operand that is neither a parameter nor a literal is a parse error; MOR-119 (cd9773918): a bare name for a field that is not an enum is refused, quote the string
+jdql	WHERE qty BETWEEN alpha AND alpha []	rows:	refused	MOR-075 (181e299c8): an operand that is neither a parameter nor a literal is a parse error; MOR-119 (cd9773918): a bare name for a field that is not an enum is refused, quote the string
+jdql	WHERE qty LIKE alpha []	rows:	refused	MOR-075 (181e299c8): an operand that is neither a parameter nor a literal is a parse error; MOR-119 (cd9773918): a bare name for a field that is not an enum is refused, quote the string
+jdql	WHERE NOT qty = alpha []	rows:j1,j2,j3,j4,j5	refused	MOR-075 (181e299c8): an operand that is neither a parameter nor a literal is a parse error; MOR-119 (cd9773918): a bare name for a field that is not an enum is refused, quote the string
+jdql	WHERE NOT (qty = alpha) []	rows:j1,j2,j3,j4,j5	refused	MOR-075 (181e299c8): an operand that is neither a parameter nor a literal is a parse error; MOR-119 (cd9773918): a bare name for a field that is not an enum is refused, quote the string
+jdql	WHERE qty = alpha AND id <> 'j2' OR id = 'j5' []	rows:j5	refused	MOR-075 (181e299c8): an operand that is neither a parameter nor a literal is a parse error; MOR-119 (cd9773918): a bare name for a field that is not an enum is refused, quote the string
+jdql	WHERE qty = alpha AND (id <> 'j2' OR id = 'j5') []	rows:	refused	MOR-075 (181e299c8): an operand that is neither a parameter nor a literal is a parse error; MOR-119 (cd9773918): a bare name for a field that is not an enum is refused, quote the string
+jdql	WHERE id = 'j5' OR qty = alpha AND id <> 'j2' []	rows:j5	refused	MOR-075 (181e299c8): an operand that is neither a parameter nor a literal is a parse error; MOR-119 (cd9773918): a bare name for a field that is not an enum is refused, quote the string
+jdql	WHERE (id = 'j5' OR qty = alpha) AND id <> 'j2' []	rows:j5	refused	MOR-075 (181e299c8): an operand that is neither a parameter nor a literal is a parse error; MOR-119 (cd9773918): a bare name for a field that is not an enum is refused, quote the string
+jdql	WHERE total = alpha []	rows:	refused	MOR-075 (181e299c8): an operand that is neither a parameter nor a literal is a parse error; MOR-119 (cd9773918): a bare name for a field that is not an enum is refused, quote the string
+jdql	WHERE total <> alpha []	rows:j1,j2,j3,j4,j5	refused	MOR-075 (181e299c8): an operand that is neither a parameter nor a literal is a parse error; MOR-119 (cd9773918): a bare name for a field that is not an enum is refused, quote the string
+jdql	WHERE total < alpha []	rows:	refused	MOR-075 (181e299c8): an operand that is neither a parameter nor a literal is a parse error; MOR-119 (cd9773918): a bare name for a field that is not an enum is refused, quote the string
+jdql	WHERE total >= alpha []	rows:	refused	MOR-075 (181e299c8): an operand that is neither a parameter nor a literal is a parse error; MOR-119 (cd9773918): a bare name for a field that is not an enum is refused, quote the string
+jdql	WHERE total BETWEEN alpha AND alpha []	rows:	refused	MOR-075 (181e299c8): an operand that is neither a parameter nor a literal is a parse error; MOR-119 (cd9773918): a bare name for a field that is not an enum is refused, quote the string
+jdql	WHERE total LIKE alpha []	rows:	refused	MOR-075 (181e299c8): an operand that is neither a parameter nor a literal is a parse error; MOR-119 (cd9773918): a bare name for a field that is not an enum is refused, quote the string
+jdql	WHERE NOT total = alpha []	rows:j1,j2,j3,j4,j5	refused	MOR-075 (181e299c8): an operand that is neither a parameter nor a literal is a parse error; MOR-119 (cd9773918): a bare name for a field that is not an enum is refused, quote the string
+jdql	WHERE NOT (total = alpha) []	rows:j1,j2,j3,j4,j5	refused	MOR-075 (181e299c8): an operand that is neither a parameter nor a literal is a parse error; MOR-119 (cd9773918): a bare name for a field that is not an enum is refused, quote the string
+jdql	WHERE total = alpha AND id <> 'j2' OR id = 'j5' []	rows:j5	refused	MOR-075 (181e299c8): an operand that is neither a parameter nor a literal is a parse error; MOR-119 (cd9773918): a bare name for a field that is not an enum is refused, quote the string
+jdql	WHERE total = alpha AND (id <> 'j2' OR id = 'j5') []	rows:	refused	MOR-075 (181e299c8): an operand that is neither a parameter nor a literal is a parse error; MOR-119 (cd9773918): a bare name for a field that is not an enum is refused, quote the string
+jdql	WHERE id = 'j5' OR total = alpha AND id <> 'j2' []	rows:j5	refused	MOR-075 (181e299c8): an operand that is neither a parameter nor a literal is a parse error; MOR-119 (cd9773918): a bare name for a field that is not an enum is refused, quote the string
+jdql	WHERE (id = 'j5' OR total = alpha) AND id <> 'j2' []	rows:j5	refused	MOR-075 (181e299c8): an operand that is neither a parameter nor a literal is a parse error; MOR-119 (cd9773918): a bare name for a field that is not an enum is refused, quote the string
+jdql	WHERE active = alpha []	rows:	refused	MOR-075 (181e299c8): an operand that is neither a parameter nor a literal is a parse error; MOR-119 (cd9773918): a bare name for a field that is not an enum is refused, quote the string
+jdql	WHERE active <> alpha []	rows:j1,j2,j3,j4,j5	refused	MOR-075 (181e299c8): an operand that is neither a parameter nor a literal is a parse error; MOR-119 (cd9773918): a bare name for a field that is not an enum is refused, quote the string
+jdql	WHERE active < alpha []	rows:	refused	MOR-075 (181e299c8): an operand that is neither a parameter nor a literal is a parse error; MOR-119 (cd9773918): a bare name for a field that is not an enum is refused, quote the string
+jdql	WHERE active >= alpha []	rows:	refused	MOR-075 (181e299c8): an operand that is neither a parameter nor a literal is a parse error; MOR-119 (cd9773918): a bare name for a field that is not an enum is refused, quote the string
+jdql	WHERE active BETWEEN alpha AND alpha []	rows:	refused	MOR-075 (181e299c8): an operand that is neither a parameter nor a literal is a parse error; MOR-119 (cd9773918): a bare name for a field that is not an enum is refused, quote the string
+jdql	WHERE active LIKE alpha []	rows:	refused	MOR-075 (181e299c8): an operand that is neither a parameter nor a literal is a parse error; MOR-119 (cd9773918): a bare name for a field that is not an enum is refused, quote the string
+jdql	WHERE NOT active = alpha []	rows:j1,j2,j3,j4,j5	refused	MOR-075 (181e299c8): an operand that is neither a parameter nor a literal is a parse error; MOR-119 (cd9773918): a bare name for a field that is not an enum is refused, quote the string
+jdql	WHERE NOT (active = alpha) []	rows:j1,j2,j3,j4,j5	refused	MOR-075 (181e299c8): an operand that is neither a parameter nor a literal is a parse error; MOR-119 (cd9773918): a bare name for a field that is not an enum is refused, quote the string
+jdql	WHERE active = alpha AND id <> 'j2' OR id = 'j5' []	rows:j5	refused	MOR-075 (181e299c8): an operand that is neither a parameter nor a literal is a parse error; MOR-119 (cd9773918): a bare name for a field that is not an enum is refused, quote the string
+jdql	WHERE active = alpha AND (id <> 'j2' OR id = 'j5') []	rows:	refused	MOR-075 (181e299c8): an operand that is neither a parameter nor a literal is a parse error; MOR-119 (cd9773918): a bare name for a field that is not an enum is refused, quote the string
+jdql	WHERE id = 'j5' OR active = alpha AND id <> 'j2' []	rows:j5	refused	MOR-075 (181e299c8): an operand that is neither a parameter nor a literal is a parse error; MOR-119 (cd9773918): a bare name for a field that is not an enum is refused, quote the string
+jdql	WHERE (id = 'j5' OR active = alpha) AND id <> 'j2' []	rows:j5	refused	MOR-075 (181e299c8): an operand that is neither a parameter nor a literal is a parse error; MOR-119 (cd9773918): a bare name for a field that is not an enum is refused, quote the string
+jdql	WHERE status = alpha []	rows:	refused	MOR-119 (cd9773918): a bare name for an enum field must be a constant of the enum
+jdql	WHERE status <> alpha []	rows:j1,j2,j3,j4,j5	refused	MOR-119 (cd9773918): a bare name for an enum field must be a constant of the enum
+jdql	WHERE status < alpha []	rows:j1,j2,j3,j4	refused	MOR-119 (cd9773918): a bare name for an enum field must be a constant of the enum
+jdql	WHERE status >= alpha []	rows:	refused	MOR-119 (cd9773918): a bare name for an enum field must be a constant of the enum
+jdql	WHERE status BETWEEN alpha AND alpha []	rows:	refused	MOR-119 (cd9773918): a bare name for an enum field must be a constant of the enum
+jdql	WHERE status LIKE alpha []	rows:	refused	MOR-119 (cd9773918): a bare name for an enum field must be a constant of the enum
+jdql	WHERE NOT status = alpha []	rows:j1,j2,j3,j4,j5	refused	MOR-119 (cd9773918): a bare name for an enum field must be a constant of the enum
+jdql	WHERE NOT (status = alpha) []	rows:j1,j2,j3,j4,j5	refused	MOR-119 (cd9773918): a bare name for an enum field must be a constant of the enum
+jdql	WHERE status = alpha AND id <> 'j2' OR id = 'j5' []	rows:j5	refused	MOR-119 (cd9773918): a bare name for an enum field must be a constant of the enum
+jdql	WHERE status = alpha AND (id <> 'j2' OR id = 'j5') []	rows:	refused	MOR-119 (cd9773918): a bare name for an enum field must be a constant of the enum
+jdql	WHERE id = 'j5' OR status = alpha AND id <> 'j2' []	rows:j5	refused	MOR-119 (cd9773918): a bare name for an enum field must be a constant of the enum
+jdql	WHERE (id = 'j5' OR status = alpha) AND id <> 'j2' []	rows:j5	refused	MOR-119 (cd9773918): a bare name for an enum field must be a constant of the enum
+jdql	WHERE created = alpha []	rows:	refused	MOR-075 (181e299c8): an operand that is neither a parameter nor a literal is a parse error; MOR-119 (cd9773918): a bare name for a field that is not an enum is refused, quote the string
+jdql	WHERE created <> alpha []	rows:j1,j2,j3,j4,j5	refused	MOR-075 (181e299c8): an operand that is neither a parameter nor a literal is a parse error; MOR-119 (cd9773918): a bare name for a field that is not an enum is refused, quote the string
+jdql	WHERE created < alpha []	rows:	refused	MOR-075 (181e299c8): an operand that is neither a parameter nor a literal is a parse error; MOR-119 (cd9773918): a bare name for a field that is not an enum is refused, quote the string
+jdql	WHERE created >= alpha []	rows:	refused	MOR-075 (181e299c8): an operand that is neither a parameter nor a literal is a parse error; MOR-119 (cd9773918): a bare name for a field that is not an enum is refused, quote the string
+jdql	WHERE created BETWEEN alpha AND alpha []	rows:	refused	MOR-075 (181e299c8): an operand that is neither a parameter nor a literal is a parse error; MOR-119 (cd9773918): a bare name for a field that is not an enum is refused, quote the string
+jdql	WHERE created LIKE alpha []	rows:	refused	MOR-075 (181e299c8): an operand that is neither a parameter nor a literal is a parse error; MOR-119 (cd9773918): a bare name for a field that is not an enum is refused, quote the string
+jdql	WHERE NOT created = alpha []	rows:j1,j2,j3,j4,j5	refused	MOR-075 (181e299c8): an operand that is neither a parameter nor a literal is a parse error; MOR-119 (cd9773918): a bare name for a field that is not an enum is refused, quote the string
+jdql	WHERE NOT (created = alpha) []	rows:j1,j2,j3,j4,j5	refused	MOR-075 (181e299c8): an operand that is neither a parameter nor a literal is a parse error; MOR-119 (cd9773918): a bare name for a field that is not an enum is refused, quote the string
+jdql	WHERE created = alpha AND id <> 'j2' OR id = 'j5' []	rows:j5	refused	MOR-075 (181e299c8): an operand that is neither a parameter nor a literal is a parse error; MOR-119 (cd9773918): a bare name for a field that is not an enum is refused, quote the string
+jdql	WHERE created = alpha AND (id <> 'j2' OR id = 'j5') []	rows:	refused	MOR-075 (181e299c8): an operand that is neither a parameter nor a literal is a parse error; MOR-119 (cd9773918): a bare name for a field that is not an enum is refused, quote the string
+jdql	WHERE id = 'j5' OR created = alpha AND id <> 'j2' []	rows:j5	refused	MOR-075 (181e299c8): an operand that is neither a parameter nor a literal is a parse error; MOR-119 (cd9773918): a bare name for a field that is not an enum is refused, quote the string
+jdql	WHERE (id = 'j5' OR created = alpha) AND id <> 'j2' []	rows:j5	refused	MOR-075 (181e299c8): an operand that is neither a parameter nor a literal is a parse error; MOR-119 (cd9773918): a bare name for a field that is not an enum is refused, quote the string
+jdql	WHERE name = PENDING []	rows:j1	refused	MOR-075 (181e299c8): an operand that is neither a parameter nor a literal is a parse error; MOR-119 (cd9773918): a bare name for a field that is not an enum is refused, quote the string
+jdql	WHERE name <> PENDING []	rows:j2,j3,j4,j5	refused	MOR-075 (181e299c8): an operand that is neither a parameter nor a literal is a parse error; MOR-119 (cd9773918): a bare name for a field that is not an enum is refused, quote the string
+jdql	WHERE name < PENDING []	rows:j3	refused	MOR-075 (181e299c8): an operand that is neither a parameter nor a literal is a parse error; MOR-119 (cd9773918): a bare name for a field that is not an enum is refused, quote the string
+jdql	WHERE name >= PENDING []	rows:j1,j2,j4	refused	MOR-075 (181e299c8): an operand that is neither a parameter nor a literal is a parse error; MOR-119 (cd9773918): a bare name for a field that is not an enum is refused, quote the string
+jdql	WHERE name BETWEEN PENDING AND PENDING []	rows:j1	refused	MOR-075 (181e299c8): an operand that is neither a parameter nor a literal is a parse error; MOR-119 (cd9773918): a bare name for a field that is not an enum is refused, quote the string
+jdql	WHERE name LIKE PENDING []	rows:j1	refused	MOR-075 (181e299c8): an operand that is neither a parameter nor a literal is a parse error; MOR-119 (cd9773918): a bare name for a field that is not an enum is refused, quote the string
+jdql	WHERE NOT name = PENDING []	rows:j2,j3,j4,j5	refused	MOR-075 (181e299c8): an operand that is neither a parameter nor a literal is a parse error; MOR-119 (cd9773918): a bare name for a field that is not an enum is refused, quote the string
+jdql	WHERE NOT (name = PENDING) []	rows:j2,j3,j4,j5	refused	MOR-075 (181e299c8): an operand that is neither a parameter nor a literal is a parse error; MOR-119 (cd9773918): a bare name for a field that is not an enum is refused, quote the string
+jdql	WHERE name = PENDING AND id <> 'j2' OR id = 'j5' []	rows:j5	refused	MOR-075 (181e299c8): an operand that is neither a parameter nor a literal is a parse error; MOR-119 (cd9773918): a bare name for a field that is not an enum is refused, quote the string
+jdql	WHERE name = PENDING AND (id <> 'j2' OR id = 'j5') []	rows:j1	refused	MOR-075 (181e299c8): an operand that is neither a parameter nor a literal is a parse error; MOR-119 (cd9773918): a bare name for a field that is not an enum is refused, quote the string
+jdql	WHERE id = 'j5' OR name = PENDING AND id <> 'j2' []	rows:j5	refused	MOR-075 (181e299c8): an operand that is neither a parameter nor a literal is a parse error; MOR-119 (cd9773918): a bare name for a field that is not an enum is refused, quote the string
+jdql	WHERE (id = 'j5' OR name = PENDING) AND id <> 'j2' []	rows:j1,j5	refused	MOR-075 (181e299c8): an operand that is neither a parameter nor a literal is a parse error; MOR-119 (cd9773918): a bare name for a field that is not an enum is refused, quote the string
+jdql	WHERE qty = PENDING []	rows:	refused	MOR-075 (181e299c8): an operand that is neither a parameter nor a literal is a parse error; MOR-119 (cd9773918): a bare name for a field that is not an enum is refused, quote the string
+jdql	WHERE qty <> PENDING []	rows:j1,j2,j3,j4,j5	refused	MOR-075 (181e299c8): an operand that is neither a parameter nor a literal is a parse error; MOR-119 (cd9773918): a bare name for a field that is not an enum is refused, quote the string
+jdql	WHERE qty < PENDING []	rows:	refused	MOR-075 (181e299c8): an operand that is neither a parameter nor a literal is a parse error; MOR-119 (cd9773918): a bare name for a field that is not an enum is refused, quote the string
+jdql	WHERE qty >= PENDING []	rows:	refused	MOR-075 (181e299c8): an operand that is neither a parameter nor a literal is a parse error; MOR-119 (cd9773918): a bare name for a field that is not an enum is refused, quote the string
+jdql	WHERE qty BETWEEN PENDING AND PENDING []	rows:	refused	MOR-075 (181e299c8): an operand that is neither a parameter nor a literal is a parse error; MOR-119 (cd9773918): a bare name for a field that is not an enum is refused, quote the string
+jdql	WHERE qty LIKE PENDING []	rows:	refused	MOR-075 (181e299c8): an operand that is neither a parameter nor a literal is a parse error; MOR-119 (cd9773918): a bare name for a field that is not an enum is refused, quote the string
+jdql	WHERE NOT qty = PENDING []	rows:j1,j2,j3,j4,j5	refused	MOR-075 (181e299c8): an operand that is neither a parameter nor a literal is a parse error; MOR-119 (cd9773918): a bare name for a field that is not an enum is refused, quote the string
+jdql	WHERE NOT (qty = PENDING) []	rows:j1,j2,j3,j4,j5	refused	MOR-075 (181e299c8): an operand that is neither a parameter nor a literal is a parse error; MOR-119 (cd9773918): a bare name for a field that is not an enum is refused, quote the string
+jdql	WHERE qty = PENDING AND id <> 'j2' OR id = 'j5' []	rows:j5	refused	MOR-075 (181e299c8): an operand that is neither a parameter nor a literal is a parse error; MOR-119 (cd9773918): a bare name for a field that is not an enum is refused, quote the string
+jdql	WHERE qty = PENDING AND (id <> 'j2' OR id = 'j5') []	rows:	refused	MOR-075 (181e299c8): an operand that is neither a parameter nor a literal is a parse error; MOR-119 (cd9773918): a bare name for a field that is not an enum is refused, quote the string
+jdql	WHERE id = 'j5' OR qty = PENDING AND id <> 'j2' []	rows:j5	refused	MOR-075 (181e299c8): an operand that is neither a parameter nor a literal is a parse error; MOR-119 (cd9773918): a bare name for a field that is not an enum is refused, quote the string
+jdql	WHERE (id = 'j5' OR qty = PENDING) AND id <> 'j2' []	rows:j5	refused	MOR-075 (181e299c8): an operand that is neither a parameter nor a literal is a parse error; MOR-119 (cd9773918): a bare name for a field that is not an enum is refused, quote the string
+jdql	WHERE total = PENDING []	rows:	refused	MOR-075 (181e299c8): an operand that is neither a parameter nor a literal is a parse error; MOR-119 (cd9773918): a bare name for a field that is not an enum is refused, quote the string
+jdql	WHERE total <> PENDING []	rows:j1,j2,j3,j4,j5	refused	MOR-075 (181e299c8): an operand that is neither a parameter nor a literal is a parse error; MOR-119 (cd9773918): a bare name for a field that is not an enum is refused, quote the string
+jdql	WHERE total < PENDING []	rows:	refused	MOR-075 (181e299c8): an operand that is neither a parameter nor a literal is a parse error; MOR-119 (cd9773918): a bare name for a field that is not an enum is refused, quote the string
+jdql	WHERE total >= PENDING []	rows:	refused	MOR-075 (181e299c8): an operand that is neither a parameter nor a literal is a parse error; MOR-119 (cd9773918): a bare name for a field that is not an enum is refused, quote the string
+jdql	WHERE total BETWEEN PENDING AND PENDING []	rows:	refused	MOR-075 (181e299c8): an operand that is neither a parameter nor a literal is a parse error; MOR-119 (cd9773918): a bare name for a field that is not an enum is refused, quote the string
+jdql	WHERE total LIKE PENDING []	rows:	refused	MOR-075 (181e299c8): an operand that is neither a parameter nor a literal is a parse error; MOR-119 (cd9773918): a bare name for a field that is not an enum is refused, quote the string
+jdql	WHERE NOT total = PENDING []	rows:j1,j2,j3,j4,j5	refused	MOR-075 (181e299c8): an operand that is neither a parameter nor a literal is a parse error; MOR-119 (cd9773918): a bare name for a field that is not an enum is refused, quote the string
+jdql	WHERE NOT (total = PENDING) []	rows:j1,j2,j3,j4,j5	refused	MOR-075 (181e299c8): an operand that is neither a parameter nor a literal is a parse error; MOR-119 (cd9773918): a bare name for a field that is not an enum is refused, quote the string
+jdql	WHERE total = PENDING AND id <> 'j2' OR id = 'j5' []	rows:j5	refused	MOR-075 (181e299c8): an operand that is neither a parameter nor a literal is a parse error; MOR-119 (cd9773918): a bare name for a field that is not an enum is refused, quote the string
+jdql	WHERE total = PENDING AND (id <> 'j2' OR id = 'j5') []	rows:	refused	MOR-075 (181e299c8): an operand that is neither a parameter nor a literal is a parse error; MOR-119 (cd9773918): a bare name for a field that is not an enum is refused, quote the string
+jdql	WHERE id = 'j5' OR total = PENDING AND id <> 'j2' []	rows:j5	refused	MOR-075 (181e299c8): an operand that is neither a parameter nor a literal is a parse error; MOR-119 (cd9773918): a bare name for a field that is not an enum is refused, quote the string
+jdql	WHERE (id = 'j5' OR total = PENDING) AND id <> 'j2' []	rows:j5	refused	MOR-075 (181e299c8): an operand that is neither a parameter nor a literal is a parse error; MOR-119 (cd9773918): a bare name for a field that is not an enum is refused, quote the string
+jdql	WHERE active = PENDING []	rows:	refused	MOR-075 (181e299c8): an operand that is neither a parameter nor a literal is a parse error; MOR-119 (cd9773918): a bare name for a field that is not an enum is refused, quote the string
+jdql	WHERE active <> PENDING []	rows:j1,j2,j3,j4,j5	refused	MOR-075 (181e299c8): an operand that is neither a parameter nor a literal is a parse error; MOR-119 (cd9773918): a bare name for a field that is not an enum is refused, quote the string
+jdql	WHERE active < PENDING []	rows:	refused	MOR-075 (181e299c8): an operand that is neither a parameter nor a literal is a parse error; MOR-119 (cd9773918): a bare name for a field that is not an enum is refused, quote the string
+jdql	WHERE active >= PENDING []	rows:	refused	MOR-075 (181e299c8): an operand that is neither a parameter nor a literal is a parse error; MOR-119 (cd9773918): a bare name for a field that is not an enum is refused, quote the string
+jdql	WHERE active BETWEEN PENDING AND PENDING []	rows:	refused	MOR-075 (181e299c8): an operand that is neither a parameter nor a literal is a parse error; MOR-119 (cd9773918): a bare name for a field that is not an enum is refused, quote the string
+jdql	WHERE active LIKE PENDING []	rows:	refused	MOR-075 (181e299c8): an operand that is neither a parameter nor a literal is a parse error; MOR-119 (cd9773918): a bare name for a field that is not an enum is refused, quote the string
+jdql	WHERE NOT active = PENDING []	rows:j1,j2,j3,j4,j5	refused	MOR-075 (181e299c8): an operand that is neither a parameter nor a literal is a parse error; MOR-119 (cd9773918): a bare name for a field that is not an enum is refused, quote the string
+jdql	WHERE NOT (active = PENDING) []	rows:j1,j2,j3,j4,j5	refused	MOR-075 (181e299c8): an operand that is neither a parameter nor a literal is a parse error; MOR-119 (cd9773918): a bare name for a field that is not an enum is refused, quote the string
+jdql	WHERE active = PENDING AND id <> 'j2' OR id = 'j5' []	rows:j5	refused	MOR-075 (181e299c8): an operand that is neither a parameter nor a literal is a parse error; MOR-119 (cd9773918): a bare name for a field that is not an enum is refused, quote the string
+jdql	WHERE active = PENDING AND (id <> 'j2' OR id = 'j5') []	rows:	refused	MOR-075 (181e299c8): an operand that is neither a parameter nor a literal is a parse error; MOR-119 (cd9773918): a bare name for a field that is not an enum is refused, quote the string
+jdql	WHERE id = 'j5' OR active = PENDING AND id <> 'j2' []	rows:j5	refused	MOR-075 (181e299c8): an operand that is neither a parameter nor a literal is a parse error; MOR-119 (cd9773918): a bare name for a field that is not an enum is refused, quote the string
+jdql	WHERE (id = 'j5' OR active = PENDING) AND id <> 'j2' []	rows:j5	refused	MOR-075 (181e299c8): an operand that is neither a parameter nor a literal is a parse error; MOR-119 (cd9773918): a bare name for a field that is not an enum is refused, quote the string
+jdql	WHERE status IN (PENDING) []	refused	rows:j2,j3	MOR-082 (440d21e65, 03ebb57f5): IN takes a list of literals and parameters; MOR-119 (cd9773918): a bare enum constant
+jdql	WHERE status NOT IN (PENDING) []	refused	rows:j1,j4,j5	MOR-082 (440d21e65, 03ebb57f5): IN takes a list of literals and parameters; MOR-119 (cd9773918): a bare enum constant
+jdql	WHERE status = PENDING AND id <> 'j2' OR id = 'j5' []	rows:j5	rows:j3,j5	MOR-082 (440d21e65, 03ebb57f5): AND binds stronger than OR; 6.3.17 split at the OR and the AND part failed
+jdql	WHERE id = 'j5' OR status = PENDING AND id <> 'j2' []	rows:j5	rows:j3,j5	MOR-082 (440d21e65, 03ebb57f5): AND binds stronger than OR; 6.3.17 split at the OR and the AND part failed
+jdql	WHERE created = PENDING []	rows:	refused	MOR-075 (181e299c8): an operand that is neither a parameter nor a literal is a parse error; MOR-119 (cd9773918): a bare name for a field that is not an enum is refused, quote the string
+jdql	WHERE created <> PENDING []	rows:j1,j2,j3,j4,j5	refused	MOR-075 (181e299c8): an operand that is neither a parameter nor a literal is a parse error; MOR-119 (cd9773918): a bare name for a field that is not an enum is refused, quote the string
+jdql	WHERE created < PENDING []	rows:	refused	MOR-075 (181e299c8): an operand that is neither a parameter nor a literal is a parse error; MOR-119 (cd9773918): a bare name for a field that is not an enum is refused, quote the string
+jdql	WHERE created >= PENDING []	rows:	refused	MOR-075 (181e299c8): an operand that is neither a parameter nor a literal is a parse error; MOR-119 (cd9773918): a bare name for a field that is not an enum is refused, quote the string
+jdql	WHERE created BETWEEN PENDING AND PENDING []	rows:	refused	MOR-075 (181e299c8): an operand that is neither a parameter nor a literal is a parse error; MOR-119 (cd9773918): a bare name for a field that is not an enum is refused, quote the string
+jdql	WHERE created LIKE PENDING []	rows:	refused	MOR-075 (181e299c8): an operand that is neither a parameter nor a literal is a parse error; MOR-119 (cd9773918): a bare name for a field that is not an enum is refused, quote the string
+jdql	WHERE NOT created = PENDING []	rows:j1,j2,j3,j4,j5	refused	MOR-075 (181e299c8): an operand that is neither a parameter nor a literal is a parse error; MOR-119 (cd9773918): a bare name for a field that is not an enum is refused, quote the string
+jdql	WHERE NOT (created = PENDING) []	rows:j1,j2,j3,j4,j5	refused	MOR-075 (181e299c8): an operand that is neither a parameter nor a literal is a parse error; MOR-119 (cd9773918): a bare name for a field that is not an enum is refused, quote the string
+jdql	WHERE created = PENDING AND id <> 'j2' OR id = 'j5' []	rows:j5	refused	MOR-075 (181e299c8): an operand that is neither a parameter nor a literal is a parse error; MOR-119 (cd9773918): a bare name for a field that is not an enum is refused, quote the string
+jdql	WHERE created = PENDING AND (id <> 'j2' OR id = 'j5') []	rows:	refused	MOR-075 (181e299c8): an operand that is neither a parameter nor a literal is a parse error; MOR-119 (cd9773918): a bare name for a field that is not an enum is refused, quote the string
+jdql	WHERE id = 'j5' OR created = PENDING AND id <> 'j2' []	rows:j5	refused	MOR-075 (181e299c8): an operand that is neither a parameter nor a literal is a parse error; MOR-119 (cd9773918): a bare name for a field that is not an enum is refused, quote the string
+jdql	WHERE (id = 'j5' OR created = PENDING) AND id <> 'j2' []	rows:j5	refused	MOR-075 (181e299c8): an operand that is neither a parameter nor a literal is a parse error; MOR-119 (cd9773918): a bare name for a field that is not an enum is refused, quote the string
+jdql	WHERE name IN (de.caluga.morphium.data.compat.VersionDifferentialJdqlTest.Status.PENDING) []	refused	rows:	MOR-082 (440d21e65, 03ebb57f5): IN takes a list of literals and parameters
+jdql	WHERE name NOT IN (de.caluga.morphium.data.compat.VersionDifferentialJdqlTest.Status.PENDING) []	refused	rows:j1,j2,j3,j4,j5	MOR-082 (440d21e65, 03ebb57f5): IN takes a list of literals and parameters
+jdql	WHERE qty IN (de.caluga.morphium.data.compat.VersionDifferentialJdqlTest.Status.PENDING) []	refused	rows:	MOR-082 (440d21e65, 03ebb57f5): IN takes a list of literals and parameters
+jdql	WHERE qty NOT IN (de.caluga.morphium.data.compat.VersionDifferentialJdqlTest.Status.PENDING) []	refused	rows:j1,j2,j3,j4,j5	MOR-082 (440d21e65, 03ebb57f5): IN takes a list of literals and parameters
+jdql	WHERE total IN (de.caluga.morphium.data.compat.VersionDifferentialJdqlTest.Status.PENDING) []	refused	rows:	MOR-082 (440d21e65, 03ebb57f5): IN takes a list of literals and parameters
+jdql	WHERE total NOT IN (de.caluga.morphium.data.compat.VersionDifferentialJdqlTest.Status.PENDING) []	refused	rows:j1,j2,j3,j4,j5	MOR-082 (440d21e65, 03ebb57f5): IN takes a list of literals and parameters
+jdql	WHERE active IN (de.caluga.morphium.data.compat.VersionDifferentialJdqlTest.Status.PENDING) []	refused	rows:	MOR-082 (440d21e65, 03ebb57f5): IN takes a list of literals and parameters
+jdql	WHERE active NOT IN (de.caluga.morphium.data.compat.VersionDifferentialJdqlTest.Status.PENDING) []	refused	rows:j1,j2,j3,j4,j5	MOR-082 (440d21e65, 03ebb57f5): IN takes a list of literals and parameters
+jdql	WHERE status = de.caluga.morphium.data.compat.VersionDifferentialJdqlTest.Status.PENDING []	rows:	rows:j2,j3	MOR-082 (440d21e65, 03ebb57f5): a qualified enum constant compares by its name for an enum field
+jdql	WHERE status <> de.caluga.morphium.data.compat.VersionDifferentialJdqlTest.Status.PENDING []	rows:j1,j2,j3,j4,j5	rows:j1,j4,j5	MOR-082 (440d21e65, 03ebb57f5): a qualified enum constant compares by its name for an enum field
+jdql	WHERE status < de.caluga.morphium.data.compat.VersionDifferentialJdqlTest.Status.PENDING []	rows:j1,j2,j3,j4	rows:j1,j4	MOR-082 (440d21e65, 03ebb57f5): a qualified enum constant compares by its name for an enum field
+jdql	WHERE status >= de.caluga.morphium.data.compat.VersionDifferentialJdqlTest.Status.PENDING []	rows:	rows:j2,j3	MOR-082 (440d21e65, 03ebb57f5): a qualified enum constant compares by its name for an enum field
+jdql	WHERE status IN (de.caluga.morphium.data.compat.VersionDifferentialJdqlTest.Status.PENDING) []	refused	rows:j2,j3	MOR-082 (440d21e65, 03ebb57f5): IN takes a list of literals and parameters
+jdql	WHERE status NOT IN (de.caluga.morphium.data.compat.VersionDifferentialJdqlTest.Status.PENDING) []	refused	rows:j1,j4,j5	MOR-082 (440d21e65, 03ebb57f5): IN takes a list of literals and parameters
+jdql	WHERE status BETWEEN de.caluga.morphium.data.compat.VersionDifferentialJdqlTest.Status.PENDING AND de.caluga.morphium.data.compat.VersionDifferentialJdqlTest.Status.PENDING []	rows:	rows:j2,j3	MOR-082 (440d21e65, 03ebb57f5): a qualified enum constant compares by its name for an enum field
+jdql	WHERE status LIKE de.caluga.morphium.data.compat.VersionDifferentialJdqlTest.Status.PENDING []	rows:	rows:j2,j3	MOR-082 (440d21e65, 03ebb57f5): a qualified enum constant compares by its name for an enum field
+jdql	WHERE NOT status = de.caluga.morphium.data.compat.VersionDifferentialJdqlTest.Status.PENDING []	rows:j1,j2,j3,j4,j5	rows:j1,j4,j5	MOR-082 (440d21e65, 03ebb57f5): a qualified enum constant compares by its name for an enum field
+jdql	WHERE NOT (status = de.caluga.morphium.data.compat.VersionDifferentialJdqlTest.Status.PENDING) []	rows:j1,j2,j3,j4,j5	rows:j1,j4,j5	MOR-082 (440d21e65, 03ebb57f5): a qualified enum constant compares by its name for an enum field
+jdql	WHERE status = de.caluga.morphium.data.compat.VersionDifferentialJdqlTest.Status.PENDING AND id <> 'j2' OR id = 'j5' []	rows:j5	rows:j3,j5	MOR-082 (440d21e65, 03ebb57f5): a qualified enum constant compares by its name for an enum field
+jdql	WHERE status = de.caluga.morphium.data.compat.VersionDifferentialJdqlTest.Status.PENDING AND (id <> 'j2' OR id = 'j5') []	rows:	rows:j3	MOR-082 (440d21e65, 03ebb57f5): a qualified enum constant compares by its name for an enum field
+jdql	WHERE id = 'j5' OR status = de.caluga.morphium.data.compat.VersionDifferentialJdqlTest.Status.PENDING AND id <> 'j2' []	rows:j5	rows:j3,j5	MOR-082 (440d21e65, 03ebb57f5): a qualified enum constant compares by its name for an enum field
+jdql	WHERE (id = 'j5' OR status = de.caluga.morphium.data.compat.VersionDifferentialJdqlTest.Status.PENDING) AND id <> 'j2' []	rows:j5	rows:j3,j5	MOR-082 (440d21e65, 03ebb57f5): a qualified enum constant compares by its name for an enum field
+jdql	WHERE created IN (de.caluga.morphium.data.compat.VersionDifferentialJdqlTest.Status.PENDING) []	refused	rows:	MOR-082 (440d21e65, 03ebb57f5): IN takes a list of literals and parameters
+jdql	WHERE created NOT IN (de.caluga.morphium.data.compat.VersionDifferentialJdqlTest.Status.PENDING) []	refused	rows:j1,j2,j3,j4,j5	MOR-082 (440d21e65, 03ebb57f5): IN takes a list of literals and parameters
+jdql	WHERE name = ?1 [String:PENDING]	rows:	rows:j1	MOR-024 (8d092a459): ordinal parameters (?1); 6.3.17 has none in executeJdql
+jdql	WHERE name <> ?1 [String:PENDING]	rows:j1,j2,j3,j4,j5	rows:j2,j3,j4,j5	MOR-024 (8d092a459): ordinal parameters (?1); 6.3.17 has none in executeJdql
+jdql	WHERE name IN ?1 [List(String:PENDING)]	refused	rows:j1	MOR-024 (8d092a459): ordinal parameters (?1); 6.3.17 has none in executeJdql
+jdql	WHERE name NOT IN ?1 [List(String:PENDING)]	refused	rows:j2,j3,j4,j5	MOR-024 (8d092a459): ordinal parameters (?1); 6.3.17 has none in executeJdql
+jdql	WHERE name BETWEEN ?1 AND ?2 [String:PENDING, String:PENDING]	rows:	rows:j1	MOR-024 (8d092a459): ordinal parameters (?1); 6.3.17 has none in executeJdql
+jdql	WHERE name LIKE ?1 [String:PENDING]	rows:	rows:j1	MOR-024 (8d092a459): ordinal parameters (?1); 6.3.17 has none in executeJdql
+jdql	WHERE NOT name = ?1 [String:PENDING]	rows:j1,j2,j3,j4,j5	rows:j2,j3,j4,j5	MOR-024 (8d092a459): ordinal parameters (?1); 6.3.17 has none in executeJdql
+jdql	WHERE NOT (name = ?1) [String:PENDING]	rows:j1,j2,j3,j4,j5	rows:j2,j3,j4,j5	MOR-024 (8d092a459): ordinal parameters (?1); 6.3.17 has none in executeJdql
+jdql	WHERE name = ?1 AND id <> 'j2' OR id = 'j5' [String:PENDING]	rows:j5	rows:j1,j5	MOR-024 (8d092a459): ordinal parameters (?1); 6.3.17 has none in executeJdql
+jdql	WHERE name = ?1 AND (id <> 'j2' OR id = 'j5') [String:PENDING]	rows:	rows:j1	MOR-024 (8d092a459): ordinal parameters (?1); 6.3.17 has none in executeJdql
+jdql	WHERE id = 'j5' OR name = ?1 AND id <> 'j2' [String:PENDING]	rows:j5	rows:j1,j5	MOR-024 (8d092a459): ordinal parameters (?1); 6.3.17 has none in executeJdql
+jdql	WHERE (id = 'j5' OR name = ?1) AND id <> 'j2' [String:PENDING]	rows:j5	rows:j1,j5	MOR-024 (8d092a459): ordinal parameters (?1); 6.3.17 has none in executeJdql
+jdql	WHERE qty = ?1 [Integer:2]	rows:	rows:j2	MOR-024 (8d092a459): ordinal parameters (?1); 6.3.17 has none in executeJdql
+jdql	WHERE qty <> ?1 [Integer:2]	rows:j1,j2,j3,j4,j5	rows:j1,j3,j4,j5	MOR-024 (8d092a459): ordinal parameters (?1); 6.3.17 has none in executeJdql
+jdql	WHERE qty < ?1 [Integer:2]	rows:	rows:j1	MOR-024 (8d092a459): ordinal parameters (?1); 6.3.17 has none in executeJdql
+jdql	WHERE qty >= ?1 [Integer:2]	rows:	rows:j2,j3,j4,j5	MOR-024 (8d092a459): ordinal parameters (?1); 6.3.17 has none in executeJdql
+jdql	WHERE qty IN ?1 [List(Integer:2)]	refused	rows:j2	MOR-024 (8d092a459): ordinal parameters (?1); 6.3.17 has none in executeJdql
+jdql	WHERE qty NOT IN ?1 [List(Integer:2)]	refused	rows:j1,j3,j4,j5	MOR-024 (8d092a459): ordinal parameters (?1); 6.3.17 has none in executeJdql
+jdql	WHERE qty BETWEEN ?1 AND ?2 [Integer:2, Integer:2]	rows:	rows:j2	MOR-024 (8d092a459): ordinal parameters (?1); 6.3.17 has none in executeJdql
+jdql	WHERE qty LIKE ?1 [Integer:2]	rows:	rows:j2	MOR-024 (8d092a459): ordinal parameters (?1); 6.3.17 has none in executeJdql
+jdql	WHERE NOT qty = ?1 [Integer:2]	rows:j1,j2,j3,j4,j5	rows:j1,j3,j4,j5	MOR-024 (8d092a459): ordinal parameters (?1); 6.3.17 has none in executeJdql
+jdql	WHERE NOT (qty = ?1) [Integer:2]	rows:j1,j2,j3,j4,j5	rows:j1,j3,j4,j5	MOR-024 (8d092a459): ordinal parameters (?1); 6.3.17 has none in executeJdql
+jdql	WHERE total = ?1 [Long:2]	rows:	rows:j2	MOR-024 (8d092a459): ordinal parameters (?1); 6.3.17 has none in executeJdql
+jdql	WHERE total <> ?1 [Long:2]	rows:j1,j2,j3,j4,j5	rows:j1,j3,j4,j5	MOR-024 (8d092a459): ordinal parameters (?1); 6.3.17 has none in executeJdql
+jdql	WHERE total < ?1 [Long:2]	rows:	rows:j1	MOR-024 (8d092a459): ordinal parameters (?1); 6.3.17 has none in executeJdql
+jdql	WHERE total >= ?1 [Long:2]	rows:	rows:j2,j3,j4,j5	MOR-024 (8d092a459): ordinal parameters (?1); 6.3.17 has none in executeJdql
+jdql	WHERE total IN ?1 [List(Long:2)]	refused	rows:j2	MOR-024 (8d092a459): ordinal parameters (?1); 6.3.17 has none in executeJdql
+jdql	WHERE total NOT IN ?1 [List(Long:2)]	refused	rows:j1,j3,j4,j5	MOR-024 (8d092a459): ordinal parameters (?1); 6.3.17 has none in executeJdql
+jdql	WHERE total BETWEEN ?1 AND ?2 [Long:2, Long:2]	rows:	rows:j2	MOR-024 (8d092a459): ordinal parameters (?1); 6.3.17 has none in executeJdql
+jdql	WHERE total LIKE ?1 [Long:2]	rows:	rows:j2	MOR-024 (8d092a459): ordinal parameters (?1); 6.3.17 has none in executeJdql
+jdql	WHERE NOT total = ?1 [Long:2]	rows:j1,j2,j3,j4,j5	rows:j1,j3,j4,j5	MOR-024 (8d092a459): ordinal parameters (?1); 6.3.17 has none in executeJdql
+jdql	WHERE NOT (total = ?1) [Long:2]	rows:j1,j2,j3,j4,j5	rows:j1,j3,j4,j5	MOR-024 (8d092a459): ordinal parameters (?1); 6.3.17 has none in executeJdql
+jdql	WHERE active = ?1 [Boolean:true]	rows:	rows:j1,j3,j5	MOR-024 (8d092a459): ordinal parameters (?1); 6.3.17 has none in executeJdql
+jdql	WHERE active <> ?1 [Boolean:true]	rows:j1,j2,j3,j4,j5	rows:j2,j4	MOR-024 (8d092a459): ordinal parameters (?1); 6.3.17 has none in executeJdql
+jdql	WHERE active < ?1 [Boolean:true]	rows:	rows:j2,j4	MOR-024 (8d092a459): ordinal parameters (?1); 6.3.17 has none in executeJdql
+jdql	WHERE active >= ?1 [Boolean:true]	rows:	rows:j1,j3,j5	MOR-024 (8d092a459): ordinal parameters (?1); 6.3.17 has none in executeJdql
+jdql	WHERE active IN ?1 [List(Boolean:true)]	refused	rows:j1,j3,j5	MOR-024 (8d092a459): ordinal parameters (?1); 6.3.17 has none in executeJdql
+jdql	WHERE active NOT IN ?1 [List(Boolean:true)]	refused	rows:j2,j4	MOR-024 (8d092a459): ordinal parameters (?1); 6.3.17 has none in executeJdql
+jdql	WHERE active BETWEEN ?1 AND ?2 [Boolean:true, Boolean:true]	rows:	rows:j1,j3,j5	MOR-024 (8d092a459): ordinal parameters (?1); 6.3.17 has none in executeJdql
+jdql	WHERE active LIKE ?1 [Boolean:true]	rows:	rows:j1,j3,j5	MOR-024 (8d092a459): ordinal parameters (?1); 6.3.17 has none in executeJdql
+jdql	WHERE NOT active = ?1 [Boolean:true]	rows:j1,j2,j3,j4,j5	rows:j2,j4	MOR-024 (8d092a459): ordinal parameters (?1); 6.3.17 has none in executeJdql
+jdql	WHERE NOT (active = ?1) [Boolean:true]	rows:j1,j2,j3,j4,j5	rows:j2,j4	MOR-024 (8d092a459): ordinal parameters (?1); 6.3.17 has none in executeJdql
+jdql	WHERE active = ?1 AND id <> 'j2' OR id = 'j5' [Boolean:true]	rows:j5	rows:j1,j3,j5	MOR-024 (8d092a459): ordinal parameters (?1); 6.3.17 has none in executeJdql
+jdql	WHERE active = ?1 AND (id <> 'j2' OR id = 'j5') [Boolean:true]	rows:	rows:j1,j3,j5	MOR-024 (8d092a459): ordinal parameters (?1); 6.3.17 has none in executeJdql
+jdql	WHERE id = 'j5' OR active = ?1 AND id <> 'j2' [Boolean:true]	rows:j5	rows:j1,j3,j5	MOR-024 (8d092a459): ordinal parameters (?1); 6.3.17 has none in executeJdql
+jdql	WHERE (id = 'j5' OR active = ?1) AND id <> 'j2' [Boolean:true]	rows:j5	rows:j1,j3,j5	MOR-024 (8d092a459): ordinal parameters (?1); 6.3.17 has none in executeJdql
+jdql	WHERE status = ?1 [Status:PENDING]	rows:	rows:j2,j3	MOR-024 (8d092a459): ordinal parameters (?1); 6.3.17 has none in executeJdql
+jdql	WHERE status <> ?1 [Status:PENDING]	rows:j1,j2,j3,j4,j5	rows:j1,j4,j5	MOR-024 (8d092a459): ordinal parameters (?1); 6.3.17 has none in executeJdql
+jdql	WHERE status < ?1 [Status:PENDING]	rows:	rows:j1,j4	MOR-024 (8d092a459): ordinal parameters (?1); 6.3.17 has none in executeJdql
+jdql	WHERE status >= ?1 [Status:PENDING]	rows:j1,j2,j3,j4	rows:j2,j3	MOR-024 (8d092a459): ordinal parameters (?1); 6.3.17 has none in executeJdql
+jdql	WHERE status IN ?1 [List(Status:PENDING)]	refused	rows:j2,j3	MOR-024 (8d092a459): ordinal parameters (?1); 6.3.17 has none in executeJdql
+jdql	WHERE status NOT IN ?1 [List(Status:PENDING)]	refused	rows:j1,j4,j5	MOR-024 (8d092a459): ordinal parameters (?1); 6.3.17 has none in executeJdql
+jdql	WHERE status BETWEEN ?1 AND ?2 [Status:PENDING, Status:PENDING]	rows:	rows:j2,j3	MOR-024 (8d092a459): ordinal parameters (?1); 6.3.17 has none in executeJdql
+jdql	WHERE status LIKE ?1 [Status:PENDING]	rows:	rows:j2,j3	MOR-024 (8d092a459): ordinal parameters (?1); 6.3.17 has none in executeJdql
+jdql	WHERE NOT status = ?1 [Status:PENDING]	rows:j1,j2,j3,j4,j5	rows:j1,j4,j5	MOR-024 (8d092a459): ordinal parameters (?1); 6.3.17 has none in executeJdql
+jdql	WHERE NOT (status = ?1) [Status:PENDING]	rows:j1,j2,j3,j4,j5	rows:j1,j4,j5	MOR-024 (8d092a459): ordinal parameters (?1); 6.3.17 has none in executeJdql
+jdql	WHERE status = ?1 AND id <> 'j2' OR id = 'j5' [Status:PENDING]	rows:j5	rows:j3,j5	MOR-024 (8d092a459): ordinal parameters (?1); 6.3.17 has none in executeJdql
+jdql	WHERE status = ?1 AND (id <> 'j2' OR id = 'j5') [Status:PENDING]	rows:	rows:j3	MOR-024 (8d092a459): ordinal parameters (?1); 6.3.17 has none in executeJdql
+jdql	WHERE id = 'j5' OR status = ?1 AND id <> 'j2' [Status:PENDING]	rows:j5	rows:j3,j5	MOR-024 (8d092a459): ordinal parameters (?1); 6.3.17 has none in executeJdql
+jdql	WHERE (id = 'j5' OR status = ?1) AND id <> 'j2' [Status:PENDING]	rows:j5	rows:j3,j5	MOR-024 (8d092a459): ordinal parameters (?1); 6.3.17 has none in executeJdql
+jdql	WHERE created = ?1 [Instant:2020-09-13T12:26:40Z]	rows:	rows:j2	MOR-024 (8d092a459): ordinal parameters (?1); 6.3.17 has none in executeJdql
+jdql	WHERE created <> ?1 [Instant:2020-09-13T12:26:40Z]	rows:j1,j2,j3,j4,j5	rows:j1,j3,j4,j5	MOR-024 (8d092a459): ordinal parameters (?1); 6.3.17 has none in executeJdql
+jdql	WHERE created < ?1 [Instant:2020-09-13T12:26:40Z]	rows:	rows:j1	MOR-024 (8d092a459): ordinal parameters (?1); 6.3.17 has none in executeJdql
+jdql	WHERE created >= ?1 [Instant:2020-09-13T12:26:40Z]	rows:	rows:j2,j3,j4	MOR-024 (8d092a459): ordinal parameters (?1); 6.3.17 has none in executeJdql
+jdql	WHERE created IN ?1 [List(Instant:2020-09-13T12:26:40Z)]	refused	rows:j2	MOR-024 (8d092a459): ordinal parameters (?1); 6.3.17 has none in executeJdql
+jdql	WHERE created NOT IN ?1 [List(Instant:2020-09-13T12:26:40Z)]	refused	rows:j1,j3,j4,j5	MOR-024 (8d092a459): ordinal parameters (?1); 6.3.17 has none in executeJdql
+jdql	WHERE created BETWEEN ?1 AND ?2 [Instant:2020-09-13T12:26:40Z, Instant:2020-09-13T12:26:40Z]	rows:	rows:j2	MOR-024 (8d092a459): ordinal parameters (?1); 6.3.17 has none in executeJdql
+jdql	WHERE NOT created = ?1 [Instant:2020-09-13T12:26:40Z]	rows:j1,j2,j3,j4,j5	rows:j1,j3,j4,j5	MOR-024 (8d092a459): ordinal parameters (?1); 6.3.17 has none in executeJdql
+jdql	WHERE NOT (created = ?1) [Instant:2020-09-13T12:26:40Z]	rows:j1,j2,j3,j4,j5	rows:j1,j3,j4,j5	MOR-024 (8d092a459): ordinal parameters (?1); 6.3.17 has none in executeJdql
+jdql	WHERE name = :p AND id <> 'j2' OR id = 'j5' [String:PENDING]	refused	rows:j1,j5	MOR-082 (440d21e65, 03ebb57f5): AND binds stronger than OR; 6.3.17 split at the OR and the AND part failed
+jdql	WHERE id = 'j5' OR name = :p AND id <> 'j2' [String:PENDING]	refused	rows:j1,j5	MOR-082 (440d21e65, 03ebb57f5): AND binds stronger than OR; 6.3.17 split at the OR and the AND part failed
+jdql	WHERE qty = :p AND id <> 'j2' OR id = 'j5' [Integer:2]	refused	rows:j5	MOR-082 (440d21e65, 03ebb57f5): AND binds stronger than OR; 6.3.17 split at the OR and the AND part failed
+jdql	WHERE id = 'j5' OR qty = :p AND id <> 'j2' [Integer:2]	refused	rows:j5	MOR-082 (440d21e65, 03ebb57f5): AND binds stronger than OR; 6.3.17 split at the OR and the AND part failed
+jdql	WHERE total = :p AND id <> 'j2' OR id = 'j5' [Long:2]	refused	rows:j5	MOR-082 (440d21e65, 03ebb57f5): AND binds stronger than OR; 6.3.17 split at the OR and the AND part failed
+jdql	WHERE id = 'j5' OR total = :p AND id <> 'j2' [Long:2]	refused	rows:j5	MOR-082 (440d21e65, 03ebb57f5): AND binds stronger than OR; 6.3.17 split at the OR and the AND part failed
+jdql	WHERE active = :p AND id <> 'j2' OR id = 'j5' [Boolean:true]	refused	rows:j1,j3,j5	MOR-082 (440d21e65, 03ebb57f5): AND binds stronger than OR; 6.3.17 split at the OR and the AND part failed
+jdql	WHERE id = 'j5' OR active = :p AND id <> 'j2' [Boolean:true]	refused	rows:j1,j3,j5	MOR-082 (440d21e65, 03ebb57f5): AND binds stronger than OR; 6.3.17 split at the OR and the AND part failed
+jdql	WHERE status = :p AND id <> 'j2' OR id = 'j5' [Status:PENDING]	refused	rows:j3,j5	MOR-082 (440d21e65, 03ebb57f5): AND binds stronger than OR; 6.3.17 split at the OR and the AND part failed
+jdql	WHERE id = 'j5' OR status = :p AND id <> 'j2' [Status:PENDING]	refused	rows:j3,j5	MOR-082 (440d21e65, 03ebb57f5): AND binds stronger than OR; 6.3.17 split at the OR and the AND part failed
+jdql	WHERE created = :p AND id <> 'j2' OR id = 'j5' [Instant:2020-09-13T12:26:40Z]	refused	rows:j5	MOR-082 (440d21e65, 03ebb57f5): AND binds stronger than OR; 6.3.17 split at the OR and the AND part failed
+jdql	WHERE id = 'j5' OR created = :p AND id <> 'j2' [Instant:2020-09-13T12:26:40Z]	refused	rows:j5	MOR-082 (440d21e65, 03ebb57f5): AND binds stronger than OR; 6.3.17 split at the OR and the AND part failed
+jdql	WHERE qty = :p AND id <> 'j2' OR id = 'j5' [String:2]	refused	rows:j5	MOR-082 (440d21e65, 03ebb57f5): AND binds stronger than OR; 6.3.17 split at the OR and the AND part failed
+jdql	WHERE id = 'j5' OR qty = :p AND id <> 'j2' [String:2]	refused	rows:j5	MOR-082 (440d21e65, 03ebb57f5): AND binds stronger than OR; 6.3.17 split at the OR and the AND part failed
+jdql	WHERE total = :p AND id <> 'j2' OR id = 'j5' [String:2]	refused	rows:j5	MOR-082 (440d21e65, 03ebb57f5): AND binds stronger than OR; 6.3.17 split at the OR and the AND part failed
+jdql	WHERE id = 'j5' OR total = :p AND id <> 'j2' [String:2]	refused	rows:j5	MOR-082 (440d21e65, 03ebb57f5): AND binds stronger than OR; 6.3.17 split at the OR and the AND part failed
+jdql	WHERE active = :p AND id <> 'j2' OR id = 'j5' [String:true]	refused	rows:j5	MOR-082 (440d21e65, 03ebb57f5): AND binds stronger than OR; 6.3.17 split at the OR and the AND part failed
+jdql	WHERE id = 'j5' OR active = :p AND id <> 'j2' [String:true]	refused	rows:j5	MOR-082 (440d21e65, 03ebb57f5): AND binds stronger than OR; 6.3.17 split at the OR and the AND part failed
+jdql	WHERE status = :p AND id <> 'j2' OR id = 'j5' [String:PENDING]	refused	rows:j3,j5	MOR-082 (440d21e65, 03ebb57f5): AND binds stronger than OR; 6.3.17 split at the OR and the AND part failed
+jdql	WHERE id = 'j5' OR status = :p AND id <> 'j2' [String:PENDING]	refused	rows:j3,j5	MOR-082 (440d21e65, 03ebb57f5): AND binds stronger than OR; 6.3.17 split at the OR and the AND part failed
+jdql	WHERE created = :p AND id <> 'j2' OR id = 'j5' [String:2020-09-13T12:26:40Z]	refused	rows:j5	MOR-082 (440d21e65, 03ebb57f5): AND binds stronger than OR; 6.3.17 split at the OR and the AND part failed
+jdql	WHERE id = 'j5' OR created = :p AND id <> 'j2' [String:2020-09-13T12:26:40Z]	refused	rows:j5	MOR-082 (440d21e65, 03ebb57f5): AND binds stronger than OR; 6.3.17 split at the OR and the AND part failed
+data-write	findOneAndUpdate.push.instants[elem]	written	refused	MOR-129, migration guide item 1: findOneAndUpdate(Map) raises for a command the server refuses ($push onto null); 6.3.17 logged it and returned null
+data-read-typed	store.short	refused:RuntimeException	Short:7	MOR-150 (CHANGELOG): a primitive short field reads the blob of 6.x; 6.3.17 could not read its own document
+data-read-typed	store.char	refused:RuntimeException	Character:65	MOR-078 (7343fafec), migration guide item 8: a char field is read back; 6.3.17 could not read its own document
+data-read-typed	store.shorts[elem]	List[Short:7]	refused:IllegalArgumentException	UNREVIEWED
+data-read-typed	store.payload.sh	Short:7	refused:IllegalArgumentException	UNREVIEWED
+data-read-typed	findOneAndUpdate.pushToEmpty.instants[elem]	List[Map{nanos=Integer:123000000, seconds=Long:1600000000, type=String:instant}]	List[Instant:2020-09-13T12:26:40.123Z]	MOR-134 (1c7e123de, 67af5efc5): a list element without class_name is read through the mapper of the declared element type
+data-read-eq	store.char	refused:RuntimeException	found	MOR-078 (7343fafec), migration guide item 8: a char field is read back; 6.3.17 could not read its own document
+data-stored	store.sh	Map{_b64data=String:rO0ABXNyAA9qYXZhLmxhbmcuU2hvcnRoTTcTNGDaUgIAAVMABXZhbHVleHIAEGphdmEubGFuZy5O  dW1iZXKGrJUdC5TgiwIAAHhwAAc=}	Integer:7	MOR-084 (55a26d2fb), migration guide item 8 (MOR-130): a short is stored as a number, 6.x wrote a blob
+data-stored	store.short	Map{_b64data=String:rO0ABXNyAA9qYXZhLmxhbmcuU2hvcnRoTTcTNGDaUgIAAVMABXZhbHVleHIAEGphdmEubGFuZy5O  dW1iZXKGrJUdC5TgiwIAAHhwAAc=}	Integer:7	MOR-084 (55a26d2fb), migration guide item 8 (MOR-130): a short is stored as a number, 6.x wrote a blob
+data-stored	store.shorts[elem]	List[Map{_b64data=String:rO0ABXNyAA9qYXZhLmxhbmcuU2hvcnRoTTcTNGDaUgIAAVMABXZhbHVleHIAEGphdmEubGFuZy5O  dW1iZXKGrJUdC5TgiwIAAHhwAAc=}]	List[Map{value=Integer:7}]	UNREVIEWED
+data-stored	store.payload.sh	Map{sh=Map{_b64data=String:rO0ABXNyAA9qYXZhLmxhbmcuU2hvcnRoTTcTNGDaUgIAAVMABXZhbHVleHIAEGphdmEubGFuZy5O  dW1iZXKGrJUdC5TgiwIAAHhwAAc=}}	Map{sh=Map{value=Integer:7}}	UNREVIEWED
+data-stored	findOneAndUpdate.bd	BigDecimal:0.1	Double:0.1	migration guide item 9 (MOR-130, MOR-122): every update path writes a BigDecimal as a double like store(); findOneAndUpdate(Map) of 6.3.17 wrote a Decimal128
+data-stored	findOneAndUpdate.pushToEmpty.instants[elem]	List[Map{nanos=Integer:123000000, seconds=Long:1600000000, type=String:instant}]	List[Map{class_name=String:java.time.Instant, nanos=Integer:123000000, seconds=Long:1600000000, type=String:instant}]	UNREVIEWED
+data-own-typed	store.shorts[elem]	refused:IllegalArgumentException	List[Short:7]	UNREVIEWED
+data-own-typed	store.payload.sh	refused:IllegalArgumentException	Map{value=Integer:7}	UNREVIEWED
+data-own-typed	findOneAndUpdate.bd	BigDecimal:0.1	BigDecimal:0.1000000000000000055511151231257827021181583404541015625	migration guide item 9 (MOR-130): a Decimal128 keeps its digits, the double that 7.x writes does not
+data-own-eq	store.sh	not found	found	migration guide item 8 (MOR-130): a filter does not find the short blob of 6.x, store the documents again
+data-own-eq	store.short	not found	found	migration guide item 8 (MOR-130): a filter does not find the short blob of 6.x, store the documents again
+data-own-eq	findOneAndUpdate.bd	not found	found	migration guide item 9 (MOR-130): f(...).eq does not find a document written as a Decimal128, store the documents again
+data-own-eq	findOneAndUpdate.pushToEmpty.instants[elem]	found	not found	UNREVIEWED
