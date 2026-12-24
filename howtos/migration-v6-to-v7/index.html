@@ -3008,9 +3008,9 @@ Every item names what changed, how to find the code that is affected, and what t
 </tr>
 <tr>
 <td>21</td>
-<td>The buffered store of an existing entity writes what <code>store()</code> writes; before, it stored an <code>@Encrypted</code> String in plaintext, a null as <code>{}</code>, a reference as the whole document, a <code>List&lt;MorphiumId&gt;</code> as <code>{"morphium id": ...}</code> documents, and lost writes with a <code>Map</code>, a list of Strings, a <code>Date</code> or an enum</td>
-<td>an entity has <code>@WriteBuffer</code> and is stored again after it has an id, or you call <code>storeBuffered()</code></td>
-<td>look for the old forms in those collections and store the documents again</td>
+<td>The buffered store of an existing entity writes what <code>store()</code> writes; before, it stored an <code>@Encrypted</code> String in plaintext, a null as <code>{}</code>, a reference as the whole document, a <code>List&lt;MorphiumId&gt;</code> as <code>{"morphium id": ...}</code> documents, and lost writes with a <code>Map</code>, a list of Strings, a <code>Date</code> or an enum. An entity with <code>@Version</code> is written directly instead of buffered, and the single buffered store sets the auto values</td>
+<td>an entity has <code>@WriteBuffer</code> and is stored again after it has an id, or you call <code>storeBuffered()</code>; an entity has <code>@WriteBuffer</code> and <code>@Version</code></td>
+<td>look for the old forms in those collections and store the documents again; set the version of documents with <code>version</code> 0, null or missing to 1 and check the ordering limit</td>
 </tr>
 </tbody>
 </table>
@@ -4396,8 +4396,30 @@ and the entity was read through the mapper afterwards:</p>
   <code>db.coll.updateOne({_id: ...}, {$set: {read_only: &lt;value&gt;}})</code>. The value the field had before the old code overwrote it is not in the document; it has to come from the
   system that owns the field.</li>
 </ul>
-<p><strong>Still different from <code>store()</code> of the direct writer</strong>, as in 6.x: the buffered writer does not check or increment a <code>@Version</code> field and raises no <code>VersionMismatchException</code>, and
-its single <code>store()</code> does not set <code>@LastChange</code>, <code>@CreationTime</code> and <code>@AutoSequence</code> values. Do not combine <code>@WriteBuffer</code> with <code>@Version</code>.</p>
+<p><strong><code>@Version</code> with <code>@WriteBuffer</code></strong> (MOR-184). In 6.x the buffered writer wrote the version as a plain field: it stayed 0, nothing was checked or incremented, no
+<code>VersionMismatchException</code> was raised, and two <code>store()</code> calls of a new entity before the flush were two inserts with the same id (the second one a duplicate key inside the
+flush). In 7 an entity of a class with a <code>@Version</code> field is not buffered: <code>store()</code>, <code>insert()</code>, <code>storeList()</code>/<code>store(List)</code>, <code>insert(List)</code> and <code>storeBuffered()</code> hand it to
+the direct writer in the calling thread, so the version is initialised to 1, checked and incremented, and a stale copy raises <code>VersionMismatchException</code> there (with a callback:
+<code>onOperationError</code>), as without <code>@WriteBuffer</code>. A list with one such entity is written directly as a whole. The first write per class logs a WARN that says so.</p>
+<ul>
+<li>The write happens at once and costs its round trip in the calling thread; <code>@WriteBuffer</code> no longer delays or batches the stores of such a class. The other buffered
+  operations (<code>set</code>, <code>inc</code>, <code>remove</code>, ...) of the class are still buffered.</li>
+<li><strong>Ordering limit:</strong> nothing is flushed before the direct write. An operation that is still in the write buffer for the class (a <code>set</code>, an <code>inc</code>, a <code>remove</code> queued earlier)
+  runs after a store that was called later. Call <code>morphium.flush(Entity.class)</code> first where the order matters, or take <code>@WriteBuffer</code> off the class.</li>
+<li>Documents that 6.x wrote through the buffer have <code>version: 0</code>, with a <code>Long</code> field <code>version: null</code>, and a document from before the class had the field has none. The
+  direct writer reads all three as version 0, takes an entity with an id and version 0 for new and inserts it, which ends in a duplicate key for a document that exists.
+  Set the version of those documents once: <code>db.coll.updateMany({version: {$in: [0, null]}}, {$set: {version: 1}})</code> (use the stored name of the version field; <code>null</code> in
+  <code>$in</code> matches a stored null and a missing field). <code>BufferedVersionAndAutoValuesTest.aStoredDocumentWithVersionZeroHasToBeSetToOneFirst</code> and
+  <code>aStoredDocumentWithoutAVersionHasToBeSetToOneFirst</code> pin the duplicate key and the repair, on the InMemoryDriver and on MongoDB.</li>
+</ul>
+<p><strong>Auto values on the single buffered store</strong> (MOR-184). In 6.x only the buffered <code>store(List)</code> and <code>insert(List)</code> set <code>@CreationTime</code>, <code>@LastChange</code> and <code>@AutoSequence</code>; a
+single <code>store()</code> or <code>insert()</code> of a <code>@WriteBuffer</code> entity stored them as they were (0 or null for a new entity). In 7 the single calls set them as well, in the calling thread
+before the write is queued, unless the auto values are off for the thread. With <code>@AutoSequence</code> that is the round trip to the sequence in the calling thread, with
+<code>@CreationTime(checkForNew = true)</code> and a preset id a <code>findById</code>. <code>@LastAccess</code> is written on read, by no writer.</p>
+<p><strong>The cache</strong> of a <code>@Cache</code> class is cleared after the write was sent, also when it failed (its outcome is unknown then): after the bulk of a flush, and in 7 also after a write the buffered writer executes
+immediately (the default <code>@WriteBuffer</code> without <code>size</code>, the strategies <code>WRITE_NEW</code> and <code>WRITE_OLD</code>). In 6.x a store of an existing entity that was executed immediately left
+the cache as it was, and a cached query kept answering the old entity.</p>
+<p><strong>Still different from the direct writer:</strong> the buffered <code>set</code> and <code>updateUsingFields</code> do not set <code>@LastChange</code>.</p>
 <h2 id="what-does-not-change">What does not change<a class="headerlink" href="#what-does-not-change" title="Permanent link">&para;</a></h2>
 <ul>
 <li>The storage format, apart from what the update paths write for <code>java.time</code> and <code>BigDecimal</code> (items 5, 9): enums by <strong>name</strong> (ordinal only as opt-in: <code>@Enumerated(ORDINAL)</code> or <code>enum-type</code>), <code>_id</code>, <code>class_name</code>, the names of the stored fields.</li>
@@ -4423,7 +4445,8 @@ its single <code>store()</code> does not set <code>@LastChange</code>, <code>@Cr
 <li>Compile: every removed <code>MorphiumConfig</code> setter or getter is a compile error, the table of item 18 names the replacement.</li>
 <li>Search for <code>Pattern.LITERAL</code>, <code>Pattern.CANON_EQ</code>, <code>Pattern.UNICODE_CHARACTER_CLASS</code> and for regex options that are not lower case (item 19).</li>
 <li>Run the tests on the InMemoryDriver and correct the ones that assert the Java type of a raw value or relied on an unencodable value (item 20).</li>
-<li>For every entity with <code>@WriteBuffer</code> (and every <code>storeBuffered()</code> call): look for the old forms in its collection and store those documents again (item 21).</li>
+<li>For every entity with <code>@WriteBuffer</code> (and every <code>storeBuffered()</code> call): look for the old forms in its collection and store those documents again (item 21).
+    Search for classes with <code>@WriteBuffer</code> and <code>@Version</code>: their stores are direct now, and their documents of 6.x have <code>version</code> 0, null or no version field; set it to 1 with <code>{version: {$in: [0, null]}}</code> (item 21).</li>
 <li>Run the tests on the InMemoryDriver <strong>and</strong> on a real MongoDB; the first run will show the rejected writes and the queries that could not be sent, which were silent before.</li>
 </ol>
 
