@@ -160,13 +160,11 @@ public class MongoFieldImpl<T> implements MongoField<T> {
 
             }
             if (field != null) {
-                if (val instanceof MorphiumId && field.getType().equals(String.class)) {
-                    val = val.toString();
-                } else if (val instanceof String && field.getType().equals(MorphiumId.class)) {
-                    try {
-                        val = new MorphiumId((String) val);
-                    } catch (Exception ignored) {
-                    }
+                // an id in the type the field stores; a String that is no id stays the String (MOR-132: the rule lives in the mapper)
+                Object id = mapper.convertIdValue(val, field);
+
+                if (id != val) {
+                    val = id;
                 } else if (val instanceof Enum || val instanceof String) {
                     // the name or the ordinal, as the field is stored; the name of a constant for an enum field too (MOR-093)
                     val = mapper.marshallEnumsIn(val, field);
@@ -224,15 +222,8 @@ public class MongoFieldImpl<T> implements MongoField<T> {
     }
 
     private String buildPatternOptions(Pattern p) {
-        if (p.flags() == 0) return "";
-        String options = "";
-        if ((p.flags() & Pattern.CASE_INSENSITIVE) != 0) {
-            options += "i";
-        }
-        if ((p.flags() & Pattern.MULTILINE) != 0) {
-            options += "m";
-        }
-        return options;
+        // MOR-133: the one mapping; a flag without a MongoDB option raises an IllegalArgumentException here, at the call
+        return de.caluga.morphium.driver.bson.RegexOptions.fromFlags(p.flags());
     }
 
     private void add(List<FilterExpression> expressionList) {

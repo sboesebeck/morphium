@@ -2,6 +2,7 @@ package de.caluga.morphium.driver.wireprotocol;/**
  * Created by stephan on 04.11.15.
  */
 
+import de.caluga.morphium.MorphiumException;
 import de.caluga.morphium.Utils;
 import de.caluga.morphium.driver.Doc;
 import de.caluga.morphium.driver.bson.BsonDecoder;
@@ -139,7 +140,7 @@ private int flags;
                 BsonDecoder.decodeDocumentIn(returnFieldSelector, bytes, offset + sz);
             }
         } catch (UnsupportedEncodingException e) {
-            throw new RuntimeException(e);
+            throw new MorphiumException(e);
         }
 
     }

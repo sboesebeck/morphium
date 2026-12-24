@@ -401,39 +401,93 @@ List<Article> results = query.asList();
 - ✅ **$lookup Joins**: Supported via aggregation pipeline
 - ✅ **Full Text Search**: MongoDB-compatible `$text` queries supported (v6.1)
 
-### Not suitable for on-disk format tests (#336)
+### The stored form: what a wire driver would read back (#336)
 
-A value that reaches a driver **unmapped** - a raw `LocalDate` handed to
-`InsertMongoCommand`, a `$set` operand built by hand - is normalised on the wire path
-and stored verbatim in memory. The wire drivers serialise every command through
-`BsonEncoder`, so what lands on disk is whatever `decode(encode(v))` produces;
-`InMemoryDriver` has no encoder in that path and keeps the Java object:
+Since 7.0 the InMemoryDriver sends the values of a command through `BsonEncoder` and
+`BsonDecoder` before it runs the command, after the java.time rule of
+`useBsonDateForJavaTime`. What reaches the store, the matcher, the indexes and the
+aggregation is the value a wire driver would read back from MongoDB for the same command.
+Up to 6.x the driver kept the Java object it was handed.
 
-| written value | real mongod stores | `InMemoryDriver` stores |
+| value in a raw command | stored, on MongoDB and on the InMemoryDriver | InMemoryDriver up to 6.x |
 |---|---|---|
 | `LocalDate` / `LocalTime` | `Long` | `LocalDate` / `LocalTime` |
-| `LocalDateTime` / `Instant` | sub-document | `LocalDateTime` / `Instant` |
-| `Character` | `Integer` | `Character` |
-| enum constant | `String` | enum object |
+| `LocalDateTime` / `Instant` | sub-document (a `Date` with `useBsonDateForJavaTime`) | `LocalDateTime` / `Instant` |
+| `Character` | `Integer` (the code point) | `Character` |
+| enum constant | `String` (`toString()`) | enum object |
 | `Short` / `Byte` | `Integer` | `Short` / `Byte` |
 | `Float` | `Double` | `Float` |
-| `int[]` | `List` | `int[]` |
-| `Calendar` | `Date` | `GregorianCalendar` |
+| `Set`, an array (`int[]`, `String[]`) | `List` | `Set`, array |
+| `Calendar`, `java.sql.Timestamp` | `Date` | `GregorianCalendar`, `Timestamp` |
 | `org.bson.types.ObjectId` | `MorphiumId` | `ObjectId` |
+| `org.bson.types.Decimal128` | `BigDecimal` | `Decimal128` |
 
-**This does not show up in query results.** The in-memory driver leaves the stored value
-*and* the filter unnormalised, so equality still matches on both sides. A format test that
-asserts on query outcomes therefore passes against `InMemoryDriver` for the wrong reason -
-which is worse than failing, because nothing points at the gap. Only the raw persisted
-shape reveals it.
+Everything written through the normal Morphium API was the same on every driver before: the
+ObjectMapper maps those values before they reach a driver. The change concerns values that
+reach the driver unmapped: a document handed to `InsertMongoCommand`, a `$set` operand or a
+filter built by hand, a raw stage of an aggregation.
 
-So: pin on-disk shapes against a real MongoDB (or PoppyDB, which decodes off the wire and
-is unaffected), not against `InMemoryDriver`. Everything written through the normal
-Morphium API is unaffected - the ObjectMapper maps those values before they reach any
-driver, and since #335 the update APIs (`set()`/`push()`/`addToSet()`) do too.
+**The four entry points that normalise.** Your maps are not changed; the driver works on a
+copy.
 
-`InMemoryWireShapeParityTest` pins this; it is `@Disabled` until the normalisation lands
-in 6.4.0.
+- `sendCommand`, which is what every command object uses (`InsertMongoCommand`,
+  `UpdateMongoCommand`, `FindCommand`, `FindAndModifyMongoCommand`, `AggregateMongoCommand`,
+  `GenericCommand`, ...), and with it everything Morphium does;
+- the bulk context (`createBulkContext`), for the documents, queries and updates of its requests;
+- the typed aggregation (`morphium.createAggregator(...)`): the stages, with the expression
+  objects (`Expr`) of the builder methods left as they are;
+- `watch`, for the pipeline of the subscription.
+
+A document that `$out` or `$merge` writes is computed by the driver; it goes through the
+encoder as well when it is stored.
+
+**The direct methods take the encoded form.** The public methods of the driver itself
+(`find`, `insert`, `store`, `update`, `delete`, `findAndOneAndUpdate`, `createIndex`,
+`runCommand(...)` and the like) do not normalise: whoever calls them supplies values in the
+form the decoder returns. PoppyDB does, it reads its commands from the wire. Application code
+and tests should use the command objects or Morphium. The same holds for a value the driver
+creates itself, and for the restore of a dump (`restoreAllFromDirectory` and its relatives): the
+values go into the store as the dump parser read them.
+
+**What is refused.** A value the encoder cannot write is refused as a wire driver refuses it,
+with a `MorphiumDriverException` whose message starts with `Error sending Request: ` and whose
+cause is the exception of the encoder, before anything runs. Up to 6.x the InMemoryDriver
+accepted some of them, see the migration guide for the list.
+
+**Where the round trip loses something.** These are properties of the encoder and the
+decoder, the same on a wire driver, and not repaired by the InMemoryDriver:
+
+- an enum is written with `toString()` (a dump writes `name()`);
+- a `Float` comes back as a `Double`, a `Set` or an array as an `ArrayList`, a `Calendar` or a
+  `java.sql.Timestamp` as a `Date`, a `Decimal128` as a `BigDecimal`, a `Character` as an `Integer`;
+- a `MongoJSScript` with a scope is written with a length of one byte, so a script of more
+  than a few characters with a scope does not survive;
+- a `Pattern` keeps the flags that have a MongoDB option (`i`, `m`, `s`, `u`, `x`); a
+  `Pattern` with another flag is refused.
+
+One difference remains on purpose: a `MongoTimestamp` stays a `MongoTimestamp` in the
+InMemoryDriver, because MongoDB stores, orders and types it as a timestamp. The decoder of
+the wire driver returns a `Long` for it when it reads the document back.
+
+**Not covered by this change**: the order of the keys of a sub-document in a comparison
+(MOR-142), a `Decimal128` compared with a double (MOR-143) and a String filter on an
+`ObjectId` (MOR-144) still differ from MongoDB. A value that a read returns can be the stored
+object itself (a `byte[]`, a `Date`): do not change it.
+
+**The switch.** `driverSettings.inMemoryStoresEncodedForm` (default `true`) switches the
+round trip off and restores the behaviour of 6.x, including the narrower check of
+unencodable values. It is a migration aid for test suites that relied on the Java objects: it
+exists for the 7.x line, is deprecated from the start and is removed in 8.0. The rule belongs
+to the driver: Morphium instances that share an InMemoryDriver (`inMemorySharedDatabases`)
+must use the same value, an instance that disagrees is refused with an
+`IllegalStateException`.
+
+```java
+cfg.driverSettings().setInMemoryStoresEncodedForm(false);   // deprecated, 7.x only
+```
+
+`InMemoryWireShapeParityTest`, `StoredFormEntryPointsTest` and the value parity matrix
+(`ValueParityMatrixTest`) pin the stored form on both drivers.
 
 ### Performance Considerations
 - **Memory Usage**: All data stored in memory

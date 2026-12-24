@@ -1,7 +1,7 @@
 # Migrating from Morphium 6 to 7
 
 Morphium 7.0 keeps the storage format of 6.x and changes behaviour in the **write path**: a rejected write is no longer silent, update documents are mapped
-like `store()` maps, a few things that used to run wrongly are refused. On the read side a count that failed is no longer 0 (item 16). Most applications compile unchanged and need a pass over the places listed here.
+like `store()` maps, a few things that used to run wrongly are refused. On the read side a count that failed is no longer 0 (item 16). Most applications compile unchanged (unless they still call the deprecated top-level setters of `MorphiumConfig`, item 18) and need a pass over the places listed here.
 Every item names what changed, how to find the code that is affected, and what to do. The complete list with the reasons is the `CHANGELOG.md` ("7.0.0").
 
 Come from 6.2 or older? Do [6.2 to 6.3](migration-v6_2-to-v6_3.md) first.
@@ -26,6 +26,10 @@ Come from 6.2 or older? Do [6.2 to 6.3](migration-v6_2-to-v6_3.md) first.
 | 14 | Java serialization blobs (`_b64data`) are neither written nor read by default, and with the setting on only for classes with `@JavaSerialized`; `class_name` is only accepted for mapped types; PoppyDB members must spell each other as in `rs-seed` | you store objects that are neither `@Entity` nor `@Embedded`, or run a PoppyDB replica set | map the classes and migrate the documents with `SerializedBlobs` **before** the application runs on them; use one seed list on all nodes |
 | 15 | The classes `OpInsert`, `OpUpdate`, `OpDelete`, `OpGetMore`, `OpKillCursors` are removed | your code names these classes or the `WireProtocolMessage.OpCode` constants for them (a tool that reads the wire protocol) | drop that code: no supported server speaks these opcodes |
 | 16 | A read that could not be executed raises: `Query.countAll()` no longer answers 0 for a failed command; the InMemoryDriver refuses a filter the wire encoder refuses | you read 0 from `countAll()`, `getCount()` or a repository `count`/`exists` as "nothing there" during an outage; unit tests put an `Optional`, a `BigInteger` or a POJO into a query | catch `MorphiumDriverException`; convert the value before it goes into the query |
+| 17 | One exception model: `MorphiumException` is the root, a `MorphiumDriverException` is never wrapped into a `RuntimeException`, `CacheSyncVetoException` is unchecked | you catch `RuntimeException` and look at `getCause()` for the driver error; you compare `getClass()` with `RuntimeException.class`; a `catch (RuntimeException ...)` stands before a `catch (CacheSyncVetoException ...)` | catch `MorphiumDriverException` (or `MorphiumException`) directly; reorder or drop the catch blocks the compiler names |
+| 18 | The deprecated top-level setters and getters of `MorphiumConfig` are removed (146 methods, deprecated since 6.3) | your code calls `cfg.setDatabase(...)`, `cfg.addHostToSeed(...)`, `cfg.setDriverName(...)` and the like on the config itself | call the same method on the settings object: `cfg.connectionSettings().setDatabase(...)`. Properties, JSON, Quarkus and Spring configuration are not affected |
+| 19 | Regular expressions: a `Pattern` flag without a MongoDB option is refused; the InMemoryDriver refuses the `$options` mongod refuses | a `Pattern` with `LITERAL`, `CANON_EQ` or `UNICODE_CHARACTER_CLASS` in a query or a document; tests on the InMemoryDriver with `$options: "I"` or another unknown letter | `Pattern.quote(...)` instead of `LITERAL`; lower-case option letters |
+| 20 | The InMemoryDriver stores what a wire driver reads back: a raw enum is a `String`, a `Set` a `List`, a `Float` a `Double`, an `ObjectId` a `MorphiumId`; values the wire encoder refuses are refused | tests on the InMemoryDriver hand raw maps to driver commands, `rawQuery` or raw aggregation stages and assert the Java type they read back, or rely on an unencodable value being accepted | expect what MongoDB stores; `driverSettings.inMemoryStoresEncodedForm=false` (deprecated, 7.x only) buys time |
 
 ## 1. A rejected write raises
 
@@ -93,6 +97,11 @@ A `java.util.Date` is a BSON date with both settings. Embedded values carry `cla
 commands use the form of the setting for a field that holds one value. **A list is the exception** (MOR-125): `store()` writes an element as a sub-document (`{value: ...}`), a raw `$push` writes a bare date,
 and `f("list").eq(instant)` finds neither.
 
+Reading accepts every stored form with both settings, also inside a container: an element of a `List<Instant>`, a `Set<LocalDateTime>` or a `Map<String, LocalDate>` that is stored in the legacy form without
+`class_name` (the sub-document or the long, as a `$push` through `findOneAndUpdate(Map)` of 6.x or a raw command wrote it) is read through the mapper of the declared element type (MOR-134) and no longer
+handed back as a `HashMap` or a `Long` inside the typed list. An element the mapper cannot read (a sub-document without `seconds`, a string that is no date) now makes the read raise with the
+field and the index or key of the element, as an unreadable field does, instead of staying in the list as it is.
+
 - Remove workarounds such as `Date.from(instant)` and hand-written snake_case keys in updates that go through these entry points.
 - **A document that a `Date.from(...)` workaround wrote holds a BSON date.** It is read back as the `Instant`. With the setting **off**, `f("at").eq(instant)` and `lte(...)` do not find it, because MongoDB
   compares the sub-document of the filter with a date: set the field again with the `Instant` for those documents. With the setting **on** it is found. The reverse holds for documents that hold the
@@ -121,7 +130,7 @@ and are not found by a filter on the stored name. Rename the field in those docu
 ## 8. `short` and `char` fields
 
 A `short`/`Short` field was written as a Base64 Java-serialization blob (`{_b64data: ...}`) and is a number now. A document that 6.x wrote is **read** for a `short` and for a `Short` field, but a
-filter does not find it and a sort on MongoDB puts it behind every number (the InMemoryDriver raises an error for such a sort, MOR-151): MongoDB compares a sub-document with a number, and a sub-document is after a number. `f("sh").eq((short) 7)` finds the new documents only.
+filter does not find it and a sort puts it behind every number (on MongoDB and, since MOR-151, on the InMemoryDriver, which raised an error for such a sort before): MongoDB compares a sub-document with a number, and a sub-document is after a number. `f("sh").eq((short) 7)` finds the new documents only.
 Store those documents again (load, `store()`), or migrate the field in the database. A field that you queried by hand as a blob has to be queried as a number. `char`/`Character` is read back.
 
 ## 9. `BigDecimal` fields
@@ -162,8 +171,8 @@ are now read by the driver: `false` means one attempt, the error goes out at onc
   twice). Reconcile, or make the operation idempotent, before you send it again. A failure while connecting or sending, a step-down rejection, a database that is
   being dropped, a heap-watermark refuse, and a WriteConflict or NoSuchTransaction outside a transaction are retried.
 - **251 outside a transaction** is retried on a fresh connection (poisoned session), inside a transaction it propagates to the transaction layer like 112.
-- **The writer no longer repeats a failed task.** A `MorphiumDriverException` or a `VersionMismatchException` is reported once, everything else is wrapped in a
-  `RuntimeException`; retrying a network error is the driver's job.
+- **The writer no longer repeats a failed task.** Whatever the task raises is reported once and as it is (no `RuntimeException` around it, item 17); retrying a
+  network error is the driver's job.
 - **A write that takes longer on the server than the client's `connectionSettings.maxWaitTime`** (default 2000 ms) ends the same way: the client times out waiting
   for the reply and throws `MorphiumWriteStateUnknownException`; the server may still execute it. That is not a retry, it is the same unknown state as a lost
   connection.
@@ -228,7 +237,7 @@ replicate `admin.system.roles`: create custom roles only after the whole replica
 
   Until a document is migrated, reading it fails, also when its class is `@Embedded` by now. It never becomes an empty object.
 
-  **Keep the blobs** only if there is no other way: `setObjectSerializationEnabled(true)`, and `@JavaSerialized` on every class in the blob that is not an enum or a usual JDK type. Any other class is refused when it is
+  **Keep the blobs** only if there is no other way: `objectMappingSettings().setObjectSerializationEnabled(true)`, and `@JavaSerialized` on every class in the blob that is not an enum or a usual JDK type. Any other class is refused when it is
   written and when it is read, before an object of it is created. A `jdk.serialFilter` of the JVM applies in addition.
 - **`class_name` in a document** is only accepted for `@Entity` and `@Embedded` classes, enums and classes with a custom mapper. Any other class of the classpath is refused.
 - **`mapReduce` on the InMemoryDriver and PoppyDB** runs without access to Java: `Java.type(...)` fails.
@@ -270,7 +279,7 @@ Most read methods did that in 6.3 already. What changes in 7:
   several statements is refused as a whole.
 
 Every read method, with what it did for a read that could not be executed (6.3 and the 7.0 snapshots before this change) and what it does now. "wrapped" means a
-`RuntimeException` whose cause is the `MorphiumDriverException`; that wrapping is unchanged here and is removed with the exception model of #210.
+`RuntimeException` whose cause is the `MorphiumDriverException`; 7.0 removes that wrapping, see item 17.
 
 | Method | Before | 7.0 | No match |
 |---|---|---|---|
@@ -281,18 +290,18 @@ Every read method, with what it did for a read that could not be executed (6.3 a
 | `Query.findOneAndUpdate(Map)`, one argument | logged, returned `null` (6.3) | raises `MorphiumDriverException` (MOR-129) | `null` |
 | `Query.findOneAndUpdate(Map, boolean, boolean)`, `findOneAndUpdate(Map, FindAndModifyOptions)`, `modify()...findOneAndUpdate(...)` | raised | unchanged: `MorphiumDriverException` | `null` |
 | `Query.get()`, `Query.getById(Object)`, `Morphium.findById(...)` | raised | unchanged: `MorphiumDriverException` | `null` |
-| `Query.asList()`, `Morphium.find(Query)`, `Morphium.readAll(...)`, `Morphium.findByField(...)` | raised, wrapped | unchanged: wrapped | empty list |
-| `Query.asMapList()` | raised, wrapped | unchanged: wrapped | empty list |
+| `Query.asList()`, `Morphium.find(Query)`, `Morphium.readAll(...)`, `Morphium.findByField(...)` | raised, wrapped | raises `MorphiumDriverException` itself (item 17) | empty list |
+| `Query.asMapList()` | raised, wrapped | raises `MorphiumDriverException` itself (item 17) | empty list |
 | `Query.idList()` | raised | unchanged: `MorphiumDriverException` | empty list |
 | `Query.distinct(String)`, `Morphium.distinct(String, Query)` | raised | unchanged: `MorphiumDriverException` | empty list |
-| `Morphium.distinct(String, Class, Collation)`, `Morphium.distinct(String, String, Collation)` | raised, wrapped | unchanged: wrapped | empty list |
-| `Query.asIterable(...)`, `asMapIterable()`, `stream(...)`, `Morphium.iterateAll(...)`: `hasNext()`, `next()`, `nextMap()`, `available()` | raised on the first access, wrapped | unchanged: wrapped | `hasNext()` is `false` |
+| `Morphium.distinct(String, Class, Collation)`, `Morphium.distinct(String, String, Collation)` | raised, wrapped | raises `MorphiumDriverException` itself (item 17) | empty list |
+| `Query.asIterable(...)`, `asMapIterable()`, `stream(...)`, `Morphium.iterateAll(...)`: `hasNext()`, `next()`, `nextMap()`, `available()` | raised on the first access, wrapped | raises `MorphiumDriverException` itself (item 17) | `hasNext()` is `false` |
 | `QueryIterator.ahead(int)`, `back(int)`, `Query.getCursor()` | raised | unchanged: `MorphiumDriverException` | an empty cursor |
 | `Query.complexQuery(...)`, `complexQueryOne(Map, Map)`, `complexQueryOne(Map, Map, int)`, `complexQueryCount(Map)` | raised | unchanged: `MorphiumDriverException` | empty list, `null`, 0 |
 | `Query.textSearch(...)` | raised | unchanged: `MorphiumDriverException` | empty list |
-| `Query.tail(...)` | raised, wrapped ("Error running command") | unchanged: wrapped | returns when the cursor ends |
+| `Query.tail(...)` | raised, wrapped ("Error running command") | raises `MorphiumDriverException` itself (item 17) | returns when the cursor ends |
 | `Query.explain(...)`, `explainCount(...)`, `explainDistinct(...)` | raised | unchanged: `MorphiumDriverException` | the plan |
-| `Morphium.reread(...)` | raised, wrapped | unchanged: wrapped | `null` |
+| `Morphium.reread(...)` | raised, wrapped | raises `MorphiumDriverException` itself (item 17) | `null` |
 | the asynchronous variants `asList(callback)`, `get(callback)`, `getById(id, callback)`, `idList(callback)`, `Morphium.findById(..., callback)` | `onOperationError` | unchanged: `onOperationError` | `onOperationSucceeded` with the empty answer |
 
 On the InMemoryDriver every line of the table answered with its "no match" value when the filter held a value the wire encoder refuses; they raise there now as the table says.
@@ -312,6 +321,343 @@ try {
 `Optional`, a `BigInteger` or an own class into `f(...).eq(...)` or a `rawQuery`.
 **What to do:** catch `MorphiumDriverException` where "the count failed" needs an answer of its own. In the query pass a value the encoder takes: `optional.orElse(null)`,
 `bigInteger.longValue()` or a `Decimal128`, the id instead of the object.
+
+## 17. One exception model: `MorphiumException`, no wrapping, unchecked vetoes
+
+Up to 6.x the exceptions of Morphium had no common type, some read methods hid the driver error inside a `RuntimeException`, and of the two veto exceptions one was checked
+and one was not (#210). In 7.0:
+
+**A common root.** `de.caluga.morphium.MorphiumException extends RuntimeException`. `MorphiumDriverException` (with `MorphiumDriverNetworkException`,
+`MorphiumDriverNoReplyException`, `MorphiumWriteStateUnknownException`, `MorphiumDocumentTooLargeException`, `WriteConcernNotSatisfiedException`, `BulkWriteException`,
+`FunctionNotSupportedException`, `OpMsgChecksumException`), `VersionMismatchException`, `MorphiumAccessVetoException`, `CacheSyncVetoException`, `MessageRejectedException`
+and `SingleCollectionMessaging.MessageTimeoutException`/`SystemShutdownException` extend it. All of them were `RuntimeException`s before (apart from
+`CacheSyncVetoException`, see below) and still are, so `catch (RuntimeException e)` and `catch (Exception e)` catch what they caught. Errors in the arguments of a call stay
+`IllegalArgumentException`, `NullPointerException` and `UnsupportedOperationException`; `CacheEventVetoException` stays a JCache `CacheEntryListenerException`.
+
+**No wrapping.** These methods raised `new RuntimeException(e)` with the real exception as the cause; they raise the exception itself now:
+
+| Method | 6.x | 7.0 |
+|---|---|---|
+| `Query.asList()` and what calls it (`Morphium.find(Query)`, `readAll(...)`, `findByField(...)`) | `RuntimeException`, cause `MorphiumDriverException` | `MorphiumDriverException` |
+| `Query.asMapList()` | `RuntimeException`, cause `MorphiumDriverException` | `MorphiumDriverException` |
+| `QueryIterator` (`asIterable(...)`, `asMapIterable()`, `stream(...)`, `Morphium.iterateAll(...)`): `hasNext()`, `next()`, `nextMap()`, `available()` | `RuntimeException` around everything, also around a `MorphiumAccessVetoException` of a `@PostLoad` method | the exception itself |
+| `Query.tail(...)` | `RuntimeException` "Error running command" | the exception itself |
+| `Morphium.reread(...)` | `RuntimeException` | the exception itself; a checked one (or an `Error`) as the cause of a `MorphiumException` |
+| `Morphium.distinct(String, Class, Collation)`, `distinct(String, String, Collation)` | `RuntimeException` | `MorphiumDriverException` |
+| `Morphium.ensureCapped(...)`, `Morphium.insertList(List, String, callback)`, `MorphiumWriter.remove(List, callback)` without a callback | `RuntimeException` | the exception itself |
+| every synchronous write, for an exception that is neither a `MorphiumDriverException` nor a `VersionMismatchException` (an `IllegalArgumentException` of the mapper, a `MorphiumAccessVetoException` of a storage listener, ...) | `RuntimeException` with that exception as the cause | the exception itself |
+| reading a document that cannot be mapped (`ObjectMapper.deserialize`), a lazy reference that cannot be loaded | `RuntimeException` around the cause | a `RuntimeException` of the mapper or the driver itself; a checked cause inside a `MorphiumException` |
+
+A checked exception that Morphium cannot pass on (reflection, I/O, an interrupt) is the cause of a `MorphiumException` where it was the cause of a bare `RuntimeException`.
+
+```java
+// 6.x
+try {
+    orders = query.asList();
+} catch (RuntimeException e) {
+    if (e.getCause() instanceof MorphiumDriverException mde && mde.isDuplicateKey()) { ... }   // 7.0: e IS the MorphiumDriverException, getCause() is something else
+}
+
+// 7.0
+try {
+    orders = query.asList();
+} catch (MorphiumDriverException e) {
+    ...
+}
+```
+
+**Vetoes are unchecked.** `CacheSyncVetoException` extends `MorphiumException` like `MorphiumAccessVetoException`; it was a checked `Exception`. The `throws` clauses of
+`CacheSyncListener.preClear(Class)` and `MessagingCacheSyncListener.preSendClearMsg(Class, Msg)` (and of `MessagingCacheSynchronizer.firePreSendEvent`,
+`AbstractCacheSynchronizer.firePreClearEvent`) are gone. A listener that declares `throws CacheSyncVetoException` still compiles, and so does a `catch
+(CacheSyncVetoException e)`. What does not compile any more: a `catch (CacheSyncVetoException e)` that stands **behind** a `catch (RuntimeException e)` of the same `try`
+("exception has already been caught"). And a `catch (RuntimeException e)` around your own call of a listener now catches the veto, too.
+
+**Unsupported operations** raise `UnsupportedOperationException` instead of a bare `RuntimeException`: `Statistics.put/putAll/remove`, `loadAll`, `invoke` and `invokeAll` of
+the JCache `CacheImpl`, `$accumulator` in a `$group` on the InMemoryDriver, `SaslAuthCommand.executeAsync()`.
+
+**Find it:** `getCause()` near a call of Morphium, especially `getCause() instanceof MorphiumDriverException`; `e.getClass() == RuntimeException.class` and
+`assertEquals(RuntimeException.class, ...)` or `hasCauseInstanceOf(...)` in tests; `catch (CacheSyncVetoException`.
+**What to do:** catch `MorphiumDriverException` for "the database could not do it", `MorphiumException` for "Morphium could not do it". Code that walks the whole cause
+chain for a `MorphiumDriverException` works unchanged. Nothing changes on the wire or in stored data: no exception is stored or sent as a serialized object.
+## 18. The deprecated top-level setters and getters of `MorphiumConfig` are removed
+
+`MorphiumConfig` is a holder of eleven settings objects since 6.0 (`connectionSettings()`, `clusterSettings()`, `driverSettings()`, `authSettings()`, `cacheSettings()`,
+`writerSettings()`, `threadPoolSettings()`, `objectMappingSettings()`, `collectionCheckSettings()`, `messagingSettings()`, `encryptionSettings()`). The old setters and getters
+on the config itself only passed the call on. They are deprecated since 6.3 and removed in 7.0 (#172): 146 methods, the complete list is below.
+
+```java
+// 6.x
+MorphiumConfig cfg = new MorphiumConfig();
+cfg.setDatabase("mydb");
+cfg.addHostToSeed("localhost", 27017);
+cfg.setDriverName("PooledDriver");
+cfg.setMaxConnections(50).setRetriesOnNetworkError(3);
+int window = morphium.getConfig().getMessagingWindowSize();
+
+// 7.0
+MorphiumConfig cfg = new MorphiumConfig();
+cfg.connectionSettings().setDatabase("mydb");
+cfg.clusterSettings().addHostToSeed("localhost", 27017);
+cfg.driverSettings().setDriverName("PooledDriver");
+cfg.connectionSettings().setMaxConnections(50).setRetriesOnNetworkError(3);
+int window = morphium.getConfig().messagingSettings().getMessagingWindowSize();
+```
+
+The methods of the settings objects exist since 6.0, so the code can be changed on 6.3 first and compiles on both.
+
+**Only Java calls are affected.** The keys of a properties file, of `MorphiumConfig.fromProperties(...)`, `createFromJson(...)`, `asProperties()` and `toString()` are the names
+of the fields of the settings objects (`maxConnections`, `max_connections`, also with a prefix), not names of setters: every key of 6.3 is read as before.
+`quarkus.morphium.*` and the `morphium.*` properties of the Spring Boot starter are unchanged as well.
+
+Three things differ from a plain "put the settings object in between":
+
+- **A chain ends at the settings object.** The old setters returned the `MorphiumConfig`, the setters of a settings object return that settings object (a few return `void`).
+  `cfg.setDatabase("x").setDriverName("y")` becomes two statements, because the two values live in different settings objects.
+- **Eleven methods have another name:** `setReplicasetMonitoring(b)` is `clusterSettings().setReplicaset(b)`, `isAutoValuesEnabled()` / `setAutoValuesEnabled(b)` are
+  `objectMappingSettings().isAutoValues()` / `setAutoValues(b)`, and the `enable...()` / `disable...()` pairs are the setter with `true` / `false`.
+- **`heartbeatFrequency` exists three times.** `setHeartbeatFrequency(int)` on the config set the one of `driverSettings()`; `connectionSettings()` and `clusterSettings()`
+  have a field of the same name. Take `driverSettings()` to keep the behaviour.
+
+**Stays deprecated:** `MorphiumConfig.setDefaultReadPreferenceType(String)` is the one deprecated delegate that is still there. It is not a pure delegation: it throws a
+`RuntimeException` for an unknown type name, `driverSettings().setDefaultReadPreferenceType(String)` logs the name and keeps the previous read preference. Move to the settings
+method where a wrong name cannot occur (a constant), and keep in mind that the check is gone where the name comes from outside.
+
+**Not deprecated, still on the config:** `getCursorBatchSize()` / `setCursorBatchSize(int)`, `getSslContext()` / `setSslContext(SSLContext)`, `isUseSSL()` / `setUseSSL(boolean)`,
+`isSslInvalidHostNameAllowed()` / `setSslInvalidHostNameAllowed(boolean)`, `getAuthMechanism()` / `setAuthMechanism(String)`, `setUuidRepresentation(String)`,
+`isAutoIndexAndCappedCreationOnWrite()` / `setAutoIndexAndCappedCreationOnWrite(boolean)`, `getRestoreData()` / `setRestoreData(Map)`.
+
+**Find it:** compile. Every call is a `cannot find symbol ... location: class MorphiumConfig`, and the table names the replacement. To see the size of the job before the
+upgrade, compile on 6.3 with `-Xlint:removal -Xmaxwarns 10000` (every call is a warning "... in MorphiumConfig has been deprecated and marked for removal"), or search with
+
+```
+grep -rnE '(getConfig\(\)|[cC]onfig|[cC]fg)\.(set|get|is|add|enable|disable)[A-Z][A-Za-z]*\(' --include='*.java' src
+```
+
+which finds the calls on a variable or field whose name ends in `config` or `cfg` and on `getConfig()`. It also finds the methods that stay and calls on other classes with such
+a name, and it misses a config held in a variable of another name; the compiler does not.
+
+| Removed from `MorphiumConfig` | Use instead |
+|---|---|
+| **`connectionSettings()`** | |
+| `getRetriesOnNetworkError()` | `connectionSettings().getRetriesOnNetworkError()` |
+| `setRetriesOnNetworkError(int)` | `connectionSettings().setRetriesOnNetworkError(int)` |
+| `getSleepBetweenNetworkErrorRetries()` | `connectionSettings().getSleepBetweenNetworkErrorRetries()` |
+| `setSleepBetweenNetworkErrorRetries(int)` | `connectionSettings().setSleepBetweenNetworkErrorRetries(int)` |
+| `getConnectionTimeout()` | `connectionSettings().getConnectionTimeout()` |
+| `setConnectionTimeout(int)` | `connectionSettings().setConnectionTimeout(int)` |
+| `getMaxWaitTime()` | `connectionSettings().getMaxWaitTime()` |
+| `setMaxWaitTime(int)` | `connectionSettings().setMaxWaitTime(int)` |
+| `getMaxConnections()` | `connectionSettings().getMaxConnections()` |
+| `setMaxConnections(int)` | `connectionSettings().setMaxConnections(int)` |
+| `getDatabase()` | `connectionSettings().getDatabase()` |
+| `setDatabase(String)` | `connectionSettings().setDatabase(String)` |
+| `setMinConnections(int)` | `connectionSettings().setMinConnections(int)` |
+| `getMinConnections()` | `connectionSettings().getMinConnections()` |
+| **`clusterSettings()`** | |
+| `isReplicaset()` | `clusterSettings().isReplicaset()` |
+| `setReplicasetMonitoring(boolean)` | `clusterSettings().setReplicaset(boolean)` |
+| `setHostSeed(List)` | `clusterSettings().setHostSeed(List)` |
+| `setHostSeed(List, List)` | `clusterSettings().setHostSeed(List, List)` |
+| `getHostSeed()` | `clusterSettings().getHostSeed()` |
+| `setHostSeed(String...)` | `clusterSettings().setHostSeed(String...)` |
+| `setHostSeed(String)` | `clusterSettings().setHostSeed(String)` |
+| `setHostSeed(String, String)` | `clusterSettings().setHostSeed(String, String)` |
+| `addHostToSeed(String, int)` | `clusterSettings().addHostToSeed(String, int)` |
+| `addHostToSeed(String)` | `clusterSettings().addHostToSeed(String)` |
+| `getRequiredReplicaSetName()` | `clusterSettings().getRequiredReplicaSetName()` |
+| `setRequiredReplicaSetName(String)` | `clusterSettings().setRequiredReplicaSetName(String)` |
+| **`driverSettings()`** | |
+| `getCompressionType()` | `driverSettings().getCompressionType()` |
+| `setCompressionType(CompressionType)` | `driverSettings().setCompressionType(CompressionType)` |
+| `getDriverName()` | `driverSettings().getDriverName()` |
+| `setDriverName(String)` | `driverSettings().setDriverName(String)` |
+| `getServerSelectionTimeout()` | `driverSettings().getServerSelectionTimeout()` |
+| `setServerSelectionTimeout(int)` | `driverSettings().setServerSelectionTimeout(int)` |
+| `getDefaultReadPreference()` | `driverSettings().getDefaultReadPreference()` |
+| `setDefaultReadPreference(ReadPreference)` | `driverSettings().setDefaultReadPreference(ReadPreference)` |
+| `getDefaultReadPreferenceType()` | `driverSettings().getDefaultReadPreferenceType()` |
+| `getHeartbeatFrequency()` | `driverSettings().getHeartbeatFrequency()` |
+| `setHeartbeatFrequency(int)` | `driverSettings().setHeartbeatFrequency(int)` |
+| `getLocalThreshold()` | `driverSettings().getLocalThreshold()` |
+| `setLocalThreshold(int)` | `driverSettings().setLocalThreshold(int)` |
+| `getMaxConnectionIdleTime()` | `driverSettings().getMaxConnectionIdleTime()` |
+| `setMaxConnectionIdleTime(int)` | `driverSettings().setMaxConnectionIdleTime(int)` |
+| `getMaxConnectionLifeTime()` | `driverSettings().getMaxConnectionLifeTime()` |
+| `setMaxConnectionLifeTime(int)` | `driverSettings().setMaxConnectionLifeTime(int)` |
+| `getReadTimeout()` | `driverSettings().getReadTimeout()` |
+| `setReadTimeout(int)` | `driverSettings().setReadTimeout(int)` |
+| `isRetryReads()` | `driverSettings().isRetryReads()` |
+| `setRetryReads(boolean)` | `driverSettings().setRetryReads(boolean)` |
+| `isRetryWrites()` | `driverSettings().isRetryWrites()` |
+| `setRetryWrites(boolean)` | `driverSettings().setRetryWrites(boolean)` |
+| `getUuidRepresentation()` | `driverSettings().getUuidRepresentation()` |
+| `getIdleSleepTime()` | `driverSettings().getIdleSleepTime()` |
+| `setIdleSleepTime(int)` | `driverSettings().setIdleSleepTime(int)` |
+| **`authSettings()`** | |
+| `getMongoAuthDb()` | `authSettings().getMongoAuthDb()` |
+| `setMongoAuthDb(String)` | `authSettings().setMongoAuthDb(String)` |
+| `getMongoLogin()` | `authSettings().getMongoLogin()` |
+| `setMongoLogin(String)` | `authSettings().setMongoLogin(String)` |
+| `getMongoPassword()` | `authSettings().getMongoPassword()` |
+| `setMongoPassword(String)` | `authSettings().setMongoPassword(String)` |
+| **`cacheSettings()`** | |
+| `getCache()` | `cacheSettings().getCache()` |
+| `setCache(MorphiumCache)` | `cacheSettings().setCache(MorphiumCache)` |
+| `getWriteCacheTimeout()` | `cacheSettings().getWriteCacheTimeout()` |
+| `setWriteCacheTimeout(int)` | `cacheSettings().setWriteCacheTimeout(int)` |
+| `getHousekeepingTimeout()` | `cacheSettings().getHousekeepingTimeout()` |
+| `setHousekeepingTimeout(int)` | `cacheSettings().setHousekeepingTimeout(int)` |
+| `getGlobalCacheValidTime()` | `cacheSettings().getGlobalCacheValidTime()` |
+| `setGlobalCacheValidTime(int)` | `cacheSettings().setGlobalCacheValidTime(int)` |
+| `isReadCacheEnabled()` | `cacheSettings().isReadCacheEnabled()` |
+| `setReadCacheEnabled(boolean)` | `cacheSettings().setReadCacheEnabled(boolean)` |
+| `disableReadCache()` | `cacheSettings().setReadCacheEnabled(false)` |
+| `enableReadCache()` | `cacheSettings().setReadCacheEnabled(true)` |
+| `isAsyncWritesEnabled()` | `cacheSettings().isAsyncWritesEnabled()` |
+| `setAsyncWritesEnabled(boolean)` | `cacheSettings().setAsyncWritesEnabled(boolean)` |
+| `disableAsyncWrites()` | `cacheSettings().setAsyncWritesEnabled(false)` |
+| `enableAsyncWrites()` | `cacheSettings().setAsyncWritesEnabled(true)` |
+| `isBufferedWritesEnabled()` | `cacheSettings().isBufferedWritesEnabled()` |
+| `setBufferedWritesEnabled(boolean)` | `cacheSettings().setBufferedWritesEnabled(boolean)` |
+| `disableBufferedWrites()` | `cacheSettings().setBufferedWritesEnabled(false)` |
+| `enableBufferedWrites()` | `cacheSettings().setBufferedWritesEnabled(true)` |
+| **`writerSettings()`** | |
+| `getWriteBufferTimeGranularity()` | `writerSettings().getWriteBufferTimeGranularity()` |
+| `setWriteBufferTimeGranularity(int)` | `writerSettings().setWriteBufferTimeGranularity(int)` |
+| `getWriteBufferTime()` | `writerSettings().getWriteBufferTime()` |
+| `setWriteBufferTime(int)` | `writerSettings().setWriteBufferTime(int)` |
+| `getBufferedWriter()` | `writerSettings().getBufferedWriter()` |
+| `setBufferedWriter(MorphiumWriter)` | `writerSettings().setBufferedWriter(MorphiumWriter)` |
+| `getWriter()` | `writerSettings().getWriter()` |
+| `setWriter(MorphiumWriter)` | `writerSettings().setWriter(MorphiumWriter)` |
+| `setThreadConnectionMultiplier(int)` | `writerSettings().setThreadConnectionMultiplier(int)` |
+| `getThreadConnectionMultiplier()` | `writerSettings().getThreadConnectionMultiplier()` |
+| `getAsyncWriter()` | `writerSettings().getAsyncWriter()` |
+| `setAsyncWriter(MorphiumWriter)` | `writerSettings().setAsyncWriter(MorphiumWriter)` |
+| `getMaximumRetriesBufferedWriter()` | `writerSettings().getMaximumRetriesBufferedWriter()` |
+| `setMaximumRetriesBufferedWriter(int)` | `writerSettings().setMaximumRetriesBufferedWriter(int)` |
+| `getMaximumRetriesWriter()` | `writerSettings().getMaximumRetriesWriter()` |
+| `setMaximumRetriesWriter(int)` | `writerSettings().setMaximumRetriesWriter(int)` |
+| `getMaximumRetriesAsyncWriter()` | `writerSettings().getMaximumRetriesAsyncWriter()` |
+| `setMaximumRetriesAsyncWriter(int)` | `writerSettings().setMaximumRetriesAsyncWriter(int)` |
+| `getRetryWaitTimeBufferedWriter()` | `writerSettings().getRetryWaitTimeBufferedWriter()` |
+| `setRetryWaitTimeBufferedWriter(int)` | `writerSettings().setRetryWaitTimeBufferedWriter(int)` |
+| `getRetryWaitTimeWriter()` | `writerSettings().getRetryWaitTimeWriter()` |
+| `setRetryWaitTimeWriter(int)` | `writerSettings().setRetryWaitTimeWriter(int)` |
+| `getRetryWaitTimeAsyncWriter()` | `writerSettings().getRetryWaitTimeAsyncWriter()` |
+| `setRetryWaitTimeAsyncWriter(int)` | `writerSettings().setRetryWaitTimeAsyncWriter(int)` |
+| **`threadPoolSettings()`** | |
+| `getThreadPoolAsyncOpCoreSize()` | `threadPoolSettings().getThreadPoolAsyncOpCoreSize()` |
+| `setThreadPoolAsyncOpCoreSize(int)` | `threadPoolSettings().setThreadPoolAsyncOpCoreSize(int)` |
+| `getThreadPoolAsyncOpMaxSize()` | `threadPoolSettings().getThreadPoolAsyncOpMaxSize()` |
+| `setThreadPoolAsyncOpMaxSize(int)` | `threadPoolSettings().setThreadPoolAsyncOpMaxSize(int)` |
+| `getThreadPoolAsyncOpKeepAliveTime()` | `threadPoolSettings().getThreadPoolAsyncOpKeepAliveTime()` |
+| `setThreadPoolAsyncOpKeepAliveTime(long)` | `threadPoolSettings().setThreadPoolAsyncOpKeepAliveTime(long)` |
+| **`objectMappingSettings()`** | |
+| `isWarnOnNoEntitySerialization()` | `objectMappingSettings().isWarnOnNoEntitySerialization()` |
+| `setWarnOnNoEntitySerialization(boolean)` | `objectMappingSettings().setWarnOnNoEntitySerialization(boolean)` |
+| `isCheckForNew()` | `objectMappingSettings().isCheckForNew()` |
+| `setCheckForNew(boolean)` | `objectMappingSettings().setCheckForNew(boolean)` |
+| `isAutoValuesEnabled()` | `objectMappingSettings().isAutoValues()` |
+| `setAutoValuesEnabled(boolean)` | `objectMappingSettings().setAutoValues(boolean)` |
+| `enableAutoValues()` | `objectMappingSettings().setAutoValues(true)` |
+| `disableAutoValues()` | `objectMappingSettings().setAutoValues(false)` |
+| `isCamelCaseConversionEnabled()` | `objectMappingSettings().isCamelCaseConversionEnabled()` |
+| `setCamelCaseConversionEnabled(boolean)` | `objectMappingSettings().setCamelCaseConversionEnabled(boolean)` |
+| `isObjectSerializationEnabled()` | `objectMappingSettings().isObjectSerializationEnabled()` |
+| `setObjectSerializationEnabled(boolean)` | `objectMappingSettings().setObjectSerializationEnabled(boolean)` |
+| **`collectionCheckSettings()`** | |
+| `getIndexCheck()` | `collectionCheckSettings().getIndexCheck()` |
+| `setIndexCheck(IndexCheck)` | `collectionCheckSettings().setIndexCheck(IndexCheck)` |
+| `getCappedCheck()` | `collectionCheckSettings().getCappedCheck()` |
+| `setCappedCheck(CappedCheck)` | `collectionCheckSettings().setCappedCheck(CappedCheck)` |
+| **`messagingSettings()`** | |
+| `isMessagingStatusInfoListenerEnabled()` | `messagingSettings().isMessagingStatusInfoListenerEnabled()` |
+| `setMessagingStatusInfoListenerEnabled(boolean)` | `messagingSettings().setMessagingStatusInfoListenerEnabled(boolean)` |
+| `getMessagingStatusInfoListenerName()` | `messagingSettings().getMessagingStatusInfoListenerName()` |
+| `setMessagingStatusInfoListenerName(String)` | `messagingSettings().setMessagingStatusInfoListenerName(String)` |
+| `getMessagingWindowSize()` | `messagingSettings().getMessagingWindowSize()` |
+| `setMessagingWindowSize(int)` | `messagingSettings().setMessagingWindowSize(int)` |
+| `getThreadPoolMessagingCoreSize()` | `messagingSettings().getThreadPoolMessagingCoreSize()` |
+| `setThreadPoolMessagingCoreSize(int)` | `messagingSettings().setThreadPoolMessagingCoreSize(int)` |
+| `getThreadPoolMessagingMaxSize()` | `messagingSettings().getThreadPoolMessagingMaxSize()` |
+| `setThreadPoolMessagingMaxSize(int)` | `messagingSettings().setThreadPoolMessagingMaxSize(int)` |
+| `getThreadPoolMessagingKeepAliveTime()` | `messagingSettings().getThreadPoolMessagingKeepAliveTime()` |
+| `setThreadPoolMessagingKeepAliveTime(long)` | `messagingSettings().setThreadPoolMessagingKeepAliveTime(long)` |
+| **`encryptionSettings()`** | |
+| `getValueEncryptionProviderClass()` | `encryptionSettings().getValueEncryptionProviderClass()` |
+| `setValueEncryptionProviderClass(Class)` | `encryptionSettings().setValueEncryptionProviderClass(Class)` |
+| `getEncryptionKeyProviderClass()` | `encryptionSettings().getEncryptionKeyProviderClass()` |
+| `setEncryptionKeyProviderClass(Class)` | `encryptionSettings().setEncryptionKeyProviderClass(Class)` |
+| `getCredentialsEncryptionKey()` | `encryptionSettings().getCredentialsEncryptionKey()` |
+| `setCredentialsEncryptionKey(String)` | `encryptionSettings().setCredentialsEncryptionKey(String)` |
+| `getCredentialsDecryptionKey()` | `encryptionSettings().getCredentialsDecryptionKey()` |
+| `setCredentialsDecryptionKey(String)` | `encryptionSettings().setCredentialsDecryptionKey(String)` |
+| `getCredentialsEncrypted()` | `encryptionSettings().getCredentialsEncrypted()` |
+| `setCredentialsEncrypted(Boolean)` | `encryptionSettings().setCredentialsEncrypted(Boolean)` |
+## 19. Regular expressions: accepted before, refused now
+
+The flags of a `java.util.regex.Pattern` are sent completely now (MOR-133; before, at most one of them reached the server). What cannot be sent is refused instead of dropped:
+
+- **A `Pattern` with `LITERAL`, `CANON_EQ` or `UNICODE_CHARACTER_CLASS`** (also inline, `(?U)`): MongoDB has no option for them. `f(...).matches(pattern)` raises an
+  `IllegalArgumentException` that names the flag; in a raw filter or in a document that is written, the command fails with `MorphiumDriverException` "Error sending Request: "
+  and that exception as its cause, on every driver. The other flags map to `i`, `m`, `s`, `u`, `x`; `UNIX_LINES` needs no option.
+- **On the InMemoryDriver and PoppyDB**, what mongod always refused: an unknown or upper-case letter in `$options` (code 51108; `$options: "I"` was read as `i`), also in
+  the `options` of `$regexMatch`, `$regexFind` and `$regexFindAll`; `$options` that is not a String; `$options` without `$regex`; flags in a `$regex` Pattern together with
+  `$options`; a Pattern as the operand of `$ne`.
+
+Two things match differently on the InMemoryDriver, as they always did on MongoDB: `i` folds case Unicode-wide, and only `\n` ends a line (`a$` with `m` does not match
+before `\r\n`). A raw `Pattern` as a filter value, in `$in`, `$nin`, `$all` and `$not` is a predicate there now; it matched nothing before.
+
+**Find it:** `Pattern.LITERAL`, `Pattern.CANON_EQ`, `Pattern.UNICODE_CHARACTER_CLASS`, `(?U)`; `$options` and `matches(` with a second argument that is not lower case.
+**What to do:** `Pattern.compile(Pattern.quote(text))` instead of `LITERAL`; write the option letters `i`, `m`, `s`, `x`, `u` in lower case.
+
+## 20. The InMemoryDriver stores what a wire driver reads back
+
+Up to 6.x the InMemoryDriver kept the Java objects of a raw command, while a wire driver sends every command through the BSON encoder and MongoDB stores BSON (#336). A test
+on the InMemoryDriver could pass on a shape that no server ever holds. In 7 the driver sends the values of a command through the encoder and the decoder before it runs it:
+commands (`sendCommand`, so everything Morphium and the command objects do), the bulk context, the typed aggregation and the pipeline of `watch`.
+
+**Not affected:** everything written through the normal Morphium API (`store()`, the type-safe query API, the update APIs). The mapper produced those values on every driver
+before. Affected is what reaches the driver unmapped: a document in `InsertMongoCommand`, a `$set` or a filter built by hand, `Query#rawQuery(Map)`, a raw stage of an
+aggregation.
+
+What such a test reads back now, on the InMemoryDriver as on MongoDB:
+
+| raw value | reads back as |
+|---|---|
+| enum constant | `String` (`toString()`) |
+| `Set`, an array | `List` |
+| `Float` | `Double` |
+| `Short`, `Byte`, `Character` | `Integer` |
+| `Calendar`, `java.sql.Timestamp` | `Date` |
+| `org.bson.types.ObjectId` (also the `_id` the driver generates for a raw insert) | `MorphiumId` |
+| `org.bson.types.Decimal128` | `BigDecimal` |
+| `Instant`, `LocalDateTime` | sub-document (a `Date` with `useBsonDateForJavaTime`) |
+| `LocalDate`, `LocalTime` | `Long` (a `Date` with `useBsonDateForJavaTime`) |
+
+A filter goes the same way, so a raw filter with an enum still finds the document that was written with the enum; a filter with the `String` finds it too now, as on MongoDB.
+
+**Accepted before, refused now** (on the InMemoryDriver; a wire driver always refused them). Each fails with a `MorphiumDriverException` whose message starts with
+`Error sending Request: ` and whose cause is the exception of the encoder, before the command runs:
+
+- a map with a key that is not a `String` (`Map<Integer, ...>`), anywhere in a command;
+- a `BigDecimal` that does not fit a Decimal128 (more than 34 digits). 6.x refused it or not depending on which `BigDecimal` the driver had checked first in that JVM;
+- `MongoMaxKey` as a value (the encoder cannot write it), outside of the documents of an insert or update, where it was refused already;
+- a value the encoder cannot write (a POJO, `new Object()`) in a part of a command that was never checked: the pipeline of an aggregate, `partialFilterExpression` and the
+  other options of `createIndexes`, `hint`, `collation`, `let`, `min` and `max` of a find, the `scope` of a `mapReduce`, the data of a `GenericCommand`. An aggregate with such
+  a value raises instead of answering `ok: 0`.
+
+The bulk context applies `useBsonDateForJavaTime` now, as the wire bulk always did.
+
+**Find it:** run the tests on the InMemoryDriver. A test that is affected fails on an assertion about a type (`instanceof`, `assertSame`, a cast: `ClassCastException` from
+`ObjectId`, `Set`, `Float` or an enum) or on `Error sending Request`. Search the tests for `InsertMongoCommand`, `UpdateMongoCommand`, `rawQuery(`, `addOperator(` and
+`getDriver()` next to enums, sets, floats, `ObjectId` and `Calendar`.
+**What to do:** assert what MongoDB stores; the test then holds on both drivers. Code that calls the public methods of the driver directly (`driver.insert(...)`,
+`driver.find(...)`) is not normalised and has to supply the encoded form itself: use the command objects.
+**Buying time:** `cfg.driverSettings().setInMemoryStoresEncodedForm(false)` (property `driverSettings.inMemoryStoresEncodedForm`) restores the behaviour of 6.x. The switch is
+deprecated from the start, exists for the 7.x line and is removed in 8.0. Instances that share an InMemoryDriver must use the same value. Details:
+[InMemory Driver](../inmemory-driver.md).
 
 ## What does not change
 
@@ -335,4 +681,9 @@ try {
 6. On PoppyDB with `--auth`: list the users and assign the roles they need (item 13).
 7. Search for the removed opcode classes if you have code on the wire-protocol level (item 15).
 8. Search for `countAll()`, `getCount(` and repository `count`/`exists` calls whose 0 starts something, and catch the `MorphiumDriverException` there (item 16).
-9. Run the tests on the InMemoryDriver **and** on a real MongoDB; the first run will show the rejected writes and the queries that could not be sent, which were silent before.
+9. Search for `getCause()` behind a `catch (RuntimeException` around Morphium calls and catch `MorphiumDriverException` directly; let the compiler show the
+   `catch (CacheSyncVetoException` blocks that are unreachable now (item 17).
+10. Compile: every removed `MorphiumConfig` setter or getter is a compile error, the table of item 18 names the replacement.
+11. Search for `Pattern.LITERAL`, `Pattern.CANON_EQ`, `Pattern.UNICODE_CHARACTER_CLASS` and for regex options that are not lower case (item 19).
+12. Run the tests on the InMemoryDriver and correct the ones that assert the Java type of a raw value or relied on an unencodable value (item 20).
+13. Run the tests on the InMemoryDriver **and** on a real MongoDB; the first run will show the rejected writes and the queries that could not be sent, which were silent before.

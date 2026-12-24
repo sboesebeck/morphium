@@ -71,6 +71,37 @@ public interface MorphiumObjectMapper {
         return value;
     }
 
+    /**
+     * The value of a query on a field that holds an id, in the type the field stores (MOR-132): a String for a field declared as {@code MorphiumId} becomes the {@code MorphiumId} when
+     * it is the hex form of one, any other String stays the String (no exception, such a query finds nothing); a {@code MorphiumId} for a field declared as {@code String} becomes its
+     * String form. Every other value, and every value for a field of another type (a field declared as {@code org.bson.types.ObjectId} too), is returned unchanged.
+     * <p>
+     * This is the rule of {@code Query.f(...)}; a caller that builds a condition without it uses this method to answer the same. It handles one value: for the elements of a
+     * collection ({@code $in}, {@code $nin}) the caller applies it to each element.
+     *
+     * @param value the value of the condition, may be null
+     * @param field the Java field, null if there is none: the value is returned unchanged
+     */
+    default Object convertIdValue(Object value, java.lang.reflect.Field field) {
+        if (value == null || field == null) {
+            return value;
+        }
+
+        if (value instanceof de.caluga.morphium.driver.MorphiumId && field.getType().equals(String.class)) {
+            return value.toString();
+        }
+
+        if (value instanceof String && field.getType().equals(de.caluga.morphium.driver.MorphiumId.class)) {
+            try {
+                return new de.caluga.morphium.driver.MorphiumId((String) value);
+            } catch (Exception ignored) {
+                // no id: the String stays, as it always did
+            }
+        }
+
+        return value;
+    }
+
     /** {@link #marshallUpdateValue(Object)} for the value of the given field: the enums in it are stored as the field says (MOR-093) */
     default Object marshallUpdateValue(Object value, java.lang.reflect.Field field) {
         return marshallUpdateValue(value);

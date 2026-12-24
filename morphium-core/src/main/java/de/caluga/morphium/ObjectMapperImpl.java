@@ -1817,7 +1817,11 @@ public class ObjectMapperImpl implements MorphiumObjectMapper {
                     //                    lst.add(value);
                     //                    morphium.firePostLoad(lst);
                 } else if (Map.class.isAssignableFrom(fldType) && valueFromDb instanceof Map) {
-                    value = fillMap(fld.getGenericType(), (Map<String, Object>) valueFromDb);
+                    try {
+                        value = fillMap(fld.getGenericType(), (Map<String, Object>) valueFromDb);
+                    } catch (ElementReadException e) {
+                        throw e.forField(f, cls);
+                    }
                 } else if (Collection.class.isAssignableFrom(fldType) || fldType.isArray()) {
                     List<?> collection = null;
 
@@ -1854,7 +1858,11 @@ public class ObjectMapperImpl implements MorphiumObjectMapper {
                         collection = (List<?>) valueFromDb;
                     }
 
-                    value = fillCollection(fld.getAnnotation(Reference.class), fldType, fld.getGenericType(), collection);
+                    try {
+                        value = fillCollection(fld.getAnnotation(Reference.class), fldType, fld.getGenericType(), collection);
+                    } catch (ElementReadException e) {
+                        throw e.forField(f, cls);
+                    }
                 } else {
                     Class<?> superclass = fldType.getSuperclass();
 
@@ -1946,7 +1954,7 @@ public class ObjectMapperImpl implements MorphiumObjectMapper {
 
             return (T) ret;
         } catch (Exception e) {
-            throw new RuntimeException(e);
+            throw MorphiumException.unchecked(e);
         }
 
         //recursively fill class
@@ -2162,6 +2170,92 @@ public class ObjectMapperImpl implements MorphiumObjectMapper {
         return mapper.unmarshall(wrapper.get("value"));
     }
 
+    /**
+     * A Java serialization blob ({@code {_b64data: ...}}): neither the legacy form of a mapper nor the
+     * value wrapper. As a container element it keeps the path it always had (MOR-134).
+     */
+    private static boolean isSerializationBlob(Map<String, Object> map) {
+        return map.containsKey("_b64data") || map.containsKey("b64Data");
+    }
+
+    /**
+     * Reads a container element that is a Map without class_name through the custom mapper of the
+     * declared element type (MOR-134). {@link #deserialize(Class, Map)} prefers the mapper. A mapper
+     * that answers null leaves null at that position; a mapper that cannot read the map makes the
+     * read fail, as for a field of that type.
+     */
+    private Object unmarshallLegacyElement(Class<?> elementClass, Map<String, Object> val, String position) {
+        Class<?> type = ClassUtils.primitiveToWrapper(elementClass);
+
+        try {
+            return deserialize(type, val);
+        } catch (RuntimeException e) {
+            throw new ElementReadException(position, type, val, e);
+        }
+    }
+
+    /**
+     * The fallback for a scalar container element that the type conversion could not turn into the
+     * declared element type (MOR-134): when that type has a custom mapper, the mapper reads the
+     * value (a Long for a LocalDate, a Double for a BigDecimal). Only a fallback, so that every
+     * value the conversion reads keeps its result. Without a mapper, and for a Map (an element
+     * with a class_name of another type), the value stays as it is.
+     *
+     * @param original     the element as it came from the driver
+     * @param unmarshalled the same element after {@link #unmarshallInternal(Object)}
+     */
+    @SuppressWarnings({"unchecked", "rawtypes"})
+    private Object unmarshallScalarElement(Class<?> elementClass, Object original, Object unmarshalled, String position) {
+        if (original instanceof Map) {
+            return unmarshalled;
+        }
+
+        Class<?> type = ClassUtils.primitiveToWrapper(elementClass);
+        MorphiumTypeMapper mapper = customMappers.get(type);
+
+        if (mapper == null) {
+            return unmarshalled;
+        }
+
+        try {
+            return mapper.unmarshall(unmarshalled);
+        } catch (RuntimeException e) {
+            throw new ElementReadException(position, type, unmarshalled, e);
+        }
+    }
+
+    /**
+     * A container element that the custom mapper of its declared type could not read (MOR-134).
+     * It is raised where the element is read and collects the position on the way out (the index
+     * in a list, the key in a map); the field read turns it into the message a field of a
+     * custom-mapped type gets.
+     */
+    private static final class ElementReadException extends MorphiumException {
+        private static final long serialVersionUID = 1L;
+        private final String position;
+        private final transient Class<?> elementClass;
+        private final transient Object value;
+
+        ElementReadException(String position, Class<?> elementClass, Object value, Throwable cause) {
+            super("Deserialization failed for element " + position + " (element type " + elementClass.getName()
+                + "): custom mapper could not unmarshall value " + value, cause);
+            this.position = position;
+            this.elementClass = elementClass;
+            this.value = value;
+        }
+
+        /** The same failure, seen from the container that holds the failing container at {@code outerPosition}. */
+        ElementReadException inside(String outerPosition) {
+            return new ElementReadException(outerPosition + position, elementClass, value, getCause());
+        }
+
+        /** The failure as the read of a field reports it. */
+        RuntimeException forField(String field, Class<?> owner) {
+            return new RuntimeException("Deserialization failed for field '" + field + "' element " + position + " (element type "
+                + elementClass.getName() + ") of " + owner.getName() + ": custom mapper could not unmarshall value " + value, getCause());
+        }
+    }
+
     private Object unmarshallInternal(Object val) {
         if (val instanceof Map) {
             Map<String, Object> mapVal = (Map<String, Object>) val;
@@ -2181,7 +2275,7 @@ public class ObjectMapperImpl implements MorphiumObjectMapper {
                         return obj;
                     }
                 } catch (ClassNotFoundException e) {
-                    throw new RuntimeException(e);
+                    throw new MorphiumException(e);
                 }
             } else {
                 String d = (String) mapVal.get("_b64data");
@@ -2194,7 +2288,7 @@ public class ObjectMapperImpl implements MorphiumObjectMapper {
                     try {
                         return readSerialized(d);
                     } catch (IOException | ClassNotFoundException e) {
-                        throw new RuntimeException(e);
+                        throw new MorphiumException(e);
                     }
                 } else {
                     // maybe a normal map --> recurse
@@ -2230,7 +2324,7 @@ public class ObjectMapperImpl implements MorphiumObjectMapper {
                 try {
                     type = classFromDocument(r.getClassName());
                 } catch (ClassNotFoundException e) {
-                    throw new RuntimeException(e);
+                    throw new MorphiumException(e);
                 }
 
                 if (r.getCollectionName() == null) {
@@ -2251,7 +2345,11 @@ public class ObjectMapperImpl implements MorphiumObjectMapper {
             return;
         }
 
+        int index = -1;
+
         for (Object val : new ArrayList<>(fromDB)) {
+            index++;
+
             if (val instanceof Map) {
                 //Override type if className is specified - needed for polymoprh lists etc.
                 if (((Map<String, Object>) val).containsKey("class_name") || ((Map<String, Object>) val).containsKey("className")) {
@@ -2286,13 +2384,26 @@ public class ObjectMapperImpl implements MorphiumObjectMapper {
                         toFillIn.add(unmarshallScalarWrapper(elementMapper, (Map<String, Object>) val));
                         continue;
                     }
+
+                    // MOR-134: the legacy form of a custom-mapped type without class_name (what a raw
+                    // command or a $push of 6.x left behind) is read by the mapper of the declared
+                    // element type, as a field of that type is
+                    if (elementMapper != null && !isSerializationBlob((Map<String, Object>) val)) {
+                        toFillIn.add(unmarshallLegacyElement(elementClass, (Map<String, Object>) val, "[" + index + "]"));
+                        continue;
+                    }
                 }
 
                 if (listType != null) {
                     //have a list of something
                     if (Map.class.isAssignableFrom(elementClass)) {
                         // that is an actual map!
-                        toFillIn.add(fillMap((ParameterizedType) elementType, (Map<String, Object>) val));
+                        try {
+                            toFillIn.add(fillMap((ParameterizedType) elementType, (Map<String, Object>) val));
+                        } catch (ElementReadException e) {
+                            throw e.inside("[" + index + "]");
+                        }
+
                         continue;
                     } else {
                         Entity entity = annotationHelper.getAnnotationFromHierarchy(elementClass, Entity.class); //(Entity) sc.getAnnotation(Entity.class);
@@ -2309,7 +2420,12 @@ public class ObjectMapperImpl implements MorphiumObjectMapper {
                     continue;
                 }
             } else if (val instanceof List) {
-                toFillIn.add(fillCollection(null, elementClass, elementType, (List<?>) val));
+                try {
+                    toFillIn.add(fillCollection(null, elementClass, elementType, (List<?>) val));
+                } catch (ElementReadException e) {
+                    throw e.inside("[" + index + "]");
+                }
+
                 continue;
             }
 
@@ -2322,7 +2438,8 @@ public class ObjectMapperImpl implements MorphiumObjectMapper {
                 try {
                     unmarshalled = AnnotationAndReflectionHelper.convertType(unmarshalled, "", elementClass);
                 } catch (Exception e) {
-                    // log.warn("", e);
+                    // MOR-134: the conversion does not know the scalar; the mapper of the declared element type may
+                    unmarshalled = unmarshallScalarElement(elementClass, val, unmarshalled, "[" + index + "]");
                 }
             }
 
@@ -2535,13 +2652,24 @@ public class ObjectMapperImpl implements MorphiumObjectMapper {
                         toFillIn.put(key, unmarshallScalarWrapper(valueMapper, (Map<String, Object>) val));
                         continue;
                     }
+
+                    // MOR-134: the legacy form without class_name is read by the mapper of the declared value type
+                    if (valueMapper != null && !isSerializationBlob((Map<String, Object>) val)) {
+                        toFillIn.put(key, unmarshallLegacyElement(elementClass, (Map<String, Object>) val, "['" + stringKey + "']"));
+                        continue;
+                    }
                 }
 
                 if (elementClass != null) {
                     //have a list of something
                     if (Map.class.isAssignableFrom(elementClass)) {
                         // this is an actual map
-                        toFillIn.put(key, fillMap(elementType, (Map<String, Object>) val));
+                        try {
+                            toFillIn.put(key, fillMap(elementType, (Map<String, Object>) val));
+                        } catch (ElementReadException e) {
+                            throw e.inside("['" + stringKey + "']");
+                        }
+
                         continue;
                     } else {
                         Entity entity = annotationHelper.getAnnotationFromHierarchy(elementClass, Entity.class); //(Entity) sc.getAnnotation(Entity.class);
@@ -2555,7 +2683,12 @@ public class ObjectMapperImpl implements MorphiumObjectMapper {
                 }
             } else if (val instanceof List) {
                 //list in list
-                toFillIn.put(key, fillCollection(null, elementClass, elementType, (List<?>) val));
+                try {
+                    toFillIn.put(key, fillCollection(null, elementClass, elementType, (List<?>) val));
+                } catch (ElementReadException e) {
+                    throw e.inside("['" + stringKey + "']");
+                }
+
                 continue;
             }
 
@@ -2567,7 +2700,13 @@ public class ObjectMapperImpl implements MorphiumObjectMapper {
                 try {
                     unmarshalled = AnnotationAndReflectionHelper.convertType(unmarshalled, "", elementClass);
                 } catch (Exception e) {
-                    log.warn("", e);
+                    Object converted = unmarshallScalarElement(elementClass, val, unmarshalled, "['" + stringKey + "']");
+
+                    if (converted == unmarshalled) {
+                        log.warn("", e);
+                    }
+
+                    unmarshalled = converted;
                 }
             }
 

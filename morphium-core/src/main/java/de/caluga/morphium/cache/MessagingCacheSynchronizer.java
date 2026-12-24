@@ -249,7 +249,7 @@ public class MessagingCacheSynchronizer extends AbstractCacheSynchronizer<Messag
         }
     }
 
-    public void firePreSendEvent(Class type, Msg m) throws CacheSyncVetoException {
+    public void firePreSendEvent(Class type, Msg m) {
         for (MessagingCacheSyncListener cl : listeners) {
             cl.preSendClearMsg(type, m);
         }

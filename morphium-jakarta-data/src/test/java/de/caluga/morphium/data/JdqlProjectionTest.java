@@ -58,9 +58,9 @@ class JdqlProjectionTest {
     @BeforeEach
     void setUp() {
         MorphiumConfig cfg = new MorphiumConfig();
-        cfg.setDatabase("mor083_" + System.nanoTime());
-        cfg.addHostToSeed("localhost");
-        cfg.setDriverName(InMemoryDriver.driverName);
+        cfg.connectionSettings().setDatabase("mor083_" + System.nanoTime());
+        cfg.clusterSettings().addHostToSeed("localhost");
+        cfg.driverSettings().setDriverName(InMemoryDriver.driverName);
         morphium = new Morphium(cfg);
         repo = new ItemRepo(morphium);
         morphium.store(new Item(1, "31", 'a', Kind.COMPOSITE));

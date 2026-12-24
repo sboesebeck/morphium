@@ -1,5 +1,7 @@
 package de.caluga.morphium.driver.inmem;
 
+import org.bson.types.ObjectId;
+
 import java.util.ArrayList;
 import java.util.Collection;
 import java.util.List;
@@ -132,14 +134,27 @@ public final class IndexPlanner {
                 break;
             }
             Object v = query.get(field);
-            if (v instanceof Map) {
+            if (v instanceof Map || v instanceof java.util.regex.Pattern) {
                 // Operator expression (or a nested-document equality value - not distinguished,
                 // both are conservatively treated as "can't extend the equality prefix here").
+                // MOR-133: a Pattern is a predicate, not a key.
                 break;
             }
             equalityValues.add(toKeyValue(v));
         }
         int equalityCount = i;
+
+        if (hasIdDigits(equalityValues)) {
+            // MOR-151: the matcher of this driver finds a stored ObjectId with a filter of its 24 hex
+            // digits (an id is compared by its toString()), and the index files an id as an ObjectId,
+            // not under those digits. The lookup therefore asks for both keys; the matcher decides.
+            // A shape that would need several ranges for that is left to the scan.
+            if (equalityCount == fields.size()) {
+                return new Candidate(equalityCount, new InUnion(def, keysWithIdVariants(equalityValues)));
+            }
+
+            return null;
+        }
 
         if (i < fields.size()) {
             Object v = query.get(fields.get(i));
@@ -195,6 +210,12 @@ public final class IndexPlanner {
         Map.Entry<?, ?> e = raw.entrySet().iterator().next();
         if (!"$in".equals(e.getKey()) || !(e.getValue() instanceof List<?> list)) {
             return null;
+        }
+        for (Object element : list) {
+            if (element instanceof java.util.regex.Pattern) {
+                // MOR-133: a predicate, no point lookup
+                return null;
+            }
         }
         return list;
     }
@@ -287,7 +308,53 @@ public final class IndexPlanner {
             List<Object> full = new ArrayList<>(equalityValues);
             full.add(toKeyValue(raw));
             keys.add(IndexKey.of(full));
+            if (isIdDigits(raw)) {
+                // see hasIdDigits: the id of these digits is a candidate as well
+                full.set(full.size() - 1, new ObjectId((String) raw));
+                keys.add(IndexKey.of(full));
+            }
         }
         return new InUnion(def, keys);
+    }
+
+    /** a string that is the 24 hex digits of an ObjectId: the matcher takes a stored id of these digits for equal to it */
+    private static boolean isIdDigits(Object v) {
+        return v instanceof String s && s.length() == 24 && ObjectId.isValid(s);
+    }
+
+    private static boolean hasIdDigits(List<Object> values) {
+        for (Object v : values) {
+            if (v instanceof String && isIdDigits(v)) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    /** the lookup keys for equality values of which some are the digits of an id: every such value as the string and as the ObjectId */
+    private static List<IndexKey> keysWithIdVariants(List<Object> values) {
+        List<List<Object>> variants = new ArrayList<>();
+        variants.add(new ArrayList<>());
+
+        for (Object v : values) {
+            List<List<Object>> next = new ArrayList<>();
+            for (List<Object> prefix : variants) {
+                List<Object> asIs = new ArrayList<>(prefix);
+                asIs.add(v);
+                next.add(asIs);
+                if (isIdDigits(v)) {
+                    List<Object> asId = new ArrayList<>(prefix);
+                    asId.add(new ObjectId((String) v));
+                    next.add(asId);
+                }
+            }
+            variants = next;
+        }
+
+        List<IndexKey> keys = new ArrayList<>(variants.size());
+        for (List<Object> variant : variants) {
+            keys.add(IndexKey.of(variant));
+        }
+        return keys;
     }
 }

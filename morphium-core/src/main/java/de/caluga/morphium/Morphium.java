@@ -407,7 +407,7 @@ public class Morphium extends MorphiumBase implements AutoCloseable {
                         morphiumDriver = new SingleMongoConnectDriver(); // default
                     }
                 } catch (Exception e) {
-                    throw new RuntimeException(e);
+                    throw MorphiumException.unchecked(e);
                 }
             }
         }
@@ -434,6 +434,20 @@ public class Morphium extends MorphiumBase implements AutoCloseable {
         return getConfig() != null && getConfig().objectMappingSettings().isUseBsonDateForJavaTime();
     }
 
+    /** The stored form of the InMemoryDriver (#336), as this instance is configured. The one place that reads the deprecated migration switch. */
+    @SuppressWarnings("removal")
+    private boolean isInMemoryStoresEncodedFormConfigured() {
+        return getConfig() == null || getConfig().driverSettings().isInMemoryStoresEncodedForm();
+    }
+
+    /** Hands the rule for the stored form to an InMemoryDriver; the other drivers have a wire and no such rule. */
+    @SuppressWarnings("removal")
+    private static void setStoredFormRule(MorphiumDriver driver, java.util.function.BooleanSupplier rule) {
+        if (driver instanceof InMemoryDriver inMem) {
+            inMem.setStoresEncodedForm(rule);
+        }
+    }
+
     /** True when the driver of this instance was taken from the shared ones, so that other instances may use it as well. */
     private boolean usesSharedDriver() {
         if (sharedDriverKey != null) {
@@ -447,6 +461,8 @@ public class Morphium extends MorphiumBase implements AutoCloseable {
      * A raw command is built from a connection of the driver and does not know the instance that issues it, so the java.time rule ({@code useBsonDateForJavaTime}) is one rule per
      * driver. For a shared driver the instances that use it must agree: the one that disagrees is refused here, with the setting named, instead of silently switching the rule of
      * all the others (the instance that was created last used to win).
+     *
+     * <p>The stored form of the InMemoryDriver ({@code inMemoryStoresEncodedForm}, #336) is such a rule as well and is handled the same way, here.
      */
     private void joinSharedJavaTimeRule() {
         synchronized (sharedJavaTimeOwners) {
@@ -462,9 +478,31 @@ public class Morphium extends MorphiumBase implements AutoCloseable {
                 }
             }
 
+            boolean myStoredForm = isInMemoryStoresEncodedFormConfigured();
+
+            if (morphiumDriver instanceof InMemoryDriver) {
+                for (Morphium other : owners) {
+                    if (other.getConfig() != null && other.isInMemoryStoresEncodedFormConfigured() != myStoredForm) {
+                        throw new IllegalStateException("inMemoryStoresEncodedForm is " + myStoredForm + " for this Morphium, but " + other.isInMemoryStoresEncodedFormConfigured()
+                                                        + " for another instance that uses the same shared InMemoryDriver (database '" + getConfig().connectionSettings().getDatabase()
+                                                        + "'). A shared driver stores the values of a raw command one way for all its instances: give every instance that shares the driver the same setting, "
+                                                        + "or do not share the driver (sharedConnectionPool / inMemorySharedDatabases).");
+                    }
+                }
+            }
+
             owners.add(this);
 
             if (owners.size() == 1) {
+                setStoredFormRule(morphiumDriver, () -> {
+                    for (Morphium o : owners) {
+                        if (o.getConfig() != null) {
+                            return o.isInMemoryStoresEncodedFormConfigured();
+                        }
+                    }
+
+                    return true;
+                });
                 // the owners are read live; the rule is the one of the first owner that is still open (all of them agree)
                 morphiumDriver.setJavaTimeAsBsonDate(() -> {
                     for (Morphium o : owners) {
@@ -525,6 +563,7 @@ public class Morphium extends MorphiumBase implements AutoCloseable {
             joinSharedJavaTimeRule();
         } else {
             morphiumDriver.setJavaTimeAsBsonDate(this::isJavaTimeAsBsonDateConfigured);
+            setStoredFormRule(morphiumDriver, this::isInMemoryStoresEncodedFormConfigured);
         }
 
         morphiumDriver.setUseSSL(getConfig().connectionSettings().isUseSSL());
@@ -543,7 +582,7 @@ public class Morphium extends MorphiumBase implements AutoCloseable {
             objectMapper = new ObjectMapperImpl();
             objectMapper.setMorphium(this);
         } catch (Exception e) {
-            throw new RuntimeException(e);
+            throw MorphiumException.unchecked(e);
         }
 
         try {
@@ -557,13 +596,13 @@ public class Morphium extends MorphiumBase implements AutoCloseable {
                 encryptionKeyProvider.setDecryptionKey(CREDENTIAL_ENCRYPT_KEY_NAME, getConfig().encryptionSettings().getCredentialsDecryptionKey().getBytes(StandardCharsets.UTF_8));
             }
         } catch (Exception e) {
-            throw new RuntimeException(e);
+            throw MorphiumException.unchecked(e);
         }
 
         try {
             valueEncryptionProvider = getConfig().encryptionSettings().getValueEncryptionProviderClass().getDeclaredConstructor().newInstance();
         } catch (Exception e) {
-            throw new RuntimeException(e);
+            throw MorphiumException.unchecked(e);
         }
 
         // Propagate auth mechanism (e.g. MONGODB-X509) to the driver before connecting
@@ -775,7 +814,7 @@ public class Morphium extends MorphiumBase implements AutoCloseable {
      * {@code replicaSet} options (applied only when not already configured). TLS is enabled
      * automatically because Atlas always requires it. {@code authMechanism} and any query
      * parameters in the URL itself are not parsed here and must be configured separately via
-     * {@link MorphiumConfig#setAuthMechanism} / {@link MorphiumConfig#setMongoAuthDb}.
+     * {@link MorphiumConfig#setAuthMechanism} / {@link de.caluga.morphium.config.AuthSettings#setMongoAuthDb}.
      *
      * <p>If the atlasUrl is absent, the seed list is already populated, or the
      * URL does not start with {@code mongodb+srv://}, the method returns immediately
@@ -1258,7 +1297,7 @@ public class Morphium extends MorphiumBase implements AutoCloseable {
                     }
                 }
             } catch (Throwable t) {
-                throw new RuntimeException(t);
+                throw MorphiumException.unchecked(t);
             }
         };
 
@@ -1638,7 +1677,7 @@ public class Morphium extends MorphiumBase implements AutoCloseable {
                 return null;
             }
         } catch (Throwable e) {
-            throw new RuntimeException(e);
+            throw MorphiumException.unchecked(e);
         } finally {
             if (settings != null) {
                 settings.releaseConnection();
@@ -2136,8 +2175,6 @@ public class Morphium extends MorphiumBase implements AutoCloseable {
             }
 
             return settings.execute();
-        } catch (Exception e) {
-            throw new RuntimeException(e);
         } finally {
             if (settings != null) {
                 settings.releaseConnection();
@@ -2159,8 +2196,6 @@ public class Morphium extends MorphiumBase implements AutoCloseable {
             return cmd.execute();
             // return morphiumDriver.distinct(getConfig().getConnectionSettings().getDatabase(), collectionName, key, new
             // HashMap<>(), collation, getConfig().getDefaultReadPreference());
-        } catch (Exception e) {
-            throw new RuntimeException(e);
         } finally {
             if (cmd != null) {
                 cmd.releaseConnection();
@@ -2941,7 +2976,7 @@ public class Morphium extends MorphiumBase implements AutoCloseable {
             } catch (Exception e) {
                 // log.error("Write failed for " + cls.getName() + " lst of size " +
                 // values.get(cls).size(), e);
-                throw new RuntimeException(e);
+                throw MorphiumException.unchecked(e);
             }
         }
     }
@@ -3835,7 +3870,7 @@ public class Morphium extends MorphiumBase implements AutoCloseable {
                             if (msg != null) {
                                 String m = msg.toLowerCase(java.util.Locale.ROOT);
                                 if (m.contains("no primary node") || m.contains("no primary") || m.contains("not connected yet")) {
-                                    throw new RuntimeException("Cannot check indices: no primary available", e);
+                                    throw new MorphiumException("Cannot check indices: no primary available", e);
                                 }
                             }
                         }

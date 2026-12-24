@@ -1,5 +1,7 @@
 package de.caluga.morphium.driver.inmem;
 
+import de.caluga.morphium.MorphiumException;
+
 import java.lang.reflect.Array;
 import java.math.BigDecimal;
 import java.math.BigInteger;
@@ -33,7 +35,9 @@ import de.caluga.morphium.Collation;
 import de.caluga.morphium.MongoType;
 import de.caluga.morphium.aggregation.Expr;
 import de.caluga.morphium.driver.Doc;
+import de.caluga.morphium.driver.MorphiumDriverException;
 import de.caluga.morphium.driver.MorphiumId;
+import de.caluga.morphium.driver.bson.RegexOptions;
 
 public class QueryHelper {
     private static final Logger log = LoggerFactory.getLogger(QueryHelper.class);
@@ -89,6 +93,7 @@ public class QueryHelper {
         if (query == null || query.isEmpty()) {
             return;
         }
+        validateRegexCondition(query);
         for (String key : query.keySet()) {
             // Check for unknown $ operators at top level (field names starting with $ that aren't known operators)
             if (key.startsWith("$") && !isKnownOperator(key)) {
@@ -108,6 +113,7 @@ public class QueryHelper {
             if (value instanceof Map) {
                 @SuppressWarnings("unchecked")
                 Map<String, Object> subQuery = (Map<String, Object>) value;
+                validateRegexCondition(subQuery);
                 // For field queries like {"field": {"$eq": value}}, validate the operators
                 for (String subKey : subQuery.keySet()) {
                     if (subKey.startsWith("$") && !isKnownOperator(subKey)) {
@@ -570,10 +576,15 @@ public class QueryHelper {
                                                   Map<String, Object> toCheck,
                                                   Map<String, Object> collation) {
                     // field check
+                    if (query.get(keyQuery) instanceof Pattern) {
+                        // MOR-133: a regular expression as the value of a field is a predicate, as on mongod
+                        return matchesFieldCondition(keyQuery, Doc.of(keyQuery, Doc.of("$regex", query.get(keyQuery))), toCheck, collation);
+                    }
                     if (query.get(keyQuery) instanceof Map && isOperatorMap((Map<?, ?>) query.get(keyQuery))) {
                         // probably a query operand
                         @SuppressWarnings("unchecked")
                         Map<String, Object> commandMap = (Map<String, Object>) query.get(keyQuery);
+                        validateRegexCondition(commandMap);
                         List<String> operators = new ArrayList<>();
 
                         for (String opKey : commandMap.keySet()) {
@@ -587,7 +598,7 @@ public class QueryHelper {
                                 Map<String, Object> singleCommand = new LinkedHashMap<>();
                                 singleCommand.put(opKey, commandMap.get(opKey));
 
-                                if (commandMap.containsKey("$options")) {
+                                if (commandMap.containsKey("$options") && ("$regex".equals(opKey) || "$regularExpression".equals(opKey))) {
                                     singleCommand.put("$options", commandMap.get("$options"));
                                 }
 
@@ -859,6 +870,10 @@ public class QueryHelper {
                                 List<?> ninList = asValueList(commandMap.get(commandKey));
                                 boolean foundNin = false;
 
+                                if (anyRegexMatches(regexElements(ninList), checkValue)) {
+                                    return false;
+                                }
+
                                 // When collation is present, use O(n) comparison that respects collation
                                 // Otherwise use O(1) HashSet lookup
                                 if (coll != null) {
@@ -899,6 +914,10 @@ public class QueryHelper {
 
                             case "$in":
                                 List<?> inList = asValueList(commandMap.get(commandKey));
+
+                                if (anyRegexMatches(regexElements(inList), checkValue)) {
+                                    return true;
+                                }
 
                                 // When collation is present, use O(n) comparison that respects collation
                                 // Otherwise use O(1) HashSet lookup
@@ -950,7 +969,8 @@ public class QueryHelper {
                                 // $not on field level: {field: {$not: {$regex: ...}}}
                                 // Wrap the $not content back into a field query so matchesQuery
                                 // can apply it against the correct field value.
-                                Map<String, Object> notInner = (Map<String, Object>) commandMap.get(commandKey);
+                                Map<String, Object> notInner = commandMap.get(commandKey) instanceof Pattern ? Doc.of("$regex", commandMap.get(commandKey))
+                                                               : (Map<String, Object>) commandMap.get(commandKey);
                                 return !(matchesQueryInterpreted(Map.of(keyQuery, notInner), toCheck, collation));
 
                             case "$regex":
@@ -987,27 +1007,7 @@ public class QueryHelper {
                                     valtoCheck = checkValue;
                                 }
 
-                                int opts = 0;
-
-                                if (commandMap.containsKey("$options")) {
-                                    String opt = commandMap.get("$options").toString().toLowerCase();
-
-                                    if (opt.contains("i")) {
-                                        opts |= Pattern.CASE_INSENSITIVE;
-                                    }
-
-                                    if (opt.contains("m")) {
-                                        opts |= Pattern.MULTILINE;
-                                    }
-
-                                    if (opt.contains("s")) {
-                                        opts |= Pattern.DOTALL;
-                                    }
-
-                                    if (opt.contains("x")) {
-                                        opts |= Pattern.COMMENTS;
-                                    }
-                                }
+                                int opts = regexOptionFlags(commandMap);
 
                                 if (valtoCheck == null) {
                                     return false;
@@ -1047,17 +1047,7 @@ public class QueryHelper {
                                         return false;
                                     }
 
-                                    if (valtoCheck instanceof List) {
-                                        for (Object element : (List) valtoCheck) {
-                                            if (element != null && regexPattern.matcher(element.toString()).find()) {
-                                                return true;
-                                            }
-                                        }
-
-                                        return false;
-                                    }
-
-                                    return regexPattern.matcher(valtoCheck.toString()).find();
+                                    return regexMatches(regexPattern, valtoCheck);
                                 }
 
                             case "$type":
@@ -1336,6 +1326,15 @@ public class QueryHelper {
                                         }
 
                                         if (!anyMatch) {
+                                            return false;
+                                        }
+
+                                        continue;
+                                    }
+
+                                    if (o instanceof Pattern) {
+                                        // MOR-133: a regular expression in $all is a predicate on the elements
+                                        if (!anyRegexMatches(regexElements(List.of(o)), toCheckValList)) {
                                             return false;
                                         }
 
@@ -2885,66 +2884,16 @@ public class QueryHelper {
     }
 
     /**
-     * BSON document comparison for the range operators (MOR-142): fields in document order, first
-     * the field name, then its value; a document that is a prefix of the other is smaller. Equal
-     * documents (in any key order) compare 0.
+     * BSON document comparison for the range operators (MOR-142): fields in document order, for
+     * every pair of fields the type of the value first, then the field name, then the value; a
+     * document that is a prefix of the other is smaller. Equal documents (in any key order)
+     * compare 0. The order is the one of {@link BsonOrder} (MOR-151).
      */
     static int compareDocuments(Map<?, ?> a, Map<?, ?> b) {
         if (a.equals(b)) {
             return 0;
         }
-        java.util.Iterator<? extends Map.Entry<?, ?>> ia = a.entrySet().iterator();
-        java.util.Iterator<? extends Map.Entry<?, ?>> ib = b.entrySet().iterator();
-        while (ia.hasNext() && ib.hasNext()) {
-            Map.Entry<?, ?> ea = ia.next();
-            Map.Entry<?, ?> eb = ib.next();
-            int c = String.valueOf(ea.getKey()).compareTo(String.valueOf(eb.getKey()));
-            if (c != 0) {
-                return c < 0 ? -1 : 1;
-            }
-            c = compareDocumentValues(ea.getValue(), eb.getValue());
-            if (c != 0) {
-                return c;
-            }
-        }
-        if (ia.hasNext()) {
-            return 1;
-        }
-        return ib.hasNext() ? -1 : 0;
-    }
-
-    private static int compareDocumentValues(Object a, Object b) {
-        if (a == null || b == null) {
-            return a == b ? 0 : (a == null ? -1 : 1);
-        }
-        if (a instanceof Number na && b instanceof Number nb) {
-            return compareNumbers(na, nb);
-        }
-        if (a instanceof byte[] x && b instanceof byte[] y) {
-            return compareBytes(x, y);
-        }
-        if (a instanceof Map<?, ?> ma && b instanceof Map<?, ?> mb) {
-            return compareDocuments(ma, mb);
-        }
-        if (a instanceof java.util.List<?> la && b instanceof java.util.List<?> lb) {
-            int n = Math.min(la.size(), lb.size());
-            for (int i = 0; i < n; i++) {
-                int c = compareDocumentValues(la.get(i), lb.get(i));
-                if (c != 0) {
-                    return c;
-                }
-            }
-            return Integer.compare(la.size(), lb.size());
-        }
-        if (a instanceof Comparable && b instanceof Comparable) {
-            try {
-                //noinspection unchecked
-                return Integer.signum(((Comparable<Object>) a).compareTo(b));
-            } catch (ClassCastException ignored) {
-                // fall through
-            }
-        }
-        return a.getClass().getName().compareTo(b.getClass().getName());
+        return BsonOrder.compare(a, b);
     }
 
     private static boolean doubleEqualsLong(double d, long l) {
@@ -2960,6 +2909,10 @@ public class QueryHelper {
      * it keeps the 2^53 collapse out of the index the same way it is kept out of the matcher.
      */
     static Object normalizeNumeric(Object v) {
+        if (v instanceof Long || v instanceof String) {
+            // already the canonical form, and by far the most frequent: skip the cascade
+            return v;
+        }
         if (v instanceof Double) {
             double d = (Double) v;
             return isExactLong(d) ? Long.valueOf((long) d) : v;
@@ -2968,6 +2921,24 @@ public class QueryHelper {
             // content-based key for hash lookups ($in/$nin/$all, index buckets): a byte[] hashes
             // by identity, so a stored array would never equal an equal query array (MOR-137)
             return java.nio.ByteBuffer.wrap(b);
+        }
+        if (v instanceof Float f) {
+            // MOR-151: the wire driver writes a float as a double, and compareNumbers compares it as one
+            return normalizeNumeric((double) f);
+        }
+        if (v instanceof java.util.concurrent.atomic.AtomicLong || v instanceof java.util.concurrent.atomic.AtomicInteger) {
+            return Long.valueOf(((Number) v).longValue());
+        }
+        if (v instanceof BigInteger bi) {
+            v = new BigDecimal(bi);
+        } else if (v instanceof org.bson.types.Decimal128 d) {
+            // MOR-151: a live Decimal128 (a raw command on the InMemoryDriver; the wire decoder hands out a BigDecimal) is the
+            // number it holds. NaN, the infinities and -0 have no BigDecimal and stay a key of their own.
+            try {
+                v = d.bigDecimalValue();
+            } catch (ArithmeticException e) {
+                return v;
+            }
         }
         if (v instanceof BigDecimal bd) {
             // MOR-143: a BigDecimal that equals a Double/Long exactly must hash to the same key
@@ -3044,8 +3015,22 @@ public class QueryHelper {
         if (a instanceof Double && b instanceof Double) {
             return Integer.signum(Double.compare((Double) a, (Double) b));
         }
+        if (isAtomicIntegral(a) || isAtomicIntegral(b)) {
+            // MOR-151: an AtomicLong or AtomicInteger is the long it holds - exact past 2^53, as the
+            // sort of the InMemoryDriver compared it before it came here. Down here, behind the
+            // wrapper types a document really holds, so that they do not pay for the check.
+            return compareNumbers(unwrapAtomic(a), unwrapAtomic(b));
+        }
 
         return Integer.signum(Double.compare(a.doubleValue(), b.doubleValue()));
+    }
+
+    private static boolean isAtomicIntegral(Number n) {
+        return n instanceof java.util.concurrent.atomic.AtomicLong || n instanceof java.util.concurrent.atomic.AtomicInteger;
+    }
+
+    private static Number unwrapAtomic(Number n) {
+        return isAtomicIntegral(n) ? Long.valueOf(n.longValue()) : n;
     }
 
     /**
@@ -3253,95 +3238,38 @@ public class QueryHelper {
         final List<Object> values = new ArrayList<>();
     }
 
-    @SuppressWarnings("unchecked")
+    /**
+     * {@code $lt} (offset -1) and {@code $lte} (offset 0). A range operator only compares values
+     * of the type of its operand (type bracketing, as mongod does): numbers with numbers by exact
+     * value across the wrapper types (#379), binaries by length and unsigned bytes (MOR-137), two
+     * documents field by field (MOR-142), a live java.time value with the form the mapper stores
+     * for it. Which values are of one type and how they order is decided by {@link BsonOrder}
+     * (MOR-151), the same place the sort and the index ask. An array is never compared as a whole
+     * here: the callers compare its elements.
+     */
     static boolean compareLessThan(Object left, Object right, int offset, Collator coll) {
-        if (left == null || right == null) {
+        if (!rangeComparable(left, right)) {
             return false;
         }
 
-        if (left instanceof String && right instanceof String && coll != null) {
-            return coll.compare((String) left, (String) right) <= offset;
-        }
-
-        if (left instanceof Number && right instanceof Number) {
-            // #379: exact ordering across wrapper types, see compareNumbers.
-            return compareNumbers((Number) left, (Number) right) <= offset;
-        }
-
-        if (left instanceof byte[] x && right instanceof byte[] y) {
-            return compareBytes(x, y) <= offset;
-        }
-
-        // MOR-142: two documents compare field by field, as mongod does - not chronologically,
-        // so a stored {seconds,type,nanos,class_name} no longer equals a query without the
-        // extra key. Only a raw java.time value against its Map-encoded form takes the temporal
-        // path below.
-        if (left instanceof Map<?, ?> ma && right instanceof Map<?, ?> mb) {
-            return compareDocuments(ma, mb) <= offset;
-        }
-
-        // Temporal types: normalise both sides to a comparable Long.
-        // Handles mixed forms: raw java.time objects (query filters) vs
-        // Map/Long-encoded values (stored documents).
-        Long leftNum = toTemporalNumber(left);
-        Long rightNum = toTemporalNumber(right);
-        if (leftNum != null && rightNum != null) {
-            return Long.compare(leftNum, rightNum) <= offset;
-        }
-
-        if (left instanceof Comparable && right instanceof Comparable) {
-            try {
-                //noinspection unchecked
-                return ((Comparable) left).compareTo(right) <= offset;
-            } catch (ClassCastException ignored) {
-                return false;
-            }
-        }
-
-        return false;
+        return BsonOrder.compare(left, right, coll) <= offset;
     }
 
-    @SuppressWarnings("unchecked")
+    /** {@code $gt} (offset 1) and {@code $gte} (offset 0), see {@link #compareLessThan} */
     static boolean compareGreaterThan(Object left, Object right, int offset, Collator coll) {
+        if (!rangeComparable(left, right)) {
+            return false;
+        }
+
+        return BsonOrder.compare(left, right, coll) >= offset;
+    }
+
+    private static boolean rangeComparable(Object left, Object right) {
         if (left == null || right == null) {
             return false;
         }
 
-        if (left instanceof String && right instanceof String && coll != null) {
-            return coll.compare((String) left, (String) right) >= offset;
-        }
-
-        if (left instanceof Number && right instanceof Number) {
-            // #379: exact ordering across wrapper types, see compareNumbers.
-            return compareNumbers((Number) left, (Number) right) >= offset;
-        }
-
-        if (left instanceof byte[] x && right instanceof byte[] y) {
-            return compareBytes(x, y) >= offset;
-        }
-
-        // MOR-142: two documents compare field by field, as mongod does
-        if (left instanceof Map<?, ?> ma && right instanceof Map<?, ?> mb) {
-            return compareDocuments(ma, mb) >= offset;
-        }
-
-        // Temporal types: normalise both sides to a comparable Long.
-        Long leftNum = toTemporalNumber(left);
-        Long rightNum = toTemporalNumber(right);
-        if (leftNum != null && rightNum != null) {
-            return Long.compare(leftNum, rightNum) >= offset;
-        }
-
-        if (left instanceof Comparable && right instanceof Comparable) {
-            try {
-                //noinspection unchecked
-                return ((Comparable) left).compareTo(right) >= offset;
-            } catch (ClassCastException ignored) {
-                return false;
-            }
-        }
-
-        return false;
+        return BsonOrder.sameBracket(left, right) && BsonOrder.typeRank(left) != BsonOrder.ARRAY;
     }
 
     /**
@@ -3424,12 +3352,100 @@ public class QueryHelper {
         return null;
     }
 
+    /** a filter that mongod refuses when it parses it, with the code and the message of mongod (MOR-133) */
+    private static MorphiumDriverException refusedFilter(int code, String message) {
+        MorphiumDriverException ex = new MorphiumDriverException(message);
+        ex.setMongoCode(code);
+        return ex;
+    }
+
+    /**
+     * MOR-133: refuses the operators of one field condition where mongod refuses them: {@code $options} that is not a String (BadValue), {@code $options} without
+     * {@code $regex} (BadValue), an option letter mongod does not know (51108), flags in the Pattern of {@code $regex} and {@code $options} at once (51075), a Pattern as
+     * the operand of {@code $ne} (BadValue). Messages and codes as mongod 9.0.4 answers.
+     */
+    static void validateRegexCondition(Map<String, Object> commandMap) {
+        if (commandMap.get("$ne") instanceof Pattern) {
+            throw refusedFilter(2, "Can't have regex as arg to $ne.");
+        }
+
+        if (!commandMap.containsKey("$options")) {
+            return;
+        }
+
+        if (!(commandMap.get("$options") instanceof String options)) {
+            throw refusedFilter(2, "$options has to be a string");
+        }
+
+        if (!commandMap.containsKey("$regex") && !commandMap.containsKey("$regularExpression")) {
+            throw refusedFilter(2, "$options needs a $regex");
+        }
+
+        RegexOptions.toFlagsStrict(options);
+
+        if (commandMap.get("$regex") instanceof Pattern p && !RegexOptions.fromFlags(p.flags()).isEmpty()) {
+            throw refusedFilter(51075, "options set in both $regex and $options");
+        }
+    }
+
+    /** the flags of the {@code $options} next to a {@code $regex}; what is not a String was refused by {@link #validateRegexCondition} */
+    static int regexOptionFlags(Map<String, Object> commandMap) {
+        return commandMap.get("$options") instanceof String options ? RegexOptions.toFlagsStrict(options) : 0;
+    }
+
+    /** the Patterns among the elements of a {@code $in}, {@code $nin} or {@code $all}, compiled to match as mongod does; they are predicates, not values (MOR-133) */
+    static List<Pattern> regexElements(List<?> operands) {
+        List<Pattern> patterns = null;
+
+        for (Object o : operands) {
+            if (o instanceof Pattern p) {
+                if (patterns == null) {
+                    patterns = new ArrayList<>();
+                }
+
+                patterns.add(Pattern.compile(p.pattern(), RegexOptions.matchFlags(p.flags())));
+            }
+        }
+
+        return patterns == null ? List.of() : patterns;
+    }
+
+    static boolean anyRegexMatches(List<Pattern> patterns, Object value) {
+        for (Pattern p : patterns) {
+            if (regexMatches(p, value)) {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    /** a value, or any element of a list, matches the regular expression; a value that is not a String is matched by its toString(), as $regex always was here */
+    static boolean regexMatches(Pattern pattern, Object value) {
+        if (value == null) {
+            return false;
+        }
+
+        if (value instanceof List) {
+            for (Object element : (List<?>) value) {
+                if (element != null && pattern.matcher(element.toString()).find()) {
+                    return true;
+                }
+            }
+
+            return false;
+        }
+
+        return pattern.matcher(value.toString()).find();
+    }
+
     static Pattern buildRegexPattern(Map<String, Object> commandMap, int baseFlags) {
         int flags = baseFlags;
         Object regexObject = commandMap.get("$regex");
 
         if (regexObject instanceof Pattern) {
-            return (Pattern) regexObject;
+            // MOR-133: the flags of the Pattern or, when it has none, those of $options; having both was refused by validateRegexCondition
+            return Pattern.compile(((Pattern) regexObject).pattern(), RegexOptions.matchFlags(((Pattern) regexObject).flags() | flags));
         }
 
         String pattern = null;
@@ -3457,29 +3473,11 @@ public class QueryHelper {
             return null;
         }
 
-        return Pattern.compile(pattern, flags);
+        return Pattern.compile(pattern, RegexOptions.matchFlags(flags));
     }
 
     static int applyRegexOptions(String options, int flags) {
-        String opt = options.toLowerCase(Locale.ROOT);
-
-        if (opt.contains("i")) {
-            flags |= Pattern.CASE_INSENSITIVE;
-        }
-
-        if (opt.contains("m")) {
-            flags |= Pattern.MULTILINE;
-        }
-
-        if (opt.contains("s")) {
-            flags |= Pattern.DOTALL;
-        }
-
-        if (opt.contains("x")) {
-            flags |= Pattern.COMMENTS;
-        }
-
-        return flags;
+        return flags | RegexOptions.toFlagsStrict(options);
     }
 
     static boolean matchesType(Object value, MongoType type) {
@@ -3855,7 +3853,7 @@ public class QueryHelper {
                     coll = new RuleBasedCollator(
                                     ((RuleBasedCollator) coll).getRules() + ",A<a,B<b,C<c,D<d,E<e,F<f,G<g,H<h,I<i,J<j,K<k,L<l,M<m,N<n,O<o,P<p,Q<q,R<r,S<s,T<t,U<u,V<v,W<w,X<x,Y<y,Z<z,Ö<ö,Ü<ü,Ä<ä");
                 } catch (ParseException e) {
-                    throw new RuntimeException(e);
+                    throw new MorphiumException(e);
                 }
             }
         }

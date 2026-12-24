@@ -6,8 +6,13 @@ package de.caluga.morphium.cache;
  * Time: 17:27
  */
 
+/**
+ * Raised by a {@link CacheSyncListener} or a {@link MessagingCacheSyncListener} to veto the clearing of a cache or the sending of a clear message.
+ *
+ * <p>Unchecked since 7.0 (#210), like {@link de.caluga.morphium.MorphiumAccessVetoException}: a listener may still declare it in a {@code throws} clause, but nobody has to catch it.
+ */
 @SuppressWarnings("UnusedDeclaration")
-public class CacheSyncVetoException extends Exception {
+public class CacheSyncVetoException extends de.caluga.morphium.MorphiumException {
     public CacheSyncVetoException() {
         super();
     }

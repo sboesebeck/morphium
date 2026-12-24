@@ -23,6 +23,15 @@ import java.util.Vector;
 public class MorphiumIdTest {
 
     @Test
+    public void theTextIsTheLowerCaseHexOfTheTwelveBytes() {
+        byte[] bytes = {0x00, 0x0f, (byte) 0xf0, (byte) 0xff, 0x12, (byte) 0xab, (byte) 0xcd, (byte) 0xef, 0x7f, (byte) 0x80, 0x09, (byte) 0xa0};
+        MorphiumId id = new MorphiumId(bytes);
+        assertEquals("000ff0ff12abcdef7f8009a0", id.toString());
+        assertEquals(id, new MorphiumId(id.toString()));
+        assertEquals(new org.bson.types.ObjectId(bytes).toHexString(), id.toString());
+    }
+
+    @Test
     public void threaddedCreationTest() {
         for (int i = 0; i < 1000; i++) {
             new Thread(MorphiumId::new).start();

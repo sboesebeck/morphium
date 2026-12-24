@@ -48,6 +48,10 @@ nobody who has not set the flag sees a difference, and whoever has set it has as
 produced a silent empty result (a sub-document compared with a date). A second switch only for raw maps would let the two ways disagree again by configuration. The same reasoning keeps
 `java.util.Date` as it is: it is a date in both modes.
 
+**Note, 2026-12-24 (MOR-127, #336).** One part of the rationale against option C no longer holds: the InMemoryDriver sends every command through `BsonEncoder` and `BsonDecoder`
+since 7.0, so "the InMemoryDriver does not use the encoder" is history. Option C stays rejected for the other two reasons (the driver layer would depend on the mapper, the
+encoder knows no entity type), and a POJO in a raw command is now refused by both drivers in the same way.
+
 **Where.** Not in `BsonEncoder` (option C above stays rejected: the encoder is static, knows neither the setting nor the instance, and the InMemoryDriver does not use it). The driver
 follows the setting of its `Morphium` instance (`MorphiumDriver#setJavaTimeAsBsonDate`, read for every command); `MongoCommand#asMap()` converts the field values while it builds the
 document the wire driver sends, and `InMemoryDriver#sendCommand` calls `MongoCommand#applyJavaTimeAsBsonDate()` before it dispatches, so both drivers see the same values. The converter

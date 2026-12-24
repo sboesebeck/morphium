@@ -95,6 +95,8 @@ in another is found by nobody and nothing says so.
   for the users who have data in that shape.
 - `known-gaps.tsv` explains every cell that is wrong (written, and not found by a way, or not read back as written). Each line names a ledger task. A wrong cell without a line fails
   (a new defect), a line without a cell fails (the defect is fixed: remove the line). Do not add a line to make a run green; add a ledger task first.
+- The `shape=` column is the same in both expectation files since MOR-127 (the InMemoryDriver sends a command through the encoder, #336). A row where the InMemoryDriver stores
+  another shape than MongoDB is a defect of the InMemoryDriver, not a property of it.
 - A pull request that makes the parser, the mapper or a driver refuse an input that was accepted should show the list "accepted before, refused now" in its description.
 
 #### What CI checks against a real MongoDB

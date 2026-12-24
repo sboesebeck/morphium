@@ -6,7 +6,6 @@ import de.caluga.morphium.annotations.Id;
 import de.caluga.morphium.driver.Doc;
 import de.caluga.morphium.driver.MorphiumId;
 import de.caluga.morphium.driver.commands.InsertMongoCommand;
-import org.junit.jupiter.api.Assumptions;
 import org.junit.jupiter.api.Tag;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.MethodSource;
@@ -112,7 +111,6 @@ public class PrimitiveShortOldDocumentTest extends MultiDriverTestBase {
     @ParameterizedTest
     @MethodSource("getMorphiumInstancesNoSingle")
     public void aDocumentOf6xSortsAfterEveryNumber(Morphium m) throws Exception {
-        Assumptions.assumeFalse(isInMemoryBacked(m), "the InMemoryDriver raises a ClassCastException when it sorts a sub-document against a number (MOR-151); mongod sorts by the order of the BSON types");
         m.dropCollection(Holder.class);
         rawInsert(m, Doc.of("tag", "old", "boxed", Doc.of("_b64data", blobOf((short) 1))));
         Holder h = new Holder();

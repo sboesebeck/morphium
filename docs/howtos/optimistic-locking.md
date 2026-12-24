@@ -112,7 +112,7 @@ Entities without a `@Version` field are **not affected**. Morphium falls back to
 
 ```java
 MorphiumConfig cfg = new MorphiumConfig();
-cfg.setDriverName("InMemDriver");
+cfg.driverSettings().setDriverName("InMemDriver");
 cfg.connectionSettings().setDatabase("test");
 
 try (Morphium morphium = new Morphium(cfg)) {

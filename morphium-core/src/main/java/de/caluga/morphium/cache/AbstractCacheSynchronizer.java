@@ -80,7 +80,7 @@ public abstract class AbstractCacheSynchronizer<T extends CacheSyncListener> {
      * @throws CacheSyncVetoException if sync is vetoed
      */
     @SuppressWarnings("rawtypes")
-    protected void firePreClearEvent(Class type) throws CacheSyncVetoException {
+    protected void firePreClearEvent(Class type) {
         for (T cl : listeners) {
             cl.preClear(type);
         }

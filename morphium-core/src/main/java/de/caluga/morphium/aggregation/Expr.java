@@ -6,6 +6,7 @@ import de.caluga.morphium.UtilsMap;
 import de.caluga.morphium.ObjectMapperImpl;
 import de.caluga.morphium.driver.MorphiumId;
 import de.caluga.morphium.driver.bson.BsonEncoder;
+import de.caluga.morphium.driver.inmem.BsonOrder;
 import de.caluga.morphium.driver.inmem.QueryHelper;
 import org.bson.types.ObjectId;
 import org.slf4j.Logger;
@@ -190,6 +191,14 @@ public abstract class Expr {
                 }
             }
 
+            // An operator with ONE operand ({$max: "$arr"} or {$max: ["$arr"]}) matches both overloads of a builder that has a
+            // single-operand form and a varargs form (avg, max, min, sum, stdDevPop, stdDevSamp, mergeObjects). Only the
+            // single-operand form walks into an array, which is what mongod does for one operand; the varargs form takes the
+            // array as one value. getDeclaredMethods() has no defined order, so which overload won changed from one JVM to the
+            // next. The varargs form is therefore only kept as a fallback and used when no other overload took the operand.
+            Method varargsFallback = null;
+            Expr varargsOperand = null;
+
             for (Method m : Expr.class.getDeclaredMethods()) {
                 if (Modifier.isStatic(m.getModifiers())) {
                     if (k.equals("toString")) {
@@ -234,8 +243,12 @@ public abstract class Expr {
                                 log.debug("Wrong method, maybe... method needs more than one param, but we only have one");
                                 continue;
                             } else if (m.getParameterCount() == 1 && m.getParameterTypes()[0].isArray() && !p.getClass().isArray()) {
-                                m.setAccessible(true);
-                                return (Expr) m.invoke(null, (Object) new Expr[] {(Expr) p});
+                                if (varargsFallback == null) {
+                                    varargsFallback = m;
+                                    varargsOperand = (Expr) p;
+                                }
+
+                                continue;
                             }
 
                             if (m.getParameterCount() > 1 && p.getClass().isArray()) {
@@ -255,6 +268,15 @@ public abstract class Expr {
                             log.error("Error during parsing of expr", e);
                         }
                     }
+                }
+            }
+
+            if (varargsFallback != null) {
+                try {
+                    varargsFallback.setAccessible(true);
+                    return (Expr) varargsFallback.invoke(null, (Object) new Expr[] {varargsOperand});
+                } catch (Exception e) {
+                    log.error("Error during parsing of expr", e);
                 }
             }
 
@@ -1269,7 +1291,7 @@ public abstract class Expr {
         return s.substring(start, end);
     }
 
-    /** Compiles a $regex* pattern; options is a string of mongod flags (i, m, s, x). */
+    /** Compiles a $regex* pattern; options is a string of mongod flags (i, m, s, x, u). */
     private static java.util.regex.Pattern compileRegex(String op, Object regex, Object options) {
         if (regex instanceof java.util.regex.Pattern pattern) {
             return options == null ? pattern : java.util.regex.Pattern.compile(pattern.pattern(), pattern.flags() | regexFlags(op, options));
@@ -1283,23 +1305,8 @@ public abstract class Expr {
     }
 
     private static int regexFlags(String op, Object options) {
-        int flags = 0;
-
-        if (options == null) {
-            return flags;
-        }
-
-        for (char option : options.toString().toCharArray()) {
-            switch (option) {
-                case 'i': flags |= java.util.regex.Pattern.CASE_INSENSITIVE | java.util.regex.Pattern.UNICODE_CASE; break;
-                case 'm': flags |= java.util.regex.Pattern.MULTILINE; break;
-                case 's': flags |= java.util.regex.Pattern.DOTALL; break;
-                case 'x': flags |= java.util.regex.Pattern.COMMENTS; break;
-                default: throw new IllegalArgumentException(op + ": invalid regex option '" + option + "'");
-            }
-        }
-
-        return flags;
+        // MOR-133: the letters of mongod (i, m, s, x, u), anything else is code 51108; compiled to match as mongod does (Unicode i, only \n ends a line)
+        return de.caluga.morphium.driver.bson.RegexOptions.matchFlags(options == null ? 0 : de.caluga.morphium.driver.bson.RegexOptions.toFlagsStrict(options.toString()));
     }
 
     /** {match, idx, captures} of a $regexFind/$regexFindAll hit; idx counts code points, as in mongod. */
@@ -1360,51 +1367,17 @@ public abstract class Expr {
     }
 
     /**
-     * The natural order two evaluated values of the same class always had, and for two {@code byte[]}, which are
-     * not {@link Comparable}, the order of the server: by length, then by the unsigned bytes (MOR-137).
+     * The order of two evaluated values, of one type or of two: the BSON comparison order of mongod (MOR-151), which
+     * {@link BsonOrder} holds for the whole InMemoryDriver. Before, two values of different classes were cast to
+     * {@link Comparable} (a ClassCastException) or ordered by their class names.
      */
-    @SuppressWarnings({"unchecked", "rawtypes"})
     private static int compareSameType(Object a, Object b) {
-        if (a instanceof byte[] x && b instanceof byte[] y) {
-            return QueryHelper.compareBytes(x, y);
-        }
-
-        return ((Comparable) a).compareTo(b);
+        return BsonOrder.compare(a, b);
     }
 
-    /**
-     * Type-tolerant comparison used by $sortArray/$maxN/$minN: nulls sort lowest, numbers
-     * compare numerically across types; otherwise Comparable is used when both sides share
-     * a type, with a deterministic class-name fallback (approximating BSON type ordering).
-     */
-    @SuppressWarnings({"unchecked", "rawtypes"})
+    /** as {@link #compareSameType}: used by $sortArray, $maxN and $minN */
     private static int compareValues(Object a, Object b) {
-        if (a == null && b == null) {
-            return 0;
-        }
-
-        if (a == null) {
-            return -1;
-        }
-
-        if (b == null) {
-            return 1;
-        }
-
-        if (a instanceof byte[] x && b instanceof byte[] y) {
-            return QueryHelper.compareBytes(x, y);
-        }
-
-        if (a instanceof Number && b instanceof Number) {
-            // #381: exact past 2^53, as the matcher is since #379
-            return QueryHelper.compareNumbers((Number) a, (Number) b);
-        }
-
-        if (a instanceof Comparable && a.getClass().isInstance(b)) {
-            return ((Comparable) a).compareTo(b);
-        }
-
-        return a.getClass().getName().compareTo(b.getClass().getName());
+        return BsonOrder.compare(a, b);
     }
 
     /**
@@ -1626,39 +1599,10 @@ public abstract class Expr {
                 Object eval1 = eval(e1, context);
                 Object eval2 = eval(e2, context);
 
-                if (eval1.getClass().equals(eval2.getClass())) {
-                    return compareSameType(eval1, eval2) > 0;
-                }
-
-                var dv1 = Expr.getDoubleValue(eval1);
-                var dv2 = Expr.getDoubleValue(eval2);
-                return (dv1 > dv2);
+                // MOR-151: values of different types are ordered by the BSON type, as mongod does
+                return BsonOrder.compare(eval1, eval2) > 0;
             }
         };
-    }
-
-    private static double getDoubleValue(Object o) {
-        if (o instanceof Integer) {
-            return ((Integer) o).doubleValue();
-        }
-
-        if (o instanceof Long) {
-            return ((Long) o).doubleValue();
-        }
-
-        if (o instanceof Double) {
-            return ((Double) o).doubleValue();
-        }
-
-        if (o instanceof Float) {
-            return ((Float) o).doubleValue();
-        }
-
-        if (o instanceof Byte) {
-            return ((Byte) o).doubleValue();
-        }
-
-        return 0;
     }
 
     public static Expr lt(Expr e1) {
@@ -1678,13 +1622,8 @@ public abstract class Expr {
                 Object eval1 = eval(e1, context);
                 Object eval2 = eval(e2, context);
 
-                if (eval1.getClass().equals(eval2.getClass())) {
-                    return compareSameType(eval1, eval2) < 0;
-                }
-
-                var dv1 = Expr.getDoubleValue(eval1);
-                var dv2 = Expr.getDoubleValue(eval2);
-                return (dv1 < dv2);
+                // MOR-151: values of different types are ordered by the BSON type, as mongod does
+                return BsonOrder.compare(eval1, eval2) < 0;
             }
         };
     }
@@ -1706,13 +1645,8 @@ public abstract class Expr {
                 Object eval1 = eval(e1, context);
                 Object eval2 = eval(e2, context);
 
-                if (eval1.getClass().equals(eval2.getClass())) {
-                    return compareSameType(eval1, eval2) >= 0;
-                }
-
-                var dv1 = Expr.getDoubleValue(eval1);
-                var dv2 = Expr.getDoubleValue(eval2);
-                return (dv1 >= dv2);
+                // MOR-151: values of different types are ordered by the BSON type, as mongod does
+                return BsonOrder.compare(eval1, eval2) >= 0;
             }
         };
     }
@@ -1734,13 +1668,8 @@ public abstract class Expr {
                 Object eval1 = eval(e1, context);
                 Object eval2 = eval(e2, context);
 
-                if (eval1.getClass().equals(eval2.getClass())) {
-                    return compareSameType(eval1, eval2) <= 0;
-                }
-
-                var dv1 = Expr.getDoubleValue(eval1);
-                var dv2 = Expr.getDoubleValue(eval2);
-                return (dv1 <= dv2);
+                // MOR-151: values of different types are ordered by the BSON type, as mongod does
+                return BsonOrder.compare(eval1, eval2) <= 0;
             }
         };
     }

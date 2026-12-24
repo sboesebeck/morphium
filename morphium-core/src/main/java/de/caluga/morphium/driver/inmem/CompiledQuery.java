@@ -461,11 +461,17 @@ public final class CompiledQuery {
     private static Node compileStandardFieldCondition(String key, Map<String, Object> query, Ctx ctx) {
         Object value = query.get(key);
 
+        if (value instanceof Pattern) {
+            // MOR-133: a regular expression as the value of a field is a predicate, as on mongod
+            return compileStandardFieldCondition(key, Doc.of(key, Doc.of("$regex", value)), ctx);
+        }
+
         if (!(value instanceof Map) || !QueryHelper.isOperatorMap((Map<?, ?>) value)) {
             return compileEqLiteral(key, query, ctx);
         }
 
         Map<String, Object> commandMap = (Map<String, Object>) value;
+        QueryHelper.validateRegexCondition(commandMap);
         List<String> operators = new ArrayList<>();
         for (String opKey : commandMap.keySet()) {
             if (!"$options".equals(opKey)) {
@@ -718,6 +724,7 @@ public final class CompiledQuery {
 
             case "$nin": {
                 List<?> ninList = QueryHelper.asValueList(operand);
+                List<Pattern> ninPatterns = QueryHelper.regexElements(ninList);
                 Set<Object> ninSet = new HashSet<>(ninList.size());
                 for (Object v : ninList) {
                     // #342: integral wrappers are lifted to Long on BOTH sides of the set
@@ -729,6 +736,9 @@ public final class CompiledQuery {
                 }
                 return doc -> {
                     Object checkValue = resolveCheckValue(key, path, doc);
+                    if (QueryHelper.anyRegexMatches(ninPatterns, checkValue)) {
+                        return false;
+                    }
                     boolean found;
                     if (coll != null) {
                         found = false;
@@ -763,6 +773,7 @@ public final class CompiledQuery {
 
             case "$in": {
                 List<?> inList = QueryHelper.asValueList(operand);
+                List<Pattern> inPatterns = QueryHelper.regexElements(inList);
                 Set<Object> inSet = new HashSet<>(inList.size());
                 for (Object v : inList) {
                     // #342/#344: same numeric normalization as $nin above.
@@ -770,6 +781,9 @@ public final class CompiledQuery {
                 }
                 return doc -> {
                     Object checkValue = resolveCheckValue(key, path, doc);
+                    if (QueryHelper.anyRegexMatches(inPatterns, checkValue)) {
+                        return true;
+                    }
                     if (coll != null) {
                         for (Object v : inList) {
                             Object normalized = QueryHelper.normalizeId(v);
@@ -808,7 +822,7 @@ public final class CompiledQuery {
             }
 
             case "$not": {
-                Map<String, Object> notInner = (Map<String, Object>) operand;
+                Map<String, Object> notInner = operand instanceof Pattern ? Doc.of("$regex", operand) : (Map<String, Object>) operand;
                 CompiledQuery notCompiled = compile(Doc.of(key, notInner), ctx.collationMap);
                 return doc -> !notCompiled.matches(doc);
             }
@@ -819,25 +833,14 @@ public final class CompiledQuery {
                 // $regularExpression map form; the interpreter's own base-flags computation (from
                 // commandMap's $options, for the plain $regex string form) happens one level up in
                 // matchesFieldCondition and is passed in as baseFlags - replicate that here.
-                int opts = 0;
-                if (commandMap.containsKey("$options")) {
-                    opts = QueryHelper.applyRegexOptions(commandMap.get("$options").toString().toLowerCase(java.util.Locale.ROOT), 0);
-                }
+                int opts = QueryHelper.regexOptionFlags(commandMap);
                 Pattern pattern = QueryHelper.buildRegexPattern(commandMap, opts);
                 return doc -> {
                     Object valtoCheck = resolveRegexCheckValue(key, path, doc);
                     if (valtoCheck == null || pattern == null) {
                         return false;
                     }
-                    if (valtoCheck instanceof List) {
-                        for (Object element : (List<Object>) valtoCheck) {
-                            if (element != null && pattern.matcher(element.toString()).find()) {
-                                return true;
-                            }
-                        }
-                        return false;
-                    }
-                    return pattern.matcher(valtoCheck.toString()).find();
+                    return QueryHelper.regexMatches(pattern, valtoCheck);
                 };
             }
 
@@ -918,6 +921,13 @@ public final class CompiledQuery {
                                 }
                             }
                             if (!anyMatch) {
+                                return false;
+                            }
+                            continue;
+                        }
+                        if (o instanceof Pattern) {
+                            // MOR-133: a regular expression in $all is a predicate on the elements
+                            if (!QueryHelper.anyRegexMatches(QueryHelper.regexElements(List.of(o)), checkList)) {
                                 return false;
                             }
                             continue;
@@ -1054,6 +1064,9 @@ public final class CompiledQuery {
         // here while it resolves to "no collation" everywhere else in matchesFieldCondition.
         Collator collUnchecked = ctx.collUnchecked;
         Map<String, Object> collationMap = ctx.collationMap;
+        // the text an id is compared with is the same for every document of the scan: built once (MOR-127: a find by _id is a scan, and since the stored _id is a
+        // MorphiumId its text costs more than that of the ObjectId the mapper used to hand to this driver)
+        String expectedIdText = expected instanceof MorphiumId || expected instanceof ObjectId || expected instanceof String ? expected.toString() : null;
 
         return doc -> {
             Object docValue = doc.get(key);
@@ -1069,7 +1082,7 @@ public final class CompiledQuery {
                 if (expected == null) {
                     return false;
                 }
-                return docValue.toString().equals(expected.toString());
+                return docValue.toString().equals(expectedIdText != null ? expectedIdText : expected.toString());
             }
 
             if (docValue instanceof List) {

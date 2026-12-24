@@ -39,7 +39,7 @@ public class StatisticsTest extends MultiDriverTestBase {
     @ParameterizedTest
     @MethodSource("getMorphiumInstancesNoSingle")
     public void statisticsTest(Morphium morphium) {
-        assertThrows(RuntimeException.class, ()-> {
+        assertThrows(UnsupportedOperationException.class, ()-> {
             morphium.getStatistics().put("test", 0.2);
         });
 
@@ -48,7 +48,7 @@ public class StatisticsTest extends MultiDriverTestBase {
     @ParameterizedTest
     @MethodSource("getMorphiumInstancesNoSingle")
     public void putAll(Morphium morphium) {
-        assertThrows(RuntimeException.class, ()-> {
+        assertThrows(UnsupportedOperationException.class, ()-> {
             morphium.getStatistics().putAll(UtilsMap.of("test", 0.2));
         });
     }
@@ -68,7 +68,7 @@ public class StatisticsTest extends MultiDriverTestBase {
     @ParameterizedTest
     @MethodSource("getMorphiumInstancesNoSingle")
     public void remove(Morphium morphium) {
-        assertThrows(RuntimeException.class, ()-> {
+        assertThrows(UnsupportedOperationException.class, ()-> {
             morphium.getStatistics().remove("test");
         });
     }

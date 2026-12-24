@@ -91,6 +91,42 @@ public class BsonEncoderRequireEncodableTest {
         }
     }
 
+    /** the cache of the answers per class, emptied: the state of a JVM that has not seen a Pattern yet */
+    private static void forgetTheAnswers() throws Exception {
+        java.lang.reflect.Field cache = BsonEncoder.class.getDeclaredField("ENCODABLE_LEAF_CLASSES");
+        cache.setAccessible(true);
+        ((Map<?, ?>) cache.get(null)).clear();
+    }
+
+    private static void patternRefused(Pattern bad, String flag) {
+        IllegalArgumentException viaCheck = assertThrows(IllegalArgumentException.class, () -> BsonEncoder.requireEncodable(Doc.of("f", bad)), flag);
+        assertTrue(viaCheck.getMessage().contains(flag), viaCheck.getMessage());
+        IllegalArgumentException viaEncoder = assertThrows(IllegalArgumentException.class, () -> BsonEncoder.encodeDocument(Doc.of("f", bad)), flag);
+        assertEquals(viaEncoder.getMessage(), viaCheck.getMessage(), "the check fails with the exception of the encoder");
+        assertThrows(IllegalArgumentException.class, () -> BsonEncoder.requireEncodable(Doc.of("f", List.of(Doc.of("x", bad)))), flag + " nested");
+    }
+
+    @Test
+    public void theAnswerForAPatternDependsOnItsFlagsNotOnWhichPatternCameFirst() throws Exception {
+        // MOR-133: the answer for a Pattern is not one per class. LITERAL, CANON_EQ and UNICODE_CHARACTER_CLASS have no MongoDB option.
+        Map<String, Integer> refused = Map.of("LITERAL", Pattern.LITERAL, "CANON_EQ", Pattern.CANON_EQ, "UNICODE_CHARACTER_CLASS", Pattern.UNICODE_CHARACTER_CLASS);
+        Pattern good = Pattern.compile("a.*", Pattern.CASE_INSENSITIVE | Pattern.MULTILINE | Pattern.DOTALL | Pattern.UNICODE_CASE | Pattern.COMMENTS | Pattern.UNIX_LINES);
+
+        for (var entry : refused.entrySet()) {
+            Pattern bad = Pattern.compile("a.*", entry.getValue());
+
+            forgetTheAnswers();
+            accepted(good);
+            patternRefused(bad, entry.getKey());
+            accepted(good);
+
+            forgetTheAnswers();
+            patternRefused(bad, entry.getKey());
+            accepted(good);
+            patternRefused(bad, entry.getKey());
+        }
+    }
+
     @Test
     public void theMessageNamesTheClassLikeTheEncoderDoes() {
         RuntimeException viaCheck = assertThrows(RuntimeException.class, () -> BsonEncoder.requireEncodable(Doc.of("f", new Pojo())));

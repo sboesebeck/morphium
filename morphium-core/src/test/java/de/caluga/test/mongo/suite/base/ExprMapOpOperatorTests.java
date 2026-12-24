@@ -150,6 +150,28 @@ public class ExprMapOpOperatorTests {
     }
 
     @Test
+    public void regexOptionsAreTheOptionsOfMongod() {
+        // MOR-133: u is an option of mongod (it changes nothing there), an unknown or upper-case letter is refused with code 51108
+        assertEquals(Boolean.TRUE, eval(Map.of("$regexMatch", doc("input", "abc", "regex", "^AB", "options", "u" + "i"))));
+        assertEquals(Boolean.TRUE, eval(Map.of("$regexMatch", doc("input", "abc", "regex", "^ab", "options", "u"))));
+        assertEquals(Boolean.FALSE, eval(Map.of("$regexMatch", doc("input", "abc", "regex", "^AB", "options", "u"))));
+        assertEquals(Boolean.TRUE, eval(Map.of("$regexMatch", doc("input", "x\nA\nb", "regex", "^a . b$", "options", "xsmi"))));
+        assertEquals(doc("match", "ab", "idx", 0, "captures", List.of()), eval(Map.of("$regexFind", doc("input", "ab", "regex", "AB", "options", "iu"))));
+        assertEquals(1, ((List<?>) eval(Map.of("$regexFindAll", doc("input", "ab", "regex", "AB", "options", "ui")))).size());
+        // only the line feed ends a line, as in a $regex of a filter
+        assertEquals(Boolean.FALSE, eval(Map.of("$regexMatch", doc("input", "a\r\nb", "regex", "a$", "options", "m"))));
+        assertEquals(Boolean.TRUE, eval(Map.of("$regexMatch", doc("input", "a\nb", "regex", "a$", "options", "m"))));
+
+        for (String bad : new String[] {"q", "I", "l"}) {
+            for (String op : new String[] {"$regexMatch", "$regexFind", "$regexFindAll"}) {
+                de.caluga.morphium.driver.MorphiumDriverException e = assertThrows(de.caluga.morphium.driver.MorphiumDriverException.class,
+                        () -> eval(Map.of(op, doc("input", "abc", "regex", "a", "options", bad))), op + " " + bad);
+                assertEquals(51108, e.getMongoCode(), op + " " + bad);
+            }
+        }
+    }
+
+    @Test
     public void regexFindAllReturnsEveryMatch() {
         Map<String, Object> ctx = UtilsMap.of("s", "12:30 und 9:05");
 

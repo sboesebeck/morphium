@@ -46,8 +46,8 @@ import static org.assertj.core.api.Assertions.assertThat;
  * no way to get native BSON dates, and with them native range queries, sorts and TTL indexes.
  *
  * <p>Asserted here at the mapper level rather than through a driver on purpose: what the flag changes is
- * the marshalled shape, and {@code InMemoryDriver} normalises nothing on its write path (#336), so a
- * round-trip assertion against it would pass regardless of the flag and prove nothing.
+ * the marshalled shape, and what the mapper produces is the shortest way to see it. (When this test was
+ * written the {@code InMemoryDriver} normalised nothing on its write path; it does since 7.0, #336.)
  */
 @DisplayName("MorphiumProducer.applyJavaTimeFormat")
 class MorphiumProducerJavaTimeFormatTest {
@@ -141,8 +141,7 @@ class MorphiumProducerJavaTimeFormatTest {
         // InMemDriver, because setConfig() connects (Morphium:241 -> initializeAndConnect) and would
         // otherwise fail with "no server address specified". The driver is irrelevant to what is asserted
         // here: the flag changes what the MAPPER produces, and these assertions read the mapper's output
-        // directly instead of storing and reading back -- which is also the only sound way to check it,
-        // since InMemoryDriver normalises nothing on its write path (#336).
+        // directly instead of storing and reading back.
         cfg.driverSettings().setDriverName(InMemoryDriver.driverName);
         MorphiumProducer.applyJavaTimeFormat(cfg, useBsonDateForJavaTime);
 

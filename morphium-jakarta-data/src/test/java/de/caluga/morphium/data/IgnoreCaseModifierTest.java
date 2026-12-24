@@ -50,9 +50,9 @@ class IgnoreCaseModifierTest {
     @BeforeEach
     void setUp() {
         MorphiumConfig cfg = new MorphiumConfig();
-        cfg.setDatabase("mor092_" + System.nanoTime());
-        cfg.addHostToSeed("localhost");
-        cfg.setDriverName(InMemoryDriver.driverName);
+        cfg.connectionSettings().setDatabase("mor092_" + System.nanoTime());
+        cfg.clusterSettings().addHostToSeed("localhost");
+        cfg.driverSettings().setDriverName(InMemoryDriver.driverName);
         morphium = new Morphium(cfg);
         repo = new TagRepo(morphium);
         morphium.store(new Tag("1", "a", "Alpha"));

@@ -7,7 +7,7 @@ package de.caluga.morphium;
  * <p>
  * This exception should be raised when the access should not be allowed
  */
-public class MorphiumAccessVetoException extends RuntimeException {
+public class MorphiumAccessVetoException extends MorphiumException {
     public MorphiumAccessVetoException() {
         super();
     }

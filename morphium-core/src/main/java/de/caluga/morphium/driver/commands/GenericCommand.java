@@ -49,6 +49,20 @@ public class GenericCommand extends MongoCommand<GenericCommand> {
         return this;
     }
 
+    /**
+     * The data of a generic command is not a field {@link #asMap()} reads by reflection, it is added to the map as it is: it is transformed here, as one document. (The
+     * {@code java.time} rule of {@link #applyJavaTimeAsBsonDate()} does not reach it, on no driver.)
+     */
+    @Override
+    @SuppressWarnings("unchecked")
+    public void transformValues(java.util.function.UnaryOperator<Object> fn) {
+        super.transformValues(fn);
+
+        if (cmdData != null && fn.apply(cmdData) instanceof Map<?, ?> transformed && transformed != cmdData) {
+            cmdData = new LinkedHashMap<>((Map<String, Object>) transformed);
+        }
+    }
+
     @Override
     public Map<String, Object> asMap() {
         var m = Doc.of();

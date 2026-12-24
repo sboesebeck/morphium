@@ -14,6 +14,7 @@ import java.util.Arrays;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.regex.Pattern;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -55,6 +56,47 @@ public class CompiledQueryTest {
                 assertEquals(c.expected(), interpreted, () -> "interpreter diverged from expected for: " + c.description());
                 assertEquals(c.expected(), compiled, () -> "compiled diverged from expected for: " + c.description());
                 assertEquals(interpreted, compiled, () -> "compiled diverged from interpreter for: " + c.description());
+            }));
+        }
+
+        return tests;
+    }
+
+    private record Refusal(String description, Map<String, Object> query, int code, String message) {
+    }
+
+    /** MOR-133: what mongod refuses at parse time, both evaluators refuse with the code and the message of mongod (probed on 9.0.4) */
+    @TestFactory
+    List<DynamicTest> regexRefusals() {
+        Pattern withFlags = Pattern.compile("^AB", Pattern.CASE_INSENSITIVE);
+        List<Refusal> refusals = List.of(
+            new Refusal("unknown $options letter", Doc.of("t", Doc.of("$regex", "a", "$options", "q")), 51108, "invalid flag in regex options: q"),
+            new Refusal("$options l", Doc.of("t", Doc.of("$regex", "a", "$options", "il")), 51108, "invalid flag in regex options: l"),
+            new Refusal("upper-case $options letter", Doc.of("t", Doc.of("$regex", "a", "$options", "I")), 51108, "invalid flag in regex options: I"),
+            new Refusal("$options that is not a String", Doc.of("t", Doc.of("$regex", "a", "$options", 1)), 2, "$options has to be a string"),
+            new Refusal("$options without $regex", Doc.of("t", Doc.of("$options", "i")), 2, "$options needs a $regex"),
+            new Refusal("$options next to $in only", Doc.of("t", Doc.of("$in", List.of("a"), "$options", "i")), 2, "$options needs a $regex"),
+            new Refusal("flags in $regex and in $options", Doc.of("t", Doc.of("$regex", withFlags, "$options", "m")), 51075, "options set in both $regex and $options"),
+            new Refusal("flags in $regex and an empty $options", Doc.of("t", Doc.of("$regex", withFlags, "$options", "")), 51075, "options set in both $regex and $options"),
+            new Refusal("$ne: Pattern", Doc.of("t", Doc.of("$ne", withFlags)), 2, "Can't have regex as arg to $ne."),
+            new Refusal("unknown letter inside $not", Doc.of("t", Doc.of("$not", Doc.of("$regex", "a", "$options", "q"))), 51108, "invalid flag in regex options: q"),
+            new Refusal("unknown letter inside $or", Doc.of("$or", List.of(Doc.of("t", Doc.of("$regex", "a", "$options", "q")))), 51108, "invalid flag in regex options: q"));
+        List<DynamicTest> tests = new ArrayList<>();
+        Map<String, Object> doc = Doc.of("t", "ab");
+
+        for (Refusal r : refusals) {
+            tests.add(DynamicTest.dynamicTest(r.description(), () -> {
+                List<org.junit.jupiter.api.function.Executable> evaluations = List.of(
+                    () -> QueryHelper.matchesQueryInterpreted(r.query(), doc, null),
+                    () -> CompiledQuery.compile(r.query(), null).matches(doc),
+                    () -> QueryHelper.validateQuery(r.query()));
+
+                for (org.junit.jupiter.api.function.Executable evaluation : evaluations) {
+                    de.caluga.morphium.driver.MorphiumDriverException e = org.junit.jupiter.api.Assertions.assertThrows(de.caluga.morphium.driver.MorphiumDriverException.class, evaluation,
+                            r.description());
+                    assertEquals(r.code(), e.getMongoCode(), r.description());
+                    assertEquals(r.message(), e.getMessage(), r.description());
+                }
             }));
         }
 
@@ -191,6 +233,52 @@ public class CompiledQueryTest {
         cases.add(new Case("$regex + $options case-insensitive", Doc.of("name", Doc.of("$regex", "^BOB$", "$options", "i")), Doc.of("name", "bob"), true));
         cases.add(new Case("$regex dotted path match", Doc.of("a.name", Doc.of("$regex", "^bo")), Doc.of("a", Doc.of("name", "bob")), true));
         cases.add(new Case("$regex against list field, any element matches", Doc.of("tags", Doc.of("$regex", "^a")), Doc.of("tags", List.of("xx", "aa")), true));
+
+        // ---------------------------------------------------------------- MOR-133: regex flags, a raw Pattern as a predicate
+        // expected values as mongod 9.0.4 answers (see RegexTests in suite/base, which runs the same shapes on both drivers)
+        Pattern abIm = Pattern.compile("^AB", Pattern.CASE_INSENSITIVE | Pattern.MULTILINE);
+        cases.add(new Case("$options s", Doc.of("t", Doc.of("$regex", "a.b", "$options", "s")), Doc.of("t", "a\nb"), true));
+        cases.add(new Case("without s the dot does not match \\n", Doc.of("t", Doc.of("$regex", "a.b")), Doc.of("t", "a\nb"), false));
+        cases.add(new Case("the dot matches \\r", Doc.of("t", Doc.of("$regex", "a.b")), Doc.of("t", "a\rb"), true));
+        cases.add(new Case("$options x", Doc.of("t", Doc.of("$regex", "a # c\n b", "$options", "x")), Doc.of("t", "ab"), true));
+        cases.add(new Case("$options x ignores the blank", Doc.of("t", Doc.of("$regex", "A B", "$options", "x")), Doc.of("t", "A B"), false));
+        cases.add(new Case("$options u", Doc.of("t", Doc.of("$regex", "^a", "$options", "u")), Doc.of("t", "ab"), true));
+        cases.add(new Case("$options imsx, unsorted and repeated", Doc.of("t", Doc.of("$regex", "^a . b$", "$options", "xsmixi")), Doc.of("t", "x\nA\nB"), true));
+        cases.add(new Case("$options before $regex", Doc.of("t", Doc.of("$options", "im", "$regex", "^AB")), Doc.of("t", "x\nab"), true));
+        cases.add(new Case("$options i is Unicode-wide", Doc.of("t", Doc.of("$regex", "^\u00e4$", "$options", "i")), Doc.of("t", "\u00c4"), true));
+        cases.add(new Case("a$ with m does not match before \\r\\n", Doc.of("t", Doc.of("$regex", "a$", "$options", "m")), Doc.of("t", "a\r\nb"), false));
+        cases.add(new Case("a$ with m matches before \\n", Doc.of("t", Doc.of("$regex", "a$", "$options", "m")), Doc.of("t", "a\nb"), true));
+        cases.add(new Case("raw Pattern is a predicate", Doc.of("t", abIm), Doc.of("t", "x\nab"), true));
+        cases.add(new Case("raw Pattern, no match", Doc.of("t", abIm), Doc.of("t", "x ab"), false));
+        cases.add(new Case("raw Pattern, missing field", Doc.of("t", abIm), Doc.of("o", "ab"), false));
+        cases.add(new Case("raw Pattern with DOTALL", Doc.of("t", Pattern.compile("a.b", Pattern.DOTALL)), Doc.of("t", "a\nb"), true));
+        cases.add(new Case("raw Pattern, i is Unicode-wide", Doc.of("t", Pattern.compile("^\u00e4$", Pattern.CASE_INSENSITIVE)), Doc.of("t", "\u00c4"), true));
+        cases.add(new Case("raw Pattern with m, only \\n ends a line", Doc.of("t", Pattern.compile("a$", Pattern.MULTILINE)), Doc.of("t", "a\r\nb"), false));
+        cases.add(new Case("raw Pattern against a list, any element", Doc.of("t", Pattern.compile("^fo")), Doc.of("t", List.of("bar", "foo")), true));
+        cases.add(new Case("raw Pattern on a dotted path", Doc.of("a.t", abIm), Doc.of("a", Doc.of("t", "ab")), true));
+        cases.add(new Case("raw Pattern next to another field", Doc.of("t", abIm, "n", 1), Doc.of("t", "ab", "n", 2), false));
+        cases.add(new Case("$regex: Pattern without flags takes $options", Doc.of("t", Doc.of("$regex", Pattern.compile("^AB"), "$options", "im")), Doc.of("t", "x\nab"), true));
+        cases.add(new Case("$regex: Pattern with flags", Doc.of("t", Doc.of("$regex", abIm)), Doc.of("t", "x\nab"), true));
+        cases.add(new Case("$in with a Pattern", Doc.of("t", Doc.of("$in", List.of(abIm, "zzz"))), Doc.of("t", "x\nab"), true));
+        cases.add(new Case("$in with a Pattern, the value matches", Doc.of("t", Doc.of("$in", List.of(abIm, "zzz"))), Doc.of("t", "zzz"), true));
+        cases.add(new Case("$in with a Pattern, nothing matches", Doc.of("t", Doc.of("$in", List.of(abIm, "zzz"))), Doc.of("t", "q"), false));
+        cases.add(new Case("$in with a Pattern against a list", Doc.of("t", Doc.of("$in", List.of(abIm))), Doc.of("t", List.of("q", "abc")), true));
+        cases.add(new Case("$in with a Pattern, missing field", Doc.of("t", Doc.of("$in", List.of(abIm))), Doc.of("o", 1), false));
+        cases.add(new Case("$nin with a Pattern that matches", Doc.of("t", Doc.of("$nin", List.of(abIm))), Doc.of("t", "x\nab"), false));
+        cases.add(new Case("$nin with a Pattern that does not match", Doc.of("t", Doc.of("$nin", List.of(abIm, "zzz"))), Doc.of("t", "q"), true));
+        cases.add(new Case("$nin with a Pattern, the value matches", Doc.of("t", Doc.of("$nin", List.of(abIm, "zzz"))), Doc.of("t", "zzz"), false));
+        cases.add(new Case("$nin with a Pattern, missing field", Doc.of("t", Doc.of("$nin", List.of(abIm))), Doc.of("o", 1), true));
+        cases.add(new Case("$all with Patterns", Doc.of("t", Doc.of("$all", List.of(Pattern.compile("^fo"), Pattern.compile("^BA", Pattern.CASE_INSENSITIVE)))),
+                            Doc.of("t", List.of("foo", "bar")), true));
+        cases.add(new Case("$all with Patterns, one does not match", Doc.of("t", Doc.of("$all", List.of(Pattern.compile("^fo"), Pattern.compile("^BA")))),
+                            Doc.of("t", List.of("foo", "bar")), false));
+        cases.add(new Case("$all with a Pattern and a value", Doc.of("t", Doc.of("$all", List.of(Pattern.compile("^fo"), "bar"))), Doc.of("t", List.of("foo", "bar")), true));
+        cases.add(new Case("$not: Pattern, it matches", Doc.of("t", Doc.of("$not", abIm)), Doc.of("t", "x\nab"), false));
+        cases.add(new Case("$not: Pattern, it does not match", Doc.of("t", Doc.of("$not", abIm)), Doc.of("t", "q"), true));
+        cases.add(new Case("$not: Pattern, missing field", Doc.of("t", Doc.of("$not", abIm)), Doc.of("o", 1), true));
+        cases.add(new Case("$eq: Pattern is a value comparison", Doc.of("t", Doc.of("$eq", abIm)), Doc.of("t", "x\nab"), false));
+        cases.add(new Case("$regex next to $ne", Doc.of("t", Doc.of("$regex", "^AB", "$options", "im", "$ne", "q")), Doc.of("t", "x\nab"), true));
+        cases.add(new Case("$elemMatch with $regex and $options", Doc.of("t", Doc.of("$elemMatch", Doc.of("$regex", "^FO", "$options", "i"))), Doc.of("t", List.of("bar", "foo")), true));
 
         // ---------------------------------------------------------------- $mod
         cases.add(new Case("$mod match", Doc.of("a", Doc.of("$mod", List.of(4, 0))), Doc.of("a", 8), true));

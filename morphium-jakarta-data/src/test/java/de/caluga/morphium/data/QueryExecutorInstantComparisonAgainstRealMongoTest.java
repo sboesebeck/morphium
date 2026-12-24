@@ -29,12 +29,11 @@ import static org.assertj.core.api.Assertions.assertThat;
  * comparison built via the type-safe {@code query.f(...)} API — the same mechanism {@code
  * @Query}(JDQL) methods use, see {@link JdqlMethodBridge#applyCondition} — matches correctly.
  * <p>
- * <b>Why this test must NOT run against {@code InMemoryDriver}:</b> the in-memory driver does not
+ * <b>Why this test runs against a real MongoDB:</b> up to 6.x the in-memory driver did not
  * normalise values on its write path (morphium #336), so a stored {@code Instant} and a raw,
- * unmapped {@code Instant} filter value are compared as identical Java objects regardless of any
- * mapping gap in {@code QueryExecutor}. Both the failure this test pins and the fix for it are
- * only observable through the real BSON encoding path ({@code BsonEncoder}), which only the wire
- * driver against a real {@code mongod} exercises.
+ * unmapped {@code Instant} filter value were compared as identical Java objects regardless of any
+ * mapping gap in {@code QueryExecutor}. Since 7.0 the in-memory driver sends a command through
+ * {@code BsonEncoder} as well; the server stays the reference for what is stored and compared.
  * <p>
  * Requires a MongoDB replica set reachable at {@code localhost:27117} with replica set name
  * {@code rs0} by default (overridable via {@code MONGO_TEST_HOST}/{@code MONGO_TEST_PORT}/

@@ -160,8 +160,10 @@ public class WriterRetryIsolationTest {
         de.caluga.morphium.writer.MorphiumWriterImpl syncWriter = new de.caluga.morphium.writer.MorphiumWriterImpl();
         syncWriter.setMorphium(morphium);
         assertThatThrownBy(() -> syncWriter.submitAndBlockIfNecessary(null, task))
-            .isInstanceOf(RuntimeException.class)
-            .hasCauseInstanceOf(IllegalStateException.class);
+            // #210: the exception of the task itself, not a RuntimeException around it
+            .isInstanceOf(IllegalStateException.class)
+            .hasMessage("mapping failed")
+            .hasNoCause();
         assertThat(attempts.get()).isEqualTo(1);
     }
 }

@@ -1,5 +1,7 @@
 package de.caluga.morphium.driver.bson;
 
+import de.caluga.morphium.MorphiumException;
+
 import de.caluga.morphium.Collation;
 import de.caluga.morphium.driver.Doc;
 import de.caluga.morphium.driver.MorphiumId;
@@ -49,9 +51,12 @@ public class BsonEncoder {
 
     /**
      * Best-effort variant of {@link #documentSize(Map)}: 0 for documents containing values
-     * BSON cannot encode. The embedded InMemoryDriver accepts arbitrary Java objects as
-     * values (nothing is ever serialized there) - size gates must skip such documents
-     * instead of breaking a historically legal write.
+     * BSON cannot encode. The direct methods of the InMemoryDriver ({@code insert}, {@code store},
+     * {@code update}) do not send a document through the encoder, and neither does a command when
+     * the deprecated switch {@code inMemoryStoresEncodedForm} is off: a document can hold a value
+     * BSON cannot encode there, and a size gate skips it instead of failing the write for a reason
+     * that is not its size. A command that came through {@code sendCommand} was encoded once
+     * already (#336) and never gets here with such a value.
      */
     public static int documentSizeOrZero(Map<String, Object> m) {
         try {
@@ -97,6 +102,12 @@ public class BsonEncoder {
                 requireEncodableValue(member);
             }
 
+            return;
+        }
+
+        if (v instanceof Pattern p) {
+            // MOR-133: the answer depends on the flags, not on the class, so it is never remembered; the exception is the one of the encoder
+            RegexOptions.fromFlags(p.flags());
             return;
         }
 
@@ -328,15 +339,8 @@ public class BsonEncoder {
             writeLong(((Calendar) v).getTimeInMillis());
         } else if (Pattern.class.isAssignableFrom(v.getClass())) {
             Pattern p = (Pattern) v;
-            String flags = "";
-            int f = p.flags();
-            if ((f & Pattern.MULTILINE) != 0) {
-                flags += "m";
-            } else if ((f & Pattern.CASE_INSENSITIVE) != 0) {
-                flags += "i";
-            } else if ((f & Pattern.DOTALL) != 0) {
-                flags += "s";
-            }
+            // MOR-133: every flag, alphabetically; a flag without a MongoDB option is refused
+            String flags = RegexOptions.fromFlags(p.flags());
 
             writeByte(0x0b);
             cString(n);
@@ -450,7 +454,7 @@ public class BsonEncoder {
         try {
             out.write(data);
         } catch (IOException e) {
-            throw new RuntimeException(e);
+            throw new MorphiumException(e);
         }
     }
 

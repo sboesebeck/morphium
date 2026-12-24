@@ -23,9 +23,11 @@ import java.util.TreeMap;
  * pure reads racing a mutation.
  *
  * <p><b>Structure trade-off:</b> each index keeps both a {@code HashMap<IndexKey, ArrayList<...>>}
- * for O(1) equality lookups and a {@code TreeMap<IndexKey, ArrayList<...>>} (ordered by
+ * for O(1) equality lookups and a {@code TreeMap} (ordered by
  * {@link IndexKey#comparator(IndexDefinition)}) for range/ordered scans. Both maps are kept
- * pointing at the very same {@code ArrayList} instance per key, so they can never drift apart, but
+ * pointing at the very same {@code ArrayList} instance per key (hash keys that the order calls
+ * equal share one position of the TreeMap, which then holds the lists of all of them, MOR-151 -
+ * see {@code IndexEntry}), so they can never drift apart, but
  * the index still pays for two map entries (hash bucket + tree node) per distinct key. The TreeMap
  * alone could serve equality lookups too (O(log n)) - the HashMap trades that extra memory for O(1)
  * point lookups. If profiling later shows this is too fat, dropping the HashMap and doing equality
@@ -412,6 +414,11 @@ public class CollectionIndexStore {
         return total;
     }
 
+    /** The number of positions of the ordered map of the named index - diagnostics and tests only (MOR-151). */
+    int orderedPositions(String indexName) {
+        return requireEntry(indexName).ordered.size();
+    }
+
     /**
      * True if a document with {@code id} as its {@code _id} is currently registered in the
      * built-in unique {@code _id_} index - a single O(1) hash lookup, no scan. {@code id} is
@@ -443,7 +450,7 @@ public class CollectionIndexStore {
     public Iterator<Map<String, Object>> rangeScan(String indexName, IndexKey from, boolean fromInclusive,
             IndexKey to, boolean toInclusive, boolean descending) {
         IndexEntry entry = requireEntry(indexName);
-        NavigableMap<IndexKey, ArrayList<Map<String, Object>>> view = entry.ordered;
+        NavigableMap<IndexKey, Object> view = entry.ordered;
 
         if (from != null && to != null) {
             view = view.subMap(from, fromInclusive, to, toInclusive);
@@ -483,22 +490,38 @@ public class CollectionIndexStore {
      * {@link #scannedEntries} increment per document actually handed out by {@code next()}, which
      * is what makes the counter a faithful "entries touched" measure for laziness tests.
      */
-    private Iterator<Map<String, Object>> flatten(NavigableMap<IndexKey, ArrayList<Map<String, Object>>> view,
-            boolean descending) {
-        NavigableMap<IndexKey, ArrayList<Map<String, Object>>> ordered = descending ? view.descendingMap() : view;
-        Iterator<ArrayList<Map<String, Object>>> buckets = ordered.values().iterator();
+    private Iterator<Map<String, Object>> flatten(NavigableMap<IndexKey, Object> view, boolean descending) {
+        NavigableMap<IndexKey, Object> ordered = descending ? view.descendingMap() : view;
+        Iterator<Object> positions = ordered.values().iterator();
 
         return new Iterator<>() {
+            /** the buckets of the current position that are not handed out yet; null at a position of one bucket, which is the common case */
+            private Iterator<ArrayList<Map<String, Object>>> peers;
             private Iterator<Map<String, Object>> currentBucket = Collections.emptyIterator();
 
             @Override
+            @SuppressWarnings("unchecked")
             public boolean hasNext() {
                 // Empty buckets are removed eagerly (see IndexEntry.remove), but stay defensive:
                 // skip any empty bucket rather than reporting a phantom element.
-                while (!currentBucket.hasNext() && buckets.hasNext()) {
-                    currentBucket = buckets.next().iterator();
+                while (!currentBucket.hasNext()) {
+                    if (peers != null && peers.hasNext()) {
+                        currentBucket = peers.next().iterator();
+                    } else if (positions.hasNext()) {
+                        Object position = positions.next();
+
+                        if (position instanceof PeerBuckets p) {
+                            // several hash keys at one place of the order (MOR-151): all of their documents belong to it
+                            peers = p.iterator();
+                        } else {
+                            peers = null;
+                            currentBucket = ((ArrayList<Map<String, Object>>) position).iterator();
+                        }
+                    } else {
+                        return false;
+                    }
                 }
-                return currentBucket.hasNext();
+                return true;
             }
 
             @Override
@@ -542,14 +565,39 @@ public class CollectionIndexStore {
     }
 
     /**
+     * The buckets of several hash keys that have ONE position in the ordered map, in the order they were filed (MOR-151). A class of its own so that a position can
+     * tell it from a plain bucket, which is a list as well.
+     */
+    private static final class PeerBuckets extends ArrayList<ArrayList<Map<String, Object>>> {
+        private static final long serialVersionUID = 1L;
+
+        PeerBuckets() {
+            super(2);
+        }
+    }
+
+    /**
      * Holds one index's dual structures. The {@code HashMap} and {@code TreeMap} always share the
      * very same {@code ArrayList} instance for a given key - see the class Javadoc's structure
      * trade-off note.
+     *
+     * <p><b>Invariant (MOR-151):</b> every bucket of {@link #byKey} is reachable from exactly one
+     * position of {@link #ordered}. The comparator of the ordered map ({@link IndexKey#comparator},
+     * the BSON comparison order) calls keys equal that {@code IndexKey.equals} keeps apart: the long
+     * 1 and a {@code Decimal128} 1, a {@code Date} and a {@code Calendar} of the same instant, a
+     * live {@code Instant} and the document the mapper stores for it, an enum and its name, two
+     * sub-documents that differ in the type of a number. Such keys share a position, and the
+     * position holds the buckets of all of them ({@link PeerBuckets}). Until MOR-151 a
+     * {@code put} replaced the bucket that was there: its documents were gone from every range and
+     * every index-served sort, and removing the last document of the one key took the other key
+     * out of the ordered map. A position of one hash key, which is nearly every position, holds
+     * the bucket itself and costs nothing extra.
      */
     private static final class IndexEntry {
         final IndexDefinition definition;
         final Map<IndexKey, ArrayList<Map<String, Object>>> byKey = new HashMap<>();
-        final TreeMap<IndexKey, ArrayList<Map<String, Object>>> ordered;
+        /** value: the bucket of the one hash key at this position (an {@code ArrayList} of documents), or the {@link PeerBuckets} of several */
+        final TreeMap<IndexKey, Object> ordered;
         /**
          * Set once any indexed document holds a {@code List} for one of this index's fields -
          * mongod's "multikey" property, learned from the data rather than declared. Since
@@ -658,10 +706,60 @@ public class CollectionIndexStore {
             if (bucket == null) {
                 bucket = new ArrayList<>();
                 byKey.put(key, bucket);
-                ordered.put(key, bucket);
+                fileInOrder(key, bucket);
             }
             bucket.add(doc);
             addElements(doc);
+        }
+
+        /** gives the bucket of a new hash key its position in the ordered map: a position of its own, or the one of the keys that compare equal to it */
+        @SuppressWarnings("unchecked")
+        private void fileInOrder(IndexKey key, ArrayList<Map<String, Object>> bucket) {
+            Object present = ordered.putIfAbsent(key, bucket);
+
+            if (present == null) {
+                return;
+            }
+
+            if (present instanceof PeerBuckets peers) {
+                peers.add(bucket);
+                return;
+            }
+
+            // the second hash key at this position. replace() keeps the key object that is in the map; which of the equal keys that is does not matter
+            PeerBuckets peers = new PeerBuckets();
+            peers.add((ArrayList<Map<String, Object>>) present);
+            peers.add(bucket);
+            ordered.replace(key, peers);
+        }
+
+        /** takes the emptied bucket of a hash key out of the ordered map; the position goes with its last bucket */
+        private void removeFromOrder(IndexKey key, ArrayList<Map<String, Object>> bucket) {
+            // one tree operation in the common case: the position held this bucket and nothing else
+            Object present = ordered.remove(key);
+
+            if (present == bucket || present == null) {
+                return;
+            }
+
+            if (present instanceof PeerBuckets peers) {
+                for (int i = 0; i < peers.size(); i++) {
+                    // by identity: two empty buckets are equal lists
+                    if (peers.get(i) == bucket) {
+                        peers.remove(i);
+                        break;
+                    }
+                }
+
+                if (peers.size() == 1) {
+                    ordered.put(key, peers.get(0));
+                } else if (!peers.isEmpty()) {
+                    ordered.put(key, peers);
+                }
+            } else {
+                // the bucket of another key, which the invariant rules out: leave it where it was
+                ordered.put(key, present);
+            }
         }
 
         void remove(IndexKey key, Map<String, Object> doc) {
@@ -678,7 +776,7 @@ public class CollectionIndexStore {
             }
             if (bucket.isEmpty()) {
                 byKey.remove(key);
-                ordered.remove(key);
+                removeFromOrder(key, bucket);
             }
         }
     }

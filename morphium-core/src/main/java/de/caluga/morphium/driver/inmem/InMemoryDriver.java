@@ -1,5 +1,7 @@
 package de.caluga.morphium.driver.inmem;
 
+import de.caluga.morphium.MorphiumException;
+
 import de.caluga.morphium.AnnotationAndReflectionHelper;
 import java.io.BufferedInputStream;
 import java.io.BufferedReader;
@@ -154,6 +156,13 @@ import io.github.classgraph.ScanResult;
  * InMemory implementation of the MorphiumDriver interface. can be used for
  * testing or caching. Does not cover all
  * functionality yet.
+ * <p>
+ * <b>The stored form (#336).</b> The driver stores and compares values in the form a wire driver reads back from MongoDB. Four entry points take values of any caller and
+ * send them through {@code BsonEncoder} and {@code BsonDecoder} first: {@link #sendCommand(MongoCommand)} (every command object, and with it Morphium), the bulk context of
+ * {@link #createBulkContext}, the typed aggregation ({@link InMemAggregator}) and {@link #watch(WatchCommand)}. Every other public method that takes documents
+ * ({@code find}, {@code insert}, {@code store}, {@code update}, {@code delete}, {@code findAndOneAndUpdate}, {@code createIndex}, the {@code runCommand} handlers, ...)
+ * does <b>not</b> normalise: <em>its caller supplies the encoded form</em>, that is values as the decoder returns them. PoppyDB calls them with what it read from the wire.
+ * Application code and tests use the command objects. {@code StoredFormEntryGuardTest} lists every public method on one of the two sides.
  */
 @SuppressWarnings({ "WeakerAccess", "EmptyMethod", "BusyWait" })
 @Driver(name = "InMemDriver", description = "in memory driver for simple test")
@@ -818,9 +827,12 @@ public class InMemoryDriver implements MorphiumDriver, MongoConnection {
             Morphium m = new Morphium();
             m.setDriver(this);
             // setConfig tells the driver to follow the config of THIS Morphium, whose java.time setting is the default: it would switch the setting of the Morphium that owns the driver off
+            // the same holds for the stored form (#336): the internal Morphium must not switch it back on for an owner that switched it off
             java.util.function.BooleanSupplier owner = javaTimeAsBsonDate;
+            java.util.function.BooleanSupplier ownerStoredForm = storesEncodedForm;
             m.setConfig(cfg);
             javaTimeAsBsonDate = owner;
+            storesEncodedForm = ownerStoredForm;
             return m;
         });
     }
@@ -1262,7 +1274,7 @@ public class InMemoryDriver implements MorphiumDriver, MongoConnection {
                         case "java.util.regex.Pattern": {
                             Object fl = m.get("flags");
                             int flags = fl instanceof Number ? ((Number) fl).intValue() : 0;
-                            return Pattern.compile(v.toString(), flags);
+                            return Pattern.compile(v.toString(), de.caluga.morphium.driver.bson.RegexOptions.restoredFlags(flags));
                         }
 
                         case "de.caluga.morphium.driver.bson.MongoTimestamp":
@@ -1969,6 +1981,11 @@ public class InMemoryDriver implements MorphiumDriver, MongoConnection {
 
     @Override
     public void watch(WatchCommand settings) throws MorphiumDriverException {
+        // #336: the pipeline of the subscription is compared with the events in the form a wire driver sends it
+        if (settings != null && storesEncodedForm() && !Boolean.TRUE.equals(ENCODED_FORM_ENTRY.get())) {
+            encodedFormOf(settings);
+        }
+
         watchInternal(settings, null);
     }
 
@@ -2262,18 +2279,85 @@ public class InMemoryDriver implements MorphiumDriver, MongoConnection {
         this.javaTimeAsBsonDate = supplier == null ? () -> false : supplier;
     }
 
+    // ---- #336 (MOR-127): the stored form -------------------------------------------------------
+    // A wire driver sends a command through BsonEncoder, and what it reads back went through BsonDecoder. This driver has no wire: the entry points that take a command of a
+    // caller (sendCommand, the bulk context, the typed aggregation, watch) send the values through both before the command runs, see EncodedForm. The direct public methods
+    // (find, insert, store, update, delete, ..., runCommand) do not: their caller supplies the encoded form (PoppyDB calls them with values decoded from the wire).
+
+    /** true by default; false keeps what a caller supplies as the Java object it is, as before 7.0 */
+    private volatile java.util.function.BooleanSupplier storesEncodedForm = () -> true;
+
+    /**
+     * Set on the thread that runs a command that came through a normalising entry point: its values went through the encoder already, so the handlers do not check them a
+     * second time (requireEncodableCommand), and the entry points below it do not encode them again.
+     */
+    private static final ThreadLocal<Boolean> ENCODED_FORM_ENTRY = new ThreadLocal<>();
+
+    /** the switch as the driver reads it; not deprecated, for the code of this package */
+    boolean storesEncodedForm() {
+        return storesEncodedForm.getAsBoolean();
+    }
+
+    /**
+     * Whether a command that is sent to this driver ({@code sendCommand}, the bulk context, the typed aggregation, {@code watch}) goes through the BSON encoder and decoder
+     * before it runs, so that the driver stores and compares what a wire driver would read back from MongoDB (#336). On by default.
+     *
+     * @return true if the values of a command are stored in their encoded form
+     * @deprecated since 7.0. The switch is a migration aid for tests that rely on the InMemoryDriver keeping the Java object a raw command supplied; it exists for the 7.x
+     *             line and is removed in 8.0, where the encoded form is the only one. No replacement: correct the test (see docs/howtos/migration-v6-to-v7.md).
+     */
+    @Deprecated(since = "7.0", forRemoval = true)
+    public boolean isStoresEncodedForm() {
+        return storesEncodedForm();
+    }
+
+    /**
+     * Switches the encoded form of this driver, see {@link #isStoresEncodedForm()}. A Morphium sets it from {@code driverSettings().inMemoryStoresEncodedForm}; call it
+     * yourself only for a driver that is used without a Morphium.
+     *
+     * @param supplier read for every command; {@code null} restores the default (on)
+     * @deprecated since 7.0. The switch is a migration aid for tests that rely on the InMemoryDriver keeping the Java object a raw command supplied; it exists for the 7.x
+     *             line and is removed in 8.0, where the encoded form is the only one. No replacement: correct the test (see docs/howtos/migration-v6-to-v7.md).
+     */
+    @Deprecated(since = "7.0", forRemoval = true)
+    public void setStoresEncodedForm(java.util.function.BooleanSupplier supplier) {
+        this.storesEncodedForm = supplier == null ? () -> true : supplier;
+    }
+
+    /**
+     * The normalisation of a command of a caller: the java.time rule as the wire driver applies it in MongoCommand.asMap(), then every value through the encoder and the
+     * decoder. What the encoder refuses is refused as a wire driver refuses it, before anything ran.
+     */
+    private void encodedFormOf(MongoCommand<?> cmd) throws MorphiumDriverException {
+        if (isJavaTimeAsBsonDate()) {
+            cmd.applyJavaTimeAsBsonDate();
+        }
+
+        try {
+            cmd.transformValues(EncodedForm::of);
+        } catch (RuntimeException e) {
+            throw EncodedForm.refused(e);
+        }
+    }
+
     @Override
     public  int sendCommand(MongoCommand cmd) throws MorphiumDriverException {
         stats.get(DriverStatsKey.MSG_SENT).incrementAndGet();
+        boolean encodedForm = storesEncodedForm();
 
-        // the wire driver does this in MongoCommand.asMap(); this driver dispatches on the fields of the command and never calls it
-        if (isJavaTimeAsBsonDate()) {
+        if (encodedForm) {
+            encodedFormOf(cmd);
+        } else if (isJavaTimeAsBsonDate()) {
+            // the wire driver does this in MongoCommand.asMap(); this driver dispatches on the fields of the command and never calls it
             cmd.applyJavaTimeAsBsonDate();
         }
 
         if (cmd.asMap().get("$db") == null) {
             throw new IllegalArgumentException("DB cannot be null");
         }
+
+        Boolean outerEntry = ENCODED_FORM_ENTRY.get();
+        ENCODED_FORM_ENTRY.set(encodedForm);
 
         try {
             // Use cached method lookup for lock-free command dispatch
@@ -2284,7 +2368,7 @@ public class InMemoryDriver implements MorphiumDriver, MongoConnection {
                     // handlers for subclassed drivers, getDeclaredMethod ignores inheritance
                     return InMemoryDriver.class.getDeclaredMethod("runCommand", cls);
                 } catch (NoSuchMethodException e) {
-                    throw new RuntimeException(e);
+                    throw new MorphiumException(e);
                 }
             });
 
@@ -2295,7 +2379,7 @@ public class InMemoryDriver implements MorphiumDriver, MongoConnection {
                 return (Integer) o;
             }
         } catch (IllegalAccessException e) {
-            throw new RuntimeException(e);
+            throw new MorphiumException(e);
         } catch (InvocationTargetException e) {
             Throwable t = e.getTargetException();
             if (t instanceof MorphiumDriverException) {
@@ -2304,7 +2388,13 @@ public class InMemoryDriver implements MorphiumDriver, MongoConnection {
             if (t instanceof RuntimeException) {
                 throw (RuntimeException) t;
             }
-            throw new RuntimeException(t);
+            throw new MorphiumException(t);
+        } finally {
+            if (outerEntry == null) {
+                ENCODED_FORM_ENTRY.remove();
+            } else {
+                ENCODED_FORM_ENTRY.set(outerEntry);
+            }
         }
 
         return 0;
@@ -4655,7 +4745,7 @@ public class InMemoryDriver implements MorphiumDriver, MongoConnection {
         } catch (RuntimeException e) {
             throw e;
         } catch (Exception e) {
-            throw new RuntimeException(e);
+            throw new MorphiumException(e);
         }
     }
 
@@ -6220,57 +6310,24 @@ public class InMemoryDriver implements MorphiumDriver, MongoConnection {
 
 
     /**
-     * Orders two field values the way BSON does, which for numbers means BY VALUE ACROSS TYPES:
-     * mongod has a single numeric class, so 1, 1L and 1.0 order by magnitude, not by Java
-     * representation. A raw {@code Comparable.compareTo()} cannot do that - {@code
-     * Long.compareTo(Integer)} throws {@link ClassCastException}, which fails the whole query
-     * rather than merely ordering it oddly.
+     * Orders two values the way mongod does: by the BSON type first (MOR-151: a number before a string before a
+     * sub-document ...), and numbers BY VALUE ACROSS TYPES: mongod has a single numeric class, so 1, 1L and 1.0 order
+     * by magnitude, not by Java representation. The order itself lives in {@link BsonOrder}, for every part of the
+     * InMemoryDriver that compares.
      *
-     * <p>Mixed types arise without anyone writing them deliberately: a dumped and restored
-     * document can come back with a different numeric type than one written live, so a sorted
-     * query spanning both blows up. That is how it surfaced - on the ACC message bus on
-     * 2026-08-18, killing the client connection that ran the query.
+     * <p>A raw {@code Comparable.compareTo()} cannot do that - {@code Long.compareTo(Integer)}, or a String against
+     * an Integer, throws {@link ClassCastException}, which fails the whole query rather than merely ordering it
+     * oddly. Mixed types arise without anyone writing them deliberately: a dumped and restored document can come back
+     * with a different numeric type than one written live (that is how it surfaced - on the ACC message bus on
+     * 2026-08-18, killing the client connection that ran the query), and a field that 6.x wrote as a sub-document
+     * stands next to the number 7.x writes.
      *
-     * <p>Integral values are compared as {@code long} rather than {@code double} on purpose:
-     * past 2^53 a double comparison silently reports two distinct values as equal. Anything
-     * involving {@code BigInteger}/{@code BigDecimal} goes through {@code BigDecimal} for the
-     * same reason. Values of the same type keep the natural comparison they always had.
+     * <p>Numbers are compared exactly ({@link QueryHelper#compareNumbers}), never via {@code doubleValue()}: past
+     * 2^53 a double comparison reports two distinct values as equal, which breaks the comparator contract, and this
+     * comparator feeds a PriorityQueue, so a "tie" that is not a tie can drop the wrong document from a top-N result.
      */
-    @SuppressWarnings({"unchecked", "rawtypes"})
     static int compareSortValues(Object v1, Object v2) {
-        if (v1 instanceof byte[] || v2 instanceof byte[]) {
-            // MOR-137: a byte[] is not Comparable. Two binaries order by length and then by the
-            // unsigned bytes; a binary against a value of another type orders by the BSON type.
-            return compareBson(v1, v2);
-        }
-
-        if (v1 instanceof Number && v2 instanceof Number && !v1.getClass().equals(v2.getClass())) {
-            Number n1 = (Number) v1;
-            Number n2 = (Number) v2;
-
-            if (isIntegralNumber(n1) && isIntegralNumber(n2)) {
-                return Long.compare(n1.longValue(), n2.longValue());
-            }
-
-            double d1 = n1.doubleValue();
-            double d2 = n2.doubleValue();
-
-            // NaN and the infinities have no BigDecimal, so they keep the double ordering
-            // (which puts NaN last, matching Double.compare).
-            if (Double.isNaN(d1) || Double.isNaN(d2) || Double.isInfinite(d1) || Double.isInfinite(d2)) {
-                return Double.compare(d1, d2);
-            }
-
-            // Everything else - integral against floating point in particular - goes through
-            // BigDecimal rather than through double. Comparing a long via doubleValue() loses
-            // precision past 2^53: 9007199254740993L becomes 9007199254740992.0 and would
-            // compare EQUAL to that double, which is not just mis-ordering - it breaks the
-            // comparator contract, and this comparator feeds a PriorityQueue, so a "tie" that
-            // is not a tie can drop the wrong document from a top-N result.
-            return toBigDecimal(n1).compareTo(toBigDecimal(n2));
-        }
-
-        return ((Comparable) v1).compareTo(v2);
+        return BsonOrder.compare(v1, v2);
     }
 
     /**
@@ -6351,124 +6408,12 @@ public class InMemoryDriver implements MorphiumDriver, MongoConnection {
         return 0;
     }
 
-    /** the position of a value in the BSON comparison order of its type: null, numbers, strings, documents, arrays, binary data, ids, booleans, dates, regular expressions */
-    private static int bsonTypeRank(Object o) {
-        if (o == null) {
-            return 1;
-        }
-
-        if (o instanceof Number) {
-            return 2;
-        }
-
-        if (o instanceof CharSequence || o instanceof Character || o instanceof Enum) {
-            return 3;
-        }
-
-        if (o instanceof Map) {
-            return 4;
-        }
-
-        if (o instanceof Collection || o.getClass().isArray() && !(o instanceof byte[])) {
-            return 5;
-        }
-
-        if (o instanceof byte[]) {
-            return 6;
-        }
-
-        if (o instanceof ObjectId || o instanceof MorphiumId || o instanceof UUID) {
-            return 7;
-        }
-
-        if (o instanceof Boolean) {
-            return 8;
-        }
-
-        if (o instanceof Date || o instanceof java.time.Instant || o instanceof java.time.temporal.TemporalAccessor) {
-            return 9;
-        }
-
-        if (o instanceof java.util.regex.Pattern) {
-            return 11;
-        }
-
-        return 12;
-    }
-
     /**
      * Compares two values the way mongod does for {@code $min} and {@code $max}: first by the BSON type order, numbers by value across number types, documents field by field
-     * in order, arrays element by element. MOR-055.
+     * in order, arrays element by element. MOR-055; the order is the one of {@link BsonOrder}.
      */
-    @SuppressWarnings({"unchecked", "rawtypes"})
     static int compareBson(Object a, Object b) {
-        int ra = bsonTypeRank(a);
-        int rb = bsonTypeRank(b);
-
-        if (ra != rb) {
-            return Integer.compare(ra, rb);
-        }
-
-        switch (ra) {
-            case 1:
-                return 0;
-
-            case 2:
-                return compareSortValues(a, b);
-
-            case 3:
-                return a.toString().compareTo(b.toString());
-
-            case 4: {
-                Iterator<Map.Entry> ia = ((Map) a).entrySet().iterator();
-                Iterator<Map.Entry> ib = ((Map) b).entrySet().iterator();
-
-                while (ia.hasNext() && ib.hasNext()) {
-                    Map.Entry ea = ia.next();
-                    Map.Entry eb = ib.next();
-                    int c = String.valueOf(ea.getKey()).compareTo(String.valueOf(eb.getKey()));
-
-                    if (c != 0) {
-                        return c;
-                    }
-
-                    c = compareBson(ea.getValue(), eb.getValue());
-
-                    if (c != 0) {
-                        return c;
-                    }
-                }
-
-                return Boolean.compare(ia.hasNext(), ib.hasNext());
-            }
-
-            case 5: {
-                List la = a instanceof Collection ? new ArrayList((Collection) a) : Arrays.asList((Object[]) a);
-                List lb = b instanceof Collection ? new ArrayList((Collection) b) : Arrays.asList((Object[]) b);
-                int n = Math.min(la.size(), lb.size());
-
-                for (int i = 0; i < n; i++) {
-                    int c = compareBson(la.get(i), lb.get(i));
-
-                    if (c != 0) {
-                        return c;
-                    }
-                }
-
-                return Integer.compare(la.size(), lb.size());
-            }
-
-            case 6:
-                // MOR-137: by content, never by String.valueOf (the identity hash of the array)
-                return QueryHelper.compareBytes((byte[]) a, (byte[]) b);
-
-            default:
-                if (a instanceof Comparable && a.getClass().equals(b.getClass())) {
-                    return ((Comparable) a).compareTo(b);
-                }
-
-                return String.valueOf(a).compareTo(String.valueOf(b));
-        }
+        return BsonOrder.compare(a, b);
     }
 
     /** BSON equality for {@code $addToSet}: numbers by value across number types, documents with the same fields in the same order, arrays element by element */
@@ -6538,25 +6483,6 @@ public class InMemoryDriver implements MorphiumDriver, MongoConnection {
         return n instanceof Byte || n instanceof Short || n instanceof Integer || n instanceof Long
                 || n instanceof java.util.concurrent.atomic.AtomicInteger
                 || n instanceof java.util.concurrent.atomic.AtomicLong;
-    }
-
-    private static java.math.BigDecimal toBigDecimal(Number n) {
-        if (n instanceof java.math.BigDecimal) {
-            return (java.math.BigDecimal) n;
-        }
-
-        if (n instanceof java.math.BigInteger) {
-            return new java.math.BigDecimal((java.math.BigInteger) n);
-        }
-
-        if (isIntegralNumber(n)) {
-            return java.math.BigDecimal.valueOf(n.longValue());
-        }
-
-        // new BigDecimal(double), not valueOf: valueOf goes through Double.toString and yields
-        // the shortest representation that round-trips, which is not the value the double
-        // actually holds. Ordering against an exact integral value needs the exact bits.
-        return new java.math.BigDecimal(n.doubleValue());
     }
 
     private int runCommand(CollStatsCommand cmd) {
@@ -6658,6 +6584,8 @@ public class InMemoryDriver implements MorphiumDriver, MongoConnection {
             @SuppressWarnings({ "rawtypes", "unchecked" })
             InMemAggregator<Map<String, Object>, Map<String, Object>> agg = new InMemAggregator(m, (Class) Map.class, (Class) Map.class);
             agg.setCollectionName(cmd.getColl());
+            // #336: the pipeline of the command went through the encoder in sendCommand, or the caller of this method supplies the encoded form (PoppyDB: decoded from the wire)
+            agg.pipelineIsInEncodedForm();
 
             if (cmd.getPipeline() != null) {
                 agg.getPipeline().addAll(cmd.getPipeline());
@@ -6947,6 +6875,11 @@ public class InMemoryDriver implements MorphiumDriver, MongoConnection {
      * {@code BigInteger}) simply matched nothing here, and the read answered empty where a wire driver raises.
      */
     private static void requireEncodableCommand(Object... parts) throws MorphiumDriverException {
+        if (Boolean.TRUE.equals(ENCODED_FORM_ENTRY.get())) {
+            // #336: the command came through an entry point that sent it through the encoder itself
+            return;
+        }
+
         try {
             for (Object part : parts) {
                 if (part instanceof Map<?, ?> doc) {
@@ -8160,6 +8093,7 @@ public class InMemoryDriver implements MorphiumDriver, MongoConnection {
         return next;
     }
 
+    /** A direct method: the caller supplies the query in the encoded form (see the class comment, #336). */
     public List<Map<String, Object>> find(String db, String collection, Map<String, Object> query,
                                           Map<String, Object> sort, Map<String, Object> projection, int skip, int limit)
     throws MorphiumDriverException {
@@ -8205,57 +8139,36 @@ public class InMemoryDriver implements MorphiumDriver, MongoConnection {
     /**
      * Builds the in-memory (non-index-backed) multi-field sort comparator used by find()'s full
      * sort fallback and its bounded top-N heap. Ascending per field unless the field's sort spec
-     * is a negative Integer; nulls sort first; a non-Integer sort spec falls back to comparing
-     * the collator against the documents' toString() (matches the pre-existing behaviour).
+     * is a negative number. The order of two values is the one of mongod ({@link BsonOrder},
+     * MOR-151): a missing field or null first, values of different types by the BSON type, an
+     * array by its smallest element (its largest when descending), two strings by the collation
+     * if there is one. A dotted path is resolved through sub-documents.
      */
-    @SuppressWarnings({"unchecked", "rawtypes"})
     private static Comparator<Map<String, Object>> buildSortComparator(Map<String, Object> sort, Collator coll) {
+        int n = sort.size();
+        String[] fields = new String[n];
+        boolean[] dotted = new boolean[n];
+        boolean[] descending = new boolean[n];
+        int idx = 0;
+
+        for (Map.Entry<String, Object> e : sort.entrySet()) {
+            fields[idx] = e.getKey();
+            dotted[idx] = e.getKey().indexOf('.') >= 0;
+            descending[idx] = e.getValue() instanceof Number dir && dir.intValue() < 0;
+            idx++;
+        }
+
         return (o1, o2) -> {
-            for (String f : sort.keySet()) {
-                if (o1.get(f) == null && o2.get(f) == null) {
-                    continue;
-                }
+            for (int i = 0; i < n; i++) {
+                Object v1 = dotted[i] ? getByPath(o1, fields[i]) : o1.get(fields[i]);
+                Object v2 = dotted[i] ? getByPath(o2, fields[i]) : o2.get(fields[i]);
+                int r = BsonOrder.compareForSort(v1, v2, descending[i], coll);
 
-                // a missing value or null is smaller than any value: first when ascending, last when descending (as mongod does, MOR-085)
-                int direction = sort.get(f) instanceof Number dir && dir.intValue() < 0 ? -1 : 1;
-
-                if (o1.get(f) == null && o2.get(f) != null) {
-                    return -direction;
-                }
-
-                if (o1.get(f) != null && o2.get(f) == null) {
-                    return direction;
-                }
-
-                if (sort.get(f) instanceof Integer) {
-                    if (coll != null) {
-                        var r = (coll.compare(o1.get(f).toString(), o2.get(f).toString()))
-                                * ((Integer) sort.get(f));
-
-                        if (r == 0) {
-                            continue;
-                        }
-
-                        return r;
-                    }
-
-                    var r = compareSortValues(o1.get(f), o2.get(f)) * ((Integer) sort.get(f));
-
-                    if (r == 0) {
-                        continue;
-                    }
-
-                    return r;
-                } else {
-                    var r = (coll.compare(o1.toString(), o2.toString()));
-
-                    if (r == 0) {
-                        continue;
-                    }
-
+                if (r != 0) {
                     return r;
                 }
             }
+
             return 0;
         };
     }
@@ -8330,6 +8243,8 @@ public class InMemoryDriver implements MorphiumDriver, MongoConnection {
             CompiledQuery compiledQuery = CompiledQuery.compile(query, collation);
 
             Iterator<Map<String, Object>> sourceIterator;
+            // true when sourceIterator only yields documents that already matched the filter
+            boolean preFiltered = false;
 
             if (indexSortIterator != null) {
                 indexSorts++;
@@ -8380,13 +8295,24 @@ public class InMemoryDriver implements MorphiumDriver, MongoConnection {
                 }
 
                 sourceIterator = Arrays.asList(ordered).iterator();
+                preFiltered = true;
             } else if (sort != null) {
-                // Unbounded sort (limit <= 0, so there is no window to bound a heap to) - fall back
-                // to a full sort of the candidate set, unchanged from before Phase B2 Task 3.
+                // Unbounded sort (limit <= 0, so there is no window to bound a heap to) - a full
+                // sort. Of the documents that MATCH only (MOR-151): until then the whole candidate
+                // set was sorted and filtered afterwards, which gave the same answer and compared
+                // (and paid for) every document the filter was about to drop.
                 Collator coll = QueryHelper.getCollator(collation);
-                List<Map<String, Object>> data = partialHitData == null ? snapshot(db, collection) : partialHitData;
+                List<Map<String, Object>> data = new ArrayList<>();
+
+                for (Map<String, Object> o : partialHitData != null ? partialHitData : getCollection(db, collection)) {
+                    if (compiledQuery.matches(o)) {
+                        data.add(o);
+                    }
+                }
+
                 data.sort(buildSortComparator(sort, coll));
                 sourceIterator = data.iterator();
+                preFiltered = true;
             } else {
                 // No sort at all: stream candidates directly through the compiled predicate below,
                 // without an up-front full-collection copy. The read lock is already held for the
@@ -8400,7 +8326,7 @@ public class InMemoryDriver implements MorphiumDriver, MongoConnection {
                 Map<String, Object> o = sourceIterator.next();
 
                 // Check match FIRST on original document - no copy needed for non-matches
-                if (!compiledQuery.matches(o)) {
+                if (!preFiltered && !compiledQuery.matches(o)) {
                     continue;
                 }
 
@@ -9587,6 +9513,7 @@ public class InMemoryDriver implements MorphiumDriver, MongoConnection {
         }
     }
 
+    /** A direct method: the caller supplies the documents in the encoded form, they are stored as they are (see the class comment, #336). */
     @SuppressWarnings("unchecked")
     public List<Map<String, Object>> insert(String db, String collection, List<Map<String, Object>> objs,
                                             Map<String, Object> wc) throws MorphiumDriverException {
@@ -9722,7 +9649,8 @@ public class InMemoryDriver implements MorphiumDriver, MongoConnection {
                     idDuplicatePos.add(objIdx);
                     continue;
                 }
-                o.putIfAbsent("_id", new ObjectId());
+                // #336: the type the decoder returns for an ObjectId, and the one store() generates
+                o.putIfAbsent("_id", new MorphiumId());
             }
             removeWorkingListPositions(objs, origIdx, idDuplicatePos);
             // collectionData already retrieved above
@@ -9879,6 +9807,7 @@ public class InMemoryDriver implements MorphiumDriver, MongoConnection {
         }
     }
 
+    /** A direct method: the caller supplies the documents in the encoded form, they are stored as they are (see the class comment, #336). */
     public Map<String, Integer> store(String db, String collection, List<Map<String, Object>> objs,
                                       Map<String, Object> wc) throws MorphiumDriverException {
         checkMemoryWatermark();
@@ -10087,6 +10016,7 @@ public class InMemoryDriver implements MorphiumDriver, MongoConnection {
 
     @SuppressWarnings("ConstantConditions")
 
+    /** A direct method: the caller supplies the query and the update in the encoded form (see the class comment, #336). */
     public Map<String, Object> update(String db, String collection, Map<String, Object> query, Map<String, Object> sort,
                                       Map<String, Object> op, boolean multiple, boolean upsert,
                                       Map<String, Object> collation, Map<String, Object> wc) throws MorphiumDriverException {
@@ -10398,7 +10328,7 @@ public class InMemoryDriver implements MorphiumDriver, MongoConnection {
     /**
      * Sorts an array in place for a {@code $push} {@code $sort} modifier (#249). The spec is either a
      * number (+/-1, for arrays of scalars) or a document of field/direction pairs (for arrays of
-     * sub-documents), matching MongoDB. Elements that cannot be compared are left in relative order.
+     * sub-documents), matching MongoDB. Elements of different types are ordered by the BSON type (MOR-151).
      */
     @SuppressWarnings({"unchecked", "rawtypes"})
     private void sortPushedArray(List v, Object sortSpec) {
@@ -10430,33 +10360,9 @@ public class InMemoryDriver implements MorphiumDriver, MongoConnection {
         v.sort(comparator);
     }
 
-    @SuppressWarnings({"unchecked", "rawtypes"})
+    /** the elements of an array as mongod orders them: by the BSON type, then by the value; an array is an array here, not its smallest element (MOR-151) */
     private int compareForSort(Object a, Object b) {
-        if (a == null && b == null) {
-            return 0;
-        }
-
-        if (a == null) {
-            return -1;
-        }
-
-        if (b == null) {
-            return 1;
-        }
-
-        if (a instanceof Number && b instanceof Number) {
-            return Double.compare(((Number) a).doubleValue(), ((Number) b).doubleValue());
-        }
-
-        if (a instanceof byte[] x && b instanceof byte[] y) {
-            return QueryHelper.compareBytes(x, y);
-        }
-
-        if (a instanceof Comparable && a.getClass().isInstance(b)) {
-            return ((Comparable) a).compareTo(b);
-        }
-
-        return 0;
+        return BsonOrder.compare(a, b);
     }
 
     @SuppressWarnings("unchecked")
@@ -14874,6 +14780,12 @@ public class InMemoryDriver implements MorphiumDriver, MongoConnection {
         return Map.of("inMem", 1);
     }
 
+    /** the java.time rule for a document of a bulk request, as sendCommand applies it to a command; the document of the caller is not changed */
+    @SuppressWarnings("unchecked")
+    private <T> T bulkJavaTime(T documents) {
+        return isJavaTimeAsBsonDate() ? (T) de.caluga.morphium.driver.JavaTimeBsonDates.normalize(documents) : documents;
+    }
+
     public BulkRequestContext createBulkContext(Morphium m, String db, String collection, boolean ordered,
             WriteConcern wc) {
         return new BulkRequestContext(m) {
@@ -14891,19 +14803,46 @@ public class InMemoryDriver implements MorphiumDriver, MongoConnection {
                 try {
                     for (BulkRequest r : requests) {
                         try {
-                        // MOR-029: refused like a wire driver refuses it, as the failure of this request
+                        // #336: the documents of the request in the form a wire driver sends them (the java.time rule, then the encoder); the request of the caller is
+                        // not changed. What the encoder refuses is the failure of this request (MOR-029), earlier requests have run. With the switch off: the
+                        // pre-check of MOR-029, as before.
+                        boolean encodedForm = storesEncodedForm();
+                        List<Map<String, Object>> toInsert = null;
+                        Map<String, Object> bulkQuery = null;
+                        Map<String, Object> bulkUpdate = null;
+
                         if (r instanceof InsertBulkRequest ibrCheck) {
-                            requireEncodableCommand(ibrCheck.getToInsert());
+                            toInsert = ibrCheck.getToInsert();
+
+                            if (encodedForm) {
+                                toInsert = EncodedForm.ofDocuments(bulkJavaTime(toInsert));
+                            } else {
+                                requireEncodableCommand(toInsert);
+                            }
                         } else if (r instanceof UpdateBulkRequest upCheck) {
-                            requireEncodableCommand(upCheck.getQuery(), upCheck.getCmd());
+                            bulkQuery = upCheck.getQuery();
+                            bulkUpdate = upCheck.getCmd();
+
+                            if (encodedForm) {
+                                bulkQuery = EncodedForm.ofDocument(bulkJavaTime(bulkQuery));
+                                bulkUpdate = EncodedForm.ofDocument(bulkJavaTime(bulkUpdate));
+                            } else {
+                                requireEncodableCommand(bulkQuery, bulkUpdate);
+                            }
                         } else if (r instanceof DeleteBulkRequest delCheck) {
-                            requireEncodableCommand(delCheck.getQuery());
+                            bulkQuery = delCheck.getQuery();
+
+                            if (encodedForm) {
+                                bulkQuery = EncodedForm.ofDocument(bulkJavaTime(bulkQuery));
+                            } else {
+                                requireEncodableCommand(bulkQuery);
+                            }
                         }
 
                         if (r instanceof InsertBulkRequest) {
                             InsertBulkRequest ibr = (InsertBulkRequest) r;
                             // the list holds the write errors of the rejected documents (empty if all were inserted)
-                            List<Map<String, Object>> insertErrors = insert(db, collection, ibr.getToInsert(), null);
+                            List<Map<String, Object>> insertErrors = insert(db, collection, toInsert, null);
                             MorphiumDriverException insertRejected = WriteReplyErrors.rejectionOf(db, collection, Doc.of("n", 0, "writeErrors", insertErrors));
 
                             if (insertRejected != null) {
@@ -14913,7 +14852,7 @@ public class InMemoryDriver implements MorphiumDriver, MongoConnection {
                             insertCount += ibr.getToInsert().size();
                         } else if (r instanceof UpdateBulkRequest) {
                             UpdateBulkRequest up = (UpdateBulkRequest) r;
-                            Map<String, Object> updateResult = update(db, collection, up.getQuery(), null, up.getCmd(),
+                            Map<String, Object> updateResult = update(db, collection, bulkQuery, null, bulkUpdate,
                                                                up.isMultiple(), up.isUpsert(), null, null);
                             if (updateResult.containsKey("n")) {
                                 matchedCount += ((Number) updateResult.get("n")).intValue();
@@ -14936,7 +14875,7 @@ public class InMemoryDriver implements MorphiumDriver, MongoConnection {
                                 throw updateRejected;
                             }
                         } else if (r instanceof DeleteBulkRequest) {
-                            Map<String, Object> delResult = delete (db, collection, ((DeleteBulkRequest) r).getQuery(),
+                            Map<String, Object> delResult = delete (db, collection, bulkQuery,
                                                                     null, ((DeleteBulkRequest) r).isMultiple(), null, null);
                             if (delResult.containsKey("n")) {
                                 delCount += ((Number) delResult.get("n")).intValue();

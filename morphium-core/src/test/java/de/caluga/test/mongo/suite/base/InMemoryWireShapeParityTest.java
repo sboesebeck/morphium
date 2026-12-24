@@ -8,7 +8,6 @@ import de.caluga.morphium.driver.bson.BsonEncoder;
 import de.caluga.morphium.driver.commands.FindCommand;
 import de.caluga.morphium.driver.commands.InsertMongoCommand;
 import de.caluga.morphium.driver.commands.UpdateMongoCommand;
-import org.junit.jupiter.api.Disabled;
 import org.junit.jupiter.api.Tag;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.MethodSource;
@@ -32,29 +31,26 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
  * #336: whatever a driver stores for a value that reaches it UNMAPPED must have the shape a real
  * server would have given it. The wire drivers get that for free - every command is serialised by
  * {@link BsonEncoder} and read back through {@link BsonDecoder}, so the stored shape is
- * {@code decode(encode(v))} by construction. {@code InMemoryDriver} has no encoder in that path
- * and stores the Java object verbatim, so it holds a {@code LocalDate} where mongod holds a
- * {@code Long}, a {@code Character} where mongod holds an {@code Integer}, and so on.
+ * {@code decode(encode(v))} by construction. {@code InMemoryDriver} has no wire; since MOR-127
+ * (7.0) it sends a command through the encoder and the decoder before it runs it. Before, it
+ * stored the Java object verbatim and held a {@code LocalDate} where mongod holds a {@code Long},
+ * a {@code Character} where mongod holds an {@code Integer}, and so on.
  *
  * <p>The reference is deliberately {@code decode(encode(v))} rather than a second, live driver:
  * it is the same invariant ("the shape the wire produces"), it pins the wire drivers just as
  * tightly, and it needs no running MongoDB - so the guard runs in the default in-memory suite,
  * which is exactly where the divergence has to be caught.
  *
- * <p>Why this bug class needs a RAW-shape test at all: it is invisible from query results. The
- * in-memory driver is internally consistent - it leaves both the stored value and the filter
- * unnormalised, so equality still matches and a format test asserting on query outcomes passes
- * meaninglessly. Only the persisted shape shows the difference.
+ * <p>Why this bug class needs a RAW-shape test at all: it is invisible from query results. A
+ * driver that leaves both the stored value and the filter unnormalised is internally consistent,
+ * so equality still matches and a format test asserting on query outcomes passes meaninglessly.
+ * Only the persisted shape shows the difference.
  *
- * <p>Disabled until the normalisation lands (6.4.0, see #336). It fails on {@code InMemoryDriver}
- * today, by design - that failure IS the issue. Enable it together with the fix; it then doubles
- * as the drift guard for the object-space {@code normalize()} against {@link BsonEncoder}'s
- * type table.
+ * <p>It covers two entry points (insert and update) and thirteen top-level values, so it is
+ * necessary, not sufficient: {@code StoredFormEntryPointsTest} asserts the stored shape for every
+ * entry point that normalises, against a real MongoDB.
  */
 @Tag("core")
-@Disabled("#336: InMemoryDriver stores unmapped values verbatim where the wire path normalises "
-          + "them - verified red on InMemDriver / green on a real mongod. Enable with the "
-          + "normalisation fix (6.4.0).")
 public class InMemoryWireShapeParityTest extends MultiDriverTestBase {
 
     private static final String COLL = "issue336_shape_parity";

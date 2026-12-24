@@ -10,7 +10,7 @@ package de.caluga.morphium;
  * The caller should reload the entity and retry the operation.
  * </p>
  */
-public class VersionMismatchException extends RuntimeException {
+public class VersionMismatchException extends MorphiumException {
 
     private final Object entityId;
     private final long expectedVersion;

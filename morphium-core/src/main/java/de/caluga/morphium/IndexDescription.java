@@ -79,7 +79,7 @@ public class IndexDescription {
             try {
                 fld.set(idx, coerceForField(fld.getType(), incoming.get(n)));
             } catch (IllegalAccessException e) {
-                throw new RuntimeException(e);
+                throw new MorphiumException(e);
             }
         }
         return idx;
