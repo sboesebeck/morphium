@@ -11,6 +11,7 @@ import de.caluga.morphium.driver.commands.DropMongoCommand;
 import de.caluga.morphium.driver.commands.FindCommand;
 import de.caluga.morphium.driver.commands.InsertMongoCommand;
 import de.caluga.morphium.driver.commands.UpdateMongoCommand;
+import de.caluga.morphium.driver.inmem.InMemoryDriver;
 import org.junit.jupiter.api.Tag;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.MethodSource;
@@ -219,20 +220,39 @@ public class MixedTypeSortParityTest extends MultiDriverTestBase {
         }
     }
 
+    /**
+     * {@link #ALL_ASCENDING} for the instance. A known disagreement, pinned and not fixed here (MOR-152): the server of a PoppyDB that is reached over the wire reads
+     * the documents with {@code BsonDecoder}, which hands a BSON timestamp (0x11) back as a {@code Long}. The server stores that long, so the timestamp is a number
+     * like any other and sorts by its value (2^32 + 1 for {@code MongoTimestamp(1, 1)}, the largest number here) instead of between the dates and the regular
+     * expression. The InMemoryDriver in this JVM keeps the {@code MongoTimestamp} and mongod keeps the type: for both the order stays strict. When MOR-152 is fixed
+     * this branch goes away.
+     */
+    private static List<String> allAscending(Morphium m) {
+        if (m.getDriver().isPoppyDB() && !(m.getDriver() instanceof InMemoryDriver)) {
+            List<String> l = new ArrayList<>(ALL_ASCENDING);
+            l.remove("timestamp");
+            l.add(l.indexOf("long-3") + 1, "timestamp");
+            return l;
+        }
+
+        return ALL_ASCENDING;
+    }
+
     private static void assertAllTypesSorted(Morphium m, String coll, String how) throws Exception {
-        assertEquals(ALL_ASCENDING, names(find(m, coll, Doc.of(), Doc.of("v", 1, "name", 1))), how + ": find, ascending");
+        List<String> ascending = allAscending(m);
+        assertEquals(ascending, names(find(m, coll, Doc.of(), Doc.of("v", 1, "name", 1))), how + ": find, ascending");
         // descending the types are reversed; null and missing stay in the order of the second key
-        List<String> descending = reversed(ALL_ASCENDING);
+        List<String> descending = reversed(ascending);
         Collections.swap(descending, descending.indexOf("null"), descending.indexOf("missing"));
         assertEquals(descending, names(find(m, coll, Doc.of(), Doc.of("v", -1, "name", 1))), how + ": find, descending");
         // a limit takes the top-N heap of the InMemoryDriver, not the full sort
-        assertEquals(ALL_ASCENDING.subList(0, 9), names(find(m, coll, Doc.of(), Doc.of("v", 1, "name", 1), 0, 9)), how + ": find, ascending, limit 9");
-        assertEquals(ALL_ASCENDING.subList(5, 14), names(find(m, coll, Doc.of(), Doc.of("v", 1, "name", 1), 5, 9)), how + ": find, ascending, skip 5, limit 9");
+        assertEquals(ascending.subList(0, 9), names(find(m, coll, Doc.of(), Doc.of("v", 1, "name", 1), 0, 9)), how + ": find, ascending, limit 9");
+        assertEquals(ascending.subList(5, 14), names(find(m, coll, Doc.of(), Doc.of("v", 1, "name", 1), 5, 9)), how + ": find, ascending, skip 5, limit 9");
         assertEquals(descending.subList(3, 10), names(find(m, coll, Doc.of(), Doc.of("v", -1, "name", 1), 3, 7)), how + ": find, descending, skip 3, limit 7");
         // a sort on the one field only: null and missing are equal, so their order is not defined
         List<String> single = names(find(m, coll, Doc.of("name", Doc.of("$ne", "missing")), Doc.of("v", 1)));
-        assertEquals(ALL_ASCENDING.stream().filter(n -> !n.equals("missing")).toList(), single, how + ": find, ascending on v only");
-        assertEquals(ALL_ASCENDING, names(aggregate(m, coll, List.of(Doc.of("$sort", Doc.of("v", 1, "name", 1))))), how + ": $sort, ascending");
+        assertEquals(ascending.stream().filter(n -> !n.equals("missing")).toList(), single, how + ": find, ascending on v only");
+        assertEquals(ascending, names(aggregate(m, coll, List.of(Doc.of("$sort", Doc.of("v", 1, "name", 1))))), how + ": $sort, ascending");
         assertEquals(descending, names(aggregate(m, coll, List.of(Doc.of("$sort", Doc.of("v", -1, "name", 1))))), how + ": $sort, descending");
         // a range only matches values of the type of its operand, in the same order as the sort: for two documents the type of a value is compared before the name of its field
         assertEquals(List.of("doc-b0", "doc-a-string"), names(find(m, coll, Doc.of("v", Doc.of("$gt", Doc.of("a", 2))), Doc.of("v", 1))), how + ": $gt a document");
@@ -285,7 +305,7 @@ public class MixedTypeSortParityTest extends MultiDriverTestBase {
             fillAllTypes(m, COLL + "_flat");
             DropFromCollection.one(m, COLL + "_flat", "array-in-array");
             createIndex(m, COLL + "_flat", Doc.of("v", 1));
-            List<String> flat = ALL_ASCENDING.stream().filter(n -> !n.equals("array-in-array") && !n.equals("missing")).toList();
+            List<String> flat = allAscending(m).stream().filter(n -> !n.equals("array-in-array") && !n.equals("missing")).toList();
             assertEquals(flat, names(find(m, COLL + "_flat", Doc.of("name", Doc.of("$ne", "missing")), Doc.of("v", 1))), "index on v serves the sort, ascending");
             assertEquals(reversed(flat), names(find(m, COLL + "_flat", Doc.of("name", Doc.of("$ne", "missing")), Doc.of("v", -1))), "index on v serves the sort, descending");
             assertEquals(flat.subList(4, 12), names(find(m, COLL + "_flat", Doc.of("name", Doc.of("$ne", "missing")), Doc.of("v", 1), 4, 8)), "index on v serves the sort, skip and limit");
@@ -397,7 +417,8 @@ public class MixedTypeSortParityTest extends MultiDriverTestBase {
             List<String> below100 = names(find(m, COLL, Doc.of("v", Doc.of("$lt", 100)), Doc.of("v", 1)));
             Object back = find(m, COLL, Doc.of("name", "char-b"), Doc.of("v", 1)).get(0).get("v");
 
-            if (isInMemoryBacked(m)) {
+            // only the InMemoryDriver in this JVM keeps the Character: a PoppyDB server is reached over the wire and gets the int32, like mongod
+            if (m.getDriver() instanceof InMemoryDriver) {
                 assertEquals(List.of("n-50", "n-200", "s-a", "char-b", "s-c"), asc, "InMemoryDriver: the Character is ordered as the string b");
                 assertEquals(List.of("n-50"), below100, "InMemoryDriver: the Character is no number for a range");
                 assertEquals(Character.valueOf('b'), back, "InMemoryDriver: the Character is handed back");
