@@ -332,6 +332,9 @@ The mapper wrote every `BigDecimal` as a `double`, so precision was gone at writ
 
 ### Fixed
 
+#### InMemoryDriver: `$pull` with a document condition matches like a query (MOR-179)
+The in-memory engine (and PoppyDB, which runs the same update code) wrapped each element of a `$pull` array under a synthetic field and matched the condition through the map-field pre-pass, which treats the condition as literal field equalities. A condition with a query operator on a field of the elements (`{$pull: {items: {value: {$gte: 80}}}`) or with a dotted key (`{"a.b": 1}`) matched nothing, while mongod applies such a document condition to each element as a query. A condition without a top-level operator now matches map elements directly through `QueryHelper.matchesQuery`; scalars and arrays do not match it, so `{}` removes document elements only, as on mongod. An operator mixed with a field at the top level (`{a: 1, $gte: 5}`) is rejected with mongod's code 2 before matching. The `isInMemoryBacked` guard in `UpdateValueShapeParityTest` and the known-deviation entry in `docs/research/reproduction-results.md` are gone, and `ShortCollectionsTest` pulls wrapped elements with a condition again. Tests: `PullConditionParityTest`.
+
 #### A `Short` in a list, a set, an array or a map is stored as a number (MOR-173)
 MOR-084 made a `short`/`Short` FIELD a number. As a member of a container it was not: 6.x wrote the element of a `List<Short>` and the value of a `Map<String, Object>` as a Java-serialization blob (`{_b64data: ...}`), and the 7.0 snapshots wrote the wrapper `{value: 7}` that every scalar custom mapper gets in a container. `f("list").eq((short) 7)` asks with the number and found neither, 7.0 refused to read the blob of 6.x (`IllegalArgumentException`, Java serialization is off by default), and a `Short` that 7.0 itself stored in a `Map<String, Object>` came back as the map `{value=7}`. Found by `scripts/compat/version-differential.sh` (MOR-135).
 

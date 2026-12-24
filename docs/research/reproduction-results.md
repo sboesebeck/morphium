@@ -311,8 +311,7 @@ What the matrix found:
      rejected correctly and change nothing; only the code is wrong. `MongoCommandHandler.processUpdateDirect` writes a fixed 11000 for every exception, and it goes on after the
      first error, so an ordered update applies the statements behind it (MOR-069).
    - A delete with a query that MongoDB refuses (an unknown operator) looks successful: `processDeleteDirect` logs and swallows the exception (MOR-070).
-   - A hint for an index that does not exist is not rejected (PoppyDB has no query planner, like the `InMemoryDriver`), `$pull` with an operator condition on wrapped elements
-     does not match (MOR-066), and a replacement document cannot be applied (GitHub #399). These three are known deviations of the engine that PoppyDB embeds.
+   - A hint for an index that does not exist is not rejected (PoppyDB has no query planner, like the `InMemoryDriver`), and a replacement document cannot be applied (GitHub #399). These two are known deviations of the engine that PoppyDB embeds.
 3. **MongoDB 7.0, 8 and 9 give the same results** for everything the suite checks, including the cases that older versions treat differently in the code (52, 66). The suite
    asserts error codes and the effect on the data; the texts of the messages are not compared.
 4. **Authentication changes nothing** for either driver.
