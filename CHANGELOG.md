@@ -332,6 +332,9 @@ The mapper wrote every `BigDecimal` as a `double`, so precision was gone at writ
 
 ### Fixed
 
+#### InMemoryDriver: an `_id` equality uses the built-in `_id` index when it is the only index (MOR-181)
+On a collection with no second index (a very common case, e.g. a plain test or message collection), `getDataFromIndex` returned `null` for every query because the single built-in `_id` index was considered "not worth planning". Every `find`, `count`, `update`, `upsert`, `delete`, `findAndModify` and leading aggregation `$match` by `_id` therefore scanned the whole collection. A plain top-level `_id` equality (`{_id: v}` or `{_id: v, other: ...}`) now plans on the `_id` index even when it is the only plannable index; such a lookup yields at most one candidate, so the result cannot change. Everything else keeps scanning exactly as before: operator maps (`$eq`, `$in`, ranges), `$and`/`$or` forms, an embedded document or list as `_id`, `null`, and a non-empty collation (the index lookup ignores the collation). `explain` reports `IXSCAN` for the same decision. Collections with a second index are unchanged. Tests: `InMemIdIndexOnlyLookupTest` (results for all id types and shapes, no-scan assertions on 25000 documents with the driver statistics, explain, aggregation, collation).
+
 #### Direct writer: one post store call per entity, with the entity and the real `isNew` (MOR-188)
 `MorphiumWriterImpl.store(List)` called the post store listeners (`MorphiumStorageListener.postStore` and `@PostStore`) from three places, and the single `store(T)` is a list of one, so every direct store of an entity that already existed was affected:
 
