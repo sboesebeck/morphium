@@ -234,8 +234,11 @@ public class ObjectMapperImpl implements MorphiumObjectMapper {
     /**
      * MOR-173: what a member of a container (the element of a list, a set or an array, the value of a map) is stored as when it is not wrapped. Only a {@code Short} is: its
      * mapper came with 7.0, so the wrapper {@code {value: n}} that {@link #serialize(Object)} gives every other scalar-mapped type was never written by a release, and the
-     * number is what a filter on the element asks with. Every other custom-mapped type keeps its released form (MOR-125). A mapper that was registered instead of the built-in
-     * one and writes a document keeps the form with {@code class_name}.
+     * number is what a filter on the element asks with. Every other custom-mapped type keeps its released form (MOR-125).
+     * <p>
+     * The bare form belongs to the built-in {@link ShortMapper} only, as the read of it does ({@link #readByShortMapper(Class, Object)}): a mapper that was registered for
+     * {@code Short} instead writes something only it can read (a document, or a number of its own), so its members keep the wrapper or the form with {@code class_name} and
+     * the read path through that mapper.
      *
      * @return the value to store, or {@link #NOT_BARE} if the value is stored as {@link #serialize(Object)} writes it
      */
@@ -247,12 +250,12 @@ public class ObjectMapperImpl implements MorphiumObjectMapper {
 
         MorphiumTypeMapper mapper = customMappers.get(Short.class);
 
-        if (mapper == null) {
+        if (!(mapper instanceof ShortMapper)) {
             return NOT_BARE;
         }
 
         Object marshalled = mapper.marshall(value);
-        return marshalled instanceof Map ? NOT_BARE : marshalled;
+        return marshalled == null || marshalled instanceof Map ? NOT_BARE : marshalled;
     }
 
     /** Whether the blob is the Java serialization of a {@code Short}. Looks at the first class descriptor only: no class is loaded and no object is created. */
@@ -2283,11 +2286,24 @@ public class ObjectMapperImpl implements MorphiumObjectMapper {
 
     /**
      * MOR-173: a number in a container of {@code Short} is read by {@link ShortMapper}, which refuses a number that is no short (70000, 1.5) as it does for a field. The
-     * type conversion would wrap it around. A mapper that was registered instead of the built-in one is not asked: the conversion reads the number as before.
+     * type conversion would wrap it around. A mapper that was registered instead of the built-in one is not asked: the conversion reads the number as before. The number
+     * may be the element itself or what a document at that position was read as (a blob of another numeric class, an element with {@code class_name}).
      */
     private boolean readByShortMapper(Class<?> elementClass, Object value) {
         return value instanceof Number && !(value instanceof Short) && elementClass != null && Short.class.equals(ClassUtils.primitiveToWrapper(elementClass))
             && customMappers.get(Short.class) instanceof ShortMapper;
+    }
+
+    /** The number of {@link #readByShortMapper(Class, Object)} as a {@code Short}; a number that is no short is refused with the position of the element. */
+    @SuppressWarnings({"unchecked", "rawtypes"})
+    private Object readShortElement(Object number, String position) {
+        MorphiumTypeMapper mapper = customMappers.get(Short.class);
+
+        try {
+            return mapper.unmarshall(number);
+        } catch (RuntimeException e) {
+            throw new ElementReadException(position, Short.class, number, e);
+        }
     }
 
     /**
@@ -2352,7 +2368,8 @@ public class ObjectMapperImpl implements MorphiumObjectMapper {
 
                 if (d != null) {
                     // MOR-173: 6.x wrote a Short in a container as this blob. It is read as for a field (MOR-150), also while Java serialization is switched off,
-                    // and by a filter that lets only a Short through. Switched on, the blob takes the path it always took.
+                    // and by a filter that lets only a Short through. Switched on, the blob takes the path it always took. The declared type of the container
+                    // is not known here: in a List<Byte> or a List<Integer> the Short is converted like any number, where the blob was refused before (accepted).
                     if (!objectSerializationEnabled() && isShortBlob(d)) {
                         return SHORT_BLOB_READER.unmarshall(mapVal);
                     }
@@ -2437,7 +2454,8 @@ public class ObjectMapperImpl implements MorphiumObjectMapper {
                         Object um = deserialize(ecls, (Map<String, Object>) val);
 
                         if (um != null) {
-                            toFillIn.add(um);
+                            // MOR-173: a number out of a document is a Short in a container of Short, as a number at that position is
+                            toFillIn.add(readByShortMapper(elementClass, um) ? readShortElement(um, "[" + index + "]") : um);
                         }
                     } catch (ClassNotFoundException e) {
                         throw new IllegalArgumentException("Could not find class", e);
@@ -2507,7 +2525,7 @@ public class ObjectMapperImpl implements MorphiumObjectMapper {
             if ((unmarshalled instanceof String || unmarshalled instanceof Number) && elementClass != null && elementClass.isEnum()) {
                 unmarshalled = deserializeEnumValue(elementClass, unmarshalled, null);
             } else if (readByShortMapper(elementClass, unmarshalled)) {
-                unmarshalled = unmarshallScalarElement(elementClass, val, unmarshalled, "[" + index + "]");
+                unmarshalled = readShortElement(unmarshalled, "[" + index + "]");
             } else if (unmarshalled != null && elementClass != null && !elementClass.isAssignableFrom(unmarshalled.getClass())) {
                 try {
                     unmarshalled = AnnotationAndReflectionHelper.convertType(unmarshalled, "", elementClass);
@@ -2771,7 +2789,7 @@ public class ObjectMapperImpl implements MorphiumObjectMapper {
             if ((unmarshalled instanceof String || unmarshalled instanceof Number) && elementClass != null && elementClass.isEnum()) {
                 unmarshalled = deserializeEnumValue(elementClass, unmarshalled, null);
             } else if (readByShortMapper(elementClass, unmarshalled)) {
-                unmarshalled = unmarshallScalarElement(elementClass, val, unmarshalled, "['" + stringKey + "']");
+                unmarshalled = readShortElement(unmarshalled, "['" + stringKey + "']");
             } else if (unmarshalled != null && elementClass != null && !elementClass.isAssignableFrom(unmarshalled.getClass())) {
                 try {
                     unmarshalled = AnnotationAndReflectionHelper.convertType(unmarshalled, "", elementClass);
