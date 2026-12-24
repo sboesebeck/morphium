@@ -1444,6 +1444,17 @@
 </li>
       
         <li class="md-nav__item">
+  <a href="#21-the-buffered-store-of-an-existing-entity" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        21. The buffered store of an existing entity
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
   <a href="#what-does-not-change" class="md-nav__link">
     <span class="md-ellipsis">
       
@@ -2796,6 +2807,17 @@
 </li>
       
         <li class="md-nav__item">
+  <a href="#21-the-buffered-store-of-an-existing-entity" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        21. The buffered store of an existing entity
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
   <a href="#what-does-not-change" class="md-nav__link">
     <span class="md-ellipsis">
       
@@ -2983,6 +3005,12 @@ Every item names what changed, how to find the code that is affected, and what t
 <td>The InMemoryDriver stores what a wire driver reads back: a raw enum is a <code>String</code>, a <code>Set</code> a <code>List</code>, a <code>Float</code> a <code>Double</code>, an <code>ObjectId</code> a <code>MorphiumId</code>; values the wire encoder refuses are refused</td>
 <td>tests on the InMemoryDriver hand raw maps to driver commands, <code>rawQuery</code> or raw aggregation stages and assert the Java type they read back, or rely on an unencodable value being accepted</td>
 <td>expect what MongoDB stores; <code>driverSettings.inMemoryStoresEncodedForm=false</code> (deprecated, 7.x only) buys time</td>
+</tr>
+<tr>
+<td>21</td>
+<td>The buffered store of an existing entity writes what <code>store()</code> writes; before, it stored an <code>@Encrypted</code> String in plaintext, a null as <code>{}</code>, a reference as the whole document, a <code>List&lt;MorphiumId&gt;</code> as <code>{"morphium id": ...}</code> documents, and lost writes with a <code>Map</code>, a list of Strings, a <code>Date</code> or an enum</td>
+<td>an entity has <code>@WriteBuffer</code> and is stored again after it has an id, or you call <code>storeBuffered()</code></td>
+<td>look for the old forms in those collections and store the documents again</td>
 </tr>
 </tbody>
 </table>
@@ -4238,6 +4266,138 @@ aggregation.</p>
 <strong>Buying time:</strong> <code>cfg.driverSettings().setInMemoryStoresEncodedForm(false)</code> (property <code>driverSettings.inMemoryStoresEncodedForm</code>) restores the behaviour of 6.x. The switch is
 deprecated from the start, exists for the 7.x line and is removed in 8.0. Instances that share an InMemoryDriver must use the same value. Details:
 <a href="../../inmemory-driver/">InMemory Driver</a>.</p>
+<h2 id="21-the-buffered-store-of-an-existing-entity">21. The buffered store of an existing entity<a class="headerlink" href="#21-the-buffered-store-of-an-existing-entity" title="Permanent link">&para;</a></h2>
+<p>Up to 6.x the buffered writer inserted a new entity through the object mapper, but built the update of an entity that already had an id field by field, with rules of its own
+(MOR-177). In 7 it sends what the direct writer sends: <code>{$set: &lt;the serialized entity&gt;}</code> on the <code>_id</code>, with upsert. Nothing changes in the API.</p>
+<p><strong>Affected:</strong> <code>store()</code> of an entity with <code>@WriteBuffer</code> that already has an id, on a wire driver (the InMemoryDriver always used the direct writer for <code>store()</code>), and
+<code>storeBuffered()</code> on every driver. The first store of an entity without an id was an insert through the mapper and is not affected.</p>
+<p><strong>Writes that were lost.</strong> If the entity had a <code>Map</code>, a <code>List&lt;String&gt;</code>, a <code>Set&lt;Integer&gt;</code>, a list of enums, a <code>String[]</code>, an <code>int[]</code>, a <code>Date</code> or an enum that was not null, the
+update raised <code>IllegalArgumentException: Object is no entity: ...</code> inside the flush. 6.x logged it (<code>could not write</code>) and sent the update with the fields the loop had reached
+before the failing one, so such a document holds a mix: some fields of the second store, in the forms of the table below, and the rest as the insert wrote them. Which fields
+depends on the order of the fields in the class. The log of the application shows the affected writes. Store the entity again.</p>
+<p><strong>Forms the old code left in the database</strong>, and what reading them does in 7. The column "read" is pinned in <code>BufferedStoreExistingEntityTest</code>
+(<code>theOtherFormsOfTheOldCodeAreReadAsTheMigrationGuideSays</code> and the two tests next to it); the column "stored as" is what the test showed while it ran against the old writer.
+<code>AnnotationAndReflectionException</code> is a <code>MorphiumException</code>.</p>
+<table>
+<thead>
+<tr>
+<th>field</th>
+<th>stored as</th>
+<th>read</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>@Encrypted</code> String</td>
+<td>the plaintext String</td>
+<td>fails: <code>IllegalArgumentException: Illegal base64 character</code> (a String in an encrypted field is taken for Base64 of the encrypted bytes)</td>
+</tr>
+<tr>
+<td><code>@Encrypted</code> field that was null</td>
+<td><code>{}</code></td>
+<td>fails: <code>RuntimeException: Decryption not possible, value is no byte array or base64 string!</code></td>
+</tr>
+<tr>
+<td>a <code>String</code>, number or <code>Date</code> field that was null</td>
+<td><code>{}</code></td>
+<td>fails: <code>AnnotationAndReflectionException: could not set field ...</code></td>
+</tr>
+<tr>
+<td>a <code>List</code> field that was null</td>
+<td><code>{}</code></td>
+<td>fails: <code>ClassCastException</code> (<code>... cannot be cast to class java.util.List</code>)</td>
+</tr>
+<tr>
+<td>a <code>Map</code> field that was null</td>
+<td><code>{}</code></td>
+<td>an empty map, not null</td>
+</tr>
+<tr>
+<td>an <code>@Embedded</code> field that was null</td>
+<td><code>{}</code></td>
+<td>an object with default values, not null</td>
+</tr>
+<tr>
+<td><code>@IgnoreNullFromDB</code> String field that was null</td>
+<td><code>{}</code>, over the stored value</td>
+<td>fails: <code>AnnotationAndReflectionException: could not set field ...</code>; the value that was stored before is gone</td>
+</tr>
+<tr>
+<td><code>@ReadOnly</code> field</td>
+<td>the value of the entity, over the stored one</td>
+<td>read as stored (nothing in the document says that it was overwritten)</td>
+</tr>
+<tr>
+<td><code>@Reference</code></td>
+<td>the whole referenced document</td>
+<td>the field is null, without an error</td>
+</tr>
+<tr>
+<td><code>@Reference</code> list</td>
+<td>the whole referenced documents</td>
+<td>fails: <code>NullPointerException</code></td>
+</tr>
+<tr>
+<td><code>List&lt;MorphiumId&gt;</code></td>
+<td><code>[{"morphium id": "&lt;hex&gt;"}]</code></td>
+<td>the list holds maps; the first use of an element as a <code>MorphiumId</code> is a <code>ClassCastException</code></td>
+</tr>
+<tr>
+<td><code>LocalDate</code>, <code>BigDecimal</code> field</td>
+<td><code>{value: ...}</code></td>
+<td>fails: <code>RuntimeException: Deserialization failed for field ...: custom mapper could not unmarshall value</code></td>
+</tr>
+<tr>
+<td><code>List&lt;Short&gt;</code></td>
+<td><code>[{value: n}]</code></td>
+<td>read as a list of <code>Short</code>; an element query (<code>f("list").eq((short) n)</code>) does not find the document</td>
+</tr>
+<tr>
+<td><code>Instant</code> field</td>
+<td>the sub-document with an extra <code>class_name</code></td>
+<td>read as the <code>Instant</code></td>
+</tr>
+<tr>
+<td>list of <code>@Embedded</code></td>
+<td>the elements without <code>class_name</code></td>
+<td>read as the embedded objects</td>
+</tr>
+</tbody>
+</table>
+<p><strong>Find it</strong> (mongosh; use the stored field names, <code>id_list</code> for <code>idList</code>; each query was run against documents in the old form):</p>
+<div class="language-javascript highlight"><pre><span></span><code><span id="__span-7-1"><a id="__codelineno-7-1" name="__codelineno-7-1" href="#__codelineno-7-1"></a><span class="nx">db</span><span class="p">.</span><span class="nx">coll</span><span class="p">.</span><span class="nx">find</span><span class="p">({</span><span class="nx">secret</span><span class="o">:</span><span class="w"> </span><span class="p">{</span><span class="nx">$type</span><span class="o">:</span><span class="w"> </span><span class="s2">"string"</span><span class="p">}})</span><span class="w">                  </span><span class="c1">// @Encrypted in plaintext: an encrypted value is binary</span>
+</span><span id="__span-7-2"><a id="__codelineno-7-2" name="__codelineno-7-2" href="#__codelineno-7-2"></a><span class="nx">db</span><span class="p">.</span><span class="nx">coll</span><span class="p">.</span><span class="nx">find</span><span class="p">({</span><span class="nx">secret</span><span class="o">:</span><span class="w"> </span><span class="p">{</span><span class="nx">$type</span><span class="o">:</span><span class="w"> </span><span class="s2">"object"</span><span class="p">}})</span><span class="w">                  </span><span class="c1">// @Encrypted that was null</span>
+</span><span id="__span-7-3"><a id="__codelineno-7-3" name="__codelineno-7-3" href="#__codelineno-7-3"></a><span class="nx">db</span><span class="p">.</span><span class="nx">coll</span><span class="p">.</span><span class="nx">find</span><span class="p">({</span><span class="nx">name</span><span class="o">:</span><span class="w"> </span><span class="p">{</span><span class="nx">$type</span><span class="o">:</span><span class="w"> </span><span class="s2">"object"</span><span class="p">}})</span><span class="w">                    </span><span class="c1">// {} in a field that is no map and no embedded object</span>
+</span><span id="__span-7-4"><a id="__codelineno-7-4" name="__codelineno-7-4" href="#__codelineno-7-4"></a><span class="nx">db</span><span class="p">.</span><span class="nx">coll</span><span class="p">.</span><span class="nx">find</span><span class="p">({</span><span class="s2">"local_date.value"</span><span class="o">:</span><span class="w"> </span><span class="p">{</span><span class="nx">$exists</span><span class="o">:</span><span class="w"> </span><span class="kc">true</span><span class="p">}})</span><span class="w">        </span><span class="c1">// LocalDate or BigDecimal as {value: ...}</span>
+</span><span id="__span-7-5"><a id="__codelineno-7-5" name="__codelineno-7-5" href="#__codelineno-7-5"></a><span class="nx">db</span><span class="p">.</span><span class="nx">coll</span><span class="p">.</span><span class="nx">find</span><span class="p">({</span><span class="s2">"id_list.morphium id"</span><span class="o">:</span><span class="w"> </span><span class="p">{</span><span class="nx">$exists</span><span class="o">:</span><span class="w"> </span><span class="kc">true</span><span class="p">}})</span><span class="w">     </span><span class="c1">// List&lt;MorphiumId&gt; of the old code</span>
+</span><span id="__span-7-6"><a id="__codelineno-7-6" name="__codelineno-7-6" href="#__codelineno-7-6"></a><span class="nx">db</span><span class="p">.</span><span class="nx">coll</span><span class="p">.</span><span class="nx">find</span><span class="p">({</span><span class="nx">ref</span><span class="o">:</span><span class="w"> </span><span class="p">{</span><span class="nx">$type</span><span class="o">:</span><span class="w"> </span><span class="s2">"object"</span><span class="p">}})</span><span class="w">                     </span><span class="c1">// a reference stored as the whole document</span>
+</span><span id="__span-7-7"><a id="__codelineno-7-7" name="__codelineno-7-7" href="#__codelineno-7-7"></a><span class="nx">db</span><span class="p">.</span><span class="nx">coll</span><span class="p">.</span><span class="nx">find</span><span class="p">({</span><span class="s2">"ref_list._id"</span><span class="o">:</span><span class="w"> </span><span class="p">{</span><span class="nx">$exists</span><span class="o">:</span><span class="w"> </span><span class="kc">true</span><span class="p">}})</span><span class="w">            </span><span class="c1">// a reference list stored as whole documents</span>
+</span></code></pre></div>
+<p><strong>Repair.</strong> A document that can be read (the rows that do not say "fails", except <code>@ReadOnly</code> and <code>@Reference</code>) is repaired by storing the entity again with 7: the <code>$set</code>
+overwrites the old form (a <code>Map</code> or <code>@Embedded</code> field that was null is then stored empty, not as null, unless you set it to null first). A document that cannot be read has to be corrected in the database first. The statements below were run in mongosh against documents in the old form,
+and the entity was read through the mapper afterwards:</p>
+<ul>
+<li><code>{}</code> for a null, also in an <code>@IgnoreNullFromDB</code> field: <code>db.coll.updateMany({name: {}}, {$set: {name: null}})</code> per affected field, or <code>$unset</code> it. The value an
+  <code>@IgnoreNullFromDB</code> field had before is not in the document any more.</li>
+<li><code>@Encrypted</code> that was null: <code>db.coll.updateMany({secret: {}}, {$unset: {secret: ""}})</code>.</li>
+<li><code>@Encrypted</code> in plaintext: read the plaintext with the type query above, <code>db.coll.updateOne({_id: ...}, {$set: {secret: null}})</code>, read the entity, set the value and <code>store()</code>
+  it (the last three steps are part of the test). <code>Query.set</code> refuses a plaintext for an encrypted field (item 4). Treat the value as disclosed to everyone who could read the
+  collection.</li>
+<li><code>LocalDate</code>, <code>BigDecimal</code> as <code>{value: ...}</code>: <code>db.coll.updateMany({"local_date.value": {$exists: true}}, [{$set: {local_date: "$local_date.value"}}])</code>.</li>
+<li><code>List&lt;MorphiumId&gt;</code>: <code>db.coll.updateMany({"id_list.morphium id": {$exists: true}}, [{$set: {id_list: {$map: {input: "$id_list", as: "e", in: {$toObjectId: {$getField:
+  {field: "morphium id", input: "$$e"}}}}}}}])</code>, or in Java: read the entity, replace each map by <code>new MorphiumId((String) map.get("morphium id"))</code>, <code>store()</code>.</li>
+<li>a single reference stored as a document: <code>db.coll.updateMany({ref: {$type: "object"}}, [{$set: {ref: "$ref._id"}}])</code>. The read does not fail here, but the field is null, so
+  a <code>store()</code> of the entity as it was read would write null over the reference.</li>
+<li>a reference list stored as documents: <code>db.coll.updateMany({"ref_list._id": {$exists: true}}, [{$set: {ref_list: {$map: {input: "$ref_list", as: "r", in:
+  {referenced_class_name: {$literal: "com.example.Target"}, collection_name: null, lazy: false, refid: "$$r._id"}}}}}])</code> with the class name of the referenced entity. This is
+  the form <code>store()</code> wrote in the test for a list of references without <code>lazyLoading</code>; if yours differ (compare with a document that was only inserted), <code>$unset</code> the list
+  instead, read the entity, set the references and <code>store()</code> it.</li>
+<li><code>@ReadOnly</code>: <code>store()</code> never writes such a field, so storing the entity again does <strong>not</strong> restore it. Write the right value in the database:
+  <code>db.coll.updateOne({_id: ...}, {$set: {read_only: &lt;value&gt;}})</code>. The value the field had before the old code overwrote it is not in the document; it has to come from the
+  system that owns the field.</li>
+</ul>
+<p><strong>Still different from <code>store()</code> of the direct writer</strong>, as in 6.x: the buffered writer does not check or increment a <code>@Version</code> field and raises no <code>VersionMismatchException</code>, and
+its single <code>store()</code> does not set <code>@LastChange</code>, <code>@CreationTime</code> and <code>@AutoSequence</code> values. Do not combine <code>@WriteBuffer</code> with <code>@Version</code>.</p>
 <h2 id="what-does-not-change">What does not change<a class="headerlink" href="#what-does-not-change" title="Permanent link">&para;</a></h2>
 <ul>
 <li>The storage format, apart from what the update paths write for <code>java.time</code> and <code>BigDecimal</code> (items 5, 9): enums by <strong>name</strong> (ordinal only as opt-in: <code>@Enumerated(ORDINAL)</code> or <code>enum-type</code>), <code>_id</code>, <code>class_name</code>, the names of the stored fields.</li>
@@ -4263,6 +4423,7 @@ deprecated from the start, exists for the 7.x line and is removed in 8.0. Instan
 <li>Compile: every removed <code>MorphiumConfig</code> setter or getter is a compile error, the table of item 18 names the replacement.</li>
 <li>Search for <code>Pattern.LITERAL</code>, <code>Pattern.CANON_EQ</code>, <code>Pattern.UNICODE_CHARACTER_CLASS</code> and for regex options that are not lower case (item 19).</li>
 <li>Run the tests on the InMemoryDriver and correct the ones that assert the Java type of a raw value or relied on an unencodable value (item 20).</li>
+<li>For every entity with <code>@WriteBuffer</code> (and every <code>storeBuffered()</code> call): look for the old forms in its collection and store those documents again (item 21).</li>
 <li>Run the tests on the InMemoryDriver <strong>and</strong> on a real MongoDB; the first run will show the rejected writes and the queries that could not be sent, which were silent before.</li>
 </ol>
 
