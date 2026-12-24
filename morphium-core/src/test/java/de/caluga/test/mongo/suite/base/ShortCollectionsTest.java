@@ -334,8 +334,8 @@ public class ShortCollectionsTest extends MultiDriverTestBase {
                 assertEquals(Map.of("a", (short) 7), back.map);
                 assertArrayEquals(new Short[] {7}, back.boxedArr);
 
-                // pull by the element removes it, as for every wrapped type
-                byId(m, "s").pull("list", (short) 8);
+                // pull with a condition removes the wrapped element, as for every wrapped type
+                byId(m, "s").pull("list", new LinkedHashMap<>(Map.of("$gte", (short) 8)));
                 assertEquals(List.of((short) 7), read(m, "s").list);
             } finally {
                 m.getMapper().registerCustomMapperFor(Short.class, new ShortMapper());
