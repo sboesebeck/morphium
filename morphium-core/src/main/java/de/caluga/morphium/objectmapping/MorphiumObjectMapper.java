@@ -150,7 +150,7 @@ public interface MorphiumObjectMapper {
      * As {@link #marshallUpdateValue(Object)}, for a value that is ONE ELEMENT of a container ({@code $push}, {@code $addToSet}, {@code $pull}, {@code $each} members,
      * and the target of a positional path such as {@code list.$}): it has the shape {@code store()} gives the elements of a container. A custom-mapped scalar
      * is wrapped as {@code {"value": scalar}}, a map-returning mapper gets {@code class_name}, a {@code MorphiumId} becomes an {@code ObjectId}; types that
-     * the mapper writes natively ({@code String}, numbers, {@code Date}, ...) are not mapped.
+     * the mapper writes natively ({@code String}, numbers, {@code Date}, ...) are not mapped. A {@code Short} is not wrapped: it is the number, as a field is (MOR-173).
      *
      * @param value the element, may be null
      * @return the element as it can be handed to the driver
@@ -164,6 +164,7 @@ public interface MorphiumObjectMapper {
      * {@code $}-keys is a condition on the fields of embedded documents, its values are fields ({@link #marshallUpdateValue(Object)}); a map with
      * {@code $}-keys ({@code {$gte: date}}) is a condition on the elements themselves: its operands are marshalled as fields and, if the elements are stored wrapped
      * ({@code {"value": scalar}}, i.e. the operands are custom-mapped scalars), the condition is rewritten to {@code {"value": {$gte: ...}}} so that it matches.
+     * A {@code Short} is stored as the number, so a condition on it is not rewritten (MOR-173).
      */
     default Object marshallUpdatePullOperand(Object operand) {
         return marshallUpdateElement(operand);

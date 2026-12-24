@@ -1,5 +1,7 @@
 package de.caluga.test.mongo.suite.inmem;
 
+import de.caluga.morphium.annotations.Entity;
+import de.caluga.morphium.annotations.Id;
 import de.caluga.morphium.annotations.JavaSerialized;
 import de.caluga.morphium.changestream.ChangeStreamEvent;
 import de.caluga.morphium.changestream.ChangeStreamMonitor;
@@ -9,14 +11,19 @@ import de.caluga.morphium.driver.commands.UpdateMongoCommand;
 import de.caluga.morphium.driver.inmem.InMemoryDriver;
 import de.caluga.morphium.messaging.Msg;
 import de.caluga.morphium.objectmapping.JavaSerialization;
+import de.caluga.morphium.objectmapping.ShortMapper;
 import de.caluga.test.mongo.suite.base.TestUtils;
 import de.caluga.test.mongo.suite.data.UncachedObject;
 import org.junit.jupiter.api.Tag;
 import org.junit.jupiter.api.Test;
 
 import java.io.ByteArrayOutputStream;
+import java.io.DataOutputStream;
+import java.io.InvalidClassException;
 import java.io.ObjectInputStream;
 import java.io.ObjectOutputStream;
+import java.io.ObjectStreamClass;
+import java.io.ObjectStreamConstants;
 import java.io.Serializable;
 import java.time.Instant;
 import java.util.ArrayList;
@@ -116,6 +123,99 @@ public class UntrustedDocumentTest extends MorphiumInMemTestBase {
                 java.util.Collections.emptyList(), java.util.Collections.emptySet(), java.util.Collections.emptyMap())) {
             assertEquals(o, JavaSerialization.read(JavaSerialization.write(o), Set.of()), o.getClass().getName());
         }
+    }
+
+    @Entity(collectionName = "untrusted_short_owner")
+    public static class ShortOwner {
+        @Id
+        public String id;
+        public Short sh;
+        public List<Short> shorts;
+        public Map<String, Object> payload;
+    }
+
+    /** A serialization stream that is one array of the given class with the given length and no content: what the stream DECLARES is what a reader allocates. */
+    private static String arrayBlob(Class<?> arrayClass, int declaredLength) throws Exception {
+        ByteArrayOutputStream bytes = new ByteArrayOutputStream();
+        DataOutputStream out = new DataOutputStream(bytes);
+        out.writeShort(ObjectStreamConstants.STREAM_MAGIC);
+        out.writeShort(ObjectStreamConstants.STREAM_VERSION);
+        out.writeByte(ObjectStreamConstants.TC_ARRAY);
+        out.writeByte(ObjectStreamConstants.TC_CLASSDESC);
+        out.writeUTF(arrayClass.getName());
+        out.writeLong(ObjectStreamClass.lookup(arrayClass).getSerialVersionUID());
+        out.writeByte(ObjectStreamConstants.SC_SERIALIZABLE);
+        out.writeShort(0);
+        out.writeByte(ObjectStreamConstants.TC_ENDBLOCKDATA);
+        out.writeByte(ObjectStreamConstants.TC_NULL);
+        out.writeInt(declaredLength);
+        return Base64.getEncoder().encodeToString(bytes.toByteArray());
+    }
+
+    private static boolean rejectedByTheFilter(Throwable t) {
+        for (Throwable c = t; c != null; c = c.getCause() == c ? null : c.getCause()) {
+            if (c instanceof InvalidClassException && String.valueOf(c.getMessage()).contains("REJECTED")) {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    /**
+     * MOR-173: the mapper of {@code Short} reads the blob 6.x wrote, also while Java serialization is switched off and since MOR-173 in a container without a declared type.
+     * Its filter names the classes it lets through, and a class filter leaves an array of a primitive type undecided: the stream would allocate what the blob declares. The
+     * limits of the filter refuse the array before it is created.
+     */
+    @Test
+    public void aBlobThatDeclaresAHugeArrayIsRefusedWithoutAllocatingIt() throws Exception {
+        ShortMapper mapper = new ShortMapper();
+        int huge = Integer.MAX_VALUE - 8;
+
+        for (Class<?> arrayClass : List.of(int[].class, long[].class, byte[].class, Short[].class, Object[].class)) {
+            String blob = arrayBlob(arrayClass, huge);
+            // what the stream is, to be sure the test builds what it says
+            assertEquals(arrayClass.getName(), JavaSerialization.classNameOf(blob));
+
+            IllegalArgumentException direct = assertThrows(IllegalArgumentException.class, () -> mapper.unmarshall(Map.of("_b64data", blob)), arrayClass.getName());
+            assertTrue(rejectedByTheFilter(direct), arrayClass.getName() + ": refused by the filter, not by running out of the stream or of memory: " + direct.getCause());
+
+            // a Short field: the mapper is asked with whatever the document holds
+            Map<String, Object> field = new HashMap<>(Map.of("_id", "f", "sh", new HashMap<>(Map.of("_b64data", blob))));
+            RuntimeException fromField = assertThrows(RuntimeException.class, () -> morphium.getMapper().deserialize(ShortOwner.class, field), arrayClass.getName());
+            assertTrue(rejectedByTheFilter(fromField), arrayClass.getName() + ": " + fromField);
+
+            // a container: only the blob of a Short reaches the mapper of Short, this one is refused like every other blob
+            for (String position : List.of("shorts", "payload")) {
+                Object value = position.equals("shorts") ? new ArrayList<>(List.of(new HashMap<>(Map.of("_b64data", blob)))) : new HashMap<>(Map.of("k", new HashMap<>(Map.of("_b64data", blob))));
+                Map<String, Object> container = new HashMap<>(Map.of("_id", "c", position, value));
+                RuntimeException fromContainer = assertThrows(RuntimeException.class, () -> morphium.getMapper().deserialize(ShortOwner.class, container), arrayClass.getName() + " in " + position);
+                assertTrue(String.valueOf(fromContainer.getMessage()).contains("reading it is switched off") || String.valueOf(fromContainer.getCause()).contains("reading it is switched off"),
+                    arrayClass.getName() + " in " + position + ": " + fromContainer);
+            }
+        }
+
+        // an array of length 0 allocates nothing, and nothing but a Short is an answer
+        assertThrows(IllegalArgumentException.class, () -> mapper.unmarshall(Map.of("_b64data", arrayBlob(int[].class, 0))));
+    }
+
+    @Test
+    public void theBlobOfAShortPassesTheFilter() throws Exception {
+        ShortMapper mapper = new ShortMapper();
+        // what 6.3.17 wrote for Short 7, with the line break of the MIME encoder: 77 bytes
+        String written = "rO0ABXNyAA9qYXZhLmxhbmcuU2hvcnRoTTcTNGDaUgIAAVMABXZhbHVleHIAEGphdmEubGFuZy5O" + "\r\n" + "dW1iZXKGrJUdC5TgiwIAAHhwAAc=";
+        assertEquals(77, Base64.getMimeDecoder().decode(written).length);
+        assertEquals((short) 7, mapper.unmarshall(Map.of("_b64data", written)));
+
+        for (short value : new short[] {Short.MIN_VALUE, -1, 0, 1, Short.MAX_VALUE}) {
+            assertEquals(value, mapper.unmarshall(Map.of("_b64data", JavaSerialization.write(value))));
+            assertEquals(value, mapper.unmarshall(blob(value)));
+        }
+
+        // a blob of another class is no short, whatever it holds
+        assertThrows(IllegalArgumentException.class, () -> mapper.unmarshall(blob(Integer.valueOf(7))));
+        assertThrows(IllegalArgumentException.class, () -> mapper.unmarshall(blob(new ArrayList<>(List.of((short) 7)))));
+        assertThrows(IllegalArgumentException.class, () -> mapper.unmarshall(blob(new Short[] {7})));
     }
 
     @Test

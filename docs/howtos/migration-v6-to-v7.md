@@ -17,7 +17,7 @@ Come from 6.2 or older? Do [6.2 to 6.3](migration-v6_2-to-v6_3.md) first.
 | 5 | Update values are mapped like `store()` does; raw maps follow `useBsonDateForJavaTime` for `java.time` | you built `Date.from(...)` or maps by hand | pass the value, remove the workaround, set the field again in documents it wrote (setting off) |
 | 6 | JDQL: `AND` binds stronger than `OR`, `@Is`/`Restriction`/`@First` are refused | `@Query` with `OR`, Jakarta Data 1.1 types | check the queries, use `@Query` |
 | 7 | `@Version(fieldName)` is stored under that name | an entity has `@Version(fieldName = ...)` | migrate the field |
-| 8 | `short` is stored as a number, `char` is read back | an entity has such a field and documents of 6.x | store those documents again, a filter and a sort do not see the old form |
+| 8 | `short` is stored as a number (as a field and in a list, a set, an array or a map), `char` is read back | an entity has such a field or container and documents of 6.x; code reads a `Short` out of a `Map<String, Object>` | store those documents again or run `SerializedBlobs`, a filter and a sort do not see the old form; read the value of an untyped map as a `Number` |
 | 9 | Every update path writes a `BigDecimal` as a double, like `store()` (`findOneAndUpdate(Map)` of 6.3.17: Decimal128) | an entity has a `BigDecimal` field | switch on `useBsonDecimal128`, or keep exact amounts as `String` or `long`; store old documents again |
 | 10 | InMemoryDriver is as strict as mongod | unit tests run on it | fix the test data or the update |
 | 11 | The Quarkus extension needs Quarkus 4 | you build or run the Quarkus extension | move the application to Quarkus 4.0 |
@@ -133,6 +133,20 @@ A `short`/`Short` field was written as a Base64 Java-serialization blob (`{_b64d
 filter does not find it and a sort puts it behind every number (on MongoDB and, since MOR-151, on the InMemoryDriver, which raised an error for such a sort before): MongoDB compares a sub-document with a number, and a sub-document is after a number. `f("sh").eq((short) 7)` finds the new documents only.
 Store those documents again (load, `store()`), or migrate the field in the database. A field that you queried by hand as a blob has to be queried as a number. `char`/`Character` is read back.
 
+**A `Short` in a container** (MOR-173) follows the field: the element of a `List<Short>`, a `Set<Short>`, a `short[]` or a `Short[]` and the value of a `Map<String, Short>` or of a
+`Map<String, Object>` is stored as a number (an int32), by `store()` and by every update (`push`, `addToSet`, `$each`, `set` of a whole list or map, a positional target, bulk requests, the buffered
+writer). 6.x wrote each of them as the blob.
+
+- **What is read.** With a declared element type (`List<Short>`, `Map<String, Short>`, `short[]`, ...) the number and the blob of 6.x are read as a `Short`, the blob whatever
+  `objectSerializationEnabled` says (item 14). A number that is no short (70000, 1.5) is refused, as it is for a field.
+- **Without a declared type** (`Map<String, Object>`, `List<Object>`) the number is read as an **`Integer`**: BSON has no short, and nothing says that the value was one. 6.x returned a `Short` there,
+  so `(Short) map.get("k")` fails with a `ClassCastException` for a document that 7.0 wrote; read it as `((Number) map.get("k")).shortValue()`, which is right for both. The blob of 6.x is still read
+  as a `Short` in such a position, so a collection holds both until the documents are stored again.
+- **What a filter finds.** `f("list").eq((short) 7)`, `in`, a range and an aggregation `$match` find the number. They do not find the blob of 6.x, as for a field: store those documents again, or run
+  `SerializedBlobs.in(morphium, Entity.class).apply()` (item 14), which writes the number in place of every `Short` blob.
+- `pull("list", (short) 7)` removes the number; it does not remove a blob.
+- Every other type keeps the form it had in a container (a `Character` or a `LocalDate` element is still `{value: ...}`, see the [update pitfalls](update-pitfalls.md), section 9).
+
 ## 9. `BigDecimal` fields
 
 The mapper (`store()`) writes a `BigDecimal` as a **double**, in 6.x and in 7. 7.0 changes the update paths (`Query.set/push`, `findOneAndUpdate(Map)`, `Query.modify()`, the writers), of which `findOneAndUpdate(Map)` wrote a Decimal128 in 6.3.17 (through the wire encoder),
@@ -218,7 +232,7 @@ replicate `admin.system.roles`: create custom roles only after the whole replica
 
 - **`objectMappingSettings().objectSerializationEnabled` is `false`** (6.x: `true`), and it applies to reading as well. 6.x stored an object that is neither `@Entity` nor `@Embedded` and has no custom mapper as a Java
   serialization blob (`{_b64data: ...}`) and deserialized every blob it found, whatever the setting said. 7.0 throws an `IllegalArgumentException` in both directions. That includes sets inside lists and maps, which old
-  versions wrote as a blob. The blob of a `short` (item 8) is still read.
+  versions wrote as a blob. The blob of a `short` (item 8) is still read: in a field, a list or a map.
 
   **Migrate the documents** (recommended):
 

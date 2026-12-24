@@ -8,13 +8,18 @@ import java.util.Base64;
 import java.util.Map;
 
 /**
- * A {@code short} or {@code Short} field is a number in the database, like an int (MOR-084). Without this mapper it was written as a Base64 Java-serialization blob
- * ({@code {_b64data: ...}}), which cannot be compared, sorted or incremented by the database. Documents that were written that way are still read: the blob is decoded, and
- * only a {@code Short} may come out of it.
+ * A {@code short} or {@code Short} is a number in the database, like an int: as a field (MOR-084) and as a member of a list, a set, an array or a map (MOR-173). Without
+ * this mapper it was written as a Base64 Java-serialization blob ({@code {_b64data: ...}}), which cannot be compared, sorted or incremented by the database. Documents that
+ * were written that way are still read: the blob is decoded, and only a {@code Short} may come out of it.
  */
 public class ShortMapper implements MorphiumTypeMapper<Short> {
 
-    private static final ObjectInputFilter ONLY_SHORT = ObjectInputFilter.Config.createFilter("java.lang.Short;java.lang.Number;!*");
+    /**
+     * Lets a {@code Short} through and nothing else. The limits come first and reject whatever exceeds them, before an object or an array is created; the class patterns alone
+     * would leave an array of a primitive type undecided, and an undecided array is allocated with the length the stream declares. The blob of a {@code Short} has 77 bytes and
+     * reaches a depth of 2 and 2 references (the class and its superclass {@code Number}), so the depth is the smallest that reads it. Since MOR-173 the mapper also reads the blob in a container without a declared type, so any document can bring one.
+     */
+    private static final ObjectInputFilter ONLY_SHORT = ObjectInputFilter.Config.createFilter("maxarray=0;maxdepth=2;maxrefs=8;maxbytes=256;java.lang.Short;java.lang.Number;!*");
 
     @Override
     public Object marshall(Short o) {

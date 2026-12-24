@@ -586,7 +586,8 @@ public class ContainerElementLegacyFormTest extends MultiDriverTestBase {
             m.getConfig().objectMappingSettings().setObjectSerializationEnabled(true);
 
             try {
-                // a blob is neither the legacy form of a mapper nor the value wrapper: it keeps the path it had
+                // a blob is neither the legacy form of a mapper nor the value wrapper: while Java serialization is switched on it keeps the path it had.
+                // Switched off, the blob of a Short is read all the same (MOR-173, ShortCollectionsTest); the blob of a Character is refused as every other blob.
                 assertEquals(List.of('x'), rawThenRead(m, "blobChar", "chars", new ArrayList<>(List.of(Doc.of("_b64data", JavaSerialization.write('x'))))));
                 assertEquals(List.of((short) 9), rawThenRead(m, "blobShort", "shorts", new ArrayList<>(List.of(Doc.of("_b64data", JavaSerialization.write((short) 9))))));
             } finally {
