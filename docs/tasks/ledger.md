@@ -4,7 +4,7 @@ As of 2026-10-15. Generated from `docs/tasks/ledger.yaml` with `python3 scripts/
 
 Sources: [reproduction](../research/reproduction-results.md), [jakarta-data](../research/jakarta-data-1.1.md), [other-clients](../research/other-clients.md)
 
-Status: open 64, blocked 2, done 137
+Status: open 63, blocked 2, done 138
 
 ## Overview
 
@@ -19,7 +19,6 @@ Status: open 64, blocked 2, done 137
 | MOR-162 | open | 2 | verification | BsonEncoder: check the per-class cache of requireEncodable, the length of a MongoJSScript with scope, enum toString() against name() | S |  |  |
 | MOR-175 | open | 2 | clarification | Decide the remaining UNREVIEWED rows of the version differential: created >= 2, and the pushed Instant that eq does not find | S |  |  |
 | MOR-182 | open | 2 | defect | AggregationCountTest is flaky on the MongoDB replica set: the aggregation sees 489 of 1000 documents right after the insert returned | M |  |  |
-| MOR-200 | open | 2 | defect | The query cache key does not contain the collation: two queries that differ only in their collation share a cache entry | S |  |  |
 | MOR-202 | open | 2 | defect | No read-your-writes on a MongoDB replica set with the defaults: WAIT_FOR_ALL_SLAVES acknowledges without j, the entity reads with read concern majority | M |  |  |
 | MOR-203 | open | 2 | defect | Read cache: get() and asList() share a cache key, but get() caches a one-element list | S |  |  |
 | MOR-015 | blocked | 3 | implementation | Option D: opt-in INHERIT mode for @Embedded translateCamelCase | L |  | MOR-001, MOR-014 |
@@ -174,6 +173,7 @@ Status: open 64, blocked 2, done 137
 | MOR-192 | done | 2 | defect | Morphium.store(List, String, callback) hands the whole list to the writer of the first element | S |  |  |
 | MOR-196 | done | 2 | defect | InMemoryDriver: an index lookup ignores the collation, so a case-insensitive equality on an indexed String loses matches | M |  |  |
 | MOR-197 | done | 2 | defect | InMemoryDriver: what still ignores or breaks on a collation (distinct values, the mapReduce command, a typed Collation with a strength, locale simple) | M |  |  |
+| MOR-200 | done | 2 | defect | The query cache key does not contain the collation: two queries that differ only in their collation share a cache entry | S |  |  |
 | MOR-011 | done | 3 | implementation | Typed lease / try-acquire primitive | M |  | MOR-010 |
 | MOR-012 | done | 3 | implementation | Builder accepts type-safe field references | M |  | MOR-006 |
 | MOR-013 | done | 3 | implementation | findOneAndUpdate(Map) accepts a plain field map (auto $set) | S |  | MOR-002 |
@@ -3415,9 +3415,11 @@ Source: morphium-core/src/main/java/de/caluga/morphium/driver/inmem/QueryHelper.
 
 ### MOR-200 The query cache key does not contain the collation: two queries that differ only in their collation share a cache entry
 
-Status **open**, priority 2, type defect, effort S
+Status **done**, priority 2, type defect, effort S
 
 Read from the code during the review of MOR-197, not yet shown by a test. MorphiumCacheImpl.getCacheKey (about line 238) and MorphiumCacheJCacheImpl (about 294) build the key from the type, the query object, sort, projection, collection name, skip and limit. Query.getCollation() is not part of it, so on a cached entity a query with {locale: "en", strength: 2} can be answered with the result of the same query without a collation and the other way round.
+
+Evidence: The read cache key contains the collation of the query, and Query.getFindCmd() sends it, so get(), idList(), asMapList(), asMapIterable(), asIterable(), explain() and getCursor() apply it. Red first against MongoDB: 4 command rows and 9 cache rows of CacheKeyCollationTest. Mutation proof of the reviewer: without the key change 9 of 14 red, without the getFindCmd change 7 red on MongoDB and 4 on InMem. Green: own run 1035 tests per driver on InMem and MongoDB with 0 failures, the class 3 times on the replica set. Full run 12e60ef8e: InMem 498, MongoDB RS 371, MongoDB single 371, PoppyDB RS 367, PoppyDB single 367, extensions 139 of 139, 0 flaky, 0 broken.
 
 Acceptance:
 
@@ -3425,6 +3427,8 @@ Acceptance:
 - The collation is part of the cache key of both cache implementations
 
 Source: morphium-core/src/main/java/de/caluga/morphium/cache/MorphiumCacheImpl.java, morphium-core/src/main/java/de/caluga/morphium/cache/MorphiumCacheJCacheImpl.java
+
+Commits: 719c13d73, 7bfb6f4f9, 0ccf8c4aa
 
 ### MOR-201 InMemoryDriver: distinct merges sub-documents with another key order and keeps 1, 1L and 1.0 apart; the mapReduce command ignores its limit
 
@@ -3492,7 +3496,7 @@ Source: morphium-core/src/main/java/de/caluga/morphium/query/Query.java, morphiu
 
 Status **open**, priority 3, type defect, effort S
 
-Found during the spec review of MOR-200. Query.asMapList() caches its result under Map.class, not under the entity class, so a write to the entity or clearCachefor(entity) does not remove it and asMapList() keeps returning the old state.
+Found during the spec review of MOR-200. Query.asMapList() caches its result under Map.class, not under the entity class, so a write to the entity or clearCachefor(entity) does not remove it and asMapList() keeps returning the old state. Found while implementing MOR-200: a cached asMapList() without a projection does not get that far, MorphiumCacheImpl.addToCache asks every entry for its id and throws IllegalArgumentException (Object has no id defined: Doc).
 
 Acceptance:
 

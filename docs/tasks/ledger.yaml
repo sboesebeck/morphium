@@ -3540,13 +3540,18 @@ tasks:
 - id: MOR-200
   title: 'The query cache key does not contain the collation: two queries that differ only in their collation share a cache entry'
   type: defect
-  status: open
+  status: done
   priority: 2
   effort: S
   description: 'Read from the code during the review of MOR-197, not yet shown by a test. MorphiumCacheImpl.getCacheKey (about line 238) and MorphiumCacheJCacheImpl (about 294) build the key from the type, the query object, sort, projection, collection name, skip and limit. Query.getCollation() is not part of it, so on a cached entity a query with {locale: "en", strength: 2} can be answered with the result of the same query without a collation and the other way round.'
   acceptance:
   - 'A test on a @Cache entity runs the same query with and without a collation and shows the shared entry'
   - 'The collation is part of the cache key of both cache implementations'
+  evidence: 'The read cache key contains the collation of the query, and Query.getFindCmd() sends it, so get(), idList(), asMapList(), asMapIterable(), asIterable(), explain() and getCursor() apply it. Red first against MongoDB: 4 command rows and 9 cache rows of CacheKeyCollationTest. Mutation proof of the reviewer: without the key change 9 of 14 red, without the getFindCmd change 7 red on MongoDB and 4 on InMem. Green: own run 1035 tests per driver on InMem and MongoDB with 0 failures, the class 3 times on the replica set. Full run 12e60ef8e: InMem 498, MongoDB RS 371, MongoDB single 371, PoppyDB RS 367, PoppyDB single 367, extensions 139 of 139, 0 flaky, 0 broken.'
+  commits:
+  - 719c13d73
+  - 7bfb6f4f9
+  - 0ccf8c4aa
   source:
   - morphium-core/src/main/java/de/caluga/morphium/cache/MorphiumCacheImpl.java
   - morphium-core/src/main/java/de/caluga/morphium/cache/MorphiumCacheJCacheImpl.java
@@ -3617,7 +3622,7 @@ tasks:
   status: open
   priority: 3
   effort: S
-  description: 'Found during the spec review of MOR-200. Query.asMapList() caches its result under Map.class, not under the entity class, so a write to the entity or clearCachefor(entity) does not remove it and asMapList() keeps returning the old state.'
+  description: 'Found during the spec review of MOR-200. Query.asMapList() caches its result under Map.class, not under the entity class, so a write to the entity or clearCachefor(entity) does not remove it and asMapList() keeps returning the old state. Found while implementing MOR-200: a cached asMapList() without a projection does not get that far, MorphiumCacheImpl.addToCache asks every entry for its id and throws IllegalArgumentException (Object has no id defined: Doc).'
   acceptance:
   - 'A test: asMapList(), then a write to the entity, then asMapList() returns the new state'
   source:
