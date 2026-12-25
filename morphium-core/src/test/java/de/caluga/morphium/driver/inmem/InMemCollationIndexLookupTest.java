@@ -358,20 +358,21 @@ public class InMemCollationIndexLookupTest {
     // ---- what "has a collation" means --------------------------------------------------------
 
     @Test
-    void anEmptyAndASimpleCollationScanToo() throws Exception {
+    void anEmptyAndASimpleCollationCompareBinaryAndUseTheIndex() throws Exception {
         InMemoryDriver drv = indexedCollection();
 
-        // QueryHelper.getCollator returns the ROOT collator for both, so the matcher does not compare binary and the
-        // index is not asked. With its default strength the ROOT collator tells "a" from "A": one match.
-        for (Map<String, Object> collation : List.<Map<String, Object>>of(new HashMap<>(), Doc.of("locale", "simple"))) {
+        // MOR-197: an empty collation map and locale "simple" compare binary like no collation and may use the index.
+        // Verified against mongod: {s: "a"} finds only "a" and the plan is an IXSCAN.
+        for (Map<String, Object> collation : List.<Map<String, Object>>of(new HashMap<>(), Doc.of("locale", "simple"),
+                Doc.of("locale", "simple", "strength", 2))) {
             long fullScansBefore = drv.fullScans;
             long indexHitsBefore = drv.indexHits;
             assertEquals(List.of("a"), ids(drv.find(DB, COLL, Doc.of("s", "a"), null, null, collation, 0, 0)), "find {s: a} with the collation " + collation);
-            assertEquals(fullScansBefore + 1, drv.fullScans, "find with the collation " + collation + " scans");
-            assertEquals(indexHitsBefore, drv.indexHits, "find with the collation " + collation + " is no index hit");
+            assertEquals(fullScansBefore, drv.fullScans, "find with the collation " + collation + " does not scan");
+            assertEquals(indexHitsBefore + 1, drv.indexHits, "find with the collation " + collation + " uses the index");
             Map<String, Object> explain = new FindCommand(drv).setDb(DB).setColl(COLL).setFilter(Doc.of("s", "a")).setCollation(collation)
                     .explain(ExplainVerbosity.queryPlanner);
-            assertEquals("COLLSCAN", winningPlan(explain).get("stage"), "explain with the collation " + collation);
+            assertEquals("IXSCAN", winningPlan(explain).get("stage"), "explain with the collation " + collation);
         }
     }
 

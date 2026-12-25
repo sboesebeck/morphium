@@ -16,8 +16,10 @@ import org.junit.jupiter.api.Tag;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.MethodSource;
 
+import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.stream.Collectors;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -86,11 +88,6 @@ public class CollationTest extends MultiDriverTestBase {
     @MethodSource("getMorphiumInstances")
     public void queryTest(Morphium morphium) throws Exception {
         try (morphium) {
-            if (morphium.getDriver().isInMemoryBackend()) {
-                log.info("Collation does not work properly with InMemory backend - skipping");
-                return;
-            }
-
             log.info("==========================> Running with: " + morphium.getDriver().getName());
             morphium.dropCollection(UncachedObject.class);
             TestUtils.waitForConditionToBecomeTrue(1000, "collection not deleted", ()->!morphium.exists(UncachedObject.class));
@@ -152,11 +149,6 @@ public class CollationTest extends MultiDriverTestBase {
     @MethodSource("getMorphiumInstances")
     public void countTest(Morphium morphium) throws Exception {
         try (morphium) {
-            if (morphium.getDriver().isInMemoryBackend()) {
-                log.info("Collation does not work properly with InMemory backend - skipping");
-                return;
-            }
-
             log.info("==========================> Running with: " + morphium.getDriver().getName());
             morphium.dropCollection(UncachedObject.class);
             TestUtils.waitForWrites(morphium, log);
@@ -180,11 +172,6 @@ public class CollationTest extends MultiDriverTestBase {
     @MethodSource("getMorphiumInstances")
     public void updateTest(Morphium morphium) throws Exception {
         try (morphium) {
-            if (morphium.getDriver().isInMemoryBackend()) {
-                log.info("Collation does not work properly with InMemory backend - skipping");
-                return;
-            }
-
             log.info("==========================> Running with: " + morphium.getDriver().getName());
             morphium.dropCollection(UncachedObject.class);
             TestUtils.waitForWrites(morphium, log);
@@ -214,11 +201,6 @@ public class CollationTest extends MultiDriverTestBase {
     @MethodSource("getMorphiumInstances")
     public void delTest(Morphium morphium) throws Exception {
         try (morphium) {
-            if (morphium.getDriver().isInMemoryBackend()) {
-                log.info("Collation does not work properly with InMemory backend - skipping");
-                return;
-            }
-
             log.info("==========================> Running with: " + morphium.getDriver().getName());
             morphium.dropCollection(UncachedObject.class);
             TestUtils.waitForWrites(morphium, log);
@@ -240,11 +222,6 @@ public class CollationTest extends MultiDriverTestBase {
     @MethodSource("getMorphiumInstances")
     public void aggregateTest(Morphium morphium) throws Exception {
         try (morphium) {
-            if (morphium.getDriver().isInMemoryBackend()) {
-                log.info("Collation does not work properly with InMemory backend - skipping");
-                return;
-            }
-
             log.info("==========================> Running with: " + morphium.getDriver().getName());
             morphium.dropCollection(UncachedObject.class);
             TestUtils.waitForWrites(morphium, log);
@@ -269,6 +246,91 @@ public class CollationTest extends MultiDriverTestBase {
             agg.match(Expr.eq(Expr.field("str_value"), Expr.string("a")));
             List<Map> lst = agg.aggregate();
             assertTrue((lst.size() == 2), () -> String.valueOf("Count wrong " + lst.size()));
+        }
+    }
+
+
+    private static Set<String> asStringSet(List<?> values) {
+        Set<String> ret = new HashSet<>();
+        for (Object v : values) {
+            ret.add(String.valueOf(v));
+        }
+        return ret;
+    }
+
+    @ParameterizedTest
+    @MethodSource("getMorphiumInstances")
+    public void distinctWithCollationTest(Morphium morphium) throws Exception {
+        try (morphium) {
+            log.info("==========================> Running with: " + morphium.getDriver().getName());
+            morphium.dropCollection(UncachedObject.class);
+            TestUtils.waitForWrites(morphium, log);
+            morphium.store(new UncachedObject("A", 1));
+            morphium.store(new UncachedObject("a", 1));
+            morphium.store(new UncachedObject("b", 1));
+            TestUtils.waitForConditionToBecomeTrue(3000, "Objects not persisted",
+                () -> morphium.createQueryFor(UncachedObject.class).countAll() == 3);
+            Collation ci = new Collation().locale("en").strength(Collation.Strength.SECONDARY);
+
+            List<?> byQuery = morphium.createQueryFor(UncachedObject.class).setCollation(ci).distinct("strValue");
+            assertEquals(Set.of("A", "b"), asStringSet(byQuery), "Query.distinct merges under the collation");
+            assertTrue(byQuery.contains("A"), "Query.distinct keeps the first encountered value A, not a");
+
+            List<Object> byClass = morphium.distinct("str_value", UncachedObject.class, ci);
+            assertEquals(Set.of("A", "b"), asStringSet(byClass), "Morphium.distinct(key, class, collation) merges under the collation");
+            assertTrue(byClass.contains("A"), "Morphium.distinct keeps the first encountered value A, not a");
+
+            List<Object> byCollection = morphium.distinct("str_value", morphium.getMapper().getCollectionName(UncachedObject.class), ci);
+            assertEquals(Set.of("A", "b"), asStringSet(byCollection), "Morphium.distinct(key, collection, collation) merges under the collation");
+        }
+    }
+
+    @ParameterizedTest
+    @MethodSource("getMorphiumInstances")
+    public void emptyAndSimpleCollationCompareBinaryTest(Morphium morphium) throws Exception {
+        try (morphium) {
+            log.info("==========================> Running with: " + morphium.getDriver().getName());
+            morphium.dropCollection(UncachedObject.class);
+            TestUtils.waitForWrites(morphium, log);
+            morphium.store(new UncachedObject("e\u0301", 1));
+            morphium.store(new UncachedObject("\u00e9", 1));
+            morphium.store(new UncachedObject("z", 1));
+            TestUtils.waitForConditionToBecomeTrue(3000, "Objects not persisted",
+                () -> morphium.createQueryFor(UncachedObject.class).countAll() == 3);
+
+            for (Collation coll : List.of(new Collation(), new Collation().locale("simple"))) {
+                String label = coll.getLocale() == null ? "empty" : "simple";
+                var q = morphium.createQueryFor(UncachedObject.class).setCollation(coll);
+                assertEquals(1, q.f("str_value").eq("\u00e9").countAll(),
+                    label + " collation compares binary: precomposed e-acute finds only itself");
+                List<UncachedObject> found = q.f("str_value").eq("\u00e9").asList();
+                assertEquals("\u00e9", found.get(0).getStrValue(), label + " collation found the precomposed value");
+                List<String> sorted = morphium.createQueryFor(UncachedObject.class).setCollation(coll).sort("strValue").asList()
+                    .stream().map(UncachedObject::getStrValue).collect(Collectors.toList());
+                assertEquals(List.of("e\u0301", "z", "\u00e9"), sorted, label + " collation sorts binary");
+            }
+        }
+    }
+
+    @ParameterizedTest
+    @MethodSource("getMorphiumInstances")
+    public void aggregateWithEveryCollationOptionTest(Morphium morphium) throws Exception {
+        try (morphium) {
+            log.info("==========================> Running with: " + morphium.getDriver().getName());
+            morphium.dropCollection(UncachedObject.class);
+            TestUtils.waitForWrites(morphium, log);
+            morphium.store(new UncachedObject("A", 1));
+            morphium.store(new UncachedObject("a", 1));
+            morphium.store(new UncachedObject("b", 1));
+            TestUtils.waitForConditionToBecomeTrue(3000, "Objects not persisted",
+                () -> morphium.createQueryFor(UncachedObject.class).countAll() == 3);
+            Collation all = new Collation("en", false, Collation.CaseFirst.OFF, Collation.Strength.SECONDARY,
+                true, Collation.Alternate.SHIFTED, Collation.MaxVariable.SPACE, true, true);
+            Aggregator<UncachedObject, Map> agg = morphium.createAggregator(UncachedObject.class, Map.class);
+            agg.collation(all);
+            agg.match(Expr.eq(Expr.field("str_value"), Expr.string("a")));
+            List<Map> lst = agg.aggregate();
+            assertEquals(2, lst.size(), "Morphium createAggregator with every collation option set: " + lst.size());
         }
     }
 

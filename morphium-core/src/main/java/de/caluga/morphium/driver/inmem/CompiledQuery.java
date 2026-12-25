@@ -131,17 +131,16 @@ public final class CompiledQuery {
     }
 
     // ------------------------------------------------------------------
-    // Compile-time context: the collation map is resolved to two Collator variants once, because
-    // the interpreter itself is inconsistent about when it treats a non-null-but-empty collation
-    // map as "no collation" (checks collation.isEmpty()) vs. "use default ROOT collation" (does
-    // not check isEmpty()) - see EqLiteralNode below. Both are cached here rather than re-derived
-    // per node evaluation.
+    // Compile-time context: the collation map is resolved to Collator variants once. Since MOR-197
+    // QueryHelper.getCollator returns null for null, an empty map and locale "simple", both
+    // variants resolve to null for those, so the checked and unchecked interpreter branches agree:
+    // they compare binary. The two fields mirror the two guard spellings of the interpreter.
     // ------------------------------------------------------------------
     static final class Ctx {
         final Map<String, Object> collationMap;
-        /** Collator honoring the {@code collation != null && !collation.isEmpty()} interpreter check. */
+        /** Collator for the branches that check {@code collation != null && !collation.isEmpty()}. */
         final Collator collChecked;
-        /** Collator honoring only the {@code collation != null} interpreter check (no isEmpty()). */
+        /** Collator for the branches that check only {@code collation != null}; still null for an empty map. */
         final Collator collUnchecked;
 
         Ctx(Map<String, Object> collationMap) {
@@ -256,6 +255,10 @@ public final class CompiledQuery {
             }
 
             case "$expr": {
+                if (ctx.collUnchecked != null) {
+                    Collator exprCollator = ctx.collUnchecked;
+                    return doc -> QueryHelper.exprTruthy(QueryHelper.evaluateExprWithCollation(value, doc, exprCollator));
+                }
                 Expr expr = Expr.parse(value);
                 return doc -> {
                     Object result = expr.evaluate(doc);
@@ -814,6 +817,10 @@ public final class CompiledQuery {
             case "$expr": {
                 // Field-level $expr assumes the operand is ALREADY a parsed Expr instance (the
                 // interpreter casts directly, no Expr.parse call) - preserved as-is.
+                if (ctx.collUnchecked != null) {
+                    Object spec = operand instanceof Expr e ? e.toQueryObject() : operand;
+                    return doc -> QueryHelper.exprTruthy(QueryHelper.evaluateExprWithCollation(spec, doc, ctx.collUnchecked));
+                }
                 Expr e = (Expr) operand;
                 return doc -> {
                     Object ev = e.evaluate(doc);
@@ -1058,10 +1065,9 @@ public final class CompiledQuery {
             };
         }
 
-        // KNOWN-DIVERGENCE(interpreter quirk, preserved not fixed): these two non-dotted branches
-        // check `collation != null` WITHOUT the `!collation.isEmpty()` guard the other branches
-        // use, so a non-null-but-EMPTY collation map still resolves a real (ROOT-locale) Collator
-        // here while it resolves to "no collation" everywhere else in matchesFieldCondition.
+        // The non-dotted branch checks `collation != null` without the `!collation.isEmpty()` guard
+        // the other branches use, but since MOR-197 QueryHelper.getCollator returns null for an
+        // empty map, an empty collation map still compares binary here (no divergence).
         Collator collUnchecked = ctx.collUnchecked;
         Map<String, Object> collationMap = ctx.collationMap;
         // the text an id is compared with is the same for every document of the scan: built once (MOR-127: a find by _id is a scan, and since the stored _id is a
