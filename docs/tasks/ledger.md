@@ -4,7 +4,7 @@ As of 2026-10-15. Generated from `docs/tasks/ledger.yaml` with `python3 scripts/
 
 Sources: [reproduction](../research/reproduction-results.md), [jakarta-data](../research/jakarta-data-1.1.md), [other-clients](../research/other-clients.md)
 
-Status: open 57, blocked 2, done 136
+Status: open 60, blocked 2, done 136
 
 ## Overview
 
@@ -20,6 +20,7 @@ Status: open 57, blocked 2, done 136
 | MOR-175 | open | 2 | clarification | Decide the remaining UNREVIEWED rows of the version differential: created >= 2, and the pushed Instant that eq does not find | S |  |  |
 | MOR-182 | open | 2 | defect | AggregationCountTest is flaky on the MongoDB replica set: the aggregation sees 489 of 1000 documents right after the insert returned | M |  |  |
 | MOR-197 | open | 2 | defect | InMemoryDriver: what still ignores or breaks on a collation (distinct values, the mapReduce command, a typed Collation with a strength, locale simple) | M |  |  |
+| MOR-200 | open | 2 | defect | The query cache key does not contain the collation: two queries that differ only in their collation share a cache entry | S |  |  |
 | MOR-015 | blocked | 3 | implementation | Option D: opt-in INHERIT mode for @Embedded translateCamelCase | L |  | MOR-001, MOR-014 |
 | MOR-020 | blocked | 3 | implementation | Jakarta Data 1.1: @Is, constraints, @First and attribute-only Restriction | L |  | MOR-019, MOR-023 |
 | MOR-103 | open | 3 | defect | Writer path: guard the numeric operators on an @Encrypted field | S |  |  |
@@ -69,6 +70,8 @@ Status: open 57, blocked 2, done 136
 | MOR-194 | open | 3 | defect | PoppyDB: a replay batch with duplicate ids replays all 100 events per document instead of only the duplicates | M |  | MOR-181 |
 | MOR-195 | open | 3 | defect | PoppyDB flow control measures bytes only: small events reach the event cap of a replication cursor before the writers are braked | M |  | MOR-181 |
 | MOR-198 | open | 3 | implementation | InMemoryDriver: indexes know no collation - a unique index with a collation is binary, and every query with a collation scans | L |  |  |
+| MOR-199 | open | 3 | implementation | InMemoryDriver collation: $expr beyond comparisons, collator options that are not applied, locales mongod knows and Java does not | L |  |  |
+| MOR-201 | open | 3 | defect | InMemoryDriver: distinct merges sub-documents with another key order and keeps 1, 1L and 1.0 apart; the mapReduce command ignores its limit | S |  |  |
 | MOR-001 | done | 1 | analysis | Decide the serialisation approach for update operator maps (options A to E) | S |  |  |
 | MOR-002 | done | 1 | defect | Option B: marshal every operator map in Query.findOneAndUpdate | M |  | MOR-001 |
 | MOR-003 | done | 1 | defect | findOneAndUpdate with a compound filter and upsert collides on _id (code 66) | S |  |  |
@@ -3386,4 +3389,44 @@ Acceptance:
 - InMemCollationIndexLookupTest stays green
 
 Source: morphium-core/src/main/java/de/caluga/morphium/driver/inmem/IndexDefinition.java, morphium-core/src/main/java/de/caluga/morphium/driver/inmem/CollectionIndexStore.java
+
+### MOR-199 InMemoryDriver collation: $expr beyond comparisons, collator options that are not applied, locales mongod knows and Java does not
+
+Status **open**, priority 3, type implementation, effort L
+
+Left over from MOR-197, each shown by a probe against mongod 27020. (1) Inside $expr only the top-level $eq/$ne/$gt/$gte/$lt/$lte/$cmp/$and/$or/$not on String operands use the collation (QueryHelper.evaluateExprWithCollation); $cond, $switch, arrays, sub-documents and the set operators compare binary, for example {$expr: {$eq: [{$cond: [{$eq: ["$s", "a"]}, 1, 0]}, 1]}} finds 1 of 2 documents. The clean way is to pass the collator into the Expr evaluation instead of a second evaluator. (2) QueryHelper.getCollator applies locale, strength and caseFirst upper only; caseLevel, numericOrdering, alternate, maxVariable, backwards, normalization and caseFirst lower/off are ignored, and the caseFirst upper rules change equality at low strengths. (3) Locale.forLanguageTag("en_US") is the root locale, mongod accepts en_US. (4) A non-empty collation without a locale ({strength: 2}) and {locale: ""} get the ROOT collator, mongod rejects both. (5) $eq: ["$missing", null] inside $expr is true, on mongod false.
+
+Acceptance:
+
+- A parity row per point runs on both drivers
+- The collator reaches every comparison inside $expr
+- An option the driver cannot apply is refused or documented, not silently ignored
+
+Source: morphium-core/src/main/java/de/caluga/morphium/driver/inmem/QueryHelper.java, morphium-core/src/main/java/de/caluga/morphium/aggregation/Expr.java
+
+### MOR-200 The query cache key does not contain the collation: two queries that differ only in their collation share a cache entry
+
+Status **open**, priority 2, type defect, effort S
+
+Read from the code during the review of MOR-197, not yet shown by a test. MorphiumCacheImpl.getCacheKey (about line 238) and MorphiumCacheJCacheImpl (about 294) build the key from the type, the query object, sort, projection, collection name, skip and limit. Query.getCollation() is not part of it, so on a cached entity a query with {locale: "en", strength: 2} can be answered with the result of the same query without a collation and the other way round.
+
+Acceptance:
+
+- A test on a @Cache entity runs the same query with and without a collation and shows the shared entry
+- The collation is part of the cache key of both cache implementations
+
+Source: morphium-core/src/main/java/de/caluga/morphium/cache/MorphiumCacheImpl.java, morphium-core/src/main/java/de/caluga/morphium/cache/MorphiumCacheJCacheImpl.java
+
+### MOR-201 InMemoryDriver: distinct merges sub-documents with another key order and keeps 1, 1L and 1.0 apart; the mapReduce command ignores its limit
+
+Status **open**, priority 3, type defect, effort S
+
+Found during the review of MOR-197, independent of a collation. distinct keys its values by QueryHelper.contentKey: {x: "A", y: 1} and {y: 1, x: "A"} are one value (mongod: two), and 1, 1L and 1.0 are three values (mongod: one). runCommand(MapReduceCommand) does not pass cmd.getLimit() to mapReduceInternal.
+
+Acceptance:
+
+- Parity rows against mongod for both distinct cases
+- The mapReduce command applies its limit
+
+Source: morphium-core/src/main/java/de/caluga/morphium/driver/inmem/InMemoryDriver.java
 

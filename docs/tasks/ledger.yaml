@@ -3518,3 +3518,42 @@ tasks:
   source:
   - morphium-core/src/main/java/de/caluga/morphium/driver/inmem/IndexDefinition.java
   - morphium-core/src/main/java/de/caluga/morphium/driver/inmem/CollectionIndexStore.java
+- id: MOR-199
+  title: 'InMemoryDriver collation: $expr beyond comparisons, collator options that are not applied, locales mongod knows and Java does not'
+  type: implementation
+  status: open
+  priority: 3
+  effort: L
+  description: 'Left over from MOR-197, each shown by a probe against mongod 27020. (1) Inside $expr only the top-level $eq/$ne/$gt/$gte/$lt/$lte/$cmp/$and/$or/$not on String operands use the collation (QueryHelper.evaluateExprWithCollation); $cond, $switch, arrays, sub-documents and the set operators compare binary, for example {$expr: {$eq: [{$cond: [{$eq: ["$s", "a"]}, 1, 0]}, 1]}} finds 1 of 2 documents. The clean way is to pass the collator into the Expr evaluation instead of a second evaluator. (2) QueryHelper.getCollator applies locale, strength and caseFirst upper only; caseLevel, numericOrdering, alternate, maxVariable, backwards, normalization and caseFirst lower/off are ignored, and the caseFirst upper rules change equality at low strengths. (3) Locale.forLanguageTag("en_US") is the root locale, mongod accepts en_US. (4) A non-empty collation without a locale ({strength: 2}) and {locale: ""} get the ROOT collator, mongod rejects both. (5) $eq: ["$missing", null] inside $expr is true, on mongod false.'
+  acceptance:
+  - 'A parity row per point runs on both drivers'
+  - 'The collator reaches every comparison inside $expr'
+  - 'An option the driver cannot apply is refused or documented, not silently ignored'
+  source:
+  - morphium-core/src/main/java/de/caluga/morphium/driver/inmem/QueryHelper.java
+  - morphium-core/src/main/java/de/caluga/morphium/aggregation/Expr.java
+- id: MOR-200
+  title: 'The query cache key does not contain the collation: two queries that differ only in their collation share a cache entry'
+  type: defect
+  status: open
+  priority: 2
+  effort: S
+  description: 'Read from the code during the review of MOR-197, not yet shown by a test. MorphiumCacheImpl.getCacheKey (about line 238) and MorphiumCacheJCacheImpl (about 294) build the key from the type, the query object, sort, projection, collection name, skip and limit. Query.getCollation() is not part of it, so on a cached entity a query with {locale: "en", strength: 2} can be answered with the result of the same query without a collation and the other way round.'
+  acceptance:
+  - 'A test on a @Cache entity runs the same query with and without a collation and shows the shared entry'
+  - 'The collation is part of the cache key of both cache implementations'
+  source:
+  - morphium-core/src/main/java/de/caluga/morphium/cache/MorphiumCacheImpl.java
+  - morphium-core/src/main/java/de/caluga/morphium/cache/MorphiumCacheJCacheImpl.java
+- id: MOR-201
+  title: 'InMemoryDriver: distinct merges sub-documents with another key order and keeps 1, 1L and 1.0 apart; the mapReduce command ignores its limit'
+  type: defect
+  status: open
+  priority: 3
+  effort: S
+  description: 'Found during the review of MOR-197, independent of a collation. distinct keys its values by QueryHelper.contentKey: {x: "A", y: 1} and {y: 1, x: "A"} are one value (mongod: two), and 1, 1L and 1.0 are three values (mongod: one). runCommand(MapReduceCommand) does not pass cmd.getLimit() to mapReduceInternal.'
+  acceptance:
+  - 'Parity rows against mongod for both distinct cases'
+  - 'The mapReduce command applies its limit'
+  source:
+  - morphium-core/src/main/java/de/caluga/morphium/driver/inmem/InMemoryDriver.java
