@@ -690,7 +690,9 @@ db.adminCommand({dumpNow: 1})
 The command never waits for the dump to finish, and never runs two dumps at once: the periodic
 scheduler, this command and the final dump on shutdown share one guard, so a scheduled dump is
 skipped while a manual one runs (and vice versa). Use `db.adminCommand({dumpStatus: 1})` to see
-when the last dump completed (`lastDumpMs`); failures are reported in the server log.
+when the last dump completed (`lastDumpMs`) and `skippedDatabases` - databases skipped because
+their name is not a safe dump file name or whose write failed. A dump write failure raises and
+leaves `lastDumpMs` unchanged; failures are also reported in the server log.
 
 Every dump - scheduled, manual, or on shutdown - is written crash-safely: each database goes to
 `<db>.morphium.gz.tmp` first, is forced to storage, and is only then moved over the final

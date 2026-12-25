@@ -2433,7 +2433,8 @@ public class PoppyDB {
                 "dir", dumpDirectory.getAbsolutePath(),
                 "intervalMs", dumpIntervalMs,
                 "schedulerRunning", dumpScheduler != null && !dumpScheduler.isShutdown(),
-                "lastDumpMs", lastDumpTime);
+                "lastDumpMs", lastDumpTime,
+                "skippedDatabases", driver.getLastDumpSkippedDatabases());
     }
 
     /**
@@ -2452,9 +2453,12 @@ public class PoppyDB {
     private static final long SEQUENCE_RESTORE_HEADROOM = 10_000_000L;
 
     int writeDumpFiles() throws IOException {
-        int count = driver.dumpAllToDirectory(dumpDirectory);
-        persistSequenceState();
-        return count;
+        try {
+            return driver.dumpAllToDirectory(dumpDirectory);
+        } finally {
+            // Even a skipped or failed database dump must not cost the sequence state (#551).
+            persistSequenceState();
+        }
     }
 
     /**

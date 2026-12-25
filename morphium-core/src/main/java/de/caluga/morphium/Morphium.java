@@ -2,6 +2,7 @@
  */
 package de.caluga.morphium;
 
+import de.caluga.morphium.config.Secrets;
 import de.caluga.morphium.aggregation.Aggregator;
 import de.caluga.morphium.aggregation.Expr;
 import de.caluga.morphium.annotations.*;
@@ -840,8 +841,11 @@ public class Morphium extends MorphiumBase implements AutoCloseable {
             return;
         }
 
+        // the only form of the URI that goes into a message: the userinfo carries the credentials
+        String shownUrl = Secrets.redactUri(atlasUrl);
+
         if (!atlasUrl.startsWith("mongodb+srv://")) {
-            log.warn("atlasUrl '{}' is neither a mongodb:// nor a mongodb+srv:// URI - ignoring", atlasUrl);
+            log.warn("atlasUrl '{}' is neither a mongodb:// nor a mongodb+srv:// URI - ignoring", shownUrl);
             return;
         }
 
@@ -851,11 +855,12 @@ public class Morphium extends MorphiumBase implements AutoCloseable {
             URI uri = new URI(atlasUrl.replaceFirst("^mongodb\\+srv://", "https://"));
             hostname = uri.getHost();
         } catch (URISyntaxException e) {
-            throw new RuntimeException("Could not parse atlasUrl '" + atlasUrl + "': " + e.getMessage(), e);
+            // no cause: the message of a URISyntaxException repeats the whole input
+            throw new RuntimeException("Could not parse atlasUrl '" + shownUrl + "': " + e.getReason());
         }
 
         if (hostname == null || hostname.isBlank()) {
-            throw new RuntimeException("Could not extract hostname from atlasUrl '" + atlasUrl + "'");
+            throw new RuntimeException("Could not extract hostname from atlasUrl '" + shownUrl + "'");
         }
 
         // Atlas always requires TLS
@@ -865,19 +870,21 @@ public class Morphium extends MorphiumBase implements AutoCloseable {
         }
 
         String srvName = "_mongodb._tcp." + hostname;
-        log.info("Resolving Atlas SRV record '{}' (pure-Java DNS, no JNDI)", srvName);
+        // with a password that is not percent encoded, the "hostname" can be the user name
+        String shownSrvName = Secrets.MASK.equals(shownUrl) ? Secrets.MASK : srvName;
+        log.info("Resolving Atlas SRV record '{}' (pure-Java DNS, no JNDI)", shownSrvName);
 
         List<String> resolved;
         try {
             resolved = DnsSrvResolver.resolve(srvName);
         } catch (Exception e) {
             throw new RuntimeException(
-                    "Atlas SRV lookup failed for '" + srvName + "' (atlasUrl='" + atlasUrl + "'): " + e.getMessage(), e);
+                    "Atlas SRV lookup failed for '" + shownSrvName + "' (atlasUrl='" + shownUrl + "'): " + e.getMessage(), e);
         }
 
         if (resolved.isEmpty()) {
             throw new RuntimeException(
-                    "Atlas SRV lookup returned no records for '" + srvName
+                    "Atlas SRV lookup returned no records for '" + shownSrvName
                     + "' – verify atlasUrl and network/firewall settings");
         }
 
@@ -940,8 +947,12 @@ public class Morphium extends MorphiumBase implements AutoCloseable {
             rest = rest.substring(at + 1);
         }
 
+        String shownUrl = Secrets.redactUri(atlasUrl);
+        // masked as a whole, or masked although there is no userinfo: then the "hosts" can be parts of one
+        boolean hostsUnclear = Secrets.MASK.equals(shownUrl) || userInfo == null && !shownUrl.equals(atlasUrl);
+
         if (rest.isBlank()) {
-            throw new RuntimeException("Could not extract any host from atlasUrl '" + atlasUrl + "'");
+            throw new RuntimeException("Could not extract any host from atlasUrl '" + shownUrl + "'");
         }
 
         for (String hostPort : rest.split(",")) {
@@ -955,19 +966,31 @@ public class Morphium extends MorphiumBase implements AutoCloseable {
                     cfg.clusterSettings().addHostToSeed(hp.substring(0, colon),
                             Integer.parseInt(hp.substring(colon + 1)));
                 } catch (NumberFormatException e) {
+                    if (hostsUnclear) {
+                        throw new RuntimeException("Invalid port in atlasUrl - is the userinfo percent encoded?");
+                    }
+
                     throw new RuntimeException("Invalid port in atlasUrl host '" + hp + "' (atlasUrl='"
-                            + atlasUrl + "')", e);
+                            + shownUrl + "')", e);
                 }
             } else {
                 cfg.clusterSettings().addHostToSeed(hp, 27017);
             }
-            log.info("  -> connection-string host {}", hp);
+            log.info("  -> connection-string host {}", hostsUnclear ? Secrets.MASK : hp);
         }
 
         if (userInfo != null && !userInfo.isBlank()) {
             int c = userInfo.indexOf(':');
-            String user = URLDecoder.decode(c >= 0 ? userInfo.substring(0, c) : userInfo, StandardCharsets.UTF_8);
-            String pass = c >= 0 ? URLDecoder.decode(userInfo.substring(c + 1), StandardCharsets.UTF_8) : null;
+            String user;
+            String pass;
+
+            try {
+                user = URLDecoder.decode(c >= 0 ? userInfo.substring(0, c) : userInfo, StandardCharsets.UTF_8);
+                pass = c >= 0 ? URLDecoder.decode(userInfo.substring(c + 1), StandardCharsets.UTF_8) : null;
+            } catch (IllegalArgumentException e) {
+                // no cause: the message of URLDecoder quotes characters of the input
+                throw new IllegalArgumentException("Invalid percent escape in the userinfo of atlasUrl '" + shownUrl + "'");
+            }
 
             if (cfg.authSettings().getMongoLogin() == null && !user.isBlank()) {
                 cfg.authSettings().setMongoLogin(user);

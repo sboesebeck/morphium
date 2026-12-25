@@ -16,6 +16,7 @@ import java.util.Map;
 import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -207,12 +208,13 @@ public class InMemDumpAtomicWriteTest {
     public void dumpAllToDirectorySurvivesAFailedWriteOfOneDatabase(@TempDir Path tempDir) throws Exception {
         InMemoryDriver drv = driverWith("dbone", "docs", 2);
         drv.store("dbtwo", "docs", List.of(Doc.of("_id", 1, "v", "two")), null);
+        drv.setDatabase("../escape", Map.of("docs", List.of(Doc.of("_id", "x", "v", "evil"))));
 
         try {
             File dir = tempDir.toFile();
-            // the driver also carries its internal databases (admin/local/...), so only the
-            // two under test are pinned here
-            assertTrue(drv.dumpAllToDirectory(dir) >= 2, "both databases must be dumped");
+            // connect() creates local/admin/test; dbone and dbtwo are the data databases
+            assertEquals(5, drv.dumpAllToDirectory(dir),
+                    "local, admin, test, dbone and dbtwo must be dumped");
             byte[] one = Files.readAllBytes(new File(dir, "dbone.morphium.gz").toPath());
             byte[] two = Files.readAllBytes(new File(dir, "dbtwo.morphium.gz").toPath());
 
@@ -223,21 +225,25 @@ public class InMemDumpAtomicWriteTest {
             Files.createDirectory(blocked);
             Files.writeString(blocked.resolve("blocker"), "x");
 
-            assertThrows(IOException.class, () -> drv.dumpAllToDirectory(dir));
-
+            IOException thrown = assertThrows(IOException.class, () -> drv.dumpAllToDirectory(dir),
+                    "a failed write must be reported, not swallowed");
+            assertTrue(thrown.getMessage().contains("dbone"),
+                    "the exception must name the failed database: " + thrown.getMessage());
+            assertNotNull(thrown.getCause(), "the first write failure must be attached as cause");
+            assertEquals(List.of("../escape", "dbone"), drv.getLastDumpSkippedDatabases(),
+                    "both the unsafe name and the failed write must be listed");
             assertArrayEquals(one, Files.readAllBytes(new File(dir, "dbone.morphium.gz").toPath()),
                     "the database whose write failed must keep its previous dump unchanged");
-            // dbtwo is dumped after dbone in listDatabases() order or before it - either way its
-            // file must be either the old or a complete new dump, never a truncated one
             byte[] twoNow = Files.readAllBytes(new File(dir, "dbtwo.morphium.gz").toPath());
+            assertFalse(java.util.Arrays.equals(two, twoNow),
+                    "the remaining database must still have been dumped after the failure");
             InMemoryDriver restored = new InMemoryDriver();
             restored.connect();
 
             try {
                 restored.restoreFromFile(new File(dir, "dbtwo.morphium.gz"));
-                int expected = java.util.Arrays.equals(two, twoNow) ? 1 : 2;
-                assertEquals(expected, restored.find("dbtwo", "docs", Doc.of(), null, null, 0, 0).size(),
-                        "every dump file must be complete, whether it is the old or the new one");
+                assertEquals(2, restored.find("dbtwo", "docs", Doc.of(), null, null, 0, 0).size(),
+                        "the remaining database must contain the new complete dump");
             } finally {
                 restored.close();
             }

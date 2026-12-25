@@ -424,9 +424,11 @@ int window = morphium.getConfig().messagingSettings().getMessagingWindowSize();
 
 The methods of the settings objects exist since 6.0, so the code can be changed on 6.3 first and compiles on both.
 
-**Only Java calls are affected.** The keys of a properties file, of `MorphiumConfig.fromProperties(...)`, `createFromJson(...)`, `asProperties()` and `toString()` are the names
+**Only Java calls are affected.** The keys of a properties file, of `MorphiumConfig.fromProperties(...)`, `createFromJson(...)`, `asProperties()`, `toJson()` and `toString()` are the names
 of the fields of the settings objects (`maxConnections`, `max_connections`, also with a prefix), not names of setters: every key of 6.3 is read as before.
 `quarkus.morphium.*` and the `morphium.*` properties of the Spring Boot starter are unchanged as well.
+
+**`toString()` masks secrets (#552).** It shows the password as `***`, replaces the userinfo of `atlasUrl`, masks an authority that is not a clean host list as a whole and an ambiguous URI entirely; secrets in query options are not redacted. To export a configuration and read it back with `createFromJson(...)`, use `toJson()` instead of `toString()`; it contains the secrets in clear text.
 
 Three things differ from a plain "put the settings object in between":
 
