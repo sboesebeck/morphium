@@ -4,7 +4,7 @@ As of 2026-10-15. Generated from `docs/tasks/ledger.yaml` with `python3 scripts/
 
 Sources: [reproduction](../research/reproduction-results.md), [jakarta-data](../research/jakarta-data-1.1.md), [other-clients](../research/other-clients.md)
 
-Status: open 64, blocked 2, done 139
+Status: open 65, blocked 2, done 141
 
 ## Overview
 
@@ -14,13 +14,11 @@ Status: open 64, blocked 2, done 139
 | MOR-155 | open | 2 | defect | InMemoryDriver: commands that answer differently from mongod (createIndexes, distinct, $literal, aggregation $match) | M |  |  |
 | MOR-157 | open | 2 | defect | Failures that are still swallowed: aggregate with a callback, complexQueryOne, messaging reread, two mappers | M |  |  |
 | MOR-159 | open | 2 | defect | Settings: equals answers true early, encryptionSettings are not read from properties or JSON, documentation names a method that does not exist | M |  |  |
-| MOR-160 | open | 2 | defect | Mappers: a cast to Long fails for an int32, wildcard element types, an ObjectId field cannot be stored | M |  |  |
+| MOR-160 | open | 2 | defect | Mappers: a cast to Long fails for an int32 | M |  |  |
 | MOR-161 | open | 2 | implementation | InMemoryDriver: a find by _id is a collection scan, and a one-sided range with sort and limit collects the whole index tail | M |  |  |
 | MOR-162 | open | 2 | verification | BsonEncoder: check the per-class cache of requireEncodable, the length of a MongoJSScript with scope, enum toString() against name() | S |  |  |
 | MOR-175 | open | 2 | clarification | Decide the remaining UNREVIEWED rows of the version differential: created >= 2, and the pushed Instant that eq does not find | S |  |  |
 | MOR-182 | open | 2 | defect | AggregationCountTest is flaky on the MongoDB replica set: the aggregation sees 489 of 1000 documents right after the insert returned | M |  |  |
-| MOR-202 | open | 2 | defect | No read-your-writes on a MongoDB replica set with the defaults: WAIT_FOR_ALL_SLAVES acknowledges without j, the entity reads with read concern majority | M |  |  |
-| MOR-207 | open | 2 | defect | Read cache: isCached() followed by getFromCache() returns null when another thread clears the cache in between | M |  |  |
 | MOR-015 | blocked | 3 | implementation | Option D: opt-in INHERIT mode for @Embedded translateCamelCase | L |  | MOR-001, MOR-014 |
 | MOR-020 | blocked | 3 | implementation | Jakarta Data 1.1: @Is, constraints, @First and attribute-only Restriction | L |  | MOR-019, MOR-023 |
 | MOR-103 | open | 3 | defect | Writer path: guard the numeric operators on an @Encrypted field | S |  |  |
@@ -76,6 +74,9 @@ Status: open 64, blocked 2, done 139
 | MOR-205 | open | 3 | defect | Read cache: overrideDB is not part of the cache key, and Query.getFindCmd() ignores it | S |  |  |
 | MOR-206 | open | 3 | defect | Read cache: asMapList() entries live under Map.class and are never cleared by clearCachefor(entity) | S |  |  |
 | MOR-208 | open | 3 | defect | CacheHousekeeper: one cached asMapList() result aborts the whole expiry pass | S |  | MOR-206 |
+| MOR-209 | open | 3 | defect | ObjectMapperImpl: getElementClass/getKeyClass return the reflection class for a wildcard type | M |  |  |
+| MOR-210 | open | 3 | defect | An entity field of the type org.bson.types.ObjectId cannot be stored or read | M |  |  |
+| MOR-211 | open | 3 | clarification | Write concern gaps left open by MOR-202: transactions, WAIT_FOR_SLAVE, an arbiter in the seed list, mongod on the in-memory storage engine | M |  |  |
 | MOR-001 | done | 1 | analysis | Decide the serialisation approach for update operator maps (options A to E) | S |  |  |
 | MOR-002 | done | 1 | defect | Option B: marshal every operator map in Query.findOneAndUpdate | M |  | MOR-001 |
 | MOR-003 | done | 1 | defect | findOneAndUpdate with a compound filter and upsert collides on _id (code 66) | S |  |  |
@@ -175,7 +176,9 @@ Status: open 64, blocked 2, done 139
 | MOR-196 | done | 2 | defect | InMemoryDriver: an index lookup ignores the collation, so a case-insensitive equality on an indexed String loses matches | M |  |  |
 | MOR-197 | done | 2 | defect | InMemoryDriver: what still ignores or breaks on a collation (distinct values, the mapReduce command, a typed Collation with a strength, locale simple) | M |  |  |
 | MOR-200 | done | 2 | defect | The query cache key does not contain the collation: two queries that differ only in their collation share a cache entry | S |  |  |
+| MOR-202 | done | 2 | defect | No read-your-writes on a MongoDB replica set with the defaults: WAIT_FOR_ALL_SLAVES acknowledges without j, the entity reads with read concern majority | M |  |  |
 | MOR-203 | done | 2 | defect | Read cache: get() and asList() share a cache key, but get() caches a one-element list | S |  |  |
+| MOR-207 | done | 2 | defect | Read cache: isCached() followed by getFromCache() returns null when another thread clears the cache in between | M |  |  |
 | MOR-011 | done | 3 | implementation | Typed lease / try-acquire primitive | M |  | MOR-010 |
 | MOR-012 | done | 3 | implementation | Builder accepts type-safe field references | M |  | MOR-006 |
 | MOR-013 | done | 3 | implementation | findOneAndUpdate(Map) accepts a plain field map (auto $set) | S |  | MOR-002 |
@@ -2829,15 +2832,15 @@ Acceptance:
 
 Source: morphium-core/src/main/java/de/caluga/morphium/config/Settings.java
 
-### MOR-160 Mappers: a cast to Long fails for an int32, wildcard element types, an ObjectId field cannot be stored
+### MOR-160 Mappers: a cast to Long fails for an int32
 
 Status **open**, priority 2, type defect, effort M
 
-Found in MOR-132 and MOR-134. (1) The mappers of LocalDate, LocalTime, Timestamp and AtomicLong cast the stored value to Long and fail for an int32 (InstantMapper and LocalDateTimeMapper read a Number since MOR-134). (2) getElementClass/getKeyClass resolve a wildcard type wrongly. (3) An entity field of the type org.bson.types.ObjectId cannot be stored, and f().eq does not convert for it.
+Found in MOR-132 and MOR-134. (1) The mappers of LocalDate, LocalTime, Timestamp and AtomicLong cast the stored value to Long and fail for an int32 (InstantMapper and LocalDateTimeMapper read a Number since MOR-134). (2) getElementClass/getKeyClass resolve a wildcard type wrongly. (3) An entity field of the type org.bson.types.ObjectId cannot be stored, and f().eq does not convert for it. After the spec review of 2026-12-25 this task covers point (1) only, including AnnotationAndReflectionHelper.convertType, which truncates a long to int for an AtomicLong in a container; point (2) is MOR-209, point (3) is MOR-210. The spec with binding v2 corrections is written and reviewed, the implementation has not started.
 
 Acceptance:
 
-- A test per point; the mappers read every number type
+- The mappers of LocalDate, LocalTime, Timestamp, AtomicLong and AtomicInteger read every number type, with a test; a value with a fraction or out of range raises an exception instead of being truncated
 
 Source: morphium-core/src/main/java/de/caluga/morphium/ObjectMapperImpl.java
 
@@ -3447,9 +3450,11 @@ Source: morphium-core/src/main/java/de/caluga/morphium/driver/inmem/InMemoryDriv
 
 ### MOR-202 No read-your-writes on a MongoDB replica set with the defaults: WAIT_FOR_ALL_SLAVES acknowledges without j, the entity reads with read concern majority
 
-Status **open**, priority 2, type defect, effort M
+Status **done**, priority 2, type defect, effort M
 
 @WriteSafety(level = WAIT_FOR_ALL_SLAVES) sends w = number of reachable data members without j (waitForJournalCommit defaults to false). @Entity defaults to readConcernLevel majority. With writeConcernMajorityJournalDefault true (the mongod default) the majority commit point follows the journaled optime, so it moves after the w:N acknowledgement, and a secondary learns it later still. Measured on gandalf against the PSA set 127.0.0.1:27017/27018: mongosh, insertOne with {w: 2} followed by count with readConcern majority on the primary was stale in 41 of 1500 cases, with {w: 2, j: true} and with {w: "majority"} in 0 of 1500, with readConcern local in 0. Through Morphium (UncachedObject, 400 stores each followed by countAll) 3 to 17 reads were stale, from the primary as well as from the nearest member. Morphium.java already handles the one-member case (w majority there) for exactly this reason. This is why many tests wait for a condition after a store; CollationTest was flaky on mongodb_rs in the full run of wave 12 (b62e680af) for it and now repeats its read assertions. To decide: whether WAIT_FOR_ALL_SLAVES implies j when the entity reads with majority, whether the documentation states the gap, and what a secondary read can promise at all without afterClusterTime.
+
+Evidence: Decision by Stephan on 2026-12-25: WAIT_FOR_ALL_SLAVES sends j:true. It does so on a replica set with a journal that is not CosmosDB. AllSlavesImpliesJournalTest, 11 rows: before the fix 6 red on the replica set 127.0.0.1:27017,27018, with 70, 73 and 88 stale majority reads of 1000 directly after the acknowledged write; after the fix 0 stale in 5 runs. Cost measured there: 1000 rounds of store and count about 2.5 s before and about 14 s after, 2000 single stores 1.0 to 2.2 s before and about 27 s after. Code review by mutation: each of the four guard conditions has a row that goes red without it. AggregationCountTest 20 of 20 green on the replica set. The decision for reads from a secondary and the limits (majority of data members reachable, no transactions) are in docs/developer-guide.md. Full run on 10a438164: InMemory 501, MongoDB replica set 374, MongoDB single 374, PoppyDB replica set 370, PoppyDB single 370, extension modules 139 of 139, 0 flaky, 0 broken, 115 minutes. Open follow-ups in MOR-211.
 
 Acceptance:
 
@@ -3457,6 +3462,8 @@ Acceptance:
 - The decision for reads from a secondary is written down in docs/
 
 Source: morphium-core/src/main/java/de/caluga/morphium/Morphium.java, morphium-core/src/main/java/de/caluga/morphium/annotations/WriteSafety.java, morphium-core/src/main/java/de/caluga/morphium/annotations/Entity.java
+
+Commits: 882b88856, b3c6de486, 043c629a5
 
 ### MOR-203 Read cache: get() and asList() share a cache key, but get() caches a one-element list
 
@@ -3512,9 +3519,11 @@ Source: morphium-core/src/main/java/de/caluga/morphium/query/Query.java
 
 ### MOR-207 Read cache: isCached() followed by getFromCache() returns null when another thread clears the cache in between
 
-Status **open**, priority 2, type defect, effort M
+Status **done**, priority 2, type defect, effort M
 
 Found while implementing MOR-203, confirmed by the code review from the source. Query.asList(), get(), asMapList(), idList() and findOneAndDelete() call isCached(type, ck) and then getFromCache(type, ck). A clear of the type in between (a write with clearOnWrite from another thread, clearCachefor, a cache synchronizer message, the CacheHousekeeper) lets getFromCache return null: asList(), asMapList() and idList() then return null instead of a list, get() returns null as if nothing matched, findOneAndDelete() returns null without deleting. Seen once as a NullPointerException in a concurrency test against MongoDB. MorphiumCacheJCacheImpl.getFromCache reads resultCache.get(k) twice while clearCachefor is not synchronized, which can throw a NullPointerException. Not reproduced with a test of its own yet.
+
+Evidence: Every call site reads the cache once, null keys answer false or null in both cache implementations, listCollections() with a null pattern bypasses the cache. CacheLookupRaceTest, 21 rows: before the fix 12 of 14 call-site rows, 4 null-key rows and 3 cache-implementation rows red on MongoDB, the stress row red 5 of 5 runs; after the fix 21 of 21 on MongoDB (5 runs) and on the replica set (3 runs), on the InMemoryDriver 21 run with 13 skipped because the read cache is off there. Code review by mutation: every reverted part of the fix turned at least one row red. Regression on the wave 15 branch: 784 tests per driver, 0 failures. Full run on 10a438164: InMemory 501, MongoDB replica set 374, MongoDB single 374, PoppyDB replica set 370, PoppyDB single 370, extension modules 139 of 139, 0 flaky, 0 broken.
 
 Acceptance:
 
@@ -3522,6 +3531,8 @@ Acceptance:
 - Both cache implementations are covered
 
 Source: morphium-core/src/main/java/de/caluga/morphium/query/Query.java, morphium-core/src/main/java/de/caluga/morphium/cache/MorphiumCacheImpl.java, morphium-core/src/main/java/de/caluga/morphium/cache/MorphiumCacheJCacheImpl.java
+
+Commits: 099f8960e, 14af1efd2, 33ea96c0c, 5dab4268e, 043c629a5
 
 ### MOR-208 CacheHousekeeper: one cached asMapList() result aborts the whole expiry pass
 
@@ -3537,4 +3548,43 @@ Acceptance:
 Depends on: MOR-206
 
 Source: morphium-core/src/main/java/de/caluga/morphium/cache/CacheHousekeeper.java, morphium-core/src/main/java/de/caluga/morphium/query/Query.java
+
+### MOR-209 ObjectMapperImpl: getElementClass/getKeyClass return the reflection class for a wildcard type
+
+Status **open**, priority 3, type defect, effort M
+
+Split off from MOR-160 after its spec review; read from the source, not run. For a field like List<? extends Foo> both methods return the class of the WildcardType object instead of the bound. Predicted effects: raw elements without class_name stay a HashMap, type-mapped elements (LocalDate, BigDecimal) behind a wildcard come back as a Map, Set<? extends Color> is a LinkedHashSet instead of an EnumSet, Map<? extends Color, String> has String keys. A fix that resolves the upper bound is not local: (1) enum elements behind ? extends E are written as {class_name, name} today and would be written in the typed form, so the stored format changes; (2) a bound of Enum itself reaches new EnumMap(Enum.class) and EnumSet.noneOf(Enum.class), which throw; (3) getElementType (public static) hands the unresolved WildcardType to fillMap with a cast to ParameterizedType; (4) ContainerElementLegacyFormTest pins a Map for List<? extends Instant>; (5) enumOf, CascadeHelper, AnnotationAndReflectionHelper.heldClasses and migration/SerializedBlobs resolve types the same way. List<T> logs an ERROR on every serialize and read. Spec with the review findings: docs/superpowers/specs/2026-12-25-mor-160-mapper-number-types-wildcards-objectid.md (not in the repository).
+
+Acceptance:
+
+- Each predicted effect is reproduced with a test row or shown not to exist
+- The stored format for enum elements behind a wildcard is decided and the old form stays readable
+- A bound of Enum itself and an interface bound do not throw
+
+Source: morphium-core/src/main/java/de/caluga/morphium/ObjectMapperImpl.java
+
+### MOR-210 An entity field of the type org.bson.types.ObjectId cannot be stored or read
+
+Status **open**, priority 3, type defect, effort M
+
+Split off from MOR-160 after its spec review; read from the source, not run. store() of an entity with an ObjectId field, a List<ObjectId> or a Map<String, ObjectId> fails with IllegalArgumentException "Object is no entity: ObjectId". Reading a document written by another client throws in AnnotationAndReflectionHelper.convertType for a plain field and sets an @Id ObjectId to null with a log line ("cannot convert - ID IS SET TO NULL"), because the decoder and the InMemoryDriver always return a MorphiumId. The conversions in ObjectMapperImpl for an ObjectId id field are dead code, one of them casts a String to ObjectId. Queries with an ObjectId or MorphiumId value already match on both drivers. To decide first: a hex String is deliberately NOT converted for an ObjectId field (MOR-132, pinned by ConvertIdValueTest and by QueryExecutorIdStringTest in morphium-jakarta-data); supporting the field type must either keep that or change both pins. Also open: InMemoryDriver.dump() registers a type mapper for ObjectId on the mapper of the application and never removes it.
+
+Acceptance:
+
+- The hex String question is decided and written down
+- An entity with an ObjectId field, an @Id ObjectId, a List and a Map of ObjectId is stored as BSON ObjectId and read back as ObjectId on the InMemoryDriver and on MongoDB, or the type is documented as not supported and store() says so in its message
+
+Source: morphium-core/src/main/java/de/caluga/morphium/ObjectMapperImpl.java, morphium-core/src/main/java/de/caluga/morphium/AnnotationAndReflectionHelper.java
+
+### MOR-211 Write concern gaps left open by MOR-202: transactions, WAIT_FOR_SLAVE, an arbiter in the seed list, mongod on the in-memory storage engine
+
+Status **open**, priority 3, type clarification, effort M
+
+Found by the spec review and the code review of MOR-202, documented in docs/developer-guide.md, not changed. (1) Inside a transaction SingleMongoConnection strips writeConcern from every command and commitTransaction is sent without one, so no @WriteSafety level and no implied j reaches the server there. (2) WAIT_FOR_SLAVE sends w:2 without j and has the read-your-writes gap that MOR-202 closed for WAIT_FOR_ALL_SLAVES, on every set where two members are a majority of the data-bearing ones. (3) getNumReachableHosts counts every reachable host of the host list; an arbiter in the seed list is counted until the hello of the primary prunes it, and w:3 on a PSA set fails at once with code 100. (4) hasJournal() is !isPoppyDB(); a mongod on the in-memory storage engine is not detected and answers every WAIT_FOR_ALL_SLAVES write with a writeConcernError code 2 since MOR-202 (the same holds for waitForJournalCommit = true since MOR-111). (5) Morphium.createBulkRequestContext(String collection, ...) passes no write concern at all. (6) InstantMapper and LocalDateTimeMapper truncate a fractional number silently (noted in MOR-160).
+
+Acceptance:
+
+- Each point is fixed with a test or closed with the reason
+
+Source: morphium-core/src/main/java/de/caluga/morphium/Morphium.java, morphium-core/src/main/java/de/caluga/morphium/driver/wire/SingleMongoConnection.java, morphium-core/src/main/java/de/caluga/morphium/driver/MorphiumDriver.java
 
