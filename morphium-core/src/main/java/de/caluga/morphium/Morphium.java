@@ -1077,18 +1077,23 @@ public class Morphium extends MorphiumBase implements AutoCloseable {
     }
 
     public List<String> listCollections(String pattern) {
-        if (getCache().isCached(CollectionInfo.class, pattern)) {
-            var lst = getCache().getFromCache(CollectionInfo.class, pattern);
-            List<String> ret = new ArrayList<>();
+        if (pattern != null) {
+            var cachedLst = getCache().getFromCache(CollectionInfo.class, pattern);
+            if (cachedLst != null) {
+                List<String> ret = new ArrayList<>();
 
-            for (var n : lst) {
-                ret.add(n.getName());
+                for (var n : cachedLst) {
+                    ret.add(n.getName());
+                }
+
+                return ret;
             }
-
-            return ret;
         }
 
         var result = getDriver().listCollections(getConfig().connectionSettings().getDatabase(), pattern);
+        if (pattern == null) {
+            return result;
+        }
         var lst = new ArrayList<CollectionInfo>();
 
         for (var r : result) {
@@ -2216,9 +2221,10 @@ public class Morphium extends MorphiumBase implements AutoCloseable {
         boolean useCache = c != null && c.readCache() && isReadCacheEnabledForThread() && !"InMemDriver".equals(getDriver().getName());
 
         if (useCache) {
-            if (getCache().getFromIDCache(type, id) != null) {
+            T cached = getCache().getFromIDCache(type, id);
+            if (cached != null) {
                 inc(StatisticKeys.CHITS);
-                return getCache().getFromIDCache(type, id);
+                return cached;
             }
 
             inc(StatisticKeys.CMISS);

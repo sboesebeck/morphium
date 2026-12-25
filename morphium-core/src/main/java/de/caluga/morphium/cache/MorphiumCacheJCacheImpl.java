@@ -138,10 +138,14 @@ public class MorphiumCacheJCacheImpl implements MorphiumCache, CacheEntryExpired
 
     @Override
     public <T> List<T> getFromCache(Class <? extends T > type, String k) {
+        if (type == null || k == null) {
+            return null;
+        }
         Cache<Object, CacheEntry<List<T>>> resultCache = getResultCache(type);
         synchronized (this) {
-            if (resultCache.get(k) != null) {
-                return resultCache.get(k).getResult();
+            CacheEntry<List<T>> entry = resultCache.get(k);
+            if (entry != null) {
+                return entry.getResult();
             } else {
                 return null;
             }
@@ -155,8 +159,9 @@ public class MorphiumCacheJCacheImpl implements MorphiumCache, CacheEntryExpired
 
     @SuppressWarnings({"CommentedOutCode", "unchecked"})
     private <T> Cache<Object, CacheEntry<T>> getIdCache(Class <? extends T> type) {
-        if (idCaches.containsKey(type)) {
-            return (Cache<Object, CacheEntry<T>>) idCaches.get(type);
+        Cache existing = idCaches.get(type);
+        if (existing != null) {
+            return (Cache<Object, CacheEntry<T>>) existing;
         }
         Cache<Object, CacheEntry<T>> cache;
         log.info("Creating new cache for " + type.getName());
@@ -188,8 +193,9 @@ public class MorphiumCacheJCacheImpl implements MorphiumCache, CacheEntryExpired
 
     @SuppressWarnings({"CommentedOutCode", "unchecked"})
     private <T> Cache<Object, CacheEntry<List<T>>> getResultCache(Class <? extends T> type) {
-        if (resultCaches.containsKey(type)) {
-            return (Cache<Object, CacheEntry<List<T>>>) resultCaches.get(type);
+        Cache existing = resultCaches.get(type);
+        if (existing != null) {
+            return (Cache<Object, CacheEntry<List<T>>>) existing;
         }
         Cache<Object, CacheEntry<List<T>>> cache;
         log.info("Creating new cache for " + type.getName());
@@ -243,23 +249,27 @@ public class MorphiumCacheJCacheImpl implements MorphiumCache, CacheEntryExpired
     @SuppressWarnings({"unchecked", "rawtypes"})
     @Override
     public void removeEntryFromIdCache(Class cls, Object id) {
+        Cache<Object, CacheEntry<?>> idCache = (Cache) getIdCache(cls);
+        CacheEntry<?> entry = idCache.get(id);
         for (CacheListener cl : cacheListeners) {
-            if (!(cl.wouldRemoveEntryFromCache(id, (CacheEntry<?>) getIdCache(cls).get(id), false))) {
+            if (!(cl.wouldRemoveEntryFromCache(id, entry, false))) {
                 log.info("Veto from listener for ID " + id);
             }
         }
-        getIdCache(cls).remove(id);
+        idCache.remove(id);
     }
 
     @SuppressWarnings({"unchecked", "rawtypes"})
     @Override
     public void removeEntryFromCache(Class cls, Object id) {
-        Object obj = getIdCache(cls).get(id);
-        if (obj != null) {
-            getIdCache(cls).remove(id);
+        Cache<Object, CacheEntry<?>> idCache = (Cache) getIdCache(cls);
+        CacheEntry<?> idEntry = idCache.get(id);
+        if (idEntry != null) {
+            idCache.remove(id);
         }
+        Cache resultCache = getResultCache(cls);
         Set<String> toRemove = new HashSet<>();
-        for (Cache.Entry<String, CacheEntry<?>> entry : (Iterable<Cache.Entry<String, CacheEntry<?>>>) (Iterable<?>) getResultCache(cls)) {
+        for (Cache.Entry<String, CacheEntry<?>> entry : (Iterable<Cache.Entry<String, CacheEntry<?>>>) (Iterable<?>) resultCache) {
             for (Object el : (List<?>) entry.getValue().getResult()) {
                 Object lid = anHelper.getId(el);
                 for (CacheListener cl : cacheListeners) {
@@ -277,15 +287,18 @@ public class MorphiumCacheJCacheImpl implements MorphiumCache, CacheEntryExpired
             }
         }
 
-        getResultCache(cls).removeAll(toRemove);
+        resultCache.removeAll(toRemove);
 
     }
 
     @Override
     public <T> T getFromIDCache(Class <? extends T > type, Object id) {
+        if (type == null || id == null) {
+            return null;
+        }
         Cache<Object, CacheEntry<T>> c = getIdCache(type);
-        if (!c.containsKey(id)) return null;
-        return c.get(id).getResult();
+        CacheEntry<T> entry = c.get(id);
+        return entry == null ? null : entry.getResult();
     }
 
     @SuppressWarnings("unchecked")
@@ -297,6 +310,9 @@ public class MorphiumCacheJCacheImpl implements MorphiumCache, CacheEntryExpired
 
     @Override
     public boolean isCached(Class<?> type, String k) {
+        if (type == null || k == null) {
+            return false;
+        }
         return getResultCache(type).containsKey(k);
     }
 
