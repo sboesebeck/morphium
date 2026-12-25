@@ -150,6 +150,29 @@ public class DumpPathSafetyTest {
         }
     }
 
+    // review of #551: the dump is written to <db>.morphium.gz.tmp first, so a name of 240 to 243 bytes
+    // passed a check on <db>.morphium.gz and then failed every dump pass with "File name too long"
+    @Test
+    public void t2b_nameWhoseTmpFileIsTooLongIsSkippedNotFatal(@TempDir Path tmp) throws Exception {
+        Path dump = layout(tmp);
+        String fits = "y".repeat(239);
+        String tmpTooLong = "x".repeat(240);
+        InMemoryDriver drv = new InMemoryDriver();
+        drv.connect();
+        try {
+            drv.setDatabase(fits, data("fits"));
+            drv.setDatabase(tmpTooLong, data("long"));
+
+            int written = drv.dumpAllToDirectory(dump.toFile());
+
+            assertEquals(4, written, "local, admin, test and the 239 byte name must be dumped");
+            assertTrue(Files.exists(dump.resolve(fits + ".morphium.gz")), "a 239 byte name still fits");
+            assertEquals(List.of(tmpTooLong), drv.getLastDumpSkippedDatabases());
+        } finally {
+            drv.close();
+        }
+    }
+
     @Test
     public void t3_unsafeNamesCreateNoSubdirectoryAndNoFileOutside(@TempDir Path tmp) throws Exception {
         Path dump = layout(tmp);
@@ -314,12 +337,12 @@ public class DumpPathSafetyTest {
     @Test
     public void f1_pathSafetyPredicateHandlesRelativeAndEmptyBases() throws Exception {
         Method predicate = InMemoryDriver.class.getDeclaredMethod(
-                "isSafeDumpDatabaseName", File.class, String.class);
+                "isSafeDumpDatabaseName", File.class, String.class, boolean.class);
         predicate.setAccessible(true);
         for (File base : List.of(new File("."), new File("./"), new File("x/.."))) {
-            assertEquals(Boolean.TRUE, predicate.invoke(null, base, "ok"),
+            assertEquals(Boolean.TRUE, predicate.invoke(null, base, "ok", true),
                     "base '" + base + "' must not count every database as unsafe");
-            assertEquals(Boolean.FALSE, predicate.invoke(null, base, "../x"),
+            assertEquals(Boolean.FALSE, predicate.invoke(null, base, "../x", true),
                     "base '" + base + "' must still refuse traversal");
         }
     }

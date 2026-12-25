@@ -1534,7 +1534,7 @@ public class InMemoryDriver implements MorphiumDriver, MongoConnection {
      * is a plain file name inside the directory, so names such as {@code a.b}, {@code a b}, names
      * over 63 bytes and non-ASCII names stay dumpable and restorable.
      */
-    private static boolean isSafeDumpDatabaseName(File dir, String dbName) {
+    private static boolean isSafeDumpDatabaseName(File dir, String dbName, boolean forDump) {
         if (dbName == null || dbName.isEmpty() || ".".equals(dbName) || "..".equals(dbName)) {
             return false;
         }
@@ -1548,7 +1548,11 @@ public class InMemoryDriver implements MorphiumDriver, MongoConnection {
             }
         }
         String fileName = dbName + ".morphium.gz";
-        if (fileName.getBytes(StandardCharsets.UTF_8).length > 255) {
+        // Only when writing: the dump goes to <db>.morphium.gz.tmp first, and that name has to fit
+        // into one path component (255 bytes on the common file systems). A name that is too long
+        // is skipped like an unsafe one instead of failing every dump pass. A restore does not
+        // apply the limit: a dump file that exists has a name the file system accepted.
+        if (forDump && (fileName + ".tmp").getBytes(StandardCharsets.UTF_8).length > 255) {
             return false;
         }
         // toAbsolutePath() is required: normalize() of a relative ".", "./" or "x/.." is the
@@ -1590,7 +1594,7 @@ public class InMemoryDriver implements MorphiumDriver, MongoConnection {
         for (String dbName : dbs) {
             boolean safe;
             try {
-                safe = isSafeDumpDatabaseName(dir, dbName);
+                safe = isSafeDumpDatabaseName(dir, dbName, true);
             } catch (java.nio.file.InvalidPathException e) {
                 safe = false;
             }
@@ -1685,6 +1689,26 @@ public class InMemoryDriver implements MorphiumDriver, MongoConnection {
         }
     }
 
+    /** The database name inside a dump, refused when it is not a String or not a safe dump file name (#551). */
+    private static String checkedContentDb(File dir, File dumpFile, Map<String, Object> root) {
+        Object dbValue = root.get("db");
+
+        if (!(dbValue instanceof String)) {
+            throw new RuntimeException("Refusing to restore dump file '" + dumpFile.getName()
+                + "': database name in its content is not a string but "
+                + (dbValue == null ? "null" : dbValue.getClass().getSimpleName()));
+        }
+
+        String contentDb = (String) dbValue;
+
+        if (!isSafeDumpDatabaseName(dir, contentDb, false)) {
+            throw new RuntimeException("Refusing to restore dump file '" + dumpFile.getName()
+                + "': database name '" + contentDb + "' is not a safe dump file name");
+        }
+
+        return contentDb;
+    }
+
     /**
      * Restore all databases from a directory.
      * <p>
@@ -1731,83 +1755,90 @@ public class InMemoryDriver implements MorphiumDriver, MongoConnection {
         Arrays.sort(dumpFiles, Comparator.comparing(File::getName));
         List<String> failed = new ArrayList<>();
         List<String> failedIndexes = new ArrayList<>();
-        Map<String, File> winnerByDb = new LinkedHashMap<>();
-        Map<String, List<File>> losersByDb = new HashMap<>();
+        Set<String> fileNames = new HashSet<>();
 
-        // First pass: validate each dump and pick one file per content database. Among files with
-        // the same content db, the one named exactly <db>.morphium.gz wins regardless of order;
-        // otherwise the last one in sorted listing order wins (#551 review F3). The losers are
-        // logged at WARN and ignored - a stray copy must not make the restore look partial.
+        for (File f : dumpFiles) {
+            fileNames.add(f.getName());
+        }
+
+        // Which file a database was restored from. Among files with the same content db, the one
+        // named exactly <db>.morphium.gz wins regardless of order; without one, the last in sorted
+        // order wins, as before (#551 review F3). A losing copy is logged at WARN and is not a
+        // failed file - a stray copy must not make the restore look partial.
+        // Every file is parsed once: a file that is not the exact one is only set aside (as a File,
+        // not as parsed content) when the exact file exists, and is read again only if that exact
+        // file turned out to be unusable.
+        Map<String, File> restoredFrom = new LinkedHashMap<>();
+        Map<String, List<File>> deferredByDb = new LinkedHashMap<>();
+
         for (File dumpFile : dumpFiles) {
             try {
                 Map<String, Object> root = parseDumpRoot(new FileInputStream(dumpFile),
                                                     () -> new FileInputStream(dumpFile));
-                Object dbValue = root.get("db");
-                if (!(dbValue instanceof String)) {
-                    throw new RuntimeException("Refusing to restore dump file '" + dumpFile.getName()
-                        + "': database name in its content is not a string but "
-                        + (dbValue == null ? "null" : dbValue.getClass().getSimpleName()));
-                }
-                String contentDb = (String) dbValue;
-                if (!isSafeDumpDatabaseName(dir, contentDb)) {
-                    throw new RuntimeException("Refusing to restore dump file '" + dumpFile.getName()
-                        + "': database name '" + contentDb + "' is not a safe dump file name");
-                }
-                String expectedDb = dumpFile.getName().substring(0,
-                    dumpFile.getName().length() - ".morphium.gz".length());
-                if (!expectedDb.equals(contentDb)) {
+                String contentDb = checkedContentDb(dir, dumpFile, root);
+                String exactName = contentDb + ".morphium.gz";
+
+                if (!dumpFile.getName().equals(exactName)) {
                     log.warn("Dump file name '{}' does not match the database name '{}' in its "
                               + "content - restoring as '{}'", dumpFile.getName(), contentDb, contentDb);
-                }
-                File currentWinner = winnerByDb.get(contentDb);
-                if (currentWinner == null) {
-                    winnerByDb.put(contentDb, dumpFile);
-                } else {
-                    String exactName = contentDb + ".morphium.gz";
-                    boolean currentIsExact = currentWinner.getName().equals(exactName);
-                    boolean newIsExact = dumpFile.getName().equals(exactName);
-                    if (newIsExact && !currentIsExact) {
-                        winnerByDb.put(contentDb, dumpFile);
-                        losersByDb.computeIfAbsent(contentDb, k -> new ArrayList<>()).add(currentWinner);
-                    } else if (currentIsExact && !newIsExact) {
-                        losersByDb.computeIfAbsent(contentDb, k -> new ArrayList<>()).add(dumpFile);
-                    } else {
-                        // neither has the exact name: the last one in sorted order wins
-                        winnerByDb.put(contentDb, dumpFile);
-                        losersByDb.computeIfAbsent(contentDb, k -> new ArrayList<>()).add(currentWinner);
+
+                    if (fileNames.contains(exactName)) {
+                        deferredByDb.computeIfAbsent(contentDb, k -> new ArrayList<>()).add(dumpFile);
+                        continue;
                     }
                 }
-            } catch (Exception e) {
-                failed.add(dumpFile.getName());
-                log.error("Failed to restore dump file {} - skipping it and continuing with the remaining dumps",
-                        dumpFile.getAbsolutePath(), e);
-            }
-        }
 
-        for (Map.Entry<String, List<File>> entry : losersByDb.entrySet()) {
-            File winner = winnerByDb.get(entry.getKey());
-            for (File loser : entry.getValue()) {
-                log.warn("Ignoring duplicate dump file '{}' for database '{}': restoring from '{}' instead",
-                        loser.getName(), entry.getKey(), winner.getName());
-            }
-        }
-
-        int restored = 0;
-        List<File> winners = new ArrayList<>(winnerByDb.values());
-        winners.sort(Comparator.comparing(File::getName));
-        for (File dumpFile : winners) {
-            log.info("Restoring from {}", dumpFile.getAbsolutePath());
-            try {
-                Map<String, Object> root = parseDumpRoot(new FileInputStream(dumpFile),
-                                                    () -> new FileInputStream(dumpFile));
+                log.info("Restoring from {}", dumpFile.getAbsolutePath());
                 failedIndexes.addAll(restoreRoot(root));
-                restored++;
+                File before = restoredFrom.put(contentDb, dumpFile);
+
+                if (before != null) {
+                    log.warn("Ignoring duplicate dump file '{}' for database '{}': restoring from '{}' instead",
+                            before.getName(), contentDb, dumpFile.getName());
+                }
             } catch (Exception e) {
                 failed.add(dumpFile.getName());
                 log.error("Failed to restore dump file {} - skipping it and continuing with the remaining dumps",
                         dumpFile.getAbsolutePath(), e);
             }
         }
+
+        for (Map.Entry<String, List<File>> entry : deferredByDb.entrySet()) {
+            String contentDb = entry.getKey();
+
+            for (File dumpFile : entry.getValue()) {
+                File winner = restoredFrom.get(contentDb);
+
+                if (winner != null && winner.getName().equals(contentDb + ".morphium.gz")) {
+                    log.warn("Ignoring duplicate dump file '{}' for database '{}': restoring from '{}' instead",
+                            dumpFile.getName(), contentDb, winner.getName());
+                    continue;
+                }
+
+                // the exact file exists but could not be used (it is in the failed list, or it holds
+                // another database): fall back to the copies, the last one in sorted order wins
+                try {
+                    log.info("Restoring from {}", dumpFile.getAbsolutePath());
+                    Map<String, Object> root = parseDumpRoot(new FileInputStream(dumpFile),
+                                                        () -> new FileInputStream(dumpFile));
+                    checkedContentDb(dir, dumpFile, root);
+                    failedIndexes.addAll(restoreRoot(root));
+                    File before = restoredFrom.put(contentDb, dumpFile);
+
+                    if (before != null) {
+                        log.warn("Ignoring duplicate dump file '{}' for database '{}': restoring from '{}' instead",
+                                before.getName(), contentDb, dumpFile.getName());
+                    }
+                } catch (Exception e) {
+                    failed.add(dumpFile.getName());
+                    log.error("Failed to restore dump file {} - skipping it and continuing with the remaining dumps",
+                            dumpFile.getAbsolutePath(), e);
+                }
+            }
+        }
+
+        Collections.sort(failed);
+        int restored = restoredFrom.size();
         int total = restored + failed.size();
 
         if (failed.isEmpty()) {
