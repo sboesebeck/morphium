@@ -3415,13 +3415,16 @@ tasks:
 - id: MOR-192
   title: 'Morphium.store(List, String, callback) hands the whole list to the writer of the first element'
   type: defect
-  status: open
+  status: done
   priority: 2
   effort: S
   description: 'Read from the code during MOR-190, not yet shown by a test. Morphium.store(List<T>, String, AsyncOperationCallback<T>) takes the writer of the class of the first element and gives it the whole list. A statically typed List with a callback of its element type binds to this overload and not to saveList(List, String, callback), which groups by class. A list that mixes a class with @WriteBuffer and one without is then written entirely by the writer of the first class, so buffered entities can be written directly or direct ones queued, and a @Version class behind a buffered first element depends on the hand-over of MOR-184 alone.'
   acceptance:
   - 'A test stores a list of a buffered and a direct class through this overload, in both orders, and shows which writer each entity reaches'
   - 'The overload groups by class as saveList does, or delegates to it'
+  evidence: 'StoreListOverloadWriterRoutingTest (9 rows): before the fix 5 failures on MongoDB 27020 (routing rows) and 1 on InMem, after 0 on both; the routing rows run only against MongoDB because the InMemoryDriver uses the direct writer for every class. store(List, String, callback) delegates to saveList. Full run on 577517fbe: InMem 496, MongoDB RS 370, MongoDB single 370, PoppyDB RS 366, PoppyDB single 366, extensions 139/139, 0 flaky, 0 broken.'
+  commits:
+  - e2041811f
   source:
   - morphium-core/src/main/java/de/caluga/morphium/Morphium.java
 - id: MOR-193
@@ -3470,7 +3473,7 @@ tasks:
 - id: MOR-196
   title: 'InMemoryDriver: an index lookup ignores the collation, so a case-insensitive equality on an indexed String loses matches'
   type: defect
-  status: open
+  status: done
   priority: 2
   effort: M
   description: 'Shown by a test during MOR-181 (not committed). selectIndexCandidates and getDataFromIndex plan a query without looking at the collation; the collation is only applied by the matcher afterwards, which cannot bring back documents the index prefilter left out. On a collection with a second plannable index, {s: "a"} with the collation {locale: "en", strength: 2} over the stored values "a" and "A" returns one document instead of two, and so does {_id: "a"} over the ids "a" and "A". The _id-only lookup of MOR-181 bypasses the index for any collation, so collections with only the _id index are not affected. PoppyDB runs the same code. mongod uses an index for such a query only when the index has the same collation.'
@@ -3478,6 +3481,10 @@ tasks:
   - 'A test shows the wrong result for an equality, an $in and a range on an indexed String field and on _id with a case-insensitive collation, on a collection with a second index'
   - 'A query with a collation gets the result of the scan; whether an index with a matching collation is used is decided and documented'
   - 'find, count, update, delete, findAndModify and the leading $match of an aggregation have a row each'
+  evidence: 'InMemCollationIndexLookupTest (25 rows): before the fix 18 of 21 and then 3 of the 4 added rows red, after 0 failures; expected results checked with mongosh against mongod 27020; CollationTest.collationOnAnIndexedFieldTest runs on both drivers. planQuery returns the scan for every query with a collation; the collation now also reaches the aggregate command, findAndModify remove, findAndOneAndDelete, explain executionStats and the filter of distinct; pinned _id reads and writes of findAndModify are binary. Decision: no index is used for a query with a collation, also not one with the same collation (MOR-198). Remaining gaps in MOR-197. Full run on 577517fbe: InMem 496, MongoDB RS 370, MongoDB single 370, PoppyDB RS 366, PoppyDB single 366, extensions 139/139, 0 flaky, 0 broken.'
+  commits:
+  - 6a91818d7
+  - 7e52137df
   source:
   - morphium-core/src/main/java/de/caluga/morphium/driver/inmem/InMemoryDriver.java
   - morphium-core/src/main/java/de/caluga/morphium/driver/inmem/IndexPlanner.java

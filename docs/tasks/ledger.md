@@ -4,7 +4,7 @@ As of 2026-10-15. Generated from `docs/tasks/ledger.yaml` with `python3 scripts/
 
 Sources: [reproduction](../research/reproduction-results.md), [jakarta-data](../research/jakarta-data-1.1.md), [other-clients](../research/other-clients.md)
 
-Status: open 59, blocked 2, done 134
+Status: open 57, blocked 2, done 136
 
 ## Overview
 
@@ -19,8 +19,6 @@ Status: open 59, blocked 2, done 134
 | MOR-162 | open | 2 | verification | BsonEncoder: check the per-class cache of requireEncodable, the length of a MongoJSScript with scope, enum toString() against name() | S |  |  |
 | MOR-175 | open | 2 | clarification | Decide the remaining UNREVIEWED rows of the version differential: created >= 2, and the pushed Instant that eq does not find | S |  |  |
 | MOR-182 | open | 2 | defect | AggregationCountTest is flaky on the MongoDB replica set: the aggregation sees 489 of 1000 documents right after the insert returned | M |  |  |
-| MOR-192 | open | 2 | defect | Morphium.store(List, String, callback) hands the whole list to the writer of the first element | S |  |  |
-| MOR-196 | open | 2 | defect | InMemoryDriver: an index lookup ignores the collation, so a case-insensitive equality on an indexed String loses matches | M |  |  |
 | MOR-197 | open | 2 | defect | InMemoryDriver: what still ignores or breaks on a collation (distinct values, the mapReduce command, a typed Collation with a strength, locale simple) | M |  |  |
 | MOR-015 | blocked | 3 | implementation | Option D: opt-in INHERIT mode for @Embedded translateCamelCase | L |  | MOR-001, MOR-014 |
 | MOR-020 | blocked | 3 | implementation | Jakarta Data 1.1: @Is, constraints, @First and attribute-only Restriction | L |  | MOR-019, MOR-023 |
@@ -166,6 +164,8 @@ Status: open 59, blocked 2, done 134
 | MOR-185 | done | 2 | defect | Buffered writer: isNew is decided on the default collection, and store(List) collapses equal entities | S |  |  |
 | MOR-188 | done | 2 | defect | Direct writer: store(List) calls the post store listeners with isNew true for every entity and twice for updated ones | M |  |  |
 | MOR-190 | done | 2 | defect | Morphium.saveList with a collection and no callback seems to log and swallow the exception of the writer | S |  |  |
+| MOR-192 | done | 2 | defect | Morphium.store(List, String, callback) hands the whole list to the writer of the first element | S |  |  |
+| MOR-196 | done | 2 | defect | InMemoryDriver: an index lookup ignores the collation, so a case-insensitive equality on an indexed String loses matches | M |  |  |
 | MOR-011 | done | 3 | implementation | Typed lease / try-acquire primitive | M |  | MOR-010 |
 | MOR-012 | done | 3 | implementation | Builder accepts type-safe field references | M |  | MOR-006 |
 | MOR-013 | done | 3 | implementation | findOneAndUpdate(Map) accepts a plain field map (auto $set) | S |  | MOR-002 |
@@ -3281,9 +3281,11 @@ Source: morphium-core/src/test/java/de/caluga/test/morphium/AutoSequenceAnnotati
 
 ### MOR-192 Morphium.store(List, String, callback) hands the whole list to the writer of the first element
 
-Status **open**, priority 2, type defect, effort S
+Status **done**, priority 2, type defect, effort S
 
 Read from the code during MOR-190, not yet shown by a test. Morphium.store(List<T>, String, AsyncOperationCallback<T>) takes the writer of the class of the first element and gives it the whole list. A statically typed List with a callback of its element type binds to this overload and not to saveList(List, String, callback), which groups by class. A list that mixes a class with @WriteBuffer and one without is then written entirely by the writer of the first class, so buffered entities can be written directly or direct ones queued, and a @Version class behind a buffered first element depends on the hand-over of MOR-184 alone.
+
+Evidence: StoreListOverloadWriterRoutingTest (9 rows): before the fix 5 failures on MongoDB 27020 (routing rows) and 1 on InMem, after 0 on both; the routing rows run only against MongoDB because the InMemoryDriver uses the direct writer for every class. store(List, String, callback) delegates to saveList. Full run on 577517fbe: InMem 496, MongoDB RS 370, MongoDB single 370, PoppyDB RS 366, PoppyDB single 366, extensions 139/139, 0 flaky, 0 broken.
 
 Acceptance:
 
@@ -3291,6 +3293,8 @@ Acceptance:
 - The overload groups by class as saveList does, or delegates to it
 
 Source: morphium-core/src/main/java/de/caluga/morphium/Morphium.java
+
+Commits: e2041811f
 
 ### MOR-193 Direct insert(List) reports isNew false for a preset id and calls onOperationSucceeded once per class
 
@@ -3338,9 +3342,11 @@ Source: poppydb/src/main/java/de/caluga/poppydb/netty/ReplicationFlowControl.jav
 
 ### MOR-196 InMemoryDriver: an index lookup ignores the collation, so a case-insensitive equality on an indexed String loses matches
 
-Status **open**, priority 2, type defect, effort M
+Status **done**, priority 2, type defect, effort M
 
 Shown by a test during MOR-181 (not committed). selectIndexCandidates and getDataFromIndex plan a query without looking at the collation; the collation is only applied by the matcher afterwards, which cannot bring back documents the index prefilter left out. On a collection with a second plannable index, {s: "a"} with the collation {locale: "en", strength: 2} over the stored values "a" and "A" returns one document instead of two, and so does {_id: "a"} over the ids "a" and "A". The _id-only lookup of MOR-181 bypasses the index for any collation, so collections with only the _id index are not affected. PoppyDB runs the same code. mongod uses an index for such a query only when the index has the same collation.
+
+Evidence: InMemCollationIndexLookupTest (25 rows): before the fix 18 of 21 and then 3 of the 4 added rows red, after 0 failures; expected results checked with mongosh against mongod 27020; CollationTest.collationOnAnIndexedFieldTest runs on both drivers. planQuery returns the scan for every query with a collation; the collation now also reaches the aggregate command, findAndModify remove, findAndOneAndDelete, explain executionStats and the filter of distinct; pinned _id reads and writes of findAndModify are binary. Decision: no index is used for a query with a collation, also not one with the same collation (MOR-198). Remaining gaps in MOR-197. Full run on 577517fbe: InMem 496, MongoDB RS 370, MongoDB single 370, PoppyDB RS 366, PoppyDB single 366, extensions 139/139, 0 flaky, 0 broken.
 
 Acceptance:
 
@@ -3349,6 +3355,8 @@ Acceptance:
 - find, count, update, delete, findAndModify and the leading $match of an aggregation have a row each
 
 Source: morphium-core/src/main/java/de/caluga/morphium/driver/inmem/InMemoryDriver.java, morphium-core/src/main/java/de/caluga/morphium/driver/inmem/IndexPlanner.java
+
+Commits: 6a91818d7, 7e52137df
 
 ### MOR-197 InMemoryDriver: what still ignores or breaks on a collation (distinct values, the mapReduce command, a typed Collation with a strength, locale simple)
 
