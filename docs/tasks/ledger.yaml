@@ -3557,3 +3557,63 @@ tasks:
   - 'The mapReduce command applies its limit'
   source:
   - morphium-core/src/main/java/de/caluga/morphium/driver/inmem/InMemoryDriver.java
+- id: MOR-202
+  title: 'No read-your-writes on a MongoDB replica set with the defaults: WAIT_FOR_ALL_SLAVES acknowledges without j, the entity reads with read concern majority'
+  type: defect
+  status: open
+  priority: 2
+  effort: M
+  description: '@WriteSafety(level = WAIT_FOR_ALL_SLAVES) sends w = number of reachable data members without j (waitForJournalCommit defaults to false). @Entity defaults to readConcernLevel majority. With writeConcernMajorityJournalDefault true (the mongod default) the majority commit point follows the journaled optime, so it moves after the w:N acknowledgement, and a secondary learns it later still. Measured on gandalf against the PSA set 127.0.0.1:27017/27018: mongosh, insertOne with {w: 2} followed by count with readConcern majority on the primary was stale in 41 of 1500 cases, with {w: 2, j: true} and with {w: "majority"} in 0 of 1500, with readConcern local in 0. Through Morphium (UncachedObject, 400 stores each followed by countAll) 3 to 17 reads were stale, from the primary as well as from the nearest member. Morphium.java already handles the one-member case (w majority there) for exactly this reason. This is why many tests wait for a condition after a store; CollationTest was flaky on mongodb_rs in the full run of wave 12 (b62e680af) for it and now repeats its read assertions. To decide: whether WAIT_FOR_ALL_SLAVES implies j when the entity reads with majority, whether the documentation states the gap, and what a secondary read can promise at all without afterClusterTime.'
+  acceptance:
+  - 'A test against a MongoDB replica set stores an entity with WAIT_FOR_ALL_SLAVES and reads it back from the primary at once, 1000 times, without a stale read, or the documentation states exactly which combination gives read-your-writes'
+  - 'The decision for reads from a secondary is written down in docs/'
+  source:
+  - morphium-core/src/main/java/de/caluga/morphium/Morphium.java
+  - morphium-core/src/main/java/de/caluga/morphium/annotations/WriteSafety.java
+  - morphium-core/src/main/java/de/caluga/morphium/annotations/Entity.java
+- id: MOR-203
+  title: 'Read cache: get() and asList() share a cache key, but get() caches a one-element list'
+  type: defect
+  status: open
+  priority: 2
+  effort: S
+  description: 'Found during the spec review of MOR-200. Query.get() and Query.asList() build the same cache key for the same query, and get() stores a list with one element under it. A later asList() of the same query on a @Cache entity is then answered from the cache with one document instead of all matching ones. Needs a red test against MongoDB (the read cache is off on the InMemoryDriver).'
+  acceptance:
+  - 'A test on a @Cache entity: get() followed by asList() of the same query returns all matching documents, red before the fix against MongoDB'
+  source:
+  - morphium-core/src/main/java/de/caluga/morphium/query/Query.java
+  - morphium-core/src/main/java/de/caluga/morphium/cache/MorphiumCacheImpl.java
+- id: MOR-204
+  title: 'Read cache: the cache key loses value types, eq("1") and eq(1) share an entry'
+  type: defect
+  status: open
+  priority: 3
+  effort: S
+  description: 'Found during the spec review of MOR-200. The cache key is built from the toString() of the query object, so a String "1" and a number 1 give the same key and two different queries share one cache entry.'
+  acceptance:
+  - 'A test on a @Cache entity shows that eq("1") and eq(1) are cached apart'
+  source:
+  - morphium-core/src/main/java/de/caluga/morphium/Utils.java
+- id: MOR-205
+  title: 'Read cache: overrideDB is not part of the cache key, and Query.getFindCmd() ignores it'
+  type: defect
+  status: open
+  priority: 3
+  effort: S
+  description: 'Found during the spec review of MOR-200. Two queries that differ only in their overrideDB share a cache entry. Query.getFindCmd() does not use the overrideDB either, to be checked together.'
+  acceptance:
+  - 'A test with the same query against two databases returns the documents of each database with the cache on'
+  source:
+  - morphium-core/src/main/java/de/caluga/morphium/query/Query.java
+  - morphium-core/src/main/java/de/caluga/morphium/Utils.java
+- id: MOR-206
+  title: 'Read cache: asMapList() entries live under Map.class and are never cleared by clearCachefor(entity)'
+  type: defect
+  status: open
+  priority: 3
+  effort: S
+  description: 'Found during the spec review of MOR-200. Query.asMapList() caches its result under Map.class, not under the entity class, so a write to the entity or clearCachefor(entity) does not remove it and asMapList() keeps returning the old state.'
+  acceptance:
+  - 'A test: asMapList(), then a write to the entity, then asMapList() returns the new state'
+  source:
+  - morphium-core/src/main/java/de/caluga/morphium/query/Query.java
