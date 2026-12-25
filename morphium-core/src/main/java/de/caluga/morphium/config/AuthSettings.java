@@ -3,7 +3,9 @@ package de.caluga.morphium.config;
 import de.caluga.morphium.annotations.Embedded;
 
 public class AuthSettings extends Settings {
-    private String mongoLogin = null, mongoPassword = null, mongoAuthDb = null;
+    private String mongoLogin = null, mongoAuthDb = null;
+    @Secret
+    private String mongoPassword = null;
 
     /**
      * Authentication mechanism.

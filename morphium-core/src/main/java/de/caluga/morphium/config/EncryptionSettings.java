@@ -17,8 +17,10 @@ public class EncryptionSettings extends Settings {
      * login credentials for MongoDB - if necessary. If null, don't authenticate
      */
     @Transient
+    @Secret
     private String credentialsEncryptionKey;
     @Transient
+    @Secret
     private String credentialsDecryptionKey;
     private Boolean credentialsEncrypted;
     public Class <? extends EncryptionKeyProvider > getEncryptionKeyProviderClass() {

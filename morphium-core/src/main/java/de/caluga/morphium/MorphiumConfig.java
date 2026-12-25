@@ -288,8 +288,11 @@ public class MorphiumConfig {
             @SuppressWarnings("unchecked")
             Map<String, Object> parsed = (Map<String, Object>) jsonParser.parse(json);
             obj = parsed;
+        } catch (org.json.simple.parser.ParseException e) {
+            // neither the message nor a cause: the parser quotes the token it stopped at, which can be a password
+            throw new RuntimeException("Could not parse the configuration JSON: syntax error at position " + e.getPosition());
         } catch (Exception e) {
-            throw new RuntimeException(e);
+            throw new RuntimeException("Could not parse the configuration JSON: " + e.getClass().getSimpleName());
         }
 
         Properties p = new Properties();
@@ -305,12 +308,46 @@ public class MorphiumConfig {
                     p.put(e.getKey(), e.getValue().toString());
                 }
             }
-
-            log.info("Adding {} = {}", e.getKey(), e.getValue());
         }
 
         MorphiumConfig cfg = fromProperties(p);
+
+        if (log.isDebugEnabled()) {
+            for (var e : obj.entrySet()) {
+                log.debug("Adding {} = {}", e.getKey(), cfg.valueForLog(e.getKey(), e.getValue()));
+            }
+        }
+
         return cfg;
+    }
+
+    /**
+     * The value of a configuration key as it may be logged. The key is matched against the settings fields in the
+     * spellings the constructor reads (and with any prefix removed).
+     */
+    private Object valueForLog(String key, Object value) {
+        if (value instanceof Map || value instanceof List<?> l && l.stream().anyMatch(v -> v instanceof Map || v instanceof List)) {
+            return "(nested value not logged)";
+        }
+
+        String name = key.substring(key.lastIndexOf('.') + 1);
+        AnnotationAndReflectionHelper an = new AnnotationAndReflectionHelper(true);
+        List<Settings> all = new ArrayList<>(settings);
+        all.add(encryptionSettings);
+
+        for (Settings s : all) {
+            for (Field f : an.getAllFields(s.getClass())) {
+                if (name.equals(f.getName()) || name.equals(an.convertCamelCase(f.getName())) || name.equals(an.createCamelCase(f.getName(), false))) {
+                    Object shown = Secrets.redact(f, value);
+
+                    if (shown != value) {
+                        return shown;
+                    }
+                }
+            }
+        }
+
+        return value;
     }
 
     /**
@@ -416,18 +453,36 @@ public class MorphiumConfig {
     }
 
     /**
-     * returns json representation of this object containing all values
+     * JSON representation of the settings for logs and support requests. Secrets are masked: a password is shown as
+     * {@code ***}, the userinfo of {@code atlasUrl} is replaced. Because of that the result is not a complete
+     * configuration: {@link #createFromJson(String)} would take {@code ***} as the password. Use {@link #toJson()}
+     * to export a configuration that can be read back.
      *
-     * @return json string
+     * @return json string without secrets
      */
     @Override
     public String toString() {
+        return toJson(true);
+    }
+
+    /**
+     * JSON representation of the settings that {@link #createFromJson(String)} reads back.
+     * <b>Contains the secrets (password, userinfo of {@code atlasUrl}) in clear text</b> - do not log it.
+     * {@link #asProperties()} is the unmasked export as properties.
+     *
+     * @return json string including secrets
+     */
+    public String toJson() {
+        return toJson(false);
+    }
+
+    private String toJson(boolean maskSecrets) {
         try {
             var om = new ObjectMapperImpl();
             om.getARHelper().enableConvertCamelCase();
             Map<String, Object> data = new LinkedHashMap<>();
             for (var s : settings) {
-                data.putAll(om.serialize(s));
+                data.putAll(om.serialize(maskSecrets ? Secrets.masked(s) : s));
             }
             return Utils.toJsonString(data);
         } catch (Exception e) {
@@ -436,7 +491,8 @@ public class MorphiumConfig {
     }
 
     /**
-     * returns a property set only containing non-default values set
+     * returns a property set only containing non-default values set. It is meant for export and contains the
+     * secrets in clear text - do not log it.
      *
      * @return properties
      */
