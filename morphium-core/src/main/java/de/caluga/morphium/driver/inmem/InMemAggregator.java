@@ -95,6 +95,10 @@ public class InMemAggregator<T, R> implements Aggregator<T, R> {
         return fieldNames.isEnabled();
     }
 
+    /**
+     * The collation set through {@link #collation(Collation)}, the typed path only. A collation the InMemoryDriver set
+     * in wire form for an aggregate command ({@link #setWireCollation}) is not returned here.
+     */
     @Override
     public Collation getCollation() {
         return collation;
@@ -1102,6 +1106,7 @@ public class InMemAggregator<T, R> implements Aggregator<T, R> {
     /**
      * The collation of the aggregate command this aggregator runs, in wire form (MOR-196). The InMemoryDriver sets
      * it from {@code AggregateMongoCommand.getCollation()}; it takes precedence over {@link #collation(Collation)}.
+     * {@link #getCollation()} does not return it.
      */
     public InMemAggregator<T, R> setWireCollation(Map<String, Object> wireCollation) {
         this.wireCollation = wireCollation;

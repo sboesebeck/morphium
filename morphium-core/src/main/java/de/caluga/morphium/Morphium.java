@@ -2869,7 +2869,10 @@ public class Morphium extends MorphiumBase implements AutoCloseable {
      * <ul>
      * <li>every class is an own call of its writer. With a callback there is one {@code onOperationSucceeded} or
      * {@code onOperationError} per class, not one for the whole list; a class with {@code @WriteBuffer} reports after
-     * the flush, as before.</li>
+     * the flush, as before. What the params of the call carry is up to the reporter: the direct writer passes the
+     * list of the class, the buffered writer nothing, and for an exception thrown in the calling thread
+     * {@code saveList} itself calls {@code onOperationError} with the {@code Class} as the last argument and no
+     * list.</li>
      * <li>without a callback, what a writer throws reaches the caller unchanged and the classes after the failing one
      * are not written.</li>
      * <li>with a callback nothing is thrown: the direct writer runs on its executor and reports the error to

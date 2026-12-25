@@ -14558,11 +14558,13 @@ public class InMemoryDriver implements MorphiumDriver, MongoConnection {
 
     public Map<String, Object> findAndOneAndDelete(String db, String col, Map<String, Object> query,
             Map<String, Object> sort, Map<String, Object> collation) throws MorphiumDriverException {
-        List<Map<String, Object>> r = find(db, col, query, sort, null, 0, 1);
+        // MOR-196: the query is matched under the collation; the delete is pinned to the _id of the document found and
+        // matched binary, under the collation that _id could match another document as well
+        List<Map<String, Object>> r = find(db, col, query, sort, null, collation, 0, 1);
         if (r.size() == 0) {
             return null;
         }
-        delete (db, col, Doc.of("_id", r.get(0).get("_id")), null, false, collation, null);
+        delete (db, col, Doc.of("_id", r.get(0).get("_id")), null, false, null, null);
         return r.get(0);
     }
 
@@ -14710,11 +14712,11 @@ public class InMemoryDriver implements MorphiumDriver, MongoConnection {
                 if (updateResult.get("upsertedIds") instanceof List<?> ids && !ids.isEmpty()) {
                     insertedId = ids.get(0);
                 }
-                result = (newFlag && insertedId != null) ? findByIdClone(db, col, insertedId, collation) : null;
+                result = (newFlag && insertedId != null) ? findByIdClone(db, col, insertedId) : null;
             } else if (newFlag) {
                 updatedExisting = true;
                 // Return the post-update state.
-                result = findByIdClone(db, col, matchedId, collation);
+                result = findByIdClone(db, col, matchedId);
             } else {
                 updatedExisting = true;
                 // Return the pre-update snapshot (already a deepClone).
@@ -14734,10 +14736,12 @@ public class InMemoryDriver implements MorphiumDriver, MongoConnection {
      * Looks up a document by {@code _id} and returns a {@link #deepClone(Map) deepClone} of it, or
      * {@code null} if absent. Used by {@link #findAndOneAndUpdate} so the returned document is never
      * a live reference into the store. Must be called while holding the collection write lock.
+     * The lookup is pinned to this {@code _id} and has no collation (MOR-196): under the collation of the command the
+     * {@code _id} could match another document as well ("a" and "A"), and the scan would return the first of them.
      */
-    private Map<String, Object> findByIdClone(String db, String col, Object id, Map<String, Object> collation)
+    private Map<String, Object> findByIdClone(String db, String col, Object id)
     throws MorphiumDriverException {
-        return find(db, col, Doc.of("_id", id), null, null, collation, 0, 1, true)
+        return find(db, col, Doc.of("_id", id), null, null, null, 0, 1, true)
             .stream().findFirst().map(this::deepClone).orElse(null);
     }
 

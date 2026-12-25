@@ -230,6 +230,59 @@ public class InMemCollationIndexLookupTest {
     }
 
     @Test
+    void findAndModifyNewWithCollationAndSortReturnsTheUpdatedDocument() throws Exception {
+        InMemoryDriver drv = indexedCollection();
+        // new: true reads the document back by its _id; that read is pinned as well and must not run under the collation,
+        // where {_id: "a"} reaches "A" first
+        Map<String, Object> value = drv.findAndOneAndUpdate(DB, COLL, Doc.of("s", "a"), Doc.of("$set", Doc.of("u", 1)), Doc.of("x", -1), collation(), false, true);
+        assertNotNull(value);
+        assertEquals("a", value.get("_id"), "findAndModify with new: true and a sort returns the document the sort puts first");
+        assertEquals(1, value.get("u"), "findAndModify with new: true returns the updated document");
+        assertEquals(List.of("a"), ids(drv.find(DB, COLL, Doc.of("u", 1), null, null, 0, 0)), "the document findAndModify updated is the one it returned");
+    }
+
+    @Test
+    void findAndModifyUpsertWithCollationReturnsTheInsertedDocument() throws Exception {
+        InMemoryDriver drv = indexedCollection();
+        // {_id: "B", s: "zzz"} matches nothing ("b" has another s), so the upsert inserts _id "B" next to "b". The
+        // read of the inserted document is pinned to "B"; under the collation it would return "b"
+        Map<String, Object> value = drv.findAndOneAndUpdate(DB, COLL, Doc.of("_id", "B", "s", "zzz"), Doc.of("$set", Doc.of("u", 1)), null, collation(), true, true);
+        assertNotNull(value, "the upsert with new: true returns the inserted document");
+        assertEquals("B", value.get("_id"), "the upsert returns the document it inserted, not the one with the case-equivalent _id");
+        assertEquals("zzz", value.get("s"), "the inserted document is seeded from the query");
+        assertEquals(1, value.get("u"), "the inserted document has the update applied");
+        assertEquals(List.of("A", "a", "b", "B"), allIds(drv), "documents after the upsert");
+    }
+
+    @Test
+    void findAndOneAndDeleteWithCollation() throws Exception {
+        InMemoryDriver drv = indexedCollection();
+        // the driver method did not pass the collation to its find and passed it to the pinned delete instead
+        Map<String, Object> first = drv.findAndOneAndDelete(DB, COLL, Doc.of("s", "a"), null, collation());
+        assertNotNull(first, "findAndOneAndDelete {s: a} with the collation finds a document");
+        assertEquals("A", first.get("_id"), "findAndOneAndDelete {s: a} with the collation returns the document inserted first");
+        assertEquals(List.of("a", "b"), allIds(drv), "the removed document is the one that was returned");
+
+        InMemoryDriver sorted = indexedCollection();
+        Map<String, Object> last = sorted.findAndOneAndDelete(DB, COLL, Doc.of("s", "A"), Doc.of("x", -1), collation());
+        assertNotNull(last, "findAndOneAndDelete {s: A} with the collation and a sort finds a document");
+        assertEquals("a", last.get("_id"), "findAndOneAndDelete with a sort returns the document the sort puts first");
+        assertEquals(List.of("A", "b"), allIds(sorted), "with a sort the removed document is the one that was returned");
+    }
+
+    @Test
+    void aggregateCommandSortsUnderItsCollation() throws Exception {
+        InMemoryDriver drv = indexedCollection();
+        // under the collation A and a are equal in s, so x decides between them; binary "A" is before "a"
+        List<Map<String, Object>> collated = new AggregateMongoCommand(drv).setDb(DB).setColl(COLL)
+                .setPipeline(List.of(Doc.of("$sort", Doc.of("s", 1, "x", -1)))).setCollation(collation()).execute();
+        assertEquals(List.of("a", "A", "b"), ids(collated), "aggregate $sort {s: 1, x: -1} with the collation");
+        List<Map<String, Object>> binary = new AggregateMongoCommand(drv).setDb(DB).setColl(COLL)
+                .setPipeline(List.of(Doc.of("$sort", Doc.of("s", 1, "x", -1)))).execute();
+        assertEquals(List.of("A", "a", "b"), ids(binary), "aggregate $sort {s: 1, x: -1} without a collation");
+    }
+
+    @Test
     void aggregationInputWithCollation() throws Exception {
         InMemoryDriver drv = indexedCollection();
         InMemoryDriver.AggregationInput input = drv.findAggregationInput(DB, COLL, Doc.of("s", "a"), collation());
