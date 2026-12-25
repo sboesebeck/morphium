@@ -595,6 +595,11 @@ Logging in Morphium is handled by Log4j2. Configure logging in your `log4j2.xml`
 // Create from different sources
 public static MorphiumConfig createFromJson(String json)
 public static MorphiumConfig fromProperties(Properties props)
+
+// Export
+public String toJson()           // readable by createFromJson; contains secrets in clear text
+public String toString()         // for logs: secrets are masked, not a full configuration
+public Properties asProperties() // contains secrets in clear text
 ```
 
 ## Annotation Reference

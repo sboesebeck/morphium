@@ -338,6 +338,9 @@ String json = Files.readString(Paths.get("morphium-config.json"));
 MorphiumConfig cfg = MorphiumConfig.createFromJson(json);
 ```
 
+To write such a file from an existing configuration use `cfg.toJson()`. It contains the password and the userinfo of `atlasUrl` in clear text, so protect the file.
+`cfg.toString()` is meant for logs: it shows the password as `***` and replaces the userinfo of `atlasUrl`, and is therefore not accepted back as a full configuration.
+
 Example JSON:
 ```json
 {
