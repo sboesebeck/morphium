@@ -62,21 +62,48 @@ public class CollationTest extends MultiDriverTestBase {
             morphium.store(new IndexedString("b"));
             TestUtils.waitForConditionToBecomeTrue(5000, "objects not persisted", () -> morphium.createQueryFor(IndexedString.class).countAll() == 3);
             assertTrue(morphium.getIndexesFromMongo(IndexedString.class).stream().anyMatch(i -> i.getKey().containsKey("s")), "the index on s exists");
-            // case-insensitive: "a" equals "A"
-            Collation collation = new Collation().locale("en").strength(Collation.Strength.SECONDARY);
+            eventually(() -> {
+                // case-insensitive: "a" equals "A"
+                Collation collation = new Collation().locale("en").strength(Collation.Strength.SECONDARY);
 
-            assertEquals(List.of("A", "a"), sortedIds(morphium.createQueryFor(IndexedString.class).setCollation(collation).f("s").eq("a").asList()),
-                "{s: a} with the collation");
-            assertEquals(2, morphium.createQueryFor(IndexedString.class).setCollation(collation).f("s").eq("a").countAll(), "count {s: a} with the collation");
-            assertEquals(List.of("A", "a"), sortedIds(morphium.createQueryFor(IndexedString.class).setCollation(collation).f("s").lte("A").asList()),
-                "{s: {$lte: A}} with the collation");
-            assertEquals(List.of("A", "a"), sortedIds(morphium.createQueryFor(IndexedString.class).setCollation(collation).f("_id").eq("a").asList()),
-                "{_id: a} with the collation");
-            assertEquals(List.of("A", "a"), sortedIds(morphium.createQueryFor(IndexedString.class).setCollation(collation).f("_id").lte("A").asList()),
-                "{_id: {$lte: A}} with the collation");
-            // without a collation the comparison is binary
-            assertEquals(List.of("a"), sortedIds(morphium.createQueryFor(IndexedString.class).f("s").eq("a").asList()), "{s: a} without a collation");
-            assertEquals(List.of("A"), sortedIds(morphium.createQueryFor(IndexedString.class).f("s").lte("A").asList()), "{s: {$lte: A}} without a collation");
+                assertEquals(List.of("A", "a"), sortedIds(morphium.createQueryFor(IndexedString.class).setCollation(collation).f("s").eq("a").asList()),
+                    "{s: a} with the collation");
+                assertEquals(2, morphium.createQueryFor(IndexedString.class).setCollation(collation).f("s").eq("a").countAll(), "count {s: a} with the collation");
+                assertEquals(List.of("A", "a"), sortedIds(morphium.createQueryFor(IndexedString.class).setCollation(collation).f("s").lte("A").asList()),
+                    "{s: {$lte: A}} with the collation");
+                assertEquals(List.of("A", "a"), sortedIds(morphium.createQueryFor(IndexedString.class).setCollation(collation).f("_id").eq("a").asList()),
+                    "{_id: a} with the collation");
+                assertEquals(List.of("A", "a"), sortedIds(morphium.createQueryFor(IndexedString.class).setCollation(collation).f("_id").lte("A").asList()),
+                    "{_id: {$lte: A}} with the collation");
+                // without a collation the comparison is binary
+                assertEquals(List.of("a"), sortedIds(morphium.createQueryFor(IndexedString.class).f("s").eq("a").asList()), "{s: a} without a collation");
+                assertEquals(List.of("A"), sortedIds(morphium.createQueryFor(IndexedString.class).f("s").lte("A").asList()), "{s: {$lte: A}} without a collation");
+            });
+        }
+    }
+
+    // The fixture is written with w = all data members but without j, and the entities read with the default read
+    // concern majority, by default from the nearest member. On a real replica set the majority commit point moves
+    // after the acknowledgement and reaches a secondary later still, so a read right after the fixture may see fewer
+    // documents (MOR-202). A stale read can only make these assertions fail, never pass, so the whole block is
+    // repeated until it holds once or the time is up; the last failure is then reported unchanged.
+    private static void eventually(Runnable assertions) {
+        long deadline = System.currentTimeMillis() + 5000;
+        while (true) {
+            try {
+                assertions.run();
+                return;
+            } catch (AssertionError | IndexOutOfBoundsException e) {
+                if (System.currentTimeMillis() > deadline) {
+                    throw e;
+                }
+                try {
+                    Thread.sleep(50);
+                } catch (InterruptedException ie) {
+                    Thread.currentThread().interrupt();
+                    throw e;
+                }
+            }
         }
     }
 
@@ -270,18 +297,20 @@ public class CollationTest extends MultiDriverTestBase {
             morphium.store(new UncachedObject("b", 1));
             TestUtils.waitForConditionToBecomeTrue(3000, "Objects not persisted",
                 () -> morphium.createQueryFor(UncachedObject.class).countAll() == 3);
-            Collation ci = new Collation().locale("en").strength(Collation.Strength.SECONDARY);
+            eventually(() -> {
+                Collation ci = new Collation().locale("en").strength(Collation.Strength.SECONDARY);
 
-            List<?> byQuery = morphium.createQueryFor(UncachedObject.class).setCollation(ci).distinct("strValue");
-            assertEquals(Set.of("A", "b"), asStringSet(byQuery), "Query.distinct merges under the collation");
-            assertTrue(byQuery.contains("A"), "Query.distinct keeps the first encountered value A, not a");
+                List<?> byQuery = morphium.createQueryFor(UncachedObject.class).setCollation(ci).distinct("strValue");
+                assertEquals(Set.of("A", "b"), asStringSet(byQuery), "Query.distinct merges under the collation");
+                assertTrue(byQuery.contains("A"), "Query.distinct keeps the first encountered value A, not a");
 
-            List<Object> byClass = morphium.distinct("str_value", UncachedObject.class, ci);
-            assertEquals(Set.of("A", "b"), asStringSet(byClass), "Morphium.distinct(key, class, collation) merges under the collation");
-            assertTrue(byClass.contains("A"), "Morphium.distinct keeps the first encountered value A, not a");
+                List<Object> byClass = morphium.distinct("str_value", UncachedObject.class, ci);
+                assertEquals(Set.of("A", "b"), asStringSet(byClass), "Morphium.distinct(key, class, collation) merges under the collation");
+                assertTrue(byClass.contains("A"), "Morphium.distinct keeps the first encountered value A, not a");
 
-            List<Object> byCollection = morphium.distinct("str_value", morphium.getMapper().getCollectionName(UncachedObject.class), ci);
-            assertEquals(Set.of("A", "b"), asStringSet(byCollection), "Morphium.distinct(key, collection, collation) merges under the collation");
+                List<Object> byCollection = morphium.distinct("str_value", morphium.getMapper().getCollectionName(UncachedObject.class), ci);
+                assertEquals(Set.of("A", "b"), asStringSet(byCollection), "Morphium.distinct(key, collection, collation) merges under the collation");
+            });
         }
     }
 
@@ -298,17 +327,19 @@ public class CollationTest extends MultiDriverTestBase {
             TestUtils.waitForConditionToBecomeTrue(3000, "Objects not persisted",
                 () -> morphium.createQueryFor(UncachedObject.class).countAll() == 3);
 
-            for (Collation coll : List.of(new Collation(), new Collation().locale("simple"))) {
-                String label = coll.getLocale() == null ? "empty" : "simple";
-                var q = morphium.createQueryFor(UncachedObject.class).setCollation(coll);
-                assertEquals(1, q.f("str_value").eq("\u00e9").countAll(),
-                    label + " collation compares binary: precomposed e-acute finds only itself");
-                List<UncachedObject> found = q.f("str_value").eq("\u00e9").asList();
-                assertEquals("\u00e9", found.get(0).getStrValue(), label + " collation found the precomposed value");
-                List<String> sorted = morphium.createQueryFor(UncachedObject.class).setCollation(coll).sort("strValue").asList()
-                    .stream().map(UncachedObject::getStrValue).collect(Collectors.toList());
-                assertEquals(List.of("e\u0301", "z", "\u00e9"), sorted, label + " collation sorts binary");
-            }
+            eventually(() -> {
+                for (Collation coll : List.of(new Collation(), new Collation().locale("simple"))) {
+                    String label = coll.getLocale() == null ? "empty" : "simple";
+                    var q = morphium.createQueryFor(UncachedObject.class).setCollation(coll);
+                    assertEquals(1, q.f("str_value").eq("\u00e9").countAll(),
+                        label + " collation compares binary: precomposed e-acute finds only itself");
+                    List<UncachedObject> found = q.f("str_value").eq("\u00e9").asList();
+                    assertEquals("\u00e9", found.get(0).getStrValue(), label + " collation found the precomposed value");
+                    List<String> sorted = morphium.createQueryFor(UncachedObject.class).setCollation(coll).sort("strValue").asList()
+                        .stream().map(UncachedObject::getStrValue).collect(Collectors.toList());
+                    assertEquals(List.of("e\u0301", "z", "\u00e9"), sorted, label + " collation sorts binary");
+                }
+            });
         }
     }
 
@@ -324,13 +355,15 @@ public class CollationTest extends MultiDriverTestBase {
             morphium.store(new UncachedObject("b", 1));
             TestUtils.waitForConditionToBecomeTrue(3000, "Objects not persisted",
                 () -> morphium.createQueryFor(UncachedObject.class).countAll() == 3);
-            Collation all = new Collation("en", false, Collation.CaseFirst.OFF, Collation.Strength.SECONDARY,
-                true, Collation.Alternate.SHIFTED, Collation.MaxVariable.SPACE, true, true);
-            Aggregator<UncachedObject, Map> agg = morphium.createAggregator(UncachedObject.class, Map.class);
-            agg.collation(all);
-            agg.match(Expr.eq(Expr.field("str_value"), Expr.string("a")));
-            List<Map> lst = agg.aggregate();
-            assertEquals(2, lst.size(), "Morphium createAggregator with every collation option set: " + lst.size());
+            eventually(() -> {
+                Collation all = new Collation("en", false, Collation.CaseFirst.OFF, Collation.Strength.SECONDARY,
+                    true, Collation.Alternate.SHIFTED, Collation.MaxVariable.SPACE, true, true);
+                Aggregator<UncachedObject, Map> agg = morphium.createAggregator(UncachedObject.class, Map.class);
+                agg.collation(all);
+                agg.match(Expr.eq(Expr.field("str_value"), Expr.string("a")));
+                List<Map> lst = agg.aggregate();
+                assertEquals(2, lst.size(), "Morphium createAggregator with every collation option set: " + lst.size());
+            });
         }
     }
 
