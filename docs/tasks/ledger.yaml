@@ -3584,12 +3584,18 @@ tasks:
 - id: MOR-203
   title: 'Read cache: get() and asList() share a cache key, but get() caches a one-element list'
   type: defect
-  status: open
+  status: done
   priority: 2
   effort: S
   description: 'Found during the spec review of MOR-200. Query.get() and Query.asList() build the same cache key for the same query, and get() stores a list with one element under it. A later asList() of the same query on a @Cache entity is then answered from the cache with one document instead of all matching ones. Needs a red test against MongoDB (the read cache is off on the InMemoryDriver).'
   acceptance:
   - 'A test on a @Cache entity: get() followed by asList() of the same query returns all matching documents, red before the fix against MongoDB'
+  evidence: 'Query.get() builds its cache key with limit 1 and no longer mutates the query. GetAsListCacheKeyTest: before the fix 7 of 10 rows red on MongoDB and 3 red on the InMemoryDriver, the concurrency row red 5 of 5 runs; after the fix 10 of 10 on MongoDB (standalone and replica set), on the InMemoryDriver 10 run with 7 skipped because the read cache is off there. Regression on the wave 14 branch: 1054 tests per driver, 0 failures. Full run on 7301cc30c: InMemory 499, MongoDB replica set 372, MongoDB single 372, PoppyDB replica set 368, PoppyDB single 368, extension modules 139 of 139, 0 flaky, 0 broken.'
+  commits:
+  - 05a2f028f
+  - b1500bf55
+  - 27b36ef6b
+  - 17abdd92c
   source:
   - morphium-core/src/main/java/de/caluga/morphium/query/Query.java
   - morphium-core/src/main/java/de/caluga/morphium/cache/MorphiumCacheImpl.java
@@ -3641,3 +3647,18 @@ tasks:
   - morphium-core/src/main/java/de/caluga/morphium/query/Query.java
   - morphium-core/src/main/java/de/caluga/morphium/cache/MorphiumCacheImpl.java
   - morphium-core/src/main/java/de/caluga/morphium/cache/MorphiumCacheJCacheImpl.java
+- id: MOR-208
+  title: 'CacheHousekeeper: one cached asMapList() result aborts the whole expiry pass'
+  type: defect
+  status: open
+  priority: 3
+  effort: S
+  description: 'Found by the spec review of MOR-207, read from the source, not reproduced with a test yet. CacheHousekeeper.run() removes expired entries in a loop and calls annotationHelper.getId(f) on every element of the cached result to clear the id cache. Query.asMapList() caches a list of Map under the entity type (see MOR-206), and getId on a Map throws an IllegalArgumentException. The exception leaves the loop through the catch-all around the pass, so every entry after the first Map result stays in the cache until the next pass, where the same entry aborts it again. Expired entries of that type and of the types after it are then never removed by time.'
+  acceptance:
+  - 'A test with a short cache timeout: an expired asMapList() result and an expired asList() result of the same type are both gone after one housekeeping pass, red before the fix'
+  - 'One entry that cannot be processed no longer stops the pass for the other entries'
+  depends_on:
+  - MOR-206
+  source:
+  - morphium-core/src/main/java/de/caluga/morphium/cache/CacheHousekeeper.java
+  - morphium-core/src/main/java/de/caluga/morphium/query/Query.java

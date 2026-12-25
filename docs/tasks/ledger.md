@@ -4,7 +4,7 @@ As of 2026-10-15. Generated from `docs/tasks/ledger.yaml` with `python3 scripts/
 
 Sources: [reproduction](../research/reproduction-results.md), [jakarta-data](../research/jakarta-data-1.1.md), [other-clients](../research/other-clients.md)
 
-Status: open 64, blocked 2, done 138
+Status: open 64, blocked 2, done 139
 
 ## Overview
 
@@ -20,7 +20,6 @@ Status: open 64, blocked 2, done 138
 | MOR-175 | open | 2 | clarification | Decide the remaining UNREVIEWED rows of the version differential: created >= 2, and the pushed Instant that eq does not find | S |  |  |
 | MOR-182 | open | 2 | defect | AggregationCountTest is flaky on the MongoDB replica set: the aggregation sees 489 of 1000 documents right after the insert returned | M |  |  |
 | MOR-202 | open | 2 | defect | No read-your-writes on a MongoDB replica set with the defaults: WAIT_FOR_ALL_SLAVES acknowledges without j, the entity reads with read concern majority | M |  |  |
-| MOR-203 | open | 2 | defect | Read cache: get() and asList() share a cache key, but get() caches a one-element list | S |  |  |
 | MOR-207 | open | 2 | defect | Read cache: isCached() followed by getFromCache() returns null when another thread clears the cache in between | M |  |  |
 | MOR-015 | blocked | 3 | implementation | Option D: opt-in INHERIT mode for @Embedded translateCamelCase | L |  | MOR-001, MOR-014 |
 | MOR-020 | blocked | 3 | implementation | Jakarta Data 1.1: @Is, constraints, @First and attribute-only Restriction | L |  | MOR-019, MOR-023 |
@@ -76,6 +75,7 @@ Status: open 64, blocked 2, done 138
 | MOR-204 | open | 3 | defect | Read cache: the cache key loses value types, eq("1") and eq(1) share an entry | S |  |  |
 | MOR-205 | open | 3 | defect | Read cache: overrideDB is not part of the cache key, and Query.getFindCmd() ignores it | S |  |  |
 | MOR-206 | open | 3 | defect | Read cache: asMapList() entries live under Map.class and are never cleared by clearCachefor(entity) | S |  |  |
+| MOR-208 | open | 3 | defect | CacheHousekeeper: one cached asMapList() result aborts the whole expiry pass | S |  | MOR-206 |
 | MOR-001 | done | 1 | analysis | Decide the serialisation approach for update operator maps (options A to E) | S |  |  |
 | MOR-002 | done | 1 | defect | Option B: marshal every operator map in Query.findOneAndUpdate | M |  | MOR-001 |
 | MOR-003 | done | 1 | defect | findOneAndUpdate with a compound filter and upsert collides on _id (code 66) | S |  |  |
@@ -175,6 +175,7 @@ Status: open 64, blocked 2, done 138
 | MOR-196 | done | 2 | defect | InMemoryDriver: an index lookup ignores the collation, so a case-insensitive equality on an indexed String loses matches | M |  |  |
 | MOR-197 | done | 2 | defect | InMemoryDriver: what still ignores or breaks on a collation (distinct values, the mapReduce command, a typed Collation with a strength, locale simple) | M |  |  |
 | MOR-200 | done | 2 | defect | The query cache key does not contain the collation: two queries that differ only in their collation share a cache entry | S |  |  |
+| MOR-203 | done | 2 | defect | Read cache: get() and asList() share a cache key, but get() caches a one-element list | S |  |  |
 | MOR-011 | done | 3 | implementation | Typed lease / try-acquire primitive | M |  | MOR-010 |
 | MOR-012 | done | 3 | implementation | Builder accepts type-safe field references | M |  | MOR-006 |
 | MOR-013 | done | 3 | implementation | findOneAndUpdate(Map) accepts a plain field map (auto $set) | S |  | MOR-002 |
@@ -3459,15 +3460,19 @@ Source: morphium-core/src/main/java/de/caluga/morphium/Morphium.java, morphium-c
 
 ### MOR-203 Read cache: get() and asList() share a cache key, but get() caches a one-element list
 
-Status **open**, priority 2, type defect, effort S
+Status **done**, priority 2, type defect, effort S
 
 Found during the spec review of MOR-200. Query.get() and Query.asList() build the same cache key for the same query, and get() stores a list with one element under it. A later asList() of the same query on a @Cache entity is then answered from the cache with one document instead of all matching ones. Needs a red test against MongoDB (the read cache is off on the InMemoryDriver).
+
+Evidence: Query.get() builds its cache key with limit 1 and no longer mutates the query. GetAsListCacheKeyTest: before the fix 7 of 10 rows red on MongoDB and 3 red on the InMemoryDriver, the concurrency row red 5 of 5 runs; after the fix 10 of 10 on MongoDB (standalone and replica set), on the InMemoryDriver 10 run with 7 skipped because the read cache is off there. Regression on the wave 14 branch: 1054 tests per driver, 0 failures. Full run on 7301cc30c: InMemory 499, MongoDB replica set 372, MongoDB single 372, PoppyDB replica set 368, PoppyDB single 368, extension modules 139 of 139, 0 flaky, 0 broken.
 
 Acceptance:
 
 - A test on a @Cache entity: get() followed by asList() of the same query returns all matching documents, red before the fix against MongoDB
 
 Source: morphium-core/src/main/java/de/caluga/morphium/query/Query.java, morphium-core/src/main/java/de/caluga/morphium/cache/MorphiumCacheImpl.java
+
+Commits: 05a2f028f, b1500bf55, 27b36ef6b, 17abdd92c
 
 ### MOR-204 Read cache: the cache key loses value types, eq("1") and eq(1) share an entry
 
@@ -3517,4 +3522,19 @@ Acceptance:
 - Both cache implementations are covered
 
 Source: morphium-core/src/main/java/de/caluga/morphium/query/Query.java, morphium-core/src/main/java/de/caluga/morphium/cache/MorphiumCacheImpl.java, morphium-core/src/main/java/de/caluga/morphium/cache/MorphiumCacheJCacheImpl.java
+
+### MOR-208 CacheHousekeeper: one cached asMapList() result aborts the whole expiry pass
+
+Status **open**, priority 3, type defect, effort S
+
+Found by the spec review of MOR-207, read from the source, not reproduced with a test yet. CacheHousekeeper.run() removes expired entries in a loop and calls annotationHelper.getId(f) on every element of the cached result to clear the id cache. Query.asMapList() caches a list of Map under the entity type (see MOR-206), and getId on a Map throws an IllegalArgumentException. The exception leaves the loop through the catch-all around the pass, so every entry after the first Map result stays in the cache until the next pass, where the same entry aborts it again. Expired entries of that type and of the types after it are then never removed by time.
+
+Acceptance:
+
+- A test with a short cache timeout: an expired asMapList() result and an expired asList() result of the same type are both gone after one housekeeping pass, red before the fix
+- One entry that cannot be processed no longer stops the pass for the other entries
+
+Depends on: MOR-206
+
+Source: morphium-core/src/main/java/de/caluga/morphium/cache/CacheHousekeeper.java, morphium-core/src/main/java/de/caluga/morphium/query/Query.java
 
