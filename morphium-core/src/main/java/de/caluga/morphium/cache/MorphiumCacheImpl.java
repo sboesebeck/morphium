@@ -143,6 +143,9 @@ public class MorphiumCacheImpl implements MorphiumCache {
     @SuppressWarnings("CommentedOutCode")
     @Override
     public boolean isCached(Class<?> type, String k) {
+        if (type == null || k == null) {
+            return false;
+        }
         // Cache c = annotationHelper.getAnnotationFromHierarchy(type, Cache.class);
         // ///type.getAnnotation(Cache.class);
         // if (c != null) {
@@ -173,6 +176,9 @@ public class MorphiumCacheImpl implements MorphiumCache {
     @Override
     @SuppressWarnings("unchecked")
     public <T> List<T> getFromCache(Class<? extends T> type, String k) {
+        if (type == null || k == null) {
+            return null;
+        }
         Map<Class<?>, Map<String, CacheEntry>> snapshotCache = cache;
 
         if (snapshotCache.get(type) == null || snapshotCache.get(type).get(k) == null) {
@@ -203,7 +209,10 @@ public class MorphiumCacheImpl implements MorphiumCache {
     @SuppressWarnings("unchecked")
     @Override
     public <T> T getFromIDCache(Class<? extends T> type, Object id) {
-        if (idCache.get(type) != null && id!=null) {
+        if (type == null || id == null) {
+            return null;
+        }
+        if (idCache.get(type) != null) {
             return (T) idCache.get(type).get(id);
         }
 

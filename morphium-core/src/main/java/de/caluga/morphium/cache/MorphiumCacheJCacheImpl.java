@@ -138,6 +138,9 @@ public class MorphiumCacheJCacheImpl implements MorphiumCache, CacheEntryExpired
 
     @Override
     public <T> List<T> getFromCache(Class <? extends T > type, String k) {
+        if (type == null || k == null) {
+            return null;
+        }
         Cache<Object, CacheEntry<List<T>>> resultCache = getResultCache(type);
         synchronized (this) {
             if (resultCache.get(k) != null) {
@@ -283,6 +286,9 @@ public class MorphiumCacheJCacheImpl implements MorphiumCache, CacheEntryExpired
 
     @Override
     public <T> T getFromIDCache(Class <? extends T > type, Object id) {
+        if (type == null || id == null) {
+            return null;
+        }
         Cache<Object, CacheEntry<T>> c = getIdCache(type);
         if (!c.containsKey(id)) return null;
         return c.get(id).getResult();
@@ -297,6 +303,9 @@ public class MorphiumCacheJCacheImpl implements MorphiumCache, CacheEntryExpired
 
     @Override
     public boolean isCached(Class<?> type, String k) {
+        if (type == null || k == null) {
+            return false;
+        }
         return getResultCache(type).containsKey(k);
     }
 

@@ -1,6 +1,7 @@
 package de.caluga.test.mongo.suite.base;
 
 import de.caluga.morphium.AnnotationAndReflectionHelper;
+import de.caluga.morphium.CollectionInfo;
 import de.caluga.morphium.Morphium;
 import de.caluga.morphium.annotations.DefaultReadPreference;
 import de.caluga.morphium.annotations.Entity;
@@ -11,6 +12,7 @@ import de.caluga.morphium.annotations.WriteSafety;
 import de.caluga.morphium.annotations.caching.Cache;
 import de.caluga.morphium.cache.CacheListener;
 import de.caluga.morphium.cache.MorphiumCache;
+import de.caluga.morphium.cache.MorphiumCacheImpl;
 import de.caluga.morphium.cache.MorphiumCacheJCacheImpl;
 import de.caluga.morphium.cache.jcache.CacheManagerImpl;
 import de.caluga.morphium.cache.jcache.CachingProviderImpl;
@@ -19,6 +21,7 @@ import de.caluga.morphium.driver.inmem.InMemoryDriver;
 import de.caluga.morphium.query.Query;
 import org.junit.jupiter.api.Assumptions;
 import org.junit.jupiter.api.Tag;
+import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.MethodSource;
 
@@ -38,6 +41,7 @@ import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -646,6 +650,63 @@ public class CacheLookupRaceTest extends MultiDriverTestBase {
             }
         } finally {
             m.getConfig().cacheSettings().setCache(old);
+            jc.close();
+        }
+    }
+
+    // C1: listCollections() with a null pattern on the default cache, runs on both drivers
+    @ParameterizedTest
+    @MethodSource("getMorphiumInstances")
+    public void listCollectionsWithNullPatternDoesNotThrowOnDefaultCache(Morphium m) {
+        m.listCollections("x");
+        List<String> all = m.listCollections();
+        assertNotNull(all, "C1: listCollections() with a null pattern returns a list on the default cache");
+    }
+
+    // C1: listCollections() with a null pattern on the JCache implementation, runs on both drivers
+    @ParameterizedTest
+    @MethodSource("getMorphiumInstances")
+    public void listCollectionsWithNullPatternDoesNotThrowOnJCache(Morphium m) {
+        MorphiumCache old = m.getCache();
+        MorphiumCacheJCacheImpl jc = installJCache(m);
+        try {
+            jc.addToCache("x", CollectionInfo.class, new ArrayList<>());
+            List<String> all = m.listCollections();
+            assertNotNull(all, "C1: listCollections() with a null pattern returns a list on the JCache implementation");
+        } finally {
+            m.getConfig().cacheSettings().setCache(old);
+            jc.close();
+        }
+    }
+
+    // C1: null keys in the default cache implementation, no database
+    @Test
+    public void defaultCacheAnswersNullKeys() {
+        MorphiumCacheImpl cache = new MorphiumCacheImpl();
+        try {
+            CacheLookupItem item = new CacheLookupItem(GROUP, 1);
+            item.id = new MorphiumId();
+            cache.addToCache("k", CacheLookupItem.class, List.of(item));
+            assertFalse(cache.isCached(CacheLookupItem.class, null), "C1: isCached with a null key is false in MorphiumCacheImpl");
+            assertNull(cache.getFromCache(CacheLookupItem.class, null), "C1: getFromCache with a null key is null in MorphiumCacheImpl");
+            assertNull(cache.getFromIDCache(CacheLookupItem.class, null), "C1: getFromIDCache with a null key is null in MorphiumCacheImpl");
+        } finally {
+            cache.close();
+        }
+    }
+
+    // C1: null keys in the JCache implementation, no database
+    @Test
+    public void jcacheAnswersNullKeys() {
+        MorphiumCacheJCacheImpl jc = new MorphiumCacheJCacheImpl();
+        CacheManagerImpl cm = new CacheManagerImpl(new Properties());
+        cm.setCachingProvider(new CachingProviderImpl());
+        jc.setCacheManager(cm);
+        try {
+            assertFalse(jc.isCached(CacheLookupItem.class, null), "C1: isCached with a null key is false in MorphiumCacheJCacheImpl");
+            assertNull(jc.getFromCache(CacheLookupItem.class, null), "C1: getFromCache with a null key is null in MorphiumCacheJCacheImpl");
+            assertNull(jc.getFromIDCache(CacheLookupItem.class, null), "C1: getFromIDCache with a null key is null in MorphiumCacheJCacheImpl");
+        } finally {
             jc.close();
         }
     }

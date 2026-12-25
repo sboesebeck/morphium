@@ -1077,18 +1077,23 @@ public class Morphium extends MorphiumBase implements AutoCloseable {
     }
 
     public List<String> listCollections(String pattern) {
-        var cachedLst = getCache().getFromCache(CollectionInfo.class, pattern);
-        if (cachedLst != null) {
-            List<String> ret = new ArrayList<>();
+        if (pattern != null) {
+            var cachedLst = getCache().getFromCache(CollectionInfo.class, pattern);
+            if (cachedLst != null) {
+                List<String> ret = new ArrayList<>();
 
-            for (var n : cachedLst) {
-                ret.add(n.getName());
+                for (var n : cachedLst) {
+                    ret.add(n.getName());
+                }
+
+                return ret;
             }
-
-            return ret;
         }
 
         var result = getDriver().listCollections(getConfig().connectionSettings().getDatabase(), pattern);
+        if (pattern == null) {
+            return result;
+        }
         var lst = new ArrayList<CollectionInfo>();
 
         for (var r : result) {
