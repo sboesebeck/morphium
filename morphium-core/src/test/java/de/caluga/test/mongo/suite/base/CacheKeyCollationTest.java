@@ -14,6 +14,7 @@ import de.caluga.morphium.cache.MorphiumCache;
 import de.caluga.morphium.cache.MorphiumCacheJCacheImpl;
 import de.caluga.morphium.driver.MorphiumId;
 import de.caluga.morphium.driver.inmem.InMemoryDriver;
+import org.junit.jupiter.api.Assumptions;
 import org.junit.jupiter.api.Tag;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.MethodSource;
@@ -100,6 +101,9 @@ public class CacheKeyCollationTest extends MultiDriverTestBase {
     private static void skipInMemory(Morphium m, String testName) {
         if (isInMemory(m)) {
             log.info("Skipping test {} for InMemoryDriver (read cache is off)", testName);
+            m.close();
+            // reported as skipped, not as passed
+            Assumptions.abort("the read cache is off on the InMemoryDriver");
         }
     }
 
