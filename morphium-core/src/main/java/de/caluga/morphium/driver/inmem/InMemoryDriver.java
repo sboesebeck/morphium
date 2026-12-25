@@ -1521,8 +1521,8 @@ public class InMemoryDriver implements MorphiumDriver, MongoConnection {
 
     /**
      * Databases skipped or failed during the last {@link #dumpAllToDirectory(File)} pass (#551):
-     * unsafe names (path separators, traversal, over-long), case-insensitive file-name collisions,
-     * and databases whose write failed. Empty before the first dump or after a clean one.
+     * unsafe names (path separators, traversal, over-long) and databases whose write failed.
+     * Empty before the first dump or after a clean one.
      */
     public List<String> getLastDumpSkippedDatabases() {
         return lastDumpSkippedDatabases;
@@ -1548,18 +1548,30 @@ public class InMemoryDriver implements MorphiumDriver, MongoConnection {
             }
         }
         String fileName = dbName + ".morphium.gz";
-        Path base = dir.toPath().normalize();
-        Path resolved = base.resolve(fileName).normalize();
-        return resolved.getParent() != null && resolved.getParent().equals(base);
+        if (fileName.getBytes(StandardCharsets.UTF_8).length > 255) {
+            return false;
+        }
+        // toAbsolutePath() is required: normalize() of a relative ".", "./" or "x/.." is the
+        // empty path, whose resolve(name).getParent() is null and would make every database
+        // look unsafe (#551 review F1).
+        Path base = dir.toPath().toAbsolutePath().normalize();
+        try {
+            Path resolved = base.resolve(fileName).normalize();
+            return resolved.getParent() != null && resolved.getParent().equals(base);
+        } catch (java.nio.file.InvalidPathException e) {
+            return false;
+        }
     }
 
     /**
      * Dump all databases to a directory. Each database is saved as a separate file.
-     * A database whose name is not a safe file name (or whose write fails) is skipped with an
-     * ERROR, the remaining databases are still dumped, and the skipped names are available from
-     * {@link #getLastDumpSkippedDatabases()}.
+     * A database whose name is not a safe file name is skipped with an ERROR; a write failure is
+     * logged, the remaining databases are still dumped, and after the loop an IOException names
+     * every failed database with the first cause attached. The skipped and failed names are
+     * available from {@link #getLastDumpSkippedDatabases()}.
      * @param dir Directory to dump to
      * @return Number of databases really written
+     * @throws IOException if the target is not a directory or at least one database write failed
      */
     public int dumpAllToDirectory(File dir) throws IOException {
         if (!dir.exists()) {
@@ -1572,35 +1584,44 @@ public class InMemoryDriver implements MorphiumDriver, MongoConnection {
         List<String> dbs = new ArrayList<>(listDatabases());
         Collections.sort(dbs);
         List<String> skipped = new ArrayList<>();
-        Set<String> seenFileNames = new HashSet<>();
+        List<String> failedWrites = new ArrayList<>();
+        Throwable firstCause = null;
         int count = 0;
         for (String dbName : dbs) {
-            if (!isSafeDumpDatabaseName(dir, dbName)) {
+            boolean safe;
+            try {
+                safe = isSafeDumpDatabaseName(dir, dbName);
+            } catch (java.nio.file.InvalidPathException e) {
+                safe = false;
+            }
+            if (!safe) {
                 log.error("Refusing to dump database '{}': its name is not a safe dump file name "
-                          + "(path separator, traversal, empty, forbidden character or not directly "
-                          + "inside {}) - skipping it", dbName, dir.getAbsolutePath());
+                          + "(path separator, traversal, empty, over-long, forbidden character or not "
+                          + "directly inside {}) - skipping it", dbName, dir.getAbsolutePath());
                 skipped.add(dbName);
                 continue;
             }
             String fileName = dbName + ".morphium.gz";
-            if (!seenFileNames.add(fileName.toLowerCase(Locale.ROOT))) {
-                log.error("Skipping database '{}': its dump file name '{}' collides case-insensitively "
-                          + "with another database in this dump pass", dbName, fileName);
-                skipped.add(dbName);
-                continue;
-            }
             File dbFile = new File(dir, fileName);
             log.info("Dumping database '{}' to {}", dbName, dbFile.getAbsolutePath());
             try {
                 dumpToFile(dbName, dbFile);
                 count++;
             } catch (IOException | RuntimeException e) {
-                log.error("Failed to dump database '{}' to {} - skipping it and continuing with the "
-                          + "remaining databases", dbName, dbFile.getAbsolutePath(), e);
+                log.error("Failed to dump database '{}' to {} - continuing with the remaining "
+                          + "databases", dbName, dbFile.getAbsolutePath(), e);
                 skipped.add(dbName);
+                failedWrites.add(dbName);
+                if (firstCause == null) {
+                    firstCause = e;
+                }
             }
         }
         lastDumpSkippedDatabases = List.copyOf(skipped);
+        if (!failedWrites.isEmpty()) {
+            throw new IOException("Failed to dump database(s) " + failedWrites + " to "
+                    + dir.getAbsolutePath(), firstCause);
+        }
         return count;
     }
 
@@ -1626,7 +1647,7 @@ public class InMemoryDriver implements MorphiumDriver, MongoConnection {
             this.failedIndexes = List.copyOf(failedIndexes);
         }
 
-        /** Number of dump files found in the directory. */
+        /** Number of dump files considered: restored plus failed; ignored duplicate copies are not counted. */
         public int getTotal() {
             return total;
         }
@@ -1671,7 +1692,10 @@ public class InMemoryDriver implements MorphiumDriver, MongoConnection {
      * left 6 of 8 production databases unrestored). Each file is restored under its own
      * try/catch: failures are logged on ERROR with the file name and full stack trace, the
      * remaining dumps are still attempted, and a summary line is ALWAYS emitted - INFO when
-     * complete, an unmissable WARN with restored/total counts when partial.
+     * complete, an unmissable WARN with restored/total counts when partial. Two files carrying
+     * the same content database restore the one named exactly {@code <db>.morphium.gz} (or, if
+     * none has that name, the last in sorted order); losing copies are logged at WARN and not
+     * counted as failed (#551).
      *
      * @param dir Directory containing .morphium.gz dump files
      * @return result with total/restored counts and the list of failed files
@@ -1705,37 +1729,53 @@ public class InMemoryDriver implements MorphiumDriver, MongoConnection {
         }
 
         Arrays.sort(dumpFiles, Comparator.comparing(File::getName));
-        int restored = 0;
         List<String> failed = new ArrayList<>();
         List<String> failedIndexes = new ArrayList<>();
-        Set<String> restoredDbs = new HashSet<>();
+        Map<String, File> winnerByDb = new LinkedHashMap<>();
+        Map<String, List<File>> losersByDb = new HashMap<>();
+
+        // First pass: validate each dump and pick one file per content database. Among files with
+        // the same content db, the one named exactly <db>.morphium.gz wins regardless of order;
+        // otherwise the last one in sorted listing order wins (#551 review F3). The losers are
+        // logged at WARN and ignored - a stray copy must not make the restore look partial.
         for (File dumpFile : dumpFiles) {
-            log.info("Restoring from {}", dumpFile.getAbsolutePath());
             try {
                 Map<String, Object> root = parseDumpRoot(new FileInputStream(dumpFile),
                                                     () -> new FileInputStream(dumpFile));
-                String contentDb = root.get("db") == null ? null : root.get("db").toString();
-                if (contentDb != null) {
-                    if (!isSafeDumpDatabaseName(dir, contentDb)) {
-                        throw new RuntimeException("Refusing to restore dump file '" + dumpFile.getName()
-                            + "': database name '" + contentDb + "' is not a safe dump file name");
-                    }
-                    String expectedDb = dumpFile.getName().substring(0,
-                        dumpFile.getName().length() - ".morphium.gz".length());
-                    if (!expectedDb.equals(contentDb)) {
-                        log.warn("Dump file name '{}' does not match the database name '{}' in its "
-                                  + "content - restoring as '{}'", dumpFile.getName(), contentDb, contentDb);
-                    }
-                    if (restoredDbs.contains(contentDb)) {
-                        throw new RuntimeException("Refusing to restore dump file '" + dumpFile.getName()
-                            + "': database '" + contentDb + "' was already restored from another dump "
-                            + "file in this pass");
-                    }
+                Object dbValue = root.get("db");
+                if (!(dbValue instanceof String)) {
+                    throw new RuntimeException("Refusing to restore dump file '" + dumpFile.getName()
+                        + "': database name in its content is not a string but "
+                        + (dbValue == null ? "null" : dbValue.getClass().getSimpleName()));
                 }
-                failedIndexes.addAll(restoreRoot(root));
-                restored++;
-                if (contentDb != null) {
-                    restoredDbs.add(contentDb);
+                String contentDb = (String) dbValue;
+                if (!isSafeDumpDatabaseName(dir, contentDb)) {
+                    throw new RuntimeException("Refusing to restore dump file '" + dumpFile.getName()
+                        + "': database name '" + contentDb + "' is not a safe dump file name");
+                }
+                String expectedDb = dumpFile.getName().substring(0,
+                    dumpFile.getName().length() - ".morphium.gz".length());
+                if (!expectedDb.equals(contentDb)) {
+                    log.warn("Dump file name '{}' does not match the database name '{}' in its "
+                              + "content - restoring as '{}'", dumpFile.getName(), contentDb, contentDb);
+                }
+                File currentWinner = winnerByDb.get(contentDb);
+                if (currentWinner == null) {
+                    winnerByDb.put(contentDb, dumpFile);
+                } else {
+                    String exactName = contentDb + ".morphium.gz";
+                    boolean currentIsExact = currentWinner.getName().equals(exactName);
+                    boolean newIsExact = dumpFile.getName().equals(exactName);
+                    if (newIsExact && !currentIsExact) {
+                        winnerByDb.put(contentDb, dumpFile);
+                        losersByDb.computeIfAbsent(contentDb, k -> new ArrayList<>()).add(currentWinner);
+                    } else if (currentIsExact && !newIsExact) {
+                        losersByDb.computeIfAbsent(contentDb, k -> new ArrayList<>()).add(dumpFile);
+                    } else {
+                        // neither has the exact name: the last one in sorted order wins
+                        winnerByDb.put(contentDb, dumpFile);
+                        losersByDb.computeIfAbsent(contentDb, k -> new ArrayList<>()).add(currentWinner);
+                    }
                 }
             } catch (Exception e) {
                 failed.add(dumpFile.getName());
@@ -1744,11 +1784,37 @@ public class InMemoryDriver implements MorphiumDriver, MongoConnection {
             }
         }
 
+        for (Map.Entry<String, List<File>> entry : losersByDb.entrySet()) {
+            File winner = winnerByDb.get(entry.getKey());
+            for (File loser : entry.getValue()) {
+                log.warn("Ignoring duplicate dump file '{}' for database '{}': restoring from '{}' instead",
+                        loser.getName(), entry.getKey(), winner.getName());
+            }
+        }
+
+        int restored = 0;
+        List<File> winners = new ArrayList<>(winnerByDb.values());
+        winners.sort(Comparator.comparing(File::getName));
+        for (File dumpFile : winners) {
+            log.info("Restoring from {}", dumpFile.getAbsolutePath());
+            try {
+                Map<String, Object> root = parseDumpRoot(new FileInputStream(dumpFile),
+                                                    () -> new FileInputStream(dumpFile));
+                failedIndexes.addAll(restoreRoot(root));
+                restored++;
+            } catch (Exception e) {
+                failed.add(dumpFile.getName());
+                log.error("Failed to restore dump file {} - skipping it and continuing with the remaining dumps",
+                        dumpFile.getAbsolutePath(), e);
+            }
+        }
+        int total = restored + failed.size();
+
         if (failed.isEmpty()) {
-            log.info("Restored {} of {} databases from {}", restored, dumpFiles.length, dir.getAbsolutePath());
+            log.info("Restored {} of {} databases from {}", restored, total, dir.getAbsolutePath());
         } else {
             log.warn("PARTIAL RESTORE: only {} of {} databases restored from {} - failed dump files: {}",
-                    restored, dumpFiles.length, dir.getAbsolutePath(), failed);
+                    restored, total, dir.getAbsolutePath(), failed);
         }
 
         if (!failedIndexes.isEmpty()) {
@@ -1760,7 +1826,7 @@ public class InMemoryDriver implements MorphiumDriver, MongoConnection {
                     + "to collection scans and TTL indexes among them will NOT expire documents.",
                     failedIndexes.size(), dir.getAbsolutePath(), failedIndexes);
         }
-        return new DirectoryRestoreResult(dumpFiles.length, restored, failed, failedIndexes);
+        return new DirectoryRestoreResult(total, restored, failed, failedIndexes);
     }
 
     /**

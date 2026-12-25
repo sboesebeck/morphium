@@ -9,6 +9,8 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
 import java.io.File;
+import java.io.IOException;
+import java.io.Reader;
 import java.net.InetSocketAddress;
 import java.net.ServerSocket;
 import java.net.Socket;
@@ -16,9 +18,11 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.List;
 import java.util.Map;
+import java.util.Properties;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
@@ -80,7 +84,8 @@ public class DumpPathSafetyPoppyTest {
 
             int dumped = srv.dumpNow();
 
-            assertTrue(dumped >= 1, "the good/internal databases must still be dumped");
+            // the server driver starts with local, admin and test; ../escape is skipped
+            assertEquals(3, dumped, "local, admin and test must be dumped, ../escape skipped");
             assertFalse(Files.exists(parent.resolve("escape.morphium.gz")),
                     "no dump file may appear outside the dump directory");
             List<String> parentNames;
@@ -99,6 +104,47 @@ public class DumpPathSafetyPoppyTest {
                 client.close();
             } catch (Exception ignored) {
             }
+            try {
+                srv.shutdown();
+            } catch (Exception ignored) {
+            }
+        }
+    }
+
+    @Test
+    public void f4_failedDumpDoesNotAdvanceLastDumpMsAndPersistsSequence(@TempDir Path tmp) throws Exception {
+        Path dump = tmp.resolve("dump");
+        Files.createDirectories(dump);
+        PoppyDB srv = new PoppyDB(freePort(), "127.0.0.1", 100, 10);
+        srv.setDumpDirectory(dump.toFile());
+        try {
+            srv.getDriver().store("good", "c", List.of(Doc.of("_id", "1", "v", "x")), null);
+            int first = srv.dumpNow();
+            assertEquals(4, first, "local, admin, test and good must be dumped");
+            long lastDump = ((Number) srv.getDumpStatus().get("lastDumpMs")).longValue();
+            assertTrue(lastDump > 0, "a successful dump must advance lastDumpMs");
+
+            Path blocked = dump.resolve("good.morphium.gz.tmp");
+            Files.createDirectory(blocked);
+            Files.writeString(blocked.resolve("blocker"), "x");
+            srv.getDriver().advanceChangeStreamSequenceTo(424242L);
+
+            IOException thrown = assertThrows(IOException.class, srv::dumpNow,
+                    "a failed write must raise instead of looking like success");
+            assertTrue(thrown.getMessage().contains("good"),
+                    "the exception must name the failed database: " + thrown.getMessage());
+            assertEquals(lastDump, ((Number) srv.getDumpStatus().get("lastDumpMs")).longValue(),
+                    "lastDumpMs must not advance when a dump write failed");
+            assertTrue(Files.exists(dump.resolve("sequence-state.properties")),
+                    "sequence state must be persisted even though the dump threw");
+            Properties props = new Properties();
+            try (Reader reader = Files.newBufferedReader(dump.resolve("sequence-state.properties"))) {
+                props.load(reader);
+            }
+            assertEquals("424242", props.getProperty("changeStreamSequence"));
+            Files.delete(blocked.resolve("blocker"));
+            Files.delete(blocked);
+        } finally {
             try {
                 srv.shutdown();
             } catch (Exception ignored) {
