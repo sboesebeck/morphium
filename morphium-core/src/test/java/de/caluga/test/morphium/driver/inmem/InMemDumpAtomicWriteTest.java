@@ -223,8 +223,13 @@ public class InMemDumpAtomicWriteTest {
             Files.createDirectory(blocked);
             Files.writeString(blocked.resolve("blocker"), "x");
 
-            assertThrows(IOException.class, () -> drv.dumpAllToDirectory(dir));
+            int written = drv.dumpAllToDirectory(dir);
 
+            assertFalse(drv.getLastDumpSkippedDatabases().isEmpty(),
+                    "the database whose write failed must be reported as skipped/failed");
+            assertTrue(drv.getLastDumpSkippedDatabases().contains("dbone"),
+                    "the failed database must be named: " + drv.getLastDumpSkippedDatabases());
+            assertTrue(written >= 1, "the remaining databases must still be dumped");
             assertArrayEquals(one, Files.readAllBytes(new File(dir, "dbone.morphium.gz").toPath()),
                     "the database whose write failed must keep its previous dump unchanged");
             // dbtwo is dumped after dbone in listDatabases() order or before it - either way its
