@@ -121,6 +121,19 @@ public class AtlasUrlRedactionTest {
     }
 
     @Test
+    public void standardUriThatEndsAfterThePassword() {
+        Throwable t = catchThrowable(() -> Morphium.applyStandardConnectionUri(new MorphiumConfig(), "mongodb://user:S3CR3T"));
+
+        assertThat(t).isNotNull();
+        assertThat(ThrowableProxyUtil.asString(new ThrowableProxy(t))).doesNotContain("S3CR3T");
+    }
+
+    @Test
+    public void srvUriThatEndsAfterThePassword() {
+        assertThat(output("mongodb+srv://user:S3CR3T")).doesNotContain("S3CR3T");
+    }
+
+    @Test
     public void standardUriWithABadEscapeInThePassword() {
         // URLDecoder puts the offending character of the password into its message
         assertThat(output("mongodb://" + USER + ":%QZ@host.invalid/db")).doesNotContain("\"Q\"", USER);

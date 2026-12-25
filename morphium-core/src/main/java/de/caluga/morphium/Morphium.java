@@ -948,8 +948,8 @@ public class Morphium extends MorphiumBase implements AutoCloseable {
         }
 
         String shownUrl = Secrets.redactUri(atlasUrl);
-        // the whole URI is masked when the end of the userinfo is unclear - then the "hosts" can be parts of it
-        boolean hostsUnclear = Secrets.MASK.equals(shownUrl);
+        // masked as a whole, or masked although there is no userinfo: then the "hosts" can be parts of one
+        boolean hostsUnclear = Secrets.MASK.equals(shownUrl) || userInfo == null && !shownUrl.equals(atlasUrl);
 
         if (rest.isBlank()) {
             throw new RuntimeException("Could not extract any host from atlasUrl '" + shownUrl + "'");

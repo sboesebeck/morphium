@@ -143,12 +143,12 @@ An empty builder (it would replace the document), `setOnInsert` without `upsert(
 See item 14 of the [migration guide](docs/howtos/migration-v6-to-v7.md).
 
 #### No password in the log: connection URIs and configuration values are redacted (#552)
-`MorphiumConfig.createFromJson()` logged every key with its value at INFO, the password included; the line is at DEBUG now and masks the secrets. A JSON syntax error no longer quotes the text it stopped at and carries no cause (the parser's message can contain a password). The messages about `atlasUrl` (unknown scheme, parse error, missing host, bad port, bad percent escape, failed SRV lookup) replace the userinfo with `***`; a URI whose userinfo cannot be told apart from the rest (not percent encoded) is shown as `***` altogether. Tests: `MorphiumConfigSecretsTest`, `AtlasUrlRedactionTest`.
+`MorphiumConfig.createFromJson()` logged every key with its value at INFO, the password included; the line is at DEBUG now and masks the secrets. A JSON syntax error no longer quotes the text it stopped at and carries no cause (the parser's message can contain a password). The messages about `atlasUrl` (unknown scheme, parse error, missing host, bad port, bad percent escape, failed SRV lookup) show the URI redacted: the userinfo is replaced with `***`; without an `@`, an authority that is not a clean list of hosts with numeric ports is replaced as a whole (`mongodb://user:password` shows as `mongodb://***`); a URI where the end of the userinfo is ambiguous (not percent encoded, or an `@` after the first `/`, `?` or `#`) is shown as `***` altogether. **Not redacted:** secrets in the query options of a URI. Tests: `MorphiumConfigSecretsTest`, `AtlasUrlRedactionTest`.
 
 ### Changed
 
 #### `MorphiumConfig.toString()` masks secrets, `toJson()` is the export (#552, breaking)
-- **Breaking:** `toString()` shows `mongo_password` as `***` and replaces the userinfo of `atlas_url`. Code that fed the result of `toString()` back into `createFromJson()` would now connect with the password `***`: use the new `toJson()`, which returns what `toString()` returned before and contains the secrets in clear text. `asProperties()` is unchanged.
+- **Breaking:** `toString()` shows `mongo_password` as `***` and redacts `atlas_url` as described under Security (userinfo, unclean authority or ambiguous URI; not the query options). Code that fed the result of `toString()` back into `createFromJson()` would now connect with the password `***`: use the new `toJson()`, which returns what `toString()` returned before and contains the secrets in clear text. `asProperties()` is unchanged.
 - The new annotation `@Secret` (package `de.caluga.morphium.config`) marks the settings that are masked.
 
 #### Behaviour change: `Collation.toQueryObject()` emits the wire values, not enum objects (MOR-197)

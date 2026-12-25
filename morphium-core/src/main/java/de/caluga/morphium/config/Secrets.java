@@ -6,6 +6,7 @@ import java.net.URI;
 import java.net.URISyntaxException;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.regex.Pattern;
 
 /**
  * Redaction of settings marked with {@link Secret} and of connection URIs.
@@ -15,17 +16,31 @@ public final class Secrets {
     /** What a secret value is shown as. */
     public static final String MASK = "***";
 
+    /** One entry of a host list: a name or IPv4 address, or an IPv6 address in brackets, with an optional numeric port. */
+    private static final Pattern HOST_ENTRY = Pattern.compile("\\s*(?:(?:[A-Za-z0-9._-]+|\\[[0-9A-Fa-f:.]+(?:%[A-Za-z0-9._-]+)?\\])(?::[0-9]+)?)?\\s*");
+    /** A colon that is followed by something else than a port number. */
+    private static final Pattern NON_NUMERIC_AFTER_COLON = Pattern.compile(":(?![0-9]+(?:[,/?#]|$))");
+
     private Secrets() {
     }
 
     /**
-     * Replaces the userinfo (user name and password) of a connection URI with {@link #MASK}. A URI without userinfo
-     * is returned unchanged. When the value contains an {@code @} but where the userinfo ends cannot be told (not a
-     * URI, or a {@code /}, {@code ?} or {@code #} before the last {@code @}, as in a password that is not percent
-     * encoded), the whole value is replaced.
+     * Makes a connection URI showable:
+     * <ul>
+     * <li>The userinfo (user name and password) is replaced with {@link #MASK}.</li>
+     * <li>Without an {@code @}, the authority (between {@code scheme://} and the first {@code /}, {@code ?} or
+     * {@code #}) is shown only if it is a list of {@code host}, {@code host:port}, {@code [ipv6]} or
+     * {@code [ipv6]:port}; otherwise it is replaced as a whole, as it can be a userinfo whose host is missing
+     * ({@code mongodb://user:password}). A value without {@code scheme://} that has a colon not followed by a number
+     * is replaced entirely.</li>
+     * <li>With an {@code @}, the whole value is replaced when it is ambiguous where the userinfo ends: not a URI, or a
+     * {@code /}, {@code ?} or {@code #} before the last {@code @}, as in a password that is not percent encoded. This
+     * also hides a URI that has no userinfo but an {@code @} further back ({@code mongodb://host/db?x=a@b}).</li>
+     * </ul>
+     * Secrets in the query options of a URI are <b>not</b> redacted.
      *
      * @param uri the URI, may be {@code null}
-     * @return the URI without its userinfo
+     * @return the URI as it may be shown
      */
     public static String redactUri(String uri) {
         if (uri == null) {
@@ -34,11 +49,11 @@ public final class Secrets {
 
         int at = uri.lastIndexOf('@');
 
-        if (at < 0) {
-            return uri;
-        }
-
         int scheme = uri.indexOf("://");
+
+        if (at < 0) {
+            return redactAuthority(uri, scheme);
+        }
 
         if (scheme < 0 || scheme + 3 > at) {
             return MASK;
@@ -59,6 +74,27 @@ public final class Secrets {
         }
 
         return uri.substring(0, scheme + 3) + MASK + uri.substring(at);
+    }
+
+    private static String redactAuthority(String uri, int scheme) {
+        if (scheme < 0) {
+            return NON_NUMERIC_AFTER_COLON.matcher(uri).find() ? MASK : uri;
+        }
+
+        int start = scheme + 3;
+        int end = start;
+
+        while (end < uri.length() && "/?#".indexOf(uri.charAt(end)) < 0) {
+            end++;
+        }
+
+        for (String entry : uri.substring(start, end).split(",", -1)) {
+            if (!HOST_ENTRY.matcher(entry).matches()) {
+                return uri.substring(0, start) + MASK + uri.substring(end);
+            }
+        }
+
+        return uri;
     }
 
     /**

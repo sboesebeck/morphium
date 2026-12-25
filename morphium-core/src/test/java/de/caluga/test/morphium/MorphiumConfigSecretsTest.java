@@ -190,6 +190,49 @@ public class MorphiumConfigSecretsTest {
         }
     }
 
+    @Test
+    public void redactUriMasksAnAuthorityThatIsNoHostList() {
+        String[][] rows = {
+            {"mongodb://user:S3CR3T", "mongodb://***"},
+            {"mongodb+srv://user:S3CR3T", "mongodb+srv://***"},
+            {"mongodb://user:S3CR3T/db?replicaSet=rs", "mongodb://***/db?replicaSet=rs"},
+            {"mongodb://host:27017,user:S3CR3T", "mongodb://***"},
+            {"mongodb://[::1]:S3CR3T", "mongodb://***"},
+            {"user:S3CR3T", "***"},
+            {"mongodb:user:S3CR3T", "***"},
+        };
+
+        for (String[] r : rows) {
+            assertThat(Secrets.redactUri(r[0])).as("%s", r[0]).isEqualTo(r[1]);
+        }
+    }
+
+    @Test
+    public void redactUriKeepsAHostListReadable() {
+        for (String uri : new String[] {
+                    "mongodb://localhost:27017/db", "mongodb://h1:27017,h2:27018/db?replicaSet=rs", "mongodb://h1, h2.example.net:27018",
+                    "mongodb://[::1]", "mongodb://[::1]:27017,[2001:db8::2]:27018/db", "mongodb://my_host-1:27017", "mongodb:///db",
+                    "host:27017", "host1:27017,host2:27018/db"
+                }) {
+            assertThat(Secrets.redactUri(uri)).isEqualTo(uri);
+        }
+    }
+
+    @Test
+    public void anAtAfterTheAuthorityMasksEverything() {
+        // could be a raw / in a password, so nothing is shown although this one has no userinfo
+        assertThat(Secrets.redactUri("mongodb://host/db?x=a@b")).isEqualTo("***");
+    }
+
+    @Test
+    public void toStringMasksAUserinfoWithoutAHost() throws Exception {
+        MorphiumConfig cfg = new MorphiumConfig();
+        cfg.clusterSettings().setAtlasUrl("mongodb://user:S3CR3T");
+
+        assertThat(cfg.toString()).doesNotContain("S3CR3T");
+        assertThat(parse(cfg.toString()).get("atlas_url")).isEqualTo("mongodb://***");
+    }
+
     interface Action {
         void run() throws Exception;
     }
