@@ -123,7 +123,12 @@ public class PeerReconnectAfterRestartTest {
         // seconds later (priority takeover). That is a second, legitimate leader change - and
         // when it fell into the restart below, the restarted follower was heartbeated by the NEW
         // leader and the test failed for naming the old one. Wait for the leader that stays.
-        assertTrue(waitFor(() -> leaderAmong(first, middle) == first, 30000),
+        // The takeover check of the priority-50 leader fires 30 s after it was elected, so a 30 s
+        // wait ends a few milliseconds before the takeover: in the full run of 2026-12-25 the yield
+        // came 30.005 s after the election and the priority-100 node led 120 ms after the deadline.
+        // After the yield the priority-50 node may also win one more term before the set settles,
+        // so the deadline covers two takeover periods.
+        assertTrue(waitFor(() -> leaderAmong(first, middle) == first, 90000),
                 "the priority-100 node should end up as leader (priority takeover)");
         PoppyDB leader = leaderAmong(first, middle);
         assertNotNull(leader, "leader disappeared between the wait and the lookup");
