@@ -2000,6 +2000,17 @@
   
 </li>
         
+          <li class="md-nav__item">
+  <a href="#caveat-wait_for_all_slaves-waits-for-the-journal" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Caveat: WAIT_FOR_ALL_SLAVES waits for the journal
+      
+    </span>
+  </a>
+  
+</li>
+        
       </ul>
     </nav>
   
@@ -2985,6 +2996,17 @@
   
 </li>
         
+          <li class="md-nav__item">
+  <a href="#caveat-wait_for_all_slaves-waits-for-the-journal" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Caveat: WAIT_FOR_ALL_SLAVES waits for the journal
+      
+    </span>
+  </a>
+  
+</li>
+        
       </ul>
     </nav>
   
@@ -3384,13 +3406,15 @@ See How‑To: <a href="../howtos/aggregation-examples/">Aggregation Examples</a>
 </tr>
 <tr>
 <td><code>WAIT_FOR_ALL_SLAVES</code></td>
-<td>number of <strong>reachable</strong> members</td>
-<td>every member the driver can currently talk to; on a one-member set <code>"majority"</code> (see caveat)</td>
+<td>number of <strong>reachable</strong> members, plus <code>j: true</code></td>
+<td>every member the driver can currently talk to, journaled; on a one-member set <code>"majority"</code> (see caveats)</td>
 </tr>
 </tbody>
 </table>
 <p><code>timeout</code> is the <code>wtimeout</code> in ms (<code>0</code> = wait forever), <code>waitForJournalCommit</code> sets <code>j: true</code>. Against a
-standalone server everything above <code>w:1</code> is downgraded to <code>w:1</code>, because the server could never satisfy it.</p>
+standalone server everything above <code>w:1</code> is downgraded to <code>w:1</code>, because the server could never satisfy it.
+<code>WAIT_FOR_ALL_SLAVES</code> sends <code>j: true</code> on a replica set even when <code>waitForJournalCommit</code> is left at <code>false</code>
+(see "Caveat: <code>WAIT_FOR_ALL_SLAVES</code> waits for the journal" below); no other level does.</p>
 <div class="language-java highlight"><pre><span></span><code><span id="__span-12-1"><a id="__codelineno-12-1" name="__codelineno-12-1" href="#__codelineno-12-1"></a><span class="nd">@Entity</span>
 </span><span id="__span-12-2"><a id="__codelineno-12-2" name="__codelineno-12-2" href="#__codelineno-12-2"></a><span class="nd">@WriteSafety</span><span class="p">(</span><span class="n">level</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="n">SafetyLevel</span><span class="p">.</span><span class="na">MAJORITY</span><span class="p">,</span><span class="w"> </span><span class="n">timeout</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="mi">5000</span><span class="p">,</span><span class="w"> </span><span class="n">waitForJournalCommit</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="kc">true</span><span class="p">)</span>
 </span><span id="__span-12-3"><a id="__codelineno-12-3" name="__codelineno-12-3" href="#__codelineno-12-3"></a><span class="kd">public</span><span class="w"> </span><span class="kd">class</span> <span class="nc">Order</span><span class="w"> </span><span class="p">{</span><span class="w"> </span><span class="p">...</span><span class="w"> </span><span class="p">}</span>
@@ -3431,6 +3455,46 @@ started, or that comes and goes, keeps <code>w</code> low. Two consequences to p
 evaluated by the server against the actual replica-set configuration and tolerates a minority of members
 being down without any detection window. <code>WAIT_FOR_ALL_SLAVES</code> is for the case where you want every
 <em>available</em> copy written and accept the window as the cost.</p>
+<h3 id="caveat-wait_for_all_slaves-waits-for-the-journal">Caveat: <code>WAIT_FOR_ALL_SLAVES</code> waits for the journal<a class="headerlink" href="#caveat-wait_for_all_slaves-waits-for-the-journal" title="Permanent link">&para;</a></h3>
+<p>On a replica set, a write of an entity with <code>@WriteSafety(level = WAIT_FOR_ALL_SLAVES)</code> is sent with
+<code>j: true</code>, whatever <code>waitForJournalCommit</code> says (MOR-202). The reason is the entity's own read concern.
+<code>@Entity</code> reads with read concern <code>majority</code> by default, and with <code>writeConcernMajorityJournalDefault: true</code>
+(the server default) the majority commit point follows the <em>journaled</em> optime of the members. A plain
+<code>w: N</code> is acknowledged when <code>N</code> members have applied the write in memory, which is before the commit point
+moves: a majority read directly after the acknowledged write could miss it, even on the primary (on a local
+primary-secondary-arbiter set 7 to 9 of 100 store-then-count rounds did). With <code>j: true</code> the acknowledgement waits for the
+journal of the counted members, and with it for the commit point.</p>
+<p>What this gives, and what it does not:</p>
+<ul>
+<li><strong>Read-your-writes for majority reads from the primary</strong>, as long as the reachable data-bearing members
+  are at least a majority of the data-bearing voting members of the set. A larger set reduced below that
+  (for example primary-secondary-arbiter with the secondary gone: <code>w: 1, j: true</code>) still does not move the
+  majority commit point, so a majority read does not see the write there until the member is back. The
+  write is journaled on the primary and acknowledged, no more.</li>
+<li><strong>Reads from a secondary</strong> are not covered. A write acknowledged by all reachable data members is on
+  every one of them, but a secondary may learn the new majority commit point slightly later than the
+  primary, so a majority read from a secondary directly after the write is not guaranteed to see it.
+  Morphium does not implement causal consistency (<code>afterClusterTime</code>); read from the primary
+  (<code>@DefaultReadPreference(ReadPreferenceLevel.PRIMARY)</code>) when a read has to see the write before it.</li>
+<li><strong>Covered writes:</strong> the entity writes that take their write concern from
+  <code>Morphium.getWriteConcernForClass(Class)</code>: store, insert, update, delete, findAndModify, the typed bulk
+  context (<code>createBulkRequestContext(Class, ...)</code>) and the buffered writer.</li>
+<li><strong>Not covered:</strong> writes inside a transaction (the driver sends them, and <code>commitTransaction</code>, without a
+  write concern), <code>createBulkRequestContext(String collection, ...)</code> (no write concern at all), index, drop
+  and admin commands, and a <code>WriteConcern</code> you build yourself, which is sent as given.</li>
+<li><strong>Only where a journal exists.</strong> No <code>j</code> is added on a standalone server (<code>w</code> is downgraded to <code>1</code> there
+  as before), on the InMemoryDriver, on PoppyDB (no journal; <code>MorphiumDriver.hasJournal()</code> is <code>false</code>) or
+  on CosmosDB. The check is by backend type: a <code>mongod</code> on the in-memory storage engine is not detected
+  and answers <code>j: true</code> with a <code>writeConcernError</code> (code 2), so do not use <code>WAIT_FOR_ALL_SLAVES</code> there.</li>
+<li><strong>Seed only data-bearing members.</strong> <code>w</code> is the number of reachable hosts of the driver's host list. An
+  arbiter in the seed list can be counted until the hello of the primary removes it, and a <code>w</code> larger than
+  the number of data-bearing members fails at once (code 100, <code>UnsatisfiableWriteConcern</code>).</li>
+<li><strong>The cost</strong> is the wait for the journal flush: such a write is about as slow as a <code>MAJORITY</code> write.
+  The other levels are unchanged. <code>MAJORITY</code> needs no <code>j</code>: with <code>writeConcernMajorityJournalDefault: true</code>
+  the server already waits for the journal of a majority. <code>WAIT_FOR_SLAVE</code> (<code>w: 2</code> without <code>j</code>) keeps the
+  gap described above; use <code>MAJORITY</code>, or add <code>waitForJournalCommit = true</code>, when its reads have to see
+  its writes.</li>
+</ul>
 <h2 id="caching">Caching<a class="headerlink" href="#caching" title="Permanent link">&para;</a></h2>
 <ul>
 <li>Add <code>@Cache</code> to entities to enable read cache; TTL, max entries, and clear strategy are configurable.</li>

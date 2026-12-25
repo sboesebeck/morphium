@@ -3145,6 +3145,9 @@ next is rejected - keeps the episode open instead of logging every freed slot.</
 <li>This allows you to store documents on the primary before starting secondary nodes</li>
 <li>Once secondaries connect, writes will properly wait for replication acknowledgment</li>
 </ul>
+<p>On MongoDB, <code>WAIT_FOR_ALL_SLAVES</code> also sends <code>j: true</code> (see "Write Safety" in <code>developer-guide.md</code>). PoppyDB
+never gets that implied flag: it has no journal (<code>MorphiumDriver.hasJournal()</code> is <code>false</code>), so the write
+concern stays <code>w: &lt;reachable members&gt;</code> without <code>j</code>, and no warning is logged for it.</p>
 <p>A waiting <code>w &gt; 1</code> write does not occupy a server thread: the primary registers the wait and
 answers the write when a secondary reports the sequence, when <code>wtimeout</code> (counted from the write,
 default 10 s) runs out, or when the node steps down or shuts down. Any number of writes can wait at the same
@@ -4087,7 +4090,9 @@ supports, so clients and tooling can adapt instead of discovering gaps at runtim
   no journal to wait for. The write itself is still executed. Morphium's own client does not
   send the flag: an entity annotated <code>@WriteSafety(waitForJournalCommit = true)</code> (e.g.
   <code>MsgLock</code>, the lock of an exclusive message) gets its write concern without <code>j</code>, with one
-  warning per <code>Morphium</code> instance (MOR-111). For exactly-once messaging that is acceptable:
+  warning per <code>Morphium</code> instance (MOR-111). The <code>j: true</code> that
+  <code>@WriteSafety(level = WAIT_FOR_ALL_SLAVES)</code> implies on a MongoDB replica set (MOR-202) is never
+  added for PoppyDB in the first place, so there is nothing to drop and nothing to warn about. For exactly-once messaging that is acceptable:
   a lock is a lease with a TTL and its correctness does not depend on a journal. A crash
   before the next snapshot can still lose the lock document, and with it the
   "already processed" bookkeeping of that window - the reason a phase that checks exactly-once
