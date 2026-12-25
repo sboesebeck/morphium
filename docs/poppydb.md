@@ -388,6 +388,10 @@ When using entities with `@WriteSafety(level = SafetyLevel.WAIT_FOR_ALL_SLAVES)`
 - This allows you to store documents on the primary before starting secondary nodes
 - Once secondaries connect, writes will properly wait for replication acknowledgment
 
+On MongoDB, `WAIT_FOR_ALL_SLAVES` also sends `j: true` (see "Write Safety" in `developer-guide.md`). PoppyDB
+never gets that implied flag: it has no journal (`MorphiumDriver.hasJournal()` is `false`), so the write
+concern stays `w: <reachable members>` without `j`, and no warning is logged for it.
+
 A waiting `w > 1` write does not occupy a server thread: the primary registers the wait and
 answers the write when a secondary reports the sequence, when `wtimeout` (counted from the write,
 default 10 s) runs out, or when the node steps down or shuts down. Any number of writes can wait at the same
@@ -1264,7 +1268,9 @@ Practical consequences for non-Morphium drivers:
   no journal to wait for. The write itself is still executed. Morphium's own client does not
   send the flag: an entity annotated `@WriteSafety(waitForJournalCommit = true)` (e.g.
   `MsgLock`, the lock of an exclusive message) gets its write concern without `j`, with one
-  warning per `Morphium` instance (MOR-111). For exactly-once messaging that is acceptable:
+  warning per `Morphium` instance (MOR-111). The `j: true` that
+  `@WriteSafety(level = WAIT_FOR_ALL_SLAVES)` implies on a MongoDB replica set (MOR-202) is never
+  added for PoppyDB in the first place, so there is nothing to drop and nothing to warn about. For exactly-once messaging that is acceptable:
   a lock is a lease with a TTL and its correctness does not depend on a journal. A crash
   before the next snapshot can still lose the lock document, and with it the
   "already processed" bookkeeping of that window - the reason a phase that checks exactly-once
