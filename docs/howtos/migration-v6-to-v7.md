@@ -34,6 +34,7 @@ Come from 6.2 or older? Do [6.2 to 6.3](migration-v6_2-to-v6_3.md) first.
 | 22 | The post store listeners of `store()` and `store(List)` are called once per entity, with the entity and the real `isNew`, and before `onOperationSucceeded` | a `MorphiumStorageListener.postStore` or a `@PostStore` method reacts to the store of an entity that already exists, counts calls, checks `isNew` or the type of its argument; a callback relies on running before the listeners | remove the workarounds (a filter for `Map` arguments, a guard against the second call); read `isNew == false` as "updated" |
 | 23 | `storeList(list, collection)`, `saveList(list, collection)` and `store(list, collection)` throw what the writer throws; the classes of a mixed list are written in list order and not after a failure | you store lists into a named collection without a callback and never saw an exception there (6.x logged "AWrite failed" and returned) | catch `VersionMismatchException` and `MorphiumDriverException` there as around a single `store()`; do not rely on the rest of a mixed list being written |
 | 24 | `store(list, collection, callback)` with a `List` and a callback of its element type groups the list by class: every class goes to the writer of that class, with one callback call per class | such a list mixes classes, above all a class with `@WriteBuffer` and one without, or the callback counts its calls | flush before you read a buffered class of such a list; expect one `onOperationSucceeded` or `onOperationError` per class |
+| 25 | `Collation.toQueryObject()` returns the wire values (a number for `strength`, lower-case text for `caseFirst`/`alternate`/`maxVariable`, plus `normalization`) instead of enum objects | you read the map or compare it against enum constants | compare against `getMongoValue()`/`getMongoText()` |
 
 ## 1. A rejected write raises
 
@@ -854,6 +855,20 @@ code in Morphium or its modules calls the overload.
 
 **Do:** call `flush()` before you read a buffered class of such a list, or use `@WriteBuffer` on none of its classes. In a callback, count per class, not
 per call of `store`.
+
+## 25. `Collation.toQueryObject()` returns the wire values
+
+`Collation.toQueryObject()` returned the enum constants `Strength`, `CaseFirst`, `Alternate` and `MaxVariable` as Java
+objects and left out `normalization` (MOR-197). The wire encoder already turned those enums into the MongoDB text or
+number, so documents sent to mongod were unchanged, but code that read the map saw `SECONDARY` where mongod expects
+`2`, and passing the map to the InMemoryDriver failed with a `ClassCastException`.
+
+**Affected:** code that calls `Collation.toQueryObject()` directly, for example to build a command document or to
+compare a collation, and tests that assert enum values in the map.
+
+**In 7** the map contains `strength.getMongoValue()` (a number), `caseFirst.getMongoText()`, `alternate.getMongoText()`
+and `maxVariable.getMongoText()` (lower-case strings), and `normalization` when it is set. Compare against those values
+or against a hand-written collation document. `QueryHelper.getCollator` accepts both forms.
 
 ## What does not change
 

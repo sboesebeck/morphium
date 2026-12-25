@@ -131,11 +131,10 @@ public final class CompiledQuery {
     }
 
     // ------------------------------------------------------------------
-    // Compile-time context: the collation map is resolved to two Collator variants once, because
-    // the interpreter itself is inconsistent about when it treats a non-null-but-empty collation
-    // map as "no collation" (checks collation.isEmpty()) vs. "use default ROOT collation" (does
-    // not check isEmpty()) - see EqLiteralNode below. Both are cached here rather than re-derived
-    // per node evaluation.
+    // Compile-time context: the collation map is resolved to Collator variants once. Since MOR-197
+    // QueryHelper.getCollator returns null for null, an empty map and locale "simple", so the
+    // isEmpty() guard of some branches and the unchecked branches agree: both compare binary for
+    // those. The two fields are kept because the interpreter branches still differ in their guard.
     // ------------------------------------------------------------------
     static final class Ctx {
         final Map<String, Object> collationMap;
@@ -256,6 +255,10 @@ public final class CompiledQuery {
             }
 
             case "$expr": {
+                if (ctx.collUnchecked != null) {
+                    Collator exprCollator = ctx.collUnchecked;
+                    return doc -> Boolean.TRUE.equals(QueryHelper.evaluateExprWithCollation(value, doc, exprCollator));
+                }
                 Expr expr = Expr.parse(value);
                 return doc -> {
                     Object result = expr.evaluate(doc);
@@ -814,6 +817,13 @@ public final class CompiledQuery {
             case "$expr": {
                 // Field-level $expr assumes the operand is ALREADY a parsed Expr instance (the
                 // interpreter casts directly, no Expr.parse call) - preserved as-is.
+                if (ctx.collUnchecked != null) {
+                    Object spec = operand instanceof Expr e ? e.toQueryObject() : operand;
+                    return doc -> {
+                        Object ev = QueryHelper.evaluateExprWithCollation(spec, doc, ctx.collUnchecked);
+                        return ev != null && (ev.equals(Boolean.TRUE) || ev.equals(1) || ev.equals("true"));
+                    };
+                }
                 Expr e = (Expr) operand;
                 return doc -> {
                     Object ev = e.evaluate(doc);

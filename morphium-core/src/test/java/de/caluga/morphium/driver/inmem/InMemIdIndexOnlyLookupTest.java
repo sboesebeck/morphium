@@ -146,7 +146,7 @@ public class InMemIdIndexOnlyLookupTest {
     }
 
     @Test
-    void emptyCollationBypassesIdOnlyLookupForFindAndCount() throws Exception {
+    void emptyCollationComparesBinaryAndUsesTheIdOnlyLookup() throws Exception {
         InMemoryDriver drv = newDriver();
         drv.insert(DB, COLL, docsWithIds("a", "a\u0001"), null);
         Map<String, Object> emptyCollation = new java.util.HashMap<>();
@@ -156,20 +156,21 @@ public class InMemIdIndexOnlyLookupTest {
 
         List<Map<String, Object>> found = drv.find(DB, COLL, Doc.of("_id", "a"),
                 null, null, emptyCollation, 0, 0);
-        assertEquals(2, found.size(),
-                "an empty non-null collation resolves a ROOT collator, so {_id: \"a\"} matches both ids");
-        assertEquals(fullScansBefore + 1, drv.fullScans,
-                "an empty non-null collation must bypass the _id-only lookup and scan");
-        assertEquals(indexHitsBefore, drv.indexHits,
-                "an empty non-null collation must not count as an index hit");
+        assertEquals(1, found.size(),
+                "MOR-197: an empty collation compares binary, so {_id: \"a\"} finds only \"a\"");
+        assertEquals("a", found.get(0).get("_id"));
+        assertEquals(fullScansBefore, drv.fullScans,
+                "an empty collation compares binary and can use the _id-only lookup");
+        assertEquals(indexHitsBefore + 1, drv.indexHits,
+                "an empty collation counts as an index hit");
 
         long count = drv.countWithCollation(DB, COLL, Doc.of("_id", "a"), emptyCollation, null);
-        assertEquals(2, count,
-                "count with an empty non-null collation must return the scan result");
-        assertEquals(fullScansBefore + 2, drv.fullScans,
-                "count with an empty non-null collation must bypass the _id-only lookup and scan");
-        assertEquals(indexHitsBefore, drv.indexHits,
-                "count with an empty non-null collation must not count as an index hit");
+        assertEquals(1, count,
+                "count with an empty collation compares binary");
+        assertEquals(fullScansBefore, drv.fullScans,
+                "count with an empty collation uses the _id-only lookup");
+        assertEquals(indexHitsBefore + 2, drv.indexHits,
+                "count with an empty collation counts as an index hit");
     }
 
     @Test
