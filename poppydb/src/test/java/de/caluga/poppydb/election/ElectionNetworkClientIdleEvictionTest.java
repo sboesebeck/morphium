@@ -58,6 +58,7 @@ public class ElectionNetworkClientIdleEvictionTest {
     private static class ObservedClient extends ElectionNetworkClient {
         final List<SingleMongoConnectDriver> created = new CopyOnWriteArrayList<>();
         volatile Consumer<SingleMongoConnectDriver> afterBorrow;
+        volatile Runnable whileDialing;
 
         ObservedClient(ElectionManager em) {
             super(em);
@@ -68,6 +69,15 @@ public class ElectionNetworkClientIdleEvictionTest {
             SingleMongoConnectDriver driver = super.newPeerDriver();
             created.add(driver);
             return driver;
+        }
+
+        @Override
+        void afterDial(SingleMongoConnectDriver driver) {
+            Runnable hook = whileDialing;
+            if (hook != null) {
+                whileDialing = null;
+                hook.run();
+            }
         }
 
         @Override
@@ -114,6 +124,7 @@ public class ElectionNetworkClientIdleEvictionTest {
         }
 
         assertTrue(client.peerConnections.isEmpty(), "an idle peer driver must be evicted");
+        assertTrue(client.peerLastUsed.isEmpty(), "the last-use entry goes with the driver: " + client.peerLastUsed);
         assertFalse(first.isConnected(), "the evicted driver must be closed");
         assertAnswered(client.exchange(address, Doc.of("ping", 1)));
         assertNotSame(first, client.peerConnections.get(address), "a fresh driver is dialed");
@@ -151,6 +162,7 @@ public class ElectionNetworkClientIdleEvictionTest {
         }
 
         assertTrue(client.peerConnections.isEmpty(), "precondition: the driver is unreachable");
+        assertTrue(client.peerLastUsed.isEmpty(), "a send must not stamp a driver that is gone: " + client.peerLastUsed);
         assertFalse(observed.created.get(0).isConnected(),
                 "a driver that is no longer reachable through the client must not stay connected");
     }
@@ -167,6 +179,58 @@ public class ElectionNetworkClientIdleEvictionTest {
         assertTrue(client.peerConnections.isEmpty(), "nothing may be inserted after stop()");
         for (SingleMongoConnectDriver driver : observed.created) {
             assertFalse(driver.isConnected(), "no driver may stay connected");
+        }
+    }
+
+    @Test
+    void stopWhileAPeerIsBeingDialedKeepsNothing() throws Exception {
+        String address = startPeer(60);
+        ObservedClient observed = new ObservedClient(managerFor(address));
+        client = observed;
+        client.start();
+        // past the first stopped check, not yet inserted
+        observed.whileDialing = observed::stop;
+
+        assertNull(client.getOrCreateConnection(address), "the client was stopped while dialing");
+        assertTrue(client.peerConnections.isEmpty(), "nothing may be inserted after stop()");
+        assertEquals(1, observed.created.size(), "precondition: one driver was dialed");
+        assertFalse(observed.created.get(0).isConnected(), "the dialed driver must be closed");
+    }
+
+    @Test
+    void aSendThatOutlastsTheIdleLimitCountsAsUseWhenItEnds() throws Exception {
+        String address = startPeer(60);
+        ObservedClient observed = new ObservedClient(managerFor(address));
+        client = observed;
+        // not started: no sweeper thread, the sweep is run by hand right after the send
+        client.setPeerIdleClose(300, 60_000);
+        assertAnswered(client.exchange(address, Doc.of("ping", 1)));
+        SingleMongoConnectDriver driver = client.peerConnections.get(address);
+        observed.afterBorrow = d -> sleep(600); // the send takes longer than the idle limit
+
+        assertAnswered(client.exchange(address, Doc.of("ping", 1)));
+        client.closeIdlePeerConnections();
+
+        assertSame(driver, client.peerConnections.get(address), "the send just ended, so the driver is not idle");
+        assertTrue(driver.isConnected(), "and it stays connected");
+    }
+
+    @Test
+    void aStoppedClientWorksAgainAfterStart() throws Exception {
+        String address = startPeer(60);
+        client = new ObservedClient(managerFor(address));
+        client.start();
+        client.stop();
+        client.start();
+
+        assertAnswered(client.exchange(address, Doc.of("ping", 1)));
+    }
+
+    private static void sleep(long ms) {
+        try {
+            Thread.sleep(ms);
+        } catch (InterruptedException e) {
+            throw new IllegalStateException(e);
         }
     }
 

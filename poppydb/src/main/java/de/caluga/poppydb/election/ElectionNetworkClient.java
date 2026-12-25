@@ -31,12 +31,12 @@ public class ElectionNetworkClient {
     final ConcurrentHashMap<String, SingleMongoConnectDriver> peerConnections = new ConcurrentHashMap<>();
 
     // Last use (System.nanoTime) of each peer's driver - what the idle sweep goes by.
-    private final ConcurrentHashMap<String, Long> peerLastUsed = new ConcurrentHashMap<>();
+    final ConcurrentHashMap<String, Long> peerLastUsed = new ConcurrentHashMap<>();
 
     // A leader uses its drivers every heartbeat tick and never gets near this. A follower has no
     // use for them: unused ones are closed and dialed again at its next campaign (#502).
-    private static final long PEER_IDLE_CLOSE_MS = TimeUnit.SECONDS.toMillis(60);
-    private static final long PEER_IDLE_SWEEP_INTERVAL_MS = TimeUnit.SECONDS.toMillis(10);
+    static final long PEER_IDLE_CLOSE_MS = TimeUnit.SECONDS.toMillis(60);
+    static final long PEER_IDLE_SWEEP_INTERVAL_MS = TimeUnit.SECONDS.toMillis(10);
     private volatile long peerIdleCloseMs = PEER_IDLE_CLOSE_MS;
     private volatile long peerIdleSweepIntervalMs = PEER_IDLE_SWEEP_INTERVAL_MS;
     private ScheduledExecutorService idleSweeper;
@@ -107,6 +107,10 @@ public class ElectionNetworkClient {
         return new SingleMongoConnectDriver();
     }
 
+    /** Test seam: runs after a peer was dialed and before the driver goes into the map. */
+    void afterDial(SingleMongoConnectDriver driver) {
+    }
+
     /**
      * Start the network client and wire up election callbacks.
      */
@@ -115,6 +119,10 @@ public class ElectionNetworkClient {
             return;
         }
         running = true;
+
+        synchronized (connectionsLock) {
+            stopped = false;
+        }
 
         // Wire up callbacks for sending messages
         electionManager.setSendVoteRequest(this::sendVoteRequest);
@@ -134,6 +142,10 @@ public class ElectionNetworkClient {
 
     /**
      * Stop the network client and close all connections.
+     *
+     * <p>One limit: a request that is in flight when its driver is closed here (or by the idle
+     * sweep) may revive that driver for the duration of the request. The request closes it again
+     * when it ends.
      */
     public void stop() {
         // Deliberately NOT short-circuiting on !running: connections can exist without the
@@ -353,7 +365,15 @@ public class ElectionNetworkClient {
             removeConnection(peer, driver);
             throw e;
         } finally {
-            peerLastUsed.put(peer, System.nanoTime());
+            // only the driver that is still cached counts as used - no entry for a replaced or
+            // evicted one
+            peerConnections.computeIfPresent(peer, (p, current) -> {
+                if (current == driver) {
+                    peerLastUsed.put(p, System.nanoTime());
+                }
+
+                return current;
+            });
 
             // getConnection() revives a closed driver: if the idle sweep or stop() evicted this
             // one while we were about to use it, close it again - nothing else will.
@@ -368,7 +388,7 @@ public class ElectionNetworkClient {
      * removal are one atomic step per peer, as is the borrow in {@link #getOrCreateConnection},
      * so a driver that was just handed out is not taken away as idle.
      */
-    private void closeIdlePeerConnections() {
+    void closeIdlePeerConnections() {
         try {
             long limit = TimeUnit.MILLISECONDS.toNanos(peerIdleCloseMs);
 
@@ -382,6 +402,7 @@ public class ElectionNetworkClient {
                     }
 
                     idle[0] = driver;
+                    peerLastUsed.remove(p);
                     return null;
                 });
 
@@ -477,6 +498,7 @@ public class ElectionNetworkClient {
             driver.setHostSeed(peer);
 
             log.debug("Created connection to peer {}", peer);
+            afterDial(driver);
             // Only cache if connection was successful
             SingleMongoConnectDriver raced;
 
@@ -486,8 +508,12 @@ public class ElectionNetworkClient {
                     return null;
                 }
 
-                peerLastUsed.put(peer, System.nanoTime());
                 raced = peerConnections.putIfAbsent(peer, driver);
+                // under the key's lock, so that a concurrent removal cannot take the new entry
+                peerConnections.computeIfPresent(peer, (p, current) -> {
+                    peerLastUsed.put(p, System.nanoTime());
+                    return current;
+                });
             }
 
             if (raced != null) {
@@ -540,15 +566,20 @@ public class ElectionNetworkClient {
         // Conditional remove: two heartbeat tasks can observe the same broken driver, and the
         // slower one must not tear out the healthy replacement the faster one just installed -
         // that would kill a connection in mid-command right when the peer came back.
-        if (expected != null && !peerConnections.remove(peer, expected)) {
-            return;
-        }
+        boolean[] removed = new boolean[1];
+        peerConnections.computeIfPresent(peer, (p, current) -> {
+            if (current != expected) {
+                return current;
+            }
 
-        if (expected == null) {
-            expected = peerConnections.remove(peer);
-        }
+            removed[0] = true;
+            peerLastUsed.remove(p);
+            return null;
+        });
 
-        closeQuietly(expected);
+        if (removed[0]) {
+            closeQuietly(expected);
+        }
     }
 
     private void closeQuietly(SingleMongoConnectDriver driver) {
