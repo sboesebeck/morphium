@@ -4,7 +4,7 @@ As of 2026-10-15. Generated from `docs/tasks/ledger.yaml` with `python3 scripts/
 
 Sources: [reproduction](../research/reproduction-results.md), [jakarta-data](../research/jakarta-data-1.1.md), [other-clients](../research/other-clients.md)
 
-Status: open 65, blocked 2, done 141
+Status: open 68, blocked 2, done 141
 
 ## Overview
 
@@ -19,6 +19,7 @@ Status: open 65, blocked 2, done 141
 | MOR-162 | open | 2 | verification | BsonEncoder: check the per-class cache of requireEncodable, the length of a MongoJSScript with scope, enum toString() against name() | S |  |  |
 | MOR-175 | open | 2 | clarification | Decide the remaining UNREVIEWED rows of the version differential: created >= 2, and the pushed Instant that eq does not find | S |  |  |
 | MOR-182 | open | 2 | defect | AggregationCountTest is flaky on the MongoDB replica set: the aggregation sees 489 of 1000 documents right after the insert returned | M |  |  |
+| MOR-212 | open | 2 | defect | PoppyDB election: after a priority takeover the lower-priority node wins the next term 235 ms later | M |  |  |
 | MOR-015 | blocked | 3 | implementation | Option D: opt-in INHERIT mode for @Embedded translateCamelCase | L |  | MOR-001, MOR-014 |
 | MOR-020 | blocked | 3 | implementation | Jakarta Data 1.1: @Is, constraints, @First and attribute-only Restriction | L |  | MOR-019, MOR-023 |
 | MOR-103 | open | 3 | defect | Writer path: guard the numeric operators on an @Encrypted field | S |  |  |
@@ -77,6 +78,8 @@ Status: open 65, blocked 2, done 141
 | MOR-209 | open | 3 | defect | ObjectMapperImpl: getElementClass/getKeyClass return the reflection class for a wildcard type | M |  |  |
 | MOR-210 | open | 3 | defect | An entity field of the type org.bson.types.ObjectId cannot be stored or read | M |  |  |
 | MOR-211 | open | 3 | clarification | Write concern gaps left open by MOR-202: transactions, WAIT_FOR_SLAVE, an arbiter in the seed list, mongod on the in-memory storage engine | M |  |  |
+| MOR-213 | open | 3 | defect | PoppyDB tests pick a free port by closing a ServerSocket and binding later: "Address already in use" under load | M |  |  |
+| MOR-214 | open | 3 | defect | Dump files of databases whose names differ only by case or Unicode normalization overwrite each other | M |  |  |
 | MOR-001 | done | 1 | analysis | Decide the serialisation approach for update operator maps (options A to E) | S |  |  |
 | MOR-002 | done | 1 | defect | Option B: marshal every operator map in Query.findOneAndUpdate | M |  | MOR-001 |
 | MOR-003 | done | 1 | defect | findOneAndUpdate with a compound filter and upsert collides on _id (code 66) | S |  |  |
@@ -3587,4 +3590,43 @@ Acceptance:
 - Each point is fixed with a test or closed with the reason
 
 Source: morphium-core/src/main/java/de/caluga/morphium/Morphium.java, morphium-core/src/main/java/de/caluga/morphium/driver/wire/SingleMongoConnection.java, morphium-core/src/main/java/de/caluga/morphium/driver/MorphiumDriver.java
+
+### MOR-212 PoppyDB election: after a priority takeover the lower-priority node wins the next term 235 ms later
+
+Status **open**, priority 2, type defect, effort M
+
+Seen in the full run on f472198b3 (2026-12-25, PoppyDB module tests under load), PeerReconnectAfterRestartTest, three nodes with priorities 100, 50, 25 on localhost. Log: 20:31:50.803 the priority-50 node becomes LEADER at term 1; 20:32:20.808 (30.005 s later) it yields ("yielding leadership: ... has higher priority 100 and is caught up", stepDown with stepDownSecs=10); 20:32:20.974 the priority-100 node becomes LEADER at term 2; 20:32:20.975 the priority-50 node logs "priority-takeover yield complete ... lifting the no-election window early"; 20:32:21.210 the same priority-50 node becomes CANDIDATE at term 3, gets the vote of the priority-25 node and is LEADER again at 20:32:21.211; the priority-100 node becomes FOLLOWER. So the takeover is undone within 235 ms and the set needs another takeover period (30 s) to settle. NOT established: why the priority-50 node starts an election 235 ms after it saw the new leader (election timer not reset by the first AppendEntries of the new leader? the lifted no-election window combined with a timer that was already due?), why the priority-25 node grants the vote although it has a live higher-priority leader, and how often this happens without load. The test failed only because its 30 s wait equalled the takeover period (fixed in the test, deadline 90 s); the product behaviour is the open point. Log of the run: /tmp/morphium-poppydb-module.log on gandalf (overwritten by the next run).
+
+Acceptance:
+
+- The sequence is reproduced on purpose (three nodes, the lower priority node wins term 1) and the log shows why the yielding node campaigns again
+- After a priority takeover the yielding node does not start an election while it receives heartbeats of the new leader, with a test
+
+Source: poppydb/src/main/java/de/caluga/poppydb/election/ElectionManager.java, poppydb/src/test/java/de/caluga/test/poppydb/election/PeerReconnectAfterRestartTest.java
+
+### MOR-213 PoppyDB tests pick a free port by closing a ServerSocket and binding later: "Address already in use" under load
+
+Status **open**, priority 3, type defect, effort M
+
+Seen in the full run on f472198b3 (2026-12-25): UsersFileBootstrapTest.usersAndMetaDocReplicateAndOnlyPrimaryApplies failed with java.net.BindException: Address already in use, green in three repeats afterwards. The helper freePort() opens a ServerSocket on port 0, closes it and returns the number; the server binds it later (in this test after another node was started in between). The five test phases and the PoppyDB module tests run in parallel on one machine, so another process can take the port in the gap. The same helper exists in many test classes of the poppydb module (grep freePort). First failure of this kind in 13 full runs.
+
+Acceptance:
+
+- The PoppyDB tests get their ports in a way that cannot collide (bind port 0 in the server and read the port back, or a retry on BindException in one shared helper)
+- One shared helper instead of a copy per test class
+
+Source: poppydb/src/test/java/de/caluga/poppydb/UsersFileBootstrapTest.java
+
+### MOR-214 Dump files of databases whose names differ only by case or Unicode normalization overwrite each other
+
+Status **open**, priority 3, type defect, effort M
+
+Found by the code review of GitHub #551, measured on macOS (APFS, case-insensitive): databases "shop" and "Shop", an NFC and an NFD spelling of the same name, and pairs that the file system folds together are written to one <db>.morphium.gz by InMemoryDriver.dumpAllToDirectory; the count reports both as written, one database is lost at the next restore. Any client can create the second database with a read (getDB does putIfAbsent). A rule "the first in sorted order wins" was tried in #551 and removed again, because an empty database created by a read then displaced the real one. Related: GitHub #551 Part B (name validation like mongod, which refuses a database that differs only by case with code 13297) is still open.
+
+Acceptance:
+
+- No database is lost silently: either the file name encodes the database name unambiguously, or the second database is refused when it is created
+- Existing dump files stay restorable
+
+Source: morphium-core/src/main/java/de/caluga/morphium/driver/inmem/InMemoryDriver.java
 
