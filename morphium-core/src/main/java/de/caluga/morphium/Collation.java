@@ -137,22 +137,25 @@ public class Collation {
             ret.put("caseLevel", caseLevel);
         }
         if (caseFirst != null) {
-            ret.put("caseFirst", caseFirst);
+            ret.put("caseFirst", caseFirst.getMongoText());
         }
         if (strength != null) {
-            ret.put("strength", strength);
+            ret.put("strength", strength.getMongoValue());
         }
         if (numericOrdering != null) {
             ret.put("numericOrdering", numericOrdering);
         }
         if (alternate != null) {
-            ret.put("alternate", alternate);
+            ret.put("alternate", alternate.getMongoText());
         }
         if (maxVariable != null) {
-            ret.put("maxVariable", maxVariable);
+            ret.put("maxVariable", maxVariable.getMongoText());
         }
         if (backwards != null) {
             ret.put("backwards", backwards);
+        }
+        if (normalization != null) {
+            ret.put("normalization", normalization);
         }
         return ret;
     }

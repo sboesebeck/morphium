@@ -497,16 +497,22 @@ public class QueryHelper {
 
                 case "$expr": {
                         org.slf4j.LoggerFactory.getLogger(QueryHelper.class).debug("QueryHelper: evaluating $expr = {}", query.get(keyQuery));
-                        Expr expr = Expr.parse(query.get(keyQuery));
-                        var result = expr.evaluate(toCheck);
+                        Collator exprCollator = getCollator(collation);
+                        Object result;
+                        if (exprCollator != null) {
+                            result = evaluateExprWithCollation(query.get(keyQuery), toCheck, exprCollator);
+                        } else {
+                            Expr expr = Expr.parse(query.get(keyQuery));
+                            result = expr.evaluate(toCheck);
 
-                        if (result instanceof Expr) {
-                            result = ((Expr) result).evaluate(toCheck);
+                            if (result instanceof Expr) {
+                                result = ((Expr) result).evaluate(toCheck);
+                            }
                         }
 
                         org.slf4j.LoggerFactory.getLogger(QueryHelper.class).debug("QueryHelper: $expr result = {}", result);
 
-                        if (!Boolean.TRUE.equals(result)) {
+                        if (exprCollator != null ? !exprTruthy(result) : !Boolean.TRUE.equals(result)) {
                             return false;
                         }
 
@@ -961,8 +967,12 @@ public class QueryHelper {
                                 return true;
 
                             case "$expr":
-                                Expr e = (Expr) commandMap.get(commandKey);
-                                Object ev = e.evaluate(toCheck);
+                                Object exprOperand = commandMap.get(commandKey);
+                                Collator fieldExprCollator = getCollator(collation);
+                                if (fieldExprCollator != null) {
+                                    return exprTruthy(evaluateExprWithCollation(exprOperand, toCheck, fieldExprCollator));
+                                }
+                                Object ev = ((Expr) exprOperand).evaluate(toCheck);
                                 return ev != null && (ev.equals(Boolean.TRUE) || ev.equals(1) || ev.equals("true"));
 
                             case "$not":
@@ -3834,24 +3844,133 @@ public class QueryHelper {
         return false;
     }
 
-    public static Collator getCollator(Map<String, Object> collation) {
-        Locale locale = Locale.ROOT;
+    /**
+     * Evaluates an aggregation expression (the operand of $expr) with a collator for string
+     * comparisons (MOR-197). Comparison and logical operators are evaluated here; everything else
+     * falls back to {@link Expr#parse(Object)} and {@link Expr#evaluate(Map)}. Without a collator
+     * the caller keeps its old path.
+     */
+    public static Object evaluateExprWithCollation(Object spec, Map<String, Object> doc, Collator coll) {
+        if (spec instanceof Expr e) {
+            return evaluateExprWithCollation(e.toQueryObject(), doc, coll);
+        }
+        if (spec instanceof Map<?, ?> m) {
+            if (m.size() == 1) {
+                Map.Entry<?, ?> entry = m.entrySet().iterator().next();
+                String op = String.valueOf(entry.getKey());
+                Object arg = entry.getValue();
+                switch (op) {
+                    case "$eq":
+                    case "$ne":
+                    case "$gt":
+                    case "$gte":
+                    case "$lt":
+                    case "$lte":
+                    case "$cmp": {
+                        List<?> args = arg instanceof List<?> l ? l : Collections.singletonList(arg);
+                        if (args.size() == 2) {
+                            Object a = evaluateExprWithCollation(args.get(0), doc, coll);
+                            Object b = evaluateExprWithCollation(args.get(1), doc, coll);
+                            int cmp;
+                            if (a == null || b == null) {
+                                cmp = a == null && b == null ? 0 : (a == null ? -1 : 1);
+                            } else if (a instanceof String sa && b instanceof String sb) {
+                                cmp = coll.compare(sa, sb);
+                            } else {
+                                cmp = BsonOrder.compare(a, b);
+                            }
+                            switch (op) {
+                                case "$eq": return cmp == 0;
+                                case "$ne": return cmp != 0;
+                                case "$gt": return cmp > 0;
+                                case "$gte": return cmp >= 0;
+                                case "$lt": return cmp < 0;
+                                case "$lte": return cmp <= 0;
+                                default: return cmp;
+                            }
+                        }
+                        break;
+                    }
+                    case "$and":
+                        if (arg instanceof List<?> lst) {
+                            for (Object e : lst) {
+                                if (!exprTruthy(evaluateExprWithCollation(e, doc, coll))) {
+                                    return false;
+                                }
+                            }
+                            return true;
+                        }
+                        break;
+                    case "$or":
+                        if (arg instanceof List<?> lst) {
+                            for (Object e : lst) {
+                                if (exprTruthy(evaluateExprWithCollation(e, doc, coll))) {
+                                    return true;
+                                }
+                            }
+                            return false;
+                        }
+                        break;
+                    case "$not": {
+                        Object notArg = arg instanceof List<?> lst && lst.size() == 1 ? lst.get(0) : arg;
+                        return !exprTruthy(evaluateExprWithCollation(notArg, doc, coll));
+                    }
+                    default:
+                        break;
+                }
+            }
+            Object r = Expr.parse(m).evaluate(doc);
+            if (r instanceof Expr nested) {
+                r = evaluateExprWithCollation(nested.toQueryObject(), doc, coll);
+            }
+            return r;
+        }
+        if (spec instanceof String str && str.startsWith("$")) {
+            return Expr.parse(spec).evaluate(doc);
+        }
+        return spec;
+    }
 
-        if (collation == null) {
+    static boolean exprTruthy(Object v) {
+        if (v == null) {
+            return false;
+        }
+        if (v instanceof Boolean b) {
+            return b;
+        }
+        if (v instanceof Number n) {
+            if (n instanceof BigDecimal bd) {
+                return bd.signum() != 0;
+            }
+            return n.doubleValue() != 0.0;
+        }
+        return true;
+    }
+
+    public static Collator getCollator(Map<String, Object> collation) {
+        if (collation == null || collation.isEmpty()) {
             return null;
         }
 
-        if (collation.containsKey("locale") && !"simple".equals(collation.get("locale"))) {
-            locale = Locale.forLanguageTag((String) collation.get("locale"));
+        Object localeValue = collation.get("locale");
+        if ("simple".equals(localeValue)) {
+            return null;
+        }
+
+        Locale locale = Locale.ROOT;
+        if (localeValue instanceof String localeString && !localeString.isEmpty()) {
+            locale = Locale.forLanguageTag(localeString);
         }
 
         var coll = Collator.getInstance(locale);
 
         if (collation.containsKey("caseFirst")) {
-            if (Collation.CaseFirst.UPPER.getMongoText().equals(collation.get("caseFirst"))) {
+            Object caseFirst = collation.get("caseFirst");
+            String caseFirstText = caseFirst instanceof Collation.CaseFirst cf ? cf.getMongoText() : String.valueOf(caseFirst);
+            if (Collation.CaseFirst.UPPER.getMongoText().equals(caseFirstText)) {
                 try {
                     coll = new RuleBasedCollator(
-                                    ((RuleBasedCollator) coll).getRules() + ",A<a,B<b,C<c,D<d,E<e,F<f,G<g,H<h,I<i,J<j,K<k,L<l,M<m,N<n,O<o,P<p,Q<q,R<r,S<s,T<t,U<u,V<v,W<w,X<x,Y<y,Z<z,Ö<ö,Ü<ü,Ä<ä");
+                                    ((RuleBasedCollator) coll).getRules() + ",A<a,B<b,C<c,D<d,E<e,F<f,G<g,H<h,I<i,J<j,K<k,L<l,M<m,N<n,O<o,P<p,Q<q,R<r,S<s,T<t,U<u,V<v,W<w,X<x,Y<y,Z<z,\u00d6<\u00f6,\u00dc<\u00fc,\u00c4<\u00e4");
                 } catch (ParseException e) {
                     throw new MorphiumException(e);
                 }
@@ -3859,7 +3978,7 @@ public class QueryHelper {
         }
 
         if (collation.containsKey("strength")) {
-            coll.setStrength(mapMongoStrength((Integer) collation.get("strength")));
+            coll.setStrength(mapMongoStrength(collation.get("strength")));
         }
 
         return coll;
@@ -3869,9 +3988,20 @@ public class QueryHelper {
      * MongoDB collation strength is 1-5 (primary..identical), {@link Collator} strength is 0-3
      * (PRIMARY..IDENTICAL). Passed through unmapped, every level shifted by one and 4/5 threw
      * IllegalArgumentException. Java has no quaternary level, so 4 and 5 both map to IDENTICAL -
-     * the closest level at least as strong as what mongo promises.
+     * the closest level at least as strong as what mongo promises. Accepts the wire form (any
+     * Number) and the {@link Collation.Strength} enum.
      */
-    private static int mapMongoStrength(int mongoStrength) {
+    private static int mapMongoStrength(Object strength) {
+        int mongoStrength;
+        if (strength instanceof Collation.Strength enumValue) {
+            mongoStrength = enumValue.getMongoValue();
+        } else if (strength instanceof Number number) {
+            mongoStrength = number.intValue();
+        } else {
+            throw new IllegalArgumentException("Invalid collation strength type: "
+                    + (strength == null ? "null" : strength.getClass().getName())
+                    + " (" + strength + "), expected a Number or Collation.Strength");
+        }
         switch (mongoStrength) {
             case 1:
                 return Collator.PRIMARY;
@@ -3885,5 +4015,34 @@ public class QueryHelper {
             default:
                 throw new IllegalArgumentException("Invalid collation strength: " + mongoStrength + " (must be 1-5)");
         }
+    }
+
+    /**
+     * A key for distinct merging under a collation (MOR-197): Strings are keyed by the collator
+     * (so the collator decides equality), lists element-wise, maps by their values, everything
+     * else through {@link #contentKey}. The map's own keys stay binary as BSON field names are.
+     */
+    public static Object collationKey(Object v, Collator coll) {
+        if (coll == null) {
+            return contentKey(v);
+        }
+        if (v instanceof String s) {
+            return coll.getCollationKey(s);
+        }
+        if (v instanceof List<?> l) {
+            List<Object> copy = new ArrayList<>(l.size());
+            for (Object e : l) {
+                copy.add(collationKey(e, coll));
+            }
+            return copy;
+        }
+        if (v instanceof Map<?, ?> m) {
+            Map<Object, Object> copy = new LinkedHashMap<>();
+            for (Map.Entry<?, ?> e : m.entrySet()) {
+                copy.put(e.getKey(), collationKey(e.getValue(), coll));
+            }
+            return copy;
+        }
+        return contentKey(v);
     }
 }

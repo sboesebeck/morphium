@@ -5411,7 +5411,7 @@ public class InMemoryDriver implements MorphiumDriver, MongoConnection {
                     cmd.getReduce(),
                     cmd.getQuery(),
                     cmd.getSort(),
-                    null, // TODO: Implement proper collation support
+                    cmd.getCollation(),
                     cmd.getFinalize());
 
             log.info("MapReduce completed with {} results", results.size());
@@ -9412,8 +9412,9 @@ public class InMemoryDriver implements MorphiumDriver, MongoConnection {
     /**
      * The plan for a query against the plannable index definitions.
      * <p>
-     * <b>A query with a collation is never answered by an index (MOR-196):</b> the plan is a {@link IndexPlanner.FullScan}
-     * whenever {@link #hasCollation} says so, on an indexed field and on {@code _id} alike. The index keys of this driver
+     * <b>A query with a real collation is never answered by an index (MOR-196):</b> the plan is a {@link IndexPlanner.FullScan}
+     * whenever {@link #hasCollation} says so, on an indexed field and on {@code _id} alike. An empty collation map and
+     * {@code {locale: "simple"}} compare binary like no collation and are not a collation here (MOR-197). The index keys of this driver
      * are compared binary; the matcher applies the collation afterwards and cannot bring back the documents a binary
      * prefilter left out ({@code {s: "a"}} with {@code {locale: "en", strength: 2}} over "a" and "A" returned one
      * document). That also holds for an index that was created with the very collation of the query: its keys are
@@ -9447,12 +9448,12 @@ public class InMemoryDriver implements MorphiumDriver, MongoConnection {
 
     /**
      * Whether a query runs under a collation, for every place that decides between an index and the scan
-     * ({@link #planQuery} and the sort taken from an index in {@code find}). It is {@code collation != null}:
-     * {@link QueryHelper#getCollator} returns {@code null} only for {@code null}; for an empty map and for
-     * {@code {locale: "simple"}} it returns the ROOT collator, so the matcher does not compare binary for them either.
+     * ({@link #planQuery} and the sort taken from an index in {@code find}). It is
+     * {@code QueryHelper.getCollator(collation) != null}: null, an empty map and {@code {locale: "simple"}}
+     * compare binary like mongod and may use an index (MOR-197).
      */
     private static boolean hasCollation(Map<String, Object> collation) {
-        return collation != null;
+        return QueryHelper.getCollator(collation) != null;
     }
 
     private static boolean idOnlyLookupAllowed(Collection<IndexDefinition> defs, Map<String, Object> query,
@@ -9476,10 +9477,10 @@ public class InMemoryDriver implements MorphiumDriver, MongoConnection {
 
     /**
      * Overload taking the collation in its raw wire-document form, which is what
-     * {@link QueryHelper#getCollator} actually consumes (locale as String, strength as Integer,
+     * {@link QueryHelper#getCollator} consumes (locale as String, strength as number,
      * caseFirst as its mongo text). Callers holding a parsed request document - notably PoppyDB's
-     * command fast path (#252) - can pass it straight through; the {@link Collation}-typed overload
-     * above cannot be used for that because Collation.toQueryObject() re-emits enums.
+     * command fast path (#252) - can pass it straight through. Since MOR-197
+     * {@link Collation#toQueryObject()} emits that wire form as well.
      */
     public long countWithCollation(String db, String collection, Map<String, Object> query, Map<String, Object> collationMap, ReadPreference rp)
     throws MorphiumDriverException {
@@ -14463,9 +14464,10 @@ public class InMemoryDriver implements MorphiumDriver, MongoConnection {
 
     public List<Object> distinct(String db, String collection, String field, Map<String, Object> filter,
                                  Map<String, Object> collation) throws MorphiumDriverException {
-        // MOR-196: the filter is matched under the collation. The values are still merged binary (contentKey), not by the collation.
         List<Map<String, Object>> list = find(db, collection, filter, null, null, collation, 0, 0);
-        // keyed by QueryHelper.contentKey (MOR-137): equal byte[] values are one distinct value
+        // keyed by contentKey (MOR-137) or, under a collation, by the collation key (MOR-197):
+        // Strings the collator calls equal are one value, the first in scan order is kept.
+        java.text.Collator collator = QueryHelper.getCollator(collation);
         Map<Object, Object> distinctValues = new LinkedHashMap<>();
 
         if (list != null && !list.isEmpty()) {
@@ -14479,11 +14481,11 @@ public class InMemoryDriver implements MorphiumDriver, MongoConnection {
                 if (value instanceof List) {
                     for (Object element : (List<?>) value) {
                         if (element != null) {
-                            distinctValues.putIfAbsent(QueryHelper.contentKey(element), element);
+                            distinctValues.putIfAbsent(QueryHelper.collationKey(element, collator), element);
                         }
                     }
                 } else if (value != null) {
-                    distinctValues.putIfAbsent(QueryHelper.contentKey(value), value);
+                    distinctValues.putIfAbsent(QueryHelper.collationKey(value, collator), value);
                 }
             }
         }
@@ -15205,7 +15207,8 @@ public class InMemoryDriver implements MorphiumDriver, MongoConnection {
     public List<Map<String, Object>> mapReduce(String db, String collection, String mapping, String reducing,
             Map<String, Object> query, Map<String, Object> sorting, Collation collation)
     throws MorphiumDriverException {
-        return mapReduceInternal(db, collection, mapping, reducing, query, sorting, collation, null);
+        return mapReduceInternal(db, collection, mapping, reducing, query, sorting,
+                collation == null ? null : collation.toQueryObject(), null);
     }
 
     /**
@@ -15224,13 +15227,12 @@ public class InMemoryDriver implements MorphiumDriver, MongoConnection {
     @SuppressWarnings("unchecked")
     private List<Map<String, Object>> mapReduceInternal(String db, String collection, String mapFunction,
             String reduceFunction,
-            Object query, Object sort, Collation collation, String finalizeFunction) throws MorphiumDriverException {
+            Object query, Object sort, Map<String, Object> collation, String finalizeFunction) throws MorphiumDriverException {
 
         // Get documents from collection
         Map<String, Object> queryMap = query instanceof Map ? (Map<String, Object>) query : null;
         Map<String, Object> sortMap = sort instanceof Map ? (Map<String, Object>) sort : null;
-        List<Map<String, Object>> documents = find(db, collection, queryMap, sortMap, null,
-            collation == null ? null : collation.toQueryObject(), 0, 0, false);
+        List<Map<String, Object>> documents = find(db, collection, queryMap, sortMap, null, collation, 0, 0, false);
 
         // log.info("MapReduce internal: found {} documents to process", documents.size());
 

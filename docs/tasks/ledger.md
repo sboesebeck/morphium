@@ -4,7 +4,7 @@ As of 2026-10-15. Generated from `docs/tasks/ledger.yaml` with `python3 scripts/
 
 Sources: [reproduction](../research/reproduction-results.md), [jakarta-data](../research/jakarta-data-1.1.md), [other-clients](../research/other-clients.md)
 
-Status: open 57, blocked 2, done 136
+Status: open 65, blocked 2, done 136
 
 ## Overview
 
@@ -20,6 +20,9 @@ Status: open 57, blocked 2, done 136
 | MOR-175 | open | 2 | clarification | Decide the remaining UNREVIEWED rows of the version differential: created >= 2, and the pushed Instant that eq does not find | S |  |  |
 | MOR-182 | open | 2 | defect | AggregationCountTest is flaky on the MongoDB replica set: the aggregation sees 489 of 1000 documents right after the insert returned | M |  |  |
 | MOR-197 | open | 2 | defect | InMemoryDriver: what still ignores or breaks on a collation (distinct values, the mapReduce command, a typed Collation with a strength, locale simple) | M |  |  |
+| MOR-200 | open | 2 | defect | The query cache key does not contain the collation: two queries that differ only in their collation share a cache entry | S |  |  |
+| MOR-202 | open | 2 | defect | No read-your-writes on a MongoDB replica set with the defaults: WAIT_FOR_ALL_SLAVES acknowledges without j, the entity reads with read concern majority | M |  |  |
+| MOR-203 | open | 2 | defect | Read cache: get() and asList() share a cache key, but get() caches a one-element list | S |  |  |
 | MOR-015 | blocked | 3 | implementation | Option D: opt-in INHERIT mode for @Embedded translateCamelCase | L |  | MOR-001, MOR-014 |
 | MOR-020 | blocked | 3 | implementation | Jakarta Data 1.1: @Is, constraints, @First and attribute-only Restriction | L |  | MOR-019, MOR-023 |
 | MOR-103 | open | 3 | defect | Writer path: guard the numeric operators on an @Encrypted field | S |  |  |
@@ -69,6 +72,11 @@ Status: open 57, blocked 2, done 136
 | MOR-194 | open | 3 | defect | PoppyDB: a replay batch with duplicate ids replays all 100 events per document instead of only the duplicates | M |  | MOR-181 |
 | MOR-195 | open | 3 | defect | PoppyDB flow control measures bytes only: small events reach the event cap of a replication cursor before the writers are braked | M |  | MOR-181 |
 | MOR-198 | open | 3 | implementation | InMemoryDriver: indexes know no collation - a unique index with a collation is binary, and every query with a collation scans | L |  |  |
+| MOR-199 | open | 3 | implementation | InMemoryDriver collation: $expr beyond comparisons, collator options that are not applied, locales mongod knows and Java does not | L |  |  |
+| MOR-201 | open | 3 | defect | InMemoryDriver: distinct merges sub-documents with another key order and keeps 1, 1L and 1.0 apart; the mapReduce command ignores its limit | S |  |  |
+| MOR-204 | open | 3 | defect | Read cache: the cache key loses value types, eq("1") and eq(1) share an entry | S |  |  |
+| MOR-205 | open | 3 | defect | Read cache: overrideDB is not part of the cache key, and Query.getFindCmd() ignores it | S |  |  |
+| MOR-206 | open | 3 | defect | Read cache: asMapList() entries live under Map.class and are never cleared by clearCachefor(entity) | S |  |  |
 | MOR-001 | done | 1 | analysis | Decide the serialisation approach for update operator maps (options A to E) | S |  |  |
 | MOR-002 | done | 1 | defect | Option B: marshal every operator map in Query.findOneAndUpdate | M |  | MOR-001 |
 | MOR-003 | done | 1 | defect | findOneAndUpdate with a compound filter and upsert collides on _id (code 66) | S |  |  |
@@ -3386,4 +3394,105 @@ Acceptance:
 - InMemCollationIndexLookupTest stays green
 
 Source: morphium-core/src/main/java/de/caluga/morphium/driver/inmem/IndexDefinition.java, morphium-core/src/main/java/de/caluga/morphium/driver/inmem/CollectionIndexStore.java
+
+### MOR-199 InMemoryDriver collation: $expr beyond comparisons, collator options that are not applied, locales mongod knows and Java does not
+
+Status **open**, priority 3, type implementation, effort L
+
+Left over from MOR-197, each shown by a probe against mongod 27020. (1) Inside $expr only the top-level $eq/$ne/$gt/$gte/$lt/$lte/$cmp/$and/$or/$not on String operands use the collation (QueryHelper.evaluateExprWithCollation); $cond, $switch, arrays, sub-documents and the set operators compare binary, for example {$expr: {$eq: [{$cond: [{$eq: ["$s", "a"]}, 1, 0]}, 1]}} finds 1 of 2 documents. The clean way is to pass the collator into the Expr evaluation instead of a second evaluator. (2) QueryHelper.getCollator applies locale, strength and caseFirst upper only; caseLevel, numericOrdering, alternate, maxVariable, backwards, normalization and caseFirst lower/off are ignored, and the caseFirst upper rules change equality at low strengths. (3) Locale.forLanguageTag("en_US") is the root locale, mongod accepts en_US. (4) A non-empty collation without a locale ({strength: 2}) and {locale: ""} get the ROOT collator, mongod rejects both. (5) $eq: ["$missing", null] inside $expr is true, on mongod false.
+
+Acceptance:
+
+- A parity row per point runs on both drivers
+- The collator reaches every comparison inside $expr
+- An option the driver cannot apply is refused or documented, not silently ignored
+
+Source: morphium-core/src/main/java/de/caluga/morphium/driver/inmem/QueryHelper.java, morphium-core/src/main/java/de/caluga/morphium/aggregation/Expr.java
+
+### MOR-200 The query cache key does not contain the collation: two queries that differ only in their collation share a cache entry
+
+Status **open**, priority 2, type defect, effort S
+
+Read from the code during the review of MOR-197, not yet shown by a test. MorphiumCacheImpl.getCacheKey (about line 238) and MorphiumCacheJCacheImpl (about 294) build the key from the type, the query object, sort, projection, collection name, skip and limit. Query.getCollation() is not part of it, so on a cached entity a query with {locale: "en", strength: 2} can be answered with the result of the same query without a collation and the other way round.
+
+Acceptance:
+
+- A test on a @Cache entity runs the same query with and without a collation and shows the shared entry
+- The collation is part of the cache key of both cache implementations
+
+Source: morphium-core/src/main/java/de/caluga/morphium/cache/MorphiumCacheImpl.java, morphium-core/src/main/java/de/caluga/morphium/cache/MorphiumCacheJCacheImpl.java
+
+### MOR-201 InMemoryDriver: distinct merges sub-documents with another key order and keeps 1, 1L and 1.0 apart; the mapReduce command ignores its limit
+
+Status **open**, priority 3, type defect, effort S
+
+Found during the review of MOR-197, independent of a collation. distinct keys its values by QueryHelper.contentKey: {x: "A", y: 1} and {y: 1, x: "A"} are one value (mongod: two), and 1, 1L and 1.0 are three values (mongod: one). runCommand(MapReduceCommand) does not pass cmd.getLimit() to mapReduceInternal.
+
+Acceptance:
+
+- Parity rows against mongod for both distinct cases
+- The mapReduce command applies its limit
+
+Source: morphium-core/src/main/java/de/caluga/morphium/driver/inmem/InMemoryDriver.java
+
+### MOR-202 No read-your-writes on a MongoDB replica set with the defaults: WAIT_FOR_ALL_SLAVES acknowledges without j, the entity reads with read concern majority
+
+Status **open**, priority 2, type defect, effort M
+
+@WriteSafety(level = WAIT_FOR_ALL_SLAVES) sends w = number of reachable data members without j (waitForJournalCommit defaults to false). @Entity defaults to readConcernLevel majority. With writeConcernMajorityJournalDefault true (the mongod default) the majority commit point follows the journaled optime, so it moves after the w:N acknowledgement, and a secondary learns it later still. Measured on gandalf against the PSA set 127.0.0.1:27017/27018: mongosh, insertOne with {w: 2} followed by count with readConcern majority on the primary was stale in 41 of 1500 cases, with {w: 2, j: true} and with {w: "majority"} in 0 of 1500, with readConcern local in 0. Through Morphium (UncachedObject, 400 stores each followed by countAll) 3 to 17 reads were stale, from the primary as well as from the nearest member. Morphium.java already handles the one-member case (w majority there) for exactly this reason. This is why many tests wait for a condition after a store; CollationTest was flaky on mongodb_rs in the full run of wave 12 (b62e680af) for it and now repeats its read assertions. To decide: whether WAIT_FOR_ALL_SLAVES implies j when the entity reads with majority, whether the documentation states the gap, and what a secondary read can promise at all without afterClusterTime.
+
+Acceptance:
+
+- A test against a MongoDB replica set stores an entity with WAIT_FOR_ALL_SLAVES and reads it back from the primary at once, 1000 times, without a stale read, or the documentation states exactly which combination gives read-your-writes
+- The decision for reads from a secondary is written down in docs/
+
+Source: morphium-core/src/main/java/de/caluga/morphium/Morphium.java, morphium-core/src/main/java/de/caluga/morphium/annotations/WriteSafety.java, morphium-core/src/main/java/de/caluga/morphium/annotations/Entity.java
+
+### MOR-203 Read cache: get() and asList() share a cache key, but get() caches a one-element list
+
+Status **open**, priority 2, type defect, effort S
+
+Found during the spec review of MOR-200. Query.get() and Query.asList() build the same cache key for the same query, and get() stores a list with one element under it. A later asList() of the same query on a @Cache entity is then answered from the cache with one document instead of all matching ones. Needs a red test against MongoDB (the read cache is off on the InMemoryDriver).
+
+Acceptance:
+
+- A test on a @Cache entity: get() followed by asList() of the same query returns all matching documents, red before the fix against MongoDB
+
+Source: morphium-core/src/main/java/de/caluga/morphium/query/Query.java, morphium-core/src/main/java/de/caluga/morphium/cache/MorphiumCacheImpl.java
+
+### MOR-204 Read cache: the cache key loses value types, eq("1") and eq(1) share an entry
+
+Status **open**, priority 3, type defect, effort S
+
+Found during the spec review of MOR-200. The cache key is built from the toString() of the query object, so a String "1" and a number 1 give the same key and two different queries share one cache entry.
+
+Acceptance:
+
+- A test on a @Cache entity shows that eq("1") and eq(1) are cached apart
+
+Source: morphium-core/src/main/java/de/caluga/morphium/Utils.java
+
+### MOR-205 Read cache: overrideDB is not part of the cache key, and Query.getFindCmd() ignores it
+
+Status **open**, priority 3, type defect, effort S
+
+Found during the spec review of MOR-200. Two queries that differ only in their overrideDB share a cache entry. Query.getFindCmd() does not use the overrideDB either, to be checked together.
+
+Acceptance:
+
+- A test with the same query against two databases returns the documents of each database with the cache on
+
+Source: morphium-core/src/main/java/de/caluga/morphium/query/Query.java, morphium-core/src/main/java/de/caluga/morphium/Utils.java
+
+### MOR-206 Read cache: asMapList() entries live under Map.class and are never cleared by clearCachefor(entity)
+
+Status **open**, priority 3, type defect, effort S
+
+Found during the spec review of MOR-200. Query.asMapList() caches its result under Map.class, not under the entity class, so a write to the entity or clearCachefor(entity) does not remove it and asMapList() keeps returning the old state.
+
+Acceptance:
+
+- A test: asMapList(), then a write to the entity, then asMapList() returns the new state
+
+Source: morphium-core/src/main/java/de/caluga/morphium/query/Query.java
 
