@@ -168,6 +168,13 @@ public interface MorphiumDriver extends Closeable {
      * {@link de.caluga.morphium.messaging.MsgLock}) is therefore not writable there unless the journal flag is
      * dropped; {@link de.caluga.morphium.Morphium#getWriteConcernForClass(Class)} does that, with one warning
      * (MOR-111).
+     * <p>
+     * {@code @WriteSafety(level = WAIT_FOR_ALL_SLAVES)} adds {@code j:true} on a replica set only when this is true
+     * (MOR-202).
+     * <p>
+     * The answer is derived from the backend type ({@code !isPoppyDB()}), not from the storage engine: a mongod on
+     * the in-memory storage engine is not detected, reports a journal here, and answers every write that carries
+     * {@code j:true} with a {@code writeConcernError} (code 2).
      */
     default boolean hasJournal() {
         return !isPoppyDB();

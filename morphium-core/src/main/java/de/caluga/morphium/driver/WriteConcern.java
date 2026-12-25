@@ -44,6 +44,13 @@ public class WriteConcern {
         return w;
     }
 
+    /**
+     * @return true when the write waits for the journal ({@code j: true})
+     */
+    public boolean isJ() {
+        return j;
+    }
+
     public int getWtimeout() {
         return wtimeout;
     }

@@ -1077,18 +1077,23 @@ public class Morphium extends MorphiumBase implements AutoCloseable {
     }
 
     public List<String> listCollections(String pattern) {
-        if (getCache().isCached(CollectionInfo.class, pattern)) {
-            var lst = getCache().getFromCache(CollectionInfo.class, pattern);
-            List<String> ret = new ArrayList<>();
+        if (pattern != null) {
+            var cachedLst = getCache().getFromCache(CollectionInfo.class, pattern);
+            if (cachedLst != null) {
+                List<String> ret = new ArrayList<>();
 
-            for (var n : lst) {
-                ret.add(n.getName());
+                for (var n : cachedLst) {
+                    ret.add(n.getName());
+                }
+
+                return ret;
             }
-
-            return ret;
         }
 
         var result = getDriver().listCollections(getConfig().connectionSettings().getDatabase(), pattern);
+        if (pattern == null) {
+            return result;
+        }
         var lst = new ArrayList<CollectionInfo>();
 
         for (var r : result) {
@@ -2006,6 +2011,19 @@ public class Morphium extends MorphiumBase implements AutoCloseable {
             timeout = 0;
         }
 
+        // WAIT_FOR_ALL_SLAVES implies j:true on a replica set (MOR-202). w:N is acknowledged when N members have
+        // applied the write, but with writeConcernMajorityJournalDefault (the mongod default) the majority commit
+        // point follows the JOURNALED optime and moves after that acknowledgement - a read with read concern
+        // majority (the @Entity default) directly after the acknowledged write could miss it, even on the primary.
+        // Both branches above get it, the numeric w and the w:majority of a one-member set. Deliberately after and
+        // outside the journal downgrade block: a backend without a journal (PoppyDB, InMemoryDriver) never gets
+        // the implied flag and is not warned about a flag nobody asked for. CosmosDB is left as it was. A mongod on
+        // the in-memory storage engine is not detected by hasJournal() and answers j:true with a
+        // writeConcernError (code 2).
+        if (actuallyReplicaSet && safety.level() == SafetyLevel.WAIT_FOR_ALL_SLAVES && getDriver().hasJournal() && !getDriver().isCosmosDB()) {
+            j = true;
+        }
+
         return WriteConcern.getWc(w, j, (int) timeout);
     }
 
@@ -2216,9 +2234,10 @@ public class Morphium extends MorphiumBase implements AutoCloseable {
         boolean useCache = c != null && c.readCache() && isReadCacheEnabledForThread() && !"InMemDriver".equals(getDriver().getName());
 
         if (useCache) {
-            if (getCache().getFromIDCache(type, id) != null) {
+            T cached = getCache().getFromIDCache(type, id);
+            if (cached != null) {
                 inc(StatisticKeys.CHITS);
-                return getCache().getFromIDCache(type, id);
+                return cached;
             }
 
             inc(StatisticKeys.CMISS);

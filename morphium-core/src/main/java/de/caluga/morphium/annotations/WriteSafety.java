@@ -27,7 +27,16 @@ import static java.lang.annotation.ElementType.TYPE;
  * so the concern follows the live cluster after a member loss. Caveat: until the driver's heartbeat has
  * noticed the loss (about one heartbeat frequency), writes still carry the old {@code w} and block for
  * {@code timeout}; with {@code timeout = 0} they block indefinitely. Prefer {@code MAJORITY} unless you
- * explicitly want "every available copy".</li>
+ * explicitly want "every available copy".<br>
+ * On a replica set whose backend has a journal (not PoppyDB, not the InMemoryDriver, not CosmosDB) the write is
+ * sent with {@code j: true}, whatever {@code waitForJournalCommit} says: {@code @Entity} reads with read concern
+ * majority by default, and the majority commit point follows the journaled optime, so without {@code j} a read
+ * directly after the acknowledged write could miss it. With {@code j: true} a majority read from the primary sees
+ * the acknowledged write, as long as the reachable data-bearing members are at least a majority of the
+ * data-bearing voting members of the set; a set reduced below that does not move its majority commit point, and a
+ * read from a secondary is not covered. This applies to writes outside a transaction. The price is the wait for
+ * the journal flush: about as slow as {@code MAJORITY}. A mongod on the in-memory storage engine is not detected
+ * and answers {@code j: true} with a {@code writeConcernError} (code 2).</li>
  * </ul>
  */
 @Target({TYPE})

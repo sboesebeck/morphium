@@ -349,11 +349,12 @@ public class Query<T> implements Cloneable {
             ck = morphium.getCache().getCacheKey(this);
             morphium.inc(StatisticKeys.READS);
 
-            if (morphium.getCache().isCached(type, ck)) {
-                morphium.inc(StatisticKeys.CHITS);
-                List<T> lst = morphium.getCache().getFromCache(type, ck);
+            List<T> lst = morphium.getCache().getFromCache(type, ck);
 
-                if (lst == null || lst.isEmpty()) {
+            if (lst != null) {
+                morphium.inc(StatisticKeys.CHITS);
+
+                if (lst.isEmpty()) {
                     return null;
                 } else {
                     morphium.delete(lst.get(0));
@@ -1041,8 +1042,9 @@ public class Query<T> implements Cloneable {
         if (useCache) {
             ck = morphium.getCache().getCacheKey(type, query, sort, lst, getCollectionName(), skip, limit, getCollation() == null ? null : getCollation().toQueryObject());
 
-            if ( morphium.getCache().isCached(type, ck)) {
-                return morphium.getCache().getFromCache(type, ck);
+            List<T> cached = morphium.getCache().getFromCache(type, ck);
+            if (cached != null) {
+                return cached;
             }
         }
         long start = System.currentTimeMillis();
@@ -1798,10 +1800,11 @@ public class Query<T> implements Cloneable {
             String ck = null;
             if (useCache) {
                 ck = morphium.getCache().getCacheKey(this);
-                if (morphium.getCache().isCached(type, ck)) {
+                List<Map<String, Object>> cached = morphium.getCache().getFromCache(type, ck);
+                if (cached != null) {
                     morphium.inc(StatisticKeys.CHITS);
                     // noinspection unchecked
-                    return morphium.getCache().getFromCache(type, ck);
+                    return cached;
                 }
                 morphium.inc(StatisticKeys.CMISS);
             }
@@ -1872,9 +1875,10 @@ public class Query<T> implements Cloneable {
         String ck = null;
         if (useCache) {
             ck = morphium.getCache().getCacheKey(this);
-            if (morphium.getCache().isCached(type, ck)) {
+            List<T> cached = morphium.getCache().getFromCache(type, ck);
+            if (cached != null) {
                 morphium.inc(StatisticKeys.CHITS);
-                return morphium.getCache().getFromCache(type, ck);
+                return cached;
             }
 
             morphium.inc(StatisticKeys.CMISS);
@@ -2165,11 +2169,11 @@ public class Query<T> implements Cloneable {
             ck = morphium.getCache().getCacheKey(type, toQueryObject(), (Map<String, Integer>) (Map<?, ?>) getSort(), getFieldListForQuery(), getCollectionName(), getSkip(), 1,
                     collation == null ? null : collation.toQueryObject());
             morphium.inc(StatisticKeys.READS);
-            if (morphium.getCache().isCached(type, ck)) {
+            List<T> lst = morphium.getCache().getFromCache(type, ck);
+            if (lst != null) {
                 morphium.inc(StatisticKeys.CHITS);
-                List<T> lst = morphium.getCache().getFromCache(type, ck);
 
-                if (lst == null || lst.isEmpty()) {
+                if (lst.isEmpty()) {
                     return null;
                 } else {
                     return lst.get(0);
@@ -2262,9 +2266,10 @@ public class Query<T> implements Cloneable {
             ck += " idlist";
             morphium.inc(StatisticKeys.READS);
 
-            if (morphium.getCache().isCached(type, ck)) {
+            List<R> cached = (List<R>) morphium.getCache().getFromCache(type, ck);
+            if (cached != null) {
                 morphium.inc(StatisticKeys.CHITS);
-                return (List<R>) morphium.getCache().getFromCache(type, ck);
+                return cached;
             }
 
             morphium.inc(StatisticKeys.CMISS);

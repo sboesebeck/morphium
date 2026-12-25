@@ -83,7 +83,8 @@ result (`getWriteResult()`) and counted under `DriverStatsKey.WRITE_CONCERN_ERRO
 write because of it - it was applied.
 
 **Cause:** the entity uses `@WriteSafety(level = WAIT_FOR_ALL_SLAVES)`. Morphium turns that into a
-numeric `w` equal to the number of replica-set members the driver can currently reach. Until the
+numeric `w` equal to the number of replica-set members the driver can currently reach (sent together
+with `j: true` on a replica set with a journal, e.g. `{w: 3, j: true, wtimeout: 10000}`). Until the
 driver's heartbeat has failed against the dead member once (at most one `heartbeatFrequency` plus the
 connect timeout), `w` is still the full member count and cannot be satisfied.
 
