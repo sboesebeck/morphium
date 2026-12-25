@@ -1488,6 +1488,17 @@
 </li>
       
         <li class="md-nav__item">
+  <a href="#25-collationtoqueryobject-returns-the-wire-values" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        25. Collation.toQueryObject() returns the wire values
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
   <a href="#what-does-not-change" class="md-nav__link">
     <span class="md-ellipsis">
       
@@ -2884,6 +2895,17 @@
 </li>
       
         <li class="md-nav__item">
+  <a href="#25-collationtoqueryobject-returns-the-wire-values" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        25. Collation.toQueryObject() returns the wire values
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
   <a href="#what-does-not-change" class="md-nav__link">
     <span class="md-ellipsis">
       
@@ -3095,6 +3117,12 @@ Every item names what changed, how to find the code that is affected, and what t
 <td><code>store(list, collection, callback)</code> with a <code>List</code> and a callback of its element type groups the list by class: every class goes to the writer of that class, with one callback call per class</td>
 <td>such a list mixes classes, above all a class with <code>@WriteBuffer</code> and one without, or the callback counts its calls</td>
 <td>flush before you read a buffered class of such a list; expect one <code>onOperationSucceeded</code> or <code>onOperationError</code> per class</td>
+</tr>
+<tr>
+<td>25</td>
+<td><code>Collation.toQueryObject()</code> returns the wire values (a number for <code>strength</code>, lower-case text for <code>caseFirst</code>/<code>alternate</code>/<code>maxVariable</code>, plus <code>normalization</code>) instead of enum objects</td>
+<td>you read the map or compare it against enum constants</td>
+<td>compare against <code>getMongoValue()</code>/<code>getMongoText()</code></td>
 </tr>
 </tbody>
 </table>
@@ -4588,6 +4616,17 @@ code in Morphium or its modules calls the overload.</p>
 </ul>
 <p><strong>Do:</strong> call <code>flush()</code> before you read a buffered class of such a list, or use <code>@WriteBuffer</code> on none of its classes. In a callback, count per class, not
 per call of <code>store</code>.</p>
+<h2 id="25-collationtoqueryobject-returns-the-wire-values">25. <code>Collation.toQueryObject()</code> returns the wire values<a class="headerlink" href="#25-collationtoqueryobject-returns-the-wire-values" title="Permanent link">&para;</a></h2>
+<p><code>Collation.toQueryObject()</code> returned the enum constants <code>Strength</code>, <code>CaseFirst</code>, <code>Alternate</code> and <code>MaxVariable</code> as Java
+objects and left out <code>normalization</code> (MOR-197). The wire encoder already turned those enums into the MongoDB text or
+number, so documents sent to mongod were unchanged except for <code>normalization</code>, which was never sent before and is sent
+now when it is set; code that read the map saw <code>SECONDARY</code> where mongod expects <code>2</code>, and passing the map to the
+InMemoryDriver failed with a <code>ClassCastException</code>.</p>
+<p><strong>Affected:</strong> code that calls <code>Collation.toQueryObject()</code> directly, for example to build a command document or to
+compare a collation, and tests that assert enum values in the map.</p>
+<p><strong>In 7</strong> the map contains <code>strength.getMongoValue()</code> (a number), <code>caseFirst.getMongoText()</code>, <code>alternate.getMongoText()</code>
+and <code>maxVariable.getMongoText()</code> (lower-case strings), and <code>normalization</code> when it is set. Compare against those values
+or against a hand-written collation document. <code>QueryHelper.getCollator</code> accepts both forms.</p>
 <h2 id="what-does-not-change">What does not change<a class="headerlink" href="#what-does-not-change" title="Permanent link">&para;</a></h2>
 <ul>
 <li>The storage format, apart from what the update paths write for <code>java.time</code> and <code>BigDecimal</code> (items 5, 9): enums by <strong>name</strong> (ordinal only as opt-in: <code>@Enumerated(ORDINAL)</code> or <code>enum-type</code>), <code>_id</code>, <code>class_name</code>, the names of the stored fields.</li>
