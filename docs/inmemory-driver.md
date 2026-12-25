@@ -500,7 +500,10 @@ cfg.driverSettings().setInMemoryStoresEncodedForm(false);   // deprecated, 7.x o
   collation, too. An empty collation document and `{locale: "simple"}` compare binary like no collation and may use
   an index again (`explain` reports `IXSCAN`, MOR-197). This applies to `find`, `count`, `update`, `delete`,
   `findAndModify`, `distinct` and the leading `$match` of an aggregation, and to PoppyDB, which runs the same code.
-  `distinct` merges its values under the collation and keeps the first value in scan order (MOR-197). Only
+  `distinct` merges its values under the collation and keeps the first value in scan order (MOR-197). Inside `$expr`
+  only top-level `$eq`, `$ne`, `$gt`, `$gte`, `$lt`, `$lte`, `$cmp`, `$and`, `$or` and `$not` on String operands
+  compare under the collation; everything else (`$cond`, `$switch`, arrays, sub-documents, set operators, ...) is
+  still compared binary inside `$expr` (known gap). Only
   `Query.setCollation(...)` and the collation of a command put a collation into a query; `@Collation` on an entity
   and the `locale` of an `@Index` do not, so queries without `setCollation` keep using their indexes. A unique index
   with a collation is enforced binary ("a" and "A" are two values).

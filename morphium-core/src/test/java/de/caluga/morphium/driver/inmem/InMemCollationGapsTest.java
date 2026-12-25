@@ -4,6 +4,7 @@ import de.caluga.morphium.Collation;
 import de.caluga.morphium.Morphium;
 import de.caluga.morphium.MorphiumConfig;
 import de.caluga.morphium.aggregation.Aggregator;
+import de.caluga.morphium.aggregation.Expr;
 import de.caluga.morphium.annotations.Entity;
 import de.caluga.morphium.annotations.Id;
 import de.caluga.morphium.driver.Doc;
@@ -35,6 +36,7 @@ import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
@@ -101,6 +103,17 @@ public class InMemCollationGapsTest {
         return drv;
     }
 
+    private InMemoryDriver exprSeeded() throws Exception {
+        InMemoryDriver drv = new InMemoryDriver();
+        drv.connect();
+        drivers.add(drv);
+        drv.insert(DB, COLL, List.of(
+                Doc.of("_id", 1, "s", "A", "n", 0),
+                Doc.of("_id", 2, "s", "a", "n", 0.0),
+                Doc.of("_id", 3, "s", "b", "n", 1)), null);
+        return drv;
+    }
+
     private InMemoryDriver indexedStrings() throws Exception {
         InMemoryDriver drv = seeded();
         new CreateIndexesCommand(drv).setDb(DB).setColl(COLL)
@@ -133,6 +146,24 @@ public class InMemCollationGapsTest {
                 BsonEncoder.encodeDocument(Doc.of("find", COLL, "filter", Doc.of(), "collation", expected)),
                 BsonEncoder.encodeDocument(Doc.of("find", COLL, "filter", Doc.of(), "collation", c.toQueryObject())),
                 "the encoder must receive the same collation document as the literal wire form");
+
+        // Without normalization, the enum form that the old toQueryObject returned must encode to
+        // the same bytes as the wire form - mongod receives what it received before (MOR-197 review).
+        Collation withoutNormalization = new Collation("en", false, Collation.CaseFirst.OFF, Collation.Strength.SECONDARY,
+                true, Collation.Alternate.SHIFTED, Collation.MaxVariable.SPACE, true, null);
+        Map<String, Object> oldEnumForm = new LinkedHashMap<>();
+        oldEnumForm.put("locale", "en");
+        oldEnumForm.put("caseLevel", false);
+        oldEnumForm.put("caseFirst", Collation.CaseFirst.OFF);
+        oldEnumForm.put("strength", Collation.Strength.SECONDARY);
+        oldEnumForm.put("numericOrdering", true);
+        oldEnumForm.put("alternate", Collation.Alternate.SHIFTED);
+        oldEnumForm.put("maxVariable", Collation.MaxVariable.SPACE);
+        oldEnumForm.put("backwards", true);
+        assertArrayEquals(
+                BsonEncoder.encodeDocument(Doc.of("find", COLL, "filter", Doc.of(), "collation", oldEnumForm)),
+                BsonEncoder.encodeDocument(Doc.of("find", COLL, "filter", Doc.of(), "collation", withoutNormalization.toQueryObject())),
+                "the old enum map and the wire form encode to the same bytes when normalization is unset");
     }
 
     @Test
@@ -148,6 +179,18 @@ public class InMemCollationGapsTest {
         assertNotNull(upperEnum);
         assertTrue(upperString.compare("A", "a") < 0, "caseFirst upper as string puts the upper case first");
         assertTrue(upperEnum.compare("A", "a") < 0, "caseFirst upper as enum puts the upper case first");
+    }
+
+    @Test
+    void getCollatorRejectsNonNumericStrengthWithTypeMessage() {
+        IllegalArgumentException ex = assertThrows(IllegalArgumentException.class,
+                () -> QueryHelper.getCollator(Doc.of("locale", "en", "strength", "2")),
+                "a String strength is not a Number or Collation.Strength");
+        assertTrue(ex.getMessage().contains("String"), "message names the actual type: " + ex.getMessage());
+        assertTrue(ex.getMessage().contains("Number") && ex.getMessage().contains("Collation.Strength"),
+                "message names the accepted types: " + ex.getMessage());
+        assertTrue(!ex.getMessage().contains("must be 1-5"),
+                "a type problem must not be reported as an out-of-range value: " + ex.getMessage());
     }
 
     @Test
@@ -274,7 +317,7 @@ public class InMemCollationGapsTest {
     @Test
     void initAndNextIterationWithTypedCollationEveryOptionSet() throws Exception {
         InMemoryDriver drv = seeded();
-        MorphiumCursor cur = drv.initIteration(DB, COLL, Doc.of(), Doc.of("x", 1), null, 0, 0, 1,
+        MorphiumCursor cur = drv.initIteration(DB, COLL, Doc.of("s", "a"), Doc.of("x", 1), null, 0, 0, 1,
                 (ReadPreference) null, fullCollation(), null);
         List<Object> ids = new ArrayList<>();
         while (cur != null) {
@@ -283,7 +326,8 @@ public class InMemCollationGapsTest {
             }
             cur = drv.nextIteration(cur);
         }
-        assertEquals(List.of("A", "a", "b"), ids, "initIteration and nextIteration with the typed full collation");
+        assertEquals(List.of("A", "a"), ids,
+                "initIteration and nextIteration both carry the typed full collation (batch size 1, filter s=a)");
     }
 
     @Test
@@ -362,7 +406,100 @@ public class InMemCollationGapsTest {
     @Test
     void inMemAggregatorTypedCollationSortEveryOptionSet() throws Exception {
         InMemoryDriver drv = morphiumWithItems();
+        // "B" sorts before "a" binary, after it under the collation (case-insensitive secondary).
+        drv.insert(DB, "mor197_gaps_items", List.of(Doc.of("_id", "B", "s", "B", "x", 3)), null);
         List<Map<String, Object>> res = runAggregator(drv, Map.of("$sort", Doc.of("s", 1)));
-        assertEquals(List.of("A", "a", "b"), aggIds(res), "$sort with the typed full collation");
+        assertEquals(List.of("A", "a", "b", "B"), aggIds(res),
+                "$sort with the typed full collation (binary order would be A, B, a, b)");
+    }
+
+    // ---- collated $expr (MOR-197 review) -----------------------------------------------------
+
+    private void assertCollatedExprRows(InMemoryDriver drv, Map<String, Object> expr, List<Object> expected, String label) throws Exception {
+        Map<String, Object> query = Doc.of("$expr", expr);
+        List<Object> viaDriver = drv.find(DB, COLL, query, Doc.of("_id", 1), null, ciCollation(), 0, 0)
+                .stream().map(d -> d.get("_id")).collect(Collectors.toList());
+        assertEquals(expected, viaDriver, "driver find for " + label);
+        List<Object> viaInterpreted = new ArrayList<>();
+        for (Map<String, Object> doc : drv.find(DB, COLL, Doc.of(), Doc.of("_id", 1), null, null, 0, 0)) {
+            if (QueryHelper.matchesQueryInterpreted(query, doc, ciCollation())) {
+                viaInterpreted.add(doc.get("_id"));
+            }
+        }
+        assertEquals(expected, viaInterpreted, "interpreted matcher for " + label);
+    }
+
+    @Test
+    void collatedExprComparisonOperatorsMatchMongod() throws Exception {
+        InMemoryDriver drv = exprSeeded();
+        assertCollatedExprRows(drv, Doc.of("$eq", List.of("$s", "a")), List.of(1, 2), "$eq");
+        assertCollatedExprRows(drv, Doc.of("$ne", List.of("$s", "a")), List.of(3), "$ne");
+        assertCollatedExprRows(drv, Doc.of("$gt", List.of("$s", "a")), List.of(3), "$gt");
+        assertCollatedExprRows(drv, Doc.of("$gte", List.of("$s", "a")), List.of(1, 2, 3), "$gte");
+        assertCollatedExprRows(drv, Doc.of("$lt", List.of("$s", "a")), List.of(), "$lt");
+        assertCollatedExprRows(drv, Doc.of("$lte", List.of("$s", "a")), List.of(1, 2), "$lte");
+        assertCollatedExprRows(drv, Doc.of("$cmp", List.of("$s", "a")), List.of(3), "$cmp");
+    }
+
+    @Test
+    void collatedExprNotListMatchesMongod() throws Exception {
+        InMemoryDriver drv = exprSeeded();
+        assertCollatedExprRows(drv, Doc.of("$not", List.of(Doc.of("$eq", List.of("$s", "a")))),
+                List.of(3), "$not with a one-element list");
+    }
+
+    @Test
+    void collatedExprNestedAndOrMatchesMongod() throws Exception {
+        InMemoryDriver drv = exprSeeded();
+        Map<String, Object> nested = Doc.of("$and", List.of(
+                Doc.of("$or", List.of(Doc.of("$eq", List.of("$s", "A")), Doc.of("$eq", List.of("$s", "b")))),
+                Doc.of("$not", List.of(Doc.of("$eq", List.of("$s", "A"))))));
+        assertCollatedExprRows(drv, nested, List.of(3), "nested $and/$or/$not");
+    }
+
+    @Test
+    void collatedExprTruthinessMatchesMongod() throws Exception {
+        InMemoryDriver drv = exprSeeded();
+        assertCollatedExprRows(drv, Doc.of("$and", List.of("$n")), List.of(3),
+                "$and truthiness of 0, 0.0 and 1");
+        assertCollatedExprRows(drv, Doc.of("$not", List.of("$n")), List.of(1, 2),
+                "$not truthiness of 0, 0.0 and 1");
+    }
+
+    @Test
+    void collatedExprEqNullMatchesTheUncollatedPathWithoutThrowing() throws Exception {
+        InMemoryDriver drv = exprSeeded();
+        Map<String, Object> query = Doc.of("$expr", Doc.of("$eq", null));
+        List<Object> uncollated = drv.find(DB, COLL, query, Doc.of("_id", 1), null, null, 0, 0)
+                .stream().map(d -> d.get("_id")).collect(Collectors.toList());
+        List<Object> collated = drv.find(DB, COLL, query, Doc.of("_id", 1), null, ciCollation(), 0, 0)
+                .stream().map(d -> d.get("_id")).collect(Collectors.toList());
+        assertEquals(uncollated, collated, "$expr {$eq: null} under a collation behaves like without a collation");
+        List<Object> interpreted = new ArrayList<>();
+        for (Map<String, Object> doc : drv.find(DB, COLL, Doc.of(), Doc.of("_id", 1), null, null, 0, 0)) {
+            if (QueryHelper.matchesQueryInterpreted(query, doc, ciCollation())) {
+                interpreted.add(doc.get("_id"));
+            }
+        }
+        assertEquals(uncollated, interpreted, "interpreted $expr {$eq: null} under a collation behaves like without a collation");
+    }
+
+    @Test
+    void collatedExprFieldLevelBranchMatches() throws Exception {
+        InMemoryDriver drv = exprSeeded();
+        Map<String, Object> query = Doc.of("ignoredField",
+                Doc.of("$expr", Expr.eq(Expr.field("s"), Expr.parse("a"))));
+        List<Object> viaCompiled = new ArrayList<>();
+        List<Object> viaInterpreted = new ArrayList<>();
+        for (Map<String, Object> doc : drv.find(DB, COLL, Doc.of(), Doc.of("_id", 1), null, null, 0, 0)) {
+            if (CompiledQuery.compile(query, ciCollation()).matches(doc)) {
+                viaCompiled.add(doc.get("_id"));
+            }
+            if (QueryHelper.matchesQueryInterpreted(query, doc, ciCollation())) {
+                viaInterpreted.add(doc.get("_id"));
+            }
+        }
+        assertEquals(List.of(1, 2), viaCompiled, "CompiledQuery field-level $expr under a collation");
+        assertEquals(List.of(1, 2), viaInterpreted, "interpreted field-level $expr under a collation");
     }
 }

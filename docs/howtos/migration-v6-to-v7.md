@@ -860,8 +860,9 @@ per call of `store`.
 
 `Collation.toQueryObject()` returned the enum constants `Strength`, `CaseFirst`, `Alternate` and `MaxVariable` as Java
 objects and left out `normalization` (MOR-197). The wire encoder already turned those enums into the MongoDB text or
-number, so documents sent to mongod were unchanged, but code that read the map saw `SECONDARY` where mongod expects
-`2`, and passing the map to the InMemoryDriver failed with a `ClassCastException`.
+number, so documents sent to mongod were unchanged except for `normalization`, which was never sent before and is sent
+now when it is set; code that read the map saw `SECONDARY` where mongod expects `2`, and passing the map to the
+InMemoryDriver failed with a `ClassCastException`.
 
 **Affected:** code that calls `Collation.toQueryObject()` directly, for example to build a command document or to
 compare a collation, and tests that assert enum values in the map.

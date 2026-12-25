@@ -512,7 +512,7 @@ public class QueryHelper {
 
                         org.slf4j.LoggerFactory.getLogger(QueryHelper.class).debug("QueryHelper: $expr result = {}", result);
 
-                        if (!Boolean.TRUE.equals(result)) {
+                        if (exprCollator != null ? !exprTruthy(result) : !Boolean.TRUE.equals(result)) {
                             return false;
                         }
 
@@ -969,9 +969,10 @@ public class QueryHelper {
                             case "$expr":
                                 Object exprOperand = commandMap.get(commandKey);
                                 Collator fieldExprCollator = getCollator(collation);
-                                Object ev = fieldExprCollator != null
-                                        ? evaluateExprWithCollation(exprOperand, toCheck, fieldExprCollator)
-                                        : ((Expr) exprOperand).evaluate(toCheck);
+                                if (fieldExprCollator != null) {
+                                    return exprTruthy(evaluateExprWithCollation(exprOperand, toCheck, fieldExprCollator));
+                                }
+                                Object ev = ((Expr) exprOperand).evaluate(toCheck);
                                 return ev != null && (ev.equals(Boolean.TRUE) || ev.equals(1) || ev.equals("true"));
 
                             case "$not":
@@ -3866,7 +3867,7 @@ public class QueryHelper {
                     case "$lt":
                     case "$lte":
                     case "$cmp": {
-                        List<?> args = arg instanceof List<?> l ? l : List.of(arg);
+                        List<?> args = arg instanceof List<?> l ? l : Collections.singletonList(arg);
                         if (args.size() == 2) {
                             Object a = evaluateExprWithCollation(args.get(0), doc, coll);
                             Object b = evaluateExprWithCollation(args.get(1), doc, coll);
@@ -3910,8 +3911,10 @@ public class QueryHelper {
                             return false;
                         }
                         break;
-                    case "$not":
-                        return !exprTruthy(evaluateExprWithCollation(arg, doc, coll));
+                    case "$not": {
+                        Object notArg = arg instanceof List<?> lst && lst.size() == 1 ? lst.get(0) : arg;
+                        return !exprTruthy(evaluateExprWithCollation(notArg, doc, coll));
+                    }
                     default:
                         break;
                 }
@@ -3928,8 +3931,20 @@ public class QueryHelper {
         return spec;
     }
 
-    private static boolean exprTruthy(Object v) {
-        return v != null && !Boolean.FALSE.equals(v) && !Integer.valueOf(0).equals(v);
+    static boolean exprTruthy(Object v) {
+        if (v == null) {
+            return false;
+        }
+        if (v instanceof Boolean b) {
+            return b;
+        }
+        if (v instanceof Number n) {
+            if (n instanceof BigDecimal bd) {
+                return bd.signum() != 0;
+            }
+            return n.doubleValue() != 0.0;
+        }
+        return true;
     }
 
     public static Collator getCollator(Map<String, Object> collation) {
@@ -3983,7 +3998,9 @@ public class QueryHelper {
         } else if (strength instanceof Number number) {
             mongoStrength = number.intValue();
         } else {
-            throw new IllegalArgumentException("Invalid collation strength: " + strength + " (must be 1-5)");
+            throw new IllegalArgumentException("Invalid collation strength type: "
+                    + (strength == null ? "null" : strength.getClass().getName())
+                    + " (" + strength + "), expected a Number or Collation.Strength");
         }
         switch (mongoStrength) {
             case 1:
