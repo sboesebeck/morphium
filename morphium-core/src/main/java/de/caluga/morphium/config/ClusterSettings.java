@@ -7,6 +7,7 @@ import java.util.List;
 
 @Embedded
 public class ClusterSettings extends Settings {
+    @Secret(uri = true)
     private String atlasUrl;
     private int heartbeatFrequency;
     private int replicaSetMonitoringTimeout = 5000;

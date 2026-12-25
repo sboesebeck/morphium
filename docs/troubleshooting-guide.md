@@ -477,5 +477,8 @@ When reporting issues, include:
 System.out.println("Morphium version: " + Morphium.getVersion());
 System.out.println("Java version: " + System.getProperty("java.version"));
 System.out.println("Driver stats: " + morphium.getDriver().getDriverStats());
+// toString() masks the password and the userinfo of atlasUrl (an atlasUrl that is not well formed is masked
+// further or entirely). Secrets in its query options are NOT redacted - check before posting.
+// Never post toJson(): it masks nothing.
 System.out.println("Configuration: " + morphium.getConfig().toString());
 ```

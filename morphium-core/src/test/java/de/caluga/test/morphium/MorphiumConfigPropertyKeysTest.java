@@ -379,13 +379,13 @@ public class MorphiumConfigPropertyKeysTest {
     @Test
     public void jsonRoundTripKeepsEveryKey() throws Exception {
         MorphiumConfig cfg = MorphiumConfig.fromProperties(allKeys(""));
-        String json = cfg.toString();
+        String json = cfg.toJson();
 
         for (String key : KEYS) {
-            assertThat(json).as("toString writes the snake case key").contains("\"" + snake(key.split("\\.")[1]) + "\"");
+            assertThat(json).as("toJson writes the snake case key").contains("\"" + snake(key.split("\\.")[1]) + "\"");
         }
 
-        assertAllKeysSet(MorphiumConfig.createFromJson(json), "toString -> createFromJson");
+        assertAllKeysSet(MorphiumConfig.createFromJson(json), "toJson -> createFromJson");
     }
 
     @Test

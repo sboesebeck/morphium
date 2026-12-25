@@ -112,14 +112,15 @@ public class MorphiumConfigTest {
     public void testToString() throws Exception {
         MorphiumConfig def = getConfig();
         def.clusterSettings().addHostToSeed("localhost:27018");
-        String cfg = def.toString();
-        log.info("Config: " + cfg);
+        def.authSettings().setMongoPassword("MARKER-PASSWORD");
+        assertFalse(def.toString().contains("MARKER-PASSWORD"));
+        String cfg = def.toJson();
+        log.info("Config: " + def);
         MorphiumConfig c = MorphiumConfig.createFromJson(cfg);
         log.info("Host-Seed: {}", c.clusterSettings().getHostSeed());
         assertFalse(c.clusterSettings().getHostSeed().isEmpty());
         log.info("c.toString(): {}", c.toString());
-        log.info("cfg string:   {}", cfg);
-        assertEquals(c.toString(), cfg);
+        assertEquals(c.toJson(), cfg);
     }
 
 
