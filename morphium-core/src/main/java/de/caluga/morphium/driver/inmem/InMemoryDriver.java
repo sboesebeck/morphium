@@ -4472,7 +4472,7 @@ public class InMemoryDriver implements MorphiumDriver, MongoConnection {
         if (verbosity == ExplainCommand.ExplainVerbosity.executionStats
                 || verbosity == ExplainCommand.ExplainVerbosity.allPlansExecution) {
             explainResult.put("executionStats",
-                    buildExecutionStats(db, coll, innerName, query, sort, skip, limit, plan, store, winningPlan));
+                    buildExecutionStats(db, coll, innerName, query, sort, collation, skip, limit, plan, store, winningPlan));
         }
 
         explainResult.put("ok", 1.0);
@@ -4523,15 +4523,16 @@ public class InMemoryDriver implements MorphiumDriver, MongoConnection {
      * {@code fullScans}/{@code indexHits} counters, which track call counts, not per-call cardinality.
      */
     private Map<String, Object> buildExecutionStats(String db, String coll, String innerName,
-            Map<String, Object> query, Map<String, Object> sort, Integer skip, Integer limit,
+            Map<String, Object> query, Map<String, Object> sort, Map<String, Object> collation, Integer skip, Integer limit,
             IndexPlanner.IndexPlan plan, CollectionIndexStore store, Map<String, Object> winningPlan)
     throws MorphiumDriverException {
         long startNanos = System.nanoTime();
         long nReturned;
+        // MOR-196: the explained command runs with its collation, as the plan above was made with it
         if ("count".equals(innerName)) {
-            nReturned = count(db, coll, query, null, null);
+            nReturned = countInternal(db, coll, query, collation, null);
         } else {
-            List<Map<String, Object>> result = find(db, coll, query, sort, null,
+            List<Map<String, Object>> result = find(db, coll, query, sort, null, collation,
                     skip != null ? skip : 0, limit != null ? limit : 0);
             nReturned = result.size();
         }
@@ -5865,7 +5866,8 @@ public class InMemoryDriver implements MorphiumDriver, MongoConnection {
         requireEncodableCommand(cmd.getQuery(), cmd.getUpdate(), cmd.getSort(), cmd.getArrayFilters());
 
         if (cmd.isRemove()) {
-            var list = find(cmd.getDb(), cmd.getColl(), cmd.getQuery(), cmd.getSort(), null, 0, 1);
+            // MOR-196: the query is matched under the collation of the command
+            var list = find(cmd.getDb(), cmd.getColl(), cmd.getQuery(), cmd.getSort(), null, cmd.getCollation(), 0, 1);
 
             if (list.isEmpty()) {
                 // mongod answers {value: null, ok: 1} when a remove findAndModify matches nothing;
@@ -5874,6 +5876,7 @@ public class InMemoryDriver implements MorphiumDriver, MongoConnection {
                 return ret;
             }
 
+            // pinned to the _id of the document found, without the collation: under it this _id could match another document as well
             var res = delete (cmd.getDb(), cmd.getColl(), Doc.of("_id", list.get(0).get("_id")), null, false, null,
                               null);
             Map<String, Object> valueDoc = Doc.of("value", list.get(0), "lastErrorObject", Doc.of("n", 1));
@@ -6594,6 +6597,8 @@ public class InMemoryDriver implements MorphiumDriver, MongoConnection {
             agg.setCollectionName(cmd.getColl());
             // #336: the pipeline of the command went through the encoder in sendCommand, or the caller of this method supplies the encoded form (PoppyDB: decoded from the wire)
             agg.pipelineIsInEncodedForm();
+            // MOR-196: the collation of the command reaches the leading $match, the later $match stages and $sort
+            agg.setWireCollation(cmd.getCollation());
 
             if (cmd.getPipeline() != null) {
                 agg.getPipeline().addAll(cmd.getPipeline());
@@ -8220,7 +8225,7 @@ public class InMemoryDriver implements MorphiumDriver, MongoConnection {
             // occasionally less selective) choice for this eligibility check - matchesQuery below
             // still re-validates every candidate regardless of how it was reached.
             Iterator<Map<String, Object>> indexSortIterator = null;
-            if (sort != null && !sort.isEmpty() && QueryHelper.getCollator(collation) == null) {
+            if (sort != null && !sort.isEmpty() && !hasCollation(collation)) {
                 CollectionIndexStore indexStore = getIndexStore(db, collection);
                 // planningDefinitions(), not definitions() - see getDataFromIndex (#289).
                 Collection<IndexDefinition> defs = indexStore.planningDefinitions();
@@ -9405,38 +9410,58 @@ public class InMemoryDriver implements MorphiumDriver, MongoConnection {
     }
 
     /**
-     * The plan for a query against the plannable index definitions. With more than one plannable
-     * index this is {@link IndexPlanner#plan} unchanged. When only the built-in _id index is
-     * plannable, a plain top-level {@code _id} equality ({@code {_id: v}} or
+     * The plan for a query against the plannable index definitions.
+     * <p>
+     * <b>A query with a collation is never answered by an index (MOR-196):</b> the plan is a {@link IndexPlanner.FullScan}
+     * whenever {@link #hasCollation} says so, on an indexed field and on {@code _id} alike. The index keys of this driver
+     * are compared binary; the matcher applies the collation afterwards and cannot bring back the documents a binary
+     * prefilter left out ({@code {s: "a"}} with {@code {locale: "en", strength: 2}} over "a" and "A" returned one
+     * document). That also holds for an index that was created with the very collation of the query: its keys are
+     * not collation keys either, so no index can answer such a query today. The price is a collection scan for every
+     * query with a collation, on PoppyDB as well, which runs this code. {@code @Collation} on an entity and the locale
+     * of an {@code @Index} do not put a collation into a query; only {@code Query.setCollation} and the collation of a
+     * command do.
+     * <p>
+     * Without a collation and with more than one plannable index this is {@link IndexPlanner#plan} unchanged. When only
+     * the built-in _id index is plannable, a plain top-level {@code _id} equality ({@code {_id: v}} or
      * {@code {_id: v, other: ...}}) is still worth using the index for: when the value is not a
      * 24-hex String that the planner expands into String and ObjectId keys, the lookup yields at
      * most one candidate document, so the result order cannot change. A 24-hex String does expand
      * into both keys and can match two stored documents (an ObjectId and its String hex), so it
-     * keeps scanning. Operator maps, $in/ranges, $and/$or subqueries, document or list values,
-     * null and any collation (including an empty non-null map, for which the matcher resolves a
-     * ROOT collator while an index key comparison ignores the collation) keep scanning as before.
+     * keeps scanning. Operator maps, $in/ranges, $and/$or subqueries, document or list values and
+     * null keep scanning as before.
      */
     private static IndexPlanner.IndexPlan planQuery(Collection<IndexDefinition> defs, Map<String, Object> query,
             Map<String, Object> collation, boolean allowIdOnlyLookup) {
         if (query == null || query.isEmpty() || defs == null || defs.isEmpty()) {
             return IndexPlanner.FullScan.INSTANCE;
         }
-        if (defs.size() <= 1 && !idOnlyLookupAllowed(defs, query, collation, allowIdOnlyLookup)) {
+        if (hasCollation(collation)) {
+            return IndexPlanner.FullScan.INSTANCE;
+        }
+        if (defs.size() <= 1 && !idOnlyLookupAllowed(defs, query, allowIdOnlyLookup)) {
             return IndexPlanner.FullScan.INSTANCE;
         }
         return IndexPlanner.plan(query, defs);
     }
 
+    /**
+     * Whether a query runs under a collation, for every place that decides between an index and the scan
+     * ({@link #planQuery} and the sort taken from an index in {@code find}). It is {@code collation != null}:
+     * {@link QueryHelper#getCollator} returns {@code null} only for {@code null}; for an empty map and for
+     * {@code {locale: "simple"}} it returns the ROOT collator, so the matcher does not compare binary for them either.
+     */
+    private static boolean hasCollation(Map<String, Object> collation) {
+        return collation != null;
+    }
+
     private static boolean idOnlyLookupAllowed(Collection<IndexDefinition> defs, Map<String, Object> query,
-            Map<String, Object> collation, boolean allowIdOnlyLookup) {
+            boolean allowIdOnlyLookup) {
         if (!allowIdOnlyLookup || defs.size() != 1) {
             return false;
         }
         IndexDefinition def = defs.iterator().next();
         if (def.fields().size() != 1 || !"_id".equals(def.fields().get(0))) {
-            return false;
-        }
-        if (collation != null) {
             return false;
         }
         Object idValue = query.get("_id");
@@ -14438,7 +14463,8 @@ public class InMemoryDriver implements MorphiumDriver, MongoConnection {
 
     public List<Object> distinct(String db, String collection, String field, Map<String, Object> filter,
                                  Map<String, Object> collation) throws MorphiumDriverException {
-        List<Map<String, Object>> list = find(db, collection, filter, null, null, 0, 0);
+        // MOR-196: the filter is matched under the collation. The values are still merged binary (contentKey), not by the collation.
+        List<Map<String, Object>> list = find(db, collection, filter, null, null, collation, 0, 0);
         // keyed by QueryHelper.contentKey (MOR-137): equal byte[] values are one distinct value
         Map<Object, Object> distinctValues = new LinkedHashMap<>();
 
@@ -14659,7 +14685,9 @@ public class InMemoryDriver implements MorphiumDriver, MongoConnection {
 
             // Pass the caller's original query as positionalQuery: the pinned _id query carries no
             // array predicate, so positional-$ updates would otherwise fail to find their match.
-            var updateResult = updateInternal(db, col, updateQuery, null, update, false, upsert, collation, null,
+            // MOR-196: the pinned _id is matched binary. Under the collation it could match another document as well
+            // ("a" and "A"), and the scan a collation query runs would update the first of them, not the one found above.
+            var updateResult = updateInternal(db, col, updateQuery, null, update, false, upsert, matchedId != null ? null : collation, null,
                                               arrayFilters, query, pendingNotifications);
 
             // updateInternal reports a write error in its result, like the update command. findAndModify has no such reply: it fails, and the document
