@@ -4,7 +4,7 @@ As of 2026-10-15. Generated from `docs/tasks/ledger.yaml` with `python3 scripts/
 
 Sources: [reproduction](../research/reproduction-results.md), [jakarta-data](../research/jakarta-data-1.1.md), [other-clients](../research/other-clients.md)
 
-Status: open 63, blocked 2, done 138
+Status: open 64, blocked 2, done 138
 
 ## Overview
 
@@ -21,6 +21,7 @@ Status: open 63, blocked 2, done 138
 | MOR-182 | open | 2 | defect | AggregationCountTest is flaky on the MongoDB replica set: the aggregation sees 489 of 1000 documents right after the insert returned | M |  |  |
 | MOR-202 | open | 2 | defect | No read-your-writes on a MongoDB replica set with the defaults: WAIT_FOR_ALL_SLAVES acknowledges without j, the entity reads with read concern majority | M |  |  |
 | MOR-203 | open | 2 | defect | Read cache: get() and asList() share a cache key, but get() caches a one-element list | S |  |  |
+| MOR-207 | open | 2 | defect | Read cache: isCached() followed by getFromCache() returns null when another thread clears the cache in between | M |  |  |
 | MOR-015 | blocked | 3 | implementation | Option D: opt-in INHERIT mode for @Embedded translateCamelCase | L |  | MOR-001, MOR-014 |
 | MOR-020 | blocked | 3 | implementation | Jakarta Data 1.1: @Is, constraints, @First and attribute-only Restriction | L |  | MOR-019, MOR-023 |
 | MOR-103 | open | 3 | defect | Writer path: guard the numeric operators on an @Encrypted field | S |  |  |
@@ -3503,4 +3504,17 @@ Acceptance:
 - A test: asMapList(), then a write to the entity, then asMapList() returns the new state
 
 Source: morphium-core/src/main/java/de/caluga/morphium/query/Query.java
+
+### MOR-207 Read cache: isCached() followed by getFromCache() returns null when another thread clears the cache in between
+
+Status **open**, priority 2, type defect, effort M
+
+Found while implementing MOR-203, confirmed by the code review from the source. Query.asList(), get(), asMapList(), idList() and findOneAndDelete() call isCached(type, ck) and then getFromCache(type, ck). A clear of the type in between (a write with clearOnWrite from another thread, clearCachefor, a cache synchronizer message, the CacheHousekeeper) lets getFromCache return null: asList(), asMapList() and idList() then return null instead of a list, get() returns null as if nothing matched, findOneAndDelete() returns null without deleting. Seen once as a NullPointerException in a concurrency test against MongoDB. MorphiumCacheJCacheImpl.getFromCache reads resultCache.get(k) twice while clearCachefor is not synchronized, which can throw a NullPointerException. Not reproduced with a test of its own yet.
+
+Acceptance:
+
+- A test with readers and a clearing thread on one cached query: no reader ever gets null from asList() or a wrong null from get(), red before the fix against MongoDB
+- Both cache implementations are covered
+
+Source: morphium-core/src/main/java/de/caluga/morphium/query/Query.java, morphium-core/src/main/java/de/caluga/morphium/cache/MorphiumCacheImpl.java, morphium-core/src/main/java/de/caluga/morphium/cache/MorphiumCacheJCacheImpl.java
 
