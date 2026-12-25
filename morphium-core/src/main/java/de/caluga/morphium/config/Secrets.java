@@ -36,6 +36,8 @@ public final class Secrets {
      * <li>With an {@code @}, the whole value is replaced when it is ambiguous where the userinfo ends: not a URI, or a
      * {@code /}, {@code ?} or {@code #} before the last {@code @}, as in a password that is not percent encoded. This
      * also hides a URI that has no userinfo but an {@code @} further back ({@code mongodb://host/db?x=a@b}).</li>
+     * <li>With an {@code @}, the hosts behind it are shown only if they are such a host list as well; otherwise the
+     * whole authority is replaced ({@code mongodb://user:a@b:secret}).</li>
      * </ul>
      * Secrets in the query options of a URI are <b>not</b> redacted.
      *
@@ -70,6 +72,20 @@ public final class Secrets {
 
             if (c == '/' || c == '?' || c == '#') {
                 return MASK;
+            }
+        }
+
+        // the hosts after the userinfo: shown only if they are a clean host list, a password with a raw '@' in it
+        // would otherwise end up here (mongodb://user:a@b:secret)
+        int end = at + 1;
+
+        while (end < uri.length() && "/?#".indexOf(uri.charAt(end)) < 0) {
+            end++;
+        }
+
+        for (String entry : uri.substring(at + 1, end).split(",", -1)) {
+            if (!HOST_ENTRY.matcher(entry).matches()) {
+                return uri.substring(0, scheme + 3) + MASK + uri.substring(end);
             }
         }
 

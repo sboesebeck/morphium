@@ -225,6 +225,16 @@ public class MorphiumConfigSecretsTest {
     }
 
     @Test
+    public void aRawAtInThePasswordDoesNotLeakItsTail() {
+        // the last @ is taken as the end of the userinfo, so the tail of the password looks like a host
+        assertThat(Secrets.redactUri("mongodb://user:a@b:S3CR3T")).isEqualTo("mongodb://***");
+        assertThat(Secrets.redactUri("mongodb://user:a@b:S3CR3T/db?x=1")).isEqualTo("mongodb://***/db?x=1");
+        // a clean host list behind the userinfo stays readable
+        assertThat(Secrets.redactUri("mongodb://user:pw@h1:27017,h2:27018/db")).isEqualTo("mongodb://***@h1:27017,h2:27018/db");
+        assertThat(Secrets.redactUri("mongodb+srv://user:pw@cluster0.example.net/db")).isEqualTo("mongodb+srv://***@cluster0.example.net/db");
+    }
+
+    @Test
     public void toStringMasksAUserinfoWithoutAHost() throws Exception {
         MorphiumConfig cfg = new MorphiumConfig();
         cfg.clusterSettings().setAtlasUrl("mongodb://user:S3CR3T");
