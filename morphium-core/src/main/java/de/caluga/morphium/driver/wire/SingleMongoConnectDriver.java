@@ -76,6 +76,7 @@ public class SingleMongoConnectDriver extends DriverBase {
     }
 
     private volatile ScheduledFuture<?> heartbeat;
+    private volatile boolean heartbeatEnabled = true;
     public static final String driverName = "SingleMongoConnectDriver";
 
     private final Logger log = LoggerFactory.getLogger(SingleMongoConnectDriver.class);
@@ -172,6 +173,14 @@ public class SingleMongoConnectDriver extends DriverBase {
                 return new ConnectionWrapper(con);
             }
 
+            if (con != null && !heartbeatEnabled) {
+                // Dead connection and nothing that would repair it in the background (#502):
+                // discard it and dial in the next round. closeCurrentConnection() drops our
+                // claim, see above.
+                closeCurrentConnection();
+                continue;
+            }
+
             if (con == null) {
                 // No connection at all - never connected, closed, or a failed heartbeat
                 // reconnect left the driver dead (#310). Never hand out a wrapper around
@@ -198,6 +207,11 @@ public class SingleMongoConnectDriver extends DriverBase {
 
             // not connected: release the claim so the heartbeat can repair it, then wait
             connectionInUse.set(false);
+
+            if (!heartbeatEnabled) {
+                throw new MorphiumDriverNetworkException("could not get connection - not connected and the heartbeat is off");
+            }
+
             log.info("Waiting for heartbeat to fix connection...");
             int waitingCount = waitingForHeartbeatCounter.incrementAndGet();
 
@@ -471,12 +485,53 @@ public class SingleMongoConnectDriver extends DriverBase {
         }
 
         lastUsed = System.currentTimeMillis();
-        startHeartbeat();
         incStat(DriverStatsKey.CONNECTIONS_IN_POOL);
+
+        try {
+            startHeartbeat();
+        } catch (IllegalArgumentException e) {
+            // a heartbeat frequency <= 0 is rejected by the executor - do not leave the socket open
+            closeCurrentConnection();
+            throw e;
+        }
+
         // log.info("Connected! "+connection.getConnectedTo()+" / "+getHostSeed().get(connectToIdx));
     }
 
+    /**
+     * Switches the driver's own heartbeat on (the default) or off. Meant to be called before
+     * {@link #connect()}; on a connected driver "off" cancels the scheduled heartbeat and "on"
+     * starts one.
+     *
+     * <p>Without the heartbeat there is no background reconnect and no primary/secondary
+     * re-selection, so the owner of the driver is responsible for liveness. A connection known to
+     * be dead is redialed by the next {@link #getConnection()} itself, which throws if that fails.
+     *
+     * <p>This is separate from {@link #setHeartbeatFrequency(int)}: the frequency is also used as
+     * a retry pause and must stay positive.
+     */
+    public synchronized void setHeartbeatEnabled(boolean enabled) {
+        heartbeatEnabled = enabled;
+
+        if (!enabled) {
+            if (heartbeat != null) {
+                heartbeat.cancel(true);
+                heartbeat = null;
+            }
+        } else if (isConnected()) {
+            startHeartbeat();
+        }
+    }
+
+    public boolean isHeartbeatEnabled() {
+        return heartbeatEnabled;
+    }
+
     protected synchronized void startHeartbeat() {
+        if (!heartbeatEnabled) {
+            return;
+        }
+
         if (heartbeat == null) {
             // close() shuts the executor down (#311) - a driver revived through getConnection()
             // needs a live one again
