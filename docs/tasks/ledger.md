@@ -4,7 +4,7 @@ As of 2026-10-15. Generated from `docs/tasks/ledger.yaml` with `python3 scripts/
 
 Sources: [reproduction](../research/reproduction-results.md), [jakarta-data](../research/jakarta-data-1.1.md), [other-clients](../research/other-clients.md)
 
-Status: open 57, blocked 2, done 134
+Status: open 59, blocked 2, done 134
 
 ## Overview
 
@@ -21,6 +21,7 @@ Status: open 57, blocked 2, done 134
 | MOR-182 | open | 2 | defect | AggregationCountTest is flaky on the MongoDB replica set: the aggregation sees 489 of 1000 documents right after the insert returned | M |  |  |
 | MOR-192 | open | 2 | defect | Morphium.store(List, String, callback) hands the whole list to the writer of the first element | S |  |  |
 | MOR-196 | open | 2 | defect | InMemoryDriver: an index lookup ignores the collation, so a case-insensitive equality on an indexed String loses matches | M |  |  |
+| MOR-197 | open | 2 | defect | InMemoryDriver: what still ignores or breaks on a collation (distinct values, the mapReduce command, a typed Collation with a strength, locale simple) | M |  |  |
 | MOR-015 | blocked | 3 | implementation | Option D: opt-in INHERIT mode for @Embedded translateCamelCase | L |  | MOR-001, MOR-014 |
 | MOR-020 | blocked | 3 | implementation | Jakarta Data 1.1: @Is, constraints, @First and attribute-only Restriction | L |  | MOR-019, MOR-023 |
 | MOR-103 | open | 3 | defect | Writer path: guard the numeric operators on an @Encrypted field | S |  |  |
@@ -69,6 +70,7 @@ Status: open 57, blocked 2, done 134
 | MOR-193 | open | 3 | defect | Direct insert(List) reports isNew false for a preset id and calls onOperationSucceeded once per class | S |  |  |
 | MOR-194 | open | 3 | defect | PoppyDB: a replay batch with duplicate ids replays all 100 events per document instead of only the duplicates | M |  | MOR-181 |
 | MOR-195 | open | 3 | defect | PoppyDB flow control measures bytes only: small events reach the event cap of a replication cursor before the writers are braked | M |  | MOR-181 |
+| MOR-198 | open | 3 | implementation | InMemoryDriver: indexes know no collation - a unique index with a collation is binary, and every query with a collation scans | L |  |  |
 | MOR-001 | done | 1 | analysis | Decide the serialisation approach for update operator maps (options A to E) | S |  |  |
 | MOR-002 | done | 1 | defect | Option B: marshal every operator map in Query.findOneAndUpdate | M |  | MOR-001 |
 | MOR-003 | done | 1 | defect | findOneAndUpdate with a compound filter and upsert collides on _id (code 66) | S |  |  |
@@ -2833,7 +2835,7 @@ Source: morphium-core/src/main/java/de/caluga/morphium/ObjectMapperImpl.java
 
 Status **open**, priority 2, type implementation, effort M
 
-Measured in MOR-127 and MOR-151. The InMemoryDriver has no index on _id: every find by id and every upsert of store() scans the collection (about 0.4 ms at 10000 documents). A find with a one-sided range, a sort and a limit collects the whole tail of the index before it cuts. PoppyDB inherits both.
+Measured in MOR-127 and MOR-151. The InMemoryDriver has no index on _id: every find by id and every upsert of store() scans the collection (about 0.4 ms at 10000 documents). A find with a one-sided range, a sort and a limit collects the whole tail of the index before it cuts. PoppyDB inherits both. Since MOR-181 a plain top-level _id equality uses the _id index (not for a 24-hex String, an operator map or a query with a collation); the rest of this task is open.
 
 Acceptance:
 
@@ -3347,4 +3349,33 @@ Acceptance:
 - find, count, update, delete, findAndModify and the leading $match of an aggregation have a row each
 
 Source: morphium-core/src/main/java/de/caluga/morphium/driver/inmem/InMemoryDriver.java, morphium-core/src/main/java/de/caluga/morphium/driver/inmem/IndexPlanner.java
+
+### MOR-197 InMemoryDriver: what still ignores or breaks on a collation (distinct values, the mapReduce command, a typed Collation with a strength, locale simple)
+
+Status **open**, priority 2, type defect, effort M
+
+Found during MOR-196, shown by probes, not fixed. (1) distinct merges its values binary (QueryHelper.contentKey): distinct("s", {}, {locale: "en", strength: 2}) over "A", "a", "b" returns [A, a, b], mongod returns ["A", "b"]. (2) runCommand(MapReduceCommand) passes null instead of the collation of the command (TODO in the code). (3) Collation.toQueryObject() emits enum values, QueryHelper.getCollator casts the strength to Integer: InMemoryDriver.count(db, coll, query, Collation, rp) with a strength throws ClassCastException (Collation$Strength cannot be cast to Integer); by reading, the same holds for InMemAggregator.collation(Collation) and the direct mapReduce(..., Collation) overload. (4) {locale: "simple"} gets the ROOT collator in the matcher, mongod compares binary for it; equality gives the same result, the order may differ. PoppyDB runs the same code.
+
+Acceptance:
+
+- A test per point shows the difference to mongod (27020) first
+- distinct merges by the collation, the mapReduce command passes its collation on
+- A typed Collation with every option set reaches the matcher without an exception, on count, aggregate and mapReduce
+- locale simple compares binary and may use an index
+
+Source: morphium-core/src/main/java/de/caluga/morphium/driver/inmem/InMemoryDriver.java, morphium-core/src/main/java/de/caluga/morphium/driver/inmem/QueryHelper.java, morphium-core/src/main/java/de/caluga/morphium/Collation.java
+
+### MOR-198 InMemoryDriver: indexes know no collation - a unique index with a collation is binary, and every query with a collation scans
+
+Status **open**, priority 3, type implementation, effort L
+
+IndexDefinition.fromIndexMap does not keep the collation of an index and CollectionIndexStore builds binary keys. Two consequences. (1) A unique index with {locale: "en", strength: 2} accepts "a" and "A" (probe during MOR-196: second insert accepted, count 2); mongod rejects the second with code 11000. (2) Since MOR-196 every query with a collation is a collection scan, also on an indexed field, because no index can answer it; mongod uses an index whose collation equals the one of the query. PoppyDB runs the same code.
+
+Acceptance:
+
+- A unique index with a collation rejects a value that is equal under the collation, as mongod does
+- A query whose collation equals the collation of an index uses that index, and explain says so
+- InMemCollationIndexLookupTest stays green
+
+Source: morphium-core/src/main/java/de/caluga/morphium/driver/inmem/IndexDefinition.java, morphium-core/src/main/java/de/caluga/morphium/driver/inmem/CollectionIndexStore.java
 

@@ -34,6 +34,9 @@ public class InMemAggregator<T, R> implements Aggregator<T, R> {
     private boolean useDisk = false;
     private boolean explain = false;
     private Collation collation;
+    // MOR-196: the collation of an aggregate command as the command carries it (wire form: strength as a number,
+    // caseFirst as its mongo text), which is what QueryHelper.getCollator reads. Set by InMemoryDriver.runCommand.
+    private Map<String, Object> wireCollation;
     private volatile String lastInputStage = "COLLSCAN";
     private volatile long lastInputDocsExamined;
     private final UntranslatedRefWarner refWarner = new UntranslatedRefWarner();
@@ -92,6 +95,10 @@ public class InMemAggregator<T, R> implements Aggregator<T, R> {
         return fieldNames.isEnabled();
     }
 
+    /**
+     * The collation set through {@link #collation(Collation)}, the typed path only. A collation the InMemoryDriver set
+     * in wire form for an aggregate command ({@link #setWireCollation}) is not returned here.
+     */
     @Override
     public Collation getCollation() {
         return collation;
@@ -1097,6 +1104,25 @@ public class InMemAggregator<T, R> implements Aggregator<T, R> {
     }
 
     /**
+     * The collation of the aggregate command this aggregator runs, in wire form (MOR-196). The InMemoryDriver sets
+     * it from {@code AggregateMongoCommand.getCollation()}; it takes precedence over {@link #collation(Collation)}.
+     * {@link #getCollation()} does not return it.
+     */
+    public InMemAggregator<T, R> setWireCollation(Map<String, Object> wireCollation) {
+        this.wireCollation = wireCollation;
+        return this;
+    }
+
+    /** the collation the matcher and the sort of this pipeline use */
+    private Map<String, Object> collationMap() {
+        if (wireCollation != null) {
+            return wireCollation;
+        }
+
+        return collation == null ? null : collation.toQueryObject();
+    }
+
+    /**
      * Builds a MorphiumDriverException shaped like a real mongod command error (numeric
      * mongoCode + message), so that stage/expression failures surface to callers (including
      * over the wire, e.g. PoppyDB) as a proper command error instead of being logged and
@@ -1682,7 +1708,7 @@ public class InMemAggregator<T, R> implements Aggregator<T, R> {
 
             case "$match":
                 //noinspection unchecked
-                Map<String, Object> colMap = collation == null ? null : collation.toQueryObject();
+                Map<String, Object> colMap = collationMap();
 
                 // ret = data.stream().filter((doc) -> QueryHelper.matchesQuery((Map<String, Object>) step.get(stage), doc, colMap)).collect(Collectors.toList());
 
@@ -1803,7 +1829,7 @@ public class InMemAggregator<T, R> implements Aggregator<T, R> {
                 @SuppressWarnings("unchecked")
                 Map<String, Object> keysToSortBy = (Map<String, Object>) step.get(stage);
                 List<Map<String, Object>> sortedList = new ArrayList<>(data);
-                Collator sortCollator = collation == null ? null : QueryHelper.getCollator(collation.toQueryObject());
+                Collator sortCollator = QueryHelper.getCollator(collationMap());
 
                 sortedList.sort((o1, o2) -> {
                     for (Map.Entry<String, Object> entry : keysToSortBy.entrySet()) {
@@ -2672,7 +2698,7 @@ public class InMemAggregator<T, R> implements Aggregator<T, R> {
 
             try {
                 InMemoryDriver.AggregationInput input = drv.findAggregationInput(q.getDB(), q.getCollectionName(),
-                        leadingMatch, collation == null ? null : collation.toQueryObject());
+                        leadingMatch, collationMap());
                 result = input.documents();
                 lastInputStage = input.stage();
                 lastInputDocsExamined = input.docsExamined();

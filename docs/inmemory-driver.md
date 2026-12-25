@@ -494,6 +494,14 @@ cfg.driverSettings().setInMemoryStoresEncodedForm(false);   // deprecated, 7.x o
 - **No Persistence**: Data lost when driver closes
 - **Concurrency**: Uses ReadWriteLock for thread safety
 - **Index Performance**: Limited compared to MongoDB's B-tree indexes
+- **Collations and indexes**: a query with a collation is always answered by a collection scan, also on an indexed
+  field and on `_id`, and `explain` reports `COLLSCAN` for it (MOR-196). The index keys are compared binary, so an
+  index cannot answer a comparison under a collation; that holds for an index that was created with the same
+  collation, too. This applies to `find`, `count`, `update`, `delete`, `findAndModify`, `distinct` and the leading
+  `$match` of an aggregation, and to PoppyDB, which runs the same code. Only `Query.setCollation(...)` and the
+  collation of a command put a collation into a query; `@Collation` on an entity and the `locale` of an `@Index`
+  do not, so queries without `setCollation` keep using their indexes. A unique index with a collation is enforced
+  binary ("a" and "A" are two values).
 
 ## Testing Strategies
 

@@ -2982,7 +2982,7 @@ tasks:
   status: open
   priority: 2
   effort: M
-  description: 'Measured in MOR-127 and MOR-151. The InMemoryDriver has no index on _id: every find by id and every upsert of store() scans the collection (about 0.4 ms at 10000 documents). A find with a one-sided range, a sort and a limit collects the whole tail of the index before it cuts. PoppyDB inherits both.'
+  description: 'Measured in MOR-127 and MOR-151. The InMemoryDriver has no index on _id: every find by id and every upsert of store() scans the collection (about 0.4 ms at 10000 documents). A find with a one-sided range, a sort and a limit collects the whole tail of the index before it cuts. PoppyDB inherits both. Since MOR-181 a plain top-level _id equality uses the _id index (not for a 24-hex String, an operator map or a query with a collation); the rest of this task is open.'
   acceptance:
   - 'StoredFormBenchmark: find by id and store do not grow with the size of the collection'
   - 'IndexHotPathBenchmark: range with sort and limit reads no more index entries than the limit needs'
@@ -3481,3 +3481,33 @@ tasks:
   source:
   - morphium-core/src/main/java/de/caluga/morphium/driver/inmem/InMemoryDriver.java
   - morphium-core/src/main/java/de/caluga/morphium/driver/inmem/IndexPlanner.java
+- id: MOR-197
+  title: 'InMemoryDriver: what still ignores or breaks on a collation (distinct values, the mapReduce command, a typed Collation with a strength, locale simple)'
+  type: defect
+  status: open
+  priority: 2
+  effort: M
+  description: 'Found during MOR-196, shown by probes, not fixed. (1) distinct merges its values binary (QueryHelper.contentKey): distinct("s", {}, {locale: "en", strength: 2}) over "A", "a", "b" returns [A, a, b], mongod returns ["A", "b"]. (2) runCommand(MapReduceCommand) passes null instead of the collation of the command (TODO in the code). (3) Collation.toQueryObject() emits enum values, QueryHelper.getCollator casts the strength to Integer: InMemoryDriver.count(db, coll, query, Collation, rp) with a strength throws ClassCastException (Collation$Strength cannot be cast to Integer); by reading, the same holds for InMemAggregator.collation(Collation) and the direct mapReduce(..., Collation) overload. (4) {locale: "simple"} gets the ROOT collator in the matcher, mongod compares binary for it; equality gives the same result, the order may differ. PoppyDB runs the same code.'
+  acceptance:
+  - 'A test per point shows the difference to mongod (27020) first'
+  - 'distinct merges by the collation, the mapReduce command passes its collation on'
+  - 'A typed Collation with every option set reaches the matcher without an exception, on count, aggregate and mapReduce'
+  - 'locale simple compares binary and may use an index'
+  source:
+  - morphium-core/src/main/java/de/caluga/morphium/driver/inmem/InMemoryDriver.java
+  - morphium-core/src/main/java/de/caluga/morphium/driver/inmem/QueryHelper.java
+  - morphium-core/src/main/java/de/caluga/morphium/Collation.java
+- id: MOR-198
+  title: 'InMemoryDriver: indexes know no collation - a unique index with a collation is binary, and every query with a collation scans'
+  type: implementation
+  status: open
+  priority: 3
+  effort: L
+  description: 'IndexDefinition.fromIndexMap does not keep the collation of an index and CollectionIndexStore builds binary keys. Two consequences. (1) A unique index with {locale: "en", strength: 2} accepts "a" and "A" (probe during MOR-196: second insert accepted, count 2); mongod rejects the second with code 11000. (2) Since MOR-196 every query with a collation is a collection scan, also on an indexed field, because no index can answer it; mongod uses an index whose collation equals the one of the query. PoppyDB runs the same code.'
+  acceptance:
+  - 'A unique index with a collation rejects a value that is equal under the collation, as mongod does'
+  - 'A query whose collation equals the collation of an index uses that index, and explain says so'
+  - 'InMemCollationIndexLookupTest stays green'
+  source:
+  - morphium-core/src/main/java/de/caluga/morphium/driver/inmem/IndexDefinition.java
+  - morphium-core/src/main/java/de/caluga/morphium/driver/inmem/CollectionIndexStore.java

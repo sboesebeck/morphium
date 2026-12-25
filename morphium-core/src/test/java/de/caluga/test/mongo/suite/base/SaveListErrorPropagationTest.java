@@ -408,7 +408,7 @@ public class SaveListErrorPropagationTest extends MultiDriverTestBase {
             assertThrows(VersionMismatchException.class, () -> m.store(listOf(stale)), "store(list)");
             assertThrows(VersionMismatchException.class, () -> m.storeList(listOf(stale)), "storeList(list)");
             assertThrows(VersionMismatchException.class, () -> m.saveList(listOf(stale)), "saveList(list)");
-            // Morphium.store(List, String, callback) calls the writer of the first element directly, without a catch
+            // Morphium.store(List, String, callback) ends in saveList(list, collection, callback) since MOR-192; without a callback it throws as before
             assertThrows(VersionMismatchException.class, () -> m.store(listOf(stale), VER_COLL, (AsyncOperationCallback<Ver>) null), "store(List, collection, callback)");
         }
     }
