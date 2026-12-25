@@ -237,7 +237,7 @@ public class MorphiumCacheImpl implements MorphiumCache {
     @Override
     public String getCacheKey(Query q) {
         return getCacheKey(q.getType(), q.toQueryObject(), q.getSort(), q.getFieldListForQuery(), q.getCollectionName(),
-                q.getSkip(), q.getLimit());
+                q.getSkip(), q.getLimit(), q.getCollation() == null ? null : q.getCollation().toQueryObject());
     }
 
     @Override

@@ -1,6 +1,7 @@
 package de.caluga.morphium.cache;
 
 import de.caluga.morphium.AnnotationAndReflectionHelper;
+import de.caluga.morphium.Utils;
 import de.caluga.morphium.query.Query;
 
 import javax.cache.CacheManager;
@@ -19,6 +20,17 @@ public interface MorphiumCache {
     <T> void addToCache(String k, Class<? extends T> type, List<T> ret);
 
     String getCacheKey(Class type, Map<String, Object> qo, Map<String, Integer> sort, Map<String, Object> project, String collection, int skip, int limit);
+
+    /**
+     * Same key as the seven-argument method, with the collation of the query appended:
+     * nothing for a null or empty collation, otherwise " collation:{key=value,...}" with sorted keys.
+     * An implementation outside this repository keeps compiling because this method is a default;
+     * it must still include the collation in its own {@link #getCacheKey(Query)}, which is the
+     * method the query call sites use.
+     */
+    default String getCacheKey(Class type, Map<String, Object> qo, Map<String, Integer> sort, Map<String, Object> project, String collection, int skip, int limit, Map<String, Object> collation) {
+        return Utils.appendCollation(getCacheKey(type, qo, sort, project, collection, skip, limit), collation);
+    }
 
     <T> List<T> getFromCache(Class<? extends T> type, String k);
 

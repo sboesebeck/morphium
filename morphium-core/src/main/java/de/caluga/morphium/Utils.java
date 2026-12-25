@@ -216,6 +216,11 @@ public class Utils {
     }
 
     public static String getCacheKey(Class type, Map<String, Object> qo, Map<String, Integer> sort, Map<String, Object> projection, String collection, int skip, int limit, AnnotationAndReflectionHelper anHelper) {
+        return getCacheKey(type, qo, sort, projection, collection, skip, limit, anHelper, null);
+    }
+
+    public static String getCacheKey(Class type, Map<String, Object> qo, Map<String, Integer> sort, Map<String, Object> projection, String collection, int skip, int limit, AnnotationAndReflectionHelper anHelper,
+        Map<String, Object> collation) {
 
         StringBuilder b = new StringBuilder();
         b.append(qo.toString());
@@ -253,6 +258,33 @@ public class Utils {
                 b.append("}");
             }
         }
+        return appendCollation(b.toString(), collation);
+    }
+
+    /**
+     * Appends the collation part of a cache key: nothing for a null or empty collation, otherwise
+     * " collation:{key=value,...}" with the keys sorted and the values through String.valueOf.
+     */
+    public static String appendCollation(String key, Map<String, Object> collation) {
+        if (collation == null || collation.isEmpty()) {
+            return key;
+        }
+
+        List<String> keys = new ArrayList<>(collation.keySet());
+        Collections.sort(keys);
+        StringBuilder b = new StringBuilder(key);
+        b.append(" collation:{");
+
+        for (int i = 0; i < keys.size(); i++) {
+            if (i > 0) {
+                b.append(",");
+            }
+
+            String k = keys.get(i);
+            b.append(k).append("=").append(String.valueOf(collation.get(k)));
+        }
+
+        b.append("}");
         return b.toString();
     }
 
