@@ -1039,7 +1039,7 @@ public class Query<T> implements Cloneable {
         Map<String, Object> lst = getFieldListForQuery();
         String ck = null;
         if (useCache) {
-            ck = morphium.getCache().getCacheKey(type, query, sort, lst, getCollectionName(), skip, limit);
+            ck = morphium.getCache().getCacheKey(type, query, sort, lst, getCollectionName(), skip, limit, getCollation() == null ? null : getCollation().toQueryObject());
 
             if ( morphium.getCache().isCached(type, ck)) {
                 return morphium.getCache().getFromCache(type, ck);
@@ -3073,6 +3073,11 @@ public class Query<T> implements Cloneable {
             settings = new FindCommand(con).setDb(getMorphium().getConfig().connectionSettings().getDatabase()).setColl(getCollectionName()).setFilter(toQueryObject()).setSort(getSort())
             .setProjection(getFieldListForQuery()).setSkip(getSkip()).setLimit(getLimit()).setHint(hint);
             settings.setBatchSize(getBatchSize());
+
+            if (collation != null) {
+                settings.setCollation(Doc.of(collation.toQueryObject()));
+            }
+
             int ms = getMaxTimeMS();
 
             if (ms <= 0) {
