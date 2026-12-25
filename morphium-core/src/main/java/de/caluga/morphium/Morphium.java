@@ -2858,12 +2858,40 @@ public class Morphium extends MorphiumBase implements AutoCloseable {
         return getConfig().writerSettings().getWriter().writeBufferCount() + getConfig().writerSettings().getBufferedWriter().writeBufferCount();
     }
 
+    /**
+     * Stores all elements of the list. A {@code null} or empty list is ignored (no write, no callback call); everything
+     * else is {@link #saveList(List, String, AsyncOperationCallback)}: the elements are grouped by class and every
+     * class is handed to the writer of that class, in the order of the first occurrence of the class in the list
+     * (MOR-192). Before, the writer of the first element got the whole list, so that a list that mixed a class with
+     * {@code @WriteBuffer} and one without was written (or queued) entirely by the writer of its first element.
+     * <p>
+     * What this means for the caller:
+     * <ul>
+     * <li>every class is an own call of its writer. With a callback there is one {@code onOperationSucceeded} or
+     * {@code onOperationError} per class, not one for the whole list; a class with {@code @WriteBuffer} reports after
+     * the flush, as before. What the params of the call carry is up to the reporter: the direct writer passes the
+     * list of the class, the buffered writer nothing, and for an exception thrown in the calling thread
+     * {@code saveList} itself calls {@code onOperationError} with the {@code Class} as the last argument and no
+     * list.</li>
+     * <li>without a callback, what a writer throws reaches the caller unchanged and the classes after the failing one
+     * are not written.</li>
+     * <li>with a callback nothing is thrown: the direct writer runs on its executor and reports the error to
+     * {@code onOperationError} (as before), what a writer throws in the calling thread is reported the same way
+     * (before, it was thrown), and the classes after the failing one are still written (before, the one writer call
+     * ended with the first error).</li>
+     * </ul>
+     * Null elements are not supported.
+     *
+     * @param lst            the entities to store
+     * @param collectionName the collection to store into ({@code null}: the collection of each class)
+     * @param callback       optional callback ({@code null}: the direct writer writes in the calling thread)
+     */
     public <T> void store(List<T> lst, String collectionName, AsyncOperationCallback<T> callback) {
         if (lst == null || lst.isEmpty()) {
             return;
         }
 
-        getWriterForClass(lst.get(0).getClass()).store(lst, collectionName, callback);
+        saveList(lst, collectionName, callback);
     }
 
     /**

@@ -33,6 +33,7 @@ Come from 6.2 or older? Do [6.2 to 6.3](migration-v6_2-to-v6_3.md) first.
 | 21 | The buffered store of an existing entity writes what `store()` writes; before, it stored an `@Encrypted` String in plaintext, a null as `{}`, a reference as the whole document, a `List<MorphiumId>` as `{"morphium id": ...}` documents, and lost writes with a `Map`, a list of Strings, a `Date` or an enum. An entity with `@Version` is written directly instead of buffered, and the single buffered store sets the auto values | an entity has `@WriteBuffer` and is stored again after it has an id, or you call `storeBuffered()`; an entity has `@WriteBuffer` and `@Version` | look for the old forms in those collections and store the documents again; set the version of documents with `version` 0, null or missing to 1 and check the ordering limit |
 | 22 | The post store listeners of `store()` and `store(List)` are called once per entity, with the entity and the real `isNew`, and before `onOperationSucceeded` | a `MorphiumStorageListener.postStore` or a `@PostStore` method reacts to the store of an entity that already exists, counts calls, checks `isNew` or the type of its argument; a callback relies on running before the listeners | remove the workarounds (a filter for `Map` arguments, a guard against the second call); read `isNew == false` as "updated" |
 | 23 | `storeList(list, collection)`, `saveList(list, collection)` and `store(list, collection)` throw what the writer throws; the classes of a mixed list are written in list order and not after a failure | you store lists into a named collection without a callback and never saw an exception there (6.x logged "AWrite failed" and returned) | catch `VersionMismatchException` and `MorphiumDriverException` there as around a single `store()`; do not rely on the rest of a mixed list being written |
+| 24 | `store(list, collection, callback)` with a `List` and a callback of its element type groups the list by class: every class goes to the writer of that class, with one callback call per class | such a list mixes classes, above all a class with `@WriteBuffer` and one without, or the callback counts its calls | flush before you read a buffered class of such a list; expect one `onOperationSucceeded` or `onOperationError` per class |
 
 ## 1. A rejected write raises
 
@@ -818,7 +819,8 @@ stored or stored in part.
 - `store(o, collection)` when `o` is a `List` or another `Collection`, and `store(o, collection, null)`, `save(o, collection, null)` for such an `o`.
 
 Not affected, they threw in 6.3 already: `store(list)`, `storeList(list)`, `saveList(list)`, `saveList(list, callback)`, `storeList(list, collection,
-continueOnError)`, and `store(list, collection, callback)` with a `List` and a callback of its element type (the compiler binds it to another method).
+continueOnError)`, and `store(list, collection, callback)` with a `List` and a callback of its element type (the compiler binds it to another method,
+see item 24).
 
 **In 7** the exception of the writer reaches the caller unchanged, with the type a single `store()` throws: `VersionMismatchException`,
 `MorphiumDriverException`, or what a post store listener throws (item 22). A list with entities of several classes is written class by class, in the order in
@@ -828,6 +830,30 @@ buffered class without `@Version` is queued as before.
 
 **Do:** handle the exception at these calls as around a single `store()`. Where the old behaviour was wanted (store what can be stored), use
 `storeList(list, collection, true)` and read the returned `FailedStore` list.
+
+## 24. `store(list, collection, callback)` groups a mixed list by class
+
+A `List` with a callback of its element type (or a typed `null`) is bound by the compiler to `Morphium.store(List<T>, String, AsyncOperationCallback<T>)`.
+In 6.x that method handed the whole list to the writer of its **first** element (MOR-192). In a list that mixed a class with `@WriteBuffer` and one
+without, the first element decided: direct first, and the buffered class was written at once; buffered first, and the direct class waited in the write buffer
+for the next flush.
+
+**Affected:** calls of this overload with entities of more than one class, and callbacks that count their calls. A list of one class behaves as before. No
+code in Morphium or its modules calls the overload.
+
+**In 7** the method is `saveList(list, collection, callback)` behind its guard for a `null` or empty list:
+
+- every class reaches the writer of that class, in the order in which the classes first occur in the list;
+- with a callback there is one `onOperationSucceeded` or `onOperationError` per class (6.x: one for the whole list). The direct writer reports shortly after
+  the call from its executor, a class with `@WriteBuffer` after the flush, as before;
+- with a callback nothing is thrown, as in 6.x for the errors of the direct writer (it reports them to `onOperationError`). New: the classes after a failing
+  one are still written (6.x: the one writer call ended at the first error), and an exception thrown in the calling thread is reported to `onOperationError`
+  instead of being thrown, as in `saveList` (item 23);
+- without a callback the exception is thrown unchanged and the classes after the failing one are not written (item 23). The classes before it are written;
+  6.x ran the versioned updates of the whole list first.
+
+**Do:** call `flush()` before you read a buffered class of such a list, or use `@WriteBuffer` on none of its classes. In a callback, count per class, not
+per call of `store`.
 
 ## What does not change
 

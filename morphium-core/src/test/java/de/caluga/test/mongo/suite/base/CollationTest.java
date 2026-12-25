@@ -5,6 +5,10 @@ import de.caluga.morphium.Morphium;
 import de.caluga.morphium.Utils;
 import de.caluga.morphium.aggregation.Aggregator;
 import de.caluga.morphium.aggregation.Expr;
+import de.caluga.morphium.annotations.Entity;
+import de.caluga.morphium.annotations.Id;
+import de.caluga.morphium.annotations.Index;
+import de.caluga.morphium.annotations.caching.NoCache;
 import de.caluga.morphium.query.Query;
 import de.caluga.test.mongo.suite.data.UncachedObject;
 
@@ -14,6 +18,7 @@ import org.junit.jupiter.params.provider.MethodSource;
 
 import java.util.List;
 import java.util.Map;
+import java.util.stream.Collectors;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
@@ -21,6 +26,61 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 
 @Tag("core")
 public class CollationTest extends MultiDriverTestBase {
+
+    /** MOR-196: an entity of its own with an index on the queried String field */
+    @Entity(collectionName = "mor196_collation_indexed")
+    @NoCache
+    public static class IndexedString {
+        @Id
+        public String id;
+        @Index
+        public String s;
+
+        public IndexedString() {
+        }
+
+        public IndexedString(String v) {
+            this.id = v;
+            this.s = v;
+        }
+    }
+
+    // MOR-196: the one method of this class that runs on the InMemoryDriver as well. A query with a collation on an
+    // indexed field returns what mongod returns: the index of the InMemoryDriver compares binary and is not asked.
+    @ParameterizedTest
+    @MethodSource("getMorphiumInstances")
+    public void collationOnAnIndexedFieldTest(Morphium morphium) throws Exception {
+        try (morphium) {
+            log.info("==========================> Running with: " + morphium.getDriver().getName());
+            morphium.dropCollection(IndexedString.class);
+            TestUtils.waitForConditionToBecomeTrue(5000, "collection not deleted", () -> !morphium.exists(IndexedString.class));
+            morphium.ensureIndicesFor(IndexedString.class);
+            morphium.store(new IndexedString("A"));
+            morphium.store(new IndexedString("a"));
+            morphium.store(new IndexedString("b"));
+            TestUtils.waitForConditionToBecomeTrue(5000, "objects not persisted", () -> morphium.createQueryFor(IndexedString.class).countAll() == 3);
+            assertTrue(morphium.getIndexesFromMongo(IndexedString.class).stream().anyMatch(i -> i.getKey().containsKey("s")), "the index on s exists");
+            // case-insensitive: "a" equals "A"
+            Collation collation = new Collation().locale("en").strength(Collation.Strength.SECONDARY);
+
+            assertEquals(List.of("A", "a"), sortedIds(morphium.createQueryFor(IndexedString.class).setCollation(collation).f("s").eq("a").asList()),
+                "{s: a} with the collation");
+            assertEquals(2, morphium.createQueryFor(IndexedString.class).setCollation(collation).f("s").eq("a").countAll(), "count {s: a} with the collation");
+            assertEquals(List.of("A", "a"), sortedIds(morphium.createQueryFor(IndexedString.class).setCollation(collation).f("s").lte("A").asList()),
+                "{s: {$lte: A}} with the collation");
+            assertEquals(List.of("A", "a"), sortedIds(morphium.createQueryFor(IndexedString.class).setCollation(collation).f("_id").eq("a").asList()),
+                "{_id: a} with the collation");
+            assertEquals(List.of("A", "a"), sortedIds(morphium.createQueryFor(IndexedString.class).setCollation(collation).f("_id").lte("A").asList()),
+                "{_id: {$lte: A}} with the collation");
+            // without a collation the comparison is binary
+            assertEquals(List.of("a"), sortedIds(morphium.createQueryFor(IndexedString.class).f("s").eq("a").asList()), "{s: a} without a collation");
+            assertEquals(List.of("A"), sortedIds(morphium.createQueryFor(IndexedString.class).f("s").lte("A").asList()), "{s: {$lte: A}} without a collation");
+        }
+    }
+
+    private static List<String> sortedIds(List<IndexedString> lst) {
+        return lst.stream().map(o -> o.id).sorted().collect(Collectors.toList());
+    }
 
     @ParameterizedTest
     @MethodSource("getMorphiumInstances")
