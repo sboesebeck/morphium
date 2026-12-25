@@ -101,9 +101,9 @@ public class ElectionNetworkClientReconnectTest {
         SingleMongoConnectDriver driver = client.getOrCreateConnection(peerAddress);
 
         assertNotNull(driver, "precondition: the peer is reachable");
-        assertTrue(driver.getHeartbeatFrequency() >= (int) java.util.concurrent.TimeUnit.HOURS.toMillis(1),
-                "the driver's own heartbeat must be effectively off, not the 2s default - "
-                        + "otherwise it repairs connections behind this client's back");
+        assertFalse(driver.isHeartbeatEnabled(),
+                "the driver's own heartbeat must be off - otherwise it repairs connections behind "
+                        + "this client's back, and probes idle-closed sockets on a follower (#502)");
 
         client.stop();
     }
