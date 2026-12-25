@@ -4,7 +4,7 @@ As of 2026-10-15. Generated from `docs/tasks/ledger.yaml` with `python3 scripts/
 
 Sources: [reproduction](../research/reproduction-results.md), [jakarta-data](../research/jakarta-data-1.1.md), [other-clients](../research/other-clients.md)
 
-Status: open 65, blocked 2, done 136
+Status: open 64, blocked 2, done 137
 
 ## Overview
 
@@ -19,7 +19,6 @@ Status: open 65, blocked 2, done 136
 | MOR-162 | open | 2 | verification | BsonEncoder: check the per-class cache of requireEncodable, the length of a MongoJSScript with scope, enum toString() against name() | S |  |  |
 | MOR-175 | open | 2 | clarification | Decide the remaining UNREVIEWED rows of the version differential: created >= 2, and the pushed Instant that eq does not find | S |  |  |
 | MOR-182 | open | 2 | defect | AggregationCountTest is flaky on the MongoDB replica set: the aggregation sees 489 of 1000 documents right after the insert returned | M |  |  |
-| MOR-197 | open | 2 | defect | InMemoryDriver: what still ignores or breaks on a collation (distinct values, the mapReduce command, a typed Collation with a strength, locale simple) | M |  |  |
 | MOR-200 | open | 2 | defect | The query cache key does not contain the collation: two queries that differ only in their collation share a cache entry | S |  |  |
 | MOR-202 | open | 2 | defect | No read-your-writes on a MongoDB replica set with the defaults: WAIT_FOR_ALL_SLAVES acknowledges without j, the entity reads with read concern majority | M |  |  |
 | MOR-203 | open | 2 | defect | Read cache: get() and asList() share a cache key, but get() caches a one-element list | S |  |  |
@@ -174,6 +173,7 @@ Status: open 65, blocked 2, done 136
 | MOR-190 | done | 2 | defect | Morphium.saveList with a collection and no callback seems to log and swallow the exception of the writer | S |  |  |
 | MOR-192 | done | 2 | defect | Morphium.store(List, String, callback) hands the whole list to the writer of the first element | S |  |  |
 | MOR-196 | done | 2 | defect | InMemoryDriver: an index lookup ignores the collation, so a case-insensitive equality on an indexed String loses matches | M |  |  |
+| MOR-197 | done | 2 | defect | InMemoryDriver: what still ignores or breaks on a collation (distinct values, the mapReduce command, a typed Collation with a strength, locale simple) | M |  |  |
 | MOR-011 | done | 3 | implementation | Typed lease / try-acquire primitive | M |  | MOR-010 |
 | MOR-012 | done | 3 | implementation | Builder accepts type-safe field references | M |  | MOR-006 |
 | MOR-013 | done | 3 | implementation | findOneAndUpdate(Map) accepts a plain field map (auto $set) | S |  | MOR-002 |
@@ -3368,9 +3368,11 @@ Commits: 6a91818d7, 7e52137df
 
 ### MOR-197 InMemoryDriver: what still ignores or breaks on a collation (distinct values, the mapReduce command, a typed Collation with a strength, locale simple)
 
-Status **open**, priority 2, type defect, effort M
+Status **done**, priority 2, type defect, effort M
 
 Found during MOR-196, shown by probes, not fixed. (1) distinct merges its values binary (QueryHelper.contentKey): distinct("s", {}, {locale: "en", strength: 2}) over "A", "a", "b" returns [A, a, b], mongod returns ["A", "b"]. (2) runCommand(MapReduceCommand) passes null instead of the collation of the command (TODO in the code). (3) Collation.toQueryObject() emits enum values, QueryHelper.getCollator casts the strength to Integer: InMemoryDriver.count(db, coll, query, Collation, rp) with a strength throws ClassCastException (Collation$Strength cannot be cast to Integer); by reading, the same holds for InMemAggregator.collation(Collation) and the direct mapReduce(..., Collation) overload. (4) {locale: "simple"} gets the ROOT collator in the matcher, mongod compares binary for it; equality gives the same result, the order may differ. PoppyDB runs the same code.
+
+Evidence: Collation.toQueryObject emits the wire form, the InMemoryDriver treats an empty and a simple collation as binary, distinct, mapReduce and the typed aggregation apply the collation. Red first: InMemCollationGapsTest 17 tests with 9 failures and 7 errors, follow-up 5 rows red. Green: own run 1318 tests per driver on InMem and MongoDB with 0 failures, poppydb 14 tests. Full run b62e680af: InMem 497, MongoDB RS 370, MongoDB single 370, PoppyDB RS 366, PoppyDB single 366, extensions 139 of 139, 0 broken. One flaky on MongoDB RS, CollationTest: stale majority read right after the fixture, root cause measured and tracked as MOR-202, the rows repeat their read assertions since d5f33e31b (9 of 9 on InMem, 6 times on the replica set, on standalone). The collated $expr covers the top-level comparisons only, the rest is MOR-199.
 
 Acceptance:
 
@@ -3380,6 +3382,8 @@ Acceptance:
 - locale simple compares binary and may use an index
 
 Source: morphium-core/src/main/java/de/caluga/morphium/driver/inmem/InMemoryDriver.java, morphium-core/src/main/java/de/caluga/morphium/driver/inmem/QueryHelper.java, morphium-core/src/main/java/de/caluga/morphium/Collation.java
+
+Commits: 5e856db44, 03bb6e951, d5f33e31b
 
 ### MOR-198 InMemoryDriver: indexes know no collation - a unique index with a collation is binary, and every query with a collation scans
 

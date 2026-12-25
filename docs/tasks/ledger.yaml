@@ -3491,7 +3491,7 @@ tasks:
 - id: MOR-197
   title: 'InMemoryDriver: what still ignores or breaks on a collation (distinct values, the mapReduce command, a typed Collation with a strength, locale simple)'
   type: defect
-  status: open
+  status: done
   priority: 2
   effort: M
   description: 'Found during MOR-196, shown by probes, not fixed. (1) distinct merges its values binary (QueryHelper.contentKey): distinct("s", {}, {locale: "en", strength: 2}) over "A", "a", "b" returns [A, a, b], mongod returns ["A", "b"]. (2) runCommand(MapReduceCommand) passes null instead of the collation of the command (TODO in the code). (3) Collation.toQueryObject() emits enum values, QueryHelper.getCollator casts the strength to Integer: InMemoryDriver.count(db, coll, query, Collation, rp) with a strength throws ClassCastException (Collation$Strength cannot be cast to Integer); by reading, the same holds for InMemAggregator.collation(Collation) and the direct mapReduce(..., Collation) overload. (4) {locale: "simple"} gets the ROOT collator in the matcher, mongod compares binary for it; equality gives the same result, the order may differ. PoppyDB runs the same code.'
@@ -3500,6 +3500,11 @@ tasks:
   - 'distinct merges by the collation, the mapReduce command passes its collation on'
   - 'A typed Collation with every option set reaches the matcher without an exception, on count, aggregate and mapReduce'
   - 'locale simple compares binary and may use an index'
+  evidence: 'Collation.toQueryObject emits the wire form, the InMemoryDriver treats an empty and a simple collation as binary, distinct, mapReduce and the typed aggregation apply the collation. Red first: InMemCollationGapsTest 17 tests with 9 failures and 7 errors, follow-up 5 rows red. Green: own run 1318 tests per driver on InMem and MongoDB with 0 failures, poppydb 14 tests. Full run b62e680af: InMem 497, MongoDB RS 370, MongoDB single 370, PoppyDB RS 366, PoppyDB single 366, extensions 139 of 139, 0 broken. One flaky on MongoDB RS, CollationTest: stale majority read right after the fixture, root cause measured and tracked as MOR-202, the rows repeat their read assertions since d5f33e31b (9 of 9 on InMem, 6 times on the replica set, on standalone). The collated $expr covers the top-level comparisons only, the rest is MOR-199.'
+  commits:
+  - 5e856db44
+  - 03bb6e951
+  - d5f33e31b
   source:
   - morphium-core/src/main/java/de/caluga/morphium/driver/inmem/InMemoryDriver.java
   - morphium-core/src/main/java/de/caluga/morphium/driver/inmem/QueryHelper.java
