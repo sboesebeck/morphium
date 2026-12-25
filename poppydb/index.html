@@ -3523,7 +3523,9 @@ from any Mongo client with the <code>dumpNow</code> admin command:</p>
 <p>The command never waits for the dump to finish, and never runs two dumps at once: the periodic
 scheduler, this command and the final dump on shutdown share one guard, so a scheduled dump is
 skipped while a manual one runs (and vice versa). Use <code>db.adminCommand({dumpStatus: 1})</code> to see
-when the last dump completed (<code>lastDumpMs</code>); failures are reported in the server log.</p>
+when the last dump completed (<code>lastDumpMs</code>) and <code>skippedDatabases</code> - databases skipped because
+their name is not a safe dump file name or whose write failed. A dump write failure raises and
+leaves <code>lastDumpMs</code> unchanged; failures are also reported in the server log.</p>
 <p>Every dump - scheduled, manual, or on shutdown - is written crash-safely: each database goes to
 <code>&lt;db&gt;.morphium.gz.tmp</code> first, is forced to storage, and is only then moved over the final
 <code>&lt;db&gt;.morphium.gz</code>. A crash mid-dump therefore leaves the previous dump untouched; a leftover

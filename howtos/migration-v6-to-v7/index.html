@@ -3625,9 +3625,10 @@ on the config itself only passed the call on. They are deprecated since 6.3 and 
 </span><span id="__span-5-15"><a id="__codelineno-5-15" name="__codelineno-5-15" href="#__codelineno-5-15"></a><span class="kt">int</span><span class="w"> </span><span class="n">window</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="n">morphium</span><span class="p">.</span><span class="na">getConfig</span><span class="p">().</span><span class="na">messagingSettings</span><span class="p">().</span><span class="na">getMessagingWindowSize</span><span class="p">();</span>
 </span></code></pre></div>
 <p>The methods of the settings objects exist since 6.0, so the code can be changed on 6.3 first and compiles on both.</p>
-<p><strong>Only Java calls are affected.</strong> The keys of a properties file, of <code>MorphiumConfig.fromProperties(...)</code>, <code>createFromJson(...)</code>, <code>asProperties()</code> and <code>toString()</code> are the names
+<p><strong>Only Java calls are affected.</strong> The keys of a properties file, of <code>MorphiumConfig.fromProperties(...)</code>, <code>createFromJson(...)</code>, <code>asProperties()</code>, <code>toJson()</code> and <code>toString()</code> are the names
 of the fields of the settings objects (<code>maxConnections</code>, <code>max_connections</code>, also with a prefix), not names of setters: every key of 6.3 is read as before.
 <code>quarkus.morphium.*</code> and the <code>morphium.*</code> properties of the Spring Boot starter are unchanged as well.</p>
+<p><strong><code>toString()</code> masks secrets (#552).</strong> It shows the password as <code>***</code>, replaces the userinfo of <code>atlasUrl</code>, masks an authority that is not a clean host list as a whole and an ambiguous URI entirely; secrets in query options are not redacted. To export a configuration and read it back with <code>createFromJson(...)</code>, use <code>toJson()</code> instead of <code>toString()</code>; it contains the secrets in clear text.</p>
 <p>Three things differ from a plain "put the settings object in between":</p>
 <ul>
 <li><strong>A chain ends at the settings object.</strong> The old setters returned the <code>MorphiumConfig</code>, the setters of a settings object return that settings object (a few return <code>void</code>).
