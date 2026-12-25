@@ -3627,3 +3627,17 @@ tasks:
   - 'A test: asMapList(), then a write to the entity, then asMapList() returns the new state'
   source:
   - morphium-core/src/main/java/de/caluga/morphium/query/Query.java
+- id: MOR-207
+  title: 'Read cache: isCached() followed by getFromCache() returns null when another thread clears the cache in between'
+  type: defect
+  status: open
+  priority: 2
+  effort: M
+  description: 'Found while implementing MOR-203, confirmed by the code review from the source. Query.asList(), get(), asMapList(), idList() and findOneAndDelete() call isCached(type, ck) and then getFromCache(type, ck). A clear of the type in between (a write with clearOnWrite from another thread, clearCachefor, a cache synchronizer message, the CacheHousekeeper) lets getFromCache return null: asList(), asMapList() and idList() then return null instead of a list, get() returns null as if nothing matched, findOneAndDelete() returns null without deleting. Seen once as a NullPointerException in a concurrency test against MongoDB. MorphiumCacheJCacheImpl.getFromCache reads resultCache.get(k) twice while clearCachefor is not synchronized, which can throw a NullPointerException. Not reproduced with a test of its own yet.'
+  acceptance:
+  - 'A test with readers and a clearing thread on one cached query: no reader ever gets null from asList() or a wrong null from get(), red before the fix against MongoDB'
+  - 'Both cache implementations are covered'
+  source:
+  - morphium-core/src/main/java/de/caluga/morphium/query/Query.java
+  - morphium-core/src/main/java/de/caluga/morphium/cache/MorphiumCacheImpl.java
+  - morphium-core/src/main/java/de/caluga/morphium/cache/MorphiumCacheJCacheImpl.java
