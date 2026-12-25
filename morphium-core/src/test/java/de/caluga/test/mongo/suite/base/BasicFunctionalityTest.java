@@ -969,8 +969,8 @@ public class BasicFunctionalityTest extends MultiDriverTestBase {
             TestUtils.waitForConditionToBecomeTrue(2000, "Object not persisted",
                                                    () -> morphium.createQueryFor(CachedUpdateObject.class).countAll() == 1);
             Query<CachedUpdateObject> q = morphium.createQueryFor(CachedUpdateObject.class).f("counter").eq(123);
-            // populate the read cache with this exact query
-            assertNotNull(q.get());
+            // populate the read cache with this exact query: asList() warms the entry of getCacheKey(q), get() the entry with limit 1 (MOR-203)
+            assertEquals(1, q.asList().size());
             assertTrue(morphium.getCache().isCached(CachedUpdateObject.class, morphium.getCache().getCacheKey(q)));
             CachedUpdateObject ret = q.findOneAndUpdate(UtilsMap.of("$set", UtilsMap.of("counter", 42)));
             assertNotNull(ret);

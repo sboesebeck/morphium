@@ -2148,13 +2148,22 @@ public class Query<T> implements Cloneable {
         getExecutor().submit(r);
     }
 
+    /**
+     * Returns the first document that matches, {@code null} when none does. The query is executed with limit 1 whatever limit is set, and the
+     * query object is not changed. With a read cache the answer is read from and stored in the entry of this query with limit 1, the entry
+     * {@code limit(1).asList()} of the same query uses, and not in the entry of the limit that is set (MOR-203).
+     */
+    @SuppressWarnings("unchecked")
     public T get() {
         Cache c = getARHelper().getAnnotationFromHierarchy(type, Cache.class); // type.getAnnotation(Cache.class);
         boolean useCache = c != null && c.readCache() && morphium.isReadCacheEnabledForThread() && !InMemoryDriver.driverName.equals(morphium.getDriver().getName());
 
         String ck = null;
         if (useCache) {
-            ck = morphium.getCache().getCacheKey(this);
+            // the key of this query with limit 1, the same fields as MorphiumCache.getCacheKey(Query): a list with one element must not answer
+            // asList() of the same query (MOR-203). The limit of the query object stays as it is, another thread may be using the object.
+            ck = morphium.getCache().getCacheKey(type, toQueryObject(), (Map<String, Integer>) (Map<?, ?>) getSort(), getFieldListForQuery(), getCollectionName(), getSkip(), 1,
+                    collation == null ? null : collation.toQueryObject());
             morphium.inc(StatisticKeys.READS);
             if (morphium.getCache().isCached(type, ck)) {
                 morphium.inc(StatisticKeys.CHITS);
@@ -2176,18 +2185,17 @@ public class Query<T> implements Cloneable {
         // Map<String, Object> fl = getFieldListForQuery();
         Map<String, Object> findMetaData = new HashMap<>();
         List<Map<String, Object>> srch = null;
-        int lim = getLimit();
-        limit(1);
         FindCommand settings = null;
         try {
             settings = getFindCmd();
+            // only the command gets the limit 1, not the query object
+            settings.setLimit(1);
             srch = settings.execute();
         } finally {
             if (settings != null) {
                 settings.releaseConnection();
             }
         }
-        limit(lim);
         if (srch.isEmpty()) {
             List<T> lst = new ArrayList<>(0);
 
