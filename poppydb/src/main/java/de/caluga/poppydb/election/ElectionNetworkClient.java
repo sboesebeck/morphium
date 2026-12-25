@@ -30,6 +30,21 @@ public class ElectionNetworkClient {
     // Connection pool to peers (host:port -> driver)
     final ConcurrentHashMap<String, SingleMongoConnectDriver> peerConnections = new ConcurrentHashMap<>();
 
+    // Last use (System.nanoTime) of each peer's driver - what the idle sweep goes by.
+    private final ConcurrentHashMap<String, Long> peerLastUsed = new ConcurrentHashMap<>();
+
+    // A leader uses its drivers every heartbeat tick and never gets near this. A follower has no
+    // use for them: unused ones are closed and dialed again at its next campaign (#502).
+    private static final long PEER_IDLE_CLOSE_MS = TimeUnit.SECONDS.toMillis(60);
+    private static final long PEER_IDLE_SWEEP_INTERVAL_MS = TimeUnit.SECONDS.toMillis(10);
+    private volatile long peerIdleCloseMs = PEER_IDLE_CLOSE_MS;
+    private volatile long peerIdleSweepIntervalMs = PEER_IDLE_SWEEP_INTERVAL_MS;
+    private ScheduledExecutorService idleSweeper;
+
+    // Makes "not stopped, so insert the driver" one step with respect to stop().
+    private final Object connectionsLock = new Object();
+    private volatile boolean stopped = false;
+
     // Consecutive failed heartbeats per peer - drives the throttled WARN below, so a leader
     // that cannot reach a follower says so instead of failing silently.
     private final ConcurrentHashMap<String, AtomicLong> heartbeatFailures = new ConcurrentHashMap<>();
@@ -48,10 +63,6 @@ public class ElectionNetworkClient {
     // and a peer that is slow (or down, with its connect timeout) must not accumulate a
     // backlog of tasks all queueing for the same single connection.
     private final ConcurrentHashMap<String, AtomicBoolean> heartbeatInFlight = new ConcurrentHashMap<>();
-
-    // Effectively disables the driver's own heartbeat for peer connections (#311). We cannot
-    // pass "off", so this is a period nothing in a process lifetime reaches.
-    private static final int PEER_DRIVER_HEARTBEAT_MS = (int) TimeUnit.DAYS.toMillis(1);
 
     private volatile boolean running = false;
 
@@ -85,6 +96,17 @@ public class ElectionNetworkClient {
         this.internalSslContext = internalSslContext;
     }
 
+    /** Package-visible for tests: must be called before {@link #start()}. */
+    void setPeerIdleClose(long idleCloseMs, long sweepIntervalMs) {
+        this.peerIdleCloseMs = idleCloseMs;
+        this.peerIdleSweepIntervalMs = sweepIntervalMs;
+    }
+
+    /** Package-visible so that tests can see every driver this client creates. */
+    SingleMongoConnectDriver newPeerDriver() {
+        return new SingleMongoConnectDriver();
+    }
+
     /**
      * Start the network client and wire up election callbacks.
      */
@@ -98,6 +120,14 @@ public class ElectionNetworkClient {
         electionManager.setSendVoteRequest(this::sendVoteRequest);
         electionManager.setSendAppendEntries(this::sendAppendEntries);
         electionManager.setSendRestoreStatusProbe(this::sendRestoreStatusProbe);
+
+        idleSweeper = Executors.newSingleThreadScheduledExecutor(r -> {
+            Thread t = new Thread(r, "ElectionNetworkIdle-" + electionManager.getMyAddress());
+            t.setDaemon(true);
+            return t;
+        });
+        idleSweeper.scheduleWithFixedDelay(this::closeIdlePeerConnections, peerIdleSweepIntervalMs,
+                peerIdleSweepIntervalMs, TimeUnit.MILLISECONDS);
 
         log.info("ElectionNetworkClient started for {}", electionManager.getMyAddress());
     }
@@ -114,15 +144,19 @@ public class ElectionNetworkClient {
         // what was actually allocated.
         running = false;
 
+        if (idleSweeper != null) {
+            idleSweeper.shutdownNow();
+        }
+
+        // From here on nothing gets into the map any more, see getOrCreateConnection().
+        synchronized (connectionsLock) {
+            stopped = true;
+        }
+
         // Close all peer connections
         for (Map.Entry<String, SingleMongoConnectDriver> entry : peerConnections.entrySet()) {
-            try {
-                entry.getValue().close();
-            } catch (Exception e) {
-                log.debug("Error closing connection to {}: {}", entry.getKey(), e.getMessage());
-            }
+            removeConnection(entry.getKey(), entry.getValue());
         }
-        peerConnections.clear();
 
         executor.shutdownNow();
         log.info("ElectionNetworkClient stopped");
@@ -283,6 +317,9 @@ public class ElectionNetworkClient {
 
         try {
             MongoConnection conn = driver.getConnection();
+            // getConnection() may have redialed, which enlarges the seed again - pin it before the
+            // next redial can walk to another member (see getOrCreateConnection)
+            driver.setHostSeed(peer);
             if (conn == null) {
                 // Connection failed, remove from cache
                 log.debug("No connection available to peer {}", peer);
@@ -315,6 +352,47 @@ public class ElectionNetworkClient {
             log.trace("Command to {} failed: {}", peer, e.getMessage());
             removeConnection(peer, driver);
             throw e;
+        } finally {
+            peerLastUsed.put(peer, System.nanoTime());
+
+            // getConnection() revives a closed driver: if the idle sweep or stop() evicted this
+            // one while we were about to use it, close it again - nothing else will.
+            if (peerConnections.get(peer) != driver) {
+                closeQuietly(driver);
+            }
+        }
+    }
+
+    /**
+     * Close and evict every peer driver that was not used for the idle limit. The check and the
+     * removal are one atomic step per peer, as is the borrow in {@link #getOrCreateConnection},
+     * so a driver that was just handed out is not taken away as idle.
+     */
+    private void closeIdlePeerConnections() {
+        try {
+            long limit = TimeUnit.MILLISECONDS.toNanos(peerIdleCloseMs);
+
+            for (String peer : peerConnections.keySet()) {
+                SingleMongoConnectDriver[] idle = new SingleMongoConnectDriver[1];
+                peerConnections.computeIfPresent(peer, (p, driver) -> {
+                    long now = System.nanoTime();
+
+                    if (now - peerLastUsed.computeIfAbsent(p, k -> now) < limit) {
+                        return driver;
+                    }
+
+                    idle[0] = driver;
+                    return null;
+                });
+
+                if (idle[0] != null) {
+                    log.debug("Closing idle connection to peer {}", peer);
+                    closeQuietly(idle[0]);
+                }
+            }
+        } catch (Exception e) {
+            // an escaping exception would cancel the schedule for good
+            log.warn("Error while closing idle peer connections", e);
         }
     }
 
@@ -323,6 +401,10 @@ public class ElectionNetworkClient {
      * Does not cache null values to allow retry on transient failures.
      */
     SingleMongoConnectDriver getOrCreateConnection(String peer) {
+        if (stopped) {
+            return null;
+        }
+
         // First check if we have an existing connection - and that it is still usable.
         // A cached driver whose connection died does NOT repair itself: close() nulls the
         // connection AND cancels the driver's own heartbeat, after which getConnection()
@@ -330,7 +412,10 @@ public class ElectionNetworkClient {
         // which never matched the MorphiumDriverException-only eviction in sendCommand(). The
         // leader then "sent" heartbeats into a dead driver forever and the restarted peer
         // stayed cut off until the LEADER was restarted (ACC message-bus set, 2026-08-18).
-        SingleMongoConnectDriver existing = peerConnections.get(peer);
+        SingleMongoConnectDriver existing = peerConnections.computeIfPresent(peer, (p, driver) -> {
+            peerLastUsed.put(p, System.nanoTime());
+            return driver;
+        });
         if (existing != null) {
             if (existing.isConnected()) {
                 return existing;
@@ -346,7 +431,7 @@ public class ElectionNetworkClient {
             String peerHost = parts[0];
             int peerPort = Integer.parseInt(parts[1]);
 
-            SingleMongoConnectDriver driver = new SingleMongoConnectDriver();
+            SingleMongoConnectDriver driver = newPeerDriver();
             driver.setHostSeed(peerHost + ":" + peerPort);
             driver.setConnectionTimeout(CONNECT_TIMEOUT_MS);
             driver.setMaxWaitTime(electionManager.getRpcTimeoutMs());
@@ -373,8 +458,9 @@ public class ElectionNetworkClient {
             // reconnect walks a host seed that the first successful connect enlarged to every
             // RS member (the peer's hello answers with all of them), with ConnectionType.ANY -
             // so the revived orphan can end up attached to a different node than the peer it
-            // was created for. Without the internal heartbeat, none of that machinery runs.
-            driver.setHeartbeatFrequency(PEER_DRIVER_HEARTBEAT_MS);
+            // was created for. Without the internal heartbeat, none of that machinery runs,
+            // and nothing probes the socket of an idle follower either (#502).
+            driver.setHeartbeatEnabled(false);
 
             driver.connect();
 
@@ -392,7 +478,17 @@ public class ElectionNetworkClient {
 
             log.debug("Created connection to peer {}", peer);
             // Only cache if connection was successful
-            SingleMongoConnectDriver raced = peerConnections.putIfAbsent(peer, driver);
+            SingleMongoConnectDriver raced;
+
+            synchronized (connectionsLock) {
+                if (stopped) {
+                    closeQuietly(driver);
+                    return null;
+                }
+
+                peerLastUsed.put(peer, System.nanoTime());
+                raced = peerConnections.putIfAbsent(peer, driver);
+            }
 
             if (raced != null) {
                 // A concurrent dial for the same peer won. Handing back its driver is fine -
