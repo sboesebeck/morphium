@@ -1477,6 +1477,17 @@
 </li>
       
         <li class="md-nav__item">
+  <a href="#24-storelist-collection-callback-groups-a-mixed-list-by-class" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        24. store(list, collection, callback) groups a mixed list by class
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
   <a href="#what-does-not-change" class="md-nav__link">
     <span class="md-ellipsis">
       
@@ -2862,6 +2873,17 @@
 </li>
       
         <li class="md-nav__item">
+  <a href="#24-storelist-collection-callback-groups-a-mixed-list-by-class" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        24. store(list, collection, callback) groups a mixed list by class
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
   <a href="#what-does-not-change" class="md-nav__link">
     <span class="md-ellipsis">
       
@@ -3067,6 +3089,12 @@ Every item names what changed, how to find the code that is affected, and what t
 <td><code>storeList(list, collection)</code>, <code>saveList(list, collection)</code> and <code>store(list, collection)</code> throw what the writer throws; the classes of a mixed list are written in list order and not after a failure</td>
 <td>you store lists into a named collection without a callback and never saw an exception there (6.x logged "AWrite failed" and returned)</td>
 <td>catch <code>VersionMismatchException</code> and <code>MorphiumDriverException</code> there as around a single <code>store()</code>; do not rely on the rest of a mixed list being written</td>
+</tr>
+<tr>
+<td>24</td>
+<td><code>store(list, collection, callback)</code> with a <code>List</code> and a callback of its element type groups the list by class: every class goes to the writer of that class, with one callback call per class</td>
+<td>such a list mixes classes, above all a class with <code>@WriteBuffer</code> and one without, or the callback counts its calls</td>
+<td>flush before you read a buffered class of such a list; expect one <code>onOperationSucceeded</code> or <code>onOperationError</code> per class</td>
 </tr>
 </tbody>
 </table>
@@ -4531,7 +4559,8 @@ stored or stored in part.</p>
 <li><code>store(o, collection)</code> when <code>o</code> is a <code>List</code> or another <code>Collection</code>, and <code>store(o, collection, null)</code>, <code>save(o, collection, null)</code> for such an <code>o</code>.</li>
 </ul>
 <p>Not affected, they threw in 6.3 already: <code>store(list)</code>, <code>storeList(list)</code>, <code>saveList(list)</code>, <code>saveList(list, callback)</code>, <code>storeList(list, collection,
-continueOnError)</code>, and <code>store(list, collection, callback)</code> with a <code>List</code> and a callback of its element type (the compiler binds it to another method).</p>
+continueOnError)</code>, and <code>store(list, collection, callback)</code> with a <code>List</code> and a callback of its element type (the compiler binds it to another method,
+see item 24).</p>
 <p><strong>In 7</strong> the exception of the writer reaches the caller unchanged, with the type a single <code>store()</code> throws: <code>VersionMismatchException</code>,
 <code>MorphiumDriverException</code>, or what a post store listener throws (item 22). A list with entities of several classes is written class by class, in the order in
 which the classes first occur in the list (6.x: the order of a <code>HashMap</code>); when a class fails, the classes after it are <strong>not</strong> written, where 6.x went on
@@ -4539,6 +4568,26 @@ with them. With a callback nothing changes: <code>onOperationError</code> once, 
 buffered class without <code>@Version</code> is queued as before.</p>
 <p><strong>Do:</strong> handle the exception at these calls as around a single <code>store()</code>. Where the old behaviour was wanted (store what can be stored), use
 <code>storeList(list, collection, true)</code> and read the returned <code>FailedStore</code> list.</p>
+<h2 id="24-storelist-collection-callback-groups-a-mixed-list-by-class">24. <code>store(list, collection, callback)</code> groups a mixed list by class<a class="headerlink" href="#24-storelist-collection-callback-groups-a-mixed-list-by-class" title="Permanent link">&para;</a></h2>
+<p>A <code>List</code> with a callback of its element type (or a typed <code>null</code>) is bound by the compiler to <code>Morphium.store(List&lt;T&gt;, String, AsyncOperationCallback&lt;T&gt;)</code>.
+In 6.x that method handed the whole list to the writer of its <strong>first</strong> element (MOR-192). In a list that mixed a class with <code>@WriteBuffer</code> and one
+without, the first element decided: direct first, and the buffered class was written at once; buffered first, and the direct class waited in the write buffer
+for the next flush.</p>
+<p><strong>Affected:</strong> calls of this overload with entities of more than one class, and callbacks that count their calls. A list of one class behaves as before. No
+code in Morphium or its modules calls the overload.</p>
+<p><strong>In 7</strong> the method is <code>saveList(list, collection, callback)</code> behind its guard for a <code>null</code> or empty list:</p>
+<ul>
+<li>every class reaches the writer of that class, in the order in which the classes first occur in the list;</li>
+<li>with a callback there is one <code>onOperationSucceeded</code> or <code>onOperationError</code> per class (6.x: one for the whole list). The direct writer reports shortly after
+  the call from its executor, a class with <code>@WriteBuffer</code> after the flush, as before;</li>
+<li>with a callback nothing is thrown, as in 6.x for the errors of the direct writer (it reports them to <code>onOperationError</code>). New: the classes after a failing
+  one are still written (6.x: the one writer call ended at the first error), and an exception thrown in the calling thread is reported to <code>onOperationError</code>
+  instead of being thrown, as in <code>saveList</code> (item 23);</li>
+<li>without a callback the exception is thrown unchanged and the classes after the failing one are not written (item 23). The classes before it are written;
+  6.x ran the versioned updates of the whole list first.</li>
+</ul>
+<p><strong>Do:</strong> call <code>flush()</code> before you read a buffered class of such a list, or use <code>@WriteBuffer</code> on none of its classes. In a callback, count per class, not
+per call of <code>store</code>.</p>
 <h2 id="what-does-not-change">What does not change<a class="headerlink" href="#what-does-not-change" title="Permanent link">&para;</a></h2>
 <ul>
 <li>The storage format, apart from what the update paths write for <code>java.time</code> and <code>BigDecimal</code> (items 5, 9): enums by <strong>name</strong> (ordinal only as opt-in: <code>@Enumerated(ORDINAL)</code> or <code>enum-type</code>), <code>_id</code>, <code>class_name</code>, the names of the stored fields.</li>

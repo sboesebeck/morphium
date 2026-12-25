@@ -3872,6 +3872,14 @@ must use the same value, an instance that disagrees is refused with an
 <li><strong>No Persistence</strong>: Data lost when driver closes</li>
 <li><strong>Concurrency</strong>: Uses ReadWriteLock for thread safety</li>
 <li><strong>Index Performance</strong>: Limited compared to MongoDB's B-tree indexes</li>
+<li><strong>Collations and indexes</strong>: a query with a collation is always answered by a collection scan, also on an indexed
+  field and on <code>_id</code>, and <code>explain</code> reports <code>COLLSCAN</code> for it (MOR-196). The index keys are compared binary, so an
+  index cannot answer a comparison under a collation; that holds for an index that was created with the same
+  collation, too. This applies to <code>find</code>, <code>count</code>, <code>update</code>, <code>delete</code>, <code>findAndModify</code>, <code>distinct</code> and the leading
+  <code>$match</code> of an aggregation, and to PoppyDB, which runs the same code. Only <code>Query.setCollation(...)</code> and the
+  collation of a command put a collation into a query; <code>@Collation</code> on an entity and the <code>locale</code> of an <code>@Index</code>
+  do not, so queries without <code>setCollation</code> keep using their indexes. A unique index with a collation is enforced
+  binary ("a" and "A" are two values).</li>
 </ul>
 <h2 id="testing-strategies">Testing Strategies<a class="headerlink" href="#testing-strategies" title="Permanent link">&para;</a></h2>
 <h3 id="unit-tests">Unit Tests<a class="headerlink" href="#unit-tests" title="Permanent link">&para;</a></h3>
