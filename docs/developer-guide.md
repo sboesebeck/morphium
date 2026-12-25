@@ -240,10 +240,12 @@ See How‑To: [Aggregation Examples](./howtos/aggregation-examples.md) for more 
 | `BASIC`               | `1`                                   | acknowledged by the primary                                  |
 | `WAIT_FOR_SLAVE`      | `2`                                   | primary plus one secondary                                   |
 | `MAJORITY`            | `"majority"`                          | MongoDB majority commit, the recommended durable setting     |
-| `WAIT_FOR_ALL_SLAVES` | number of **reachable** members       | every member the driver can currently talk to; on a one-member set `"majority"` (see caveat) |
+| `WAIT_FOR_ALL_SLAVES` | number of **reachable** members, plus `j: true` | every member the driver can currently talk to, journaled; on a one-member set `"majority"` (see caveats) |
 
 `timeout` is the `wtimeout` in ms (`0` = wait forever), `waitForJournalCommit` sets `j: true`. Against a
 standalone server everything above `w:1` is downgraded to `w:1`, because the server could never satisfy it.
+`WAIT_FOR_ALL_SLAVES` sends `j: true` on a replica set even when `waitForJournalCommit` is left at `false`
+(see "Caveat: `WAIT_FOR_ALL_SLAVES` waits for the journal" below); no other level does.
 
 ```java
 @Entity
@@ -289,6 +291,47 @@ If you need a guarantee that does not depend on client-side topology detection, 
 evaluated by the server against the actual replica-set configuration and tolerates a minority of members
 being down without any detection window. `WAIT_FOR_ALL_SLAVES` is for the case where you want every
 *available* copy written and accept the window as the cost.
+
+### Caveat: `WAIT_FOR_ALL_SLAVES` waits for the journal
+On a replica set, a write of an entity with `@WriteSafety(level = WAIT_FOR_ALL_SLAVES)` is sent with
+`j: true`, whatever `waitForJournalCommit` says (MOR-202). The reason is the entity's own read concern.
+`@Entity` reads with read concern `majority` by default, and with `writeConcernMajorityJournalDefault: true`
+(the server default) the majority commit point follows the *journaled* optime of the members. A plain
+`w: N` is acknowledged when `N` members have applied the write in memory, which is before the commit point
+moves: a majority read directly after the acknowledged write could miss it, even on the primary (on a local
+primary-secondary-arbiter set 7 to 9 of 100 store-then-count rounds did). With `j: true` the acknowledgement waits for the
+journal of the counted members, and with it for the commit point.
+
+What this gives, and what it does not:
+
+- **Read-your-writes for majority reads from the primary**, as long as the reachable data-bearing members
+  are at least a majority of the data-bearing voting members of the set. A larger set reduced below that
+  (for example primary-secondary-arbiter with the secondary gone: `w: 1, j: true`) still does not move the
+  majority commit point, so a majority read does not see the write there until the member is back. The
+  write is journaled on the primary and acknowledged, no more.
+- **Reads from a secondary** are not covered. A write acknowledged by all reachable data members is on
+  every one of them, but a secondary may learn the new majority commit point slightly later than the
+  primary, so a majority read from a secondary directly after the write is not guaranteed to see it.
+  Morphium does not implement causal consistency (`afterClusterTime`); read from the primary
+  (`@DefaultReadPreference(ReadPreferenceLevel.PRIMARY)`) when a read has to see the write before it.
+- **Covered writes:** the entity writes that take their write concern from
+  `Morphium.getWriteConcernForClass(Class)`: store, insert, update, delete, findAndModify, the typed bulk
+  context (`createBulkRequestContext(Class, ...)`) and the buffered writer.
+- **Not covered:** writes inside a transaction (the driver sends them, and `commitTransaction`, without a
+  write concern), `createBulkRequestContext(String collection, ...)` (no write concern at all), index, drop
+  and admin commands, and a `WriteConcern` you build yourself, which is sent as given.
+- **Only where a journal exists.** No `j` is added on a standalone server (`w` is downgraded to `1` there
+  as before), on the InMemoryDriver, on PoppyDB (no journal; `MorphiumDriver.hasJournal()` is `false`) or
+  on CosmosDB. The check is by backend type: a `mongod` on the in-memory storage engine is not detected
+  and answers `j: true` with a `writeConcernError` (code 2), so do not use `WAIT_FOR_ALL_SLAVES` there.
+- **Seed only data-bearing members.** `w` is the number of reachable hosts of the driver's host list. An
+  arbiter in the seed list can be counted until the hello of the primary removes it, and a `w` larger than
+  the number of data-bearing members fails at once (code 100, `UnsatisfiableWriteConcern`).
+- **The cost** is the wait for the journal flush: such a write is about as slow as a `MAJORITY` write.
+  The other levels are unchanged. `MAJORITY` needs no `j`: with `writeConcernMajorityJournalDefault: true`
+  the server already waits for the journal of a majority. `WAIT_FOR_SLAVE` (`w: 2` without `j`) keeps the
+  gap described above; use `MAJORITY`, or add `waitForJournalCommit = true`, when its reads have to see
+  its writes.
 
 ## Caching
 - Add `@Cache` to entities to enable read cache; TTL, max entries, and clear strategy are configurable.
