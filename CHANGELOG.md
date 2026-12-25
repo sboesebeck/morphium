@@ -335,6 +335,9 @@ The mapper wrote every `BigDecimal` as a `double`, so precision was gone at writ
 
 ### Fixed
 
+#### The query cache key contains the collation (MOR-200)
+`MorphiumCacheImpl.getCacheKey(Query)` and `MorphiumCacheJCacheImpl.getCacheKey(Query)` built the key without `Query.getCollation()`, so a cached query without a collation answered the same query with `{locale: "en", strength: 2}` and the other way round; on an entity with `@Cache`, `findOneAndDelete()` without a collation could delete the wrong document from the collated cached list. `Utils.getCacheKey` has an overload taking the wire map of `Collation.toQueryObject()`; a null or empty collation adds nothing, so existing keys are unchanged. The collation part is ` collation:{key=value,...}` with the keys sorted and the values through `String.valueOf`; for `idList()` the ` idlist` suffix stays last. `MorphiumCache` has a default method with the collation as an eighth argument that delegates to the seven-argument key and appends the collation part, so an implementation outside this repository keeps compiling, but it must include the collation in its own `getCacheKey(Query)`, which the query call sites use. The deprecated `complexQuery(...)` passes its collation to the new overload. Tests: `CacheKeyCollationTest`.
+
 #### `Query.getFindCmd()` sends the collation of the query (MOR-200)
 `getFindCmd()` built the find command without the collation, so `get()`, `idList()`, `asMapList()` and the `QueryIterator` behind `asIterable()` ignored `Query.setCollation(...)` on every driver, while `asList()` sent it. The command now carries `Doc.of(collation.toQueryObject())` when a collation is set. Tests: `CacheKeyCollationTest` (the four command rows run on the InMemoryDriver and on MongoDB).
 
