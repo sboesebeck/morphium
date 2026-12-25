@@ -14,6 +14,7 @@ import de.caluga.morphium.cache.CacheListener;
 import de.caluga.morphium.cache.MorphiumCache;
 import de.caluga.morphium.cache.MorphiumCacheImpl;
 import de.caluga.morphium.cache.MorphiumCacheJCacheImpl;
+import de.caluga.morphium.cache.jcache.CacheEntry;
 import de.caluga.morphium.cache.jcache.CacheManagerImpl;
 import de.caluga.morphium.cache.jcache.CachingProviderImpl;
 import de.caluga.morphium.driver.MorphiumId;
@@ -26,6 +27,10 @@ import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.MethodSource;
 
 import javax.cache.CacheManager;
+import java.lang.reflect.Proxy;
+import java.util.Collections;
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -708,6 +713,181 @@ public class CacheLookupRaceTest extends MultiDriverTestBase {
             assertNull(jc.getFromIDCache(CacheLookupItem.class, null), "C1: getFromIDCache with a null key is null in MorphiumCacheJCacheImpl");
         } finally {
             jc.close();
+        }
+    }
+
+    private static Object defaultValue(Class<?> type) {
+        if (!type.isPrimitive()) {
+            return null;
+        }
+        if (type == boolean.class) {
+            return false;
+        }
+        if (type == int.class) {
+            return 0;
+        }
+        if (type == long.class) {
+            return 0L;
+        }
+        if (type == double.class) {
+            return 0.0d;
+        }
+        if (type == float.class) {
+            return 0.0f;
+        }
+        if (type == short.class) {
+            return (short) 0;
+        }
+        if (type == byte.class) {
+            return (byte) 0;
+        }
+        if (type == char.class) {
+            return '\0';
+        }
+        return null;
+    }
+
+    private static CacheManager stubCacheManager(String cacheName, javax.cache.Cache<Object, Object> cache) {
+        Set<String> names = Collections.singleton(cacheName);
+        return (CacheManager) Proxy.newProxyInstance(CacheManager.class.getClassLoader(), new Class<?>[]{CacheManager.class}, (proxy, method, args) -> {
+            switch (method.getName()) {
+                case "getCacheNames":
+                    return names;
+                case "getCache":
+                case "createCache":
+                    return cache;
+                case "isClosed":
+                    return false;
+                case "unwrap":
+                    return proxy;
+                default:
+                    return defaultValue(method.getReturnType());
+            }
+        });
+    }
+
+    // R8: JCache getFromCache reads the entry once into a local
+    @Test
+    @SuppressWarnings("unchecked")
+    public void jcacheGetFromCacheReadsEntryOnce() {
+        String cacheName = MorphiumCacheJCacheImpl.RESULT_CACHE_NAME + "|" + CacheLookupItem.class.getName();
+        CacheEntry<List<String>> entry = new CacheEntry<>(List.of("a"), "k");
+        Map<Thread, AtomicInteger> gets = new ConcurrentHashMap<>();
+        javax.cache.Cache<Object, Object> cache = (javax.cache.Cache<Object, Object>) Proxy.newProxyInstance(
+            javax.cache.Cache.class.getClassLoader(), new Class<?>[]{javax.cache.Cache.class}, (proxy, method, args) -> {
+                switch (method.getName()) {
+                    case "getName":
+                        return cacheName;
+                    case "get":
+                        if (!"k".equals(args[0])) {
+                            return null;
+                        }
+                        int call = gets.computeIfAbsent(Thread.currentThread(), t -> new AtomicInteger()).incrementAndGet();
+                        return call == 1 ? entry : null;
+                    case "iterator":
+                        return Collections.emptyIterator();
+                    case "containsKey":
+                        return false;
+                    case "remove":
+                        return false;
+                    case "isClosed":
+                        return false;
+                    case "unwrap":
+                        return proxy;
+                    default:
+                        return defaultValue(method.getReturnType());
+                }
+            });
+        MorphiumCacheJCacheImpl jc = new MorphiumCacheJCacheImpl();
+        jc.setCacheManager(stubCacheManager(cacheName, cache));
+        try {
+            Object got = jc.getFromCache(CacheLookupItem.class, "k");
+            assertEquals(List.of("a"), got, "R8: getFromCache returns the result of the entry it read");
+            AtomicInteger calls = gets.get(Thread.currentThread());
+            assertEquals(1, calls == null ? 0 : calls.get(), "R8: getFromCache reads the entry once");
+        } finally {
+            jc.close();
+        }
+    }
+
+    // C2: JCache getFromIDCache must not do containsKey then get twice
+    @Test
+    @SuppressWarnings("unchecked")
+    public void jcacheGetFromIDCacheReadsEntryOnce() {
+        String cacheName = MorphiumCacheJCacheImpl.ID_CACHE_NAME + "|" + CacheLookupItem.class.getName();
+        Map<Thread, AtomicInteger> gets = new ConcurrentHashMap<>();
+        javax.cache.Cache<Object, Object> cache = (javax.cache.Cache<Object, Object>) Proxy.newProxyInstance(
+            javax.cache.Cache.class.getClassLoader(), new Class<?>[]{javax.cache.Cache.class}, (proxy, method, args) -> {
+                switch (method.getName()) {
+                    case "getName":
+                        return cacheName;
+                    case "containsKey":
+                        return true;
+                    case "get":
+                        gets.computeIfAbsent(Thread.currentThread(), t -> new AtomicInteger()).incrementAndGet();
+                        return null;
+                    case "iterator":
+                        return Collections.emptyIterator();
+                    case "remove":
+                        return false;
+                    case "isClosed":
+                        return false;
+                    case "unwrap":
+                        return proxy;
+                    default:
+                        return defaultValue(method.getReturnType());
+                }
+            });
+        MorphiumCacheJCacheImpl jc = new MorphiumCacheJCacheImpl();
+        jc.setCacheManager(stubCacheManager(cacheName, cache));
+        try {
+            Object got = jc.getFromIDCache(CacheLookupItem.class, new MorphiumId());
+            assertNull(got, "C2: getFromIDCache returns null when the entry disappeared before the get");
+            AtomicInteger calls = gets.get(Thread.currentThread());
+            assertEquals(1, calls == null ? 0 : calls.get(), "C2: getFromIDCache reads the entry once");
+        } finally {
+            jc.close();
+        }
+    }
+
+    // C2: MorphiumCacheImpl isCached and getFromCache read the maps once
+    @Test
+    @SuppressWarnings({"unchecked", "rawtypes"})
+    public void defaultCacheLookupReadsEntriesOnce() {
+        MorphiumCacheImpl cache = new MorphiumCacheImpl();
+        try {
+            AtomicInteger innerGets = new AtomicInteger();
+            AtomicInteger outerGets = new AtomicInteger();
+            Map<String, CacheEntry> inner = new ConcurrentHashMap<String, CacheEntry>() {
+                @Override
+                public CacheEntry get(Object key) {
+                    innerGets.incrementAndGet();
+                    return super.get(key);
+                }
+            };
+            CacheEntry<List<String>> entry = new CacheEntry<>(List.of("a"), "k");
+            inner.put("k", entry);
+            Map<Class<?>, Map<String, CacheEntry>> outer = new ConcurrentHashMap<Class<?>, Map<String, CacheEntry>>() {
+                @Override
+                public Map<String, CacheEntry> get(Object key) {
+                    outerGets.incrementAndGet();
+                    return super.get(key);
+                }
+            };
+            outer.put(CacheLookupItem.class, inner);
+            cache.setCache(outer);
+
+            assertTrue(cache.isCached(CacheLookupItem.class, "k"), "the entry is cached");
+            assertEquals(1, outerGets.get(), "isCached reads the type map once");
+            assertEquals(1, innerGets.get(), "isCached reads the entry map once");
+
+            outerGets.set(0);
+            innerGets.set(0);
+            assertEquals(List.of("a"), cache.getFromCache(CacheLookupItem.class, "k"), "getFromCache returns the entry result");
+            assertEquals(1, outerGets.get(), "getFromCache reads the type map once");
+            assertEquals(1, innerGets.get(), "getFromCache reads the entry map once");
+        } finally {
+            cache.close();
         }
     }
 

@@ -112,8 +112,8 @@ public class MorphiumCacheImpl implements MorphiumCache {
             Map<Class<?>, Map<Object, Object>> idCacheClone = idCache; // getIdCache();
 
             for (T record : ret) {
-                idCacheClone.putIfAbsent(type, new ConcurrentHashMap<>());
-                idCacheClone.get(type).put(annotationHelper.getId(record), record);
+                Map<Object, Object> idMap = idCacheClone.computeIfAbsent(type, t -> new ConcurrentHashMap<>());
+                idMap.put(annotationHelper.getId(record), record);
             }
 
             // setIdCache(idCacheClone);
@@ -123,8 +123,7 @@ public class MorphiumCacheImpl implements MorphiumCache {
         e.setLru(System.currentTimeMillis());
         // Map<Class<?>, Map<String, CacheEntry>> cl = (Map<Class<?>, Map<String,
         // CacheEntry>>) (((HashMap) cache).clone());
-        cache.putIfAbsent(type, new ConcurrentHashMap<>());
-        cache.get(type).put(k, e);
+        cache.computeIfAbsent(type, t -> new ConcurrentHashMap<>()).put(k, e);
         // atomar execution of this operand - no synchronization needed
         // cache = cl;
     }
@@ -154,13 +153,12 @@ public class MorphiumCacheImpl implements MorphiumCache {
         // return false;
         // }
         Map<Class<?>, Map<String, CacheEntry>> snapshotCache = cache;
-
-        try {
-            return snapshotCache.get(type) != null && snapshotCache.get(type).get(k) != null
-                && snapshotCache.get(type).get(k).getResult() != null;
-        } catch (Exception e) {
+        Map<String, CacheEntry> typeCache = snapshotCache.get(type);
+        if (typeCache == null) {
             return false;
         }
+        CacheEntry entry = typeCache.get(k);
+        return entry != null && entry.getResult() != null;
     }
 
     /**
@@ -180,20 +178,16 @@ public class MorphiumCacheImpl implements MorphiumCache {
             return null;
         }
         Map<Class<?>, Map<String, CacheEntry>> snapshotCache = cache;
-
-        if (snapshotCache.get(type) == null || snapshotCache.get(type).get(k) == null) {
+        Map<String, CacheEntry> typeCache = snapshotCache.get(type);
+        if (typeCache == null) {
             return null;
         }
-
-        try {
-            final CacheEntry CacheEntry = snapshotCache.get(type).get(k);
-            CacheEntry.setLru(System.currentTimeMillis());
-            return (List<T>) CacheEntry.getResult();
-        } catch (Exception e) {
-            // can happen, when cache is cleared in thw wron moment
+        final CacheEntry entry = typeCache.get(k);
+        if (entry == null) {
+            return null;
         }
-
-        return null;
+        entry.setLru(System.currentTimeMillis());
+        return (List<T>) entry.getResult();
     }
 
     @SuppressWarnings("unchecked")
@@ -212,11 +206,11 @@ public class MorphiumCacheImpl implements MorphiumCache {
         if (type == null || id == null) {
             return null;
         }
-        if (idCache.get(type) != null) {
-            return (T) idCache.get(type).get(id);
+        Map<Object, Object> typeCache = idCache.get(type);
+        if (typeCache == null) {
+            return null;
         }
-
-        return null;
+        return (T) typeCache.get(id);
     }
 
     @Override
@@ -258,12 +252,14 @@ public class MorphiumCacheImpl implements MorphiumCache {
             }
         }
 
-        if (cache.get(cls) != null) {
-            cache.get(cls).clear();
+        Map<String, CacheEntry> typeCache = cache.get(cls);
+        if (typeCache != null) {
+            typeCache.clear();
         }
 
-        if (idCache.get(cls) != null) {
-            idCache.get(cls).clear();
+        Map<Object, Object> typeIdCache = idCache.get(cls);
+        if (typeIdCache != null) {
+            typeIdCache.clear();
         }
 
         // clearCacheFor(cls);
@@ -287,8 +283,9 @@ public class MorphiumCacheImpl implements MorphiumCache {
 
     @Override
     public void removeEntryFromIdCache(Class cls, Object id) {
-        if (idCache.get(cls) != null) {
-            idCache.get(cls).remove(id);
+        Map<Object, Object> typeIdCache = idCache.get(cls);
+        if (typeIdCache != null) {
+            typeIdCache.remove(id);
         }
     }
 
@@ -297,23 +294,31 @@ public class MorphiumCacheImpl implements MorphiumCache {
     public void removeEntryFromCache(Class cls, Object id) {
         // Map<Class<?>, Map<String, CacheEntry>> c = getCache();
         // Map<Class<?>, Map<Object, Object>> idc = getIdCache();
-        if (idCache.get(cls) != null && idCache.get(cls).get(id) != null) {
-            for (CacheListener cl : cacheListeners) {
-                CacheEntry e = new CacheEntry(idCache.get(cls).get(id), id);
+        Map<Object, Object> typeIdCache = idCache.get(cls);
+        if (typeIdCache != null) {
+            Object cachedObject = typeIdCache.get(id);
+            if (cachedObject != null) {
+                for (CacheListener cl : cacheListeners) {
+                    CacheEntry e = new CacheEntry(cachedObject, id);
 
-                if (!cl.wouldRemoveEntryFromCache(id, e, false)) {
-                    logger.info("Not removing from cache due to veto from CacheListener " + cl.getClass().getName());
-                    return;
+                    if (!cl.wouldRemoveEntryFromCache(id, e, false)) {
+                        logger.info("Not removing from cache due to veto from CacheListener " + cl.getClass().getName());
+                        return;
+                    }
                 }
             }
+            typeIdCache.remove(id);
         }
-
-        idCache.get(cls).remove(id);
+        Map<String, CacheEntry> typeCache = cache.get(cls);
+        if (typeCache == null) {
+            return;
+        }
         ArrayList<String> toRemove = new ArrayList<>();
 
-        for (String key : cache.get(cls).keySet()) {
-            if (cache.get(cls).get(key) != null) {
-                for (Object el : (List) cache.get(cls).get(key).getResult()) {
+        for (String key : typeCache.keySet()) {
+            CacheEntry cached = typeCache.get(key);
+            if (cached != null) {
+                for (Object el : (List) cached.getResult()) {
                     Object lid = annotationHelper.getId(el);
 
                     if (lid == null) {
@@ -331,7 +336,7 @@ public class MorphiumCacheImpl implements MorphiumCache {
         }
 
         for (String k : toRemove) {
-            cache.get(cls).remove(k);
+            typeCache.remove(k);
         }
 
         // setCache(c);
