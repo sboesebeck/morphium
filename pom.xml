@@ -78,7 +78,7 @@
     <jacoco.percentage.instruction>0.40</jacoco.percentage.instruction>
     <project.build.sourceEncoding>UTF-8</project.build.sourceEncoding>
     <mongodbDriver.version>4.11.5</mongodbDriver.version>
-    <netty.version>4.2.9.Final</netty.version>
+    <netty.version>4.2.22.Final</netty.version>
     <!--  This is required for late-binding replacement of argline by agents like jacoco's prepare-agent.
          Surefire's @{argLine} syntax (used in the surefire pluginManagement config) re-reads this
          property at execution time, after prepare-agent has modified it, instead of interpolating
@@ -371,10 +371,16 @@
         <version>3.27.7</version>
         <scope>test</scope>
       </dependency>
+      <!-- Netty BOM as an import, not managed entries: a direct
+           dependencyManagement entry in this parent would override the Netty
+           versions managed by the Quarkus BOM imported in the child POM,
+           while an imported BOM here leaves the child's import in charge. -->
       <dependency>
         <groupId>io.netty</groupId>
-        <artifactId>netty-all</artifactId>
+        <artifactId>netty-bom</artifactId>
         <version>${netty.version}</version>
+        <type>pom</type>
+        <scope>import</scope>
       </dependency>
       <dependency>
         <groupId>de.caluga</groupId>

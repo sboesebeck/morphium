@@ -124,6 +124,9 @@ An empty builder (it would replace the document), `setOnInsert` without `upsert(
 
 ### Security
 
+#### Netty 4.2.22 and individual Netty modules instead of netty-all (#553)
+Netty goes from 4.2.9.Final to 4.2.22.Final (security fixes of 4.2.13 and 4.2.16 included: CVE-2026-42579, CVE-2026-55831, CVE-2026-45416; they are in codecs PoppyDB does not use, which the fat jar no longer ships at all). PoppyDB no longer depends on `netty-all` but declares only `netty-common`, `netty-buffer`, `netty-transport` and `netty-handler`; the protocol codecs and native transport libraries are gone from the CLI fat jar. `netty-codec-base` is not declared directly: it comes through `netty-handler`, and declaring it would give an application that embeds PoppyDB under a BOM pinning Netty 4.1 (spring-boot-dependencies 3.4.13 imports netty-bom 4.1.130) handler/transport/codec 4.1 plus codec-base 4.2 with duplicate classes. Such an embedder runs PoppyDB on Netty 4.1 and does not get the fixes of this bump; whether PoppyDB runs on Netty 4.1 at all is unverified.
+
 #### No trust-all SSL context in the main artifact (#554, breaking)
 `SslHelper.createTrustAllSslContext()` is removed, so certificate validation can no longer be switched off with one call to a Morphium API (see "Removed").
 
@@ -156,6 +159,9 @@ See item 14 of the [migration guide](docs/howtos/migration-v6-to-v7.md).
 `MorphiumConfig.createFromJson()` logged every key with its value at INFO, the password included; the line is at DEBUG now and masks the secrets. A JSON syntax error no longer quotes the text it stopped at and carries no cause (the parser's message can contain a password). The messages about `atlasUrl` (unknown scheme, parse error, missing host, bad port, bad percent escape, failed SRV lookup) show the URI redacted: the userinfo is replaced with `***`; without an `@`, an authority that is not a clean list of hosts with numeric ports is replaced as a whole (`mongodb://user:password` shows as `mongodb://***`); a URI where the end of the userinfo is ambiguous (not percent encoded, or an `@` after the first `/`, `?` or `#`) is shown as `***` altogether. **Not redacted:** secrets in the query options of a URI. Tests: `MorphiumConfigSecretsTest`, `AtlasUrlRedactionTest`.
 
 ### Changed
+
+#### logback is no longer a transitive dependency of morphium-core (#553, breaking)
+`morphium-core` declares `logback-core` and `logback-classic` in `test` scope now, so an application using Morphium no longer inherits a logging backend; it has to add any SLF4J 2 provider itself (without one SLF4J prints "No SLF4J providers were found" once and logs nothing). `poppydb` keeps logback in compile scope because its server uses logback directly. See item 27 of the migration guide.
 
 #### `MorphiumConfig.toString()` masks secrets, `toJson()` is the export (#552, breaking)
 - **Breaking:** `toString()` shows `mongo_password` as `***` and redacts `atlas_url` as described under Security (userinfo, unclean authority or ambiguous URI; not the query options). Code that fed the result of `toString()` back into `createFromJson()` would now connect with the password `***`: use the new `toJson()`, which returns what `toString()` returned before and contains the secrets in clear text. `asProperties()` is unchanged.

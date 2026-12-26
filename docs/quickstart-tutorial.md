@@ -22,6 +22,16 @@
 </dependency>
 ```
 
+Morphium calls SLF4J. From 7.0 on it brings no logging backend (6.x pulled in Logback). With 7.0 or later add any SLF4J 2 provider, for example Logback (the version is explicit because your application does not inherit Morphium's parent POM):
+
+```xml
+<dependency>
+    <groupId>ch.qos.logback</groupId>
+    <artifactId>logback-classic</artifactId>
+    <version>1.5.37</version>
+</dependency>
+```
+
 ---
 
 ## Step 2: First Entity

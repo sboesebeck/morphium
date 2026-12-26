@@ -220,6 +220,16 @@ Upgrading? [6 → 7](docs/howtos/migration-v6-to-v7.md) · [6.2 → 6.3](docs/ho
 </dependency>
 ```
 
+Morphium calls SLF4J. From 7.0 on it brings no logging backend (6.x pulled in Logback). With 7.0 or later add any SLF4J 2 provider, for example Logback (the version is explicit because your application does not inherit Morphium's parent POM):
+
+```xml
+<dependency>
+  <groupId>ch.qos.logback</groupId>
+  <artifactId>logback-classic</artifactId>
+  <version>1.5.37</version>
+</dependency>
+```
+
 ### Object mapping example
 
 ```java
