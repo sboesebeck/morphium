@@ -8,7 +8,9 @@ import de.caluga.morphium.annotations.Embedded;
 import de.caluga.morphium.annotations.Entity;
 import de.caluga.morphium.annotations.Id;
 import de.caluga.morphium.annotations.caching.NoCache;
+import de.caluga.morphium.driver.MorphiumDriverException;
 import de.caluga.morphium.driver.MorphiumId;
+import de.caluga.morphium.driver.inmem.InMemoryDriver;
 import de.caluga.test.mongo.suite.data.ListContainer;
 import de.caluga.test.mongo.suite.data.UncachedObject;
 import org.junit.jupiter.api.Test;
@@ -324,40 +326,29 @@ public class InMemAggregationTests extends MorphiumInMemTestBase {
     }
 
     @Test
-    public void inMemAggregationFunctionGracefulFallbackTest() throws Exception {
-        // This test verifies that $function gracefully handles missing JavaScript engine
-        // by returning null values instead of throwing exceptions
-
-        // Create test data
+    public void inMemAggregationFunctionDisabledFailsCoded() throws Exception {
         for (int i = 1; i <= 3; i++) {
             UncachedObject u = new UncachedObject("test" + i, i);
             morphium.store(u);
         }
 
-        // Test $function graceful fallback - when JS engine is unavailable,
-        // $function should return null instead of throwing exceptions
-        Aggregator<UncachedObject, Map> agg = morphium.createAggregator(UncachedObject.class, Map.class);
-        Map<String, Object> projection = new java.util.HashMap<>();
-        projection.put("str_value", Expr.field("str_value"));
-        projection.put("counter", Expr.field("counter"));
-        projection.put("function_result", Expr.function("function(x) { return x * x; }", java.util.Arrays.asList(Expr.field("counter"))));
-        agg.project(projection);
-        agg.limit(2);
+        InMemoryDriver drv = (InMemoryDriver) morphium.getDriver();
+        drv.setServerSideJavascriptEnabled(false);
+        try {
+            Aggregator<UncachedObject, Map> agg = morphium.createAggregator(UncachedObject.class, Map.class);
+            Map<String, Object> projection = new java.util.HashMap<>();
+            projection.put("str_value", Expr.field("str_value"));
+            projection.put("counter", Expr.field("counter"));
+            projection.put("function_result", Expr.function("function(x) { return x * x; }", java.util.Arrays.asList(Expr.field("counter"))));
+            agg.project(projection);
+            agg.limit(2);
 
-        // This should not throw an exception even when JavaScript engine is unavailable
-        List<Map> result = agg.aggregate();
-        assertNotNull(result);
-        assertEquals(2, result.size());
-
-        // When JavaScript engine is not available, function_result should be null
-        // but other fields should still be present
-        for (Map doc : result) {
-            assertNotNull(doc.get("str_value"));
-            assertNotNull(doc.get("counter"));
-            // function_result may be null when JS engine unavailable - this is expected behavior
+            MorphiumDriverException ex = assertThrows(MorphiumDriverException.class, agg::aggregate);
+            assertEquals(31264, ((Number) ex.getMongoCode()).intValue(), ex.getMessage());
+            assertTrue(ex.getMessage().contains("javascript engine enabled"), ex.getMessage());
+        } finally {
+            drv.setServerSideJavascriptEnabled(true);
         }
-
-        log.info("$function graceful fallback test completed successfully");
     }
 
     @NoCache

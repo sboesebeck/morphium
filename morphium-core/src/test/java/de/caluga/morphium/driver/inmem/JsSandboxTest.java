@@ -164,4 +164,13 @@ public class JsSandboxTest {
         assertEquals(31264, ((Number) ex.getMongoCode()).intValue());
         assertTrue(ex.getMessage().contains("GraalJS"), ex.getMessage());
     }
+
+    @Test
+    public void resourceExhaustionIsCodedAsMemoryAndContextIsDiscarded() {
+        MorphiumDriverException ex = assertThrows(MorphiumDriverException.class,
+                () -> JsSandbox.evaluateFunction("function(){ return 'x'.repeat(17000000).length; }", List.of()));
+        assertEquals(139, ((Number) ex.getMongoCode()).intValue(), ex.getMessage());
+        assertTrue(ex.getMessage().toLowerCase().contains("memory"), ex.getMessage());
+        assertEquals("ok", JsSandbox.evaluateFunction("function(){ return 'ok'; }", List.of()));
+    }
 }

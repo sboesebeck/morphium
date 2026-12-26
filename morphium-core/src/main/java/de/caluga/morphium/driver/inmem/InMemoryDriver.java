@@ -7139,6 +7139,31 @@ public class InMemoryDriver implements MorphiumDriver, MongoConnection {
     // mongod's BSONObjMaxUserSize; update RESULTS get mongod's additional 16KB internal
     // margin (BSONObjMaxInternalSize) - see documentTooLarge
     private volatile int maxBsonObjectSize = 16 * 1024 * 1024;
+    private volatile boolean serverSideJavascriptEnabled = true;
+    private volatile long javascriptTimeoutMs = JsSandbox.DEFAULT_TIMEOUT_MS;
+
+    /** Enables or disables server-side JavaScript ($where, $function, mapReduce). Default true. */
+    public void setServerSideJavascriptEnabled(boolean enabled) {
+        this.serverSideJavascriptEnabled = enabled;
+        JsSandbox.setEnabled(enabled);
+    }
+
+    public boolean isServerSideJavascriptEnabled() {
+        return serverSideJavascriptEnabled;
+    }
+
+    /** Per-command JavaScript time limit in ms; 0 = no limit. Default 60000. */
+    public void setJavascriptTimeoutMs(long timeoutMs) {
+        if (timeoutMs < 0) {
+            throw new IllegalArgumentException("javascript-timeout-ms must be >= 0");
+        }
+        this.javascriptTimeoutMs = timeoutMs;
+        JsSandbox.setTimeoutMs(timeoutMs);
+    }
+
+    public long getJavascriptTimeoutMs() {
+        return javascriptTimeoutMs;
+    }
 
     /**
      * mongod-compatible BSON size gate: measured against a real 8.0.26, a write whose

@@ -380,4 +380,25 @@ public class PoppyDBCLIParseTest {
             PoppyDBCLI.parse(new String[] {"--cursor-queue-budget", "heaps"}, 0));
         assertThat(perCursor.errors()).anyMatch(e -> e.contains("heaps"));
     }
+
+    @Test
+    void javascriptOptionsDefaultsAndParsing() {
+        ServerOptions defaults = PoppyDBCLI.parse(new String[0], 0);
+        assertThat(defaults.serverSideJavascript).isTrue();
+        assertThat(defaults.javascriptTimeoutMs).isEqualTo(60_000L);
+        assertThat(defaults.sourceOf("server-side-javascript")).isEqualTo(ServerOptions.Source.DEFAULT);
+
+        ServerOptions disabled = PoppyDBCLI.parse(new String[] {"--no-server-side-javascript"}, 0);
+        assertThat(disabled.serverSideJavascript).isFalse();
+        assertThat(disabled.sourceOf("server-side-javascript")).isEqualTo(ServerOptions.Source.CLI);
+
+        ServerOptions explicit = PoppyDBCLI.parse(new String[] {
+            "--server-side-javascript", "false", "--javascript-timeout-ms", "0"}, 0);
+        assertThat(explicit.serverSideJavascript).isFalse();
+        assertThat(explicit.javascriptTimeoutMs).isZero();
+        assertThat(explicit.sourceOf("javascript-timeout-ms")).isEqualTo(ServerOptions.Source.CLI);
+
+        assertThat(defaults.cmdLineOpts().toString()).contains("server-side-javascript=true")
+            .contains("javascript-timeout-ms=60000");
+    }
 }

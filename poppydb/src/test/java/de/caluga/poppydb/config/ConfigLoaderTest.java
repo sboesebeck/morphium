@@ -429,4 +429,17 @@ class ConfigLoaderTest {
         System.arraycopy(realCliArgs, 0, result, configTokens.size(), realCliArgs.length);
         return result;
     }
+
+    @Test
+    void javascriptOptionsLoadAndKeepFalseAsAValue(@TempDir Path dir) throws IOException {
+        Path cfg = writeConfig(dir, "config",
+                "server-side-javascript=false\njavascript-timeout-ms=250\n");
+        ConfigLoader loader = new ConfigLoader();
+        Properties props = loader.load(cfg);
+        assertThat(props.getProperty("server-side-javascript")).isEqualTo("false");
+        assertThat(props.getProperty("javascript-timeout-ms")).isEqualTo("250");
+        List<String> tokens = loader.toArgs(props);
+        assertThat(tokens).contains("--server-side-javascript", "false");
+        assertThat(tokens).contains("--javascript-timeout-ms", "250");
+    }
 }

@@ -79,6 +79,10 @@ public class ConfigLoader {
         define("memory-warn", Type.INT, "--memory-warn");
         define("memory-reject", Type.INT, "--memory-reject");
         define("max-bson-size", Type.INT, "--max-bson-size");
+        // Value-taking like replication-flow-control: the switch defaults to on, so a config
+        // file must be able to send "false" as a value rather than a bare flag.
+        define("server-side-javascript", Type.STRING, "--server-side-javascript");
+        define("javascript-timeout-ms", Type.LONG, "--javascript-timeout-ms");
         define("replay-buffer", Type.STRING, "--replay-buffer");
         define("replay-buffer-events", Type.INT, "--replay-buffer-events");
         define("event-queue-budget", Type.STRING, "--event-queue-budget");

@@ -103,4 +103,11 @@ public class ConfigInspectorValidateTest {
         assertThat(ConfigInspector.validate(opts("--sslKeystorePassword", "pw")).warnings())
             .anySatisfy(w -> assertThat(w).contains("no effect"));
     }
+
+    @Test
+    void negativeJavascriptTimeoutIsAnErrorAndZeroIsAllowed() {
+        assertThat(ConfigInspector.validate(opts("--javascript-timeout-ms", "-1")).errors())
+            .anySatisfy(e -> assertThat(e).contains("javascript-timeout-ms"));
+        assertThat(ConfigInspector.validate(opts("--javascript-timeout-ms", "0")).errors()).isEmpty();
+    }
 }

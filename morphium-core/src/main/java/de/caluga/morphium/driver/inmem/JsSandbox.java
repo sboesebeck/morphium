@@ -307,6 +307,19 @@ public final class JsSandbox {
             return coded(CODE_SCRIPT, operator + " failed: " + message, cause);
         }
 
+        private static boolean isMemoryError(PolyglotException pe) {
+            if (pe.isResourceExhausted()) {
+                return true;
+            }
+            String m = pe.getMessage();
+            if (m == null) {
+                return false;
+            }
+            String lower = m.toLowerCase();
+            return lower.contains("invalid string length") || lower.contains("out of memory")
+                    || lower.contains("maximum string length") || lower.contains("allocation failed");
+        }
+
         private Value invoke(Value fn, Object... args) {
             ensureContext();
             if (isPastDeadline()) {
@@ -332,7 +345,7 @@ public final class JsSandbox {
                     throw timeoutException();
                 }
                 discardContext();
-                if (pe.isResourceExhausted()) {
+                if (isMemoryError(pe)) {
                     throw coded(CODE_MEMORY, operator + " failed: JavaScript memory exhausted: " + pe.getMessage(), pe);
                 }
                 throw scriptError(pe.getMessage(), pe);
@@ -373,7 +386,7 @@ public final class JsSandbox {
                     throw timeoutException();
                 }
                 discardContext();
-                if (pe.isResourceExhausted()) {
+                if (isMemoryError(pe)) {
                     throw coded(CODE_MEMORY, operator + " failed: JavaScript memory exhausted: " + pe.getMessage(), pe);
                 }
                 throw scriptError(pe.getMessage(), pe);
