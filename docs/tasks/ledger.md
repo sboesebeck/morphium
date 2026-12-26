@@ -4,7 +4,7 @@ As of 2026-10-15. Generated from `docs/tasks/ledger.yaml` with `python3 scripts/
 
 Sources: [reproduction](../research/reproduction-results.md), [jakarta-data](../research/jakarta-data-1.1.md), [other-clients](../research/other-clients.md)
 
-Status: open 70, blocked 2, done 141
+Status: open 71, blocked 2, done 141
 
 ## Overview
 
@@ -20,6 +20,7 @@ Status: open 70, blocked 2, done 141
 | MOR-175 | open | 2 | clarification | Decide the remaining UNREVIEWED rows of the version differential: created >= 2, and the pushed Instant that eq does not find | S |  |  |
 | MOR-182 | open | 2 | defect | AggregationCountTest is flaky on the MongoDB replica set: the aggregation sees 489 of 1000 documents right after the insert returned | M |  |  |
 | MOR-212 | open | 2 | defect | PoppyDB election: after a priority takeover the lower-priority node wins the next term 235 ms later | M |  |  |
+| MOR-217 | open | 2 | defect | PoppyDB does not exit on SIGTERM: shutdown() waits forever for the worker event loop group | M |  |  |
 | MOR-015 | blocked | 3 | implementation | Option D: opt-in INHERIT mode for @Embedded translateCamelCase | L |  | MOR-001, MOR-014 |
 | MOR-020 | blocked | 3 | implementation | Jakarta Data 1.1: @Is, constraints, @First and attribute-only Restriction | L |  | MOR-019, MOR-023 |
 | MOR-103 | open | 3 | defect | Writer path: guard the numeric operators on an @Encrypted field | S |  |  |
@@ -3657,4 +3658,18 @@ Acceptance:
 - ElectionNetworkClient either supports stop() followed by start() completely or refuses the restart with a clear exception, with a test
 
 Source: morphium-core/src/main/java/de/caluga/morphium/driver/wire/SingleMongoConnectDriver.java, poppydb/src/main/java/de/caluga/poppydb/election/ElectionNetworkClient.java
+
+### MOR-217 PoppyDB does not exit on SIGTERM: shutdown() waits forever for the worker event loop group
+
+Status **open**, priority 2, type defect, effort M
+
+Found on 2026-12-26 on the test runner host: 17 PoppyDB processes from the full runs of 2026-12-23 to 2026-12-25 were still alive, none listening any more, each with 300 to 740 MB resident memory; exactly one per run, always the replica set node on port 17019 (started with --rs-priorities 100,90,80, so the priority-80 node). Thread dump of one (started 2026-12-25 20:24, jar built from f472198b3): the SIGTERM handler waits in ApplicationShutdownHooks.runHooks for the hook thread; the hook thread (PoppyDBCLI.lambda$main$0, PoppyDBCLI.java:145) sits in PoppyDB.shutdown at PoppyDB.java:798, which is `workerGroup.shutdownGracefully(0, 5, TimeUnit.SECONDS).awaitUninterruptibly()` - a wait without a limit; one event loop thread "nioEventLoopGroup-2-1" is still RUNNABLE in KQueue.poll (NioIoHandler.select) 5 hours after the signal, so the group never terminates; 40 "pool-1-thread-N" non-daemon scheduler threads are parked as well. The two other set nodes and the single node of the same runs did exit. NOT established: why that one event loop does not leave its select (a task that keeps the loop alive, a channel that is never closed - the node is a follower with replication and election connections -, or a Netty 4.2.9 problem; Netty is 4.2.22 since GitHub #553), and why it is always the 17019 node. Whoever stops the node on production (systemd) gets a kill after the stop timeout instead of a clean exit, and the final dump has already run at that point (it is before line 798), so no data is lost by the hang itself. The thread dump was not kept (scratch directory); the runner reproduces the state with every full run: `pgrep -fl poppydb/poppydb.jar` after a run, then jstack on the process that does not listen.
+
+Acceptance:
+
+- Root cause named with a thread dump or a reproduction in a test: which task or channel keeps the event loop alive
+- PoppyDB.shutdown() ends in bounded time in any case (no unbounded awaitUninterruptibly) and logs what it gave up on
+- After a full test run no PoppyDB process of that run is left
+
+Source: poppydb/src/main/java/de/caluga/poppydb/PoppyDB.java, poppydb/src/main/java/de/caluga/poppydb/PoppyDBCLI.java
 
