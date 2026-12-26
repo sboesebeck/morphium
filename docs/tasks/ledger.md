@@ -4,7 +4,7 @@ As of 2026-10-15. Generated from `docs/tasks/ledger.yaml` with `python3 scripts/
 
 Sources: [reproduction](../research/reproduction-results.md), [jakarta-data](../research/jakarta-data-1.1.md), [other-clients](../research/other-clients.md)
 
-Status: open 68, blocked 2, done 141
+Status: open 70, blocked 2, done 141
 
 ## Overview
 
@@ -80,6 +80,8 @@ Status: open 68, blocked 2, done 141
 | MOR-211 | open | 3 | clarification | Write concern gaps left open by MOR-202: transactions, WAIT_FOR_SLAVE, an arbiter in the seed list, mongod on the in-memory storage engine | M |  |  |
 | MOR-213 | open | 3 | defect | PoppyDB tests pick a free port by closing a ServerSocket and binding later: "Address already in use" under load | M |  |  |
 | MOR-214 | open | 3 | defect | Dump files of databases whose names differ only by case or Unicode normalization overwrite each other | M |  |  |
+| MOR-215 | open | 3 | defect | Wire compression: hello advertises snappy and zlib whatever is configured, and the driver compresses without looking at what the server accepted | M |  |  |
+| MOR-216 | open | 3 | defect | SingleMongoConnectDriver and ElectionNetworkClient: two lifecycle gaps left by GitHub #502 | S |  |  |
 | MOR-001 | done | 1 | analysis | Decide the serialisation approach for update operator maps (options A to E) | S |  |  |
 | MOR-002 | done | 1 | defect | Option B: marshal every operator map in Query.findOneAndUpdate | M |  | MOR-001 |
 | MOR-003 | done | 1 | defect | findOneAndUpdate with a compound filter and upsert collides on _id (code 66) | S |  |  |
@@ -3629,4 +3631,30 @@ Acceptance:
 - Existing dump files stay restorable
 
 Source: morphium-core/src/main/java/de/caluga/morphium/driver/inmem/InMemoryDriver.java
+
+### MOR-215 Wire compression: hello advertises snappy and zlib whatever is configured, and the driver compresses without looking at what the server accepted
+
+Status **open**, priority 3, type defect, effort M
+
+Found by the spec review of GitHub #557 (2026-12-26), read from the code, not reproduced as a failure. HelloCommand (about lines 118-122) always sends compression [snappy, zlib], independent of driverSettings().getCompressionType(). SingleMongoConnection (about 712-729) wraps every outgoing OpMsg in OP_COMPRESSED when the configured compression is not NOOP and never checks the compression list of the hello answer; HelloResult.getCompression() has no production caller. Consequences to verify: with compression NONE configured the server may still answer compressed (it was offered both); with SNAPPY configured against a server that has that compressor disabled (net.compression.compressors) the driver sends messages the server cannot read. No test proved a compressed round trip against a real mongod before #557.
+
+Acceptance:
+
+- The hello advertises only what is configured (nothing for NONE), with a test against MongoDB that reads the negotiated list
+- The driver compresses only with a compressor the server accepted in its hello answer, with a test against a mongod started with a restricted compressor list (or a fake server)
+
+Source: morphium-core/src/main/java/de/caluga/morphium/driver/commands/HelloCommand.java, morphium-core/src/main/java/de/caluga/morphium/driver/wire/SingleMongoConnection.java
+
+### MOR-216 SingleMongoConnectDriver and ElectionNetworkClient: two lifecycle gaps left by GitHub #502
+
+Status **open**, priority 3, type defect, effort S
+
+Reported by the implementer of GitHub #502, not reproduced. (1) SingleMongoConnectDriver with the heartbeat ON: a close() that lands between the heartbeat task checking that it was not cancelled and its call of connect() still revives the driver (the #502 fix covers a close() during connect(), not just before it). ElectionNetworkClient runs with the heartbeat off and is not affected; a Morphium on the single connect driver is. (2) ElectionNetworkClient.stop() shuts down its send executor and start() does not recreate it: after stop() and start() exchange() works again (#502 reset the stopped flag) but vote requests and heartbeats would be rejected. PoppyDB creates a new client per election manager, so this is not hit today.
+
+Acceptance:
+
+- A close() of a SingleMongoConnectDriver is final until the next explicit connect()/getConnection(), also against a heartbeat tick, with a test
+- ElectionNetworkClient either supports stop() followed by start() completely or refuses the restart with a clear exception, with a test
+
+Source: morphium-core/src/main/java/de/caluga/morphium/driver/wire/SingleMongoConnectDriver.java, poppydb/src/main/java/de/caluga/poppydb/election/ElectionNetworkClient.java
 
