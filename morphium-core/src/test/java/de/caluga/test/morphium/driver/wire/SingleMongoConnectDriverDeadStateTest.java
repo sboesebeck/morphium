@@ -43,6 +43,23 @@ import de.caluga.morphium.driver.wireprotocol.WireProtocolMessage;
 public class SingleMongoConnectDriverDeadStateTest {
 
     /** A closed local port: refuses immediately, like an unreachable host. */
+    /** Waits until a plain dial to the port is refused, at most 5 seconds. */
+    private static void awaitRefused(int port) throws Exception {
+        long until = System.currentTimeMillis() + 5000;
+
+        while (System.currentTimeMillis() < until) {
+            try (Socket probe = new Socket()) {
+                probe.connect(new java.net.InetSocketAddress("localhost", port), 200);
+            } catch (java.io.IOException refused) {
+                return;
+            }
+
+            Thread.sleep(20);
+        }
+
+        throw new AssertionError("port " + port + " still accepts connections 5 s after the server was stopped");
+    }
+
     private int deadPort() throws Exception {
         try (ServerSocket s = new ServerSocket(0)) {
             return s.getLocalPort();
@@ -342,7 +359,13 @@ public class SingleMongoConnectDriverDeadStateTest {
             try {
                 drv.connect();
                 drv.getConnection().close();
+                int port = server.getPort();
                 server.stop();
+                // stop() returns before the kernel refuses new connections on every platform: on the
+                // GitHub runner the first dial after it was still accepted by the listen queue, nobody
+                // answered the hello, and the attempt took the full wait time (2016 ms measured).
+                // That is the driver waiting for a host that accepts and stays silent, not this case.
+                awaitRefused(port);
 
                 long start = System.currentTimeMillis();
                 assertThrows(MorphiumDriverException.class, drv::getConnection);
