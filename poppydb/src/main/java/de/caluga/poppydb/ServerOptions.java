@@ -25,6 +25,7 @@ class ServerOptions {
     int maxBsonSizeBytes = 16 * 1024 * 1024;
     boolean serverSideJavascript = true;
     long javascriptTimeoutMs = 60_000L;
+    long javascriptMaxEmitBytes = 256L * 1024 * 1024;
     String compressor = "none";
     String rsName = "";
     String rsSeed = "";
@@ -114,6 +115,7 @@ class ServerOptions {
         append(parsed, argv, "max-bson-size", "--max-bson-size", maxBsonSizeBytes);
         append(parsed, argv, "server-side-javascript", "--server-side-javascript", serverSideJavascript);
         append(parsed, argv, "javascript-timeout-ms", "--javascript-timeout-ms", javascriptTimeoutMs);
+        append(parsed, argv, "javascript-max-emit-bytes", "--javascript-max-emit-bytes", javascriptMaxEmitBytes);
         append(parsed, argv, "compressor", "--compressor", compressor);
         append(parsed, argv, "replay-buffer", "--replay-buffer", replayBuffer);
         append(parsed, argv, "replay-buffer-events", "--replay-buffer-events", replayBufferEvents);

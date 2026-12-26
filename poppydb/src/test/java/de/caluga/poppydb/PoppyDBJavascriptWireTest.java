@@ -136,6 +136,47 @@ public class PoppyDBJavascriptWireTest {
             .satisfies(e -> assertThat(code(e)).isEqualTo(139));
     }
 
+
+    @Test
+    @Timeout(value = 5, unit = TimeUnit.SECONDS, threadMode = Timeout.ThreadMode.SEPARATE_THREAD)
+    void trailingSemicolonsAnswerWithinOneSecondOverWire() throws Exception {
+        int port = freePort();
+        server = new PoppyDB(port, "127.0.0.1", 100, 30);
+        server.start();
+        connect(port);
+        seed();
+        String source = "function(){ return true; }" + ";".repeat(2_000_000);
+        long start = System.nanoTime();
+        List<Map<String, Object>> rows = new FindCommand(connection).setDb("jswiredb").setColl("jswire")
+                .setFilter(Doc.of("$where", source)).setMaxTimeMS(200).execute();
+        long ms = (System.nanoTime() - start) / 1_000_000;
+        assertThat(rows).hasSize(2);
+        assertThat(ms).isLessThan(1000L);
+    }
+
+    @Test
+    @Timeout(value = 20, unit = TimeUnit.SECONDS, threadMode = Timeout.ThreadMode.SEPARATE_THREAD)
+    void configuredEmitBudgetStopsLoopWithCodedErrorOverWire() throws Exception {
+        int port = freePort();
+        server = new PoppyDB(port, "127.0.0.1", 100, 30);
+        server.setJavascriptMaxEmitBytes(4L * 1024 * 1024);
+        server.start();
+        connect(port);
+        seed();
+        assertThatThrownBy(() -> new MapReduceCommand(connection).setDb("jswiredb").setColl("jswire")
+                .setMap("function(){ for(var i=0;i<1000;i++){ emit(i, 'y'.repeat(1048576)); } }")
+                .setReduce("function(k,v){return 1;}").setOutConfig(Doc.of("inline", 1)).execute())
+            .isInstanceOf(MorphiumDriverException.class)
+            .satisfies(e -> {
+                assertThat(code(e)).isEqualTo(139);
+                assertThat(e.getMessage()).contains("4194304")
+                    .contains("measured")
+                    .contains("--javascript-max-emit-bytes");
+            });
+        assertThat(new FindCommand(connection).setDb("jswiredb").setColl("jswire")
+                .setFilter(Doc.of("$where", "this.a == 1")).execute()).hasSize(1);
+    }
+
     @Test
     void offSwitchReturnsMongodDisabledCodes() throws Exception {
         int port = freePort();

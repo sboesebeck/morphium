@@ -487,6 +487,16 @@ public class PoppyDB {
         driver.setJavascriptTimeoutMs(timeoutMs);
     }
 
+    /** Total mapReduce emit byte budget (default 256 MB, 0 = unlimited) - see InMemoryDriver. */
+    public void setJavascriptMaxEmitBytes(long maxEmitBytes) {
+        driver.setServerSideJavascriptMaxEmitBytes(maxEmitBytes);
+    }
+
+    /** Test seam: the configured mapReduce emit byte budget. */
+    long getJavascriptMaxEmitBytesForTest() {
+        return driver.getServerSideJavascriptMaxEmitBytes();
+    }
+
     /** Test seam: whether server-side JavaScript is enabled on this server. */
     boolean isServerSideJavascriptEnabledForTest() {
         return driver.isServerSideJavascriptEnabled();

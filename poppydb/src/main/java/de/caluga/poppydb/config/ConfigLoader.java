@@ -83,6 +83,7 @@ public class ConfigLoader {
         // file must be able to send "false" as a value rather than a bare flag.
         define("server-side-javascript", Type.STRING, "--server-side-javascript");
         define("javascript-timeout-ms", Type.LONG, "--javascript-timeout-ms");
+        define("javascript-max-emit-bytes", Type.LONG, "--javascript-max-emit-bytes");
         define("replay-buffer", Type.STRING, "--replay-buffer");
         define("replay-buffer-events", Type.INT, "--replay-buffer-events");
         define("event-queue-budget", Type.STRING, "--event-queue-budget");

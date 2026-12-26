@@ -323,6 +323,12 @@ public class PoppyDBCLI {
                     idx += 2;
                     break;
 
+                case "--javascript-max-emit-bytes":
+                    opts.javascriptMaxEmitBytes = longValue(effectiveArgs, idx);
+                    opts.sources.put("javascript-max-emit-bytes", src);
+                    idx += 2;
+                    break;
+
                 case "--replay-buffer":
                     opts.replayBuffer = value(effectiveArgs, idx);
                     opts.sources.put("replay-buffer", src);
@@ -596,8 +602,11 @@ public class PoppyDBCLI {
         srv.setMaxBsonObjectSize(opts.maxBsonSizeBytes);
         srv.setServerSideJavascriptEnabled(opts.serverSideJavascript);
         srv.setJavascriptTimeoutMs(opts.javascriptTimeoutMs);
-        log.info("Server-side JavaScript: {} (timeout {} ms{})", opts.serverSideJavascript ? "on" : "off",
-            opts.javascriptTimeoutMs, opts.javascriptTimeoutMs == 0 ? ", no limit" : "");
+        srv.setJavascriptMaxEmitBytes(opts.javascriptMaxEmitBytes);
+        log.info("Server-side JavaScript: {} (timeout {} ms{}, mapReduce emit budget {} bytes{})",
+            opts.serverSideJavascript ? "on" : "off",
+            opts.javascriptTimeoutMs, opts.javascriptTimeoutMs == 0 ? ", no limit" : "",
+            opts.javascriptMaxEmitBytes, opts.javascriptMaxEmitBytes == 0 ? ", unlimited" : "");
 
         long replayBufferBytes;
 
@@ -878,6 +887,9 @@ public class PoppyDBCLI {
         System.out.println("  --server-side-javascript <true|false>: Enable server-side JavaScript ($where, $function, mapReduce)");
         System.out.println("                               in the in-memory engine (default: true; --no-server-side-javascript switches it off).");
         System.out.println("  --javascript-timeout-ms <n>: Per-command JavaScript time limit in milliseconds (default: 60000, 0 = no limit)");
+        System.out.println("  --javascript-max-emit-bytes <n>: Total byte budget for all emit() data collected by one mapReduce");
+        System.out.println("                               run (default: 268435456 = 256 MB, 0 = unlimited). Exceeding it fails with");
+        System.out.println("                               code 139 and names the limit and measured size.");
         System.out.println("  -c, --compressor <type>    : Compressor to use (none, snappy, zstd, zlib; default: none)");
         System.out.println("  --rs-name <name>           : Name of the replica set");
         System.out.println("  --rs-seed <hosts>          : Comma-separated list of hosts in the replica set");

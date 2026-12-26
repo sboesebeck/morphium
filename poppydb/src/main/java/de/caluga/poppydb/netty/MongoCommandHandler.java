@@ -1021,8 +1021,16 @@ public class MongoCommandHandler extends ChannelInboundHandlerAdapter {
             : opRegistry.register(cmd, doc, String.valueOf(ctx.channel().remoteAddress()), authenticatedUser);
 
         long jsMaxTimeMs = doc.get("maxTimeMS") instanceof Number n ? n.longValue() : 0L;
+        if (jsMaxTimeMs < 0 || jsMaxTimeMs > Integer.MAX_VALUE) {
+            String msg = jsMaxTimeMs < 0
+                    ? "BSON field 'maxTimeMS' value must be >= 0, got " + jsMaxTimeMs
+                    : "BSON field 'maxTimeMS' value must be <= 2147483647, got " + jsMaxTimeMs;
+            sendResponse(ctx, requestId, Doc.of("ok", 0.0, "code", 2, "codeName", "BadValue", "errmsg", msg));
+            return;
+        }
         try (JsCommandScope jsScope = JsCommandScope.open(jsMaxTimeMs,
-                driver.isServerSideJavascriptEnabled(), driver.getJavascriptTimeoutMs())) {
+                driver.isServerSideJavascriptEnabled(), driver.getJavascriptTimeoutMs(),
+                driver.getServerSideJavascriptMaxEmitBytes())) {
             dispatchOpMsg(ctx, doc, cmd, requestId);
         } finally {
             if (opRegistry != null) {

@@ -55,6 +55,9 @@ class ConfigInspector {
         if (opts.javascriptTimeoutMs < 0) {
             errors.add("javascript-timeout-ms must be >= 0 (0 = no limit), got: " + opts.javascriptTimeoutMs);
         }
+        if (opts.javascriptMaxEmitBytes < 0) {
+            errors.add("javascript-max-emit-bytes must be >= 0 (0 = unlimited), got: " + opts.javascriptMaxEmitBytes);
+        }
         try {
             opts.replayBufferBytes();
         } catch (IllegalArgumentException e) {
@@ -239,6 +242,7 @@ class ConfigInspector {
         appendKey(sb, opts, "max-bson-size", String.valueOf(opts.maxBsonSizeBytes));
         appendKey(sb, opts, "server-side-javascript", String.valueOf(opts.serverSideJavascript));
         appendKey(sb, opts, "javascript-timeout-ms", String.valueOf(opts.javascriptTimeoutMs));
+        appendKey(sb, opts, "javascript-max-emit-bytes", String.valueOf(opts.javascriptMaxEmitBytes));
         appendKey(sb, opts, "replay-buffer", opts.replayBuffer);
         appendKey(sb, opts, "replay-buffer-events", String.valueOf(opts.replayBufferEvents));
 
