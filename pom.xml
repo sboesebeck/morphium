@@ -295,12 +295,6 @@
         <version>1.5.37</version>
       </dependency>
       <dependency>
-        <groupId>com.colofabrix.scala</groupId>
-        <artifactId>figlet4s-java</artifactId>
-        <version>0.3.1</version>
-        <scope>test</scope>
-      </dependency>
-      <dependency>
         <groupId>net.bytebuddy</groupId>
         <artifactId>byte-buddy</artifactId>
         <version>1.18.14</version>

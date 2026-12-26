@@ -331,6 +331,9 @@ The switch that restores the stored form of the InMemoryDriver of 6.x (property 
 
 ### Removed
 
+#### Test dependency `figlet4s-java`, and with it Scala (#560)
+`figlet4s-java` only drew the banners in the test logs and pulled `scala-library` 2.13.3 (CVE-2022-36944) and `scala-reflect` into the test trees of `morphium-core` and `poppydb`. The banners are plain log lines now. Test scope only, no effect on users.
+
 #### The deprecated top-level setters and getters of `MorphiumConfig` (#172, breaking)
 `MorphiumConfig` holds its values in eleven settings objects since 6.0; the setters and getters on the config itself only passed the call on and are deprecated since 6.3 (`forRemoval = true`). 146 of them are removed: `setDatabase`, `getDatabase`, `setDriverName`, `addHostToSeed`, `setHostSeed`, `setMaxConnections`, `setRetriesOnNetworkError`, `setMongoLogin`, `enableReadCache` and all the others. Call the method on the settings object instead: `cfg.connectionSettings().setDatabase("mydb")`, `cfg.clusterSettings().addHostToSeed("localhost", 27017)`, `cfg.driverSettings().setDriverName("PooledDriver")`. These methods exist since 6.0, so the code can be changed before the upgrade. A chain ends at the settings object now (the old setters returned the config), and eleven methods have another name there (`setReplicasetMonitoring` is `clusterSettings().setReplicaset`, `enableReadCache()` is `cacheSettings().setReadCacheEnabled(true)`, ...). The complete old-to-new table and a way to find the calls: item 18 of [docs/howtos/migration-v6-to-v7.md](docs/howtos/migration-v6-to-v7.md).
 
