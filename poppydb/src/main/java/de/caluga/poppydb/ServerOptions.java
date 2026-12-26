@@ -23,7 +23,7 @@ class ServerOptions {
     int memoryWarnPct = 75;
     int memoryRejectPct = 90;
     int maxBsonSizeBytes = 16 * 1024 * 1024;
-    boolean serverSideJavascript = true;
+    boolean serverSideJavascript = false;
     long javascriptTimeoutMs = 60_000L;
     long javascriptMaxEmitBytes = 256L * 1024 * 1024;
     String compressor = "none";

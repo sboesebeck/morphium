@@ -948,6 +948,11 @@ refused with code 2 `cannot nest $ under $in` like mongod. `{a: {b: {$where: 1}}
 `$where` in delete/update is reported in `writeErrors` with code 139; an unordered write
 continues with the next statement.
 
+**PoppyDB has it off by default:** a PoppyDB server answers `$where` with code 6108304 and
+mapReduce/`$function` with code 31264 until you start it with `--server-side-javascript true`
+(config key `server-side-javascript = true`, `PoppyDB.setServerSideJavascriptEnabled(true)`), on
+every node of a replica set. The embedded InMemoryDriver keeps it on.
+
 **Time limit and off switch:** each command has its own `javascript-timeout-ms` (default 60000,
 0 = no limit) and is bounded by its `maxTimeMS`; exceeding the script limit is code 11601,
 `maxTimeMS` code 50. `maxTimeMS` outside mongod's int32 range (`< 0` or `> 2147483647`) is
@@ -956,7 +961,7 @@ every 1024 characters, conversion and mapReduce loops per element) check the dea
 built-in that does not call back into JavaScript cannot be interrupted while it runs and may
 run arbitrarily long (`Array.prototype.indexOf.call({length: 1e15}, 1)`, a huge `BigInt`
 `toString`; measured 2075 ms); disable server-side JavaScript if you need a hard bound.
-`setServerSideJavascriptEnabled(false)` (PoppyDB `--no-server-side-javascript`) makes `$where`
+`setServerSideJavascriptEnabled(false)` (the default on PoppyDB) makes `$where`
 fail with code 6108304 and mapReduce/`$function` with code 31264. Missing GraalJS on the class
 path now fails with a coded error instead of false/null.
 
@@ -989,8 +994,8 @@ GraalJS is missing. The `$function` map form and `$accumulator` remain unsupport
 in-memory engine.
 
 **Do:** rewrite `$where` field references to `this.field`, catch `MorphiumDriverException`
-for script errors, read mapReduce results as BSON-compatible Java values, and disable
-server-side JavaScript on servers that do not need it (`--no-server-side-javascript`).
+for script errors, read mapReduce results as BSON-compatible Java values, and switch
+server-side JavaScript on for the PoppyDB servers whose clients need it (`--server-side-javascript true`).
 
 ## What does not change
 
@@ -1027,4 +1032,4 @@ server-side JavaScript on servers that do not need it (`--no-server-side-javascr
 16. Run the tests on the InMemoryDriver **and** on a real MongoDB; the first run will show the rejected writes and the queries that could not be sent, which were silent before.
 17. Search for `createTrustAllSslContext(`: replace it with a truststore, or move a trust-all context into your test sources (item 26).
 18. If you relied on the logging backend that came with Morphium, add any SLF4J 2 provider (e.g. `logback-classic`) to your application; an application without another Spring Boot starter also needs a logging backend (item 27).
-19. Search `$where` scripts for bare field names (use `this.field`), look for code that expects mapReduce JSON objects/strings or treats script errors as false, and consider `--no-server-side-javascript` on shared or production-like PoppyDB servers (item 28).
+19. Search `$where` scripts for bare field names (use `this.field`), look for code that expects mapReduce JSON objects/strings or treats script errors as false, and start PoppyDB with `--server-side-javascript true` if its clients need scripts (item 28).

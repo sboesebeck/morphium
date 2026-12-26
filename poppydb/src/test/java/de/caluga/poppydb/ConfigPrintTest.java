@@ -162,12 +162,12 @@ public class ConfigPrintTest {
     @Test
     void javascriptOptionsRenderAndRoundTrip() {
         String out = ConfigInspector.render(PoppyDBCLI.parse(new String[0], 0), null);
-        assertThat(out).contains("server-side-javascript=true");
+        assertThat(out).contains("server-side-javascript=false");
         assertThat(out).contains("javascript-timeout-ms=60000");
         ServerOptions off = PoppyDBCLI.parse(
-                new String[] {"--no-server-side-javascript", "--javascript-timeout-ms", "0"}, 0);
+                new String[] {"--server-side-javascript", "true", "--javascript-timeout-ms", "0"}, 0);
         String rendered = ConfigInspector.render(off, null);
-        assertThat(rendered).contains("server-side-javascript=false");
+        assertThat(rendered).contains("server-side-javascript=true");
         assertThat(rendered).contains("javascript-timeout-ms=0");
     }
 }

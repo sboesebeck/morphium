@@ -384,7 +384,8 @@ public class PoppyDBCLIParseTest {
     @Test
     void javascriptOptionsDefaultsAndParsing() {
         ServerOptions defaults = PoppyDBCLI.parse(new String[0], 0);
-        assertThat(defaults.serverSideJavascript).isTrue();
+        assertThat(defaults.serverSideJavascript).isFalse();
+        assertThat(PoppyDBCLI.parse(new String[] {"--server-side-javascript", "true"}, 0).serverSideJavascript).isTrue();
         assertThat(defaults.javascriptTimeoutMs).isEqualTo(60_000L);
         assertThat(defaults.sourceOf("server-side-javascript")).isEqualTo(ServerOptions.Source.DEFAULT);
 
@@ -398,7 +399,7 @@ public class PoppyDBCLIParseTest {
         assertThat(explicit.javascriptTimeoutMs).isZero();
         assertThat(explicit.sourceOf("javascript-timeout-ms")).isEqualTo(ServerOptions.Source.CLI);
 
-        assertThat(defaults.cmdLineOpts().toString()).contains("server-side-javascript=true")
+        assertThat(defaults.cmdLineOpts().toString()).contains("server-side-javascript=false")
             .contains("javascript-timeout-ms=60000")
             .contains("javascript-max-emit-bytes=268435456");
     }

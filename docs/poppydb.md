@@ -171,7 +171,7 @@ log-level = INFO
 memory-warn = 75
 memory-reject = 90
 max-bson-size = 16777216
-#server-side-javascript = true
+#server-side-javascript = false
 #javascript-timeout-ms = 60000
 #javascript-max-emit-bytes = 268435456
 #rs-name = rs0
@@ -243,7 +243,7 @@ case/separator-insensitive) — flags without one are CLI-only (there is nothing
 | `--memory-warn <percent>` | `memory-warn` | Log a warning when heap occupancy crosses this percentage (100 = off). See [Memory Watermark](#memory-watermark). | `75` |
 | `--memory-reject <percent>` | `memory-reject` | Reject document-creating writes above this heap percentage (100 = off). See [Memory Watermark](#memory-watermark). | `90` |
 | `--max-bson-size <bytes>` | `max-bson-size` | BSON document size limit, enforced like mongod (0 = off). See [BSON Size Limit](#bson-size-limit). | `16777216` (16MB) |
-| `--server-side-javascript <true\|false>` | `server-side-javascript` | Enable server-side JavaScript (`$where`, `$function`, `mapReduce`). `--no-server-side-javascript` switches it off. See [Server-side JavaScript](#server-side-javascript). | `true` |
+| `--server-side-javascript <true\|false>` | `server-side-javascript` | Enable server-side JavaScript (`$where`, `$function`, `mapReduce`). Off by default since 7.0; needed only when clients use these. See [Server-side JavaScript](#server-side-javascript). | `false` |
 | `--javascript-timeout-ms <n>` | `javascript-timeout-ms` | Per-command JavaScript time limit in milliseconds (0 = no limit). See [Server-side JavaScript](#server-side-javascript). | `60000` |
 | `--javascript-max-emit-bytes <n>` | `javascript-max-emit-bytes` | Total byte budget for all `emit()` data collected by one `mapReduce` run (0 = unlimited). Exceeding it fails with code 139. See [Server-side JavaScript](#server-side-javascript). | `268435456` (256 MB) |
 | `-c`, `--compressor <type>` | `compressor` | Compressor to use for the wire protocol. Can be `none`, `snappy`, `zstd`, or `zlib`. | `none` |
@@ -845,6 +845,13 @@ real MongoDB would.
 
 ### Server-side JavaScript
 
+**Off by default since 7.0.** PoppyDB does not run scripts of its clients unless you ask for it:
+`--server-side-javascript true`, `server-side-javascript = true` in the configuration file, or
+`PoppyDB.setServerSideJavascriptEnabled(true)`. While it is off, `$where` fails with code 6108304
+and `mapReduce`/`$function` with code 31264. The effective value is logged at start. The embedded
+InMemoryDriver keeps JavaScript on. In a replica set give every node the same setting, a new
+primary answers with its own. The rest of this section applies when it is switched on.
+
 `$where` filters, `mapReduce` and the Java-built `$function` run in one sandbox class
 (`de.caluga.morphium.driver.inmem.JsSandbox`), shared by the embedded InMemoryDriver and
 PoppyDB. Every command gets its own context from one lazy, shared polyglot engine; the
@@ -897,7 +904,7 @@ Exceeding maxTimeMS fails with code 50, the configured script limit with code 11
 built-in that does not call back into JavaScript cannot be interrupted while it runs and may
 run arbitrarily long: `Array.prototype.indexOf.call({length: 1e15}, 1)` blocks inside the
 built-in, and `BigInt` `toString` of a huge value was measured at 2075 ms. The limit is not a
-hard real-time bound; disable server-side JavaScript (`--no-server-side-javascript`) if you
+hard real-time bound; leave server-side JavaScript off if you
 need one. A context that was interrupted or ran out of memory is discarded.
 
 With server-side JavaScript switched off, `$where` fails with code 6108304 ("no
@@ -916,11 +923,8 @@ command gets a fresh context and never sees them.
 Memory is not bounded per script by GraalJS community (mongod has `jsHeapLimitMB`): the string
 length limit of 16,793,600 chars is set and a memory-exhaustion error is answered with code 139, but
 a script can still fill the heap; only the collected `emit()` data is additionally bounded by
-`--javascript-max-emit-bytes` (default 256 MB). Switch server-side JavaScript off if you do
-not need it:
-`--no-server-side-javascript` (or `--server-side-javascript false`, config key
-`server-side-javascript`, programmatic `PoppyDB.setServerSideJavascriptEnabled(false)` /
-`InMemoryDriver.setServerSideJavascriptEnabled(false)`). Cold start of the engine and first
+`--javascript-max-emit-bytes` (default 256 MB). Switch it on
+only where clients need it. Cold start of the engine and first
 context is about 420-490 ms and is not warmed up at server start.
 
 ### SSL/TLS Configuration

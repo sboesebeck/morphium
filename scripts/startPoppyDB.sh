@@ -155,7 +155,7 @@ if [ $NODES -eq 1 ]; then
   fi
   echo "Starting single node PoppyDB on port $BASEPORT"
   # --no-config: keep local test runs isolated from any private ~/.config/poppydb/config
-  java -Xmx8G -jar $TMPDIR/poppydb.jar --no-config -p $BASEPORT $SSL_ARGS >$TMPDIR/poppydb-1.log 2>&1 &
+  java -Xmx8G -jar $TMPDIR/poppydb.jar --no-config --server-side-javascript true -p $BASEPORT $SSL_ARGS >$TMPDIR/poppydb-1.log 2>&1 &
   pid=$!
   echo "$pid" >$TMPDIR/node-1.pid
   sleep 2
@@ -194,7 +194,7 @@ else
       else
         echo "Starting node $n PoppyDB on port $p, replicaset rstst, prios $prioList, nodes: $nodeList"
 
-        java -Xmx8G -jar $TMPDIR/poppydb.jar --no-config -p $p --rs-name tstrs --rs-seed "$nodeList" --rs-priorities "$prioList" $SSL_ARGS >$TMPDIR/poppydb-$n.log 2>&1 &
+        java -Xmx8G -jar $TMPDIR/poppydb.jar --no-config --server-side-javascript true -p $p --rs-name tstrs --rs-seed "$nodeList" --rs-priorities "$prioList" $SSL_ARGS >$TMPDIR/poppydb-$n.log 2>&1 &
         pid=$!
         echo "$pid" >$TMPDIR/node-$n.pid
         sleep 1

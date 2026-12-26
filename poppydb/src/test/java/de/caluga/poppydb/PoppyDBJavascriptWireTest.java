@@ -77,6 +77,7 @@ public class PoppyDBJavascriptWireTest {
     void infiniteWhereTimesOutAndSameConnectionRecovers() throws Exception {
         int port = freePort();
         server = new PoppyDB(port, "127.0.0.1", 100, 30);
+        server.setServerSideJavascriptEnabled(true);
         server.setJavascriptTimeoutMs(300);
         server.start();
         connect(port);
@@ -99,6 +100,7 @@ public class PoppyDBJavascriptWireTest {
     void scriptErrorsCarryTheirCodeForAllCommands() throws Exception {
         int port = freePort();
         server = new PoppyDB(port, "127.0.0.1", 100, 30);
+        server.setServerSideJavascriptEnabled(true);
         server.start();
         connect(port);
         seed();
@@ -142,6 +144,7 @@ public class PoppyDBJavascriptWireTest {
     void trailingSemicolonsAnswerWithinOneSecondOverWire() throws Exception {
         int port = freePort();
         server = new PoppyDB(port, "127.0.0.1", 100, 30);
+        server.setServerSideJavascriptEnabled(true);
         server.start();
         connect(port);
         seed();
@@ -159,6 +162,7 @@ public class PoppyDBJavascriptWireTest {
     void configuredEmitBudgetStopsLoopWithCodedErrorOverWire() throws Exception {
         int port = freePort();
         server = new PoppyDB(port, "127.0.0.1", 100, 30);
+        server.setServerSideJavascriptEnabled(true);
         server.setJavascriptMaxEmitBytes(4L * 1024 * 1024);
         server.start();
         connect(port);
@@ -178,10 +182,10 @@ public class PoppyDBJavascriptWireTest {
     }
 
     @Test
-    void offSwitchReturnsMongodDisabledCodes() throws Exception {
+    void javascriptIsOffByDefaultWithMongodDisabledCodes() throws Exception {
         int port = freePort();
         server = new PoppyDB(port, "127.0.0.1", 100, 30);
-        server.setServerSideJavascriptEnabled(false);
+        // no switch set: off is the default of a server
         server.start();
         connect(port);
         seed();
@@ -213,6 +217,7 @@ public class PoppyDBJavascriptWireTest {
     void escapedPayloadsLeaveConnectionHealthyAndThreadsBounded() throws Exception {
         int port = freePort();
         server = new PoppyDB(port, "127.0.0.1", 100, 30);
+        server.setServerSideJavascriptEnabled(true);
         server.setJavascriptTimeoutMs(100);
         server.start();
         connect(port);
@@ -258,6 +263,7 @@ public class PoppyDBJavascriptWireTest {
     void aggregateWhereIsRefusedWithCodeOverWire() throws Exception {
         int port = freePort();
         server = new PoppyDB(port, "127.0.0.1", 100, 30);
+        server.setServerSideJavascriptEnabled(true);
         server.start();
         connect(port);
         seed();
@@ -281,6 +287,7 @@ public class PoppyDBJavascriptWireTest {
     void maxTimeMSIsHonoredForAllScriptCommandsOverWire() throws Exception {
         int port = freePort();
         server = new PoppyDB(port, "127.0.0.1", 100, 30);
+        server.setServerSideJavascriptEnabled(true);
         server.start();
         connect(port);
         seed();
