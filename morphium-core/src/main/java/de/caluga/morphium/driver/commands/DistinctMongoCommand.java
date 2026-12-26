@@ -93,4 +93,15 @@ public class DistinctMongoCommand extends MongoCommand<DistinctMongoCommand> {
             return values;
         });
     }
+
+    private Integer maxTimeMS;
+
+    public Integer getMaxTimeMS() {
+        return maxTimeMS;
+    }
+
+    public DistinctMongoCommand setMaxTimeMS(Integer maxTimeMS) {
+        this.maxTimeMS = maxTimeMS;
+        return this;
+    }
 }

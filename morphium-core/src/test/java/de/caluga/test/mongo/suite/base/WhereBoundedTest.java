@@ -10,11 +10,13 @@ import de.caluga.morphium.driver.commands.CreateIndexesCommand;
 import de.caluga.morphium.driver.commands.DeleteMongoCommand;
 import de.caluga.morphium.driver.commands.DropMongoCommand;
 import de.caluga.morphium.driver.commands.FindCommand;
+import de.caluga.morphium.driver.commands.GenericCommand;
 import de.caluga.morphium.driver.commands.InsertMongoCommand;
 import de.caluga.morphium.driver.commands.UpdateMongoCommand;
 import de.caluga.morphium.IndexDescription;
 import de.caluga.morphium.driver.wire.MongoConnection;
 import org.junit.jupiter.api.Tag;
+import org.junit.jupiter.api.Timeout;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.MethodSource;
 
@@ -22,6 +24,7 @@ import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.List;
 import java.util.Map;
+import java.util.concurrent.TimeUnit;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
@@ -29,6 +32,7 @@ import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 @Tag("core")
+@Timeout(value = 120, unit = TimeUnit.SECONDS, threadMode = Timeout.ThreadMode.SEPARATE_THREAD)
 public class WhereBoundedTest extends MultiDriverTestBase {
     private static final String COLL = "where_bounded";
 
@@ -129,8 +133,13 @@ public class WhereBoundedTest extends MultiDriverTestBase {
                 MorphiumDriverException syn = assertThrows(MorphiumDriverException.class,
                         () -> new FindCommand(con).setDb(m.getDatabase()).setColl("where_empty")
                             .setFilter(Doc.of("$where", "this.a ===")).execute());
-                assertTrue(code(syn) == 139 || code(syn) == 6108306,
-                        "empty-collection syntax error code was " + code(syn));
+                if (m.getDriver() instanceof de.caluga.morphium.driver.inmem.InMemoryDriver) {
+                    assertEquals(139, code(syn), "inmem empty-collection syntax error");
+                } else {
+                    // mongod compiles script on the empty collection at command level (6108306)
+                    assertTrue(code(syn) == 139 || code(syn) == 6108306,
+                            "mongod empty-collection syntax error code was " + code(syn));
+                }
             } finally {
                 m.getDriver().releaseConnection(con);
             }
@@ -156,16 +165,11 @@ public class WhereBoundedTest extends MultiDriverTestBase {
     private void assertUpdateRefusedCode2(MongoConnection con, String db, String coll,
                                           Map<String, Object> query, Map<String, Object> update,
                                           List<Map<String, Object>> arrayFilters) throws Exception {
-        try {
-            Map<String, Object> res = new UpdateMongoCommand(con).setDb(db).setColl(coll)
+        MorphiumDriverException ex = assertThrows(MorphiumDriverException.class,
+                () -> new UpdateMongoCommand(con).setDb(db).setColl(coll)
                     .addUpdate(query, update, null, false, false, null, arrayFilters, null)
-                    .setRaiseOnWriteErrors(false).execute();
-            List<Map<String, Object>> errs = (List<Map<String, Object>>) res.get("writeErrors");
-            assertNotNull(errs, "expected a refusal, got " + res);
-            assertEquals(2, ((Number) errs.get(0).get("code")).intValue(), String.valueOf(res));
-        } catch (MorphiumDriverException e) {
-            assertEquals(2, code(e), e.getMessage());
-        }
+                    .execute());
+        assertEquals(2, code(ex), ex.getMessage());
     }
 
     @ParameterizedTest
@@ -259,4 +263,89 @@ public class WhereBoundedTest extends MultiDriverTestBase {
         }
     }
 
+
+    @ParameterizedTest
+    @MethodSource("getMorphiumInstances")
+    public void whereSyntaxFormsAndLiteralsParity(Morphium m) throws Exception {
+        try (m) {
+            seed(m);
+            for (String empty : List.of("function(){ return false };", "/*c*/ function(){ return false }",
+                    "// c\nfunction(){ return false }", "function f(){ return false }; f()")) {
+                assertEquals(List.of(), ids(find(m, Doc.of("$where", empty))), empty);
+            }
+            assertEquals(2, code(error(m, Doc.of("$where", ""))), "empty string");
+            for (String bad : List.of("   ", "true //", "doc.a == 1")) {
+                assertEquals(139, code(error(m, Doc.of("$where", bad))), bad);
+            }
+            assertEquals(List.of(), ids(find(m, Doc.of("a", Doc.of("b", Doc.of("$where", 1))))));
+            assertEquals(List.of(), ids(find(m, Doc.of("a", Doc.of("$eq", Doc.of("$where", 1))))));
+            assertEquals(List.of(1, 2, 3), ids(find(m, Doc.of("$where", "ObjectId() != null"))));
+        }
+    }
+
+    @ParameterizedTest
+    @MethodSource("getMorphiumInstances")
+    public void aggregationRefusesWhereInMatchLookupAndChangeStream(Morphium m) throws Exception {
+        try (m) {
+            seed(m);
+            assertEquals(2, code(aggError(m, List.of(Doc.of("$match", Doc.of("$where", "true"))))));
+            assertEquals(2, code(aggError(m, List.of(Doc.of("$lookup", Doc.of("from", COLL, "as", "joined",
+                    "pipeline", List.of(Doc.of("$match", Doc.of("$where", "true")))))))));
+            MongoConnection con = m.getDriver().getPrimaryConnection(null);
+            try {
+                GenericCommand g = new GenericCommand(con).setDb(m.getDatabase()).setCmdData(
+                        Doc.of("aggregate", COLL, "pipeline", List.of(Doc.of("$changeStream", Doc.of()),
+                                Doc.of("$match", Doc.of("$where", "true"))), "cursor", Doc.of()));
+                int msg = con.sendCommand(g);
+                Map<String, Object> answer;
+                try {
+                    answer = con.readSingleAnswer(msg);
+                } catch (MorphiumDriverException wireFailure) {
+                    assertEquals(2, code(wireFailure), wireFailure.getMessage());
+                    assertTrue(String.valueOf(wireFailure.getMessage()).contains("$where"));
+                    assertTrue(!String.valueOf(wireFailure.getMessage()).contains("InvocationTargetException"));
+                    return;
+                }
+                assertEquals(0.0, ((Number) answer.get("ok")).doubleValue(), String.valueOf(answer));
+                assertEquals(2, ((Number) answer.get("code")).intValue(), String.valueOf(answer));
+                assertTrue(String.valueOf(answer.get("errmsg")).contains("$where"), String.valueOf(answer));
+                assertTrue(!String.valueOf(answer.get("errmsg")).contains("InvocationTargetException"), String.valueOf(answer));
+            } finally {
+                m.getDriver().releaseConnection(con);
+            }
+        }
+    }
+
+    @ParameterizedTest
+    @MethodSource("getMorphiumInstances")
+    public void unorderedWritesContinueAfterFailingWhere(Morphium m) throws Exception {
+        try (m) {
+            seed(m);
+            MongoConnection con = m.getDriver().getPrimaryConnection(null);
+            try {
+                Map<String, Object> del = new DeleteMongoCommand(con).setDb(m.getDatabase()).setColl(COLL)
+                        .addDelete(Doc.of("q", Doc.of("$where", "throw new Error('boom')"), "limit", 1))
+                        .addDelete(Doc.of("q", Doc.of("_id", 2), "limit", 1))
+                        .setOrdered(false).setRaiseOnWriteErrors(false).execute();
+                List<Map<String, Object>> delErr = (List<Map<String, Object>>) del.get("writeErrors");
+                assertNotNull(delErr, String.valueOf(del));
+                assertEquals(0, ((Number) delErr.get(0).get("index")).intValue());
+                assertEquals(139, ((Number) delErr.get(0).get("code")).intValue());
+                assertEquals(List.of(1, 3), ids(find(m, Doc.of())));
+
+                Map<String, Object> upd = new UpdateMongoCommand(con).setDb(m.getDatabase()).setColl(COLL)
+                        .addUpdate(Doc.of("$where", "throw new Error('boom')"), Doc.of("$set", Doc.of("z", 1)), null, false, false, null, null, null)
+                        .addUpdate(Doc.of("_id", 1), Doc.of("$set", Doc.of("z", 2)), null, false, false, null, null, null)
+                        .setOrdered(false).setRaiseOnWriteErrors(false).execute();
+                List<Map<String, Object>> updErr = (List<Map<String, Object>>) upd.get("writeErrors");
+                assertNotNull(updErr, String.valueOf(upd));
+                assertEquals(0, ((Number) updErr.get(0).get("index")).intValue());
+                assertEquals(139, ((Number) updErr.get(0).get("code")).intValue());
+                List<Map<String, Object>> after = find(m, Doc.of("_id", 1));
+                assertEquals(2, ((Number) after.get(0).get("z")).intValue());
+            } finally {
+                m.getDriver().releaseConnection(con);
+            }
+        }
+    }
 }

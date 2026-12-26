@@ -6,9 +6,11 @@ import de.caluga.morphium.driver.commands.FindCommand;
 import de.caluga.morphium.driver.commands.InsertMongoCommand;
 import org.junit.jupiter.api.Tag;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.Timeout;
 
 import java.util.ArrayList;
 import java.util.List;
+import java.util.concurrent.TimeUnit;
 import java.util.Map;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -16,6 +18,7 @@ import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 @Tag("inmemory")
+@Timeout(value = 120, unit = TimeUnit.SECONDS, threadMode = Timeout.ThreadMode.SEPARATE_THREAD)
 public class WhereScopeTest {
 
     @Test
@@ -82,9 +85,8 @@ public class WhereScopeTest {
             MorphiumDriverException mr = assertThrows(MorphiumDriverException.class,
                     () -> drv.mapReduce("js_opts_db", "js_opts", "function(){emit(1,1);}", "function(k,v){return 1;}"));
             assertEquals(31264, code(mr));
-            MorphiumDriverException fn = assertThrows(MorphiumDriverException.class,
-                    () -> de.caluga.morphium.aggregation.Expr.function("function(){return 1;}", List.of()).evaluate(Doc.of()));
-            assertEquals(31264, code(fn));
+            // Expr.function evaluated outside any driver uses the documented defaults, not another driver's switch
+            assertEquals(1, de.caluga.morphium.aggregation.Expr.function("function(){return 1;}", List.of()).evaluate(Doc.of()));
 
             drv.setServerSideJavascriptEnabled(true);
             drv.setJavascriptTimeoutMs(300);

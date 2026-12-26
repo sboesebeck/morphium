@@ -302,4 +302,15 @@ public class AggregateMongoCommand extends ReadMongoCommand<AggregateMongoComman
         }
         return this;
     }
+
+    private Integer maxTimeMS;
+
+    public Integer getMaxTimeMS() {
+        return maxTimeMS;
+    }
+
+    public AggregateMongoCommand setMaxTimeMS(Integer maxTimeMS) {
+        this.maxTimeMS = maxTimeMS;
+        return this;
+    }
 }

@@ -8,17 +8,21 @@ import de.caluga.morphium.driver.commands.InsertMongoCommand;
 import de.caluga.morphium.driver.commands.MapReduceCommand;
 import de.caluga.morphium.driver.wire.MongoConnection;
 import org.junit.jupiter.api.Tag;
+import org.junit.jupiter.api.Timeout;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.MethodSource;
 
 import java.util.List;
 import java.util.Map;
+import java.util.concurrent.TimeUnit;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 @Tag("core")
+@Timeout(value = 120, unit = TimeUnit.SECONDS, threadMode = Timeout.ThreadMode.SEPARATE_THREAD)
 public class MapReduceSandboxTest extends MultiDriverTestBase {
     private static final String COLL = "mr_sandbox";
 
@@ -69,6 +73,34 @@ public class MapReduceSandboxTest extends MultiDriverTestBase {
                             .setOutConfig(Doc.of("inline", 1)).execute());
                 assertEquals(139, code(err), err.getMessage());
                 assertTrue(err.getMessage().contains("boom"), err.getMessage());
+            } finally {
+                m.getDriver().releaseConnection(con);
+            }
+        }
+    }
+
+
+    @ParameterizedTest
+    @MethodSource("getMorphiumInstances")
+    public void emittedProtoFieldStaysData(Morphium m) throws Exception {
+        try (m) {
+            String coll = "mr_proto";
+            MongoConnection con = m.getDriver().getPrimaryConnection(null);
+            try {
+                try {
+                    new DropMongoCommand(con).setDb(m.getDatabase()).setColl(coll).execute();
+                } catch (Exception ignored) {
+                }
+                new InsertMongoCommand(con).setDb(m.getDatabase()).setColl(coll).setDocuments(List.of(
+                        Doc.of("_id", 1, "__proto__", Doc.of("p", 1), "k", 2))).execute();
+                List<Map<String, Object>> res = new MapReduceCommand(con).setDb(m.getDatabase()).setColl(coll)
+                        .setMap("function(){ emit(this.k, this); }")
+                        .setReduce("function(k, vals){ return vals[0]; }")
+                        .setOutConfig(Doc.of("inline", 1)).execute();
+                assertEquals(1, res.size());
+                Map<?, ?> value = (Map<?, ?>) res.get(0).get("value");
+                assertNotNull(value.get("__proto__"), "emitted object must keep __proto__ as data: " + value);
+                assertEquals(1, ((Number) ((Map<?, ?>) value.get("__proto__")).get("p")).intValue());
             } finally {
                 m.getDriver().releaseConnection(con);
             }

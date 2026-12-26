@@ -8,6 +8,7 @@ import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Tag;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.Timeout;
 
 import java.math.BigDecimal;
 import java.util.ArrayList;
@@ -15,6 +16,7 @@ import java.util.Arrays;
 import java.util.Date;
 import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.concurrent.TimeUnit;
 import java.util.Map;
 import java.util.regex.Pattern;
 
@@ -26,6 +28,7 @@ import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 @Tag("inmemory")
+@Timeout(value = 120, unit = TimeUnit.SECONDS, threadMode = Timeout.ThreadMode.SEPARATE_THREAD)
 public class JsSandboxTest {
 
     @BeforeEach
@@ -112,7 +115,7 @@ public class JsSandboxTest {
     @Test
     public void contextCreatedOncePerScopeAndNotReusedAcrossScopes() {
         JsSandbox.resetContextCount();
-        try (JsSandbox.Scope s = JsSandbox.openScope(0)) {
+        try (JsCommandScope s = JsSandbox.openScope(0)) {
             for (int i = 0; i < 1000; i++) {
                 assertTrue(JsSandbox.evalWhere("this.a >= 0", Doc.of("a", i)));
             }
@@ -120,7 +123,7 @@ public class JsSandboxTest {
             assertTrue(JsSandbox.evalWhere("function(){ globalThis.leak = 1; return true; }", Doc.of()));
         }
         assertEquals(1, JsSandbox.contextCount());
-        try (JsSandbox.Scope s = JsSandbox.openScope(0)) {
+        try (JsCommandScope s = JsSandbox.openScope(0)) {
             assertEquals("undefined", JsSandbox.evaluateFunction("function(){ return typeof globalThis.leak; }", List.of()));
             assertEquals(2, JsSandbox.contextCount());
         }
@@ -147,7 +150,7 @@ public class JsSandboxTest {
         JsSandbox.setTimeoutMs(0);
         long start = System.nanoTime();
         MorphiumDriverException ex = assertThrows(MorphiumDriverException.class, () -> {
-            try (JsSandbox.Scope s = JsSandbox.openScope(200)) {
+            try (JsCommandScope s = JsSandbox.openScope(200)) {
                 JsSandbox.evalWhere("while(true){}", Doc.of());
             }
         });

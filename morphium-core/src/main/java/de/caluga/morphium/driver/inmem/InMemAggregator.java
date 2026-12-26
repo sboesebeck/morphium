@@ -2655,7 +2655,13 @@ public class InMemAggregator<T, R> implements Aggregator<T, R> {
     }
 
     private List<Map<String, Object>> doAggregation() {
-        try (JsSandbox.Scope __jsScope = JsSandbox.openScope(0)) {
+        boolean enabled = true;
+        long timeoutMs = JsCommandScope.DEFAULT_TIMEOUT_MS;
+        if (getMorphium() != null && getMorphium().getDriver() instanceof InMemoryDriver drv) {
+            enabled = drv.isServerSideJavascriptEnabled();
+            timeoutMs = drv.getJavascriptTimeoutMs();
+        }
+        try (JsCommandScope __jsScope = JsCommandScope.open(0, enabled, timeoutMs)) {
             return doAggregationInternal();
         }
     }

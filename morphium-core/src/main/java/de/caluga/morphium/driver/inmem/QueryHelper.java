@@ -182,9 +182,9 @@ public class QueryHelper {
                     rejectWhereInContext(fieldMap.get("$elemMatch"),
                             "$where can only be applied to the top-level document");
                 }
-                rejectWhereInContext(fieldMap, "$where cannot be applied to a field");
-            } else if (value instanceof List<?> list) {
-                rejectWhereInContext(list, "$where cannot be applied to a field");
+                if (fieldMap.containsKey("$not")) {
+                    rejectWhereInContext(fieldMap.get("$not"), "$where cannot be applied to a field");
+                }
             }
         }
     }

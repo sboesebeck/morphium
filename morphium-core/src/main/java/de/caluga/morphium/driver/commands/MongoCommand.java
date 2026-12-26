@@ -225,6 +225,10 @@ public abstract class MongoCommand<T extends MongoCommand> {
 
                 if (v == null) continue;
 
+                if ("maxTimeMS".equals(n) && v instanceof Number num) {
+                    v = num.intValue();
+                }
+
                 Class targetType = f.getType();
 
                 if (targetType.isEnum()) {

@@ -5246,6 +5246,7 @@ public class InMemoryDriver implements MorphiumDriver, MongoConnection {
             log.debug("First update element type: {}", cmd.getUpdates().get(0).getClass());
         }
         int ret = commandNumber.incrementAndGet();
+        try (JsCommandScope __jsScope = JsCommandScope.open(cmd.getMaxTimeMS() == null ? 0 : cmd.getMaxTimeMS(), serverSideJavascriptEnabled, javascriptTimeoutMs)) {
 
         if (cmd.getUpdates() != null) {
             for (var statement : cmd.getUpdates()) {
@@ -5375,6 +5376,7 @@ public class InMemoryDriver implements MorphiumDriver, MongoConnection {
         Map<String, Object> preparedResult = prepareResult(stats);
         addResult(ret, preparedResult);
         return ret;
+        }
     }
 
     public int runCommand(WatchCommand cmd) throws MorphiumDriverException {
@@ -5610,6 +5612,7 @@ public class InMemoryDriver implements MorphiumDriver, MongoConnection {
         log.info("MapReduce command received: db={}, collection={}, map={}, reduce={}",
                  cmd.getDb(), cmd.getColl(), cmd.getMap(), cmd.getReduce());
         int ret = commandNumber.incrementAndGet();
+        try (JsCommandScope __jsScope = JsCommandScope.open(cmd.getMaxTimeMS() == null ? 0 : cmd.getMaxTimeMS(), serverSideJavascriptEnabled, javascriptTimeoutMs)) {
 
         try {
             List<Map<String, Object>> results = mapReduceInternal(
@@ -5645,6 +5648,7 @@ public class InMemoryDriver implements MorphiumDriver, MongoConnection {
         }
 
         return ret;
+        }
     }
 
     public int runCommand(ListIndexesCommand cmd) {
@@ -5889,7 +5893,7 @@ public class InMemoryDriver implements MorphiumDriver, MongoConnection {
         // MOR-139: a filter the wire encoder refuses is not a filter that matches nothing
         requireEncodableCommand(cmd.getFilter(), cmd.getSort(), cmd.getProjection());
         List<Map<String, Object>> result;
-        try (JsSandbox.Scope __jsScope = JsSandbox.openScope(cmd.getMaxTimeMS() == null ? 0 : cmd.getMaxTimeMS())) {
+        try (JsCommandScope __jsScope = JsCommandScope.open(cmd.getMaxTimeMS() == null ? 0 : cmd.getMaxTimeMS(), serverSideJavascriptEnabled, javascriptTimeoutMs)) {
             result = runFind(cmd);
         }
 
@@ -6078,7 +6082,7 @@ public class InMemoryDriver implements MorphiumDriver, MongoConnection {
         int ret = commandNumber.incrementAndGet();
         requireEncodableCommand(cmd.getQuery(), cmd.getUpdate(), cmd.getSort(), cmd.getArrayFilters());
 
-        try (JsSandbox.Scope __jsScope = JsSandbox.openScope(cmd.getMaxTimeMS() == null ? 0 : cmd.getMaxTimeMS())) {
+        try (JsCommandScope __jsScope = JsCommandScope.open(cmd.getMaxTimeMS() == null ? 0 : cmd.getMaxTimeMS(), serverSideJavascriptEnabled, javascriptTimeoutMs)) {
         if (cmd.isRemove()) {
             // MOR-196: the query is matched under the collation of the command
             var list = find(cmd.getDb(), cmd.getColl(), cmd.getQuery(), cmd.getSort(), null, cmd.getCollation(), 0, 1);
@@ -6288,11 +6292,13 @@ public class InMemoryDriver implements MorphiumDriver, MongoConnection {
         // log.info(cmd.getCommandName() + " - incoming (" +
         // cmd.getClass().getSimpleName() + ")");
         int ret = commandNumber.incrementAndGet();
+        try (JsCommandScope __jsScope = JsCommandScope.open(cmd.getMaxTimeMS() == null ? 0 : cmd.getMaxTimeMS(), serverSideJavascriptEnabled, javascriptTimeoutMs)) {
         requireEncodableCommand(cmd.getQuery());
         var distinctResult = distinct(cmd.getDb(), cmd.getColl(), cmd.getKey(), cmd.getQuery(), cmd.getCollation());
         var m = prepareResult();
         m.put("values", distinctResult);
         addResult(ret, m);
+        }
         return ret;
     }
 
@@ -6301,6 +6307,7 @@ public class InMemoryDriver implements MorphiumDriver, MongoConnection {
         // log.info(cmd.getCommandName() + " - incoming (" +
         // cmd.getClass().getSimpleName() + ")");
         int ret = commandNumber.incrementAndGet();
+        try (JsCommandScope __jsScope = JsCommandScope.open(cmd.getMaxTimeMS() == null ? 0 : cmd.getMaxTimeMS(), serverSideJavascriptEnabled, javascriptTimeoutMs)) {
 
         // MOR-139: the wire driver encodes the whole command before it sends it, so one statement that cannot be encoded means that no statement is executed
         if (cmd.getDeletes() != null) {
@@ -6323,7 +6330,7 @@ public class InMemoryDriver implements MorphiumDriver, MongoConnection {
             if (del.get("collation") instanceof Map) {
                 collation = (Map<String, Object>) del.get("collation");
             }
-            Map<String, Object> deleteStats;
+            Map<String, Object> deleteStats = null;
 
             try {
                 deleteStats = delete (cmd.getDb(), cmd.getColl(), (Map) del.get("q"), null, multi,
@@ -6331,15 +6338,20 @@ public class InMemoryDriver implements MorphiumDriver, MongoConnection {
             } catch (IllegalArgumentException e) {
                 // a statement that mongod refuses at parse time (an unknown operator, ...) is reported in the reply as BadValue, and an ordered delete stops there
                 writeErrors.add(Doc.of("index", index, "code", 2, "errmsg", String.valueOf(e.getMessage())));
-                break;
+                if (cmd.isOrdered() == null || cmd.isOrdered()) {
+                    break;
+                }
             } catch (MorphiumDriverException e) {
                 if (e.getMongoCode() instanceof Number n && n.intValue() == 139) {
                     writeErrors.add(Doc.of("index", index, "code", 139, "errmsg", String.valueOf(e.getMessage())));
-                    break;
+                    if (cmd.isOrdered() == null || cmd.isOrdered()) {
+                        break;
+                    }
+                } else {
+                    throw e;
                 }
-                throw e;
             }
-            if (deleteStats.get("n") instanceof Number n) {
+            if (deleteStats != null && deleteStats.get("n") instanceof Number n) {
                 totalDeleted += n.intValue();
             }
 
@@ -6356,6 +6368,7 @@ public class InMemoryDriver implements MorphiumDriver, MongoConnection {
 
         addResult(ret, result);
         return ret;
+        }
     }
 
     /**
@@ -6534,12 +6547,14 @@ public class InMemoryDriver implements MorphiumDriver, MongoConnection {
         // log.info(cmd.getCommandName() + " - incoming (" +
         // cmd.getClass().getSimpleName() + ")");
         int ret = commandNumber.incrementAndGet();
+        try (JsCommandScope __jsScope = JsCommandScope.open(cmd.getMaxTimeMS() == null ? 0 : cmd.getMaxTimeMS(), serverSideJavascriptEnabled, javascriptTimeoutMs)) {
         requireEncodableCommand(cmd.getQuery());
         var m = prepareResult();
         var cnt = find(cmd.getDb(), cmd.getColl(), cmd.getQuery(), null, null, cmd.getCollation(), 0, 0, false).size();
         m.put("n", cnt);
         m.put("count", cnt);
         addResult(ret, m);
+        }
         return ret;
     }
 
@@ -6807,6 +6822,7 @@ public class InMemoryDriver implements MorphiumDriver, MongoConnection {
 
     private int runCommand(AggregateMongoCommand cmd) {
         int ret = commandNumber.incrementAndGet();
+        try (JsCommandScope __jsScope = JsCommandScope.open(cmd.getMaxTimeMS() == null ? 0 : cmd.getMaxTimeMS(), serverSideJavascriptEnabled, javascriptTimeoutMs)) {
 
         // Keep compatibility with older tooling probing for atlascli in admin
         if ("admin".equals(cmd.getDb()) && "atlascli".equals(cmd.getColl())) {
@@ -6865,14 +6881,21 @@ public class InMemoryDriver implements MorphiumDriver, MongoConnection {
             // 40324 unrecognized pipeline stage, 15952 unknown group operator) instead of an
             // empty cursor - callers (including PoppyDB clients over the wire) must be able to
             // tell an aggregate() that failed apart from one that legitimately found no data.
-            Doc errDoc = Doc.of("ok", 0.0, "errmsg", "aggregate failed: " + e.getMessage());
+            Throwable cause = e;
+            while (cause != null && !(cause instanceof MorphiumDriverException)
+                    && (cause instanceof java.lang.reflect.InvocationTargetException || cause.getCause() != null)) {
+                cause = cause.getCause();
+            }
+            Throwable display = cause instanceof MorphiumDriverException ? cause : e;
+            Doc errDoc = Doc.of("ok", 0.0, "errmsg", "aggregate failed: " + display.getMessage());
 
-            if (e instanceof MorphiumDriverException mde && mde.getMongoCode() != null) {
+            if (display instanceof MorphiumDriverException mde && mde.getMongoCode() != null) {
                 errDoc.put("code", mde.getMongoCode());
             }
 
             addResult(ret, prepareResult(errDoc));
             return ret;
+        }
         }
     }
 
@@ -7140,12 +7163,11 @@ public class InMemoryDriver implements MorphiumDriver, MongoConnection {
     // margin (BSONObjMaxInternalSize) - see documentTooLarge
     private volatile int maxBsonObjectSize = 16 * 1024 * 1024;
     private volatile boolean serverSideJavascriptEnabled = true;
-    private volatile long javascriptTimeoutMs = JsSandbox.DEFAULT_TIMEOUT_MS;
+    private volatile long javascriptTimeoutMs = JsCommandScope.DEFAULT_TIMEOUT_MS;
 
     /** Enables or disables server-side JavaScript ($where, $function, mapReduce). Default true. */
     public void setServerSideJavascriptEnabled(boolean enabled) {
         this.serverSideJavascriptEnabled = enabled;
-        JsSandbox.setEnabled(enabled);
     }
 
     public boolean isServerSideJavascriptEnabled() {
@@ -7158,7 +7180,6 @@ public class InMemoryDriver implements MorphiumDriver, MongoConnection {
             throw new IllegalArgumentException("javascript-timeout-ms must be >= 0");
         }
         this.javascriptTimeoutMs = timeoutMs;
-        JsSandbox.setTimeoutMs(timeoutMs);
     }
 
     public long getJavascriptTimeoutMs() {
@@ -8439,7 +8460,7 @@ public class InMemoryDriver implements MorphiumDriver, MongoConnection {
     private List<Map<String, Object>> find(String db, String collection, Map<String, Object> query,
                                            Map<String, Object> sort, Map<String, Object> projection, Map<String, Object> collation, int skip,
                                            int limit, boolean internal) throws MorphiumDriverException {
-        JsSandbox.Scope __jsScope = JsSandbox.openScope(0);
+        JsCommandScope __jsScope = JsCommandScope.open(0, serverSideJavascriptEnabled, javascriptTimeoutMs);
         // Only acquire read lock if not called internally (internal calls already hold
         // write lock)
         java.util.concurrent.locks.ReadWriteLock lock = internal ? null : getCollectionLock(db, collection);
@@ -9748,7 +9769,7 @@ public class InMemoryDriver implements MorphiumDriver, MongoConnection {
 
     private long countInternal(String db, String collection, Map<String, Object> query, Map<String, Object> collation, ReadPreference rp)
     throws MorphiumDriverException {
-        JsSandbox.Scope __jsScope = JsSandbox.openScope(0);
+        JsCommandScope __jsScope = JsCommandScope.open(0, serverSideJavascriptEnabled, javascriptTimeoutMs);
         // Acquire read lock for thread-safe iteration
         java.util.concurrent.locks.ReadWriteLock lock = getCollectionLock(db, collection);
         lock.readLock().lock();
@@ -10360,7 +10381,7 @@ public class InMemoryDriver implements MorphiumDriver, MongoConnection {
                                       Map<String, Object> op, boolean multiple, boolean upsert,
                                       Map<String, Object> collation, Map<String, Object> wc,
                                       List<Map<String, Object>> arrayFilters) throws MorphiumDriverException {
-        JsSandbox.Scope __jsScope = JsSandbox.openScope(0);
+        JsCommandScope __jsScope = JsCommandScope.open(0, serverSideJavascriptEnabled, javascriptTimeoutMs);
         // Acquire write lock for this collection to block all reads and other writes
         java.util.concurrent.locks.ReadWriteLock lock = getCollectionLock(db, collection);
         lock.writeLock().lock();
@@ -14299,7 +14320,7 @@ public class InMemoryDriver implements MorphiumDriver, MongoConnection {
     public Map<String, Object> delete (String db, String collection, Map<String, Object> query, Map<String, Object> sort,
                                        boolean multiple, Map<String, Object> collation, WriteConcern wc)
     throws MorphiumDriverException {
-        JsSandbox.Scope __jsScope = JsSandbox.openScope(0);
+        JsCommandScope __jsScope = JsCommandScope.open(0, serverSideJavascriptEnabled, javascriptTimeoutMs);
         // Acquire write lock for this collection to block all reads and other writes
         java.util.concurrent.locks.ReadWriteLock lock = getCollectionLock(db, collection);
         lock.writeLock().lock();
@@ -14920,7 +14941,7 @@ public class InMemoryDriver implements MorphiumDriver, MongoConnection {
             Map<String, Object> update, Map<String, Object> sort, Map<String, Object> collation,
             boolean upsert, boolean newFlag, List<Map<String, Object>> arrayFilters)
     throws MorphiumDriverException {
-        JsSandbox.Scope __jsScope = JsSandbox.openScope(0);
+        JsCommandScope __jsScope = JsCommandScope.open(0, serverSideJavascriptEnabled, javascriptTimeoutMs);
         // NOTE: In MongoDB, findAndModify is atomic. We implement this by holding the
         // write lock for both find and update.
         java.util.concurrent.locks.ReadWriteLock lock = getCollectionLock(db, col);
@@ -15014,7 +15035,7 @@ public class InMemoryDriver implements MorphiumDriver, MongoConnection {
     public Map<String, Object> findAndOneAndReplace(String db, String col, Map<String, Object> query,
             Map<String, Object> replacement, Map<String, Object> sort,
             Map<String, Object> collation) throws MorphiumDriverException {
-        JsSandbox.Scope __jsScope = JsSandbox.openScope(0);
+        JsCommandScope __jsScope = JsCommandScope.open(0, serverSideJavascriptEnabled, javascriptTimeoutMs);
         // NOTE: In MongoDB, findAndModify is atomic. We implement this by holding the
         // write lock for both find and store.
         java.util.concurrent.locks.ReadWriteLock lock = getCollectionLock(db, col);
@@ -15497,61 +15518,11 @@ public class InMemoryDriver implements MorphiumDriver, MongoConnection {
     private List<Map<String, Object>> mapReduceInternal(String db, String collection, String mapFunction,
             String reduceFunction,
             Object query, Object sort, Map<String, Object> collation, String finalizeFunction) throws MorphiumDriverException {
-        try (JsSandbox.Scope __js = JsSandbox.openScope(0)) {
-            __js.setOperator("mapReduce");
-            __js.requireEnabled();
+        try (JsCommandScope __js = JsCommandScope.open(0, serverSideJavascriptEnabled, javascriptTimeoutMs)) {
             Map<String, Object> queryMap = query instanceof Map ? (Map<String, Object>) query : null;
             Map<String, Object> sortMap = sort instanceof Map ? (Map<String, Object>) sort : null;
             List<Map<String, Object>> documents = find(db, collection, queryMap, sortMap, null, collation, 0, 0, false);
-
-            // MapReduce globals: emit() collects documents as JS values; ObjectId() keeps its shim.
-            __js.readGlobalArray("var __mrEmitResults = [];"
-                    + "function emit(key, value) { __mrEmitResults.push({ _id: key, value: value }); }"
-                    + "function ObjectId() { var hex = '0123456789abcdef'; var id = '';"
-                    + " for (var i = 0; i < 24; i++) { id += hex.charAt(Math.floor(Math.random() * 16)); }"
-                    + " return id; }");
-            org.graalvm.polyglot.Value mapFn = __js.compileFunction(mapFunction);
-            for (Map<String, Object> doc : documents) {
-                __js.callWithThis(mapFn, __js.toJs(doc, false));
-            }
-            Object emittedRaw = __js.fromJsValue(__js.readGlobalArray("__mrEmitResults"));
-            List<Object> emitted = emittedRaw instanceof List<?> l ? (List<Object>) l : List.of();
-
-            Map<Object, List<Object>> grouped = new LinkedHashMap<>();
-            Map<Object, Object> keyByGroup = new LinkedHashMap<>();
-            for (Object item : emitted) {
-                Map<String, Object> em = (Map<String, Object>) item;
-                Object key = em.get("_id");
-                Object groupKey = QueryHelper.contentKey(key);
-                grouped.computeIfAbsent(groupKey, k -> new ArrayList<>()).add(em.get("value"));
-                keyByGroup.putIfAbsent(groupKey, key);
-            }
-
-            boolean hasReduce = reduceFunction != null && !reduceFunction.trim().isEmpty();
-            boolean hasFinalize = finalizeFunction != null && !finalizeFunction.trim().isEmpty();
-            org.graalvm.polyglot.Value reduceFn = hasReduce ? __js.compileFunction(reduceFunction) : null;
-            org.graalvm.polyglot.Value finalizeFn = hasFinalize ? __js.compileFunction(finalizeFunction) : null;
-
-            List<Map<String, Object>> finalResults = new ArrayList<>();
-            for (Map.Entry<Object, List<Object>> entry : grouped.entrySet()) {
-                Object key = keyByGroup.get(entry.getKey());
-                List<Object> values = entry.getValue();
-                org.graalvm.polyglot.Value reduced;
-                if (!hasReduce) {
-                    Object raw = values.size() == 1 ? values.get(0) : values;
-                    reduced = (org.graalvm.polyglot.Value) __js.toJs(raw, false);
-                } else {
-                    reduced = __js.call(reduceFn, __js.toJs(key, false), __js.toJs(values, false));
-                }
-                if (hasFinalize) {
-                    reduced = __js.call(finalizeFn, __js.toJs(key, false), reduced);
-                }
-                Map<String, Object> result = new LinkedHashMap<>();
-                result.put("_id", key);
-                result.put("value", __js.fromJsValue(reduced));
-                finalResults.add(result);
-            }
-            return finalResults;
+            return __js.mapReduce(mapFunction, reduceFunction, finalizeFunction, documents);
         }
     }
 

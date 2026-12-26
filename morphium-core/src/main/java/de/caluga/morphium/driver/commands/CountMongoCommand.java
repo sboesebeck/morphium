@@ -164,4 +164,15 @@ public class CountMongoCommand extends MongoCommand<CountMongoCommand> implement
 
         return super.executeAsync();
     }
+
+    private Integer maxTimeMS;
+
+    public Integer getMaxTimeMS() {
+        return maxTimeMS;
+    }
+
+    public CountMongoCommand setMaxTimeMS(Integer maxTimeMS) {
+        this.maxTimeMS = maxTimeMS;
+        return this;
+    }
 }
