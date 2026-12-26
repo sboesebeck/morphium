@@ -691,6 +691,30 @@ public class SecurityTests {
 }
 ```
 
+## Server-Side JavaScript (InMemoryDriver / PoppyDB)
+
+The in-memory driver and PoppyDB evaluate client-supplied JavaScript (`$where`, `mapReduce`,
+the Java-built `$function`) in one sandboxed polyglot context per command: no host class
+access, no file or network IO, no threads/processes, no environment access, no other
+languages, and `load`, `print` and `console` are absent. Arguments, documents and emitted
+values cross as copied data values, never as source text, so document content cannot turn
+into code. Errors carry mongod codes (139 for script failures, 2 for refused `$where`
+positions, 50/11601 for time limits, 6108304/31264 when JavaScript is disabled).
+
+Each command has a JavaScript time limit (default 60000 ms, `--javascript-timeout-ms`, 0 = no
+limit; also bounded by a command's `maxTimeMS`). The limit is enforced by an ExecutionListener
+plus a retrying context interrupt, so a busy loop ends; a single long builtin can still
+overrun its interrupt briefly. GraalJS community has no memory limit, so a script can still
+allocate the heap until the JVM or the 16M-character string limit stops it; memory exhaustion
+fails the command with code 139.
+
+PoppyDB executes commands on its Netty event loop, so a script can stall other clients on the
+same worker until its deadline. If you do not need server-side JavaScript, disable it:
+`--no-server-side-javascript` (config key `server-side-javascript=false`,
+`PoppyDB.setServerSideJavascriptEnabled(false)`); the embedded driver has the same switch.
+Do not expose an unauthenticated PoppyDB to untrusted networks, and prefer disabling
+server-side JavaScript on shared or production-like servers.
+
 ## Security Incident Response
 
 ### Incident Response Plan

@@ -171,6 +171,8 @@ log-level = INFO
 memory-warn = 75
 memory-reject = 90
 max-bson-size = 16777216
+#server-side-javascript = true
+#javascript-timeout-ms = 60000
 #rs-name = rs0
 #rs-seed = node1:17017,node2:17017,node3:17017
 #rs-priorities = 100,50,50
@@ -240,6 +242,8 @@ case/separator-insensitive) — flags without one are CLI-only (there is nothing
 | `--memory-warn <percent>` | `memory-warn` | Log a warning when heap occupancy crosses this percentage (100 = off). See [Memory Watermark](#memory-watermark). | `75` |
 | `--memory-reject <percent>` | `memory-reject` | Reject document-creating writes above this heap percentage (100 = off). See [Memory Watermark](#memory-watermark). | `90` |
 | `--max-bson-size <bytes>` | `max-bson-size` | BSON document size limit, enforced like mongod (0 = off). See [BSON Size Limit](#bson-size-limit). | `16777216` (16MB) |
+| `--server-side-javascript <true\|false>` | `server-side-javascript` | Enable server-side JavaScript (`$where`, `$function`, `mapReduce`). `--no-server-side-javascript` switches it off. See [Server-side JavaScript](#server-side-javascript). | `true` |
+| `--javascript-timeout-ms <n>` | `javascript-timeout-ms` | Per-command JavaScript time limit in milliseconds (0 = no limit). See [Server-side JavaScript](#server-side-javascript). | `60000` |
 | `-c`, `--compressor <type>` | `compressor` | Compressor to use for the wire protocol. Can be `none`, `snappy`, `zstd`, or `zlib`. | `none` |
 | `--rs-name <name>` | `rs-name` | Name of the replica set. | |
 | `--rs-seed <hosts>` | `rs-seed` | Comma-separated list of hosts to seed the replica set. The first host in the list will have the highest priority. | |
@@ -836,6 +840,52 @@ advertises a permissive 128MB), programmatic via `poppyDb.setMaxBsonObjectSize(b
 `InMemoryDriver.setMaxBsonObjectSize(bytes)` for embedded use. The embedded InMemoryDriver
 enforces the same 16MB default, so tests against it catch oversized documents before a
 real MongoDB would.
+
+### Server-side JavaScript
+
+`$where` filters, `mapReduce` and the Java-built `$function` run in one sandbox class
+(`de.caluga.morphium.driver.inmem.JsSandbox`), shared by the embedded InMemoryDriver and
+PoppyDB. Every command gets its own context from one lazy, shared polyglot engine; the
+context is closed when the command ends and is never reused across commands. The script has
+no host access: no Java classes, no file or network IO, no threads or processes, no
+environment, no other languages, and `load`, `print` and `console` are absent. Documents,
+keys, values and `$function` arguments are copied into JavaScript values structurally and
+never pasted into source text, so document data cannot become code. Results are converted
+back to BSON-compatible Java values; months, dates, ObjectId/MorphiumId and patterns are
+supported, and unsupported values are refused (or, for a document field, passed as an opaque
+placeholder so a `$where` over such a document still works).
+
+`$where` follows mongod: `this` and `obj` are the copied document, top-level fields are not
+globals, function text, expression text, statements and `return` text are accepted, and a
+truthy non-boolean result counts as true. A script error, syntax error or unknown name fails
+with code 139 (the empty-collection compile syntax error is also 139 here; mongod answers
+6108306 there). `$where` is allowed at the top level of a filter and inside `$and`/`$or`/`$nor`;
+under a field, inside `$elemMatch`/`$not`, in aggregation `$match`/`$lookup`, validators,
+partial index filters, `$pull`, `arrayFilters` and `$elemMatch` projections it is refused with
+code 2. A failing `$where` in delete/update is reported in `writeErrors` with code 139.
+
+The time limit is one setting for all server-side JavaScript, applied per command scope:
+default 60000 ms (like mongod's `internalQueryJavaScriptFnTimeoutMillis`), 0 = no limit.
+A busy loop, recursive script and long builtin are stopped by an execution listener plus a
+watchdog that retries `Context.interrupt`; a command with `maxTimeMS` gets the smaller of the
+two limits. Exceeding maxTimeMS fails with code 50, the configured script limit with code
+11601. The bound is not hard: a single long built-in can overrun its interrupt (for example
+a huge BigInt exponentiation). A context that was interrupted or ran out of memory is
+discarded.
+
+With server-side JavaScript switched off, `$where` fails with code 6108304 ("no
+globalScriptEngine in $where parsing") and `mapReduce`/`$function` with code 31264 ("Cannot run
+server-side javascript without the javascript engine enabled"), matching mongod started with
+`--noscripting`. Without GraalJS on the class path the same coded 31264 error says the
+dependency is missing instead of silently answering false/null.
+
+Memory is not bounded per script by GraalJS community (mongod has `jsHeapLimitMB`): the string
+length limit of 16M chars is set and a memory-exhaustion error is answered with code 139, but
+a script can still fill the heap. Switch server-side JavaScript off if you do not need it:
+`--no-server-side-javascript` (or `--server-side-javascript false`, config key
+`server-side-javascript`, programmatic `PoppyDB.setServerSideJavascriptEnabled(false)` /
+`InMemoryDriver.setServerSideJavascriptEnabled(false)`). Cold start of the engine and first
+context is about 420-490 ms and is not warmed up at server start.
 
 ### SSL/TLS Configuration
 

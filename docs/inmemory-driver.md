@@ -38,6 +38,7 @@ mvn test -Dmorphium.driver=inmem
 - ✅ **CRUD Operations**: insert, find, update, delete, upsert
 - ✅ **Queries**: $eq, $ne, $gt, $gte, $lt, $lte, $in, $nin, $exists, $regex
 - ✅ **Logical Operators**: $and, $or, $not, $nor
+- **Server-side JavaScript**: `$where` (mongod semantics, sandboxed), mapReduce and the Java-built `$function`
 - ✅ **Array Operators**: $elemMatch, $all, $size
 - ✅ **Projections**: Field inclusion/exclusion, nested fields
 - ✅ **Sorting & Pagination**: sort(), skip(), limit()
@@ -284,7 +285,27 @@ List<Map<String, Object>> wordCounts = morphium.mapReduce(
 
 ### JavaScript Engine Details
 
-- **Engine**: GraalJS (modern JavaScript engine)
+- **Engine**: GraalJS (modern JavaScript engine), one shared polyglot engine with host access,
+  class lookup, IO, threads, processes, environment and other languages disabled; `load`,
+  `print` and `console` are absent.
+- **Lifetime**: one context per command scope; the context is created on first use, reused for
+  all documents of that command and closed at the end (no per-document engine, no cross-command
+  reuse).
+- **Values are data**: documents, keys and values are copied into JavaScript values and back;
+  they are never pasted into source text. MapReduce keeps `emit(key, value)` and `ObjectId()`;
+  the Java-built `Expr.function` takes copied arguments and returns a converted value.
+- **Time limit**: one setting per command scope, default 60000 ms, configurable with
+  `InMemoryDriver.setJavascriptTimeoutMs(ms)` (0 = no limit) and bounded by a command's
+  `maxTimeMS`. Exceeding the script limit fails with code 11601, `maxTimeMS` with code 50. The
+  interrupt is retried; a single long builtin can still overrun briefly.
+- **Off switch**: `InMemoryDriver.setServerSideJavascriptEnabled(false)` makes `$where` fail
+  with code 6108304 and mapReduce/`$function` with 31264 (mongod `--noscripting` codes).
+- **`$where` semantics**: `this` and `obj` are the copied document (`this === obj`), top-level
+  fields are not globals (`a == 5` is a script error; write `this.a == 5`), function text,
+  expression text, statements and `return` text work, any truthy result matches, script errors
+  and syntax errors are code 139, and `$where` is refused outside top-level filter positions
+  (including aggregation `$match`, `$lookup`, validators, partial index filters, `$pull`,
+  `arrayFilters`) with code 2.
 - **Compatibility**: Supports ES6+ JavaScript features (arrow functions, destructuring, etc.)
 - **Functions Available**:
   - `emit(key, value)` - Emit key-value pairs from map function
