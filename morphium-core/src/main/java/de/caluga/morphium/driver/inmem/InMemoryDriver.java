@@ -4767,6 +4767,16 @@ public class InMemoryDriver implements MorphiumDriver, MongoConnection {
         var commandName = cmdMap.keySet().stream().findFirst().get();
         log.debug("InMemoryDriver.runCommand(GenericCommand): commandName={}, filter={}", commandName, cmdMap.get("filter"));
 
+        if (cmdMap.get("maxTimeMS") instanceof Number mt) {
+            long v = mt.longValue();
+            if (v < 0) {
+                return errorResult(2, "BadValue", "BSON field 'maxTimeMS' value must be >= 0, got " + v);
+            }
+            if (v > Integer.MAX_VALUE) {
+                return errorResult(2, "BadValue", "BSON field 'maxTimeMS' value must be <= 2147483647, got " + v);
+            }
+        }
+
         // Handle PoppyDB-specific messaging commands
         if (commandName.equals("registerMessagingCollection")) {
             String collection = (String) cmdMap.get("registerMessagingCollection");
@@ -5246,6 +5256,7 @@ public class InMemoryDriver implements MorphiumDriver, MongoConnection {
             log.debug("First update element type: {}", cmd.getUpdates().get(0).getClass());
         }
         int ret = commandNumber.incrementAndGet();
+        try (JsCommandScope __jsScope = JsCommandScope.open(cmd.getMaxTimeMS() == null ? 0 : cmd.getMaxTimeMS(), serverSideJavascriptEnabled, javascriptTimeoutMs, serverSideJavascriptMaxEmitBytes)) {
 
         if (cmd.getUpdates() != null) {
             for (var statement : cmd.getUpdates()) {
@@ -5305,12 +5316,16 @@ public class InMemoryDriver implements MorphiumDriver, MongoConnection {
                              (Map<String, Object>) updateObj, multi, upsert, collation, cmd.getWriteConcern(),
                              arrayFilters);
             } catch (MorphiumDriverException e) {
-                if (cmd.getOrdered() == null || cmd.getOrdered() || e.getMongoCode() == null) {
-                    throw e;
-                }
+                if (e.getMongoCode() instanceof Number n && n.intValue() == 139) {
+                    res = Doc.of("n", 0, "nModified", 0, "writeErrors", List.of(Doc.of("code", 139, "errmsg", e.getMessage())));
+                } else {
+                    if (cmd.getOrdered() == null || cmd.getOrdered() || e.getMongoCode() == null) {
+                        throw e;
+                    }
 
-                // an unordered update goes on after a rejected statement, like mongod: the error is reported in the reply with the index of the statement
-                res = Doc.of("n", 0, "nModified", 0, "writeErrors", List.of(Doc.of("code", e.getMongoCode(), "errmsg", e.getMessage())));
+                    // an unordered update goes on after a rejected statement, like mongod: the error is reported in the reply with the index of the statement
+                    res = Doc.of("n", 0, "nModified", 0, "writeErrors", List.of(Doc.of("code", e.getMongoCode(), "errmsg", e.getMessage())));
+                }
             }
 
             // accumulate matched and modified
@@ -5371,11 +5386,15 @@ public class InMemoryDriver implements MorphiumDriver, MongoConnection {
         Map<String, Object> preparedResult = prepareResult(stats);
         addResult(ret, preparedResult);
         return ret;
+        }
     }
 
     public int runCommand(WatchCommand cmd) throws MorphiumDriverException {
         // log.info("InMemoryDriver.runCommand(WatchCommand) called: db={}, coll={}", cmd.getDb(), cmd.getColl());
         int ret = commandNumber.incrementAndGet();
+        if (cmd.getPipeline() != null) {
+            QueryHelper.rejectWhereInContext(cmd.getPipeline());
+        }
 
         // For server use: register subscription synchronously, run watch loop asynchronously
         // This ensures the cursor ID is available immediately
@@ -5599,13 +5618,13 @@ public class InMemoryDriver implements MorphiumDriver, MongoConnection {
                 || capped != null && capped.containsKey(collection);
     }
 
-    public int runCommand(MapReduceCommand cmd) {
+    public int runCommand(MapReduceCommand cmd) throws MorphiumDriverException {
         log.info("MapReduce command received: db={}, collection={}, map={}, reduce={}",
                  cmd.getDb(), cmd.getColl(), cmd.getMap(), cmd.getReduce());
         int ret = commandNumber.incrementAndGet();
+        try (JsCommandScope __jsScope = JsCommandScope.open(cmd.getMaxTimeMS() == null ? 0 : cmd.getMaxTimeMS(), serverSideJavascriptEnabled, javascriptTimeoutMs, serverSideJavascriptMaxEmitBytes)) {
 
         try {
-            // Execute MapReduce using our implementation
             List<Map<String, Object>> results = mapReduceInternal(
                     cmd.getDb(),
                     cmd.getColl(),
@@ -5617,26 +5636,29 @@ public class InMemoryDriver implements MorphiumDriver, MongoConnection {
                     cmd.getFinalize());
 
             log.info("MapReduce completed with {} results", results.size());
-
-            // Format results according to MongoDB MapReduce response format
             Map<String, Object> response = new HashMap<>();
             response.put("results", results);
-            response.put("timeMillis", 0); // Could be enhanced to track actual time
+            response.put("timeMillis", 0);
             response.put("counts", Map.of(
                                          "input", results.size(),
                                          "emit", results.size(),
-                                         "reduce", 0, // Could be enhanced to track actual reduce operations
+                                         "reduce", 0,
                                          "output", results.size()));
             response.put("ok", 1.0);
-
             addResult(ret, prepareResult(response));
-
+        } catch (MorphiumDriverException e) {
+            if (e.getMongoCode() != null) {
+                throw e;
+            }
+            log.error("MapReduce error: " + e.getMessage(), e);
+            addResult(ret, prepareResult(Doc.of("ok", 0.0, "errmsg", "MapReduce error: " + e.getMessage())));
         } catch (Exception e) {
             log.error("MapReduce error: " + e.getMessage(), e);
             addResult(ret, prepareResult(Doc.of("ok", 0.0, "errmsg", "MapReduce error: " + e.getMessage())));
         }
 
         return ret;
+        }
     }
 
     public int runCommand(ListIndexesCommand cmd) {
@@ -5880,7 +5902,10 @@ public class InMemoryDriver implements MorphiumDriver, MongoConnection {
         int ret = commandNumber.incrementAndGet();
         // MOR-139: a filter the wire encoder refuses is not a filter that matches nothing
         requireEncodableCommand(cmd.getFilter(), cmd.getSort(), cmd.getProjection());
-        List<Map<String, Object>> result = runFind(cmd);
+        List<Map<String, Object>> result;
+        try (JsCommandScope __jsScope = JsCommandScope.open(cmd.getMaxTimeMS() == null ? 0 : cmd.getMaxTimeMS(), serverSideJavascriptEnabled, javascriptTimeoutMs, serverSideJavascriptMaxEmitBytes)) {
+            result = runFind(cmd);
+        }
 
         if (result == null) {
             result = new ArrayList<>();
@@ -6067,6 +6092,7 @@ public class InMemoryDriver implements MorphiumDriver, MongoConnection {
         int ret = commandNumber.incrementAndGet();
         requireEncodableCommand(cmd.getQuery(), cmd.getUpdate(), cmd.getSort(), cmd.getArrayFilters());
 
+        try (JsCommandScope __jsScope = JsCommandScope.open(cmd.getMaxTimeMS() == null ? 0 : cmd.getMaxTimeMS(), serverSideJavascriptEnabled, javascriptTimeoutMs, serverSideJavascriptMaxEmitBytes)) {
         if (cmd.isRemove()) {
             // MOR-196: the query is matched under the collation of the command
             var list = find(cmd.getDb(), cmd.getColl(), cmd.getQuery(), cmd.getSort(), null, cmd.getCollation(), 0, 1);
@@ -6094,6 +6120,7 @@ public class InMemoryDriver implements MorphiumDriver, MongoConnection {
             }
 
             addResult(ret, prepareResult(Doc.of("value", projectFindAndModifyValue(res.value(), cmd.getFields()), "lastErrorObject", lastErrorObject)));
+        }
         }
 
         return ret;
@@ -6275,11 +6302,13 @@ public class InMemoryDriver implements MorphiumDriver, MongoConnection {
         // log.info(cmd.getCommandName() + " - incoming (" +
         // cmd.getClass().getSimpleName() + ")");
         int ret = commandNumber.incrementAndGet();
+        try (JsCommandScope __jsScope = JsCommandScope.open(cmd.getMaxTimeMS() == null ? 0 : cmd.getMaxTimeMS(), serverSideJavascriptEnabled, javascriptTimeoutMs, serverSideJavascriptMaxEmitBytes)) {
         requireEncodableCommand(cmd.getQuery());
         var distinctResult = distinct(cmd.getDb(), cmd.getColl(), cmd.getKey(), cmd.getQuery(), cmd.getCollation());
         var m = prepareResult();
         m.put("values", distinctResult);
         addResult(ret, m);
+        }
         return ret;
     }
 
@@ -6288,6 +6317,7 @@ public class InMemoryDriver implements MorphiumDriver, MongoConnection {
         // log.info(cmd.getCommandName() + " - incoming (" +
         // cmd.getClass().getSimpleName() + ")");
         int ret = commandNumber.incrementAndGet();
+        try (JsCommandScope __jsScope = JsCommandScope.open(cmd.getMaxTimeMS() == null ? 0 : cmd.getMaxTimeMS(), serverSideJavascriptEnabled, javascriptTimeoutMs, serverSideJavascriptMaxEmitBytes)) {
 
         // MOR-139: the wire driver encodes the whole command before it sends it, so one statement that cannot be encoded means that no statement is executed
         if (cmd.getDeletes() != null) {
@@ -6310,7 +6340,7 @@ public class InMemoryDriver implements MorphiumDriver, MongoConnection {
             if (del.get("collation") instanceof Map) {
                 collation = (Map<String, Object>) del.get("collation");
             }
-            Map<String, Object> deleteStats;
+            Map<String, Object> deleteStats = null;
 
             try {
                 deleteStats = delete (cmd.getDb(), cmd.getColl(), (Map) del.get("q"), null, multi,
@@ -6318,9 +6348,20 @@ public class InMemoryDriver implements MorphiumDriver, MongoConnection {
             } catch (IllegalArgumentException e) {
                 // a statement that mongod refuses at parse time (an unknown operator, ...) is reported in the reply as BadValue, and an ordered delete stops there
                 writeErrors.add(Doc.of("index", index, "code", 2, "errmsg", String.valueOf(e.getMessage())));
-                break;
+                if (cmd.isOrdered() == null || cmd.isOrdered()) {
+                    break;
+                }
+            } catch (MorphiumDriverException e) {
+                if (e.getMongoCode() instanceof Number n && n.intValue() == 139) {
+                    writeErrors.add(Doc.of("index", index, "code", 139, "errmsg", String.valueOf(e.getMessage())));
+                    if (cmd.isOrdered() == null || cmd.isOrdered()) {
+                        break;
+                    }
+                } else {
+                    throw e;
+                }
             }
-            if (deleteStats.get("n") instanceof Number n) {
+            if (deleteStats != null && deleteStats.get("n") instanceof Number n) {
                 totalDeleted += n.intValue();
             }
 
@@ -6337,6 +6378,7 @@ public class InMemoryDriver implements MorphiumDriver, MongoConnection {
 
         addResult(ret, result);
         return ret;
+        }
     }
 
     /**
@@ -6472,6 +6514,9 @@ public class InMemoryDriver implements MorphiumDriver, MongoConnection {
         // log.info(cmd.getCommandName() + " - incoming (" +
         // cmd.getClass().getSimpleName() + ")");
         int ret = commandNumber.incrementAndGet();
+        if (cmd.getValidator() != null) {
+            QueryHelper.rejectWhereInContext(cmd.getValidator());
+        }
 
         if (cmd.getCapped() != null && cmd.getCapped()) {
             cappedCollections.putIfAbsent(cmd.getDb(), new HashMap<>());
@@ -6512,12 +6557,14 @@ public class InMemoryDriver implements MorphiumDriver, MongoConnection {
         // log.info(cmd.getCommandName() + " - incoming (" +
         // cmd.getClass().getSimpleName() + ")");
         int ret = commandNumber.incrementAndGet();
+        try (JsCommandScope __jsScope = JsCommandScope.open(cmd.getMaxTimeMS() == null ? 0 : cmd.getMaxTimeMS(), serverSideJavascriptEnabled, javascriptTimeoutMs, serverSideJavascriptMaxEmitBytes)) {
         requireEncodableCommand(cmd.getQuery());
         var m = prepareResult();
         var cnt = find(cmd.getDb(), cmd.getColl(), cmd.getQuery(), null, null, cmd.getCollation(), 0, 0, false).size();
         m.put("n", cnt);
         m.put("count", cnt);
         addResult(ret, m);
+        }
         return ret;
     }
 
@@ -6785,6 +6832,7 @@ public class InMemoryDriver implements MorphiumDriver, MongoConnection {
 
     private int runCommand(AggregateMongoCommand cmd) {
         int ret = commandNumber.incrementAndGet();
+        try (JsCommandScope __jsScope = JsCommandScope.open(cmd.getMaxTimeMS() == null ? 0 : cmd.getMaxTimeMS(), serverSideJavascriptEnabled, javascriptTimeoutMs, serverSideJavascriptMaxEmitBytes)) {
 
         // Keep compatibility with older tooling probing for atlascli in admin
         if ("admin".equals(cmd.getDb()) && "atlascli".equals(cmd.getColl())) {
@@ -6843,14 +6891,21 @@ public class InMemoryDriver implements MorphiumDriver, MongoConnection {
             // 40324 unrecognized pipeline stage, 15952 unknown group operator) instead of an
             // empty cursor - callers (including PoppyDB clients over the wire) must be able to
             // tell an aggregate() that failed apart from one that legitimately found no data.
-            Doc errDoc = Doc.of("ok", 0.0, "errmsg", "aggregate failed: " + e.getMessage());
+            Throwable cause = e;
+            while (cause != null && !(cause instanceof MorphiumDriverException)
+                    && (cause instanceof java.lang.reflect.InvocationTargetException || cause.getCause() != null)) {
+                cause = cause.getCause();
+            }
+            Throwable display = cause instanceof MorphiumDriverException ? cause : e;
+            Doc errDoc = Doc.of("ok", 0.0, "errmsg", "aggregate failed: " + display.getMessage());
 
-            if (e instanceof MorphiumDriverException mde && mde.getMongoCode() != null) {
+            if (display instanceof MorphiumDriverException mde && mde.getMongoCode() != null) {
                 errDoc.put("code", mde.getMongoCode());
             }
 
             addResult(ret, prepareResult(errDoc));
             return ret;
+        }
         }
     }
 
@@ -7117,6 +7172,46 @@ public class InMemoryDriver implements MorphiumDriver, MongoConnection {
     // mongod's BSONObjMaxUserSize; update RESULTS get mongod's additional 16KB internal
     // margin (BSONObjMaxInternalSize) - see documentTooLarge
     private volatile int maxBsonObjectSize = 16 * 1024 * 1024;
+    private volatile boolean serverSideJavascriptEnabled = true;
+    private volatile long javascriptTimeoutMs = JsCommandScope.DEFAULT_TIMEOUT_MS;
+    private volatile long serverSideJavascriptMaxEmitBytes = JsCommandScope.DEFAULT_MAX_EMIT_BYTES;
+
+    /** Enables or disables server-side JavaScript ($where, $function, mapReduce). Default true. */
+    public void setServerSideJavascriptEnabled(boolean enabled) {
+        this.serverSideJavascriptEnabled = enabled;
+    }
+
+    public boolean isServerSideJavascriptEnabled() {
+        return serverSideJavascriptEnabled;
+    }
+
+    /** Per-command JavaScript time limit in ms; 0 = no limit. Default 60000. */
+    public void setJavascriptTimeoutMs(long timeoutMs) {
+        if (timeoutMs < 0) {
+            throw new IllegalArgumentException("javascript-timeout-ms must be >= 0");
+        }
+        this.javascriptTimeoutMs = timeoutMs;
+    }
+
+    public long getJavascriptTimeoutMs() {
+        return javascriptTimeoutMs;
+    }
+
+    /**
+     * Total byte budget for data collected by emit() across one mapReduce run. Default 256 MB;
+     * 0 = unlimited. Raise --javascript-max-emit-bytes on PoppyDB or call this when a legitimate
+     * job needs more, but keep it bounded relative to the heap.
+     */
+    public void setServerSideJavascriptMaxEmitBytes(long maxEmitBytes) {
+        if (maxEmitBytes < 0) {
+            throw new IllegalArgumentException("javascript-max-emit-bytes must be >= 0");
+        }
+        this.serverSideJavascriptMaxEmitBytes = maxEmitBytes;
+    }
+
+    public long getServerSideJavascriptMaxEmitBytes() {
+        return serverSideJavascriptMaxEmitBytes;
+    }
 
     /**
      * mongod-compatible BSON size gate: measured against a real 8.0.26, a write whose
@@ -8399,7 +8494,7 @@ public class InMemoryDriver implements MorphiumDriver, MongoConnection {
             lock.readLock().lock();
         }
         long __slowQueryStartNanos = System.nanoTime();
-        try {
+        try (JsCommandScope __jsScope = JsCommandScope.open(0, serverSideJavascriptEnabled, javascriptTimeoutMs, serverSideJavascriptMaxEmitBytes)) {
             // null = no index consulted / not indexable -> caller must full-scan.
             // non-null (possibly empty) = an index was consulted and this IS the final candidate
             // set - see getDataFromIndex's Javadoc for why an empty result here is NOT a signal
@@ -8412,6 +8507,9 @@ public class InMemoryDriver implements MorphiumDriver, MongoConnection {
 
             // Validate query operators upfront to catch invalid queries even on empty collections
             QueryHelper.validateQuery(query);
+            if (projection != null) {
+                QueryHelper.rejectWhereInContext(projection);
+            }
 
             query = rewriteTextSearch(db, collection, query);
             partialHitData = selectIndexCandidates(db, collection, query, collation);
@@ -9700,7 +9798,7 @@ public class InMemoryDriver implements MorphiumDriver, MongoConnection {
         java.util.concurrent.locks.ReadWriteLock lock = getCollectionLock(db, collection);
         lock.readLock().lock();
         long __slowQueryStartNanos = System.nanoTime();
-        try {
+        try (JsCommandScope __jsScope = JsCommandScope.open(0, serverSideJavascriptEnabled, javascriptTimeoutMs, serverSideJavascriptMaxEmitBytes)) {
             if (query == null || query.isEmpty()) {
                 // Consistent with find(): an empty query counts as a full scan (even though
                 // size() is O(1) here, the counter tracks "no index consulted", not cost).
@@ -10311,7 +10409,7 @@ public class InMemoryDriver implements MorphiumDriver, MongoConnection {
         lock.writeLock().lock();
         List<PendingNotification> pendingNotifications = new ArrayList<>();
         Map<String, Object> result;
-        try {
+        try (JsCommandScope __jsScope = JsCommandScope.open(0, serverSideJavascriptEnabled, javascriptTimeoutMs, serverSideJavascriptMaxEmitBytes)) {
             markCollectionTouched(db, collection);
             result = updateInternal(db, collection, query, sort, op, multiple, upsert, collation, wc,
                                     arrayFilters, query, pendingNotifications);
@@ -10908,6 +11006,7 @@ public class InMemoryDriver implements MorphiumDriver, MongoConnection {
         Map<String, Map<String, Object>> byId = new LinkedHashMap<>();
 
         for (Map<String, Object> filter : arrayFilters) {
+            QueryHelper.rejectWhereInContext(filter);
             Set<String> ids = new LinkedHashSet<>();
             collectFilterIdentifiers(filter, ids);
 
@@ -11310,6 +11409,7 @@ public class InMemoryDriver implements MorphiumDriver, MongoConnection {
                 paths.add(path);
 
                 if (operator.equals("$pull") && value instanceof Map<?, ?> condition) {
+                    QueryHelper.rejectWhereInContext(condition);
                     boolean hasOperator = condition.keySet().stream().anyMatch(k -> String.valueOf(k).startsWith("$"));
                     boolean hasField = condition.keySet().stream().anyMatch(k -> !String.valueOf(k).startsWith("$"));
 
@@ -14246,7 +14346,7 @@ public class InMemoryDriver implements MorphiumDriver, MongoConnection {
         lock.writeLock().lock();
         List<PendingNotification> pendingNotifications = new ArrayList<>();
         Map<String, Object> result;
-        try {
+        try (JsCommandScope __jsScope = JsCommandScope.open(0, serverSideJavascriptEnabled, javascriptTimeoutMs, serverSideJavascriptMaxEmitBytes)) {
             markCollectionTouched(db, collection);
             List<Map<String, Object>> toDel = new ArrayList<>(
                             find(db, collection, query, null, UtilsMap.of("_id", 1), collation, 0, multiple ? 0 : 1, true));
@@ -14868,7 +14968,7 @@ public class InMemoryDriver implements MorphiumDriver, MongoConnection {
         Map<String, Object> result;
         Object insertedId = null;
         boolean updatedExisting = false;
-        try {
+        try (JsCommandScope __jsScope = JsCommandScope.open(0, serverSideJavascriptEnabled, javascriptTimeoutMs, serverSideJavascriptMaxEmitBytes)) {
             markCollectionTouched(db, col);
             // Use internal flag to skip lock acquisition in find() and update()
             List<Map<String, Object>> ret = find(db, col, query, sort, null, collation, 0, 1, true);
@@ -14958,7 +15058,7 @@ public class InMemoryDriver implements MorphiumDriver, MongoConnection {
         lock.writeLock().lock();
         List<PendingNotification> pendingNotifications = new ArrayList<>();
         Map<String, Object> result;
-        try {
+        try (JsCommandScope __jsScope = JsCommandScope.open(0, serverSideJavascriptEnabled, javascriptTimeoutMs, serverSideJavascriptMaxEmitBytes)) {
             markCollectionTouched(db, col);
             List<Map<String, Object>> ret = find(db, col, query, sort, null, collation, 0, 1, true);
             if (ret.isEmpty()) {
@@ -15270,6 +15370,9 @@ public class InMemoryDriver implements MorphiumDriver, MongoConnection {
     @SuppressWarnings("unchecked")
     public void createIndex(String db, String collection, Map<String, Object> indexDef, Map<String, Object> options)
     throws MorphiumDriverException {
+        if (options != null && options.get("partialFilterExpression") != null) {
+            QueryHelper.rejectWhereInContext(options.get("partialFilterExpression"));
+        }
         Map<String, Object> index = new HashMap<>(indexDef);
         index.put("$options", options);
 
@@ -15430,193 +15533,11 @@ public class InMemoryDriver implements MorphiumDriver, MongoConnection {
     private List<Map<String, Object>> mapReduceInternal(String db, String collection, String mapFunction,
             String reduceFunction,
             Object query, Object sort, Map<String, Object> collation, String finalizeFunction) throws MorphiumDriverException {
-
-        // Get documents from collection
-        Map<String, Object> queryMap = query instanceof Map ? (Map<String, Object>) query : null;
-        Map<String, Object> sortMap = sort instanceof Map ? (Map<String, Object>) sort : null;
-        List<Map<String, Object>> documents = find(db, collection, queryMap, sortMap, null, collation, 0, 0, false);
-
-        // log.info("MapReduce internal: found {} documents to process", documents.size());
-
-        // Initialize JavaScript engine using GraalVM polyglot Context directly
-        // This avoids ScriptEngineManager issues with GraalJS option compatibility
-        org.graalvm.polyglot.Context jsContext = null;
-        try {
-            jsContext = org.graalvm.polyglot.Context.newBuilder("js")
-                                                    // the script comes from the client: no access to the JVM, the file system or threads
-                                                    .allowHostAccess(org.graalvm.polyglot.HostAccess.NONE)
-                                                    .option("engine.WarnInterpreterOnly", "false")
-                                                    .build();
-        } catch (Exception e) {
-            log.error("Failed to create GraalVM polyglot context: {}", e.getMessage());
-            throw new MorphiumDriverException("JavaScript engine not available for MapReduce: " + e.getMessage());
-        }
-
-        log.info("JavaScript engine found: GraalVM polyglot Context");
-
-        try {
-            // Prepare the JavaScript environment
-            // Add emit function to collect map results
-            List<Map<String, Object>> mapResults = new ArrayList<>();
-
-            // Test basic JavaScript functionality
-            org.graalvm.polyglot.Value basicTest = jsContext.eval("js", "1 + 1");
-            // log.info("Basic JS test (1+1): {}", basicTest.asInt());
-
-            // Create a JavaScript array and define emit function to use it
-            jsContext.eval("js", "var jsEmitResults = [];");
-            jsContext.eval("js", "function emit(key, value) { " +
-                           "  var result = { _id: key, value: value }; " +
-                           "  jsEmitResults.push(result); " +
-                           "}");
-
-            // Provide an ObjectId() function compatible with MongoDB map/reduce scripts
-            jsContext.eval("js", "function ObjectId() { " +
-                           "  var hex = '0123456789abcdef';" +
-                           "  var id = '';" +
-                           "  for (var i = 0; i < 24; i++) {" +
-                           "    id += hex.charAt(Math.floor(Math.random() * 16));" +
-                           "  }" +
-                           "  return id;" +
-                           "}");
-
-            // Prepare the map function once
-            jsContext.eval("js", "var mapFunc = " + mapFunction + ";");
-
-            // Phase 1: Map phase - execute map function for each document
-            // log.info("Starting map phase with {} documents", documents.size());
-            for (Map<String, Object> doc : documents) {
-                // Execute map function with document bound to `this`
-                try {
-                    String jsonDoc = Utils.toJsonString(doc);
-                    String escapedJson = jsonDoc.replace("\\", "\\\\").replace("'", "\\'");
-                    String executable = "var __mapDoc = JSON.parse('" + escapedJson + "'); mapFunc.call(__mapDoc);";
-                    jsContext.eval("js", executable);
-                } catch (Exception e) {
-                    log.error("JavaScript execution error: {}", e.getMessage(), e);
-                }
-            }
-
-            // Get the final JavaScript array size and convert to Java objects
-            org.graalvm.polyglot.Value finalJsArraySize = jsContext.eval("js", "jsEmitResults.length");
-            // log.info("Map phase completed with {} emissions", finalJsArraySize.asInt());
-
-            // Convert JavaScript array to Java List
-            int arrayLength = finalJsArraySize.asInt();
-            // log.info("Converting {} JavaScript results to Java", arrayLength);
-
-            for (int i = 0; i < arrayLength; i++) {
-                org.graalvm.polyglot.Value keyVal = jsContext.eval("js", "jsEmitResults[" + i + "]._id");
-                org.graalvm.polyglot.Value valueJsonVal = jsContext.eval("js", "JSON.stringify(jsEmitResults[" + i + "].value)");
-
-                Object key;
-                if (keyVal.isBoolean()) {
-                    key = keyVal.asBoolean();
-                } else if (keyVal.isNumber()) {
-                    key = keyVal.asDouble();
-                } else {
-                    key = keyVal.asString();
-                }
-
-                Map<String, Object> javaResult = new HashMap<>();
-                javaResult.put("_id", key);
-                javaResult.put("valueJson", valueJsonVal.asString());
-                mapResults.add(javaResult);
-            }
-
-            // Phase 2: Group by key
-            Map<Object, List<String>> groupedResults = new HashMap<>();
-            for (Map<String, Object> mapResult : mapResults) {
-                Object key = mapResult.get("_id");
-                String valueJson = (String) mapResult.get("valueJson");
-
-                groupedResults.computeIfAbsent(key, k -> new ArrayList<>()).add(valueJson);
-            }
-
-            if (reduceFunction != null && !reduceFunction.trim().isEmpty()) {
-                jsContext.eval("js", "var reduceFunc = " + reduceFunction + ";");
-            }
-
-            if (finalizeFunction != null && !finalizeFunction.trim().isEmpty()) {
-                jsContext.eval("js", "var finalizeFunc = " + finalizeFunction + ";");
-            }
-
-            // Phase 3: Reduce phase - execute reduce function for each key
-            List<Map<String, Object>> finalResults = new ArrayList<>();
-            JSONParser jsonParser = new JSONParser();
-            for (Map.Entry<Object, List<String>> entry : groupedResults.entrySet()) {
-                Object key = entry.getKey();
-                List<String> values = entry.getValue();
-
-                org.graalvm.polyglot.Value reducedValue;
-                if (reduceFunction == null || reduceFunction.trim().isEmpty()) {
-                    // No reduce function - just return the value as-is
-                    String valueJson = values.size() == 1 ? values.get(0) : "[" + String.join(",", values) + "]";
-                    reducedValue = jsContext.eval("js", valueJson);
-                } else {
-                    // Set key as JavaScript variable
-                    String keyJs;
-                    if (key instanceof Boolean) {
-                        keyJs = key.toString();
-                    } else if (key instanceof Number) {
-                        keyJs = key.toString();
-                    } else {
-                        keyJs = "\"" + key.toString().replace("\"", "\\\"") + "\"";
-                    }
-                    jsContext.eval("js", "var __javaKey__ = " + keyJs + ";");
-
-                    StringBuilder valuesArrayJson = new StringBuilder("[");
-                    for (int i = 0; i < values.size(); i++) {
-                        if (i > 0) {
-                            valuesArrayJson.append(',');
-                        }
-                        valuesArrayJson.append(values.get(i));
-                    }
-                    valuesArrayJson.append(']');
-                    jsContext.eval("js", "var __valuesArray__ = " + valuesArrayJson + ";");
-                    reducedValue = jsContext.eval("js", "reduceFunc(__javaKey__, __valuesArray__)");
-                }
-
-                // Apply finalize function if provided
-                if (finalizeFunction != null && !finalizeFunction.trim().isEmpty()) {
-                    String keyJs;
-                    if (key instanceof Boolean) {
-                        keyJs = key.toString();
-                    } else if (key instanceof Number) {
-                        keyJs = key.toString();
-                    } else {
-                        keyJs = "\"" + key.toString().replace("\"", "\\\"") + "\"";
-                    }
-                    jsContext.eval("js", "var __javaKey__ = " + keyJs + ";");
-                    jsContext.getBindings("js").putMember("__reducedValue__", reducedValue);
-                    reducedValue = jsContext.eval("js", "finalizeFunc(__javaKey__, __reducedValue__)");
-                }
-
-                // Create result document
-                Map<String, Object> result = new HashMap<>();
-                result.put("_id", key);
-
-                // Convert polyglot Value to Java object
-                try {
-                    // Store the reduced value for stringify
-                    jsContext.getBindings("js").putMember("__reducedValue__", reducedValue);
-                    String reducedJson = jsContext.eval("js", "JSON.stringify(__reducedValue__)").asString();
-                    Object parsed = jsonParser.parse(reducedJson);
-                    result.put("value", parsed);
-                } catch (ParseException pe) {
-                    throw new MorphiumDriverException("Failed to parse reduce result", pe);
-                }
-                finalResults.add(result);
-            }
-
-            return finalResults;
-
-        } catch (Exception e) {
-            throw new MorphiumDriverException("JavaScript error in MapReduce: " + e.getMessage(), e);
-        } finally {
-            if (jsContext != null) {
-                jsContext.close();
-            }
+        try (JsCommandScope __js = JsCommandScope.open(0, serverSideJavascriptEnabled, javascriptTimeoutMs, serverSideJavascriptMaxEmitBytes)) {
+            Map<String, Object> queryMap = query instanceof Map ? (Map<String, Object>) query : null;
+            Map<String, Object> sortMap = sort instanceof Map ? (Map<String, Object>) sort : null;
+            List<Map<String, Object>> documents = find(db, collection, queryMap, sortMap, null, collation, 0, 0, false);
+            return __js.mapReduce(mapFunction, reduceFunction, finalizeFunction, documents);
         }
     }
 

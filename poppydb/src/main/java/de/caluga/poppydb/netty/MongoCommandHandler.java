@@ -16,6 +16,7 @@ import de.caluga.morphium.driver.MorphiumDriverException;
 import de.caluga.morphium.driver.commands.GenericCommand;
 import de.caluga.morphium.driver.commands.WatchCommand;
 import de.caluga.morphium.driver.inmem.InMemoryDriver;
+import de.caluga.morphium.driver.inmem.JsCommandScope;
 import de.caluga.poppydb.ReplicationCoordinator;
 import de.caluga.poppydb.WriteConcernWaitStats;
 import de.caluga.poppydb.auth.AuthenticatedUser;
@@ -1019,7 +1020,17 @@ public class MongoCommandHandler extends ChannelInboundHandlerAdapter {
         OpRegistry.OpEntry op = opRegistry == null ? null
             : opRegistry.register(cmd, doc, String.valueOf(ctx.channel().remoteAddress()), authenticatedUser);
 
-        try {
+        long jsMaxTimeMs = doc.get("maxTimeMS") instanceof Number n ? n.longValue() : 0L;
+        if (jsMaxTimeMs < 0 || jsMaxTimeMs > Integer.MAX_VALUE) {
+            String msg = jsMaxTimeMs < 0
+                    ? "BSON field 'maxTimeMS' value must be >= 0, got " + jsMaxTimeMs
+                    : "BSON field 'maxTimeMS' value must be <= 2147483647, got " + jsMaxTimeMs;
+            sendResponse(ctx, requestId, Doc.of("ok", 0.0, "code", 2, "codeName", "BadValue", "errmsg", msg));
+            return;
+        }
+        try (JsCommandScope jsScope = JsCommandScope.open(jsMaxTimeMs,
+                driver.isServerSideJavascriptEnabled(), driver.getJavascriptTimeoutMs(),
+                driver.getServerSideJavascriptMaxEmitBytes())) {
             dispatchOpMsg(ctx, doc, cmd, requestId);
         } finally {
             if (opRegistry != null) {

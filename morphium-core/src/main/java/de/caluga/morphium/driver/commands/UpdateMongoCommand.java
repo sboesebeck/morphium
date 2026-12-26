@@ -90,4 +90,15 @@ public class UpdateMongoCommand extends WriteMongoCommand<UpdateMongoCommand> {
     protected boolean isOrderedWrite() {
         return ordered == null || ordered;
     }
+
+    private Integer maxTimeMS;
+
+    public Integer getMaxTimeMS() {
+        return maxTimeMS;
+    }
+
+    public UpdateMongoCommand setMaxTimeMS(Integer maxTimeMS) {
+        this.maxTimeMS = maxTimeMS;
+        return this;
+    }
 }

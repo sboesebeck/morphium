@@ -102,4 +102,15 @@ public class DeleteMongoCommand extends WriteMongoCommand<DeleteMongoCommand> {
     }
 
 
+
+    private Integer maxTimeMS;
+
+    public Integer getMaxTimeMS() {
+        return maxTimeMS;
+    }
+
+    public DeleteMongoCommand setMaxTimeMS(Integer maxTimeMS) {
+        this.maxTimeMS = maxTimeMS;
+        return this;
+    }
 }

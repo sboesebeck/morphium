@@ -200,6 +200,24 @@ public class PoppyDBCLIConfigIntegrationTest {
     }
 
     /** Small helper bundling ConfigLoader's real pipeline (load -> permissions -> file-refs -> toArgs). */
+    @Test
+    void javascriptOptionsComeFromTheConfigFile(@TempDir Path dir) throws Exception {
+        int port = freePort();
+        Path cfg = dir.resolve("config");
+        Files.writeString(cfg, "port=" + port + "\nbind=127.0.0.1\n"
+                + "server-side-javascript=false\njavascript-timeout-ms=1234\n"
+                + "javascript-max-emit-bytes=2097152\n", StandardCharsets.UTF_8);
+
+        ConfigLoaderPipeline pipeline = ConfigLoaderPipeline.run(cfg);
+        assertThat(pipeline.tokens).contains("--server-side-javascript", "false");
+        assertThat(pipeline.tokens).contains("--javascript-timeout-ms", "1234");
+        assertThat(pipeline.tokens).contains("--javascript-max-emit-bytes", "2097152");
+        server = PoppyDBCLI.configureServer(effectiveArgs(pipeline.tokens));
+        assertThat(server.isServerSideJavascriptEnabledForTest()).isFalse();
+        assertThat(server.getJavascriptTimeoutMsForTest()).isEqualTo(1234L);
+        assertThat(server.getJavascriptMaxEmitBytesForTest()).isEqualTo(2097152L);
+    }
+
     private static final class ConfigLoaderPipeline {
         final List<String> tokens;
 

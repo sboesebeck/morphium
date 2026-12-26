@@ -8,6 +8,7 @@ import de.caluga.morphium.driver.MorphiumId;
 import de.caluga.morphium.driver.bson.BsonEncoder;
 import de.caluga.morphium.driver.inmem.BsonOrder;
 import de.caluga.morphium.driver.inmem.QueryHelper;
+import de.caluga.morphium.driver.inmem.JsSandbox;
 import org.bson.types.ObjectId;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -4683,56 +4684,11 @@ public abstract class Expr {
 
             @Override
             public Object evaluate(Map<String, Object> context) {
-                try {
-                    // Use same JavaScript engine pattern as QueryHelper
-                    System.setProperty("polyglot.engine.WarnInterpreterOnly", "false");
-                    javax.script.ScriptEngineManager mgr = new javax.script.ScriptEngineManager();
-                    javax.script.ScriptEngine engine = mgr.getEngineByExtension("js");
-                    if (engine == null) {
-                        engine = mgr.getEngineByName("js");
-                    }
-                    if (engine == null) {
-                        engine = mgr.getEngineByName("JavaScript");
-                    }
-                    if (engine == null) {
-                        engine = mgr.getEngineByName("Graal.js");
-                    }
-                    if (engine == null) {
-                        // Similar to QueryHelper's $where behavior - return null when JS not available
-                        return null;
-                    }
-
-                    // Evaluate all arguments
-                    List<Object> evaluatedArgs = new ArrayList<>();
-                    for (Expr arg : args) {
-                        evaluatedArgs.add(arg.evaluate(context));
-                    }
-
-                    // Create a wrapper function that calls the user function with evaluated args
-                    StringBuilder funcCall = new StringBuilder();
-                    funcCall.append("(").append(jsFunction).append(")(");
-
-                    for (int i = 0; i < evaluatedArgs.size(); i++) {
-                        if (i > 0) funcCall.append(", ");
-
-                        Object argValue = evaluatedArgs.get(i);
-                        if (argValue instanceof String) {
-                            funcCall.append("\"").append(argValue.toString().replace("\"", "\\\"")).append("\"");
-                        } else if (argValue == null) {
-                            funcCall.append("null");
-                        } else {
-                            funcCall.append(argValue.toString());
-                        }
-                    }
-                    funcCall.append(")");
-
-                    // Execute the JavaScript
-                    Object result = engine.eval(funcCall.toString());
-                    return result;
-
-                } catch (Exception e) {
-                    throw new RuntimeException("$function execution failed: " + e.getMessage(), e);
+                List<Object> evaluatedArgs = new ArrayList<>();
+                for (Expr arg : args) {
+                    evaluatedArgs.add(arg.evaluate(context));
                 }
+                return JsSandbox.evaluateFunction(jsFunction, evaluatedArgs);
             }
         };
     }

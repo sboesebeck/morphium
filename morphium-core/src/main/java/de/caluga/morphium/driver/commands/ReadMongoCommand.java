@@ -60,7 +60,13 @@ public abstract class ReadMongoCommand<T extends MongoCommand> extends MongoComm
             while (crs.hasNext()) {
                 List<Map<String, Object>> batch = crs.getBatch();
                 if (batch.size() == 1 && CommandStatus.of(batch.get(0)).isFailure()) {
-                    throw new MorphiumDriverException("Error: " + batch.get(0).get("code") + ": " + batch.get(0).get("errmsg"));
+                    Map<String, Object> failed = batch.get(0);
+                    MorphiumDriverException err = new MorphiumDriverException(
+                            "Error: " + failed.get("code") + ": " + failed.get("errmsg"));
+                    if (failed.get("code") instanceof Number code) {
+                        err.setMongoCode(code);
+                    }
+                    throw err;
                 }
                 ret.addAll(batch);
                 crs.ahead(batch.size());

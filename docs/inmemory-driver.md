@@ -38,6 +38,7 @@ mvn test -Dmorphium.driver=inmem
 - ✅ **CRUD Operations**: insert, find, update, delete, upsert
 - ✅ **Queries**: $eq, $ne, $gt, $gte, $lt, $lte, $in, $nin, $exists, $regex
 - ✅ **Logical Operators**: $and, $or, $not, $nor
+- **Server-side JavaScript**: `$where` (mongod semantics, sandboxed), mapReduce and the Java-built `$function`
 - ✅ **Array Operators**: $elemMatch, $all, $size
 - ✅ **Projections**: Field inclusion/exclusion, nested fields
 - ✅ **Sorting & Pagination**: sort(), skip(), limit()
@@ -284,7 +285,62 @@ List<Map<String, Object>> wordCounts = morphium.mapReduce(
 
 ### JavaScript Engine Details
 
-- **Engine**: GraalJS (modern JavaScript engine)
+- **Engine**: GraalJS (modern JavaScript engine), one shared polyglot engine with host access,
+  class lookup, IO, threads, processes, environment and other languages disabled; `load`,
+  `print` and `console` are absent.
+- **Lifetime**: one context per command scope; the context is created on first use, reused for
+  all documents of that command and closed at the end (no per-document engine, no cross-command
+  reuse).
+- **Values are data**: documents, keys and values are copied into JavaScript values and back;
+  they are never pasted into source text. MapReduce keeps `emit(key, value)` and one `ObjectId`
+  shim shared by `$where`, mapReduce and `Expr.function`: `ObjectId()` creates a new id,
+  `ObjectId(hex)` accepts exactly 24 hex characters (case-insensitive, normalized to lower
+  case) and anything else is a script error (code 139, message `invalid object id`). The shim
+  object has `.str` (lowercase hex), `valueOf()` (same string), `toString()`
+  (`ObjectId("hex")`), `equals(other)` comparing ids, and is an `instanceof ObjectId`; it
+  converts back to a `MorphiumId`, matching the wire driver. `NumberLong` is not shimmed (like
+  `print`, `sleep`, `tojson` and `hex_md5`); the Java-built `Expr.function` takes copied
+  arguments and returns a converted value.
+- **Conversion and emit limits**: one converted value in either direction may take up to
+  16 MB + 16 KB (16,793,600 bytes): strings count character length, numbers 8 bytes,
+  booleans 1, dates 8, ObjectId/MorphiumId 12, object keys their length, and `byte[]`/binary
+  its byte length without an element limit. There is no separate array element limit; an
+  array whose `length` alone exceeds the remaining budget is refused before walking it.
+  Nesting depth is limited to 100. mapReduce has no emit count cap; each emitted key/value
+  obeys the single-value budget and one run may collect up to 256 MB by default, configurable
+  with `InMemoryDriver.setServerSideJavascriptMaxEmitBytes(long)` (0 = unlimited; PoppyDB
+  `--javascript-max-emit-bytes`). Exceeding any limit fails with code 139, naming the exceeded
+  limit, the measured bytes, the option where configurable, and the document `_id` when known.
+- **Host-side work is deadline-checked**: source scanning (leading/trailing whitespace and
+  comments, trailing `;`, line-comment detection) is one linear pass with a
+  deadline check every 1024 characters; document/argument/result conversion and mapReduce
+  document/emitted/group loops check the deadline on every element and are additionally bounded
+  by the byte budget and depth 100.
+- **Call depth**: Script calls may be nested 150 deep; a deeper recursion fails with code 139 ("script calls are nested deeper than 150"). mongod allows far deeper recursion. The count keeps an endless recursion away from the Java stack, where an overflow inside the engine could block every later script of the process; a recursion through built-ins (`forEach`, `sort`, `JSON.stringify` with `toJSON`) uses more stack per call and can still overflow, and on threads with less than about 512 KB of stack the stack ends before the count.
+- **Built-ins are captured once**: the engine captures `Function`, `eval`,
+  `Object.defineProperty`/`keys`/`getOwnPropertyDescriptor`/`create`/`hasOwnProperty`,
+  `Array.isArray`, `Array.prototype.push` (avoided via index/define), `WeakMap` get/set and
+  `WeakSet` add/has/delete methods, `Date.prototype.getTime`, `JSON`, `Reflect.apply` and the string/regex/date helpers
+  when the context is created and never looks them up dynamically again; property descriptors
+  use a null prototype. A client script that mutates a built-in therefore cannot corrupt the
+  sandbox's own conversion/emit machinery: later documents of the *same* command see the
+  client's own built-in mutations (normal JavaScript global sharing inside that command), but
+  never another command, which gets a fresh context.
+- **Time limit**: one setting per command scope, default 60000 ms, configurable with
+  `InMemoryDriver.setJavascriptTimeoutMs(ms)` (0 = no limit) and bounded by a command's
+  `maxTimeMS`. Exceeding the script limit fails with code 11601, `maxTimeMS` with code 50. The
+  interrupt is retried; a built-in that does not call back into JavaScript cannot be
+  interrupted while it runs and may run arbitrarily long (for example
+  `Array.prototype.indexOf.call({length: 1e15}, 1)` and `BigInt` `toString` of a huge value,
+  measured at 2075 ms). Disable server-side JavaScript if you need a hard bound.
+- **Off switch**: `InMemoryDriver.setServerSideJavascriptEnabled(false)` makes `$where` fail
+  with code 6108304 and mapReduce/`$function` with 31264 (mongod `--noscripting` codes).
+- **`$where` semantics**: `this` and `obj` are the copied document (`this === obj`), top-level
+  fields are not globals (`a == 5` is a script error; write `this.a == 5`), function text,
+  expression text, statements and `return` text work, any truthy result matches, script errors
+  and syntax errors are code 139, and `$where` is refused outside top-level filter positions
+  (including aggregation `$match`, `$lookup`, validators, partial index filters, `$pull`,
+  `arrayFilters`) with code 2.
 - **Compatibility**: Supports ES6+ JavaScript features (arrow functions, destructuring, etc.)
 - **Functions Available**:
   - `emit(key, value)` - Emit key-value pairs from map function

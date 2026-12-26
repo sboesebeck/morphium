@@ -380,4 +380,42 @@ public class PoppyDBCLIParseTest {
             PoppyDBCLI.parse(new String[] {"--cursor-queue-budget", "heaps"}, 0));
         assertThat(perCursor.errors()).anyMatch(e -> e.contains("heaps"));
     }
+
+    @Test
+    void javascriptOptionsDefaultsAndParsing() {
+        ServerOptions defaults = PoppyDBCLI.parse(new String[0], 0);
+        assertThat(defaults.serverSideJavascript).isTrue();
+        assertThat(defaults.javascriptTimeoutMs).isEqualTo(60_000L);
+        assertThat(defaults.sourceOf("server-side-javascript")).isEqualTo(ServerOptions.Source.DEFAULT);
+
+        ServerOptions disabled = PoppyDBCLI.parse(new String[] {"--no-server-side-javascript"}, 0);
+        assertThat(disabled.serverSideJavascript).isFalse();
+        assertThat(disabled.sourceOf("server-side-javascript")).isEqualTo(ServerOptions.Source.CLI);
+
+        ServerOptions explicit = PoppyDBCLI.parse(new String[] {
+            "--server-side-javascript", "false", "--javascript-timeout-ms", "0"}, 0);
+        assertThat(explicit.serverSideJavascript).isFalse();
+        assertThat(explicit.javascriptTimeoutMs).isZero();
+        assertThat(explicit.sourceOf("javascript-timeout-ms")).isEqualTo(ServerOptions.Source.CLI);
+
+        assertThat(defaults.cmdLineOpts().toString()).contains("server-side-javascript=true")
+            .contains("javascript-timeout-ms=60000")
+            .contains("javascript-max-emit-bytes=268435456");
+    }
+
+    @Test
+    void javascriptMaxEmitBytesDefaultsParsingAndValidation() {
+        ServerOptions defaults = PoppyDBCLI.parse(new String[0], 0);
+        assertThat(defaults.javascriptMaxEmitBytes).isEqualTo(256L * 1024 * 1024);
+        assertThat(defaults.sourceOf("javascript-max-emit-bytes")).isEqualTo(ServerOptions.Source.DEFAULT);
+
+        ServerOptions parsed = PoppyDBCLI.parse(new String[] {"--javascript-max-emit-bytes", "0"}, 0);
+        assertThat(parsed.javascriptMaxEmitBytes).isZero();
+        assertThat(parsed.sourceOf("javascript-max-emit-bytes")).isEqualTo(ServerOptions.Source.CLI);
+
+        ServerOptions negative = PoppyDBCLI.parse(new String[] {"--javascript-max-emit-bytes", "-5"}, 0);
+        ConfigInspector.Result result = ConfigInspector.validate(negative);
+        assertThat(result.errors()).anyMatch(e -> e.contains("javascript-max-emit-bytes")
+                && e.contains("-5") && e.contains(">= 0"));
+    }
 }
