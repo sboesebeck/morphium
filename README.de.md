@@ -285,7 +285,7 @@ Upgrade? [6 → 7](docs/howtos/migration-v6-to-v7.md) · [6.2 → 6.3](docs/howt
 </dependency>
 ```
 
-Morphium verwendet SLF4J und bringt kein Logging-Backend mehr mit. Ergänze einen beliebigen SLF4J-2-Provider, zum Beispiel Logback (die Version steht explizit dabei, weil deine Anwendung das Parent-POM von Morphium nicht erbt):
+Morphium verwendet SLF4J. Ab 7.0 bringt es kein Logging-Backend mehr mit (6.x zog Logback mit). Ergänze ab 7.0 einen beliebigen SLF4J-2-Provider, zum Beispiel Logback (die Version steht explizit dabei, weil deine Anwendung das Parent-POM von Morphium nicht erbt):
 
 ```xml
 <dependency>

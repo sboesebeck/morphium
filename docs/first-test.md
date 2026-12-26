@@ -35,7 +35,7 @@ The InMemory Driver emulates MongoDB completely in RAM — including aggregation
 </dependency>
 ```
 
-Morphium calls SLF4J and brings no logging backend. Add any SLF4J 2 provider, for example Logback (the version is explicit because your application does not inherit Morphium's parent POM):
+Morphium calls SLF4J. From 7.0 on it brings no logging backend (6.x pulled in Logback). With 7.0 or later add any SLF4J 2 provider, for example Logback (the version is explicit because your application does not inherit Morphium's parent POM):
 
 ```xml
 <dependency>
