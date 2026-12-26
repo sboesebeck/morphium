@@ -350,6 +350,12 @@ for answer in answers:
 - Consider using `PING` or `MESSAGING_ONLY` instead of `ALL` to limit exposed data
 - Status listener respects the same security/authentication as other messaging
 
+## JMS adapter
+
+The package `de.caluga.morphium.messaging.jms` is an experimental JMS adapter: a `JMSContext` with producer and
+consumer. Delivery delay is not supported: `setDeliveryDelay` accepts only `0` and throws a `JMSRuntimeException`
+for any other value. `setJMSDeliveryTime` on a message has no effect on when it is delivered.
+
 See also
 
 - [In‑Memory Driver](./howtos/inmemory-driver.md)
