@@ -618,6 +618,43 @@ public final class JsSandbox {
             return true;
         }
 
+        void setOperator(String op) {
+            this.operator = op;
+        }
+
+        void requireEnabled() {
+            checkEnabled(operator);
+        }
+
+        Value compileFunction(String source) {
+            Value fn = functions.get(source);
+            if (fn == null) {
+                fn = evalScript("(" + source + ")");
+                if (fn == null || !fn.canExecute()) {
+                    discardContext();
+                    throw scriptError(operator + " source is not a function", null);
+                }
+                functions.put(source, fn);
+            }
+            return fn;
+        }
+
+        Value call(Value fn, Object... args) {
+            return invoke(fn, args);
+        }
+
+        Value callWithThis(Value fn, Object jsThis) {
+            return invoke(hCallWithDoc, fn, jsThis);
+        }
+
+        Object fromJsValue(Value v) {
+            return fromJs(v);
+        }
+
+        Value readGlobalArray(String jsExpression) {
+            return evalScript(jsExpression);
+        }
+
         @Override
         public void close() {
             if (!owner) {

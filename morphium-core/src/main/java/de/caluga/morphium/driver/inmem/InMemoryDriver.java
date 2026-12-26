@@ -5606,13 +5606,12 @@ public class InMemoryDriver implements MorphiumDriver, MongoConnection {
                 || capped != null && capped.containsKey(collection);
     }
 
-    public int runCommand(MapReduceCommand cmd) {
+    public int runCommand(MapReduceCommand cmd) throws MorphiumDriverException {
         log.info("MapReduce command received: db={}, collection={}, map={}, reduce={}",
                  cmd.getDb(), cmd.getColl(), cmd.getMap(), cmd.getReduce());
         int ret = commandNumber.incrementAndGet();
 
         try {
-            // Execute MapReduce using our implementation
             List<Map<String, Object>> results = mapReduceInternal(
                     cmd.getDb(),
                     cmd.getColl(),
@@ -5624,20 +5623,22 @@ public class InMemoryDriver implements MorphiumDriver, MongoConnection {
                     cmd.getFinalize());
 
             log.info("MapReduce completed with {} results", results.size());
-
-            // Format results according to MongoDB MapReduce response format
             Map<String, Object> response = new HashMap<>();
             response.put("results", results);
-            response.put("timeMillis", 0); // Could be enhanced to track actual time
+            response.put("timeMillis", 0);
             response.put("counts", Map.of(
                                          "input", results.size(),
                                          "emit", results.size(),
-                                         "reduce", 0, // Could be enhanced to track actual reduce operations
+                                         "reduce", 0,
                                          "output", results.size()));
             response.put("ok", 1.0);
-
             addResult(ret, prepareResult(response));
-
+        } catch (MorphiumDriverException e) {
+            if (e.getMongoCode() != null) {
+                throw e;
+            }
+            log.error("MapReduce error: " + e.getMessage(), e);
+            addResult(ret, prepareResult(Doc.of("ok", 0.0, "errmsg", "MapReduce error: " + e.getMessage())));
         } catch (Exception e) {
             log.error("MapReduce error: " + e.getMessage(), e);
             addResult(ret, prepareResult(Doc.of("ok", 0.0, "errmsg", "MapReduce error: " + e.getMessage())));
@@ -15471,193 +15472,61 @@ public class InMemoryDriver implements MorphiumDriver, MongoConnection {
     private List<Map<String, Object>> mapReduceInternal(String db, String collection, String mapFunction,
             String reduceFunction,
             Object query, Object sort, Map<String, Object> collation, String finalizeFunction) throws MorphiumDriverException {
+        try (JsSandbox.Scope __js = JsSandbox.openScope(0)) {
+            __js.setOperator("mapReduce");
+            __js.requireEnabled();
+            Map<String, Object> queryMap = query instanceof Map ? (Map<String, Object>) query : null;
+            Map<String, Object> sortMap = sort instanceof Map ? (Map<String, Object>) sort : null;
+            List<Map<String, Object>> documents = find(db, collection, queryMap, sortMap, null, collation, 0, 0, false);
 
-        // Get documents from collection
-        Map<String, Object> queryMap = query instanceof Map ? (Map<String, Object>) query : null;
-        Map<String, Object> sortMap = sort instanceof Map ? (Map<String, Object>) sort : null;
-        List<Map<String, Object>> documents = find(db, collection, queryMap, sortMap, null, collation, 0, 0, false);
-
-        // log.info("MapReduce internal: found {} documents to process", documents.size());
-
-        // Initialize JavaScript engine using GraalVM polyglot Context directly
-        // This avoids ScriptEngineManager issues with GraalJS option compatibility
-        org.graalvm.polyglot.Context jsContext = null;
-        try {
-            jsContext = org.graalvm.polyglot.Context.newBuilder("js")
-                                                    // the script comes from the client: no access to the JVM, the file system or threads
-                                                    .allowHostAccess(org.graalvm.polyglot.HostAccess.NONE)
-                                                    .option("engine.WarnInterpreterOnly", "false")
-                                                    .build();
-        } catch (Exception e) {
-            log.error("Failed to create GraalVM polyglot context: {}", e.getMessage());
-            throw new MorphiumDriverException("JavaScript engine not available for MapReduce: " + e.getMessage());
-        }
-
-        log.info("JavaScript engine found: GraalVM polyglot Context");
-
-        try {
-            // Prepare the JavaScript environment
-            // Add emit function to collect map results
-            List<Map<String, Object>> mapResults = new ArrayList<>();
-
-            // Test basic JavaScript functionality
-            org.graalvm.polyglot.Value basicTest = jsContext.eval("js", "1 + 1");
-            // log.info("Basic JS test (1+1): {}", basicTest.asInt());
-
-            // Create a JavaScript array and define emit function to use it
-            jsContext.eval("js", "var jsEmitResults = [];");
-            jsContext.eval("js", "function emit(key, value) { " +
-                           "  var result = { _id: key, value: value }; " +
-                           "  jsEmitResults.push(result); " +
-                           "}");
-
-            // Provide an ObjectId() function compatible with MongoDB map/reduce scripts
-            jsContext.eval("js", "function ObjectId() { " +
-                           "  var hex = '0123456789abcdef';" +
-                           "  var id = '';" +
-                           "  for (var i = 0; i < 24; i++) {" +
-                           "    id += hex.charAt(Math.floor(Math.random() * 16));" +
-                           "  }" +
-                           "  return id;" +
-                           "}");
-
-            // Prepare the map function once
-            jsContext.eval("js", "var mapFunc = " + mapFunction + ";");
-
-            // Phase 1: Map phase - execute map function for each document
-            // log.info("Starting map phase with {} documents", documents.size());
+            // MapReduce globals: emit() collects documents as JS values; ObjectId() keeps its shim.
+            __js.readGlobalArray("var __mrEmitResults = [];"
+                    + "function emit(key, value) { __mrEmitResults.push({ _id: key, value: value }); }"
+                    + "function ObjectId() { var hex = '0123456789abcdef'; var id = '';"
+                    + " for (var i = 0; i < 24; i++) { id += hex.charAt(Math.floor(Math.random() * 16)); }"
+                    + " return id; }");
+            org.graalvm.polyglot.Value mapFn = __js.compileFunction(mapFunction);
             for (Map<String, Object> doc : documents) {
-                // Execute map function with document bound to `this`
-                try {
-                    String jsonDoc = Utils.toJsonString(doc);
-                    String escapedJson = jsonDoc.replace("\\", "\\\\").replace("'", "\\'");
-                    String executable = "var __mapDoc = JSON.parse('" + escapedJson + "'); mapFunc.call(__mapDoc);";
-                    jsContext.eval("js", executable);
-                } catch (Exception e) {
-                    log.error("JavaScript execution error: {}", e.getMessage(), e);
-                }
+                __js.callWithThis(mapFn, __js.toJs(doc, false));
+            }
+            Object emittedRaw = __js.fromJsValue(__js.readGlobalArray("__mrEmitResults"));
+            List<Object> emitted = emittedRaw instanceof List<?> l ? (List<Object>) l : List.of();
+
+            Map<Object, List<Object>> grouped = new LinkedHashMap<>();
+            Map<Object, Object> keyByGroup = new LinkedHashMap<>();
+            for (Object item : emitted) {
+                Map<String, Object> em = (Map<String, Object>) item;
+                Object key = em.get("_id");
+                Object groupKey = QueryHelper.contentKey(key);
+                grouped.computeIfAbsent(groupKey, k -> new ArrayList<>()).add(em.get("value"));
+                keyByGroup.putIfAbsent(groupKey, key);
             }
 
-            // Get the final JavaScript array size and convert to Java objects
-            org.graalvm.polyglot.Value finalJsArraySize = jsContext.eval("js", "jsEmitResults.length");
-            // log.info("Map phase completed with {} emissions", finalJsArraySize.asInt());
+            boolean hasReduce = reduceFunction != null && !reduceFunction.trim().isEmpty();
+            boolean hasFinalize = finalizeFunction != null && !finalizeFunction.trim().isEmpty();
+            org.graalvm.polyglot.Value reduceFn = hasReduce ? __js.compileFunction(reduceFunction) : null;
+            org.graalvm.polyglot.Value finalizeFn = hasFinalize ? __js.compileFunction(finalizeFunction) : null;
 
-            // Convert JavaScript array to Java List
-            int arrayLength = finalJsArraySize.asInt();
-            // log.info("Converting {} JavaScript results to Java", arrayLength);
-
-            for (int i = 0; i < arrayLength; i++) {
-                org.graalvm.polyglot.Value keyVal = jsContext.eval("js", "jsEmitResults[" + i + "]._id");
-                org.graalvm.polyglot.Value valueJsonVal = jsContext.eval("js", "JSON.stringify(jsEmitResults[" + i + "].value)");
-
-                Object key;
-                if (keyVal.isBoolean()) {
-                    key = keyVal.asBoolean();
-                } else if (keyVal.isNumber()) {
-                    key = keyVal.asDouble();
-                } else {
-                    key = keyVal.asString();
-                }
-
-                Map<String, Object> javaResult = new HashMap<>();
-                javaResult.put("_id", key);
-                javaResult.put("valueJson", valueJsonVal.asString());
-                mapResults.add(javaResult);
-            }
-
-            // Phase 2: Group by key
-            Map<Object, List<String>> groupedResults = new HashMap<>();
-            for (Map<String, Object> mapResult : mapResults) {
-                Object key = mapResult.get("_id");
-                String valueJson = (String) mapResult.get("valueJson");
-
-                groupedResults.computeIfAbsent(key, k -> new ArrayList<>()).add(valueJson);
-            }
-
-            if (reduceFunction != null && !reduceFunction.trim().isEmpty()) {
-                jsContext.eval("js", "var reduceFunc = " + reduceFunction + ";");
-            }
-
-            if (finalizeFunction != null && !finalizeFunction.trim().isEmpty()) {
-                jsContext.eval("js", "var finalizeFunc = " + finalizeFunction + ";");
-            }
-
-            // Phase 3: Reduce phase - execute reduce function for each key
             List<Map<String, Object>> finalResults = new ArrayList<>();
-            JSONParser jsonParser = new JSONParser();
-            for (Map.Entry<Object, List<String>> entry : groupedResults.entrySet()) {
-                Object key = entry.getKey();
-                List<String> values = entry.getValue();
-
-                org.graalvm.polyglot.Value reducedValue;
-                if (reduceFunction == null || reduceFunction.trim().isEmpty()) {
-                    // No reduce function - just return the value as-is
-                    String valueJson = values.size() == 1 ? values.get(0) : "[" + String.join(",", values) + "]";
-                    reducedValue = jsContext.eval("js", valueJson);
+            for (Map.Entry<Object, List<Object>> entry : grouped.entrySet()) {
+                Object key = keyByGroup.get(entry.getKey());
+                List<Object> values = entry.getValue();
+                org.graalvm.polyglot.Value reduced;
+                if (!hasReduce) {
+                    Object raw = values.size() == 1 ? values.get(0) : values;
+                    reduced = (org.graalvm.polyglot.Value) __js.toJs(raw, false);
                 } else {
-                    // Set key as JavaScript variable
-                    String keyJs;
-                    if (key instanceof Boolean) {
-                        keyJs = key.toString();
-                    } else if (key instanceof Number) {
-                        keyJs = key.toString();
-                    } else {
-                        keyJs = "\"" + key.toString().replace("\"", "\\\"") + "\"";
-                    }
-                    jsContext.eval("js", "var __javaKey__ = " + keyJs + ";");
-
-                    StringBuilder valuesArrayJson = new StringBuilder("[");
-                    for (int i = 0; i < values.size(); i++) {
-                        if (i > 0) {
-                            valuesArrayJson.append(',');
-                        }
-                        valuesArrayJson.append(values.get(i));
-                    }
-                    valuesArrayJson.append(']');
-                    jsContext.eval("js", "var __valuesArray__ = " + valuesArrayJson + ";");
-                    reducedValue = jsContext.eval("js", "reduceFunc(__javaKey__, __valuesArray__)");
+                    reduced = __js.call(reduceFn, __js.toJs(key, false), __js.toJs(values, false));
                 }
-
-                // Apply finalize function if provided
-                if (finalizeFunction != null && !finalizeFunction.trim().isEmpty()) {
-                    String keyJs;
-                    if (key instanceof Boolean) {
-                        keyJs = key.toString();
-                    } else if (key instanceof Number) {
-                        keyJs = key.toString();
-                    } else {
-                        keyJs = "\"" + key.toString().replace("\"", "\\\"") + "\"";
-                    }
-                    jsContext.eval("js", "var __javaKey__ = " + keyJs + ";");
-                    jsContext.getBindings("js").putMember("__reducedValue__", reducedValue);
-                    reducedValue = jsContext.eval("js", "finalizeFunc(__javaKey__, __reducedValue__)");
+                if (hasFinalize) {
+                    reduced = __js.call(finalizeFn, __js.toJs(key, false), reduced);
                 }
-
-                // Create result document
-                Map<String, Object> result = new HashMap<>();
+                Map<String, Object> result = new LinkedHashMap<>();
                 result.put("_id", key);
-
-                // Convert polyglot Value to Java object
-                try {
-                    // Store the reduced value for stringify
-                    jsContext.getBindings("js").putMember("__reducedValue__", reducedValue);
-                    String reducedJson = jsContext.eval("js", "JSON.stringify(__reducedValue__)").asString();
-                    Object parsed = jsonParser.parse(reducedJson);
-                    result.put("value", parsed);
-                } catch (ParseException pe) {
-                    throw new MorphiumDriverException("Failed to parse reduce result", pe);
-                }
+                result.put("value", __js.fromJsValue(reduced));
                 finalResults.add(result);
             }
-
             return finalResults;
-
-        } catch (Exception e) {
-            throw new MorphiumDriverException("JavaScript error in MapReduce: " + e.getMessage(), e);
-        } finally {
-            if (jsContext != null) {
-                jsContext.close();
-            }
         }
     }
 

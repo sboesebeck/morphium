@@ -35,4 +35,22 @@ public class WhereScopeTest {
             drv.close();
         }
     }
+
+    @Test
+    public void mapReduceUsesOneContextPerCommand() throws Exception {
+        InMemoryDriver drv = new InMemoryDriver();
+        drv.setExpireCheck(3_600_000);
+        drv.connect();
+        try {
+            new InsertMongoCommand(drv).setDb("mr_scope_db").setColl("mr_c").setDocuments(List.of(
+                    Doc.of("_id", 1, "v", "a"), Doc.of("_id", 2, "v", "a"))).execute();
+            JsSandbox.resetContextCount();
+            var res = drv.mapReduce("mr_scope_db", "mr_c", "function(){ emit(this.v, 1); }",
+                    "function(k, vals){ return vals.length; }");
+            assertEquals(1, res.size());
+            assertEquals(1, JsSandbox.contextCount(), "one context per mapReduce command");
+        } finally {
+            drv.close();
+        }
+    }
 }
