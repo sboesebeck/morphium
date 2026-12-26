@@ -86,9 +86,28 @@
       <type>test-jar</type>
       <scope>test</scope>
     </dependency>
+    <!-- Netty modules PoppyDB actually uses (NIO only). netty-codec-base is
+         deliberately NOT declared here even though the handlers use it: it
+         arrives transitively through netty-handler, and an application that
+         embeds PoppyDB under a BOM pinning Netty 4.1 (spring-boot-dependencies
+         imports netty-bom 4.1.130, which has no netty-codec-base) would
+         otherwise get handler/transport/codec 4.1 plus codec-base 4.2 with
+         duplicate classes. -->
     <dependency>
       <groupId>io.netty</groupId>
-      <artifactId>netty-all</artifactId>
+      <artifactId>netty-common</artifactId>
+    </dependency>
+    <dependency>
+      <groupId>io.netty</groupId>
+      <artifactId>netty-buffer</artifactId>
+    </dependency>
+    <dependency>
+      <groupId>io.netty</groupId>
+      <artifactId>netty-transport</artifactId>
+    </dependency>
+    <dependency>
+      <groupId>io.netty</groupId>
+      <artifactId>netty-handler</artifactId>
     </dependency>
     <dependency>
       <groupId>org.slf4j</groupId>
