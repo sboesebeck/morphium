@@ -110,9 +110,5 @@
       <groupId>org.assertj</groupId>
       <artifactId>assertj-core</artifactId>
     </dependency>
-    <dependency>
-      <groupId>com.colofabrix.scala</groupId>
-      <artifactId>figlet4s-java</artifactId>
-    </dependency>
   </dependencies>
 </project>

@@ -27,6 +27,7 @@ import de.caluga.morphium.driver.MorphiumDriverNetworkException;
 import de.caluga.morphium.driver.commands.InsertMongoCommand;
 import de.caluga.morphium.driver.wireprotocol.OpMsg;
 import de.caluga.morphium.driver.wireprotocol.WireProtocolMessage;
+import de.caluga.test.support.TrustAllSsl;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.catchThrowable;
@@ -214,7 +215,7 @@ public class PooledDriverDroppedConnectionTest {
     }
 
     private void connectTlsDriver(Path dir, String protocol) throws Exception {
-        connectDriver(new CannedBackend(serverSslContext(dir), protocol), SslHelper.createTrustAllSslContext());
+        connectDriver(new CannedBackend(serverSslContext(dir), protocol), TrustAllSsl.createContext());
     }
 
     private static SSLContext serverSslContext(Path dir) throws Exception {

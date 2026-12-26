@@ -1,7 +1,7 @@
 # Migrating from Morphium 6 to 7
 
 Morphium 7.0 keeps the storage format of 6.x and changes behaviour in the **write path**: a rejected write is no longer silent, update documents are mapped
-like `store()` maps, a few things that used to run wrongly are refused. On the read side a count that failed is no longer 0 (item 16). Most applications compile unchanged (unless they still call the deprecated top-level setters of `MorphiumConfig`, item 18) and need a pass over the places listed here.
+like `store()` maps, a few things that used to run wrongly are refused. On the read side a count that failed is no longer 0 (item 16). Most applications compile unchanged (unless they still call the deprecated top-level setters of `MorphiumConfig`, item 18, or `SslHelper.createTrustAllSslContext()`, item 26) and need a pass over the places listed here.
 Every item names what changed, how to find the code that is affected, and what to do. The complete list with the reasons is the `CHANGELOG.md` ("7.0.0").
 
 Come from 6.2 or older? Do [6.2 to 6.3](migration-v6_2-to-v6_3.md) first.
@@ -35,6 +35,7 @@ Come from 6.2 or older? Do [6.2 to 6.3](migration-v6_2-to-v6_3.md) first.
 | 23 | `storeList(list, collection)`, `saveList(list, collection)` and `store(list, collection)` throw what the writer throws; the classes of a mixed list are written in list order and not after a failure | you store lists into a named collection without a callback and never saw an exception there (6.x logged "AWrite failed" and returned) | catch `VersionMismatchException` and `MorphiumDriverException` there as around a single `store()`; do not rely on the rest of a mixed list being written |
 | 24 | `store(list, collection, callback)` with a `List` and a callback of its element type groups the list by class: every class goes to the writer of that class, with one callback call per class | such a list mixes classes, above all a class with `@WriteBuffer` and one without, or the callback counts its calls | flush before you read a buffered class of such a list; expect one `onOperationSucceeded` or `onOperationError` per class |
 | 25 | `Collation.toQueryObject()` returns the wire values (a number for `strength`, lower-case text for `caseFirst`/`alternate`/`maxVariable`, plus `normalization`) instead of enum objects | you read the map or compare it against enum constants | compare against `getMongoValue()`/`getMongoText()` |
+| 26 | `SslHelper.createTrustAllSslContext()` is removed | your code calls it | trust the certificate through a truststore with `SslHelper.createClientSslContext(...)`; for tests only, write the trust-all context into your test sources |
 
 ## 1. A rejected write raises
 
@@ -873,6 +874,26 @@ compare a collation, and tests that assert enum values in the map.
 and `maxVariable.getMongoText()` (lower-case strings), and `normalization` when it is set. Compare against those values
 or against a hand-written collation document. `QueryHelper.getCollator` accepts both forms.
 
+## 26. `SslHelper.createTrustAllSslContext()` is removed
+
+The method returned an `SSLContext` that accepts every certificate. It was meant for tests, but it was public API of the
+main artifact and easy to pick up by accident. It is gone in 7.0 and was not deprecated in a 6.x release before.
+
+**Affected:** code that calls `SslHelper.createTrustAllSslContext()`; it does not compile any more.
+
+**In 7** import the server certificate, or the CA that signed it, into a truststore and use it:
+
+```java
+// keytool -importcert -noprompt -alias server -file server.pem -keystore truststore.jks -storepass changeit
+cfg.connectionSettings()
+   .setUseSSL(true)
+   .setSslContext(SslHelper.createClientSslContext("truststore.jks", "changeit"));
+```
+
+A test that cannot do that keeps its own trust-all context in the test sources; the snippet is under
+[Testing with Self-Signed Certs](../ssl-tls.md#testing-with-self-signed-certs). `setSslInvalidHostNameAllowed(true)` is
+unchanged; it only switches the hostname check off.
+
 ## What does not change
 
 - The storage format, apart from what the update paths write for `java.time` and `BigDecimal` (items 5, 9): enums by **name** (ordinal only as opt-in: `@Enumerated(ORDINAL)` or `enum-type`), `_id`, `class_name`, the names of the stored fields.
@@ -906,3 +927,4 @@ or against a hand-written collation document. `QueryHelper.getCollator` accepts 
     (item 22).
 15. Search for `storeList(`, `saveList(` and `store(` with a list and a collection name and no callback: they throw now (item 23).
 16. Run the tests on the InMemoryDriver **and** on a real MongoDB; the first run will show the rejected writes and the queries that could not be sent, which were silent before.
+17. Search for `createTrustAllSslContext(`: replace it with a truststore, or move a trust-all context into your test sources (item 26).
