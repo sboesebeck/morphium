@@ -174,6 +174,13 @@ public class Producer implements JMSProducer {
 
     @Override
     public JMSProducer setDeliveryDelay(long deliveryDelay) {
+        if (deliveryDelay < 0) {
+            throw new JMSRuntimeException("delivery delay must not be negative: " + deliveryDelay);
+        }
+        if (deliveryDelay > 0) {
+            throw new JMSRuntimeException("delivery delay of " + deliveryDelay
+                    + " ms rejected: delivery delay is not supported by Morphium's JMS adapter yet (#540, #536)");
+        }
         return this;
     }
 
