@@ -3790,3 +3790,16 @@ tasks:
   source:
   - poppydb/src/main/java/de/caluga/poppydb/PoppyDB.java
   - poppydb/src/main/java/de/caluga/poppydb/PoppyDBCLI.java
+- id: MOR-218
+  title: 'JMS adapter: sends with a Map, byte[] or Serializable body send nothing, most setProperty overloads drop the value, setJMSExpiration looks reversed'
+  type: defect
+  status: open
+  priority: 3
+  effort: M
+  description: 'Found on 2026-12-26 while GitHub #540 was implemented, by reading de.caluga.morphium.messaging.jms; none of it is reproduced by a test yet. (1) Producer.send(Destination, Map), send(Destination, byte[]) and send(Destination, Serializable) return `this` without sending anything; only the String and Message variants send. (2) Of the setProperty overloads of Producer only setProperty(String, boolean) stores the value, the others ignore it; propertyExists always answers false. (3) JMSMessage.setJMSExpiration calls setTtl(System.currentTimeMillis() - expiration): for an expiration in the future that is a negative ttl; the operands look reversed. (4) JMSMessage.setJMSDeliveryTime sets the message timestamp, which Msg.preStore overwrites at send time, so it has no effect (documented in docs/messaging.md since #540). (5) JMSSession.createProducer and JMSConnection.createSession throw IllegalArgumentException("not implemented yet, sorry"). The adapter is marked experimental in the README. The same rule as for #540 applies: what cannot be honoured must be refused, not dropped silently.'
+  acceptance:
+  - 'Each of (1) to (3) either works, with a test that receives what was sent, or throws a JMSRuntimeException that says it is not supported'
+  - 'docs/messaging.md lists what the adapter supports'
+  source:
+  - morphium-core/src/main/java/de/caluga/morphium/messaging/jms/Producer.java
+  - morphium-core/src/main/java/de/caluga/morphium/messaging/jms/JMSMessage.java

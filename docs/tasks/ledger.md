@@ -4,7 +4,7 @@ As of 2026-10-15. Generated from `docs/tasks/ledger.yaml` with `python3 scripts/
 
 Sources: [reproduction](../research/reproduction-results.md), [jakarta-data](../research/jakarta-data-1.1.md), [other-clients](../research/other-clients.md)
 
-Status: open 71, blocked 2, done 141
+Status: open 72, blocked 2, done 141
 
 ## Overview
 
@@ -83,6 +83,7 @@ Status: open 71, blocked 2, done 141
 | MOR-214 | open | 3 | defect | Dump files of databases whose names differ only by case or Unicode normalization overwrite each other | M |  |  |
 | MOR-215 | open | 3 | defect | Wire compression: hello advertises snappy and zlib whatever is configured, and the driver compresses without looking at what the server accepted | M |  |  |
 | MOR-216 | open | 3 | defect | SingleMongoConnectDriver and ElectionNetworkClient: two lifecycle gaps left by GitHub #502 | S |  |  |
+| MOR-218 | open | 3 | defect | JMS adapter: sends with a Map, byte[] or Serializable body send nothing, most setProperty overloads drop the value, setJMSExpiration looks reversed | M |  |  |
 | MOR-001 | done | 1 | analysis | Decide the serialisation approach for update operator maps (options A to E) | S |  |  |
 | MOR-002 | done | 1 | defect | Option B: marshal every operator map in Query.findOneAndUpdate | M |  | MOR-001 |
 | MOR-003 | done | 1 | defect | findOneAndUpdate with a compound filter and upsert collides on _id (code 66) | S |  |  |
@@ -3672,4 +3673,17 @@ Acceptance:
 - After a full test run no PoppyDB process of that run is left
 
 Source: poppydb/src/main/java/de/caluga/poppydb/PoppyDB.java, poppydb/src/main/java/de/caluga/poppydb/PoppyDBCLI.java
+
+### MOR-218 JMS adapter: sends with a Map, byte[] or Serializable body send nothing, most setProperty overloads drop the value, setJMSExpiration looks reversed
+
+Status **open**, priority 3, type defect, effort M
+
+Found on 2026-12-26 while GitHub #540 was implemented, by reading de.caluga.morphium.messaging.jms; none of it is reproduced by a test yet. (1) Producer.send(Destination, Map), send(Destination, byte[]) and send(Destination, Serializable) return `this` without sending anything; only the String and Message variants send. (2) Of the setProperty overloads of Producer only setProperty(String, boolean) stores the value, the others ignore it; propertyExists always answers false. (3) JMSMessage.setJMSExpiration calls setTtl(System.currentTimeMillis() - expiration): for an expiration in the future that is a negative ttl; the operands look reversed. (4) JMSMessage.setJMSDeliveryTime sets the message timestamp, which Msg.preStore overwrites at send time, so it has no effect (documented in docs/messaging.md since #540). (5) JMSSession.createProducer and JMSConnection.createSession throw IllegalArgumentException("not implemented yet, sorry"). The adapter is marked experimental in the README. The same rule as for #540 applies: what cannot be honoured must be refused, not dropped silently.
+
+Acceptance:
+
+- Each of (1) to (3) either works, with a test that receives what was sent, or throws a JMSRuntimeException that says it is not supported
+- docs/messaging.md lists what the adapter supports
+
+Source: morphium-core/src/main/java/de/caluga/morphium/messaging/jms/Producer.java, morphium-core/src/main/java/de/caluga/morphium/messaging/jms/JMSMessage.java
 
