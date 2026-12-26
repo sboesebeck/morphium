@@ -238,6 +238,10 @@ public final class JsSandbox {
             } catch (MorphiumDriverException e) {
                 throw e;
             } catch (RuntimeException | LinkageError e) {
+                if (deadlineExceeded || isPastDeadline()) {
+                    discardContext();
+                    throw timeoutException();
+                }
                 throw missingEngine();
             }
         }

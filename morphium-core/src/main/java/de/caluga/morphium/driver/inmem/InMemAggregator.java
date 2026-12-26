@@ -2655,6 +2655,12 @@ public class InMemAggregator<T, R> implements Aggregator<T, R> {
     }
 
     private List<Map<String, Object>> doAggregation() {
+        try (JsSandbox.Scope __jsScope = JsSandbox.openScope(0)) {
+            return doAggregationInternal();
+        }
+    }
+
+    private List<Map<String, Object>> doAggregationInternal() {
         if (getMorphium() == null) {
             throw new IllegalStateException("Morphium not set");
         }
@@ -2672,6 +2678,7 @@ public class InMemAggregator<T, R> implements Aggregator<T, R> {
         }
 
         List<Map<String, Object>> pipeline = getPipeline();
+        QueryHelper.rejectWhereInContext(pipeline);
         List<Map<String, Object>> result;
         int firstStage = 0;
 

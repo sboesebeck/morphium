@@ -5305,12 +5305,16 @@ public class InMemoryDriver implements MorphiumDriver, MongoConnection {
                              (Map<String, Object>) updateObj, multi, upsert, collation, cmd.getWriteConcern(),
                              arrayFilters);
             } catch (MorphiumDriverException e) {
-                if (cmd.getOrdered() == null || cmd.getOrdered() || e.getMongoCode() == null) {
-                    throw e;
-                }
+                if (e.getMongoCode() instanceof Number n && n.intValue() == 139) {
+                    res = Doc.of("n", 0, "nModified", 0, "writeErrors", List.of(Doc.of("code", 139, "errmsg", e.getMessage())));
+                } else {
+                    if (cmd.getOrdered() == null || cmd.getOrdered() || e.getMongoCode() == null) {
+                        throw e;
+                    }
 
-                // an unordered update goes on after a rejected statement, like mongod: the error is reported in the reply with the index of the statement
-                res = Doc.of("n", 0, "nModified", 0, "writeErrors", List.of(Doc.of("code", e.getMongoCode(), "errmsg", e.getMessage())));
+                    // an unordered update goes on after a rejected statement, like mongod: the error is reported in the reply with the index of the statement
+                    res = Doc.of("n", 0, "nModified", 0, "writeErrors", List.of(Doc.of("code", e.getMongoCode(), "errmsg", e.getMessage())));
+                }
             }
 
             // accumulate matched and modified
@@ -5376,6 +5380,9 @@ public class InMemoryDriver implements MorphiumDriver, MongoConnection {
     public int runCommand(WatchCommand cmd) throws MorphiumDriverException {
         // log.info("InMemoryDriver.runCommand(WatchCommand) called: db={}, coll={}", cmd.getDb(), cmd.getColl());
         int ret = commandNumber.incrementAndGet();
+        if (cmd.getPipeline() != null) {
+            QueryHelper.rejectWhereInContext(cmd.getPipeline());
+        }
 
         // For server use: register subscription synchronously, run watch loop asynchronously
         // This ensures the cursor ID is available immediately
@@ -5880,7 +5887,10 @@ public class InMemoryDriver implements MorphiumDriver, MongoConnection {
         int ret = commandNumber.incrementAndGet();
         // MOR-139: a filter the wire encoder refuses is not a filter that matches nothing
         requireEncodableCommand(cmd.getFilter(), cmd.getSort(), cmd.getProjection());
-        List<Map<String, Object>> result = runFind(cmd);
+        List<Map<String, Object>> result;
+        try (JsSandbox.Scope __jsScope = JsSandbox.openScope(cmd.getMaxTimeMS() == null ? 0 : cmd.getMaxTimeMS())) {
+            result = runFind(cmd);
+        }
 
         if (result == null) {
             result = new ArrayList<>();
@@ -6067,6 +6077,7 @@ public class InMemoryDriver implements MorphiumDriver, MongoConnection {
         int ret = commandNumber.incrementAndGet();
         requireEncodableCommand(cmd.getQuery(), cmd.getUpdate(), cmd.getSort(), cmd.getArrayFilters());
 
+        try (JsSandbox.Scope __jsScope = JsSandbox.openScope(cmd.getMaxTimeMS() == null ? 0 : cmd.getMaxTimeMS())) {
         if (cmd.isRemove()) {
             // MOR-196: the query is matched under the collation of the command
             var list = find(cmd.getDb(), cmd.getColl(), cmd.getQuery(), cmd.getSort(), null, cmd.getCollation(), 0, 1);
@@ -6094,6 +6105,7 @@ public class InMemoryDriver implements MorphiumDriver, MongoConnection {
             }
 
             addResult(ret, prepareResult(Doc.of("value", projectFindAndModifyValue(res.value(), cmd.getFields()), "lastErrorObject", lastErrorObject)));
+        }
         }
 
         return ret;
@@ -6319,6 +6331,12 @@ public class InMemoryDriver implements MorphiumDriver, MongoConnection {
                 // a statement that mongod refuses at parse time (an unknown operator, ...) is reported in the reply as BadValue, and an ordered delete stops there
                 writeErrors.add(Doc.of("index", index, "code", 2, "errmsg", String.valueOf(e.getMessage())));
                 break;
+            } catch (MorphiumDriverException e) {
+                if (e.getMongoCode() instanceof Number n && n.intValue() == 139) {
+                    writeErrors.add(Doc.of("index", index, "code", 139, "errmsg", String.valueOf(e.getMessage())));
+                    break;
+                }
+                throw e;
             }
             if (deleteStats.get("n") instanceof Number n) {
                 totalDeleted += n.intValue();
@@ -6472,6 +6490,9 @@ public class InMemoryDriver implements MorphiumDriver, MongoConnection {
         // log.info(cmd.getCommandName() + " - incoming (" +
         // cmd.getClass().getSimpleName() + ")");
         int ret = commandNumber.incrementAndGet();
+        if (cmd.getValidator() != null) {
+            QueryHelper.rejectWhereInContext(cmd.getValidator());
+        }
 
         if (cmd.getCapped() != null && cmd.getCapped()) {
             cappedCollections.putIfAbsent(cmd.getDb(), new HashMap<>());
@@ -8392,6 +8413,7 @@ public class InMemoryDriver implements MorphiumDriver, MongoConnection {
     private List<Map<String, Object>> find(String db, String collection, Map<String, Object> query,
                                            Map<String, Object> sort, Map<String, Object> projection, Map<String, Object> collation, int skip,
                                            int limit, boolean internal) throws MorphiumDriverException {
+        JsSandbox.Scope __jsScope = JsSandbox.openScope(0);
         // Only acquire read lock if not called internally (internal calls already hold
         // write lock)
         java.util.concurrent.locks.ReadWriteLock lock = internal ? null : getCollectionLock(db, collection);
@@ -8412,6 +8434,9 @@ public class InMemoryDriver implements MorphiumDriver, MongoConnection {
 
             // Validate query operators upfront to catch invalid queries even on empty collections
             QueryHelper.validateQuery(query);
+            if (projection != null) {
+                QueryHelper.rejectWhereInContext(projection);
+            }
 
             query = rewriteTextSearch(db, collection, query);
             partialHitData = selectIndexCandidates(db, collection, query, collation);
@@ -8658,6 +8683,7 @@ public class InMemoryDriver implements MorphiumDriver, MongoConnection {
             if (lock != null) {
                 lock.readLock().unlock();
             }
+            __jsScope.close();
         }
     }
 
@@ -9696,6 +9722,7 @@ public class InMemoryDriver implements MorphiumDriver, MongoConnection {
 
     private long countInternal(String db, String collection, Map<String, Object> query, Map<String, Object> collation, ReadPreference rp)
     throws MorphiumDriverException {
+        JsSandbox.Scope __jsScope = JsSandbox.openScope(0);
         // Acquire read lock for thread-safe iteration
         java.util.concurrent.locks.ReadWriteLock lock = getCollectionLock(db, collection);
         lock.readLock().lock();
@@ -9741,6 +9768,7 @@ public class InMemoryDriver implements MorphiumDriver, MongoConnection {
             return cnt;
         } finally {
             lock.readLock().unlock();
+            __jsScope.close();
         }
     }
 
@@ -10306,6 +10334,7 @@ public class InMemoryDriver implements MorphiumDriver, MongoConnection {
                                       Map<String, Object> op, boolean multiple, boolean upsert,
                                       Map<String, Object> collation, Map<String, Object> wc,
                                       List<Map<String, Object>> arrayFilters) throws MorphiumDriverException {
+        JsSandbox.Scope __jsScope = JsSandbox.openScope(0);
         // Acquire write lock for this collection to block all reads and other writes
         java.util.concurrent.locks.ReadWriteLock lock = getCollectionLock(db, collection);
         lock.writeLock().lock();
@@ -10317,6 +10346,7 @@ public class InMemoryDriver implements MorphiumDriver, MongoConnection {
                                     arrayFilters, query, pendingNotifications);
         } finally {
             lock.writeLock().unlock();
+            __jsScope.close();
             // Notify watchers AFTER releasing the write lock to prevent deadlocks. Also if a later document of a multi update failed: the
             // documents that were changed before stay changed, and their change stream events must not get lost.
             for (PendingNotification notification : pendingNotifications) {
@@ -10908,6 +10938,7 @@ public class InMemoryDriver implements MorphiumDriver, MongoConnection {
         Map<String, Map<String, Object>> byId = new LinkedHashMap<>();
 
         for (Map<String, Object> filter : arrayFilters) {
+            QueryHelper.rejectWhereInContext(filter);
             Set<String> ids = new LinkedHashSet<>();
             collectFilterIdentifiers(filter, ids);
 
@@ -11310,6 +11341,7 @@ public class InMemoryDriver implements MorphiumDriver, MongoConnection {
                 paths.add(path);
 
                 if (operator.equals("$pull") && value instanceof Map<?, ?> condition) {
+                    QueryHelper.rejectWhereInContext(condition);
                     boolean hasOperator = condition.keySet().stream().anyMatch(k -> String.valueOf(k).startsWith("$"));
                     boolean hasField = condition.keySet().stream().anyMatch(k -> !String.valueOf(k).startsWith("$"));
 
@@ -14241,6 +14273,7 @@ public class InMemoryDriver implements MorphiumDriver, MongoConnection {
     public Map<String, Object> delete (String db, String collection, Map<String, Object> query, Map<String, Object> sort,
                                        boolean multiple, Map<String, Object> collation, WriteConcern wc)
     throws MorphiumDriverException {
+        JsSandbox.Scope __jsScope = JsSandbox.openScope(0);
         // Acquire write lock for this collection to block all reads and other writes
         java.util.concurrent.locks.ReadWriteLock lock = getCollectionLock(db, collection);
         lock.writeLock().lock();
@@ -14306,6 +14339,7 @@ public class InMemoryDriver implements MorphiumDriver, MongoConnection {
             result = Doc.of("n", deleted, "ok", 1.0);
         } finally {
             lock.writeLock().unlock();
+            __jsScope.close();
         }
         // Notify watchers AFTER releasing the write lock to prevent deadlocks
         for (PendingNotification notification : pendingNotifications) {
@@ -14860,6 +14894,7 @@ public class InMemoryDriver implements MorphiumDriver, MongoConnection {
             Map<String, Object> update, Map<String, Object> sort, Map<String, Object> collation,
             boolean upsert, boolean newFlag, List<Map<String, Object>> arrayFilters)
     throws MorphiumDriverException {
+        JsSandbox.Scope __jsScope = JsSandbox.openScope(0);
         // NOTE: In MongoDB, findAndModify is atomic. We implement this by holding the
         // write lock for both find and update.
         java.util.concurrent.locks.ReadWriteLock lock = getCollectionLock(db, col);
@@ -14928,6 +14963,7 @@ public class InMemoryDriver implements MorphiumDriver, MongoConnection {
             }
         } finally {
             lock.writeLock().unlock();
+            __jsScope.close();
         }
         // Notify watchers AFTER releasing the write lock
         for (PendingNotification notification : pendingNotifications) {
@@ -14952,6 +14988,7 @@ public class InMemoryDriver implements MorphiumDriver, MongoConnection {
     public Map<String, Object> findAndOneAndReplace(String db, String col, Map<String, Object> query,
             Map<String, Object> replacement, Map<String, Object> sort,
             Map<String, Object> collation) throws MorphiumDriverException {
+        JsSandbox.Scope __jsScope = JsSandbox.openScope(0);
         // NOTE: In MongoDB, findAndModify is atomic. We implement this by holding the
         // write lock for both find and store.
         java.util.concurrent.locks.ReadWriteLock lock = getCollectionLock(db, col);
@@ -14973,6 +15010,7 @@ public class InMemoryDriver implements MorphiumDriver, MongoConnection {
             result = replacement;
         } finally {
             lock.writeLock().unlock();
+            __jsScope.close();
         }
         // Notify watchers AFTER releasing the write lock
         for (PendingNotification notification : pendingNotifications) {
@@ -15270,6 +15308,9 @@ public class InMemoryDriver implements MorphiumDriver, MongoConnection {
     @SuppressWarnings("unchecked")
     public void createIndex(String db, String collection, Map<String, Object> indexDef, Map<String, Object> options)
     throws MorphiumDriverException {
+        if (options != null && options.get("partialFilterExpression") != null) {
+            QueryHelper.rejectWhereInContext(options.get("partialFilterExpression"));
+        }
         Map<String, Object> index = new HashMap<>(indexDef);
         index.put("$options", options);
 

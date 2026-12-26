@@ -22,10 +22,6 @@ import java.util.regex.Pattern;
 import java.util.regex.PatternSyntaxException;
 import java.util.Set;
 
-import javax.script.ScriptContext;
-import javax.script.ScriptEngine;
-import javax.script.ScriptEngineManager;
-import javax.script.ScriptException;
 
 import org.bson.types.ObjectId;
 import org.slf4j.Logger;
@@ -93,6 +89,7 @@ public class QueryHelper {
         if (query == null || query.isEmpty()) {
             return;
         }
+        validateWherePlacement(query, true);
         validateRegexCondition(query);
         for (String key : query.keySet()) {
             // Check for unknown $ operators at top level (field names starting with $ that aren't known operators)
@@ -146,6 +143,71 @@ public class QueryHelper {
                 }
             }
         }
+    }
+
+    @SuppressWarnings("unchecked")
+    private static void validateWherePlacement(Map<?, ?> query, boolean topLevel) {
+        if (query == null) {
+            return;
+        }
+        for (Map.Entry<?, ?> e : query.entrySet()) {
+            String key = String.valueOf(e.getKey());
+            Object value = e.getValue();
+            if ("$where".equals(key)) {
+                if (!topLevel) {
+                    throw JsSandbox.coded(JsSandbox.CODE_BAD_VALUE,
+                            "$where can only be applied to the top-level document");
+                }
+                if (!(value instanceof String)) {
+                    throw JsSandbox.coded(JsSandbox.CODE_BAD_VALUE, "$where got bad type");
+                }
+                JsSandbox.validateWhereSource((String) value);
+            } else if ("$and".equals(key) || "$or".equals(key) || "$nor".equals(key)) {
+                if (value instanceof List<?> list) {
+                    for (Object item : list) {
+                        if (item instanceof Map<?, ?> m) {
+                            validateWherePlacement(m, topLevel);
+                        }
+                    }
+                }
+            } else if ("$not".equals(key)) {
+                rejectWhereInContext(value, "$where can only be applied to the top-level document");
+            } else if (key.startsWith("$")) {
+                rejectWhereInContext(value, "$where can only be applied to the top-level document");
+            } else if (value instanceof Map<?, ?> fieldMap) {
+                if (fieldMap.containsKey("$where")) {
+                    throw JsSandbox.coded(JsSandbox.CODE_BAD_VALUE, "$where cannot be applied to a field");
+                }
+                if (fieldMap.containsKey("$elemMatch")) {
+                    rejectWhereInContext(fieldMap.get("$elemMatch"),
+                            "$where can only be applied to the top-level document");
+                }
+                rejectWhereInContext(fieldMap, "$where cannot be applied to a field");
+            } else if (value instanceof List<?> list) {
+                rejectWhereInContext(list, "$where cannot be applied to a field");
+            }
+        }
+    }
+
+    /** Refuses a $where anywhere in the given document or pipeline (aggregation, validators, arrayFilters, $pull, projection). */
+    public static void rejectWhereInContext(Object value, String message) {
+        if (value instanceof Map<?, ?> map) {
+            for (Map.Entry<?, ?> e : map.entrySet()) {
+                String key = String.valueOf(e.getKey());
+                if ("$where".equals(key)) {
+                    throw JsSandbox.coded(JsSandbox.CODE_BAD_VALUE, message);
+                }
+                rejectWhereInContext(e.getValue(), message);
+            }
+        } else if (value instanceof List<?> list) {
+            for (Object item : list) {
+                rejectWhereInContext(item, message);
+            }
+        }
+    }
+
+    public static void rejectWhereInContext(Object value) {
+        rejectWhereInContext(value, "$where is not allowed in this context");
     }
 
     /**
@@ -3817,31 +3879,11 @@ public class QueryHelper {
     }
 
     static boolean runWhere(Map<String, Object> query, Map<String, Object> toCheck) {
-        System.setProperty("polyglot.engine.WarnInterpreterOnly", "false");
-        ScriptEngineManager mgr = new ScriptEngineManager();
-        ScriptEngine engine = mgr.getEngineByExtension("js");
-
-        // engine.eval("print('Hello World!');");
-        if (engine != null) {
-            engine.getContext().setAttribute("obj", toCheck, ScriptContext.ENGINE_SCOPE);
-
-            for (String k : toCheck.keySet()) {
-                engine.getContext().setAttribute(k, toCheck.get(k), ScriptContext.ENGINE_SCOPE);
-            }
-
-            // engine.getContext().setAttribute("this", toCheck, ScriptContext.ENGINE_SCOPE);
-            try {
-                Object result = engine.eval((String) query.get("$where"));
-                //if (result == null || result.equals(Boolean.FALSE)) { return false; }
-                return result.equals(Boolean.TRUE);
-            } catch (ScriptException e) {
-                throw new RuntimeException("Scripting error", e);
-            }
-        } else {
-            log.error("Could not create javscript engine!");
+        Object source = query.get("$where");
+        if (!(source instanceof String)) {
+            throw JsSandbox.coded(JsSandbox.CODE_BAD_VALUE, "$where got bad type");
         }
-
-        return false;
+        return JsSandbox.evalWhere((String) source, toCheck);
     }
 
     /**

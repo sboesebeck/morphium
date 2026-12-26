@@ -427,14 +427,14 @@ public class CompiledQueryTest {
         cases.add(new Case("array index $exists:true on in-bounds index -> true", Doc.of("tags", arrayIndexExistsQueryTrue), Doc.of("tags", List.of("a", "b")), true));
 
         // ---------------------------------------------------------------- $where (GraalVM JS is on the test classpath)
-        cases.add(new Case("$where script true", Doc.of("$where", "a == 1"), Doc.of("a", 1), true));
-        cases.add(new Case("$where script false", Doc.of("$where", "a == 1"), Doc.of("a", 2), false));
+        cases.add(new Case("$where script true", Doc.of("$where", "this.a == 1"), Doc.of("a", 1), true));
+        cases.add(new Case("$where script false", Doc.of("$where", "this.a == 1"), Doc.of("a", 2), false));
         // $where ANDs with sibling keys like every other top-level predicate (#396): a failing
         // $where fails the whole query even when a later ordinary key matches.
         cases.add(new Case("$where true + matching sibling field -> true",
-                            Doc.of("$where", "a == 1", "b", 2), Doc.of("a", 1, "b", 2), true));
+                            Doc.of("$where", "this.a == 1", "b", 2), Doc.of("a", 1, "b", 2), true));
         Map<String, Object> whereThenField = new LinkedHashMap<>();
-        whereThenField.put("$where", "a == 1");
+        whereThenField.put("$where", "this.a == 1");
         whereThenField.put("b", 2);
         cases.add(new Case("$where(false) + matching field -> false (all top-level keys are ANDed)",
                             whereThenField, Doc.of("a", 9, "b", 2), false));
