@@ -3245,10 +3245,10 @@
 </span><span id="__span-2-10"><a id="__codelineno-2-10" name="__codelineno-2-10" href="#__codelineno-2-10"></a><span class="w">    </span><span class="s">"/path/to/keystore.jks"</span><span class="p">,</span><span class="w"> </span><span class="s">"keystorePassword"</span><span class="p">,</span><span class="w">    </span><span class="c1">// Client cert</span>
 </span><span id="__span-2-11"><a id="__codelineno-2-11" name="__codelineno-2-11" href="#__codelineno-2-11"></a><span class="w">    </span><span class="s">"/path/to/truststore.jks"</span><span class="p">,</span><span class="w"> </span><span class="s">"truststorePassword"</span><span class="w"> </span><span class="c1">// Server CA</span>
 </span><span id="__span-2-12"><a id="__codelineno-2-12" name="__codelineno-2-12" href="#__codelineno-2-12"></a><span class="p">);</span>
-</span><span id="__span-2-13"><a id="__codelineno-2-13" name="__codelineno-2-13" href="#__codelineno-2-13"></a>
-</span><span id="__span-2-14"><a id="__codelineno-2-14" name="__codelineno-2-14" href="#__codelineno-2-14"></a><span class="c1">// For testing only - trust all certificates (INSECURE!)</span>
-</span><span id="__span-2-15"><a id="__codelineno-2-15" name="__codelineno-2-15" href="#__codelineno-2-15"></a><span class="n">SSLContext</span><span class="w"> </span><span class="n">testCtx</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="n">SslHelper</span><span class="p">.</span><span class="na">createTrustAllSslContext</span><span class="p">();</span>
 </span></code></pre></div></p>
+<p>For a server with a self-signed certificate, import that certificate into a truststore and use
+<code>createClientSslContext(...)</code> as above. There is no helper that accepts every certificate; for throw-away tests see
+<a href="../ssl-tls/#testing-with-self-signed-certs">Testing with Self-Signed Certs</a>.</p>
 <h3 id="poppydb-ssl-configuration">PoppyDB SSL Configuration<a class="headerlink" href="#poppydb-ssl-configuration" title="Permanent link">&para;</a></h3>
 <p>PoppyDB (formerly MorphiumServer) can accept SSL/TLS encrypted connections:</p>
 <p><strong>Command Line:</strong>

@@ -1499,6 +1499,17 @@
 </li>
       
         <li class="md-nav__item">
+  <a href="#26-sslhelpercreatetrustallsslcontext-is-removed" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        26. SslHelper.createTrustAllSslContext() is removed
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
   <a href="#what-does-not-change" class="md-nav__link">
     <span class="md-ellipsis">
       
@@ -2906,6 +2917,17 @@
 </li>
       
         <li class="md-nav__item">
+  <a href="#26-sslhelpercreatetrustallsslcontext-is-removed" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        26. SslHelper.createTrustAllSslContext() is removed
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
   <a href="#what-does-not-change" class="md-nav__link">
     <span class="md-ellipsis">
       
@@ -2960,7 +2982,7 @@
 
 <h1 id="migrating-from-morphium-6-to-7">Migrating from Morphium 6 to 7<a class="headerlink" href="#migrating-from-morphium-6-to-7" title="Permanent link">&para;</a></h1>
 <p>Morphium 7.0 keeps the storage format of 6.x and changes behaviour in the <strong>write path</strong>: a rejected write is no longer silent, update documents are mapped
-like <code>store()</code> maps, a few things that used to run wrongly are refused. On the read side a count that failed is no longer 0 (item 16). Most applications compile unchanged (unless they still call the deprecated top-level setters of <code>MorphiumConfig</code>, item 18) and need a pass over the places listed here.
+like <code>store()</code> maps, a few things that used to run wrongly are refused. On the read side a count that failed is no longer 0 (item 16). Most applications compile unchanged (unless they still call the deprecated top-level setters of <code>MorphiumConfig</code>, item 18, or <code>SslHelper.createTrustAllSslContext()</code>, item 26) and need a pass over the places listed here.
 Every item names what changed, how to find the code that is affected, and what to do. The complete list with the reasons is the <code>CHANGELOG.md</code> ("7.0.0").</p>
 <p>Come from 6.2 or older? Do <a href="../migration-v6_2-to-v6_3/">6.2 to 6.3</a> first.</p>
 <h2 id="at-a-glance">At a glance<a class="headerlink" href="#at-a-glance" title="Permanent link">&para;</a></h2>
@@ -3123,6 +3145,12 @@ Every item names what changed, how to find the code that is affected, and what t
 <td><code>Collation.toQueryObject()</code> returns the wire values (a number for <code>strength</code>, lower-case text for <code>caseFirst</code>/<code>alternate</code>/<code>maxVariable</code>, plus <code>normalization</code>) instead of enum objects</td>
 <td>you read the map or compare it against enum constants</td>
 <td>compare against <code>getMongoValue()</code>/<code>getMongoText()</code></td>
+</tr>
+<tr>
+<td>26</td>
+<td><code>SslHelper.createTrustAllSslContext()</code> is removed</td>
+<td>your code calls it</td>
+<td>trust the certificate through a truststore with <code>SslHelper.createClientSslContext(...)</code>; for tests only, write the trust-all context into your test sources</td>
 </tr>
 </tbody>
 </table>
@@ -4628,6 +4656,19 @@ compare a collation, and tests that assert enum values in the map.</p>
 <p><strong>In 7</strong> the map contains <code>strength.getMongoValue()</code> (a number), <code>caseFirst.getMongoText()</code>, <code>alternate.getMongoText()</code>
 and <code>maxVariable.getMongoText()</code> (lower-case strings), and <code>normalization</code> when it is set. Compare against those values
 or against a hand-written collation document. <code>QueryHelper.getCollator</code> accepts both forms.</p>
+<h2 id="26-sslhelpercreatetrustallsslcontext-is-removed">26. <code>SslHelper.createTrustAllSslContext()</code> is removed<a class="headerlink" href="#26-sslhelpercreatetrustallsslcontext-is-removed" title="Permanent link">&para;</a></h2>
+<p>The method returned an <code>SSLContext</code> that accepts every certificate. It was meant for tests, but it was public API of the
+main artifact and easy to pick up by accident. It is gone in 7.0 and was not deprecated in a 6.x release before.</p>
+<p><strong>Affected:</strong> code that calls <code>SslHelper.createTrustAllSslContext()</code>; it does not compile any more.</p>
+<p><strong>In 7</strong> import the server certificate, or the CA that signed it, into a truststore and use it:</p>
+<div class="language-java highlight"><pre><span></span><code><span id="__span-8-1"><a id="__codelineno-8-1" name="__codelineno-8-1" href="#__codelineno-8-1"></a><span class="c1">// keytool -importcert -noprompt -alias server -file server.pem -keystore truststore.jks -storepass changeit</span>
+</span><span id="__span-8-2"><a id="__codelineno-8-2" name="__codelineno-8-2" href="#__codelineno-8-2"></a><span class="n">cfg</span><span class="p">.</span><span class="na">connectionSettings</span><span class="p">()</span>
+</span><span id="__span-8-3"><a id="__codelineno-8-3" name="__codelineno-8-3" href="#__codelineno-8-3"></a><span class="w">   </span><span class="p">.</span><span class="na">setUseSSL</span><span class="p">(</span><span class="kc">true</span><span class="p">)</span>
+</span><span id="__span-8-4"><a id="__codelineno-8-4" name="__codelineno-8-4" href="#__codelineno-8-4"></a><span class="w">   </span><span class="p">.</span><span class="na">setSslContext</span><span class="p">(</span><span class="n">SslHelper</span><span class="p">.</span><span class="na">createClientSslContext</span><span class="p">(</span><span class="s">"truststore.jks"</span><span class="p">,</span><span class="w"> </span><span class="s">"changeit"</span><span class="p">));</span>
+</span></code></pre></div>
+<p>A test that cannot do that keeps its own trust-all context in the test sources; the snippet is under
+<a href="../../ssl-tls/#testing-with-self-signed-certs">Testing with Self-Signed Certs</a>. <code>setSslInvalidHostNameAllowed(true)</code> is
+unchanged; it only switches the hostname check off.</p>
 <h2 id="what-does-not-change">What does not change<a class="headerlink" href="#what-does-not-change" title="Permanent link">&para;</a></h2>
 <ul>
 <li>The storage format, apart from what the update paths write for <code>java.time</code> and <code>BigDecimal</code> (items 5, 9): enums by <strong>name</strong> (ordinal only as opt-in: <code>@Enumerated(ORDINAL)</code> or <code>enum-type</code>), <code>_id</code>, <code>class_name</code>, the names of the stored fields.</li>
@@ -4659,6 +4700,7 @@ or against a hand-written collation document. <code>QueryHelper.getCollator</cod
     (item 22).</li>
 <li>Search for <code>storeList(</code>, <code>saveList(</code> and <code>store(</code> with a list and a collection name and no callback: they throw now (item 23).</li>
 <li>Run the tests on the InMemoryDriver <strong>and</strong> on a real MongoDB; the first run will show the rejected writes and the queries that could not be sent, which were silent before.</li>
+<li>Search for <code>createTrustAllSslContext(</code>: replace it with a truststore, or move a trust-all context into your test sources (item 26).</li>
 </ol>
 
 
