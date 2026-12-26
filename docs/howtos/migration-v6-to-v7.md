@@ -36,6 +36,7 @@ Come from 6.2 or older? Do [6.2 to 6.3](migration-v6_2-to-v6_3.md) first.
 | 24 | `store(list, collection, callback)` with a `List` and a callback of its element type groups the list by class: every class goes to the writer of that class, with one callback call per class | such a list mixes classes, above all a class with `@WriteBuffer` and one without, or the callback counts its calls | flush before you read a buffered class of such a list; expect one `onOperationSucceeded` or `onOperationError` per class |
 | 25 | `Collation.toQueryObject()` returns the wire values (a number for `strength`, lower-case text for `caseFirst`/`alternate`/`maxVariable`, plus `normalization`) instead of enum objects | you read the map or compare it against enum constants | compare against `getMongoValue()`/`getMongoText()` |
 | 26 | `SslHelper.createTrustAllSslContext()` is removed | your code calls it | trust the certificate through a truststore with `SslHelper.createClientSslContext(...)`; for tests only, write the trust-all context into your test sources |
+| 27 | morphium-core no longer brings logback | you rely on the logging backend that came with Morphium, or your Spring Boot application uses `morphium-spring-boot-starter` or `morphium-spring-boot-autoconfigure` without another Boot starter | add any SLF4J 2 provider (e.g. `logback-classic` 1.5.37) or a Boot logging starter; PoppyDB still brings logback, do not exclude it there |
 
 ## 1. A rejected write raises
 
@@ -894,6 +895,27 @@ A test that cannot do that keeps its own trust-all context in the test sources; 
 [Testing with Self-Signed Certs](../ssl-tls.md#testing-with-self-signed-certs). `setSslInvalidHostNameAllowed(true)` is
 unchanged; it only switches the hostname check off.
 
+## 27. morphium-core no longer brings a logging backend
+
+`morphium-core` used to declare `ch.qos.logback:logback-core` and `logback-classic` in compile scope, so every application using Morphium got Logback transitively. Both are in `test` scope now: Morphium calls SLF4J and any SLF4J 2 provider works, it just no longer chooses one for you. Without a provider SLF4J prints its "No SLF4J providers were found" warning once and logs nothing.
+
+**Affected:** applications that relied on Logback coming with Morphium. Add a provider of your choice, for example:
+
+```xml
+<dependency>
+    <groupId>ch.qos.logback</groupId>
+    <artifactId>logback-classic</artifactId>
+    <version>1.5.37</version>
+</dependency>
+```
+
+Keep the version explicit: your application does not inherit the dependency management of Morphium's parent POM, so use the current Logback 1.5.x release or another SLF4J 2 provider.
+
+Two special cases:
+
+- **PoppyDB still brings Logback.** The `poppydb` module is an application and keeps `logback-core` and `logback-classic` in compile scope: `LogRingBuffer` extends a Logback appender and the server installs it at startup. Embedding PoppyDB therefore still adds Logback, and excluding it breaks the PoppyDB server.
+- **Spring Boot applications:** `morphium-spring-boot-starter` does not depend on `spring-boot-starter`, and `morphium-spring-boot-autoconfigure` got Logback only through Morphium so far. An application without any other Boot starter (which would bring `spring-boot-starter-logging`) must add a logging backend itself, for example `spring-boot-starter-logging` or `logback-classic`. Quarkus applications are not affected; Quarkus provides its own SLF4J provider (JBoss LogManager).
+
 ## What does not change
 
 - The storage format, apart from what the update paths write for `java.time` and `BigDecimal` (items 5, 9): enums by **name** (ordinal only as opt-in: `@Enumerated(ORDINAL)` or `enum-type`), `_id`, `class_name`, the names of the stored fields.
@@ -928,3 +950,4 @@ unchanged; it only switches the hostname check off.
 15. Search for `storeList(`, `saveList(` and `store(` with a list and a collection name and no callback: they throw now (item 23).
 16. Run the tests on the InMemoryDriver **and** on a real MongoDB; the first run will show the rejected writes and the queries that could not be sent, which were silent before.
 17. Search for `createTrustAllSslContext(`: replace it with a truststore, or move a trust-all context into your test sources (item 26).
+18. If you relied on the logging backend that came with Morphium, add any SLF4J 2 provider (e.g. `logback-classic`) to your application; an application without another Spring Boot starter also needs a logging backend (item 27).
