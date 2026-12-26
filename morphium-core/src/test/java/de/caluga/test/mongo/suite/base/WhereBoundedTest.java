@@ -274,6 +274,21 @@ public class WhereBoundedTest extends MultiDriverTestBase {
                     "// c\nfunction(){ return false }", "function f(){ return false }; f()")) {
                 assertEquals(List.of(), ids(find(m, Doc.of("$where", empty))), empty);
             }
+            // trailing comments are left to the JavaScript parser; a hand-written scan from the end once
+            // cut into the function and made these answer nothing (measured on mongod 9.0.4: all match)
+            for (String one : List.of("function f(){ return this.a==5 /* one */ } /* two */",
+                    "function f(){ return this.a==5 } /* c */ /* d */",
+                    "function f(){ return this.a=='*/' || this.a==5 } /* c */",
+                    "function(){ return this.a==5 } /*a*/ /*b*/", "function(){ return this.a==5 } /* // */",
+                    "function(){ return this.a==5 } /* a /* b */",
+                    "function(){ return this.a==5 } ;;; \n ")) {
+                assertEquals(List.of(1), ids(find(m, Doc.of("$where", one))), one);
+            }
+            // a named declaration followed by more text is a script whose value is not the function
+            assertEquals(List.of(), ids(find(m, Doc.of("$where", "function f(){ return this.a==5 }; var x=1;"))));
+            for (String bad : List.of("function(){ return this.a==5 } // c", "function(){ return this.a==5 } ; // c", "function(){ return this.a==5 }; var x=1;")) {
+                assertEquals(139, code(error(m, Doc.of("$where", bad))), bad);
+            }
             assertEquals(2, code(error(m, Doc.of("$where", ""))), "empty string");
             for (String bad : List.of("   ", "true //", "doc.a == 1")) {
                 assertEquals(139, code(error(m, Doc.of("$where", bad))), bad);

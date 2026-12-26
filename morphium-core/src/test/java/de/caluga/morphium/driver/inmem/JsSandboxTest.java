@@ -129,6 +129,33 @@ public class JsSandboxTest {
         }
     }
 
+    /**
+     * Stopping a script must not leave the calling thread's interrupt flag set: the thread serves the
+     * next command, and its first blocking call would fail with an InterruptedException. Measured before
+     * the fix: the flag was left behind in about 2 of 100 stopped scripts.
+     */
+    @Test
+    public void stoppedScriptLeavesNoInterruptFlagBehind() {
+        JsSandbox.setTimeoutMs(300);
+        int leaked = 0;
+        for (int i = 0; i < 120; i++) {
+            assertThrows(MorphiumDriverException.class,
+                    () -> JsSandbox.evalWhere("function f(){try{f()}catch(e){f()}}; f()", Doc.of("a", 1)));
+            if (Thread.interrupted()) {
+                leaked++;
+            }
+        }
+        assertEquals(0, leaked, "interrupt flags left behind in 120 stopped scripts");
+        // an interrupt that was pending before the script started is the caller's and stays
+        Thread.currentThread().interrupt();
+        try {
+            JsSandbox.evalWhere("this.a == 1", Doc.of("a", 1));
+        } catch (MorphiumDriverException expectedOrNot) {
+            // an interrupted caller may get an error; what matters is the flag
+        }
+        assertTrue(Thread.interrupted(), "the caller's own interrupt must survive");
+    }
+
     @Test
     public void timeoutsStopBusyLoopRecursionAndRegexAndThreadRecovers() {
         JsSandbox.setTimeoutMs(300);

@@ -25,7 +25,7 @@ import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 @Tag("inmemory")
-public class Gh550Round2Test {
+public class JsSandboxLimitsTest {
     private static int code(Throwable t) {
         for (Throwable c = t; c != null; c = c.getCause()) {
             if (c instanceof MorphiumDriverException e && e.getMongoCode() instanceof Number n) {
@@ -255,6 +255,50 @@ public class Gh550Round2Test {
             assertTrue(ex.getMessage().contains("measured"), ex.getMessage());
             assertTrue(ex.getMessage().contains("77"), ex.getMessage());
             assertTrue(ms < 5000, "took " + ms + " ms");
+        } finally {
+            d.close();
+        }
+    }
+
+    @Test
+    @Timeout(value = 20, unit = TimeUnit.SECONDS, threadMode = Timeout.ThreadMode.SEPARATE_THREAD)
+    public void emptyEmitsAreChargedAndRunsWithinTheBudgetPass() throws Exception {
+        InMemoryDriver d = driver();
+        try {
+            setMaxEmitBytes(d, 1_000_000L);
+            new InsertMongoCommand(d).setDb("t").setColl("small").setDocuments(List.of(
+                    Doc.of("_id", 78, "a", 1))).execute();
+            // an emit of two empty arrays once cost nothing, so the budget never ended this loop
+            MorphiumDriverException ex = assertThrows(MorphiumDriverException.class,
+                    () -> new MapReduceCommand(d).setDb("t").setColl("small")
+                            .setMap("function(){ while(true){ emit([], []); } }")
+                            .setReduce("function(k, v){ return 1; }")
+                            .setOutConfig(Doc.of("inline", 1)).execute());
+            assertEquals(139, code(ex), ex.getMessage());
+            assertTrue(ex.getMessage().contains("javascript-max-emit-bytes"), ex.getMessage());
+            // 10,000 small emits cost 10,000 * (8 + 8 + 64) = 800,000 and must not be refused by the
+            // host-side conversion, which once counted more than the script side
+            List<Map<String, Object>> rows = new MapReduceCommand(d).setDb("t").setColl("small")
+                    .setMap("function(){ for(var i=0;i<10000;i++){ emit(1, 1); } }")
+                    .setReduce("function(k, v){ return v.length; }")
+                    .setOutConfig(Doc.of("inline", 1)).execute();
+            assertEquals(1, rows.size());
+            assertEquals(10000, ((Number) rows.get(0).get("value")).intValue());
+        } finally {
+            d.close();
+        }
+    }
+
+    @Test
+    @Timeout(value = 20, unit = TimeUnit.SECONDS, threadMode = Timeout.ThreadMode.SEPARATE_THREAD)
+    public void mathMinOverrideDoesNotBreakEmit() throws Exception {
+        InMemoryDriver d = driver();
+        try {
+            List<Map<String, Object>> rows = new MapReduceCommand(d).setDb("t").setColl("c")
+                    .setMap("function(){ Math.min = function(){ return -1; }; emit(this._id, 1); }")
+                    .setReduce("function(k, v){ return v.length; }")
+                    .setOutConfig(Doc.of("inline", 1)).execute();
+            assertEquals(2, rows.size());
         } finally {
             d.close();
         }

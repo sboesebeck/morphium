@@ -191,7 +191,7 @@ public final class JsSandbox {
         private final long limitMs;
         private final long deadlineNanos;
         private final int timeoutCode;
-        private Context context;
+        private volatile Context context;
         private final Map<String, Value> functions = new HashMap<>();
         private final Map<String, CompiledWhere> wheres = new HashMap<>();
         private Value hMakeObj;
@@ -319,6 +319,9 @@ public final class JsSandbox {
                 return action.call();
             }
             ACTIVE.set(this);
+            // an interrupt that is pending now is the caller's own and stays; one that appears while the
+            // script is being stopped is the watchdog's and is taken back at the end
+            boolean callerInterrupted = Thread.currentThread().isInterrupted();
             evalActive = true;
             ScheduledFuture<?> future = null;
             if (deadlineNanos != 0) {
@@ -379,9 +382,19 @@ public final class JsSandbox {
                 throw coded(CODE_SCRIPT, (operator == null ? "JavaScript" : operator)
                         + " failed: " + safeMessage(err), err);
             } finally {
-                evalActive = false;
+                // under the watchdog's lock: a tick that is interrupting the context right now finishes
+                // first, and no later tick touches this thread
+                synchronized (watchdogLock) {
+                    evalActive = false;
+                }
                 if (future != null) {
                     future.cancel(false);
+                }
+                if (deadlineExceeded && !callerInterrupted) {
+                    // Context.interrupt() interrupts the thread to break blocking calls and leaves the flag
+                    // set when the script takes longer to unwind than the interrupt waits; the thread
+                    // serves the next command, whose first blocking call would fail
+                    Thread.interrupted();
                 }
                 if (prev == null) {
                     ACTIVE.remove();
@@ -473,17 +486,22 @@ public final class JsSandbox {
             }
         }
 
+        private final Object watchdogLock = new Object();
+
         private void watchdogTick() {
-            if (!evalActive || closed || context == null || deadlineNanos == 0) {
+            if (deadlineNanos == 0 || System.nanoTime() - deadlineNanos < 0) {
                 return;
             }
-            if (System.nanoTime() - deadlineNanos < 0) {
-                return;
-            }
-            deadlineExceeded = true;
-            try {
-                context.interrupt(java.time.Duration.ofMillis(20));
-            } catch (Throwable ignored) {
+            synchronized (watchdogLock) {
+                Context c = context;
+                if (!evalActive || closed || c == null) {
+                    return;
+                }
+                deadlineExceeded = true;
+                try {
+                    c.interrupt(java.time.Duration.ofMillis(20));
+                } catch (Throwable ignored) {
+                }
             }
         }
 
@@ -552,6 +570,14 @@ public final class JsSandbox {
             return -1;
         }
 
+        /**
+         * Strips trailing whitespace and semicolons, nothing else. Trailing comments are left to the
+         * JavaScript parser: the function text is compiled as {@code return (<text>);}, which accepts
+         * block comments. Parsing comments by hand from the end of the text cannot tell a comment from a
+         * string and once cut into the function (#550 review round 3). mongod behaves the same:
+         * {@code function(){..} ;} is accepted, a final line comment ({@code function(){..} // c}) is a
+         * compile error (139) because it swallows the closing parenthesis.
+         */
         private String stripTrailingNoise(String s) {
             int end = s.length();
             while (true) {
@@ -565,32 +591,6 @@ public final class JsSandbox {
                 if (s.charAt(end - 1) == ';') {
                     tickDeadline();
                     end--;
-                    continue;
-                }
-                if (end >= 2 && s.charAt(end - 1) == '/' && s.charAt(end - 2) == '*') {
-                    int start = end - 3;
-                    boolean found = false;
-                    while (start >= 1) {
-                        tickDeadline();
-                        if (s.charAt(start) == '/' && s.charAt(start - 1) == '*') {
-                            found = true;
-                            break;
-                        }
-                        start--;
-                    }
-                    if (found) {
-                        end = start - 1;
-                        continue;
-                    }
-                }
-                int lineStart = end - 1;
-                while (lineStart > 0 && s.charAt(lineStart - 1) != '\n') {
-                    tickDeadline();
-                    lineStart--;
-                }
-                int lineComment = trailingLineCommentStart(s, lineStart, end);
-                if (lineComment >= 0) {
-                    end = lineComment;
                     continue;
                 }
                 return s.substring(0, end);
@@ -1209,12 +1209,12 @@ public final class JsSandbox {
         (function(){
           var __Object=Object, __Array=Array, __Date=Date, __RegExp=RegExp, __WeakMap=WeakMap, __WeakSet=WeakSet;
           var __Function=Function, __JSON=JSON, __TypeError=TypeError, __Error=Error, __String=String;
-          var __Math=Math, __random=Math.random, __floor=Math.floor, __global=globalThis, __eval=eval;
+          var __Math=Math, __random=Math.random, __floor=Math.floor, __min=Math.min, __global=globalThis, __eval=eval;
           var __apply=Reflect.apply;
           var __define=__Object.defineProperty, __keys=__Object.keys, __getDesc=__Object.getOwnPropertyDescriptor;
           var __create=__Object.create, __hasOwn=__Object.prototype.hasOwnProperty;
           var __isArray=__Array.isArray, __stringify=__JSON.stringify, __regexTest=__RegExp.prototype.test;
-          var __toLowerCase=__String.prototype.toLowerCase;
+          var __toLowerCase=__String.prototype.toLowerCase, __indexOf=__String.prototype.indexOf;
           var __dateGetTime=__Date.prototype.getTime;
           var __wmGet=__WeakMap.prototype.get, __wmSet=__WeakMap.prototype.set;
           var __wsAdd=__WeakSet.prototype.add, __wsHas=__WeakSet.prototype.has, __wsDelete=__WeakSet.prototype.delete;
@@ -1255,6 +1255,7 @@ public final class JsSandbox {
             setHidden(o,'str',hex);
             setHidden(o,'valueOf',function(){ return hex; });
             setHidden(o,'toString',function(){ return 'ObjectId("'+hex+'")'; });
+            setHidden(o,'toJSON',function(){ var j={}; setProp(j,'$oid',hex); return j; });
             setHidden(o,'equals',function(other){
               var i=__apply(__wmGet, __wn, [other]);
               return !!(i && i.hex===hex);
@@ -1290,7 +1291,7 @@ public final class JsSandbox {
           }
           function ownKeys(o){ return __apply(__keys, __Object, [o]); }
           function compileFn(src){
-            var f=new __Function('return ('+src+'\\n);');
+            var f=new __Function('return ('+src+');');
             var r=__apply(f, undefined, []);
             if(typeof r!=='function'){ throw new __TypeError('source is not a function'); }
             return r;
@@ -1305,7 +1306,7 @@ public final class JsSandbox {
                 return __apply(wrapper, this, [__eval]);
               } catch(e) {
                 var msg=(e && e.message) ? __String(e.message) : '';
-                if(e && e.name==='SyntaxError' && msg.indexOf('return')>=0){
+                if(e && e.name==='SyntaxError' && __apply(__indexOf, msg, ['return'])>=0){
                   return __apply(body, this, arguments);
                 }
                 throw e;
@@ -1342,7 +1343,7 @@ public final class JsSandbox {
             }
           }
           function mrBegin(maxBytes, singleLimit){
-            var results=[], bytes=0, ws=new __WeakSet();
+            var results=[], bytes=0, ws=new __WeakSet(), EMIT_OVERHEAD=64;
             function exceed(ctx, measured, detail){
               var e=nullDict();
               setProp(e,'kind','size');
@@ -1432,15 +1433,15 @@ public final class JsSandbox {
                 handleSize(e0,bytes);
               }
               var keyCtx=nullDict();
-              setProp(keyCtx,'remaining',Math.min(singleLimit,maxRemaining));
+              setProp(keyCtx,'remaining',__apply(__min, __Math, [singleLimit,maxRemaining]));
               setProp(keyCtx,'measured',0);
               try { walk(key,0,keyCtx); } catch(e){ handleSize(e,bytes); }
               var afterKey=(maxBytes>0) ? (maxBytes-bytes-keyCtx.measured) : singleLimit;
               var valCtx=nullDict();
-              setProp(valCtx,'remaining',Math.min(singleLimit,afterKey));
+              setProp(valCtx,'remaining',__apply(__min, __Math, [singleLimit,afterKey]));
               setProp(valCtx,'measured',0);
               try { walk(value,0,valCtx); } catch(e){ handleSize(e,bytes+keyCtx.measured); }
-              var add=keyCtx.measured+valCtx.measured;
+              var add=keyCtx.measured+valCtx.measured+EMIT_OVERHEAD;
               if(maxBytes>0 && bytes+add>maxBytes){
                 throw new __Error('mapReduce emitted data exceeds the configured limit of '+maxBytes
                   +' bytes (measured '+(bytes+add)+' bytes); increase --javascript-max-emit-bytes / '

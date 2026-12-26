@@ -141,6 +141,18 @@ public class MapReduceSandboxTest extends MultiDriverTestBase {
                     assertTrue(row.get("value") instanceof de.caluga.morphium.driver.MorphiumId, String.valueOf(row));
                     assertEquals(hex, row.get("value").toString());
                 }
+                // JSON.stringify of an ObjectId is {"$oid": hex} on mongod; an empty object here once merged
+                // all ids into one group
+                List<Map<String, Object>> jsonRows = new MapReduceCommand(con).setDb(m.getDatabase()).setColl(coll)
+                        .setMap("function(){ emit(JSON.stringify(ObjectId('507f1f77bcf86cd79943901' + this._id)), 1); }")
+                        .setReduce("function(k, v){ return v.length; }")
+                        .setOutConfig(Doc.of("inline", 1)).execute();
+                java.util.Set<Object> jsonKeys = new java.util.HashSet<>();
+                for (Map<String, Object> row : jsonRows) {
+                    jsonKeys.add(row.get("_id"));
+                }
+                assertEquals(java.util.Set.of("{\"$oid\":\"507f1f77bcf86cd799439011\"}",
+                        "{\"$oid\":\"507f1f77bcf86cd799439012\"}"), jsonKeys);
             } finally {
                 m.getDriver().releaseConnection(con);
             }
