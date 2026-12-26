@@ -7,7 +7,6 @@ import de.caluga.morphium.driver.ReadPreference;
 import de.caluga.morphium.driver.inmem.InMemoryDriver;
 import de.caluga.morphium.driver.wire.PooledDriver;
 import de.caluga.morphium.driver.wire.SingleMongoConnectDriver;
-import de.caluga.morphium.driver.wire.SslHelper;
 
 import java.io.InputStream;
 import java.net.URLDecoder;
@@ -40,7 +39,7 @@ public final class TestConfig {
         // For testing with self-signed certificates, use a trust-all SSLContext
         if (booleanProp(props, "morphium.sslTrustAll", false)) {
             try {
-                cfg.connectionSettings().setSslContext(SslHelper.createTrustAllSslContext());
+                cfg.connectionSettings().setSslContext(TrustAllSsl.createContext());
                 org.slf4j.LoggerFactory.getLogger(TestConfig.class).warn(
                     "Using trust-all SSLContext - INSECURE, only use for testing!");
             } catch (GeneralSecurityException e) {

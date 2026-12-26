@@ -81,9 +81,6 @@ SSLContext ctx = SslHelper.createSslContext(
     keystorePath, keystorePassword,
     truststorePath, truststorePassword
 );
-
-// Trust all certificates (TESTING ONLY - INSECURE!)
-SSLContext ctx = SslHelper.createTrustAllSslContext();
 ```
 
 ## Keystore Formats
@@ -164,15 +161,36 @@ cfg.connectionSettings().setSslInvalidHostNameAllowed(true);
 
 ### Testing with Self-Signed Certs
 
-For development/testing environments with self-signed certificates:
+Trust exactly the certificate (or the CA) your test server uses. Import it into a truststore (see "Converting PEM to JKS"
+above) and hand the truststore to Morphium:
+
+```bash
+keytool -importcert -noprompt -alias testserver \
+    -file server.pem \
+    -keystore test-truststore.jks \
+    -storepass changeit
+```
 
 ```java
-// ⚠️ INSECURE - Never use in production!
-SSLContext trustAll = SslHelper.createTrustAllSslContext();
+SSLContext ctx = SslHelper.createClientSslContext("test-truststore.jks", "changeit");
 cfg.connectionSettings()
    .setUseSSL(true)
-   .setSslContext(trustAll)
-   .setSslInvalidHostNameAllowed(true);
+   .setSslContext(ctx);
+```
+
+Morphium does not offer a ready-made context that accepts every certificate (the former
+`SslHelper.createTrustAllSslContext()` was removed in 7.0). If a throw-away test really needs one, write it into your
+**test** sources:
+
+```java
+// INSECURE - tests only. Accepts ANY certificate, so anyone on the network can read and change the traffic.
+TrustManager[] trustAll = { new X509TrustManager() {
+    public void checkClientTrusted(X509Certificate[] chain, String authType) {}
+    public void checkServerTrusted(X509Certificate[] chain, String authType) {}
+    public X509Certificate[] getAcceptedIssuers() { return new X509Certificate[0]; }
+} };
+SSLContext ctx = SSLContext.getInstance("TLS");
+ctx.init(null, trustAll, new SecureRandom());
 ```
 
 ## MONGODB-X509 Authentication

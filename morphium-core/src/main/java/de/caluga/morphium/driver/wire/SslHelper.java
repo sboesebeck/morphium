@@ -83,29 +83,6 @@ public class SslHelper {
         return createSslContext(keystorePath, keystorePassword, null, null);
     }
 
-    /**
-     * Creates an SSLContext that trusts all certificates (INSECURE - for testing only).
-     *
-     * @return SSLContext that accepts any certificate
-     */
-    public static SSLContext createTrustAllSslContext() throws GeneralSecurityException {
-        TrustManager[] trustAllCerts = new TrustManager[]{
-            new X509TrustManager() {
-                public java.security.cert.X509Certificate[] getAcceptedIssuers() {
-                    return new java.security.cert.X509Certificate[0];
-                }
-                public void checkClientTrusted(java.security.cert.X509Certificate[] certs, String authType) {
-                }
-                public void checkServerTrusted(java.security.cert.X509Certificate[] certs, String authType) {
-                }
-            }
-        };
-
-        SSLContext sslContext = SSLContext.getInstance("TLS");
-        sslContext.init(null, trustAllCerts, new SecureRandom());
-        return sslContext;
-    }
-
     private static KeyStore loadKeyStore(String path, String password)
             throws IOException, KeyStoreException, CertificateException, NoSuchAlgorithmException {
         // Determine keystore type from extension

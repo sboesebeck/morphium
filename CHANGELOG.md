@@ -124,6 +124,9 @@ An empty builder (it would replace the document), `setOnInsert` without `upsert(
 
 ### Security
 
+#### No trust-all SSL context in the main artifact (#554, breaking)
+`SslHelper.createTrustAllSslContext()` is removed, so certificate validation can no longer be switched off with one call to a Morphium API (see "Removed").
+
 #### snappy-java 1.1.10.13 (#557)
 The managed `org.xerial.snappy:snappy-java` goes from 1.1.10.9 to 1.1.10.13 (CVE-2026-108104, fixed upstream in 1.1.10.10). Morphium calls the raw block API of the library (`Snappy.compress`, `uncompress`, `uncompressedLength`), not the framed stream API, so no affected use in Morphium is established; the update is there so the shipped version no longer matches the advisory. New `SnappyOnTheWireTest` shows with the server's `serverStatus` counters that requests and replies of a driver with `compressionType=SNAPPY` are really compressed on the wire to MongoDB (green with 1.1.10.9 and 1.1.10.13).
 
@@ -330,6 +333,9 @@ of a bulk run (and again at the end of the flush), so a success callback of a bu
 The switch that restores the stored form of the InMemoryDriver of 6.x (property `driverSettings.inMemoryStoresEncodedForm`, default `true`; `false` keeps the Java objects of a raw command and the narrower check of unencodable values). It is a migration aid for test suites that relied on the old behaviour and is deprecated with `forRemoval = true` from its first release: it exists for the 7.x line and is removed in 8.0. There is no replacement; make the tests expect what MongoDB stores. Instances that share an InMemoryDriver must use the same value.
 
 ### Removed
+
+#### `SslHelper.createTrustAllSslContext()` (#554, breaking)
+The public method that returned an `SSLContext` accepting every certificate is gone from `morphium-core`. It was not deprecated in any 6.x release. Code that calls it does not compile any more: import the server certificate or its CA into a truststore and use `SslHelper.createClientSslContext(truststorePath, password)`; a test that really needs to skip validation writes its own trust manager into its test sources. `setSslInvalidHostNameAllowed` is unchanged. See item 26 of the [migration guide](docs/howtos/migration-v6-to-v7.md).
 
 #### Test dependency `figlet4s-java`, and with it Scala (#560)
 `figlet4s-java` only drew the banners in the test logs and pulled `scala-library` 2.13.3 (CVE-2022-36944) and `scala-reflect` into the test trees of `morphium-core` and `poppydb`. The banners are plain log lines now. Test scope only, no effect on users.
