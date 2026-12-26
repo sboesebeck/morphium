@@ -960,13 +960,14 @@ run arbitrarily long (`Array.prototype.indexOf.call({length: 1e15}, 1)`, a huge 
 fail with code 6108304 and mapReduce/`$function` with code 31264. Missing GraalJS on the class
 path now fails with a coded error instead of false/null.
 
-**Limits changed:** one converted value in either direction is limited to 16 MB + 16 KB
-(16,793,600 bytes) instead of the old 16 MB: strings count character length, numbers 8,
-booleans 1, dates 8, ids 12, keys their length, and `byte[]`/binary its byte length without an
-element limit. The old 1,000,000-element array cap is gone; an array whose `length` alone
-exceeds the remaining budget is refused before walking, and depth 100 stays. mapReduce no
-longer has an emit count cap; each emitted key/value is a single-conversion value and the
-total collected bytes per run default to 256 MB, configurable with
+**Limits:** one converted value in either direction (a document, an emitted key or value, a
+function result) is limited to 16 MB + 16 KB (16,793,600 bytes): strings count character
+length, numbers 8, booleans 1, dates 8, ids 12, keys their length, and `byte[]`/binary its byte
+length. Arrays have no element limit of their own; an array whose `length` alone exceeds the
+remaining budget is refused before walking. Values may be nested 100 deep. Script calls may be nested 150 deep; a deeper recursion fails with code 139 ("script calls are nested deeper than 150"). mongod allows far deeper recursion. The count keeps an endless recursion away from the Java stack, where an overflow inside the engine could block every later script of the process; a recursion through built-ins (`forEach`, `sort`, `JSON.stringify` with `toJSON`) uses more stack per call and can still overflow, and on threads with less than about 512 KB of stack the stack ends before the count.
+mapReduce has no limit on the number of emits; each emitted key/value is a single-conversion
+value (plus 64 bytes per emit) and the total collected bytes per run default to 256 MB,
+configurable with
 `InMemoryDriver.setServerSideJavascriptMaxEmitBytes(long)` or PoppyDB
 `--javascript-max-emit-bytes` (0 = unlimited). Exceeding any limit is code 139 and names the
 limit, measured size, the option where configurable and the document `_id` when known. The

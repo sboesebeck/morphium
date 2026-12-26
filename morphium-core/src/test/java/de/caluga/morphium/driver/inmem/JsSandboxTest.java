@@ -130,6 +130,36 @@ public class JsSandboxTest {
     }
 
     /**
+     * A recursion is ended by the call count, not by the Java stack (a stack overflow inside the
+     * engine can leave one of its locks held for good).
+     */
+    @Test
+    public void recursionIsEndedByTheCallDepthLimit() {
+        String rec = "function(){ function f(n){ return n==0 ? 0 : 1+f(n-1) }; return f(%d); }";
+        assertEquals(140, ((Number) JsSandbox.evaluateFunction(String.format(rec, 140), List.of())).intValue());
+        for (String deep : List.of(String.format(rec, JsSandbox.MAX_CALL_DEPTH + 10),
+                "function(){ function f(){ return f() }; return f(); }",
+                "function(){ function f(){ return [1].map(f) }; return f(); }")) {
+            MorphiumDriverException ex = assertThrows(MorphiumDriverException.class,
+                    () -> JsSandbox.evaluateFunction(deep, List.of()), deep);
+            assertEquals(139, ((Number) ex.getMongoCode()).intValue(), deep);
+            assertTrue(ex.getMessage().contains("nested deeper than " + JsSandbox.MAX_CALL_DEPTH), ex.getMessage());
+        }
+        MorphiumDriverException where = assertThrows(MorphiumDriverException.class,
+                () -> JsSandbox.evalWhere("function(){ function f(){ return f() }; return f(); }", Doc.of("a", 1)));
+        assertEquals(139, ((Number) where.getMongoCode()).intValue());
+        // the count is exact after returns and after a refusal: 1000 recursions of depth 100 in one
+        // call, and a script that catches the refusal goes on
+        assertEquals(100000, ((Number) JsSandbox.evaluateFunction(
+                "function(){ function f(n){ return n==0 ? 0 : 1+f(n-1) }; var t=0; for (var i=0;i<1000;i++) t+=f(100); return t; }",
+                List.of())).intValue());
+        assertEquals(140, ((Number) JsSandbox.evaluateFunction(
+                "function(){ function g(){ return g() }; try { g() } catch(e) {} function f(n){ return n==0 ? 0 : 1+f(n-1) }; return f(140); }",
+                List.of())).intValue());
+        assertTrue(JsSandbox.evalWhere("this.a == 1", Doc.of("a", 1)));
+    }
+
+    /**
      * Stopping a script must not leave the calling thread's interrupt flag set: the thread serves the
      * next command, and its first blocking call would fail with an InterruptedException. Measured before
      * the fix: the flag was left behind in about 2 of 100 stopped scripts.

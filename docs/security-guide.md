@@ -705,9 +705,9 @@ Each command has a JavaScript time limit (default 60000 ms, `--javascript-timeou
 limit; also bounded by a command's `maxTimeMS`). The limit is enforced by an ExecutionListener
 plus a retrying context interrupt, so a busy loop or recursion ends. Host-side work over
 client input also checks the deadline: source scanning (leading/trailing comments, trailing
-`;`/`*/` noise, line-comment detection) is one linear pass checked every 1024 characters, and
+`;`, line-comment detection) is one linear pass checked every 1024 characters, and
 document/argument/result conversion plus mapReduce document/emitted/group loops check on
-every element, additionally bounded by the byte budget and nesting depth 100. A built-in that
+every element, additionally bounded by the byte budget and nesting depth 100. Script calls may be nested 150 deep; a deeper recursion fails with code 139 ("script calls are nested deeper than 150"). mongod allows far deeper recursion. The count keeps an endless recursion away from the Java stack, where an overflow inside the engine could block every later script of the process; a recursion through built-ins (`forEach`, `sort`, `JSON.stringify` with `toJSON`) uses more stack per call and can still overflow, and on threads with less than about 512 KB of stack the stack ends before the count. A built-in that
 does not call back into JavaScript cannot be interrupted while it runs and may run arbitrarily
 long: `Array.prototype.indexOf.call({length: 1e15}, 1)` blocks inside the built-in, and
 `BigInt` `toString` of a huge value was measured at 2075 ms. Disable server-side JavaScript if

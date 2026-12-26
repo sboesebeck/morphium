@@ -82,6 +82,26 @@ public final class JsSandbox {
     private JsSandbox() {
     }
 
+    /**
+     * Nested script calls allowed at one time. A script that recurses without end must be stopped by
+     * this count and not by the Java stack: GraalJS turns a StackOverflowError into a RangeError, but
+     * an overflow that lands inside one of the engine's own locks can leave that lock held for good,
+     * and every later script of the JVM then waits for it (seen once in a test run, three evaluations
+     * parked in DynamicObjectLibraryImpl.insertIntoPutCache after the JVM's warning about a stack
+     * overflow in ReentrantLock.lock). Measured: plain recursion overflows at about 780 calls on a
+     * 1 MB stack and at about 110 on 256 KB, so 150 leaves room for the caller's own frames. It also
+     * covers a recursive walk over a document of the maximum nesting depth (100). A recursion that
+     * goes through built-ins (forEach, sort, JSON.stringify with toJSON) uses more stack per call and
+     * can still overflow before the count is reached.
+     */
+    static final int MAX_CALL_DEPTH = 150;
+
+    private static final class CallDepthReached extends RuntimeException {
+        CallDepthReached() {
+            super("JavaScript call depth limit reached", null, false, false);
+        }
+    }
+
     private static final class DeadlineReached extends RuntimeException {
         DeadlineReached() {
             super("JavaScript deadline reached", null, false, false);
@@ -155,6 +175,7 @@ public final class JsSandbox {
                     listener = ExecutionListener.newBuilder()
                         .roots(true)
                         .onEnter(JsSandbox::onEnter)
+                        .onReturn(JsSandbox::onReturn)
                         .attach(e);
                     engine = e;
                 } catch (RuntimeException | LinkageError ex) {
@@ -167,9 +188,24 @@ public final class JsSandbox {
 
     private static void onEnter(org.graalvm.polyglot.management.ExecutionEvent event) {
         Scope s = ACTIVE.get();
-        if (s != null && s.isPastDeadline()) {
+        if (s == null) {
+            return;
+        }
+        if (s.isPastDeadline()) {
             s.deadlineExceeded = true;
             throw new DeadlineReached();
+        }
+        if (++s.callDepth > MAX_CALL_DEPTH) {
+            s.callDepth--;
+            s.callDepthExceeded = true;
+            throw new CallDepthReached();
+        }
+    }
+
+    private static void onReturn(org.graalvm.polyglot.management.ExecutionEvent event) {
+        Scope s = ACTIVE.get();
+        if (s != null && s.callDepth > 0) {
+            s.callDepth--;
         }
     }
 
@@ -216,6 +252,8 @@ public final class JsSandbox {
         private boolean closed;
         private volatile boolean evalActive;
         private volatile boolean deadlineExceeded;
+        private int callDepth;
+        private boolean callDepthExceeded;
 
         private static final class CompiledWhere {
             final int kind; // 0 = function, 1 = return body, 2 = script
@@ -303,6 +341,20 @@ public final class JsSandbox {
         }
 
         private <T> T guarded(String op, GuestCall<T> action) {
+            try {
+                return guardedCall(op, action);
+            } catch (MorphiumDriverException e) {
+                if (callDepthExceeded && !deadlineExceeded) {
+                    callDepthExceeded = false;
+                    throw coded(CODE_SCRIPT, (operator == null ? "JavaScript" : operator)
+                            + " failed: script calls are nested deeper than " + MAX_CALL_DEPTH
+                            + " (recursion without end?)", e);
+                }
+                throw e;
+            }
+        }
+
+        private <T> T guardedCall(String op, GuestCall<T> action) {
             if (closed) {
                 throw coded(CODE_SCRIPT, "JavaScript scope already closed", null);
             }
@@ -319,6 +371,8 @@ public final class JsSandbox {
                 return action.call();
             }
             ACTIVE.set(this);
+            callDepth = 0;
+            callDepthExceeded = false;
             // an interrupt that is pending now is the caller's own and stays; one that appears while the
             // script is being stopped is the watchdog's and is taken back at the end
             boolean callerInterrupted = Thread.currentThread().isInterrupted();
