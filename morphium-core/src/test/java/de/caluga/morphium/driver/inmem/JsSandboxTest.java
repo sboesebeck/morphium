@@ -156,6 +156,17 @@ public class JsSandboxTest {
         assertEquals(140, ((Number) JsSandbox.evaluateFunction(
                 "function(){ function g(){ return g() }; try { g() } catch(e) {} function f(n){ return n==0 ? 0 : 1+f(n-1) }; return f(140); }",
                 List.of())).intValue());
+        // catching the refusal again and again must not lower the count: this once reached 2009 levels
+        // and the end of the Java stack
+        Object drained = JsSandbox.evaluateFunction(
+                "function(){ var max=0; function deep(d){ if (d>max) max=d; return deep(d+1) } "
+                + "function at(n){ if (n>0) return at(n-1); "
+                + "for (var i=0;i<400;i++){ try { deep(101) } catch(e) {} } } at(100); return max; }", List.of());
+        assertTrue(((Number) drained).intValue() <= JsSandbox.MAX_CALL_DEPTH + 5, "reached depth " + drained);
+        // an error of the script's own after a caught refusal keeps its own message
+        MorphiumDriverException own = assertThrows(MorphiumDriverException.class, () -> JsSandbox.evaluateFunction(
+                "function(){ function g(){ return g() }; try { g() } catch(e) {} throw new Error('my own error'); }", List.of()));
+        assertTrue(own.getMessage().contains("my own error"), own.getMessage());
         assertTrue(JsSandbox.evalWhere("this.a == 1", Doc.of("a", 1)));
     }
 
@@ -176,14 +187,35 @@ public class JsSandboxTest {
             }
         }
         assertEquals(0, leaked, "interrupt flags left behind in 120 stopped scripts");
-        // an interrupt that was pending before the script started is the caller's and stays
-        Thread.currentThread().interrupt();
-        try {
-            JsSandbox.evalWhere("this.a == 1", Doc.of("a", 1));
-        } catch (MorphiumDriverException expectedOrNot) {
-            // an interrupted caller may get an error; what matters is the flag
+        // an interrupt that was pending before the script started is the caller's and stays, for a short
+        // script and for one that is stopped
+        for (String script : List.of("this.a == 1", "while(true){}")) {
+            Thread.currentThread().interrupt();
+            try {
+                JsSandbox.evalWhere(script, Doc.of("a", 1));
+            } catch (MorphiumDriverException expectedOrNot) {
+                // an interrupted caller may get an error; what matters is the flag
+            }
+            assertTrue(Thread.interrupted(), "the caller's own interrupt must survive: " + script);
         }
-        assertTrue(Thread.interrupted(), "the caller's own interrupt must survive");
+        // an interrupt that arrives while the script runs, long before the limit, ends the script as
+        // interrupted (not as a time limit) and stays set
+        JsSandbox.setTimeoutMs(20000);
+        Thread caller = Thread.currentThread();
+        Thread other = new Thread(() -> {
+            try {
+                Thread.sleep(300);
+            } catch (InterruptedException ignored) {
+            }
+            caller.interrupt();
+        });
+        other.start();
+        long start = System.nanoTime();
+        MorphiumDriverException ex = assertThrows(MorphiumDriverException.class,
+                () -> JsSandbox.evalWhere("while(true){}", Doc.of("a", 1)));
+        assertTrue((System.nanoTime() - start) / 1_000_000 < 10000, "ended by the interrupt, not by the limit");
+        assertTrue(ex.getMessage().contains("was interrupted"), ex.getMessage());
+        assertTrue(Thread.interrupted(), "an interrupt from outside must stay set");
     }
 
     @Test
