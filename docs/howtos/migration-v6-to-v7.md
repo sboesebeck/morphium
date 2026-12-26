@@ -924,30 +924,57 @@ The InMemoryDriver and PoppyDB now run `$where`, mapReduce and the Java-built `$
 one sandbox (`JsSandbox`) with one lazy GraalJS engine and one context per command. There is no
 host access, IO, thread, process, environment or other-language access; `load`, `print`,
 `console`, `sleep`, `tojson` and `hex_md5` are absent. `print`/`sleep`/`tojson`/`hex_md5`
-exist on mongod but are deliberately not added; `ObjectId()` is provided by a shim in
-mapReduce and `$where`. Documents, keys, values and arguments cross as copied JavaScript data,
-never as source text.
+exist on mongod but are deliberately not added; `NumberLong` is likewise not shimmed.
+`ObjectId()` is provided by one shim shared by `$where`, mapReduce and `Expr.function`:
+`ObjectId()` creates a new id, `ObjectId(hex)` accepts exactly 24 hex characters
+(case-insensitive, normalized to lowercase) and rejects other input as a script error (code
+139, `invalid object id`); the object has `.str`, `valueOf()`, `toString()`, `equals(other)`
+and `instanceof ObjectId`, and converts back to a `MorphiumId`. Documents, keys, values and
+arguments cross as copied JavaScript data, never as source text.
 
 **Behaviour changes in `$where`:** top-level document fields are no longer JavaScript globals
 (`a == 5` now fails with code 139 like on mongod; write `this.a == 5`), truthiness follows
 JavaScript (`1`, `"x"`, `{}`, `[]` match; `0`, `""`, `null`, `undefined`, `NaN` do not), and a
 throwing script, unknown name or syntax error fails the command with code 139 instead of
-matching false. `$where` is refused with code 2 unless it is at the top level of a filter or
-inside `$and`/`$or`/`$nor`: under a field, in `$elemMatch`/`$not`, aggregation `$match`/
-`$lookup`, change-stream pipelines, validators, partial index filters, `$pull`, `arrayFilters`
-and `$elemMatch` projections it fails. `{a: {b: {$where: 1}}}` and `{a: {$eq: {$where: 1}}}`
-are literal field comparisons (no error, as on mongod). A failing `$where` in delete/update is
-reported in `writeErrors` with code 139; an unordered write continues with the next statement.
+matching false. Function-body forms such as `var x=1; return false`, `  ;return false` and
+`if (this.a) { return false }` are compiled as bodies like on mongod (a function source whose
+expression compilation fails with a return SyntaxError falls back to the body); rejected
+syntax stays code 139. `$where` is refused with code 2 unless it is at the top level of a
+filter or inside `$and`/`$or`/`$nor`: under a field, in `$elemMatch`/`$not`, aggregation
+`$match`/`$lookup`, change-stream pipelines, validators, partial index filters, `$pull`,
+`arrayFilters` and `$elemMatch` projections it fails. `$where` nested under `$in`/`$nin` is
+refused with code 2 `cannot nest $ under $in` like mongod. `{a: {b: {$where: 1}}}` and
+`{a: {$eq: {$where: 1}}}` are literal field comparisons (no error, as on mongod). A failing
+`$where` in delete/update is reported in `writeErrors` with code 139; an unordered write
+continues with the next statement.
 
 **Time limit and off switch:** each command has its own `javascript-timeout-ms` (default 60000,
 0 = no limit) and is bounded by its `maxTimeMS`; exceeding the script limit is code 11601,
-`maxTimeMS` code 50. A built-in that does not call back into JavaScript cannot be interrupted
-while it runs and may run arbitrarily long (`Array.prototype.indexOf.call({length: 1e15}, 1)`,
-a huge `BigInt` `toString`; measured 2075 ms); disable server-side JavaScript if you need a
-hard bound. `setServerSideJavascriptEnabled(false)` (PoppyDB
-`--no-server-side-javascript`) makes `$where` fail with code 6108304 and
-mapReduce/`$function` with code 31264. Missing GraalJS on the class path now fails with a
-coded error instead of false/null.
+`maxTimeMS` code 50. `maxTimeMS` outside mongod's int32 range (`< 0` or `> 2147483647`) is
+rejected with code 2 instead of wrapping. Host-side loops over client input (source scanners
+every 1024 characters, conversion and mapReduce loops per element) check the deadline. A
+built-in that does not call back into JavaScript cannot be interrupted while it runs and may
+run arbitrarily long (`Array.prototype.indexOf.call({length: 1e15}, 1)`, a huge `BigInt`
+`toString`; measured 2075 ms); disable server-side JavaScript if you need a hard bound.
+`setServerSideJavascriptEnabled(false)` (PoppyDB `--no-server-side-javascript`) makes `$where`
+fail with code 6108304 and mapReduce/`$function` with code 31264. Missing GraalJS on the class
+path now fails with a coded error instead of false/null.
+
+**Limits changed:** one converted value in either direction is limited to 16 MB + 16 KB
+(16,793,600 bytes) instead of the old 16 MB: strings count character length, numbers 8,
+booleans 1, dates 8, ids 12, keys their length, and `byte[]`/binary its byte length without an
+element limit. The old 1,000,000-element array cap is gone; an array whose `length` alone
+exceeds the remaining budget is refused before walking, and depth 100 stays. mapReduce no
+longer has an emit count cap; each emitted key/value is a single-conversion value and the
+total collected bytes per run default to 256 MB, configurable with
+`InMemoryDriver.setServerSideJavascriptMaxEmitBytes(long)` or PoppyDB
+`--javascript-max-emit-bytes` (0 = unlimited). Exceeding any limit is code 139 and names the
+limit, measured size, the option where configurable and the document `_id` when known. The
+sandbox captures the intrinsics it uses once at context creation and uses null-prototype
+descriptors, so overriding `Array.prototype.push`, `WeakMap.prototype.get`,
+`Object.prototype.get`, `globalThis.eval` or `ObjectId` cannot break engine conversion/emit
+code; later documents of the same command see the client's own built-in mutations, another
+command does not.
 
 **MapReduce result types changed** (verified with a comparison probe against the previous
 commit): the old implementation round-tripped values through `JSON.stringify` and a JSON

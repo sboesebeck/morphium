@@ -292,8 +292,39 @@ List<Map<String, Object>> wordCounts = morphium.mapReduce(
   all documents of that command and closed at the end (no per-document engine, no cross-command
   reuse).
 - **Values are data**: documents, keys and values are copied into JavaScript values and back;
-  they are never pasted into source text. MapReduce keeps `emit(key, value)` and `ObjectId()`;
-  the Java-built `Expr.function` takes copied arguments and returns a converted value.
+  they are never pasted into source text. MapReduce keeps `emit(key, value)` and one `ObjectId`
+  shim shared by `$where`, mapReduce and `Expr.function`: `ObjectId()` creates a new id,
+  `ObjectId(hex)` accepts exactly 24 hex characters (case-insensitive, normalized to lower
+  case) and anything else is a script error (code 139, message `invalid object id`). The shim
+  object has `.str` (lowercase hex), `valueOf()` (same string), `toString()`
+  (`ObjectId("hex")`), `equals(other)` comparing ids, and is an `instanceof ObjectId`; it
+  converts back to a `MorphiumId`, matching the wire driver. `NumberLong` is not shimmed (like
+  `print`, `sleep`, `tojson` and `hex_md5`); the Java-built `Expr.function` takes copied
+  arguments and returns a converted value.
+- **Conversion and emit limits**: one converted value in either direction may take up to
+  16 MB + 16 KB (16,793,600 bytes): strings count character length, numbers 8 bytes,
+  booleans 1, dates 8, ObjectId/MorphiumId 12, object keys their length, and `byte[]`/binary
+  its byte length without an element limit. There is no separate array element limit; an
+  array whose `length` alone exceeds the remaining budget is refused before walking it.
+  Nesting depth is limited to 100. mapReduce has no emit count cap; each emitted key/value
+  obeys the single-value budget and one run may collect up to 256 MB by default, configurable
+  with `InMemoryDriver.setServerSideJavascriptMaxEmitBytes(long)` (0 = unlimited; PoppyDB
+  `--javascript-max-emit-bytes`). Exceeding any limit fails with code 139, naming the exceeded
+  limit, the measured bytes, the option where configurable, and the document `_id` when known.
+- **Host-side work is deadline-checked**: source scanning (leading/trailing whitespace and
+  comments, trailing `;`/`*/` noise, line-comment detection) is one linear pass with a
+  deadline check every 1024 characters; document/argument/result conversion and mapReduce
+  document/emitted/group loops check the deadline on every element and are additionally bounded
+  by the byte budget and depth 100.
+- **Built-ins are captured once**: the engine captures `Function`, `eval`,
+  `Object.defineProperty`/`keys`/`getOwnPropertyDescriptor`/`create`/`hasOwnProperty`,
+  `Array.isArray`, `Array.prototype.push` (avoided via index/define), `WeakMap` get/set and
+  `WeakSet` add/has/delete methods, `Date.prototype.getTime`, `JSON`, `Reflect.apply` and the string/regex/date helpers
+  when the context is created and never looks them up dynamically again; property descriptors
+  use a null prototype. A client script that mutates a built-in therefore cannot corrupt the
+  sandbox's own conversion/emit machinery: later documents of the *same* command see the
+  client's own built-in mutations (normal JavaScript global sharing inside that command), but
+  never another command, which gets a fresh context.
 - **Time limit**: one setting per command scope, default 60000 ms, configurable with
   `InMemoryDriver.setJavascriptTimeoutMs(ms)` (0 = no limit) and bounded by a command's
   `maxTimeMS`. Exceeding the script limit fails with code 11601, `maxTimeMS` with code 50. The
