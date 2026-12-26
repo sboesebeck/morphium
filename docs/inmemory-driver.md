@@ -316,7 +316,7 @@ List<Map<String, Object>> wordCounts = morphium.mapReduce(
   deadline check every 1024 characters; document/argument/result conversion and mapReduce
   document/emitted/group loops check the deadline on every element and are additionally bounded
   by the byte budget and depth 100.
-- **Call depth**: Script calls may be nested 150 deep; a deeper recursion fails with code 139 ("script calls are nested deeper than 150"). mongod allows far deeper recursion. The count keeps an endless recursion away from the Java stack, where an overflow inside the engine could block every later script of the process; a recursion through built-ins (`forEach`, `sort`, `JSON.stringify` with `toJSON`) uses more stack per call and can still overflow, and on threads with less than about 512 KB of stack the stack ends before the count.
+- **Call depth**: Script calls may be nested 300 deep; a deeper recursion fails with code 139 ("script calls are nested deeper than 300"), and the engine's own helper calls count as well. mongod allows deeper recursion. The count lowers the risk that an endless recursion reaches the end of the Java stack, where an overflow inside the engine could block every later script of the process. It does not bound the stack: a recursion through generators (`yield*`) is not counted per level, a recursion through built-ins (`forEach`, `sort`, `JSON.stringify` with `toJSON`) uses more stack per call, and on threads with less than about 1 MB of stack the stack ends before the count.
 - **Built-ins are captured once**: the engine captures `Function`, `eval`,
   `Object.defineProperty`/`keys`/`getOwnPropertyDescriptor`/`create`/`hasOwnProperty`,
   `Array.isArray`, `Array.prototype.push` (avoided via index/define), `WeakMap` get/set and

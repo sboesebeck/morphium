@@ -89,12 +89,14 @@ public final class JsSandbox {
      * and every later script of the JVM then waits for it (seen once in a test run, three evaluations
      * parked in DynamicObjectLibraryImpl.insertIntoPutCache after the JVM's warning about a stack
      * overflow in ReentrantLock.lock). Measured: plain recursion overflows at about 780 calls on a
-     * 1 MB stack and at about 110 on 256 KB, so 150 leaves room for the caller's own frames. It also
-     * covers a recursive walk over a document of the maximum nesting depth (100). A recursion that
-     * goes through built-ins (forEach, sort, JSON.stringify with toJSON) uses more stack per call and
-     * can still overflow before the count is reached.
+     * 1 MB stack and at about 110 on 256 KB, so 300 leaves room for the caller's own frames on the
+     * usual 1 MB and more. The engine's own helper calls count as well (a recursive walk over a nested
+     * value while a script is 70 calls deep). The count lowers the risk, it does not bound the stack:
+     * a recursion through generators (yield*) is not counted per level, and a recursion through
+     * built-ins (forEach, sort, JSON.stringify with toJSON) uses more stack per call; both can still
+     * overflow before the count is reached, as can any recursion on a thread with a small stack.
      */
-    static final int MAX_CALL_DEPTH = 150;
+    static final int MAX_CALL_DEPTH = 300;
 
     private static final class CallDepthReached extends RuntimeException {
         CallDepthReached() {
@@ -196,8 +198,8 @@ public final class JsSandbox {
             throw new DeadlineReached();
         }
         if (++s.callDepth > MAX_CALL_DEPTH) {
-            s.callDepth--;
-            s.callDepthExceeded = true;
+            // no decrement here: onReturn is called for this frame as well. Decrementing twice let a
+            // script that catches the refusal lower the count by one per attempt and recurse past it.
             throw new CallDepthReached();
         }
     }
@@ -253,7 +255,7 @@ public final class JsSandbox {
         private volatile boolean evalActive;
         private volatile boolean deadlineExceeded;
         private int callDepth;
-        private boolean callDepthExceeded;
+        private volatile boolean watchdogInterrupted;
 
         private static final class CompiledWhere {
             final int kind; // 0 = function, 1 = return body, 2 = script
@@ -344,14 +346,26 @@ public final class JsSandbox {
             try {
                 return guardedCall(op, action);
             } catch (MorphiumDriverException e) {
-                if (callDepthExceeded && !deadlineExceeded) {
-                    callDepthExceeded = false;
+                if (!deadlineExceeded && causedByCallDepth(e)) {
                     throw coded(CODE_SCRIPT, (operator == null ? "JavaScript" : operator)
                             + " failed: script calls are nested deeper than " + MAX_CALL_DEPTH
                             + " (recursion without end?)", e);
                 }
                 throw e;
             }
+        }
+
+        private static boolean causedByCallDepth(Throwable t) {
+            for (int i = 0; t != null && i < 20; i++, t = t.getCause()) {
+                if (t instanceof CallDepthReached) {
+                    return true;
+                }
+                if (t instanceof PolyglotException pe && pe.isHostException()
+                        && pe.asHostException() instanceof CallDepthReached) {
+                    return true;
+                }
+            }
+            return false;
         }
 
         private <T> T guardedCall(String op, GuestCall<T> action) {
@@ -372,7 +386,7 @@ public final class JsSandbox {
             }
             ACTIVE.set(this);
             callDepth = 0;
-            callDepthExceeded = false;
+            watchdogInterrupted = false;
             // an interrupt that is pending now is the caller's own and stays; one that appears while the
             // script is being stopped is the watchdog's and is taken back at the end
             boolean callerInterrupted = Thread.currentThread().isInterrupted();
@@ -396,6 +410,14 @@ public final class JsSandbox {
                 discardContext();
                 throw timeoutException();
             } catch (PolyglotException pe) {
+                if (pe.isInterrupted() && !watchdogInterrupted && !deadlineExceeded && !isPastDeadline()) {
+                    // not ours: somebody interrupted the calling thread (executor shutdown, cancel).
+                    // The script is over, the interrupt goes back to the caller.
+                    discardContext();
+                    Thread.currentThread().interrupt();
+                    throw coded(CODE_INTERRUPTED, (operator == null ? "JavaScript" : operator)
+                            + " was interrupted: the calling thread was interrupted", pe);
+                }
                 if (deadlineExceeded || isPastDeadline() || pe.isInterrupted() || pe.isCancelled()) {
                     deadlineExceeded = true;
                     discardContext();
@@ -444,10 +466,16 @@ public final class JsSandbox {
                 if (future != null) {
                     future.cancel(false);
                 }
-                if (deadlineExceeded && !callerInterrupted) {
+                if (callerInterrupted) {
+                    // the caller's own interrupt, pending before the script started, stays whatever
+                    // stopping the script did to the flag
+                    Thread.currentThread().interrupt();
+                } else if (watchdogInterrupted) {
                     // Context.interrupt() interrupts the thread to break blocking calls and leaves the flag
                     // set when the script takes longer to unwind than the interrupt waits; the thread
-                    // serves the next command, whose first blocking call would fail
+                    // serves the next command, whose first blocking call would fail. An interrupt by
+                    // somebody else that arrives while the watchdog is stopping the script cannot be
+                    // told apart from the watchdog's and is lost with it.
                     Thread.interrupted();
                 }
                 if (prev == null) {
@@ -552,6 +580,7 @@ public final class JsSandbox {
                     return;
                 }
                 deadlineExceeded = true;
+                watchdogInterrupted = true;
                 try {
                     c.interrupt(java.time.Duration.ofMillis(20));
                 } catch (Throwable ignored) {
@@ -796,7 +825,8 @@ public final class JsSandbox {
                 if (source == null) {
                     throw scriptError("source is not a function", null);
                 }
-                fn = hCompileFn.execute(source);
+                // a function text often ends in a semicolon ("function(){ .. };"); mongod accepts that
+                fn = hCompileFn.execute(stripTrailingNoise(source));
                 if (fn == null || !fn.canExecute()) {
                     discardContext();
                     throw scriptError("source is not a function", null);
