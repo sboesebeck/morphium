@@ -76,6 +76,9 @@ public class SingleMongoConnectDriver extends DriverBase {
     }
 
     private volatile ScheduledFuture<?> heartbeat;
+    private volatile boolean heartbeatEnabled = true;
+    /** Number of close() calls, so that a connect() they overlap can tell (guarded by this). */
+    private int closeCount = 0;
     public static final String driverName = "SingleMongoConnectDriver";
 
     private final Logger log = LoggerFactory.getLogger(SingleMongoConnectDriver.class);
@@ -172,6 +175,14 @@ public class SingleMongoConnectDriver extends DriverBase {
                 return new ConnectionWrapper(con);
             }
 
+            if (con != null && !heartbeatEnabled) {
+                // Dead connection and nothing that would repair it in the background (#502):
+                // discard it and dial in the next round. closeCurrentConnection() drops our
+                // claim, see above.
+                closeCurrentConnection();
+                continue;
+            }
+
             if (con == null) {
                 // No connection at all - never connected, closed, or a failed heartbeat
                 // reconnect left the driver dead (#310). Never hand out a wrapper around
@@ -198,6 +209,11 @@ public class SingleMongoConnectDriver extends DriverBase {
 
             // not connected: release the claim so the heartbeat can repair it, then wait
             connectionInUse.set(false);
+
+            if (!heartbeatEnabled) {
+                throw new MorphiumDriverNetworkException("could not get connection - not connected and the heartbeat is off");
+            }
+
             log.info("Waiting for heartbeat to fix connection...");
             int waitingCount = waitingForHeartbeatCounter.incrementAndGet();
 
@@ -286,6 +302,9 @@ public class SingleMongoConnectDriver extends DriverBase {
         //log.info("Connecting");
         int connectToIdx = 0;
         int retries = 0;
+        int closesAtStart = currentCloseCount();
+        // this attempt's connection - the field may be emptied by close() at any time
+        SingleMongoConnection con = null;
 
         while (true) {
             try {
@@ -309,13 +328,20 @@ public class SingleMongoConnectDriver extends DriverBase {
                 }
 
                 log.debug("Connecting to {}:{}", h[0], port);
-                connection = new SingleMongoConnection();
+                con = null;
 
-                if (getAuthDb() != null) {
-                    connection.setCredentials(getAuthDb(), getUser(), getPassword());
+                synchronized (this) {
+                    abortIfClosedSince(closesAtStart, null);
+                    con = new SingleMongoConnection();
+                    connection = con;
                 }
 
-                var hello = connection.connect(this, h[0], port);
+                if (getAuthDb() != null) {
+                    con.setCredentials(getAuthDb(), getUser(), getPassword());
+                }
+
+                var hello = con.connect(this, h[0], port);
+                abortIfClosedSince(closesAtStart, con);
 
                 if (hello == null) {
                     log.error("did not get hello back...");
@@ -354,7 +380,7 @@ public class SingleMongoConnectDriver extends DriverBase {
                     addToHostSeed(hello.getPrimary());
                 }
 
-                if (!getHostSeed().contains(connection.getConnectedTo())) {
+                if (!getHostSeed().contains(con.getConnectedTo())) {
                     log.debug("Hostname changed?!?!?");
                     // Only the connection, never close() (#310): connect() runs both from the
                     // heartbeat thread - where close() would cancel the heartbeat and interrupt
@@ -367,7 +393,7 @@ public class SingleMongoConnectDriver extends DriverBase {
 
                 if (connectionType.equals(ConnectionType.PRIMARY) && !Boolean.TRUE.equals(hello.getWritablePrimary())) {
                     log.debug("connecting-> want primary connection, got secondary, retrying");
-                    connection.close();
+                    con.close();
                     incStat(DriverStatsKey.CONNECTIONS_CLOSED);
                     connection = null;
                     Thread.sleep(1000);//slowing down
@@ -387,7 +413,7 @@ public class SingleMongoConnectDriver extends DriverBase {
                     continue;
                 } else if (connectionType.equals(ConnectionType.SECONDARY) && !Boolean.TRUE.equals(hello.getSecondary())) {
                     log.debug("want secondary connection, got other - retrying");
-                    connection.close();
+                    con.close();
                     incStat(DriverStatsKey.CONNECTIONS_CLOSED);
                     connection = null;
                     Thread.sleep(1000);//Slowing down
@@ -440,6 +466,8 @@ public class SingleMongoConnectDriver extends DriverBase {
 
                 break;
             } catch (Exception e) {
+                // close() pulls the connection out from under a handshake - no retry then
+                abortIfClosedSince(closesAtStart, con);
                 incStat(DriverStatsKey.ERRORS);
                 connectToIdx++;
 
@@ -470,13 +498,89 @@ public class SingleMongoConnectDriver extends DriverBase {
             }
         }
 
-        lastUsed = System.currentTimeMillis();
-        startHeartbeat();
-        incStat(DriverStatsKey.CONNECTIONS_IN_POOL);
+        synchronized (this) {
+            // one step with respect to close(): no heartbeat may be scheduled after it
+            abortIfClosedSince(closesAtStart, con);
+            lastUsed = System.currentTimeMillis();
+            incStat(DriverStatsKey.CONNECTIONS_IN_POOL);
+
+            try {
+                startHeartbeat();
+            } catch (IllegalArgumentException e) {
+                // a heartbeat frequency <= 0 is rejected by the executor - do not leave the socket open
+                closeCurrentConnection();
+                throw e;
+            }
+        }
+
         // log.info("Connected! "+connection.getConnectedTo()+" / "+getHostSeed().get(connectToIdx));
     }
 
+    /**
+     * Switches the driver's own heartbeat on (the default) or off. Meant to be called before
+     * {@link #connect()}; on a connected driver "off" cancels the scheduled heartbeat and "on"
+     * starts one.
+     *
+     * <p>Without the heartbeat there is no background reconnect and no primary/secondary
+     * re-selection, so the owner of the driver is responsible for liveness. A connection known to
+     * be dead is redialed by the next {@link #getConnection()} itself, which throws if that fails.
+     *
+     * <p>This is separate from {@link #setHeartbeatFrequency(int)}: the frequency is also used as
+     * a retry pause and must stay positive.
+     */
+    public synchronized void setHeartbeatEnabled(boolean enabled) {
+        heartbeatEnabled = enabled;
+
+        if (!enabled) {
+            if (heartbeat != null) {
+                heartbeat.cancel(true);
+                heartbeat = null;
+            }
+        } else if (isConnected()) {
+            startHeartbeat();
+        }
+    }
+
+    public boolean isHeartbeatEnabled() {
+        return heartbeatEnabled;
+    }
+
+    private synchronized int currentCloseCount() {
+        return closeCount;
+    }
+
+    /**
+     * A close() that arrived while connect() was running wins: discard the connect's socket and
+     * fail. A connect() or getConnection() started after the close() is not affected.
+     */
+    private void abortIfClosedSince(int closesAtStart, SingleMongoConnection attempt) throws MorphiumDriverException {
+        synchronized (this) {
+            if (closeCount == closesAtStart) {
+                return;
+            }
+
+            if (connection == attempt) {
+                connection = null;
+            }
+        }
+
+        if (attempt != null) {
+            try {
+                attempt.close();
+            } catch (Exception e) {
+                // a connection that never got as far as connect() cannot close itself
+                log.debug("Could not close the aborted connection", e);
+            }
+        }
+
+        throw new MorphiumDriverException("connect aborted - the driver was closed meanwhile");
+    }
+
     protected synchronized void startHeartbeat() {
+        if (!heartbeatEnabled) {
+            return;
+        }
+
         if (heartbeat == null) {
             // close() shuts the executor down (#311) - a driver revived through getConnection()
             // needs a live one again
@@ -666,27 +770,34 @@ public class SingleMongoConnectDriver extends DriverBase {
         incStat(DriverStatsKey.CONNECTIONS_CLOSED);
         decStat(DriverStatsKey.CONNECTIONS_IN_POOL);
 
+        SingleMongoConnection con;
+
+        // the state goes in one step (see connect()), the socket is closed outside the lock
+        synchronized (this) {
+            closeCount++;
+            con = connection;
+            connection = null;
+
+            if (heartbeat != null) {
+                heartbeat.cancel(true);
+            }
+
+            heartbeat = null;
+
+            // Shut the scheduler down too (#311): without this, every discarded driver keeps an
+            // idle SCCon_* daemon thread for the lifetime of the process. A long-lived node that
+            // redials a flapping peer accumulates one per cycle. startHeartbeat() builds a fresh
+            // executor if the driver is used again.
+            executor.shutdownNow();
+        }
+
         try {
-            if (connection != null) {
-                connection.close();
-                connection = null;
+            if (con != null) {
+                con.close();
             }
         } catch (Exception e) {
             log.warn("Problem when closing connection", e);
-        } finally {
         }
-
-        if (heartbeat != null) {
-            heartbeat.cancel(true);
-        }
-
-        heartbeat = null;
-
-        // Shut the scheduler down too (#311): without this, every discarded driver keeps an
-        // idle SCCon_* daemon thread for the lifetime of the process. A long-lived node that
-        // redials a flapping peer accumulates one per cycle. startHeartbeat() builds a fresh
-        // executor if the driver is used again.
-        executor.shutdownNow();
 
         connectionInUse.set(false);
     }

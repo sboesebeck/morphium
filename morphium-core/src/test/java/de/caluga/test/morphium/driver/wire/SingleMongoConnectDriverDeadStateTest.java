@@ -1,6 +1,7 @@
 package de.caluga.test.morphium.driver.wire;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -14,11 +15,13 @@ import java.util.Date;
 import java.util.List;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicReference;
 
 import org.junit.jupiter.api.Test;
 
 import de.caluga.morphium.driver.Doc;
 import de.caluga.morphium.driver.MorphiumDriverException;
+import de.caluga.morphium.driver.wire.ConnectionType;
 import de.caluga.morphium.driver.wire.MongoConnection;
 import de.caluga.morphium.driver.wire.SingleMongoConnectDriver;
 import de.caluga.morphium.driver.wireprotocol.OpCompressed;
@@ -229,6 +232,240 @@ public class SingleMongoConnectDriverDeadStateTest {
         }
     }
 
+    // ------------------------------------------------------------------
+    // 4. The heartbeat can be switched off (#502): an owner that does its own
+    //    liveness handling must not get a background probe of an idle socket.
+    // ------------------------------------------------------------------
+
+    private static void heartbeatOff(SingleMongoConnectDriver drv) {
+        drv.setHeartbeatEnabled(false);
+    }
+
+    private static final int HB_MS = 100;
+
+    /** Waits until no further hello arrives for a moment (one may still be on its way). */
+    private static int settledHellos(FakeMongod server) throws InterruptedException {
+        Thread.sleep(200);
+        return server.hellos.get();
+    }
+
+    @Test
+    void noHelloIsSentAfterConnectWithTheHeartbeatOff() throws Exception {
+        try (FakeMongod server = new FakeMongod(0)) {
+            SingleMongoConnectDriver drv = newDriver(server.getPort());
+            drv.setHeartbeatFrequency(HB_MS);
+            heartbeatOff(drv);
+
+            try {
+                drv.connect();
+                int afterConnect = settledHellos(server);
+                Thread.sleep(1500);
+                assertEquals(afterConnect, server.hellos.get(), "no heartbeat hello may be sent with the heartbeat off");
+            } finally {
+                drv.close();
+            }
+        }
+    }
+
+    @Test
+    void helloKeepsComingWithTheHeartbeatOnByDefault() throws Exception {
+        try (FakeMongod server = new FakeMongod(0)) {
+            SingleMongoConnectDriver drv = newDriver(server.getPort());
+            drv.setHeartbeatFrequency(HB_MS);
+
+            try {
+                drv.connect();
+                int afterConnect = settledHellos(server);
+                Thread.sleep(800);
+                assertTrue(server.hellos.get() >= afterConnect + 3, "the default heartbeat must keep running");
+            } finally {
+                drv.close();
+            }
+        }
+    }
+
+    @Test
+    void aDriverRevivedThroughGetConnectionStaysWithoutHeartbeat() throws Exception {
+        try (FakeMongod server = new FakeMongod(0)) {
+            SingleMongoConnectDriver drv = newDriver(server.getPort());
+            drv.setHeartbeatFrequency(HB_MS);
+            heartbeatOff(drv);
+
+            try {
+                drv.connect();
+                drv.close();
+                MongoConnection con = drv.getConnection();
+                assertTrue(con.isConnected(), "the closed driver is revived");
+                drv.releaseConnection(con);
+                int afterRevive = settledHellos(server);
+                Thread.sleep(1000);
+                assertEquals(afterRevive, server.hellos.get(), "the revive must not start a heartbeat");
+            } finally {
+                drv.close();
+            }
+        }
+    }
+
+    @Test
+    void withTheHeartbeatOffADeadConnectionIsRedialedByGetConnectionItself() throws Exception {
+        try (FakeMongod server = new FakeMongod(0)) {
+            SingleMongoConnectDriver drv = newDriver(server.getPort());
+            // a long period, as the election client used: nothing heals the connection in time
+            drv.setHeartbeatFrequency(60_000);
+            heartbeatOff(drv);
+
+            try {
+                drv.connect();
+                drv.getConnection().close(); // the connection object stays, but it is not connected
+                assertFalse(drv.isConnected(), "precondition: dead connection");
+
+                long start = System.currentTimeMillis();
+                MongoConnection con = drv.getConnection();
+                long took = System.currentTimeMillis() - start;
+
+                assertTrue(con.isConnected(), "a usable connection must be handed out");
+                assertTrue(took < 900, "getConnection() waited " + took + "ms for a heartbeat that never runs");
+                drv.releaseConnection(con);
+            } finally {
+                drv.close();
+            }
+        }
+    }
+
+    @Test
+    void withTheHeartbeatOffADeadHostFailsAtOnce() throws Exception {
+        try (FakeMongod server = new FakeMongod(0)) {
+            SingleMongoConnectDriver drv = newDriver(server.getPort());
+            drv.setHeartbeatFrequency(60_000);
+            heartbeatOff(drv);
+
+            try {
+                drv.connect();
+                drv.getConnection().close();
+                server.stop();
+
+                long start = System.currentTimeMillis();
+                assertThrows(MorphiumDriverException.class, drv::getConnection);
+                long took = System.currentTimeMillis() - start;
+                assertTrue(took < 1500, "getConnection() took " + took + "ms to report a dead host");
+            } finally {
+                drv.close();
+            }
+        }
+    }
+
+    @Test
+    void aRejectedHeartbeatFrequencyDoesNotLeaveTheConnectionOpen() throws Exception {
+        try (FakeMongod server = new FakeMongod(0)) {
+            SingleMongoConnectDriver drv = newDriver(server.getPort());
+            drv.setHeartbeatFrequency(0);
+
+            try {
+                assertThrows(IllegalArgumentException.class, drv::connect);
+                assertFalse(drv.isConnected(), "connect() failed, so the socket must not stay open");
+            } finally {
+                drv.close();
+            }
+        }
+    }
+
+    // ------------------------------------------------------------------
+    // 5. close() during a connect() wins (#502).
+    // ------------------------------------------------------------------
+
+    @Test
+    void closeDuringAConnectLeavesTheDriverClosedWithTheHeartbeatOff() throws Exception {
+        closeDuringAConnect(false);
+    }
+
+    @Test
+    void closeDuringAConnectLeavesTheDriverClosedWithTheHeartbeatOn() throws Exception {
+        closeDuringAConnect(true);
+    }
+
+    private void closeDuringAConnect(boolean heartbeatEnabled) throws Exception {
+        try (FakeMongod server = new FakeMongod(0)) {
+            server.replyDelayMs = 300;
+            SingleMongoConnectDriver drv = newDriver(server.getPort());
+            drv.setHeartbeatFrequency(HB_MS);
+            drv.setHeartbeatEnabled(heartbeatEnabled);
+            AtomicReference<Throwable> outcome = new AtomicReference<>();
+            Thread borrower = new Thread(() -> {
+                try {
+                    drv.getConnection();
+                } catch (Throwable e) {
+                    outcome.set(e);
+                }
+            });
+
+            try {
+                borrower.start();
+                long deadline = System.currentTimeMillis() + 5000;
+
+                while (server.hellos.get() == 0 && System.currentTimeMillis() < deadline) {
+                    Thread.sleep(5);
+                }
+
+                assertEquals(1, server.hellos.get(), "precondition: the handshake is under way");
+                drv.close();
+                borrower.join(10_000);
+                assertFalse(borrower.isAlive(), "getConnection() hangs");
+                Thread.sleep(500);
+
+                assertFalse(drv.isConnected(), "close() during connect() must leave the driver closed");
+                assertTrue(outcome.get() instanceof MorphiumDriverException,
+                        "the overlapped getConnection() must fail, got: " + outcome.get());
+                assertEquals(0, server.openConnections.get(), "no socket may stay open");
+
+                // a later, explicit use revives the driver as before
+                server.replyDelayMs = 0;
+                MongoConnection con = drv.getConnection();
+                assertTrue(con.isConnected(), "a getConnection() after close() still revives");
+                drv.releaseConnection(con);
+            } finally {
+                drv.close();
+            }
+        }
+    }
+
+    @Test
+    void closeBetweenTwoConnectAttemptsEndsTheConnect() throws Exception {
+        try (FakeMongod server = new FakeMongod(0)) {
+            SingleMongoConnectDriver drv = newDriver(server.getPort());
+            // the fake is a primary: connect() discards the socket, pauses for a second and retries
+            drv.setConnectionType(ConnectionType.SECONDARY);
+            AtomicReference<Throwable> outcome = new AtomicReference<>();
+            Thread connector = new Thread(() -> {
+                try {
+                    drv.connect();
+                } catch (Throwable e) {
+                    outcome.set(e);
+                }
+            });
+
+            try {
+                connector.start();
+                long deadline = System.currentTimeMillis() + 5000;
+
+                while (server.hellos.get() == 0 && System.currentTimeMillis() < deadline) {
+                    Thread.sleep(5);
+                }
+
+                Thread.sleep(200); // in the pause
+                drv.close();
+                connector.join(10_000);
+                assertFalse(connector.isAlive(), "connect() goes on after close()");
+
+                assertTrue(outcome.get() instanceof MorphiumDriverException,
+                        "connect() must fail with the driver's exception, got: " + outcome.get());
+                assertFalse(drv.isConnected());
+                assertEquals(1, server.hellos.get(), "no further attempt after close()");
+            } finally {
+                drv.close();
+            }
+        }
+    }
+
     /**
      * Counts live driver scheduler threads. They are daemon threads named {@code SCCon_<n>}
      * (see the thread factory in SingleMongoConnectDriver).
@@ -249,6 +486,11 @@ public class SingleMongoConnectDriverDeadStateTest {
         private final List<Socket> clients = new CopyOnWriteArrayList<>();
         private final AtomicInteger msgId = new AtomicInteger(1000);
         private volatile boolean running = true;
+        /** Every OP_MSG the fake receives in these tests is a hello (handshake or heartbeat). */
+        private final AtomicInteger hellos = new AtomicInteger();
+        /** How long a reply is held back, to get a connect() caught in its handshake. */
+        private volatile long replyDelayMs;
+        private final AtomicInteger openConnections = new AtomicInteger();
         private final int port;
 
         FakeMongod(int port) throws Exception {
@@ -280,6 +522,8 @@ public class SingleMongoConnectDriverDeadStateTest {
         }
 
         private void serve(Socket s) {
+            openConnections.incrementAndGet();
+
             try {
                 InputStream in = s.getInputStream();
                 OutputStream out = s.getOutputStream();
@@ -304,6 +548,7 @@ public class SingleMongoConnectDriverDeadStateTest {
                         continue;
                     }
 
+                    hellos.incrementAndGet();
                     String hostPort = "localhost:" + port;
                     OpMsg reply = new OpMsg();
                     reply.setMessageId(msgId.incrementAndGet());
@@ -318,11 +563,14 @@ public class SingleMongoConnectDriverDeadStateTest {
                         .add("maxMessageSizeBytes", 48000000)
                         .add("maxWriteBatchSize", 100000)
                         .add("localTime", new Date()));
+                    Thread.sleep(replyDelayMs);
                     out.write(reply.bytes());
                     out.flush();
                 }
             } catch (Exception e) {
                 // connection died or server shutting down - fine
+            } finally {
+                openConnections.decrementAndGet();
             }
         }
 
