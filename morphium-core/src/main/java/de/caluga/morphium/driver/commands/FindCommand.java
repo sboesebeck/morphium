@@ -310,7 +310,7 @@ public class FindCommand extends ReadMongoCommand<FindCommand> {
         }
 
         if (m.containsKey("maxTimeMS")) {
-            setMaxTimeMS(((Number) m.get("maxTimeMS")).intValue());
+            setMaxTimeMS(MongoCommand.validateMaxTimeMs(m.get("maxTimeMS")));
         }
 
         if (m.containsKey("max")) {

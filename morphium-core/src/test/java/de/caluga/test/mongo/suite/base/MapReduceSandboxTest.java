@@ -7,6 +7,7 @@ import de.caluga.morphium.driver.commands.DropMongoCommand;
 import de.caluga.morphium.driver.commands.InsertMongoCommand;
 import de.caluga.morphium.driver.commands.MapReduceCommand;
 import de.caluga.morphium.driver.wire.MongoConnection;
+import org.bson.types.ObjectId;
 import org.junit.jupiter.api.Tag;
 import org.junit.jupiter.api.Timeout;
 import org.junit.jupiter.params.ParameterizedTest;
@@ -101,6 +102,45 @@ public class MapReduceSandboxTest extends MultiDriverTestBase {
                 Map<?, ?> value = (Map<?, ?>) res.get(0).get("value");
                 assertNotNull(value.get("__proto__"), "emitted object must keep __proto__ as data: " + value);
                 assertEquals(1, ((Number) ((Map<?, ?>) value.get("__proto__")).get("p")).intValue());
+            } finally {
+                m.getDriver().releaseConnection(con);
+            }
+        }
+    }
+
+    @ParameterizedTest
+    @MethodSource("getMorphiumInstances")
+    public void mapReduceObjectIdKeyAndValueTypesParity(Morphium m) throws Exception {
+        try (m) {
+            String coll = "mr_oid_types";
+            String hex = "507f1f77bcf86cd799439011";
+            MongoConnection con = m.getDriver().getPrimaryConnection(null);
+            try {
+                try {
+                    new DropMongoCommand(con).setDb(m.getDatabase()).setColl(coll).execute();
+                } catch (Exception ignored) {
+                }
+                new InsertMongoCommand(con).setDb(m.getDatabase()).setColl(coll).setDocuments(List.of(
+                        Doc.of("_id", 1, "a", 1), Doc.of("_id", 2, "a", 2))).execute();
+                List<Map<String, Object>> keyRows = new MapReduceCommand(con).setDb(m.getDatabase()).setColl(coll)
+                        .setMap("function(){ emit(ObjectId('" + hex + "'), 1); }")
+                        .setReduce("function(k, v){ return 1; }")
+                        .setOutConfig(Doc.of("inline", 1)).execute();
+                assertEquals(1, keyRows.size());
+                Object mrKey = keyRows.get(0).get("_id");
+                assertTrue(mrKey instanceof de.caluga.morphium.driver.MorphiumId, String.valueOf(mrKey));
+                assertEquals(hex, mrKey.toString());
+                assertEquals(1, ((Number) keyRows.get(0).get("value")).intValue());
+
+                List<Map<String, Object>> valueRows = new MapReduceCommand(con).setDb(m.getDatabase()).setColl(coll)
+                        .setMap("function(){ emit(this._id, ObjectId('" + hex + "')); }")
+                        .setReduce("function(k, v){ return v[0]; }")
+                        .setOutConfig(Doc.of("inline", 1)).execute();
+                assertEquals(2, valueRows.size());
+                for (Map<String, Object> row : valueRows) {
+                    assertTrue(row.get("value") instanceof de.caluga.morphium.driver.MorphiumId, String.valueOf(row));
+                    assertEquals(hex, row.get("value").toString());
+                }
             } finally {
                 m.getDriver().releaseConnection(con);
             }

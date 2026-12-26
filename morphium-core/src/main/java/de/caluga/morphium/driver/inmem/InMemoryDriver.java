@@ -4767,6 +4767,16 @@ public class InMemoryDriver implements MorphiumDriver, MongoConnection {
         var commandName = cmdMap.keySet().stream().findFirst().get();
         log.debug("InMemoryDriver.runCommand(GenericCommand): commandName={}, filter={}", commandName, cmdMap.get("filter"));
 
+        if (cmdMap.get("maxTimeMS") instanceof Number mt) {
+            long v = mt.longValue();
+            if (v < 0) {
+                return errorResult(2, "BadValue", "BSON field 'maxTimeMS' value must be >= 0, got " + v);
+            }
+            if (v > Integer.MAX_VALUE) {
+                return errorResult(2, "BadValue", "BSON field 'maxTimeMS' value must be <= 2147483647, got " + v);
+            }
+        }
+
         // Handle PoppyDB-specific messaging commands
         if (commandName.equals("registerMessagingCollection")) {
             String collection = (String) cmdMap.get("registerMessagingCollection");
@@ -5246,7 +5256,7 @@ public class InMemoryDriver implements MorphiumDriver, MongoConnection {
             log.debug("First update element type: {}", cmd.getUpdates().get(0).getClass());
         }
         int ret = commandNumber.incrementAndGet();
-        try (JsCommandScope __jsScope = JsCommandScope.open(cmd.getMaxTimeMS() == null ? 0 : cmd.getMaxTimeMS(), serverSideJavascriptEnabled, javascriptTimeoutMs)) {
+        try (JsCommandScope __jsScope = JsCommandScope.open(cmd.getMaxTimeMS() == null ? 0 : cmd.getMaxTimeMS(), serverSideJavascriptEnabled, javascriptTimeoutMs, serverSideJavascriptMaxEmitBytes)) {
 
         if (cmd.getUpdates() != null) {
             for (var statement : cmd.getUpdates()) {
@@ -5612,7 +5622,7 @@ public class InMemoryDriver implements MorphiumDriver, MongoConnection {
         log.info("MapReduce command received: db={}, collection={}, map={}, reduce={}",
                  cmd.getDb(), cmd.getColl(), cmd.getMap(), cmd.getReduce());
         int ret = commandNumber.incrementAndGet();
-        try (JsCommandScope __jsScope = JsCommandScope.open(cmd.getMaxTimeMS() == null ? 0 : cmd.getMaxTimeMS(), serverSideJavascriptEnabled, javascriptTimeoutMs)) {
+        try (JsCommandScope __jsScope = JsCommandScope.open(cmd.getMaxTimeMS() == null ? 0 : cmd.getMaxTimeMS(), serverSideJavascriptEnabled, javascriptTimeoutMs, serverSideJavascriptMaxEmitBytes)) {
 
         try {
             List<Map<String, Object>> results = mapReduceInternal(
@@ -5893,7 +5903,7 @@ public class InMemoryDriver implements MorphiumDriver, MongoConnection {
         // MOR-139: a filter the wire encoder refuses is not a filter that matches nothing
         requireEncodableCommand(cmd.getFilter(), cmd.getSort(), cmd.getProjection());
         List<Map<String, Object>> result;
-        try (JsCommandScope __jsScope = JsCommandScope.open(cmd.getMaxTimeMS() == null ? 0 : cmd.getMaxTimeMS(), serverSideJavascriptEnabled, javascriptTimeoutMs)) {
+        try (JsCommandScope __jsScope = JsCommandScope.open(cmd.getMaxTimeMS() == null ? 0 : cmd.getMaxTimeMS(), serverSideJavascriptEnabled, javascriptTimeoutMs, serverSideJavascriptMaxEmitBytes)) {
             result = runFind(cmd);
         }
 
@@ -6082,7 +6092,7 @@ public class InMemoryDriver implements MorphiumDriver, MongoConnection {
         int ret = commandNumber.incrementAndGet();
         requireEncodableCommand(cmd.getQuery(), cmd.getUpdate(), cmd.getSort(), cmd.getArrayFilters());
 
-        try (JsCommandScope __jsScope = JsCommandScope.open(cmd.getMaxTimeMS() == null ? 0 : cmd.getMaxTimeMS(), serverSideJavascriptEnabled, javascriptTimeoutMs)) {
+        try (JsCommandScope __jsScope = JsCommandScope.open(cmd.getMaxTimeMS() == null ? 0 : cmd.getMaxTimeMS(), serverSideJavascriptEnabled, javascriptTimeoutMs, serverSideJavascriptMaxEmitBytes)) {
         if (cmd.isRemove()) {
             // MOR-196: the query is matched under the collation of the command
             var list = find(cmd.getDb(), cmd.getColl(), cmd.getQuery(), cmd.getSort(), null, cmd.getCollation(), 0, 1);
@@ -6292,7 +6302,7 @@ public class InMemoryDriver implements MorphiumDriver, MongoConnection {
         // log.info(cmd.getCommandName() + " - incoming (" +
         // cmd.getClass().getSimpleName() + ")");
         int ret = commandNumber.incrementAndGet();
-        try (JsCommandScope __jsScope = JsCommandScope.open(cmd.getMaxTimeMS() == null ? 0 : cmd.getMaxTimeMS(), serverSideJavascriptEnabled, javascriptTimeoutMs)) {
+        try (JsCommandScope __jsScope = JsCommandScope.open(cmd.getMaxTimeMS() == null ? 0 : cmd.getMaxTimeMS(), serverSideJavascriptEnabled, javascriptTimeoutMs, serverSideJavascriptMaxEmitBytes)) {
         requireEncodableCommand(cmd.getQuery());
         var distinctResult = distinct(cmd.getDb(), cmd.getColl(), cmd.getKey(), cmd.getQuery(), cmd.getCollation());
         var m = prepareResult();
@@ -6307,7 +6317,7 @@ public class InMemoryDriver implements MorphiumDriver, MongoConnection {
         // log.info(cmd.getCommandName() + " - incoming (" +
         // cmd.getClass().getSimpleName() + ")");
         int ret = commandNumber.incrementAndGet();
-        try (JsCommandScope __jsScope = JsCommandScope.open(cmd.getMaxTimeMS() == null ? 0 : cmd.getMaxTimeMS(), serverSideJavascriptEnabled, javascriptTimeoutMs)) {
+        try (JsCommandScope __jsScope = JsCommandScope.open(cmd.getMaxTimeMS() == null ? 0 : cmd.getMaxTimeMS(), serverSideJavascriptEnabled, javascriptTimeoutMs, serverSideJavascriptMaxEmitBytes)) {
 
         // MOR-139: the wire driver encodes the whole command before it sends it, so one statement that cannot be encoded means that no statement is executed
         if (cmd.getDeletes() != null) {
@@ -6547,7 +6557,7 @@ public class InMemoryDriver implements MorphiumDriver, MongoConnection {
         // log.info(cmd.getCommandName() + " - incoming (" +
         // cmd.getClass().getSimpleName() + ")");
         int ret = commandNumber.incrementAndGet();
-        try (JsCommandScope __jsScope = JsCommandScope.open(cmd.getMaxTimeMS() == null ? 0 : cmd.getMaxTimeMS(), serverSideJavascriptEnabled, javascriptTimeoutMs)) {
+        try (JsCommandScope __jsScope = JsCommandScope.open(cmd.getMaxTimeMS() == null ? 0 : cmd.getMaxTimeMS(), serverSideJavascriptEnabled, javascriptTimeoutMs, serverSideJavascriptMaxEmitBytes)) {
         requireEncodableCommand(cmd.getQuery());
         var m = prepareResult();
         var cnt = find(cmd.getDb(), cmd.getColl(), cmd.getQuery(), null, null, cmd.getCollation(), 0, 0, false).size();
@@ -6822,7 +6832,7 @@ public class InMemoryDriver implements MorphiumDriver, MongoConnection {
 
     private int runCommand(AggregateMongoCommand cmd) {
         int ret = commandNumber.incrementAndGet();
-        try (JsCommandScope __jsScope = JsCommandScope.open(cmd.getMaxTimeMS() == null ? 0 : cmd.getMaxTimeMS(), serverSideJavascriptEnabled, javascriptTimeoutMs)) {
+        try (JsCommandScope __jsScope = JsCommandScope.open(cmd.getMaxTimeMS() == null ? 0 : cmd.getMaxTimeMS(), serverSideJavascriptEnabled, javascriptTimeoutMs, serverSideJavascriptMaxEmitBytes)) {
 
         // Keep compatibility with older tooling probing for atlascli in admin
         if ("admin".equals(cmd.getDb()) && "atlascli".equals(cmd.getColl())) {
@@ -7164,6 +7174,7 @@ public class InMemoryDriver implements MorphiumDriver, MongoConnection {
     private volatile int maxBsonObjectSize = 16 * 1024 * 1024;
     private volatile boolean serverSideJavascriptEnabled = true;
     private volatile long javascriptTimeoutMs = JsCommandScope.DEFAULT_TIMEOUT_MS;
+    private volatile long serverSideJavascriptMaxEmitBytes = JsCommandScope.DEFAULT_MAX_EMIT_BYTES;
 
     /** Enables or disables server-side JavaScript ($where, $function, mapReduce). Default true. */
     public void setServerSideJavascriptEnabled(boolean enabled) {
@@ -7184,6 +7195,22 @@ public class InMemoryDriver implements MorphiumDriver, MongoConnection {
 
     public long getJavascriptTimeoutMs() {
         return javascriptTimeoutMs;
+    }
+
+    /**
+     * Total byte budget for data collected by emit() across one mapReduce run. Default 256 MB;
+     * 0 = unlimited. Raise --javascript-max-emit-bytes on PoppyDB or call this when a legitimate
+     * job needs more, but keep it bounded relative to the heap.
+     */
+    public void setServerSideJavascriptMaxEmitBytes(long maxEmitBytes) {
+        if (maxEmitBytes < 0) {
+            throw new IllegalArgumentException("javascript-max-emit-bytes must be >= 0");
+        }
+        this.serverSideJavascriptMaxEmitBytes = maxEmitBytes;
+    }
+
+    public long getServerSideJavascriptMaxEmitBytes() {
+        return serverSideJavascriptMaxEmitBytes;
     }
 
     /**
@@ -8460,7 +8487,6 @@ public class InMemoryDriver implements MorphiumDriver, MongoConnection {
     private List<Map<String, Object>> find(String db, String collection, Map<String, Object> query,
                                            Map<String, Object> sort, Map<String, Object> projection, Map<String, Object> collation, int skip,
                                            int limit, boolean internal) throws MorphiumDriverException {
-        JsCommandScope __jsScope = JsCommandScope.open(0, serverSideJavascriptEnabled, javascriptTimeoutMs);
         // Only acquire read lock if not called internally (internal calls already hold
         // write lock)
         java.util.concurrent.locks.ReadWriteLock lock = internal ? null : getCollectionLock(db, collection);
@@ -8468,7 +8494,7 @@ public class InMemoryDriver implements MorphiumDriver, MongoConnection {
             lock.readLock().lock();
         }
         long __slowQueryStartNanos = System.nanoTime();
-        try {
+        try (JsCommandScope __jsScope = JsCommandScope.open(0, serverSideJavascriptEnabled, javascriptTimeoutMs, serverSideJavascriptMaxEmitBytes)) {
             // null = no index consulted / not indexable -> caller must full-scan.
             // non-null (possibly empty) = an index was consulted and this IS the final candidate
             // set - see getDataFromIndex's Javadoc for why an empty result here is NOT a signal
@@ -8730,7 +8756,6 @@ public class InMemoryDriver implements MorphiumDriver, MongoConnection {
             if (lock != null) {
                 lock.readLock().unlock();
             }
-            __jsScope.close();
         }
     }
 
@@ -9769,12 +9794,11 @@ public class InMemoryDriver implements MorphiumDriver, MongoConnection {
 
     private long countInternal(String db, String collection, Map<String, Object> query, Map<String, Object> collation, ReadPreference rp)
     throws MorphiumDriverException {
-        JsCommandScope __jsScope = JsCommandScope.open(0, serverSideJavascriptEnabled, javascriptTimeoutMs);
         // Acquire read lock for thread-safe iteration
         java.util.concurrent.locks.ReadWriteLock lock = getCollectionLock(db, collection);
         lock.readLock().lock();
         long __slowQueryStartNanos = System.nanoTime();
-        try {
+        try (JsCommandScope __jsScope = JsCommandScope.open(0, serverSideJavascriptEnabled, javascriptTimeoutMs, serverSideJavascriptMaxEmitBytes)) {
             if (query == null || query.isEmpty()) {
                 // Consistent with find(): an empty query counts as a full scan (even though
                 // size() is O(1) here, the counter tracks "no index consulted", not cost).
@@ -9815,7 +9839,6 @@ public class InMemoryDriver implements MorphiumDriver, MongoConnection {
             return cnt;
         } finally {
             lock.readLock().unlock();
-            __jsScope.close();
         }
     }
 
@@ -10381,19 +10404,17 @@ public class InMemoryDriver implements MorphiumDriver, MongoConnection {
                                       Map<String, Object> op, boolean multiple, boolean upsert,
                                       Map<String, Object> collation, Map<String, Object> wc,
                                       List<Map<String, Object>> arrayFilters) throws MorphiumDriverException {
-        JsCommandScope __jsScope = JsCommandScope.open(0, serverSideJavascriptEnabled, javascriptTimeoutMs);
         // Acquire write lock for this collection to block all reads and other writes
         java.util.concurrent.locks.ReadWriteLock lock = getCollectionLock(db, collection);
         lock.writeLock().lock();
         List<PendingNotification> pendingNotifications = new ArrayList<>();
         Map<String, Object> result;
-        try {
+        try (JsCommandScope __jsScope = JsCommandScope.open(0, serverSideJavascriptEnabled, javascriptTimeoutMs, serverSideJavascriptMaxEmitBytes)) {
             markCollectionTouched(db, collection);
             result = updateInternal(db, collection, query, sort, op, multiple, upsert, collation, wc,
                                     arrayFilters, query, pendingNotifications);
         } finally {
             lock.writeLock().unlock();
-            __jsScope.close();
             // Notify watchers AFTER releasing the write lock to prevent deadlocks. Also if a later document of a multi update failed: the
             // documents that were changed before stay changed, and their change stream events must not get lost.
             for (PendingNotification notification : pendingNotifications) {
@@ -14320,13 +14341,12 @@ public class InMemoryDriver implements MorphiumDriver, MongoConnection {
     public Map<String, Object> delete (String db, String collection, Map<String, Object> query, Map<String, Object> sort,
                                        boolean multiple, Map<String, Object> collation, WriteConcern wc)
     throws MorphiumDriverException {
-        JsCommandScope __jsScope = JsCommandScope.open(0, serverSideJavascriptEnabled, javascriptTimeoutMs);
         // Acquire write lock for this collection to block all reads and other writes
         java.util.concurrent.locks.ReadWriteLock lock = getCollectionLock(db, collection);
         lock.writeLock().lock();
         List<PendingNotification> pendingNotifications = new ArrayList<>();
         Map<String, Object> result;
-        try {
+        try (JsCommandScope __jsScope = JsCommandScope.open(0, serverSideJavascriptEnabled, javascriptTimeoutMs, serverSideJavascriptMaxEmitBytes)) {
             markCollectionTouched(db, collection);
             List<Map<String, Object>> toDel = new ArrayList<>(
                             find(db, collection, query, null, UtilsMap.of("_id", 1), collation, 0, multiple ? 0 : 1, true));
@@ -14386,7 +14406,6 @@ public class InMemoryDriver implements MorphiumDriver, MongoConnection {
             result = Doc.of("n", deleted, "ok", 1.0);
         } finally {
             lock.writeLock().unlock();
-            __jsScope.close();
         }
         // Notify watchers AFTER releasing the write lock to prevent deadlocks
         for (PendingNotification notification : pendingNotifications) {
@@ -14941,7 +14960,6 @@ public class InMemoryDriver implements MorphiumDriver, MongoConnection {
             Map<String, Object> update, Map<String, Object> sort, Map<String, Object> collation,
             boolean upsert, boolean newFlag, List<Map<String, Object>> arrayFilters)
     throws MorphiumDriverException {
-        JsCommandScope __jsScope = JsCommandScope.open(0, serverSideJavascriptEnabled, javascriptTimeoutMs);
         // NOTE: In MongoDB, findAndModify is atomic. We implement this by holding the
         // write lock for both find and update.
         java.util.concurrent.locks.ReadWriteLock lock = getCollectionLock(db, col);
@@ -14950,7 +14968,7 @@ public class InMemoryDriver implements MorphiumDriver, MongoConnection {
         Map<String, Object> result;
         Object insertedId = null;
         boolean updatedExisting = false;
-        try {
+        try (JsCommandScope __jsScope = JsCommandScope.open(0, serverSideJavascriptEnabled, javascriptTimeoutMs, serverSideJavascriptMaxEmitBytes)) {
             markCollectionTouched(db, col);
             // Use internal flag to skip lock acquisition in find() and update()
             List<Map<String, Object>> ret = find(db, col, query, sort, null, collation, 0, 1, true);
@@ -15010,7 +15028,6 @@ public class InMemoryDriver implements MorphiumDriver, MongoConnection {
             }
         } finally {
             lock.writeLock().unlock();
-            __jsScope.close();
         }
         // Notify watchers AFTER releasing the write lock
         for (PendingNotification notification : pendingNotifications) {
@@ -15035,14 +15052,13 @@ public class InMemoryDriver implements MorphiumDriver, MongoConnection {
     public Map<String, Object> findAndOneAndReplace(String db, String col, Map<String, Object> query,
             Map<String, Object> replacement, Map<String, Object> sort,
             Map<String, Object> collation) throws MorphiumDriverException {
-        JsCommandScope __jsScope = JsCommandScope.open(0, serverSideJavascriptEnabled, javascriptTimeoutMs);
         // NOTE: In MongoDB, findAndModify is atomic. We implement this by holding the
         // write lock for both find and store.
         java.util.concurrent.locks.ReadWriteLock lock = getCollectionLock(db, col);
         lock.writeLock().lock();
         List<PendingNotification> pendingNotifications = new ArrayList<>();
         Map<String, Object> result;
-        try {
+        try (JsCommandScope __jsScope = JsCommandScope.open(0, serverSideJavascriptEnabled, javascriptTimeoutMs, serverSideJavascriptMaxEmitBytes)) {
             markCollectionTouched(db, col);
             List<Map<String, Object>> ret = find(db, col, query, sort, null, collation, 0, 1, true);
             if (ret.isEmpty()) {
@@ -15057,7 +15073,6 @@ public class InMemoryDriver implements MorphiumDriver, MongoConnection {
             result = replacement;
         } finally {
             lock.writeLock().unlock();
-            __jsScope.close();
         }
         // Notify watchers AFTER releasing the write lock
         for (PendingNotification notification : pendingNotifications) {
@@ -15518,7 +15533,7 @@ public class InMemoryDriver implements MorphiumDriver, MongoConnection {
     private List<Map<String, Object>> mapReduceInternal(String db, String collection, String mapFunction,
             String reduceFunction,
             Object query, Object sort, Map<String, Object> collation, String finalizeFunction) throws MorphiumDriverException {
-        try (JsCommandScope __js = JsCommandScope.open(0, serverSideJavascriptEnabled, javascriptTimeoutMs)) {
+        try (JsCommandScope __js = JsCommandScope.open(0, serverSideJavascriptEnabled, javascriptTimeoutMs, serverSideJavascriptMaxEmitBytes)) {
             Map<String, Object> queryMap = query instanceof Map ? (Map<String, Object>) query : null;
             Map<String, Object> sortMap = sort instanceof Map ? (Map<String, Object>) sort : null;
             List<Map<String, Object>> documents = find(db, collection, queryMap, sortMap, null, collation, 0, 0, false);

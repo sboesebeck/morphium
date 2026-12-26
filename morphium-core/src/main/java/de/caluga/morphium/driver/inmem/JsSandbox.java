@@ -51,14 +51,10 @@ public final class JsSandbox {
 
     /** Maximum nesting depth for values crossing the sandbox boundary (BSON's own limit). */
     static final int MAX_DEPTH = 100;
-    /** Maximum array length converted in either direction. */
-    static final int MAX_ARRAY_LENGTH = 1_000_000;
-    /** Maximum converted size in either direction, roughly BSON's 16 MB document limit. */
-    static final long MAX_CONVERTED_BYTES = 16L * 1024 * 1024;
-    /** Maximum number of emit() calls a mapReduce run may collect. */
-    static final int MAX_EMIT_COUNT = 100_000;
-    /** Maximum estimated bytes of emit() key/value data a mapReduce run may collect. */
-    static final long MAX_EMIT_BYTES = 16L * 1024 * 1024;
+    /** Maximum converted size in either direction: BSON document limit plus mongod's 16 KB margin. */
+    static final long MAX_CONVERTED_BYTES = 16L * 1024 * 1024 + 16L * 1024;
+    /** Default total mapReduce emit byte budget (256 MB, 0 = unlimited). */
+    static final long DEFAULT_MAX_EMIT_BYTES = JsCommandScope.DEFAULT_MAX_EMIT_BYTES;
 
     private static final Object ENGINE_LOCK = new Object();
     private static volatile Engine engine;
@@ -93,12 +89,44 @@ public final class JsSandbox {
     }
 
     private static final class ConversionBudget {
+        final Object docId;
+        final long limit;
         long bytes;
+
+        ConversionBudget() {
+            this(null);
+        }
+
+        ConversionBudget(Object docId) {
+            this(docId, MAX_CONVERTED_BYTES);
+        }
+
+        ConversionBudget(Object docId, long limit) {
+            this.docId = docId;
+            this.limit = limit;
+        }
+
+        private String suffix() {
+            return docId == null ? "" : " (document _id: " + docId + ")";
+        }
+
+        long remaining() {
+            return Math.max(0L, limit - bytes);
+        }
 
         void add(long n) {
             bytes += n;
-            if (bytes > MAX_CONVERTED_BYTES) {
-                throw coded(CODE_SCRIPT, "JavaScript value exceeds the " + MAX_CONVERTED_BYTES + " byte conversion limit", null);
+            if (bytes > limit) {
+                throw coded(CODE_SCRIPT, "JavaScript value exceeds the conversion limit of " + limit
+                        + " bytes (BSON 16 MB + 16 KB; measured " + bytes + " bytes)" + suffix(), null);
+            }
+        }
+
+        void ensureArrayLength(long len, String what) {
+            if (len > remaining()) {
+                throw coded(CODE_SCRIPT, what + " length " + len
+                        + " exceeds the remaining conversion limit of " + remaining()
+                        + " bytes (limit " + limit + " bytes; measured " + len + ")" + suffix(), null);
             }
         }
     }
@@ -184,6 +212,7 @@ public final class JsSandbox {
         private Value hMrBegin;
         private Value hMrGet;
         private String operator;
+        private Object currentDocumentId;
         private boolean closed;
         private volatile boolean evalActive;
         private volatile boolean deadlineExceeded;
@@ -240,6 +269,13 @@ public final class JsSandbox {
                         + " ms (interrupted); change javascript-timeout-ms or set it to 0 for no limit";
             }
             return coded(timeoutCode, msg, null);
+        }
+
+        private String docSuffix() {
+            if (currentDocumentId == null) {
+                return "";
+            }
+            return " (document _id: " + currentDocumentId + ")";
         }
 
         private MorphiumDriverException scriptError(String message, Throwable cause) {
@@ -378,7 +414,7 @@ public final class JsSandbox {
                     .option("js.graal-builtin", "false")
                     .option("js.console", "false")
                     .option("js.print", "false")
-                    .option("js.string-length-limit", "16000000")
+                    .option("js.string-length-limit", String.valueOf(MAX_CONVERTED_BYTES))
                     .option("js.java-package-globals", "false")
                     .option("js.polyglot-builtin", "false")
                     .option("js.commonjs-require", "false")
@@ -451,24 +487,43 @@ public final class JsSandbox {
             }
         }
 
-        private static String stripLeadingComments(String s) {
+        private int deadlineCounter;
+
+        private void tickDeadline() {
+            if ((++deadlineCounter & 1023) == 0) {
+                checkDeadline();
+            }
+        }
+
+        private String stripLeadingComments(String s) {
             int i = 0;
             int n = s.length();
             while (i < n) {
+                tickDeadline();
                 char ch = s.charAt(i);
                 if (Character.isWhitespace(ch)) {
                     i++;
                 } else if (ch == '/' && i + 1 < n && s.charAt(i + 1) == '/') {
                     i += 2;
                     while (i < n && s.charAt(i) != '\n') {
+                        tickDeadline();
                         i++;
                     }
                 } else if (ch == '/' && i + 1 < n && s.charAt(i + 1) == '*') {
-                    int end = s.indexOf("*/", i + 2);
-                    if (end < 0) {
+                    int j = i + 2;
+                    boolean closed = false;
+                    while (j + 1 < n) {
+                        tickDeadline();
+                        if (s.charAt(j) == '*' && s.charAt(j + 1) == '/') {
+                            i = j + 2;
+                            closed = true;
+                            break;
+                        }
+                        j++;
+                    }
+                    if (!closed) {
                         return "";
                     }
-                    i = end + 2;
                 } else {
                     break;
                 }
@@ -476,11 +531,11 @@ public final class JsSandbox {
             return s.substring(i);
         }
 
-        private static int trailingLineCommentStart(String s) {
-            int lineStart = s.lastIndexOf('\n') + 1;
+        private int trailingLineCommentStart(String s, int lineStart, int end) {
             boolean inSingle = false;
             boolean inDouble = false;
-            for (int i = lineStart; i + 1 < s.length(); i++) {
+            for (int i = lineStart; i + 1 < end; i++) {
+                tickDeadline();
                 char ch = s.charAt(i);
                 if (ch == '\\' && (inSingle || inDouble)) {
                     i++;
@@ -497,49 +552,68 @@ public final class JsSandbox {
             return -1;
         }
 
-        private static String stripTrailingNoise(String s) {
-            String t = s;
+        private String stripTrailingNoise(String s) {
+            int end = s.length();
             while (true) {
-                t = t.trim();
-                if (t.isEmpty()) {
-                    return t;
+                while (end > 0 && Character.isWhitespace(s.charAt(end - 1))) {
+                    tickDeadline();
+                    end--;
                 }
-                if (t.endsWith(";")) {
-                    t = t.substring(0, t.length() - 1);
+                if (end == 0) {
+                    return "";
+                }
+                if (s.charAt(end - 1) == ';') {
+                    tickDeadline();
+                    end--;
                     continue;
                 }
-                if (t.endsWith("*/")) {
-                    int start = t.lastIndexOf("/*");
-                    if (start >= 0) {
-                        t = t.substring(0, start);
+                if (end >= 2 && s.charAt(end - 1) == '/' && s.charAt(end - 2) == '*') {
+                    int start = end - 3;
+                    boolean found = false;
+                    while (start >= 1) {
+                        tickDeadline();
+                        if (s.charAt(start) == '/' && s.charAt(start - 1) == '*') {
+                            found = true;
+                            break;
+                        }
+                        start--;
+                    }
+                    if (found) {
+                        end = start - 1;
                         continue;
                     }
                 }
-                int lineComment = trailingLineCommentStart(t);
+                int lineStart = end - 1;
+                while (lineStart > 0 && s.charAt(lineStart - 1) != '\n') {
+                    tickDeadline();
+                    lineStart--;
+                }
+                int lineComment = trailingLineCommentStart(s, lineStart, end);
                 if (lineComment >= 0) {
-                    t = t.substring(0, lineComment);
+                    end = lineComment;
                     continue;
                 }
-                return t;
+                return s.substring(0, end);
             }
         }
 
-        private static boolean startsWithFunctionKeyword(String s) {
-            String t = s;
-            if (t.startsWith("async")) {
-                int j = 5;
-                while (j < t.length() && Character.isWhitespace(t.charAt(j))) {
-                    j++;
+        private boolean startsWithFunctionKeyword(String s) {
+            int i = 0;
+            int n = s.length();
+            if (s.startsWith("async")) {
+                i = 5;
+                while (i < n && Character.isWhitespace(s.charAt(i))) {
+                    tickDeadline();
+                    i++;
                 }
-                t = t.substring(j);
             }
-            if (!t.startsWith("function")) {
+            if (n - i < 8 || !s.regionMatches(i, "function", 0, 8)) {
                 return false;
             }
-            if (t.length() == 8) {
+            if (i + 8 == n) {
                 return true;
             }
-            char next = t.charAt(8);
+            char next = s.charAt(i + 8);
             return !Character.isLetterOrDigit(next) && next != '_' && next != '$';
         }
 
@@ -554,9 +628,18 @@ public final class JsSandbox {
             return !Character.isLetterOrDigit(next) && next != '_' && next != '$';
         }
 
-        private static boolean hasOpenTrailingLineComment(String s) {
-            String trimmed = s.substring(0, s.length() - (s.length() - s.stripTrailing().length()));
-            return trailingLineCommentStart(trimmed) >= 0;
+        private boolean hasOpenTrailingLineComment(String s) {
+            int end = s.length();
+            while (end > 0 && Character.isWhitespace(s.charAt(end - 1))) {
+                tickDeadline();
+                end--;
+            }
+            int lineStart = end - 1;
+            while (lineStart > 0 && s.charAt(lineStart - 1) != '\n') {
+                tickDeadline();
+                lineStart--;
+            }
+            return trailingLineCommentStart(s, lineStart, end) >= 0;
         }
 
         private CompiledWhere compileWhereInternal(String source) {
@@ -629,10 +712,15 @@ public final class JsSandbox {
             }
             return guarded("$where", () -> {
                 CompiledWhere cw = compileWhereInternal(source);
-                ConversionBudget budget = new ConversionBudget();
-                Value jsDoc = toJsInternal(doc, false, budget, 0, new IdentityHashMap<>());
-                Value result = hCallWithThis.execute(cw.fn, jsDoc);
-                return truthyInternal(result);
+                currentDocumentId = doc == null ? null : doc.get("_id");
+                try {
+                    ConversionBudget budget = new ConversionBudget(currentDocumentId);
+                    Value jsDoc = toJsInternal(doc, false, budget, 0, new IdentityHashMap<>());
+                    Value result = hCallWithThis.execute(cw.fn, jsDoc);
+                    return truthyInternal(result);
+                } finally {
+                    currentDocumentId = null;
+                }
             });
         }
 
@@ -669,7 +757,8 @@ public final class JsSandbox {
             command.requireEnabled("$function");
             return guarded("$function", () -> {
                 Value fn = compileFunctionInternal(source);
-                ConversionBudget budget = new ConversionBudget();
+                currentDocumentId = null;
+                ConversionBudget budget = new ConversionBudget(currentDocumentId);
                 IdentityHashMap<Object, Boolean> seen = new IdentityHashMap<>();
                 Object[] jsArgs = new Object[args == null ? 0 : args.size()];
                 for (int i = 0; i < jsArgs.length; i++) {
@@ -677,7 +766,7 @@ public final class JsSandbox {
                     jsArgs[i] = toJsInternal(args.get(i), true, budget, 0, seen);
                 }
                 Value r = fn.execute(jsArgs);
-                return fromJsInternal(r, new ConversionBudget(), 0);
+                return fromJsInternal(r, new ConversionBudget(currentDocumentId), 0);
             });
         }
 
@@ -685,15 +774,15 @@ public final class JsSandbox {
                                    int depth, IdentityHashMap<Object, Boolean> seen) {
             checkDeadline();
             if (o == null) {
-                budget.add(4);
+                budget.add(1);
                 return null;
             }
             if (o instanceof Boolean) {
-                budget.add(8);
+                budget.add(1);
                 return context.asValue(o);
             }
             if (o instanceof String s) {
-                budget.add(8L + s.length() * 2L);
+                budget.add(Math.max(1, s.length()));
                 return context.asValue(s);
             }
             if (o instanceof Integer || o instanceof Short || o instanceof Byte) {
@@ -709,24 +798,28 @@ public final class JsSandbox {
                 return context.asValue(((Number) o).doubleValue());
             }
             if (o instanceof Date d) {
-                budget.add(16);
+                budget.add(8);
                 return hMkDate.execute(d.getTime());
             }
             if (o instanceof ObjectId oid) {
-                budget.add(40);
+                budget.add(12);
                 return hMkOid.execute(oid.toHexString(), "ObjectId");
             }
             if (o instanceof MorphiumId mid) {
-                budget.add(40);
+                budget.add(12);
                 return hMkOid.execute(mid.toString(), "MorphiumId");
             }
             if (o instanceof Pattern p) {
-                budget.add(40);
+                budget.add(Math.max(1, p.pattern().length()));
                 StringBuilder flags = new StringBuilder();
                 if ((p.flags() & Pattern.CASE_INSENSITIVE) != 0) flags.append('i');
                 if ((p.flags() & Pattern.MULTILINE) != 0) flags.append('m');
                 if ((p.flags() & Pattern.DOTALL) != 0) flags.append('s');
                 return hMkRegex.execute(p.pattern(), flags.toString());
+            }
+            if (o instanceof byte[] b) {
+                budget.add(Math.max(1, b.length));
+                return hMkOpaque.execute("byte[]", b.length);
             }
             if (o instanceof Map<?, ?> m) {
                 return containerToJs(o, depth, budget, seen, () -> {
@@ -741,28 +834,20 @@ public final class JsSandbox {
                         } else {
                             key = String.valueOf(e.getKey());
                         }
-                        budget.add(8L + key.length() * 2L);
+                        budget.add(key.length());
                         Value val = toJsInternal(e.getValue(), strict, budget, depth + 1, seen);
-                        if ("__proto__".equals(key) || "constructor".equals(key) || "prototype".equals(key)
-                                || "toString".equals(key) || "valueOf".equals(key)) {
-                            hSetProp.execute(obj, key, val);
-                        } else {
-                            obj.putMember(key, val);
-                        }
+                        hSetProp.execute(obj, key, val);
                     }
                     return obj;
                 });
             }
             if (o instanceof List<?> list) {
                 return containerToJs(o, depth, budget, seen, () -> {
-                    if (list.size() > MAX_ARRAY_LENGTH) {
-                        throw coded(CODE_SCRIPT, "JavaScript array exceeds the " + MAX_ARRAY_LENGTH + " element limit", null);
-                    }
+                    budget.ensureArrayLength(list.size(), "JavaScript array");
                     Value arr = hMakeArr.execute();
                     int i = 0;
                     for (Object item : list) {
                         checkDeadline();
-                        budget.add(8);
                         arr.setArrayElement(i++, toJsInternal(item, strict, budget, depth + 1, seen));
                     }
                     return arr;
@@ -771,13 +856,10 @@ public final class JsSandbox {
             if (o.getClass().isArray()) {
                 return containerToJs(o, depth, budget, seen, () -> {
                     int len = Array.getLength(o);
-                    if (len > MAX_ARRAY_LENGTH) {
-                        throw coded(CODE_SCRIPT, "JavaScript array exceeds the " + MAX_ARRAY_LENGTH + " element limit", null);
-                    }
+                    budget.ensureArrayLength(len, "JavaScript array");
                     Value arr = hMakeArr.execute();
                     for (int i = 0; i < len; i++) {
                         checkDeadline();
-                        budget.add(8);
                         arr.setArrayElement(i, toJsInternal(Array.get(o, i), strict, budget, depth + 1, seen));
                     }
                     return arr;
@@ -786,19 +868,18 @@ public final class JsSandbox {
             if (strict) {
                 throw coded(CODE_BAD_VALUE, "Unsupported JavaScript argument type: " + typeName(o), null);
             }
-            budget.add(16);
-            return hMkOpaque.execute(typeName(o));
+            budget.add(1);
+            return hMkOpaque.execute(typeName(o), 0);
         }
 
         private Value containerToJs(Object o, int depth, ConversionBudget budget,
                                     IdentityHashMap<Object, Boolean> seen, java.util.function.Supplier<Value> build) {
             if (depth + 1 > MAX_DEPTH) {
-                throw coded(CODE_SCRIPT, "JavaScript value nesting exceeds the depth limit of " + MAX_DEPTH, null);
+                throw coded(CODE_SCRIPT, "JavaScript value nesting exceeds the depth limit of " + MAX_DEPTH + docSuffix(), null);
             }
             if (seen.containsKey(o)) {
-                throw coded(CODE_SCRIPT, "JavaScript value is cyclic", null);
+                throw coded(CODE_SCRIPT, "JavaScript value is cyclic" + docSuffix(), null);
             }
-            budget.add(16);
             seen.put(o, Boolean.TRUE);
             try {
                 return build.get();
@@ -814,16 +895,16 @@ public final class JsSandbox {
         private Object fromJsInternal(Value v, ConversionBudget budget, int depth) {
             checkDeadline();
             if (v == null || v.isNull()) {
-                budget.add(4);
+                budget.add(1);
                 return null;
             }
             if (v.isBoolean()) {
-                budget.add(8);
+                budget.add(1);
                 return v.asBoolean();
             }
             if (v.isString()) {
                 String s = v.asString();
-                budget.add(8L + s.length() * 2L);
+                budget.add(Math.max(1, s.length()));
                 return s;
             }
             if (v.isNumber()) {
@@ -841,13 +922,10 @@ public final class JsSandbox {
             }
             if (v.hasArrayElements()) {
                 if (depth + 1 > MAX_DEPTH) {
-                    throw coded(CODE_SCRIPT, "JavaScript result nesting exceeds the depth limit of " + MAX_DEPTH, null);
+                    throw coded(CODE_SCRIPT, "JavaScript result nesting exceeds the depth limit of " + MAX_DEPTH + docSuffix(), null);
                 }
                 long n = v.getArraySize();
-                if (n > MAX_ARRAY_LENGTH) {
-                    throw coded(CODE_SCRIPT, "JavaScript array exceeds the " + MAX_ARRAY_LENGTH + " element limit", null);
-                }
-                budget.add(16 + n * 8);
+                budget.ensureArrayLength(n, "JavaScript array");
                 List<Object> list = new ArrayList<>((int) n);
                 for (long i = 0; i < n; i++) {
                     checkDeadline();
@@ -860,39 +938,37 @@ public final class JsSandbox {
             }
             if (v.hasMembers()) {
                 if (depth + 1 > MAX_DEPTH) {
-                    throw coded(CODE_SCRIPT, "JavaScript result nesting exceeds the depth limit of " + MAX_DEPTH, null);
+                    throw coded(CODE_SCRIPT, "JavaScript result nesting exceeds the depth limit of " + MAX_DEPTH + docSuffix(), null);
                 }
                 Value idInfo = hIdInfo.execute(v);
                 if (idInfo != null && !idInfo.isNull()) {
-                    String type = idInfo.getMember("type").asString();
                     String hex = idInfo.getMember("hex").asString();
-                    budget.add(40);
+                    budget.add(12);
                     try {
-                        return "MorphiumId".equals(type) ? new MorphiumId(hex) : new ObjectId(hex);
+                        return new MorphiumId(hex);
                     } catch (RuntimeException e) {
                         throw coded(CODE_SCRIPT, "Invalid JavaScript ObjectId result", e);
                     }
                 }
                 Value opaque = hOpaqueInfo.execute(v);
                 if (opaque != null && !opaque.isNull()) {
-                    throw coded(CODE_SCRIPT, "Unsupported JavaScript result value: " + opaque.asString(), null);
+                    Value name = opaque.getMember("name");
+                    throw coded(CODE_SCRIPT, "Unsupported JavaScript result value: "
+                            + (name == null || name.isNull() ? "opaque" : name.asString()), null);
                 }
                 Value dates = hReadDate.execute(v);
                 if (dates != null && dates.isNumber()) {
-                    budget.add(16);
+                    budget.add(8);
                     return new Date(dates.asLong());
                 }
                 Value keysValue = hOwnKeys.execute(v);
                 long keyCount = keysValue.getArraySize();
-                if (keyCount > MAX_ARRAY_LENGTH) {
-                    throw coded(CODE_SCRIPT, "JavaScript result has too many members", null);
-                }
+                budget.ensureArrayLength(keyCount, "JavaScript object members");
                 Map<String, Object> map = new LinkedHashMap<>();
-                budget.add(16 + keyCount * 16);
                 for (long i = 0; i < keyCount; i++) {
                     checkDeadline();
                     String key = keysValue.getArrayElement(i).asString();
-                    budget.add(key.length() * 2L);
+                    budget.add(key.length());
                     Value mv = v.getMember(key);
                     if (mv != null && mv.canExecute()) {
                         continue;
@@ -935,19 +1011,27 @@ public final class JsSandbox {
                 boolean hasFinalize = finalizeFunction != null && !finalizeFunction.trim().isEmpty();
                 Value reduceFn = hasReduce ? compileFunctionInternal(reduceFunction) : null;
                 Value finalizeFn = hasFinalize ? compileFunctionInternal(finalizeFunction) : null;
-                Value mr = hMrBegin.execute(MAX_EMIT_COUNT, MAX_EMIT_BYTES);
+                Value mr = hMrBegin.execute(command.maxEmitBytes(), MAX_CONVERTED_BYTES);
                 IdentityHashMap<Object, Boolean> seen = new IdentityHashMap<>();
                 for (Map<String, Object> doc : documents) {
                     checkDeadline();
-                    Value jsDoc = toJsInternal(doc, false, new ConversionBudget(), 0, seen);
-                    hCallWithThis.execute(mapFn, jsDoc);
+                    currentDocumentId = doc == null ? null : doc.get("_id");
+                    try {
+                        Value jsDoc = toJsInternal(doc, false, new ConversionBudget(currentDocumentId), 0, seen);
+                        hCallWithThis.execute(mapFn, jsDoc);
+                    } finally {
+                        currentDocumentId = null;
+                    }
                 }
                 Value emittedVal = hMrGet.execute(mr);
-                Object emittedRaw = fromJsInternal(emittedVal, new ConversionBudget(), 0);
+                long emittedLimit = command.maxEmitBytes() > 0
+                        ? command.maxEmitBytes() + 65_536L : Long.MAX_VALUE / 4;
+                Object emittedRaw = fromJsInternal(emittedVal, new ConversionBudget(currentDocumentId, emittedLimit), 0);
                 List<?> emitted = emittedRaw instanceof List<?> l ? l : List.of();
                 Map<Object, List<Object>> grouped = new LinkedHashMap<>();
                 Map<Object, Object> keyByGroup = new LinkedHashMap<>();
                 for (Object item : emitted) {
+                    checkDeadline();
                     Map<?, ?> em = (Map<?, ?>) item;
                     Object key = em.get("_id");
                     Object groupKey = QueryHelper.contentKey(key);
@@ -955,7 +1039,6 @@ public final class JsSandbox {
                     keyByGroup.putIfAbsent(groupKey, key);
                 }
                 List<Map<String, Object>> finalResults = new ArrayList<>();
-                ConversionBudget outBudget = new ConversionBudget();
                 for (Map.Entry<Object, List<Object>> entry : grouped.entrySet()) {
                     checkDeadline();
                     Object key = keyByGroup.get(entry.getKey());
@@ -964,19 +1047,19 @@ public final class JsSandbox {
                     Value reduced;
                     if (!hasReduce) {
                         Object raw = values.size() == 1 ? values.get(0) : values;
-                        reduced = toJsInternal(raw, false, outBudget, 0, convSeen);
+                        reduced = toJsInternal(raw, false, new ConversionBudget(currentDocumentId, emittedLimit), 0, convSeen);
                     } else {
-                        Object jsKey = toJsInternal(key, false, outBudget, 0, convSeen);
-                        Object jsValues = toJsInternal(values, false, outBudget, 0, convSeen);
+                        Object jsKey = toJsInternal(key, false, new ConversionBudget(currentDocumentId), 0, convSeen);
+                        Object jsValues = toJsInternal(values, false, new ConversionBudget(currentDocumentId, emittedLimit), 0, convSeen);
                         reduced = reduceFn.execute(jsKey, jsValues);
                     }
                     if (hasFinalize) {
-                        Object jsKey = toJsInternal(key, false, outBudget, 0, convSeen);
+                        Object jsKey = toJsInternal(key, false, new ConversionBudget(currentDocumentId), 0, convSeen);
                         reduced = finalizeFn.execute(jsKey, reduced);
                     }
                     Map<String, Object> result = new LinkedHashMap<>();
                     result.put("_id", key);
-                    result.put("value", fromJsInternal(reduced, outBudget, 0));
+                    result.put("value", fromJsInternal(reduced, new ConversionBudget(currentDocumentId), 0));
                     finalResults.add(result);
                 }
                 return finalResults;
@@ -1126,36 +1209,86 @@ public final class JsSandbox {
         (function(){
           var __Object=Object, __Array=Array, __Date=Date, __RegExp=RegExp, __WeakMap=WeakMap, __WeakSet=WeakSet;
           var __Function=Function, __JSON=JSON, __TypeError=TypeError, __Error=Error, __String=String;
+          var __Math=Math, __random=Math.random, __floor=Math.floor, __global=globalThis, __eval=eval;
           var __apply=Reflect.apply;
           var __define=__Object.defineProperty, __keys=__Object.keys, __getDesc=__Object.getOwnPropertyDescriptor;
-          var __isArray=__Array.isArray, __stringify=__JSON.stringify;
+          var __create=__Object.create, __hasOwn=__Object.prototype.hasOwnProperty;
+          var __isArray=__Array.isArray, __stringify=__JSON.stringify, __regexTest=__RegExp.prototype.test;
+          var __toLowerCase=__String.prototype.toLowerCase;
           var __dateGetTime=__Date.prototype.getTime;
+          var __wmGet=__WeakMap.prototype.get, __wmSet=__WeakMap.prototype.set;
+          var __wsAdd=__WeakSet.prototype.add, __wsHas=__WeakSet.prototype.has, __wsDelete=__WeakSet.prototype.delete;
           var __wn=new __WeakMap(), __on=new __WeakMap();
-          function setProp(o,k,v){ __apply(__define, __Object, [o,k,{value:v,writable:true,enumerable:true,configurable:true}]); }
+          var __hexRe=/^[0-9a-fA-F]{24}$/;
+          var __currentDocId=null;
+          function propDesc(v, enumerable){
+            return {__proto__: null, value: v, writable: true, enumerable: enumerable, configurable: true};
+          }
+          function setProp(o,k,v){ __apply(__define, __Object, [o,k,propDesc(v,true)]); }
+          function setHidden(o,k,v){ __apply(__define, __Object, [o,k,propDesc(v,false)]); }
+          function nullDict(){ return __apply(__create, __Object, [null]); }
           function makeObj(){ return {}; }
           function makeArr(){ return []; }
           function mkDate(ms){ return new __Date(ms); }
+          function newOidHex(){
+            var h='0123456789abcdef', id='';
+            for(var i=0;i<24;i++){
+              id += h[__apply(__floor, __Math, [__apply(__random, __Math, [])*16])];
+            }
+            return id;
+          }
+          function ObjectId(arg){
+            var hex;
+            if(arguments.length===0){
+              hex=newOidHex();
+            } else {
+              if(typeof arg!=='string'){ throw new __Error('invalid object id: length'); }
+              if(arg.length!==24){ throw new __Error('invalid object id: length'); }
+              if(!__apply(__regexTest, __hexRe, [arg])){ throw new __Error('invalid object id: not hex'); }
+              hex=__apply(__toLowerCase, arg, []);
+            }
+            return mkOid(hex,'ObjectId');
+          }
+          var __oidProto=ObjectId.prototype;
           function mkOid(hex,type){
-            var o={str:hex};
-            setProp(o,'valueOf',function(){ return hex; });
-            setProp(o,'toString',function(){ return 'ObjectId("'+hex+'")'; });
-            __wn.set(o,{type:type,hex:hex});
+            var o=__apply(__create, __Object, [__oidProto]);
+            setHidden(o,'str',hex);
+            setHidden(o,'valueOf',function(){ return hex; });
+            setHidden(o,'toString',function(){ return 'ObjectId("'+hex+'")'; });
+            setHidden(o,'equals',function(other){
+              var i=__apply(__wmGet, __wn, [other]);
+              return !!(i && i.hex===hex);
+            });
+            var rec=nullDict();
+            setProp(rec,'type',type);
+            setProp(rec,'hex',hex);
+            __apply(__wmSet, __wn, [o,rec]);
             return o;
           }
           function idInfo(o){
             if(o===null || (typeof o!=='object' && typeof o!=='function')){ return null; }
-            return __wn.get(o) || null;
+            return __apply(__wmGet, __wn, [o]) || null;
           }
           function mkRegex(src,flags){ return new __RegExp(src,flags); }
-          function mkOpaque(name){ var o={}; __on.set(o,name); return o; }
+          function mkOpaque(name,bytes){
+            var o={};
+            var rec=nullDict();
+            setProp(rec,'name',name);
+            setProp(rec,'bytes',bytes||0);
+            __apply(__wmSet, __on, [o,rec]);
+            return o;
+          }
           function opaqueInfo(o){
             if(o===null || (typeof o!=='object' && typeof o!=='function')){ return null; }
-            return __on.get(o) || null;
+            return __apply(__wmGet, __on, [o]) || null;
           }
           function readDate(o){
-            try { var t=__apply(__dateGetTime, o, []); return (typeof t==='number') ? t : null; } catch(e){ return null; }
+            try {
+              var t=__apply(__dateGetTime, o, []);
+              return (typeof t==='number') ? t : null;
+            } catch(e){ return null; }
           }
-          function ownKeys(o){ return __keys(o); }
+          function ownKeys(o){ return __apply(__keys, __Object, [o]); }
           function compileFn(src){
             var f=new __Function('return ('+src+'\\n);');
             var r=__apply(f, undefined, []);
@@ -1164,68 +1297,167 @@ public final class JsSandbox {
           }
           function compileBody(src){ return new __Function(src); }
           function compileScript(src){
-            new __Function(src);
+            var body=new __Function(src);
             var q=__stringify(src);
-            return new __Function('return eval('+q+');');
+            var wrapper=new __Function('eval', 'return eval('+q+');');
+            return function(){
+              try {
+                return __apply(wrapper, this, [__eval]);
+              } catch(e) {
+                var msg=(e && e.message) ? __String(e.message) : '';
+                if(e && e.name==='SyntaxError' && msg.indexOf('return')>=0){
+                  return __apply(body, this, arguments);
+                }
+                throw e;
+              }
+            };
+          }
+          function docIdText(doc){
+            if(doc===null || typeof doc!=='object'){ return null; }
+            var d=__apply(__getDesc, __Object, [doc,'_id']);
+            if(!d || !__apply(__hasOwn, d, ['value'])){ return null; }
+            var id=d.value;
+            if(id===null || id===undefined){ return null; }
+            if(typeof id==='string'){ return id; }
+            if(typeof id==='number' || typeof id==='boolean'){ return __String(id); }
+            var info=__apply(__wmGet, __wn, [id]);
+            if(info){ return info.hex; }
+            try {
+              var s=__stringify(id);
+              return (s===undefined) ? __String(id) : s;
+            } catch(e){ return __String(id); }
+          }
+          function docSuffix(){
+            return (__currentDocId===null) ? '' : ' (document _id: '+__currentDocId+')';
           }
           function callWithThis(fn,doc){
-            globalThis.obj=doc;
-            try { return __apply(fn, doc, []); } finally { globalThis.obj=null; }
+            var prev=__currentDocId;
+            __currentDocId=docIdText(doc);
+            try {
+              __apply(__define, __Object, [__global,'obj',propDesc(doc,true)]);
+              return __apply(fn, doc, []);
+            } finally {
+              try { __apply(__define, __Object, [__global,'obj',propDesc(null,true)]); } catch(e){}
+              __currentDocId=prev;
+            }
           }
-          function mrBegin(maxCount,maxBytes){
-            var results=[], count=0, bytes=0, ws=new __WeakSet();
-            var __wsAdd=__WeakSet.prototype.add, __wsHas=__WeakSet.prototype.has, __wsDelete=__WeakSet.prototype.delete;
-            function size(v, depth){
-              if(v===null || v===undefined){ return 4; }
+          function mrBegin(maxBytes, singleLimit){
+            var results=[], bytes=0, ws=new __WeakSet();
+            function exceed(ctx, measured, detail){
+              var e=nullDict();
+              setProp(e,'kind','size');
+              setProp(e,'measured',measured);
+              setProp(e,'detail',detail);
+              throw e;
+            }
+            function charge(ctx,n,detail){
+              if(n > ctx.remaining - ctx.measured){
+                exceed(ctx, ctx.measured + n, detail);
+              }
+              ctx.measured += n;
+            }
+            function chargeString(ctx,s,detail){
+              var len=s.length;
+              if(len > ctx.remaining - ctx.measured){
+                exceed(ctx, ctx.measured + len, detail);
+              }
+              ctx.measured += len;
+            }
+            function walk(v, depth, ctx){
+              if(depth>100){
+                throw new __Error('mapReduce emit depth limit exceeded (100)' + docSuffix());
+              }
+              if(v===null || v===undefined){ charge(ctx,1,'null'); return; }
               var t=typeof v;
-              if(t==='string'){ return 8 + v.length*2; }
-              if(t==='number' || t==='boolean'){ return 8; }
-              if(t==='bigint'){ return 16; }
-              if(t==='function' || t==='symbol'){ return 8; }
-              if(depth>8){ return 64; }
-              if(__apply(__wsHas, ws, [v])){ return 8; }
+              if(t==='boolean'){ charge(ctx,1,'boolean'); return; }
+              if(t==='number'){ charge(ctx,8,'number'); return; }
+              if(t==='string'){ chargeString(ctx,v,'string'); return; }
+              if(t==='bigint'){ charge(ctx,16,'bigint'); return; }
+              if(t==='function' || t==='symbol'){ charge(ctx,8,t); return; }
+              var info=__apply(__wmGet, __wn, [v]);
+              if(info){ charge(ctx,12,'ObjectId'); return; }
+              var op=__apply(__wmGet, __on, [v]);
+              if(op){
+                var b=op.bytes||0;
+                if(b > ctx.remaining - ctx.measured){ exceed(ctx, ctx.measured + b, op.name || 'binary'); }
+                ctx.measured += b;
+                return;
+              }
+              if(readDate(v)!==null){ charge(ctx,8,'date'); return; }
+              if(__apply(__wsHas, ws, [v])){ charge(ctx,1,'cycle'); return; }
               __apply(__wsAdd, ws, [v]);
-              var s=16;
               try {
                 if(__isArray(v)){
                   var len=v.length;
-                  if(len>1000000){ return 100000000; }
-                  var lim=len<256?len:256;
-                  for(var i=0;i<lim;i++){ s+=size(v[i], depth+1); if(s>20000000){ break; } }
-                  if(len>lim){ s+=(len-lim)*16; }
-                } else if(__apply(__dateGetTime, v, []) !== undefined) {
-                  s+=8;
+                  if(len > ctx.remaining - ctx.measured){
+                    exceed(ctx, ctx.measured + len, 'array length '+len);
+                  }
+                  for(var i=0;i<len;i++){ walk(v[i], depth+1, ctx); }
                 } else {
-                  var ks=__keys(v);
-                  var limk=ks.length<128?ks.length:128;
+                  var ks=__apply(__keys, __Object, [v]);
+                  if(ks.length > ctx.remaining - ctx.measured){
+                    exceed(ctx, ctx.measured + ks.length, 'object keys length '+ks.length);
+                  }
                   for(var j=0;j<ks.length;j++){
-                    if(j>=128){ s+=(ks.length-128)*16; break; }
                     var k=ks[j];
-                    var d=__getDesc(v,k);
-                    if(d && 'value' in d){ s+=k.length*2+size(d.value, depth+1); } else { s+=k.length*2+16; }
-                    if(s>20000000){ break; }
+                    chargeString(ctx,k,'key');
+                    var d=__apply(__getDesc, __Object, [v,k]);
+                    if(d && __apply(__hasOwn, d, ['value'])){ walk(d.value, depth+1, ctx); }
+                    else { charge(ctx,16,'accessor'); }
                   }
                 }
-              } catch(e) { s+=64; }
-              __apply(__wsDelete, ws, [v]);
-              return s;
+              } finally {
+                __apply(__wsDelete, ws, [v]);
+              }
+            }
+            function handleSize(e, base){
+              if(e && e.kind==='size'){
+                if(e.measured > singleLimit){
+                  throw new __Error('JavaScript value exceeds the conversion limit of '+singleLimit
+                    +' bytes (BSON 16 MB + 16 KB; measured '+e.measured+' bytes)' + docSuffix());
+                }
+                var total=base+e.measured;
+                throw new __Error('mapReduce emitted data exceeds the configured limit of '+maxBytes
+                  +' bytes (measured '+total+' bytes); increase --javascript-max-emit-bytes / '
+                  +'setServerSideJavascriptMaxEmitBytes(...) or set 0 for unlimited' + docSuffix());
+              }
+              throw e;
             }
             function emit(key, value){
-              count++;
-              if(count>maxCount){ throw new __Error('mapReduce emit count limit exceeded ('+maxCount+')'); }
-              bytes += size(key,0) + size(value,0);
-              if(bytes>maxBytes){ throw new __Error('mapReduce emit size limit exceeded ('+maxBytes+' bytes)'); }
-              results.push({_id:key, value:value});
+              var maxRemaining=(maxBytes>0) ? (maxBytes-bytes) : singleLimit;
+              if(maxBytes>0 && maxRemaining<=0){
+                var e0=nullDict();
+                setProp(e0,'kind','size');
+                setProp(e0,'measured',1);
+                handleSize(e0,bytes);
+              }
+              var keyCtx=nullDict();
+              setProp(keyCtx,'remaining',Math.min(singleLimit,maxRemaining));
+              setProp(keyCtx,'measured',0);
+              try { walk(key,0,keyCtx); } catch(e){ handleSize(e,bytes); }
+              var afterKey=(maxBytes>0) ? (maxBytes-bytes-keyCtx.measured) : singleLimit;
+              var valCtx=nullDict();
+              setProp(valCtx,'remaining',Math.min(singleLimit,afterKey));
+              setProp(valCtx,'measured',0);
+              try { walk(value,0,valCtx); } catch(e){ handleSize(e,bytes+keyCtx.measured); }
+              var add=keyCtx.measured+valCtx.measured;
+              if(maxBytes>0 && bytes+add>maxBytes){
+                throw new __Error('mapReduce emitted data exceeds the configured limit of '+maxBytes
+                  +' bytes (measured '+(bytes+add)+' bytes); increase --javascript-max-emit-bytes / '
+                  +'setServerSideJavascriptMaxEmitBytes(...) or set 0 for unlimited' + docSuffix());
+              }
+              bytes+=add;
+              var item=nullDict();
+              setProp(item,'_id',key);
+              setProp(item,'value',value);
+              setProp(results, results.length, item);
             }
-            globalThis.emit=emit;
-            globalThis.ObjectId=function(){
-              var hex='0123456789abcdef'; var id='';
-              for(var i=0;i<24;i++){ id+=hex.charAt(Math.floor(Math.random()*16)); }
-              return id;
-            };
-            return { get: function(){ return results; } };
+            __apply(__define, __Object, [__global,'emit',propDesc(emit,true)]);
+            var api=nullDict();
+            setProp(api,'get',function(){ return results; });
+            return api;
           }
-          globalThis.ObjectId=function(){ var h='0123456789abcdef', id=''; for(var i=0;i<24;i++){ id+=h.charAt(Math.floor(Math.random()*16)); } return mkOid(id,'ObjectId'); };
+          __apply(__define, __Object, [__global,'ObjectId',propDesc(ObjectId,true)]);
           return [makeObj,makeArr,mkDate,mkOid,idInfo,mkRegex,mkOpaque,opaqueInfo,readDate,ownKeys,setProp,
                   compileFn,compileBody,compileScript,callWithThis,mrBegin,
                   function(api){ return api.get(); }];

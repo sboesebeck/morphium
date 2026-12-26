@@ -15,6 +15,7 @@ import de.caluga.morphium.driver.commands.InsertMongoCommand;
 import de.caluga.morphium.driver.commands.UpdateMongoCommand;
 import de.caluga.morphium.IndexDescription;
 import de.caluga.morphium.driver.wire.MongoConnection;
+import org.bson.types.ObjectId;
 import org.junit.jupiter.api.Tag;
 import org.junit.jupiter.api.Timeout;
 import org.junit.jupiter.params.ParameterizedTest;
@@ -343,6 +344,126 @@ public class WhereBoundedTest extends MultiDriverTestBase {
                 assertEquals(139, ((Number) updErr.get(0).get("code")).intValue());
                 List<Map<String, Object>> after = find(m, Doc.of("_id", 1));
                 assertEquals(2, ((Number) after.get(0).get("z")).intValue());
+            } finally {
+                m.getDriver().releaseConnection(con);
+            }
+        }
+    }
+
+    @ParameterizedTest
+    @MethodSource("getMorphiumInstances")
+    public void whereObjectIdShimAndNegatedDeleteParity(Morphium m) throws Exception {
+        try (m) {
+            String hex = "507f1f77bcf86cd799439011";
+            String keep = "507f1f77bcf86cd799439012";
+            String drop = "507f1f77bcf86cd799439013";
+            MongoConnection con = m.getDriver().getPrimaryConnection(null);
+            try {
+                String coll = "where_oid";
+                try {
+                    new DropMongoCommand(con).setDb(m.getDatabase()).setColl(coll).execute();
+                } catch (Exception ignored) {
+                }
+                new InsertMongoCommand(con).setDb(m.getDatabase()).setColl(coll).setDocuments(List.of(
+                        Doc.of("_id", 1, "a", 1, "ref", new ObjectId(hex)))).execute();
+                String delColl = "where_oid_del";
+                try {
+                    new DropMongoCommand(con).setDb(m.getDatabase()).setColl(delColl).execute();
+                } catch (Exception ignored) {
+                }
+                new InsertMongoCommand(con).setDb(m.getDatabase()).setColl(delColl).setDocuments(List.of(
+                        Doc.of("_id", new ObjectId(keep)),
+                        Doc.of("_id", new ObjectId(drop)))).execute();
+                assertEquals(List.of(1), ids(new FindCommand(con).setDb(m.getDatabase()).setColl(coll)
+                        .setFilter(Doc.of("$where", "this.ref && this.ref.str == ObjectId('" + hex + "').str")).execute()));
+                assertEquals(List.of(1), ids(new FindCommand(con).setDb(m.getDatabase()).setColl(coll)
+                        .setFilter(Doc.of("$where", "this.ref && this.ref.equals(ObjectId('" + hex + "'))")).execute()));
+                assertEquals(List.of(1), ids(new FindCommand(con).setDb(m.getDatabase()).setColl(coll)
+                        .setFilter(Doc.of("$where", "this._id == 1 && ObjectId('" + hex.toUpperCase()
+                                + "').str == '" + hex + "'")).execute()));
+
+                MongoConnection delCon = m.getDriver().getPrimaryConnection(null);
+                try {
+                    new DeleteMongoCommand(delCon).setDb(m.getDatabase()).setColl(delColl)
+                            .addDelete(Doc.of("q", Doc.of("$where",
+                                    "!this._id.equals(ObjectId('" + keep + "'))"), "limit", 0)).execute();
+                } finally {
+                    m.getDriver().releaseConnection(delCon);
+                }
+                MongoConnection readCon = m.getDriver().getPrimaryConnection(null);
+                try {
+                    List<Map<String, Object>> left = new FindCommand(readCon).setDb(m.getDatabase()).setColl(delColl)
+                            .setFilter(Doc.of()).execute();
+                    assertEquals(1, left.size(), String.valueOf(left));
+                    Object remainingId = left.get(0).get("_id");
+                    assertTrue(remainingId instanceof ObjectId
+                            || remainingId instanceof de.caluga.morphium.driver.MorphiumId, String.valueOf(remainingId));
+                    assertEquals(keep, remainingId.toString());
+                } finally {
+                    m.getDriver().releaseConnection(readCon);
+                }
+            } finally {
+                m.getDriver().releaseConnection(con);
+            }
+        }
+    }
+
+    @ParameterizedTest
+    @MethodSource("getMorphiumInstances")
+    public void whereFunctionBodyFormsParity(Morphium m) throws Exception {
+        try (m) {
+            seed(m);
+            assertEquals(List.of(), ids(find(m, Doc.of("$where", "var x=1; return false"))));
+            assertEquals(List.of(), ids(find(m, Doc.of("$where", "  ;return false"))));
+            assertEquals(List.of(1, 3), ids(find(m, Doc.of("$where", "if (this.a) { return true }"))));
+            assertEquals(139, code(error(m, Doc.of("$where", "this.a ==="))));
+            assertEquals(139, code(error(m, Doc.of("$where", "a == 5"))));
+        }
+    }
+
+    @ParameterizedTest
+    @MethodSource("getMorphiumInstances")
+    public void whereNestedUnderInOrNinRejectedLikeMongod(Morphium m) throws Exception {
+        try (m) {
+            seed(m);
+            for (String op : List.of("$in", "$nin")) {
+                MorphiumDriverException ex = error(m, Doc.of("a", Doc.of(op, List.of(Doc.of("$where", "1")))));
+                assertEquals(2, code(ex), ex.getMessage());
+                assertTrue(ex.getMessage().contains("cannot nest $ under $in"), ex.getMessage());
+            }
+        }
+    }
+
+    @ParameterizedTest
+    @MethodSource("getMorphiumInstances")
+    public void maxTimeMsOutOfRangeRejectedLikeMongod(Morphium m) throws Exception {
+        try (m) {
+            seed(m);
+            MongoConnection con = m.getDriver().getPrimaryConnection(null);
+            try {
+                MorphiumDriverException neg = assertThrows(MorphiumDriverException.class,
+                        () -> new FindCommand(con).setDb(m.getDatabase()).setColl(COLL)
+                                .setFilter(Doc.of()).setMaxTimeMS(-1).execute());
+                assertEquals(2, code(neg), neg.getMessage());
+                assertTrue(neg.getMessage().contains("maxTimeMS"), neg.getMessage());
+                assertTrue(neg.getMessage().contains(">= 0"), neg.getMessage());
+
+                GenericCommand g = new GenericCommand(con).setDb(m.getDatabase()).setCmdData(
+                        Doc.of("find", COLL, "filter", Doc.of(), "maxTimeMS", 4294967296L));
+                int msg = con.sendCommand(g);
+                int got;
+                String text;
+                try {
+                    Map<String, Object> answer = con.readSingleAnswer(msg);
+                    got = ((Number) answer.get("code")).intValue();
+                    text = String.valueOf(answer.get("errmsg"));
+                } catch (MorphiumDriverException wireFailure) {
+                    got = code(wireFailure);
+                    text = wireFailure.getMessage();
+                }
+                assertEquals(2, got, text);
+                assertTrue(text.contains("maxTimeMS"), text);
+                assertTrue(text.contains("2147483647"), text);
             } finally {
                 m.getDriver().releaseConnection(con);
             }

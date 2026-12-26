@@ -14,6 +14,7 @@ import java.util.Map;
  */
 public final class JsCommandScope implements AutoCloseable {
     public static final long DEFAULT_TIMEOUT_MS = 60_000L;
+    public static final long DEFAULT_MAX_EMIT_BYTES = 256L * 1024 * 1024;
     static final int CODE_MAX_TIME_MS = 50;
     static final int CODE_INTERRUPTED = 11601;
     static final int CODE_SCRIPT = 139;
@@ -29,16 +30,18 @@ public final class JsCommandScope implements AutoCloseable {
     private final boolean enabled;
     private final long timeoutMs;
     private final long maxTimeMs;
+    private final long maxEmitBytes;
     private String operator = "JavaScript";
     private Object delegate;
     private boolean closed;
 
-    private JsCommandScope(long maxTimeMs, boolean enabled, long timeoutMs) {
+    private JsCommandScope(long maxTimeMs, boolean enabled, long timeoutMs, long maxEmitBytes) {
         this.root = this;
         this.owner = true;
         this.enabled = enabled;
         this.timeoutMs = timeoutMs;
         this.maxTimeMs = maxTimeMs;
+        this.maxEmitBytes = maxEmitBytes;
     }
 
     private JsCommandScope(JsCommandScope root) {
@@ -47,15 +50,30 @@ public final class JsCommandScope implements AutoCloseable {
         this.enabled = root.enabled;
         this.timeoutMs = root.timeoutMs;
         this.maxTimeMs = root.maxTimeMs;
+        this.maxEmitBytes = root.maxEmitBytes;
     }
 
     /** Opens a scope for one command; nested opens on the same thread share the outer scope. */
     public static JsCommandScope open(long maxTimeMs, boolean enabled, long timeoutMs) {
+        return open(maxTimeMs, enabled, timeoutMs, DEFAULT_MAX_EMIT_BYTES);
+    }
+
+    /** Opens a scope with an explicit mapReduce total emit byte budget (0 = unlimited). */
+    public static JsCommandScope open(long maxTimeMs, boolean enabled, long timeoutMs, long maxEmitBytes) {
+        if (maxTimeMs < 0) {
+            throw coded(CODE_BAD_VALUE, "BSON field 'maxTimeMS' value must be >= 0, got " + maxTimeMs, null);
+        }
+        if (maxTimeMs > Integer.MAX_VALUE) {
+            throw coded(CODE_BAD_VALUE, "BSON field 'maxTimeMS' value must be <= 2147483647, got " + maxTimeMs, null);
+        }
         JsCommandScope cur = CURRENT.get();
         if (cur != null && !cur.closed) {
             return new JsCommandScope(cur.root);
         }
-        JsCommandScope s = new JsCommandScope(maxTimeMs, enabled, timeoutMs);
+        if (maxEmitBytes < 0) {
+            throw new IllegalArgumentException("serverSideJavascriptMaxEmitBytes must be >= 0");
+        }
+        JsCommandScope s = new JsCommandScope(maxTimeMs, enabled, timeoutMs, maxEmitBytes);
         CURRENT.set(s);
         return s;
     }
@@ -90,6 +108,10 @@ public final class JsCommandScope implements AutoCloseable {
 
     long maxTimeMs() {
         return root.maxTimeMs;
+    }
+
+    long maxEmitBytes() {
+        return root.maxEmitBytes;
     }
 
     String operator() {

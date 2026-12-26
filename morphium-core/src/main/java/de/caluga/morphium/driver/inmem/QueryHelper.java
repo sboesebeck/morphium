@@ -153,6 +153,9 @@ public class QueryHelper {
         for (Map.Entry<?, ?> e : query.entrySet()) {
             String key = String.valueOf(e.getKey());
             Object value = e.getValue();
+            if ("$in".equals(key) || "$nin".equals(key)) {
+                rejectWhereNestedUnderIn(value);
+            }
             if ("$where".equals(key)) {
                 if (!topLevel) {
                     throw JsSandbox.coded(JsSandbox.CODE_BAD_VALUE,
@@ -178,6 +181,12 @@ public class QueryHelper {
                 if (fieldMap.containsKey("$where")) {
                     throw JsSandbox.coded(JsSandbox.CODE_BAD_VALUE, "$where cannot be applied to a field");
                 }
+                for (Map.Entry<?, ?> fe : fieldMap.entrySet()) {
+                    String fk = String.valueOf(fe.getKey());
+                    if ("$in".equals(fk) || "$nin".equals(fk)) {
+                        rejectWhereNestedUnderIn(fe.getValue());
+                    }
+                }
                 if (fieldMap.containsKey("$elemMatch")) {
                     rejectWhereInContext(fieldMap.get("$elemMatch"),
                             "$where can only be applied to the top-level document");
@@ -185,6 +194,22 @@ public class QueryHelper {
                 if (fieldMap.containsKey("$not")) {
                     rejectWhereInContext(fieldMap.get("$not"), "$where cannot be applied to a field");
                 }
+            }
+        }
+    }
+
+
+    private static void rejectWhereNestedUnderIn(Object value) {
+        if (value instanceof Map<?, ?> map) {
+            for (Map.Entry<?, ?> e : map.entrySet()) {
+                if ("$where".equals(String.valueOf(e.getKey()))) {
+                    throw JsSandbox.coded(JsSandbox.CODE_BAD_VALUE, "cannot nest $ under $in");
+                }
+                rejectWhereNestedUnderIn(e.getValue());
+            }
+        } else if (value instanceof List<?> list) {
+            for (Object item : list) {
+                rejectWhereNestedUnderIn(item);
             }
         }
     }
