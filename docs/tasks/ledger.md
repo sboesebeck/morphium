@@ -4,7 +4,7 @@ As of 2026-10-15. Generated from `docs/tasks/ledger.yaml` with `python3 scripts/
 
 Sources: [reproduction](../research/reproduction-results.md), [jakarta-data](../research/jakarta-data-1.1.md), [other-clients](../research/other-clients.md)
 
-Status: open 72, blocked 2, done 141
+Status: open 75, blocked 2, done 141
 
 ## Overview
 
@@ -21,6 +21,7 @@ Status: open 72, blocked 2, done 141
 | MOR-182 | open | 2 | defect | AggregationCountTest is flaky on the MongoDB replica set: the aggregation sees 489 of 1000 documents right after the insert returned | M |  |  |
 | MOR-212 | open | 2 | defect | PoppyDB election: after a priority takeover the lower-priority node wins the next term 235 ms later | M |  |  |
 | MOR-217 | open | 2 | defect | PoppyDB does not exit on SIGTERM: shutdown() waits forever for the worker event loop group | M |  |  |
+| MOR-219 | open | 2 | implementation | Server-side JavaScript: run scripts on worker threads with a large stack and give up on a wedged evaluation | L | GitHub #550 |  |
 | MOR-015 | blocked | 3 | implementation | Option D: opt-in INHERIT mode for @Embedded translateCamelCase | L |  | MOR-001, MOR-014 |
 | MOR-020 | blocked | 3 | implementation | Jakarta Data 1.1: @Is, constraints, @First and attribute-only Restriction | L |  | MOR-019, MOR-023 |
 | MOR-103 | open | 3 | defect | Writer path: guard the numeric operators on an @Encrypted field | S |  |  |
@@ -84,6 +85,8 @@ Status: open 72, blocked 2, done 141
 | MOR-215 | open | 3 | defect | Wire compression: hello advertises snappy and zlib whatever is configured, and the driver compresses without looking at what the server accepted | M |  |  |
 | MOR-216 | open | 3 | defect | SingleMongoConnectDriver and ElectionNetworkClient: two lifecycle gaps left by GitHub #502 | S |  |  |
 | MOR-218 | open | 3 | defect | JMS adapter: sends with a Map, byte[] or Serializable body send nothing, most setProperty overloads drop the value, setJMSExpiration looks reversed | M |  |  |
+| MOR-220 | open | 3 | implementation | Server-side JavaScript: cheaper object construction for $where, off the Netty event loop, memory limit, $function over the wire | M | GitHub #550 |  |
+| MOR-221 | open | 3 | defect | Server-side JavaScript: small differences to mongod left after #550 | S | GitHub #550 |  |
 | MOR-001 | done | 1 | analysis | Decide the serialisation approach for update operator maps (options A to E) | S |  |  |
 | MOR-002 | done | 1 | defect | Option B: marshal every operator map in Query.findOneAndUpdate | M |  | MOR-001 |
 | MOR-003 | done | 1 | defect | findOneAndUpdate with a compound filter and upsert collides on _id (code 66) | S |  |  |
@@ -3686,4 +3689,48 @@ Acceptance:
 - docs/messaging.md lists what the adapter supports
 
 Source: morphium-core/src/main/java/de/caluga/morphium/messaging/jms/Producer.java, morphium-core/src/main/java/de/caluga/morphium/messaging/jms/JMSMessage.java
+
+### MOR-219 Server-side JavaScript: run scripts on worker threads with a large stack and give up on a wedged evaluation
+
+Status **open**, priority 2, type implementation, effort L
+
+Follow-up of GitHub #550 (decided with Stephan on 2026-12-26: call depth limit now, worker threads later). Scripts run on the calling thread today (in PoppyDB the Netty event loop, under the collection lock). Three things cannot be solved there. (1) A StackOverflowError of a script inside one of the engine locks can leave the lock held: in one test run three later evaluations parked for good in Truffle DynamicObjectLibraryImpl.insertIntoPutCache after the JVM warning "Potentially dangerous stack overflow in ReservedStackAccess annotated method ReentrantLock.lock"; not reproduced in 900 targeted repetitions. The call depth limit of 300 (JsSandbox.MAX_CALL_DEPTH) lowers the risk but does not bound the stack: recursion through generators (yield*) reached a native overflow in review, built-in recursion uses more stack per level, plain recursion overflows at about 110 calls on a 256 KB stack. (2) A built-in that does not call back into script code cannot be stopped (Array.prototype.indexOf.call({length:1e15},1) ran past a 300 ms limit for more than 6 s, a 15 MB source compiles for 5 s) and holds the collection lock meanwhile. (3) A parked or unstoppable evaluation blocks its caller for good. Design to examine: evaluations run on sandbox-owned threads with a large explicit stack (which also allows a higher depth limit), the caller waits until the deadline plus a grace period, then abandons the worker, releases its locks, answers 11601/50 and the engine is replaced; abandoned workers are counted and bounded. Costs to measure: one hand-over per evaluation ($where runs once per document; batch per command if needed).
+
+Acceptance:
+
+- A script that overflows the stack through generators cannot block later scripts of the process; a test wedges an evaluation artificially and the next command is answered
+- An unstoppable built-in no longer holds the collection lock beyond the deadline plus the grace period
+- The cost per $where document is measured before and after and stated in the CHANGELOG
+
+Source: morphium-core/src/main/java/de/caluga/morphium/driver/inmem/JsSandbox.java
+
+Ticket: GitHub #550
+
+### MOR-220 Server-side JavaScript: cheaper object construction for $where, off the Netty event loop, memory limit, $function over the wire
+
+Status **open**, priority 3, type implementation, effort M
+
+Left open by GitHub #550, all measured or stated in its reviews. (1) Building the script-side copy of a document defines every key with its own guest call and descriptor: $where over 2000 documents with 200 fields took 470 ms against 190 ms before the protection against prototype poisoning; one call per object with a reused null-prototype descriptor measured 125 ms in a micro benchmark (same DefineOwnProperty protection; re-run the poisoning rows of JsSandboxLimitsTest). (2) PoppyDB evaluates scripts on the Netty event loop; a long script delays every other request of that loop (see MOR-219 for the thread model). (3) GraalJS community has no memory limit: a script can fill the heap; only string length and the conversion and emit budgets bound it. (4) $function and $accumulator in the map form are not supported in aggregations over the wire; Expr.function built in Java is. (5) The engine starts cold on the first script (about 0.5 s) and the time limit includes it.
+
+Acceptance:
+
+- Each of the five points is either implemented with a test and a measurement or split into its own task with a reason
+
+Source: morphium-core/src/main/java/de/caluga/morphium/driver/inmem/JsSandbox.java
+
+Ticket: GitHub #550
+
+### MOR-221 Server-side JavaScript: small differences to mongod left after #550
+
+Status **open**, priority 3, type defect, effort S
+
+Found in the reviews of GitHub #550, none of them a regression against 6.x. (1) The fallback that compiles a $where text as a function body fires on any SyntaxError whose message contains "return", also one thrown at run time, so such a script runs twice and answers false instead of an error; ";;;;" is accepted here and refused by mongod (139). (2) maxTimeMS 1.5 is accepted (mongod: code 9), a string throws a RuntimeException (mongod: code 14); Query passes a user-supplied maxTimeMS option through unchecked (Query.java, about line 745). (3) The ObjectId shim has no getTimestamp(). (4) A script that catches the call depth refusal sees the host class name in String(e). (5) The host-side backstop of the mapReduce emit budget can refuse a run with many empty strings with a misleading message ("array length 80 exceeds the remaining conversion limit of 19 bytes"); Map and Set contents, proxies with empty ownKeys and extra properties on an ObjectId are not counted by the emit budget. (6) Call depth: mongod runs r(1000), the limit here is 300. (7) An empty collection with a $where syntax error answers 139 here and 6108306 on mongod. (8) The command name is matched as "mapReduce" only, not "mapreduce".
+
+Acceptance:
+
+- Each point has a parity row in WhereBoundedTest, MapReduceSandboxTest or JsSandboxLimitsTest that runs on mongod and the in-memory driver, or a line in docs/inmemory-driver.md saying why it differs
+
+Source: morphium-core/src/main/java/de/caluga/morphium/driver/inmem/JsSandbox.java
+
+Ticket: GitHub #550
 
