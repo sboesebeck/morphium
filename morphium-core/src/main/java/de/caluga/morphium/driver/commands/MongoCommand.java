@@ -185,6 +185,22 @@ public abstract class MongoCommand<T extends MongoCommand> {
         return (T) this;
     }
 
+
+    /** Validates mongod's int32 range for maxTimeMS before any narrowing cast. */
+    public static int validateMaxTimeMs(Object value) {
+        if (!(value instanceof Number num)) {
+            throw new IllegalArgumentException("BSON field 'maxTimeMS' value must be a number");
+        }
+        long v = num.longValue();
+        if (v < 0) {
+            throw new IllegalArgumentException("BSON field 'maxTimeMS' value must be >= 0, got " + v);
+        }
+        if (v > Integer.MAX_VALUE) {
+            throw new IllegalArgumentException("BSON field 'maxTimeMS' value must be <= 2147483647, got " + v);
+        }
+        return (int) v;
+    }
+
     /**
      * Populates this command from the given map representation.
      * @param m map representation
@@ -224,6 +240,10 @@ public abstract class MongoCommand<T extends MongoCommand> {
                 Object v = m.get(n);
 
                 if (v == null) continue;
+
+                if ("maxTimeMS".equals(n) && v instanceof Number num) {
+                    v = validateMaxTimeMs(num);
+                }
 
                 Class targetType = f.getType();
 

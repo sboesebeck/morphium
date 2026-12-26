@@ -71,12 +71,6 @@ public class QueryCountDistinctTest extends MultiDriverTestBase {
     @ParameterizedTest
     @MethodSource("getMorphiumInstancesNoSingle")
     public void testCountAllWhere(Morphium morphium) throws Exception {
-        // When connected through PoppyDB (via PooledDriver), skip because
-        // the PoppyDB process doesn't have GraalJS available
-        if (morphium.getDriver().isInMemoryBackend()) {
-            log.info("Connected to in-memory backend (PoppyDB) - skipping $where test (no JavaScript support)");
-            return;
-        }
         createUncachedObjects(morphium, 10);
         Thread.sleep(100);
         Query<UncachedObject> q = morphium.createQueryFor(UncachedObject.class);

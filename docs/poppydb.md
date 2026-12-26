@@ -171,6 +171,9 @@ log-level = INFO
 memory-warn = 75
 memory-reject = 90
 max-bson-size = 16777216
+#server-side-javascript = true
+#javascript-timeout-ms = 60000
+#javascript-max-emit-bytes = 268435456
 #rs-name = rs0
 #rs-seed = node1:17017,node2:17017,node3:17017
 #rs-priorities = 100,50,50
@@ -240,6 +243,9 @@ case/separator-insensitive) — flags without one are CLI-only (there is nothing
 | `--memory-warn <percent>` | `memory-warn` | Log a warning when heap occupancy crosses this percentage (100 = off). See [Memory Watermark](#memory-watermark). | `75` |
 | `--memory-reject <percent>` | `memory-reject` | Reject document-creating writes above this heap percentage (100 = off). See [Memory Watermark](#memory-watermark). | `90` |
 | `--max-bson-size <bytes>` | `max-bson-size` | BSON document size limit, enforced like mongod (0 = off). See [BSON Size Limit](#bson-size-limit). | `16777216` (16MB) |
+| `--server-side-javascript <true\|false>` | `server-side-javascript` | Enable server-side JavaScript (`$where`, `$function`, `mapReduce`). `--no-server-side-javascript` switches it off. See [Server-side JavaScript](#server-side-javascript). | `true` |
+| `--javascript-timeout-ms <n>` | `javascript-timeout-ms` | Per-command JavaScript time limit in milliseconds (0 = no limit). See [Server-side JavaScript](#server-side-javascript). | `60000` |
+| `--javascript-max-emit-bytes <n>` | `javascript-max-emit-bytes` | Total byte budget for all `emit()` data collected by one `mapReduce` run (0 = unlimited). Exceeding it fails with code 139. See [Server-side JavaScript](#server-side-javascript). | `268435456` (256 MB) |
 | `-c`, `--compressor <type>` | `compressor` | Compressor to use for the wire protocol. Can be `none`, `snappy`, `zstd`, or `zlib`. | `none` |
 | `--rs-name <name>` | `rs-name` | Name of the replica set. | |
 | `--rs-seed <hosts>` | `rs-seed` | Comma-separated list of hosts to seed the replica set. The first host in the list will have the highest priority. | |
@@ -836,6 +842,86 @@ advertises a permissive 128MB), programmatic via `poppyDb.setMaxBsonObjectSize(b
 `InMemoryDriver.setMaxBsonObjectSize(bytes)` for embedded use. The embedded InMemoryDriver
 enforces the same 16MB default, so tests against it catch oversized documents before a
 real MongoDB would.
+
+### Server-side JavaScript
+
+`$where` filters, `mapReduce` and the Java-built `$function` run in one sandbox class
+(`de.caluga.morphium.driver.inmem.JsSandbox`), shared by the embedded InMemoryDriver and
+PoppyDB. Every command gets its own context from one lazy, shared polyglot engine; the
+context is closed when the command ends and is never reused across commands. The script has
+no host access: no Java classes, no file or network IO, no threads or processes, no
+environment, no other languages, and `load`, `print`, `console`, `sleep`, `tojson` and
+`hex_md5` (available on mongod) are absent; `NumberLong` is not shimmed. One `ObjectId`
+shim is shared by mapReduce and `$where` (and `Expr.function` in the embedded driver):
+`ObjectId()` creates a new id, `ObjectId(hex)` accepts exactly 24 hex characters
+(case-insensitive, normalized to lowercase) and rejects anything else as a script error
+(code 139, `invalid object id`). The object exposes `.str` (lowercase hex), `valueOf()`
+(same string), `toString()` (`ObjectId("hex")`), `equals(other)` and is an
+`instanceof ObjectId`; it converts back to a `MorphiumId`, like the wire driver.
+Documents, keys, values and `$function` arguments are copied into JavaScript values
+structurally and never pasted into source text, so document data cannot become code. Results
+are converted back to BSON-compatible Java values: documents become `Map`, arrays become
+`List`, numbers become `Integer`/`Long`/`Double` by range, and dates, ObjectId/MorphiumId and
+patterns keep their BSON Java types (unlike the old JSON-based mapReduce, which returned
+`Double` keys, JSON objects/arrays and hex/ISO strings and skipped values it could not
+stringify). Unsupported values are refused (or, for a document field, passed as an opaque
+placeholder so a `$where` over such a document still works).
+
+**Conversion and mapReduce emit limits:** one converted value in either direction may take
+up to 16 MB + 16 KB (16,793,600 bytes): strings count character length, numbers 8 bytes,
+booleans 1, dates 8, ObjectId/MorphiumId 12, keys their length, and `byte[]`/binary its byte
+length with no element limit. Arrays have no separate element limit; an array whose `length`
+alone exceeds the remaining budget is refused before walking it. Nesting depth is 100.
+Script calls may be nested 300 deep; a deeper recursion fails with code 139 ("script calls are nested deeper than 300"), and the engine's own helper calls count as well. mongod allows deeper recursion. The count lowers the risk that an endless recursion reaches the end of the Java stack, where an overflow inside the engine could block every later script of the process. It does not bound the stack: a recursion through generators (`yield*`) is not counted per level, a recursion through built-ins (`forEach`, `sort`, `JSON.stringify` with `toJSON`) uses more stack per call, and on threads with less than about 1 MB of stack the stack ends before the count.
+`mapReduce` has no emit count cap; each emitted key/value obeys the single-value budget and
+one run collects at most `--javascript-max-emit-bytes` (default 256 MB, 0 = unlimited).
+Exceeding a limit fails with code 139, naming the exceeded limit, measured bytes, the option
+when configurable, and the document `_id` when known. Host-side scans and conversion/emit
+loops check the command deadline (source scanners every 1024 characters, conversions and
+mapReduce loops on every element) and are also bounded by the byte budget and depth.
+
+`$where` follows mongod: `this` and `obj` are the copied document, top-level fields are not
+globals, function text, expression text, statements and `return` text are accepted, and a
+truthy non-boolean result counts as true. A script error, syntax error or unknown name fails
+with code 139 (the empty-collection compile syntax error is also 139 here; mongod answers
+6108306 there). `$where` is allowed at the top level of a filter and inside `$and`/`$or`/`$nor`;
+under a field, inside `$elemMatch`/`$not`, in aggregation `$match`/`$lookup`, validators,
+partial index filters, `$pull`, `arrayFilters` and `$elemMatch` projections it is refused with
+code 2. A failing `$where` in delete/update is reported in `writeErrors` with code 139.
+
+The time limit is one setting for all server-side JavaScript, applied per command scope:
+default 60000 ms (like mongod's `internalQueryJavaScriptFnTimeoutMillis`), 0 = no limit.
+A busy loop and a recursive script are stopped by an execution listener plus a watchdog that
+retries `Context.interrupt`; a command with `maxTimeMS` gets the smaller of the two limits.
+Exceeding maxTimeMS fails with code 50, the configured script limit with code 11601. A
+built-in that does not call back into JavaScript cannot be interrupted while it runs and may
+run arbitrarily long: `Array.prototype.indexOf.call({length: 1e15}, 1)` blocks inside the
+built-in, and `BigInt` `toString` of a huge value was measured at 2075 ms. The limit is not a
+hard real-time bound; disable server-side JavaScript (`--no-server-side-javascript`) if you
+need one. A context that was interrupted or ran out of memory is discarded.
+
+With server-side JavaScript switched off, `$where` fails with code 6108304 ("no
+globalScriptEngine in $where parsing") and `mapReduce`/`$function` with code 31264 ("Cannot run
+server-side javascript without the javascript engine enabled"), matching mongod started with
+`--noscripting`. Without GraalJS on the class path the same coded 31264 error says the
+dependency is missing instead of silently answering false/null.
+
+The sandbox captures the JavaScript intrinsics it uses once at context creation and uses
+null-prototype property descriptors, so a script that overrides `Array.prototype.push`,
+`WeakMap.prototype.get`, `Object.prototype.get`, `globalThis.eval` or `ObjectId` cannot break
+the engine's own conversion/emit code. Later documents of the same command still see the
+client's own built-in mutations (JavaScript shares globals within the command); another
+command gets a fresh context and never sees them.
+
+Memory is not bounded per script by GraalJS community (mongod has `jsHeapLimitMB`): the string
+length limit of 16,793,600 chars is set and a memory-exhaustion error is answered with code 139, but
+a script can still fill the heap; only the collected `emit()` data is additionally bounded by
+`--javascript-max-emit-bytes` (default 256 MB). Switch server-side JavaScript off if you do
+not need it:
+`--no-server-side-javascript` (or `--server-side-javascript false`, config key
+`server-side-javascript`, programmatic `PoppyDB.setServerSideJavascriptEnabled(false)` /
+`InMemoryDriver.setServerSideJavascriptEnabled(false)`). Cold start of the engine and first
+context is about 420-490 ms and is not warmed up at server start.
 
 ### SSL/TLS Configuration
 

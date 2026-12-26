@@ -474,6 +474,39 @@ public class PoppyDB {
         driver.setMaxBsonObjectSize(maxBsonObjectSize);
     }
 
+    /**
+     * Enables server-side JavaScript ($where, $function, mapReduce). On by default; switch it
+     * off with --no-server-side-javascript when no client needs it.
+     */
+    public void setServerSideJavascriptEnabled(boolean enabled) {
+        driver.setServerSideJavascriptEnabled(enabled);
+    }
+
+    /** Per-command JavaScript time limit in ms (0 = no limit) - see InMemoryDriver. */
+    public void setJavascriptTimeoutMs(long timeoutMs) {
+        driver.setJavascriptTimeoutMs(timeoutMs);
+    }
+
+    /** Total mapReduce emit byte budget (default 256 MB, 0 = unlimited) - see InMemoryDriver. */
+    public void setJavascriptMaxEmitBytes(long maxEmitBytes) {
+        driver.setServerSideJavascriptMaxEmitBytes(maxEmitBytes);
+    }
+
+    /** Test seam: the configured mapReduce emit byte budget. */
+    long getJavascriptMaxEmitBytesForTest() {
+        return driver.getServerSideJavascriptMaxEmitBytes();
+    }
+
+    /** Test seam: whether server-side JavaScript is enabled on this server. */
+    boolean isServerSideJavascriptEnabledForTest() {
+        return driver.isServerSideJavascriptEnabled();
+    }
+
+    /** Test seam: the configured JavaScript time limit in ms. */
+    long getJavascriptTimeoutMsForTest() {
+        return driver.getJavascriptTimeoutMs();
+    }
+
     public PoppyDB(int port, String host, int maxConnections, int idleTimeoutSeconds) {
         this(port, host, maxConnections, idleTimeoutSeconds, OpCompressed.COMPRESSOR_NOOP);
     }

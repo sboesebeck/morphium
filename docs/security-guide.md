@@ -691,6 +691,57 @@ public class SecurityTests {
 }
 ```
 
+## Server-Side JavaScript (InMemoryDriver / PoppyDB)
+
+The in-memory driver and PoppyDB evaluate client-supplied JavaScript (`$where`, `mapReduce`,
+the Java-built `$function`) in one sandboxed polyglot context per command: no host class
+access, no file or network IO, no threads/processes, no environment access, no other
+languages, and `load`, `print` and `console` are absent. Arguments, documents and emitted
+values cross as copied data values, never as source text, so document content cannot turn
+into code. Errors carry mongod codes (139 for script failures, 2 for refused `$where`
+positions, 50/11601 for time limits, 6108304/31264 when JavaScript is disabled).
+
+Each command has a JavaScript time limit (default 60000 ms, `--javascript-timeout-ms`, 0 = no
+limit; also bounded by a command's `maxTimeMS`). The limit is enforced by an ExecutionListener
+plus a retrying context interrupt, so a busy loop or recursion ends. Host-side work over
+client input also checks the deadline: source scanning (leading/trailing comments, trailing
+`;`, line-comment detection) is one linear pass checked every 1024 characters, and
+document/argument/result conversion plus mapReduce document/emitted/group loops check on
+every element, additionally bounded by the byte budget and nesting depth 100. Script calls may be nested 300 deep; a deeper recursion fails with code 139 ("script calls are nested deeper than 300"), and the engine's own helper calls count as well. mongod allows deeper recursion. The count lowers the risk that an endless recursion reaches the end of the Java stack, where an overflow inside the engine could block every later script of the process. It does not bound the stack: a recursion through generators (`yield*`) is not counted per level, a recursion through built-ins (`forEach`, `sort`, `JSON.stringify` with `toJSON`) uses more stack per call, and on threads with less than about 1 MB of stack the stack ends before the count. A built-in that
+does not call back into JavaScript cannot be interrupted while it runs and may run arbitrarily
+long: `Array.prototype.indexOf.call({length: 1e15}, 1)` blocks inside the built-in, and
+`BigInt` `toString` of a huge value was measured at 2075 ms. Disable server-side JavaScript if
+you need a hard bound. GraalJS community has no memory limit, so a script can still allocate
+the heap until the JVM or the 16,793,600-character string limit stops it; memory exhaustion fails the
+command with code 139.
+
+**Value and emit limits.** One converted value in either direction is limited to 16 MB + 16 KB
+(16,793,600 bytes): strings count character length, numbers 8 bytes, booleans 1, dates 8,
+ObjectId/MorphiumId 12, keys their length, and `byte[]`/binary its byte length with no element
+limit. Arrays have no separate element limit; an array whose `length` alone exceeds the
+remaining budget is refused before walking. Nesting depth is 100. mapReduce has no emit count
+cap; each emitted key/value obeys the single-value budget and one run collects at most 256 MB
+by default (`InMemoryDriver.setServerSideJavascriptMaxEmitBytes(long)` or PoppyDB
+`--javascript-max-emit-bytes`, 0 = unlimited). Exceeding a limit fails with code 139 and names
+the exceeded limit, measured size, the configurable option, and the document `_id` when known.
+
+`ObjectId()` and `ObjectId(hex)` (exactly 24 hex characters; anything else is a script error
+with code 139) are provided by one shim across `$where`, mapReduce and `Expr.function`; it
+supports `.str`, `toString()`, `valueOf()`, `equals()`, `instanceof ObjectId` and converts back
+to `MorphiumId`. `NumberLong` is not shimmed. The sandbox captures the intrinsics it uses once
+per context and uses null-prototype descriptors, so a script that poisons
+`Array.prototype.push`, `WeakMap.prototype.get`, `Object.prototype.get`, `globalThis.eval` or
+`ObjectId` cannot break the sandbox's own conversion/emit machinery. Later documents of the
+same command see the client's own built-in mutations; another command gets a fresh context and
+never sees them.
+
+PoppyDB executes commands on its Netty event loop, so a script can stall other clients on the
+same worker until its deadline. If you do not need server-side JavaScript, disable it:
+`--no-server-side-javascript` (config key `server-side-javascript=false`,
+`PoppyDB.setServerSideJavascriptEnabled(false)`); the embedded driver has the same switch.
+Do not expose an unauthenticated PoppyDB to untrusted networks, and prefer disabling
+server-side JavaScript on shared or production-like servers.
+
 ## Security Incident Response
 
 ### Incident Response Plan
