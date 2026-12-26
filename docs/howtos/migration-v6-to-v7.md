@@ -37,6 +37,7 @@ Come from 6.2 or older? Do [6.2 to 6.3](migration-v6_2-to-v6_3.md) first.
 | 25 | `Collation.toQueryObject()` returns the wire values (a number for `strength`, lower-case text for `caseFirst`/`alternate`/`maxVariable`, plus `normalization`) instead of enum objects | you read the map or compare it against enum constants | compare against `getMongoValue()`/`getMongoText()` |
 | 26 | `SslHelper.createTrustAllSslContext()` is removed | your code calls it | trust the certificate through a truststore with `SslHelper.createClientSslContext(...)`; for tests only, write the trust-all context into your test sources |
 | 27 | morphium-core no longer brings logback | you rely on the logging backend that came with Morphium, or your Spring Boot application uses `morphium-spring-boot-starter` or `morphium-spring-boot-autoconfigure` without another Boot starter | add any SLF4J 2 provider (e.g. `logback-classic` 1.5.37) or a Boot logging starter; PoppyDB still brings logback, do not exclude it there |
+| 28 | Server-side JavaScript in the InMemoryDriver/PoppyDB is sandboxed, time-limited and follows mongod; mapReduce result types are BSON values instead of JSON strings/JSON objects | you run `$where`, `$function` or mapReduce on the in-memory driver or PoppyDB, read field names as `$where` globals, catch script errors as false/null, or read mapReduce results as `JSONObject`/`JSONArray`/strings | write `this.a` instead of `a`; catch the coded `MorphiumDriverException`; expect `Map`/`List`/Date/id types and numeric keys of their real type; see item 28 |
 
 ## 1. A rejected write raises
 
@@ -916,6 +917,53 @@ Two special cases:
 - **PoppyDB still brings Logback.** The `poppydb` module is an application and keeps `logback-core` and `logback-classic` in compile scope: `LogRingBuffer` extends a Logback appender and the server installs it at startup. Embedding PoppyDB therefore still adds Logback, and excluding it breaks the PoppyDB server.
 - **Spring Boot applications:** `morphium-spring-boot-starter` does not depend on `spring-boot-starter`, and `morphium-spring-boot-autoconfigure` got Logback only through Morphium so far. An application without any other Boot starter (which would bring `spring-boot-starter-logging`) must add a logging backend itself, for example `spring-boot-starter-logging` or `logback-classic`. Quarkus applications are not affected; Quarkus provides its own SLF4J provider (JBoss LogManager).
 
+
+## 28. Server-side JavaScript: sandbox, time limit, mongod semantics and mapReduce result types
+
+The InMemoryDriver and PoppyDB now run `$where`, mapReduce and the Java-built `$function` in
+one sandbox (`JsSandbox`) with one lazy GraalJS engine and one context per command. There is no
+host access, IO, thread, process, environment or other-language access; `load`, `print`,
+`console`, `sleep`, `tojson` and `hex_md5` are absent. `print`/`sleep`/`tojson`/`hex_md5`
+exist on mongod but are deliberately not added; `ObjectId()` is provided by a shim in
+mapReduce and `$where`. Documents, keys, values and arguments cross as copied JavaScript data,
+never as source text.
+
+**Behaviour changes in `$where`:** top-level document fields are no longer JavaScript globals
+(`a == 5` now fails with code 139 like on mongod; write `this.a == 5`), truthiness follows
+JavaScript (`1`, `"x"`, `{}`, `[]` match; `0`, `""`, `null`, `undefined`, `NaN` do not), and a
+throwing script, unknown name or syntax error fails the command with code 139 instead of
+matching false. `$where` is refused with code 2 unless it is at the top level of a filter or
+inside `$and`/`$or`/`$nor`: under a field, in `$elemMatch`/`$not`, aggregation `$match`/
+`$lookup`, change-stream pipelines, validators, partial index filters, `$pull`, `arrayFilters`
+and `$elemMatch` projections it fails. `{a: {b: {$where: 1}}}` and `{a: {$eq: {$where: 1}}}`
+are literal field comparisons (no error, as on mongod). A failing `$where` in delete/update is
+reported in `writeErrors` with code 139; an unordered write continues with the next statement.
+
+**Time limit and off switch:** each command has its own `javascript-timeout-ms` (default 60000,
+0 = no limit) and is bounded by its `maxTimeMS`; exceeding the script limit is code 11601,
+`maxTimeMS` code 50. A built-in that does not call back into JavaScript cannot be interrupted
+while it runs and may run arbitrarily long (`Array.prototype.indexOf.call({length: 1e15}, 1)`,
+a huge `BigInt` `toString`; measured 2075 ms); disable server-side JavaScript if you need a
+hard bound. `setServerSideJavascriptEnabled(false)` (PoppyDB
+`--no-server-side-javascript`) makes `$where` fail with code 6108304 and
+mapReduce/`$function` with code 31264. Missing GraalJS on the class path now fails with a
+coded error instead of false/null.
+
+**MapReduce result types changed** (verified with a comparison probe against the previous
+commit): the old implementation round-tripped values through `JSON.stringify` and a JSON
+parser. Numeric emitted keys were always `Double`; they now keep `Integer`, `Long` or `Double`
+by range. Embedded documents and arrays were `JSONObject`/`JSONArray`; they are now
+`Map`/`List`. Dates, ObjectId and MorphiumId were strings (or a document whose value could not
+be stringified produced no row because map errors were swallowed); they now stay `Date`,
+`ObjectId`/`MorphiumId` and a map error aborts the command with its code. `$function` and
+mapReduce no longer concatenate values into source text and no longer return null/false when
+GraalJS is missing. The `$function` map form and `$accumulator` remain unsupported in the
+in-memory engine.
+
+**Do:** rewrite `$where` field references to `this.field`, catch `MorphiumDriverException`
+for script errors, read mapReduce results as BSON-compatible Java values, and disable
+server-side JavaScript on servers that do not need it (`--no-server-side-javascript`).
+
 ## What does not change
 
 - The storage format, apart from what the update paths write for `java.time` and `BigDecimal` (items 5, 9): enums by **name** (ordinal only as opt-in: `@Enumerated(ORDINAL)` or `enum-type`), `_id`, `class_name`, the names of the stored fields.
@@ -951,3 +999,4 @@ Two special cases:
 16. Run the tests on the InMemoryDriver **and** on a real MongoDB; the first run will show the rejected writes and the queries that could not be sent, which were silent before.
 17. Search for `createTrustAllSslContext(`: replace it with a truststore, or move a trust-all context into your test sources (item 26).
 18. If you relied on the logging backend that came with Morphium, add any SLF4J 2 provider (e.g. `logback-classic`) to your application; an application without another Spring Boot starter also needs a logging backend (item 27).
+19. Search `$where` scripts for bare field names (use `this.field`), look for code that expects mapReduce JSON objects/strings or treats script errors as false, and consider `--no-server-side-javascript` on shared or production-like PoppyDB servers (item 28).

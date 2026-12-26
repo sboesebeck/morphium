@@ -297,7 +297,10 @@ List<Map<String, Object>> wordCounts = morphium.mapReduce(
 - **Time limit**: one setting per command scope, default 60000 ms, configurable with
   `InMemoryDriver.setJavascriptTimeoutMs(ms)` (0 = no limit) and bounded by a command's
   `maxTimeMS`. Exceeding the script limit fails with code 11601, `maxTimeMS` with code 50. The
-  interrupt is retried; a single long builtin can still overrun briefly.
+  interrupt is retried; a built-in that does not call back into JavaScript cannot be
+  interrupted while it runs and may run arbitrarily long (for example
+  `Array.prototype.indexOf.call({length: 1e15}, 1)` and `BigInt` `toString` of a huge value,
+  measured at 2075 ms). Disable server-side JavaScript if you need a hard bound.
 - **Off switch**: `InMemoryDriver.setServerSideJavascriptEnabled(false)` makes `$where` fail
   with code 6108304 and mapReduce/`$function` with 31264 (mongod `--noscripting` codes).
 - **`$where` semantics**: `this` and `obj` are the copied document (`this === obj`), top-level

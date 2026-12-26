@@ -848,12 +848,17 @@ real MongoDB would.
 PoppyDB. Every command gets its own context from one lazy, shared polyglot engine; the
 context is closed when the command ends and is never reused across commands. The script has
 no host access: no Java classes, no file or network IO, no threads or processes, no
-environment, no other languages, and `load`, `print` and `console` are absent. Documents,
+environment, no other languages, and `load`, `print`, `console`, `sleep`, `tojson` and
+`hex_md5` (available on mongod) are absent; `ObjectId()` is provided by a shim in mapReduce
+and `$where`. Documents,
 keys, values and `$function` arguments are copied into JavaScript values structurally and
 never pasted into source text, so document data cannot become code. Results are converted
-back to BSON-compatible Java values; months, dates, ObjectId/MorphiumId and patterns are
-supported, and unsupported values are refused (or, for a document field, passed as an opaque
-placeholder so a `$where` over such a document still works).
+back to BSON-compatible Java values: documents become `Map`, arrays become `List`, numbers
+become `Integer`/`Long`/`Double` by range, and dates, ObjectId/MorphiumId and patterns keep
+their Java types (unlike the old JSON-based mapReduce, which returned `Double` keys, JSON
+objects/arrays and hex/ISO strings and skipped values it could not stringify). Unsupported
+values are refused (or, for a document field, passed as an opaque placeholder so a `$where`
+over such a document still works).
 
 `$where` follows mongod: `this` and `obj` are the copied document, top-level fields are not
 globals, function text, expression text, statements and `return` text are accepted, and a
@@ -866,12 +871,14 @@ code 2. A failing `$where` in delete/update is reported in `writeErrors` with co
 
 The time limit is one setting for all server-side JavaScript, applied per command scope:
 default 60000 ms (like mongod's `internalQueryJavaScriptFnTimeoutMillis`), 0 = no limit.
-A busy loop, recursive script and long builtin are stopped by an execution listener plus a
-watchdog that retries `Context.interrupt`; a command with `maxTimeMS` gets the smaller of the
-two limits. Exceeding maxTimeMS fails with code 50, the configured script limit with code
-11601. The bound is not hard: a single long built-in can overrun its interrupt (for example
-a huge BigInt exponentiation). A context that was interrupted or ran out of memory is
-discarded.
+A busy loop and a recursive script are stopped by an execution listener plus a watchdog that
+retries `Context.interrupt`; a command with `maxTimeMS` gets the smaller of the two limits.
+Exceeding maxTimeMS fails with code 50, the configured script limit with code 11601. A
+built-in that does not call back into JavaScript cannot be interrupted while it runs and may
+run arbitrarily long: `Array.prototype.indexOf.call({length: 1e15}, 1)` blocks inside the
+built-in, and `BigInt` `toString` of a huge value was measured at 2075 ms. The limit is not a
+hard real-time bound; disable server-side JavaScript (`--no-server-side-javascript`) if you
+need one. A context that was interrupted or ran out of memory is discarded.
 
 With server-side JavaScript switched off, `$where` fails with code 6108304 ("no
 globalScriptEngine in $where parsing") and `mapReduce`/`$function` with code 31264 ("Cannot run

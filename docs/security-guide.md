@@ -703,10 +703,13 @@ positions, 50/11601 for time limits, 6108304/31264 when JavaScript is disabled).
 
 Each command has a JavaScript time limit (default 60000 ms, `--javascript-timeout-ms`, 0 = no
 limit; also bounded by a command's `maxTimeMS`). The limit is enforced by an ExecutionListener
-plus a retrying context interrupt, so a busy loop ends; a single long builtin can still
-overrun its interrupt briefly. GraalJS community has no memory limit, so a script can still
-allocate the heap until the JVM or the 16M-character string limit stops it; memory exhaustion
-fails the command with code 139.
+plus a retrying context interrupt, so a busy loop or recursion ends. A built-in that does not
+call back into JavaScript cannot be interrupted while it runs and may run arbitrarily long:
+`Array.prototype.indexOf.call({length: 1e15}, 1)` blocks inside the built-in, and `BigInt`
+`toString` of a huge value was measured at 2075 ms. Disable server-side JavaScript if you
+need a hard bound. GraalJS community has no memory limit, so a script can still allocate the
+heap until the JVM or the 16M-character string limit stops it; memory exhaustion fails the
+command with code 139.
 
 PoppyDB executes commands on its Netty event loop, so a script can stall other clients on the
 same worker until its deadline. If you do not need server-side JavaScript, disable it:
