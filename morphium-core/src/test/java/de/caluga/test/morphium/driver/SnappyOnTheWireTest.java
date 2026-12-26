@@ -57,11 +57,14 @@ public class SnappyOnTheWireTest {
 
             try (Morphium morphium = new Morphium(cfg)) {
                 var con = morphium.getDriver().getPrimaryConnection(null);
+                boolean hasOtherMembers;
 
                 try {
                     var hello = new HelloCommand(con).setIncludeClient(false);
                     hello.setDb("admin");
-                    var compression = hello.execute().getCompression();
+                    var helloResult = hello.execute();
+                    hasOtherMembers = helloResult.getHosts() != null && helloResult.getHosts().size() > 1;
+                    var compression = helloResult.getCompression();
                     assertNotNull(compression, "the server negotiated no compression");
                     assertTrue(compression.contains("snappy"), "the server does not accept snappy: " + compression);
                 } finally {
@@ -69,18 +72,22 @@ public class SnappyOnTheWireTest {
                 }
 
                 morphium.dropCollection(Payload.class);
-                long[] before = snappyCounters(control);
-
                 String large = "morphium snappy round trip ".repeat(LARGE / 27 + 1);
-                Payload small = new Payload("small");
-                Payload big = new Payload(large);
-                morphium.store(small);
-                morphium.store(big);
-                assertEquals("small", read(morphium, small.id));
-                assertEquals(large, read(morphium, big.id));
+                long[] before;
+                long[] after;
 
-                long[] after = snappyCounters(control);
-                morphium.dropCollection(Payload.class);
+                try {
+                    before = snappyCounters(control);
+                    Payload small = new Payload("small");
+                    Payload big = new Payload(large);
+                    morphium.store(small);
+                    morphium.store(big);
+                    assertEquals("small", read(morphium, small.id));
+                    assertEquals(large, read(morphium, big.id));
+                    after = snappyCounters(control);
+                } finally {
+                    morphium.dropCollection(Payload.class);
+                }
 
                 // requests: what the server decompressed (wire bytes -> message bytes)
                 long requestWire = after[0] - before[0];
@@ -93,13 +100,23 @@ public class SnappyOnTheWireTest {
 
                 if (type == MorphiumConfig.CompressionType.SNAPPY) {
                     assertTrue(requestPlain >= large.length(), "the large document did not reach the server compressed: " + requestPlain);
-                    assertTrue(replyPlain >= large.length(), "the large document did not come back compressed: " + replyPlain);
                     assertTrue(requestWire < requestPlain / 2, "requests were not compressed: " + requestWire + " of " + requestPlain);
-                    assertTrue(replyWire < replyPlain / 2, "replies were not compressed: " + replyWire + " of " + replyPlain);
+
+                    // The compressor side also counts what the server sends to its secondaries: they fetch the
+                    // oplog snappy compressed, so on a set with other members our megabyte shows up there
+                    // whatever the client does. The reply is only evidence on a server that stands alone.
+                    if (!hasOtherMembers) {
+                        assertTrue(replyPlain >= large.length(), "the large document did not come back compressed: " + replyPlain);
+                        assertTrue(replyWire < replyPlain / 2, "replies were not compressed: " + replyWire + " of " + replyPlain);
+                    }
                 } else {
-                    // other clients of the same server may use snappy, but not for anything near our megabyte
+                    // Requests only: other clients of the same server may send snappy, but nothing near our
+                    // megabyte; the compressor side is fed by replication (see above) and proves nothing here.
                     assertTrue(requestPlain < large.length() / 2, "snappy used although compression is off: " + requestPlain);
-                    assertTrue(replyPlain < large.length() / 2, "snappy used although compression is off: " + replyPlain);
+
+                    if (!hasOtherMembers) {
+                        assertTrue(replyPlain < large.length() / 2, "snappy used although compression is off: " + replyPlain);
+                    }
                 }
             }
         }
