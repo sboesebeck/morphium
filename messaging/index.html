@@ -1803,6 +1803,17 @@
   
 </li>
       
+        <li class="md-nav__item">
+  <a href="#jms-adapter" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        JMS adapter
+      
+    </span>
+  </a>
+  
+</li>
+      
     </ul>
   
 </nav>
@@ -2632,6 +2643,17 @@
   
 </li>
       
+        <li class="md-nav__item">
+  <a href="#jms-adapter" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        JMS adapter
+      
+    </span>
+  </a>
+  
+</li>
+      
     </ul>
   
 </nav>
@@ -2958,6 +2980,10 @@ load. Re-evaluation is planned once JEP 491 (JDK 24+) is the baseline.</p>
 <li>Consider using <code>PING</code> or <code>MESSAGING_ONLY</code> instead of <code>ALL</code> to limit exposed data</li>
 <li>Status listener respects the same security/authentication as other messaging</li>
 </ul>
+<h2 id="jms-adapter">JMS adapter<a class="headerlink" href="#jms-adapter" title="Permanent link">&para;</a></h2>
+<p>The package <code>de.caluga.morphium.messaging.jms</code> is an experimental JMS adapter: a <code>JMSContext</code> with producer and
+consumer. Delivery delay is not supported: <code>setDeliveryDelay</code> accepts only <code>0</code> and throws a <code>JMSRuntimeException</code>
+for any other value. <code>setJMSDeliveryTime</code> on a message has no effect on when it is delivered.</p>
 <p>See also</p>
 <ul>
 <li><a href="../howtos/inmemory-driver/">In‑Memory Driver</a></li>
