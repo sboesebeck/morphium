@@ -16,6 +16,7 @@ import de.caluga.morphium.driver.MorphiumDriverException;
 import de.caluga.morphium.driver.commands.GenericCommand;
 import de.caluga.morphium.driver.commands.WatchCommand;
 import de.caluga.morphium.driver.inmem.InMemoryDriver;
+import de.caluga.morphium.driver.inmem.JsCommandScope;
 import de.caluga.poppydb.ReplicationCoordinator;
 import de.caluga.poppydb.WriteConcernWaitStats;
 import de.caluga.poppydb.auth.AuthenticatedUser;
@@ -1019,7 +1020,9 @@ public class MongoCommandHandler extends ChannelInboundHandlerAdapter {
         OpRegistry.OpEntry op = opRegistry == null ? null
             : opRegistry.register(cmd, doc, String.valueOf(ctx.channel().remoteAddress()), authenticatedUser);
 
-        try {
+        long jsMaxTimeMs = doc.get("maxTimeMS") instanceof Number n ? n.longValue() : 0L;
+        try (JsCommandScope jsScope = JsCommandScope.open(jsMaxTimeMs,
+                driver.isServerSideJavascriptEnabled(), driver.getJavascriptTimeoutMs())) {
             dispatchOpMsg(ctx, doc, cmd, requestId);
         } finally {
             if (opRegistry != null) {

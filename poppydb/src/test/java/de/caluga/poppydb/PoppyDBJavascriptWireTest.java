@@ -7,6 +7,7 @@ import de.caluga.morphium.driver.commands.DeleteMongoCommand;
 import de.caluga.morphium.driver.commands.DistinctMongoCommand;
 import de.caluga.morphium.driver.commands.FindAndModifyMongoCommand;
 import de.caluga.morphium.driver.commands.FindCommand;
+import de.caluga.morphium.driver.commands.GenericCommand;
 import de.caluga.morphium.driver.commands.InsertMongoCommand;
 import de.caluga.morphium.driver.commands.MapReduceCommand;
 import de.caluga.morphium.driver.commands.UpdateMongoCommand;
@@ -14,14 +15,17 @@ import de.caluga.morphium.driver.wire.PooledDriver;
 import de.caluga.morphium.driver.wire.SingleMongoConnection;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.Timeout;
 
 import java.net.ServerSocket;
 import java.util.List;
 import java.util.Map;
+import java.util.concurrent.TimeUnit;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
+@Timeout(value = 120, unit = TimeUnit.SECONDS, threadMode = Timeout.ThreadMode.SEPARATE_THREAD)
 public class PoppyDBJavascriptWireTest {
     private PoppyDB server;
     private SingleMongoConnection connection;
@@ -148,5 +152,178 @@ public class PoppyDBJavascriptWireTest {
                 .setMap("function(){emit(1,1);}").setReduce("function(k,v){return 1;}")
                 .setOutConfig(Doc.of("inline", 1)).execute())
             .satisfies(e -> assertThat(code(e)).isEqualTo(31264));
+    }
+
+    private Map<String, Object> wireCommand(SingleMongoConnection c, String db, Map<String, Object> cmd) throws Exception {
+        GenericCommand g = new GenericCommand(c).setDb(db).setCmdData(cmd);
+        c.sendCommand(g);
+        return c.readNextMessage(5000).getFirstDoc();
+    }
+
+    private SingleMongoConnection secondConnection(int port) throws Exception {
+        PooledDriver carrier = new PooledDriver();
+        carrier.setConnectionTimeout(3000);
+        SingleMongoConnection c = new SingleMongoConnection();
+        c.connect(carrier, "127.0.0.1", port);
+        return c;
+    }
+
+    @Test
+    void escapedPayloadsLeaveConnectionHealthyAndThreadsBounded() throws Exception {
+        int port = freePort();
+        server = new PoppyDB(port, "127.0.0.1", 100, 30);
+        server.setJavascriptTimeoutMs(100);
+        server.start();
+        connect(port);
+        seed();
+        String payload = "return 1}); while(true){}; (function(){";
+        assertThatThrownBy(() -> new FindCommand(connection).setDb("jswiredb").setColl("jswire")
+                .setFilter(Doc.of("$where", payload)).execute())
+            .satisfies(e -> assertThat(code(e)).isIn(139, 11601));
+        assertThat(new FindCommand(connection).setDb("jswiredb").setColl("jswire")
+                .setFilter(Doc.of("$where", "this.a == 1")).execute()).hasSize(1);
+
+        SingleMongoConnection c2 = secondConnection(port);
+        try {
+            Map<String, Object> count = new CountMongoCommand(c2).setDb("jswiredb").setColl("jswire")
+                    .setQuery(Doc.of("$where", "this.a >= 1")).execute();
+            assertThat(((Number) count.get("n")).intValue()).isEqualTo(2);
+        } finally {
+            c2.close();
+        }
+
+        SingleMongoConnection c3 = secondConnection(port);
+        try {
+            assertThatThrownBy(() -> new FindCommand(c3).setDb("jswiredb").setColl("jswire")
+                    .setFilter(Doc.of("$where", "while(true){}")).execute())
+                .satisfies(e -> assertThat(code(e)).isEqualTo(11601));
+            Thread.sleep(500);
+            int before = Thread.getAllStackTraces().size();
+            for (int i = 0; i < 20; i++) {
+                assertThatThrownBy(() -> new FindCommand(c3).setDb("jswiredb").setColl("jswire")
+                        .setFilter(Doc.of("$where", "while(true){}")).execute())
+                    .satisfies(e -> assertThat(code(e)).isEqualTo(11601));
+            }
+            int after = Thread.getAllStackTraces().size();
+            assertThat(after).isLessThanOrEqualTo(before + 1);
+            assertThat(new FindCommand(c3).setDb("jswiredb").setColl("jswire")
+                    .setFilter(Doc.of("$where", "this.a == 2")).execute()).hasSize(1);
+        } finally {
+            c3.close();
+        }
+    }
+
+    @Test
+    void aggregateWhereIsRefusedWithCodeOverWire() throws Exception {
+        int port = freePort();
+        server = new PoppyDB(port, "127.0.0.1", 100, 30);
+        server.start();
+        connect(port);
+        seed();
+        List<List<Map<String, Object>>> pipelines = List.of(
+                List.<Map<String, Object>>of(Doc.of("$match", Doc.of("$where", "true"))),
+                List.<Map<String, Object>>of(Doc.of("$lookup", Doc.of("from", "jswire", "as", "x",
+                        "pipeline", List.of(Doc.of("$match", Doc.of("$where", "true")))))),
+                List.<Map<String, Object>>of(Doc.of("$changeStream", Doc.of()),
+                        Doc.of("$match", Doc.of("$where", "true"))));
+        for (List<Map<String, Object>> pipeline : pipelines) {
+            Map<String, Object> answer = wireCommand(connection, "jswiredb",
+                    Doc.of("aggregate", "jswire", "pipeline", pipeline, "cursor", Doc.of()));
+            assertThat(((Number) answer.get("ok")).doubleValue()).isZero();
+            assertThat(((Number) answer.get("code")).intValue()).isEqualTo(2);
+            assertThat(String.valueOf(answer.get("errmsg"))).contains("$where");
+            assertThat(String.valueOf(answer.get("errmsg"))).doesNotContain("InvocationTargetException");
+        }
+    }
+
+    @Test
+    void maxTimeMSIsHonoredForAllScriptCommandsOverWire() throws Exception {
+        int port = freePort();
+        server = new PoppyDB(port, "127.0.0.1", 100, 30);
+        server.start();
+        connect(port);
+        seed();
+        Map<String, Object> w = Doc.of("$where", "while(true){}");
+        List<java.util.function.Function<SingleMongoConnection, Object>> cmds = List.of(
+                c -> {
+                    try {
+                        return new FindCommand(c).setDb("jswiredb").setColl("jswire")
+                                .setFilter(w).setMaxTimeMS(150).execute();
+                    } catch (Exception e) {
+                        throw new RuntimeException(e);
+                    }
+                },
+                c -> {
+                    try {
+                        return new CountMongoCommand(c).setDb("jswiredb").setColl("jswire")
+                                .setQuery(w).setMaxTimeMS(150).execute();
+                    } catch (Exception e) {
+                        throw new RuntimeException(e);
+                    }
+                },
+                c -> {
+                    try {
+                        return new DistinctMongoCommand(c).setDb("jswiredb").setColl("jswire")
+                                .setKey("a").setQuery(w).setMaxTimeMS(150).execute();
+                    } catch (Exception e) {
+                        throw new RuntimeException(e);
+                    }
+                },
+                c -> {
+                    try {
+                        return new UpdateMongoCommand(c).setDb("jswiredb").setColl("jswire")
+                                .addUpdate(w, Doc.of("$set", Doc.of("z", 1)), null, false, false, null, null, null)
+                                .setMaxTimeMS(150).setRaiseOnWriteErrors(false).execute();
+                    } catch (Exception e) {
+                        throw new RuntimeException(e);
+                    }
+                },
+                c -> {
+                    try {
+                        return new DeleteMongoCommand(c).setDb("jswiredb").setColl("jswire")
+                                .addDelete(Doc.of("q", w, "limit", 1)).setMaxTimeMS(150)
+                                .setRaiseOnWriteErrors(false).execute();
+                    } catch (Exception e) {
+                        throw new RuntimeException(e);
+                    }
+                },
+                c -> {
+                    try {
+                        return new MapReduceCommand(c).setDb("jswiredb").setColl("jswire")
+                                .setMap("function(){ while(true){} }").setReduce("function(k,v){return 1}")
+                                .setOutConfig(Doc.of("inline", 1)).setMaxTimeMS(150).execute();
+                    } catch (Exception e) {
+                        throw new RuntimeException(e);
+                    }
+                });
+        int idx = 0;
+        for (var cmd : cmds) {
+            SingleMongoConnection c = secondConnection(port);
+            try {
+                long start = System.nanoTime();
+                int code = -1;
+                try {
+                    Object res = cmd.apply(c);
+                    if (res instanceof Map<?, ?> m && m.get("writeErrors") instanceof List<?> l && !l.isEmpty()
+                            && l.get(0) instanceof Map<?, ?> we && we.get("code") instanceof Number n) {
+                        code = n.intValue();
+                    }
+                } catch (RuntimeException he) {
+                    if (he.getCause() instanceof MorphiumDriverException mde) {
+                        code = code(mde);
+                    } else {
+                        throw he;
+                    }
+                }
+                long ms = (System.nanoTime() - start) / 1_000_000;
+                assertThat(code).as("command index " + idx + " elapsed=" + ms).isEqualTo(50);
+                assertThat(ms).isLessThan(3000L);
+                assertThat(new FindCommand(c).setDb("jswiredb").setColl("jswire")
+                        .setFilter(Doc.of("$where", "this.a == 1")).execute()).hasSize(1);
+            } finally {
+                c.close();
+            }
+            idx++;
+        }
     }
 }
