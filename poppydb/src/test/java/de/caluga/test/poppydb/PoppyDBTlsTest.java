@@ -7,14 +7,10 @@ import java.io.File;
 import java.net.InetSocketAddress;
 import java.net.ServerSocket;
 import java.net.Socket;
-import java.security.SecureRandom;
-import java.security.cert.X509Certificate;
 
 import javax.net.ssl.SSLContext;
 import javax.net.ssl.SSLSocket;
 import javax.net.ssl.SSLSocketFactory;
-import javax.net.ssl.TrustManager;
-import javax.net.ssl.X509TrustManager;
 
 import org.junit.jupiter.api.Disabled;
 import org.junit.jupiter.api.Tag;
@@ -22,6 +18,7 @@ import org.junit.jupiter.api.Test;
 
 import de.caluga.morphium.driver.wire.SslHelper;
 import de.caluga.poppydb.PoppyDB;
+import de.caluga.test.support.TrustAllSsl;
 
 /**
  * Verifies that PoppyDB's TLS configuration is actually functional: enabling SSL without
@@ -55,21 +52,6 @@ public class PoppyDBTlsTest {
                 Thread.sleep(50);
             }
         }
-    }
-
-    private static SSLContext trustAllClientContext() throws Exception {
-        TrustManager[] trustAll = new TrustManager[]{
-            new X509TrustManager() {
-                public void checkClientTrusted(X509Certificate[] chain, String authType) {}
-                public void checkServerTrusted(X509Certificate[] chain, String authType) {}
-                public X509Certificate[] getAcceptedIssuers() {
-                    return new X509Certificate[0];
-                }
-            }
-        };
-        SSLContext ctx = SSLContext.getInstance("TLS");
-        ctx.init(null, trustAll, new SecureRandom());
-        return ctx;
     }
 
     private File generateKeystore() throws Exception {
@@ -108,7 +90,7 @@ public class PoppyDBTlsTest {
         try {
             startServer(srv, port);
 
-            SSLSocketFactory factory = trustAllClientContext().getSocketFactory();
+            SSLSocketFactory factory = TrustAllSsl.createContext().getSocketFactory();
 
             try (SSLSocket socket = (SSLSocket) factory.createSocket("localhost", port)) {
                 socket.startHandshake();
@@ -135,7 +117,7 @@ public class PoppyDBTlsTest {
 
             startServer(srv, port);
 
-            SSLSocketFactory factory = trustAllClientContext().getSocketFactory();
+            SSLSocketFactory factory = TrustAllSsl.createContext().getSocketFactory();
 
             try (SSLSocket socket = (SSLSocket) factory.createSocket("localhost", port)) {
                 socket.startHandshake();

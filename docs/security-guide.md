@@ -81,10 +81,11 @@ SSLContext mtlsCtx = SslHelper.createSslContext(
     "/path/to/keystore.jks", "keystorePassword",    // Client cert
     "/path/to/truststore.jks", "truststorePassword" // Server CA
 );
-
-// For testing only - trust all certificates (INSECURE!)
-SSLContext testCtx = SslHelper.createTrustAllSslContext();
 ```
+
+For a server with a self-signed certificate, import that certificate into a truststore and use
+`createClientSslContext(...)` as above. There is no helper that accepts every certificate; for throw-away tests see
+[Testing with Self-Signed Certs](ssl-tls.md#testing-with-self-signed-certs).
 
 ### PoppyDB SSL Configuration
 
