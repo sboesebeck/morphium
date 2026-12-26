@@ -81,8 +81,10 @@ public class JMSDeliveryDelayTest extends MultiDriverTestBase {
         MorphiumMessaging m = morphium.createMessaging();
         MorphiumMessaging m2 = morphium.createMessaging();
 
+        Consumer consumer = null;
+
         try {
-            Consumer consumer = new Consumer(m, new JMSTopic("jmstopic_delay_test"));
+            consumer = new Consumer(m, new JMSTopic("jmstopic_delay_test"));
             m.start();
             assertTrue(m.waitForReady(30, TimeUnit.SECONDS), "consumer messaging not ready");
             Producer producer = new Producer(m2);
@@ -93,8 +95,11 @@ public class JMSDeliveryDelayTest extends MultiDriverTestBase {
             Message msg = consumer.receive(10000);
 
             assertNotNull(msg);
-            consumer.close();
         } finally {
+            if (consumer != null) {
+                consumer.close();
+            }
+
             m.terminate();
             m2.terminate();
         }
