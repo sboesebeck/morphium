@@ -160,6 +160,9 @@ See item 14 of the [migration guide](docs/howtos/migration-v6-to-v7.md).
 
 ### Changed
 
+#### logback is no longer a transitive dependency of morphium-core (#553, breaking)
+`morphium-core` declares `logback-core` and `logback-classic` in `test` scope now, so an application using Morphium no longer inherits a logging backend; it has to add any SLF4J 2 provider itself (without one SLF4J prints "No SLF4J providers were found" once and logs nothing). `poppydb` keeps logback in compile scope because its server uses logback directly. See item 27 of the migration guide.
+
 #### `MorphiumConfig.toString()` masks secrets, `toJson()` is the export (#552, breaking)
 - **Breaking:** `toString()` shows `mongo_password` as `***` and redacts `atlas_url` as described under Security (userinfo, unclean authority or ambiguous URI; not the query options). Code that fed the result of `toString()` back into `createFromJson()` would now connect with the password `***`: use the new `toJson()`, which returns what `toString()` returned before and contains the secrets in clear text. `asProperties()` is unchanged.
 - The new annotation `@Secret` (package `de.caluga.morphium.config`) marks the settings that are masked.
