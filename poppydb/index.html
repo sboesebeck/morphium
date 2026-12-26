@@ -2779,29 +2779,32 @@ non-POSIX filesystems (Windows) the check is skipped.</p>
 </span><span id="__span-3-35"><a id="__codelineno-3-35" name="__codelineno-3-35" href="#__codelineno-3-35"></a><span class="na">memory-warn</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="s">75</span>
 </span><span id="__span-3-36"><a id="__codelineno-3-36" name="__codelineno-3-36" href="#__codelineno-3-36"></a><span class="na">memory-reject</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="s">90</span>
 </span><span id="__span-3-37"><a id="__codelineno-3-37" name="__codelineno-3-37" href="#__codelineno-3-37"></a><span class="na">max-bson-size</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="s">16777216</span>
-</span><span id="__span-3-38"><a id="__codelineno-3-38" name="__codelineno-3-38" href="#__codelineno-3-38"></a><span class="c1">#rs-name = rs0</span>
-</span><span id="__span-3-39"><a id="__codelineno-3-39" name="__codelineno-3-39" href="#__codelineno-3-39"></a><span class="c1">#rs-seed = node1:17017,node2:17017,node3:17017</span>
-</span><span id="__span-3-40"><a id="__codelineno-3-40" name="__codelineno-3-40" href="#__codelineno-3-40"></a><span class="c1">#rs-priorities = 100,50,50</span>
-</span><span id="__span-3-41"><a id="__codelineno-3-41" name="__codelineno-3-41" href="#__codelineno-3-41"></a><span class="c1">#ssl = true</span>
-</span><span id="__span-3-42"><a id="__codelineno-3-42" name="__codelineno-3-42" href="#__codelineno-3-42"></a><span class="c1">#ssl-keystore = /etc/poppydb/server.p12</span>
-</span><span id="__span-3-43"><a id="__codelineno-3-43" name="__codelineno-3-43" href="#__codelineno-3-43"></a><span class="c1">#ssl-keystore-password-file = /run/credentials/poppydb.service/keystore.pw</span>
-</span><span id="__span-3-44"><a id="__codelineno-3-44" name="__codelineno-3-44" href="#__codelineno-3-44"></a><span class="c1">#auth = true</span>
-</span><span id="__span-3-45"><a id="__codelineno-3-45" name="__codelineno-3-45" href="#__codelineno-3-45"></a><span class="c1">#authorization = true</span>
-</span><span id="__span-3-46"><a id="__codelineno-3-46" name="__codelineno-3-46" href="#__codelineno-3-46"></a><span class="c1">#root-user = admin</span>
-</span><span id="__span-3-47"><a id="__codelineno-3-47" name="__codelineno-3-47" href="#__codelineno-3-47"></a><span class="c1">#root-password-file = /etc/poppydb/secrets/root.pw</span>
-</span><span id="__span-3-48"><a id="__codelineno-3-48" name="__codelineno-3-48" href="#__codelineno-3-48"></a><span class="c1">#users-file = /etc/poppydb/users.json</span>
-</span><span id="__span-3-49"><a id="__codelineno-3-49" name="__codelineno-3-49" href="#__codelineno-3-49"></a><span class="c1">#dump-dir = /var/lib/poppydb/data</span>
-</span><span id="__span-3-50"><a id="__codelineno-3-50" name="__codelineno-3-50" href="#__codelineno-3-50"></a><span class="c1">#dump-interval = 300</span>
-</span><span id="__span-3-51"><a id="__codelineno-3-51" name="__codelineno-3-51" href="#__codelineno-3-51"></a><span class="c1">#replay-buffer = 256m</span>
-</span><span id="__span-3-52"><a id="__codelineno-3-52" name="__codelineno-3-52" href="#__codelineno-3-52"></a><span class="c1">#replay-buffer-events = 100000</span>
-</span><span id="__span-3-53"><a id="__codelineno-3-53" name="__codelineno-3-53" href="#__codelineno-3-53"></a><span class="c1">#event-queue-budget = 256m</span>
-</span><span id="__span-3-54"><a id="__codelineno-3-54" name="__codelineno-3-54" href="#__codelineno-3-54"></a><span class="c1">#cursor-queue-budget = 64m</span>
-</span><span id="__span-3-55"><a id="__codelineno-3-55" name="__codelineno-3-55" href="#__codelineno-3-55"></a><span class="c1">#cursor-queue-events = 10000</span>
-</span><span id="__span-3-56"><a id="__codelineno-3-56" name="__codelineno-3-56" href="#__codelineno-3-56"></a><span class="c1">#global-cursor-budget = 0</span>
-</span><span id="__span-3-57"><a id="__codelineno-3-57" name="__codelineno-3-57" href="#__codelineno-3-57"></a><span class="c1">#replication-flow-control = true</span>
-</span><span id="__span-3-58"><a id="__codelineno-3-58" name="__codelineno-3-58" href="#__codelineno-3-58"></a><span class="c1">#replication-flow-control-high-water = 50</span>
-</span><span id="__span-3-59"><a id="__codelineno-3-59" name="__codelineno-3-59" href="#__codelineno-3-59"></a><span class="c1">#replication-flow-control-low-water = 25</span>
-</span><span id="__span-3-60"><a id="__codelineno-3-60" name="__codelineno-3-60" href="#__codelineno-3-60"></a><span class="c1">#replication-flow-control-max-wait = 1s</span>
+</span><span id="__span-3-38"><a id="__codelineno-3-38" name="__codelineno-3-38" href="#__codelineno-3-38"></a><span class="c1">#server-side-javascript = true</span>
+</span><span id="__span-3-39"><a id="__codelineno-3-39" name="__codelineno-3-39" href="#__codelineno-3-39"></a><span class="c1">#javascript-timeout-ms = 60000</span>
+</span><span id="__span-3-40"><a id="__codelineno-3-40" name="__codelineno-3-40" href="#__codelineno-3-40"></a><span class="c1">#javascript-max-emit-bytes = 268435456</span>
+</span><span id="__span-3-41"><a id="__codelineno-3-41" name="__codelineno-3-41" href="#__codelineno-3-41"></a><span class="c1">#rs-name = rs0</span>
+</span><span id="__span-3-42"><a id="__codelineno-3-42" name="__codelineno-3-42" href="#__codelineno-3-42"></a><span class="c1">#rs-seed = node1:17017,node2:17017,node3:17017</span>
+</span><span id="__span-3-43"><a id="__codelineno-3-43" name="__codelineno-3-43" href="#__codelineno-3-43"></a><span class="c1">#rs-priorities = 100,50,50</span>
+</span><span id="__span-3-44"><a id="__codelineno-3-44" name="__codelineno-3-44" href="#__codelineno-3-44"></a><span class="c1">#ssl = true</span>
+</span><span id="__span-3-45"><a id="__codelineno-3-45" name="__codelineno-3-45" href="#__codelineno-3-45"></a><span class="c1">#ssl-keystore = /etc/poppydb/server.p12</span>
+</span><span id="__span-3-46"><a id="__codelineno-3-46" name="__codelineno-3-46" href="#__codelineno-3-46"></a><span class="c1">#ssl-keystore-password-file = /run/credentials/poppydb.service/keystore.pw</span>
+</span><span id="__span-3-47"><a id="__codelineno-3-47" name="__codelineno-3-47" href="#__codelineno-3-47"></a><span class="c1">#auth = true</span>
+</span><span id="__span-3-48"><a id="__codelineno-3-48" name="__codelineno-3-48" href="#__codelineno-3-48"></a><span class="c1">#authorization = true</span>
+</span><span id="__span-3-49"><a id="__codelineno-3-49" name="__codelineno-3-49" href="#__codelineno-3-49"></a><span class="c1">#root-user = admin</span>
+</span><span id="__span-3-50"><a id="__codelineno-3-50" name="__codelineno-3-50" href="#__codelineno-3-50"></a><span class="c1">#root-password-file = /etc/poppydb/secrets/root.pw</span>
+</span><span id="__span-3-51"><a id="__codelineno-3-51" name="__codelineno-3-51" href="#__codelineno-3-51"></a><span class="c1">#users-file = /etc/poppydb/users.json</span>
+</span><span id="__span-3-52"><a id="__codelineno-3-52" name="__codelineno-3-52" href="#__codelineno-3-52"></a><span class="c1">#dump-dir = /var/lib/poppydb/data</span>
+</span><span id="__span-3-53"><a id="__codelineno-3-53" name="__codelineno-3-53" href="#__codelineno-3-53"></a><span class="c1">#dump-interval = 300</span>
+</span><span id="__span-3-54"><a id="__codelineno-3-54" name="__codelineno-3-54" href="#__codelineno-3-54"></a><span class="c1">#replay-buffer = 256m</span>
+</span><span id="__span-3-55"><a id="__codelineno-3-55" name="__codelineno-3-55" href="#__codelineno-3-55"></a><span class="c1">#replay-buffer-events = 100000</span>
+</span><span id="__span-3-56"><a id="__codelineno-3-56" name="__codelineno-3-56" href="#__codelineno-3-56"></a><span class="c1">#event-queue-budget = 256m</span>
+</span><span id="__span-3-57"><a id="__codelineno-3-57" name="__codelineno-3-57" href="#__codelineno-3-57"></a><span class="c1">#cursor-queue-budget = 64m</span>
+</span><span id="__span-3-58"><a id="__codelineno-3-58" name="__codelineno-3-58" href="#__codelineno-3-58"></a><span class="c1">#cursor-queue-events = 10000</span>
+</span><span id="__span-3-59"><a id="__codelineno-3-59" name="__codelineno-3-59" href="#__codelineno-3-59"></a><span class="c1">#global-cursor-budget = 0</span>
+</span><span id="__span-3-60"><a id="__codelineno-3-60" name="__codelineno-3-60" href="#__codelineno-3-60"></a><span class="c1">#replication-flow-control = true</span>
+</span><span id="__span-3-61"><a id="__codelineno-3-61" name="__codelineno-3-61" href="#__codelineno-3-61"></a><span class="c1">#replication-flow-control-high-water = 50</span>
+</span><span id="__span-3-62"><a id="__codelineno-3-62" name="__codelineno-3-62" href="#__codelineno-3-62"></a><span class="c1">#replication-flow-control-low-water = 25</span>
+</span><span id="__span-3-63"><a id="__codelineno-3-63" name="__codelineno-3-63" href="#__codelineno-3-63"></a><span class="c1">#replication-flow-control-max-wait = 1s</span>
 </span></code></pre></div>
 <p>Load it explicitly, or drop it at one of the default search paths:</p>
 <div class="language-bash highlight"><pre><span></span><code><span id="__span-4-1"><a id="__codelineno-4-1" name="__codelineno-4-1" href="#__codelineno-4-1"></a>java<span class="w"> </span>-jar<span class="w"> </span>poppydb-cli.jar<span class="w"> </span>--cfg<span class="w"> </span>/etc/poppydb/config
@@ -2876,6 +2879,24 @@ case/separator-insensitive) — flags without one are CLI-only (there is nothing
 <td><code>max-bson-size</code></td>
 <td>BSON document size limit, enforced like mongod (0 = off). See <a href="#bson-size-limit">BSON Size Limit</a>.</td>
 <td><code>16777216</code> (16MB)</td>
+</tr>
+<tr>
+<td><code>--server-side-javascript &lt;true\|false&gt;</code></td>
+<td><code>server-side-javascript</code></td>
+<td>Enable server-side JavaScript (<code>$where</code>, <code>$function</code>, <code>mapReduce</code>). <code>--no-server-side-javascript</code> switches it off. See <a href="#server-side-javascript">Server-side JavaScript</a>.</td>
+<td><code>true</code></td>
+</tr>
+<tr>
+<td><code>--javascript-timeout-ms &lt;n&gt;</code></td>
+<td><code>javascript-timeout-ms</code></td>
+<td>Per-command JavaScript time limit in milliseconds (0 = no limit). See <a href="#server-side-javascript">Server-side JavaScript</a>.</td>
+<td><code>60000</code></td>
+</tr>
+<tr>
+<td><code>--javascript-max-emit-bytes &lt;n&gt;</code></td>
+<td><code>javascript-max-emit-bytes</code></td>
+<td>Total byte budget for all <code>emit()</code> data collected by one <code>mapReduce</code> run (0 = unlimited). Exceeding it fails with code 139. See <a href="#server-side-javascript">Server-side JavaScript</a>.</td>
+<td><code>268435456</code> (256 MB)</td>
 </tr>
 <tr>
 <td><code>-c</code>, <code>--compressor &lt;type&gt;</code></td>
@@ -3653,6 +3674,78 @@ advertises a permissive 128MB), programmatic via <code>poppyDb.setMaxBsonObjectS
 <code>InMemoryDriver.setMaxBsonObjectSize(bytes)</code> for embedded use. The embedded InMemoryDriver
 enforces the same 16MB default, so tests against it catch oversized documents before a
 real MongoDB would.</p>
+<h3 id="server-side-javascript">Server-side JavaScript<a class="headerlink" href="#server-side-javascript" title="Permanent link">&para;</a></h3>
+<p><code>$where</code> filters, <code>mapReduce</code> and the Java-built <code>$function</code> run in one sandbox class
+(<code>de.caluga.morphium.driver.inmem.JsSandbox</code>), shared by the embedded InMemoryDriver and
+PoppyDB. Every command gets its own context from one lazy, shared polyglot engine; the
+context is closed when the command ends and is never reused across commands. The script has
+no host access: no Java classes, no file or network IO, no threads or processes, no
+environment, no other languages, and <code>load</code>, <code>print</code>, <code>console</code>, <code>sleep</code>, <code>tojson</code> and
+<code>hex_md5</code> (available on mongod) are absent; <code>NumberLong</code> is not shimmed. One <code>ObjectId</code>
+shim is shared by mapReduce and <code>$where</code> (and <code>Expr.function</code> in the embedded driver):
+<code>ObjectId()</code> creates a new id, <code>ObjectId(hex)</code> accepts exactly 24 hex characters
+(case-insensitive, normalized to lowercase) and rejects anything else as a script error
+(code 139, <code>invalid object id</code>). The object exposes <code>.str</code> (lowercase hex), <code>valueOf()</code>
+(same string), <code>toString()</code> (<code>ObjectId("hex")</code>), <code>equals(other)</code> and is an
+<code>instanceof ObjectId</code>; it converts back to a <code>MorphiumId</code>, like the wire driver.
+Documents, keys, values and <code>$function</code> arguments are copied into JavaScript values
+structurally and never pasted into source text, so document data cannot become code. Results
+are converted back to BSON-compatible Java values: documents become <code>Map</code>, arrays become
+<code>List</code>, numbers become <code>Integer</code>/<code>Long</code>/<code>Double</code> by range, and dates, ObjectId/MorphiumId and
+patterns keep their BSON Java types (unlike the old JSON-based mapReduce, which returned
+<code>Double</code> keys, JSON objects/arrays and hex/ISO strings and skipped values it could not
+stringify). Unsupported values are refused (or, for a document field, passed as an opaque
+placeholder so a <code>$where</code> over such a document still works).</p>
+<p><strong>Conversion and mapReduce emit limits:</strong> one converted value in either direction may take
+up to 16 MB + 16 KB (16,793,600 bytes): strings count character length, numbers 8 bytes,
+booleans 1, dates 8, ObjectId/MorphiumId 12, keys their length, and <code>byte[]</code>/binary its byte
+length with no element limit. Arrays have no separate element limit; an array whose <code>length</code>
+alone exceeds the remaining budget is refused before walking it. Nesting depth is 100.
+Script calls may be nested 300 deep; a deeper recursion fails with code 139 ("script calls are nested deeper than 300"), and the engine's own helper calls count as well. mongod allows deeper recursion. The count lowers the risk that an endless recursion reaches the end of the Java stack, where an overflow inside the engine could block every later script of the process. It does not bound the stack: a recursion through generators (<code>yield*</code>) is not counted per level, a recursion through built-ins (<code>forEach</code>, <code>sort</code>, <code>JSON.stringify</code> with <code>toJSON</code>) uses more stack per call, and on threads with less than about 1 MB of stack the stack ends before the count.
+<code>mapReduce</code> has no emit count cap; each emitted key/value obeys the single-value budget and
+one run collects at most <code>--javascript-max-emit-bytes</code> (default 256 MB, 0 = unlimited).
+Exceeding a limit fails with code 139, naming the exceeded limit, measured bytes, the option
+when configurable, and the document <code>_id</code> when known. Host-side scans and conversion/emit
+loops check the command deadline (source scanners every 1024 characters, conversions and
+mapReduce loops on every element) and are also bounded by the byte budget and depth.</p>
+<p><code>$where</code> follows mongod: <code>this</code> and <code>obj</code> are the copied document, top-level fields are not
+globals, function text, expression text, statements and <code>return</code> text are accepted, and a
+truthy non-boolean result counts as true. A script error, syntax error or unknown name fails
+with code 139 (the empty-collection compile syntax error is also 139 here; mongod answers
+6108306 there). <code>$where</code> is allowed at the top level of a filter and inside <code>$and</code>/<code>$or</code>/<code>$nor</code>;
+under a field, inside <code>$elemMatch</code>/<code>$not</code>, in aggregation <code>$match</code>/<code>$lookup</code>, validators,
+partial index filters, <code>$pull</code>, <code>arrayFilters</code> and <code>$elemMatch</code> projections it is refused with
+code 2. A failing <code>$where</code> in delete/update is reported in <code>writeErrors</code> with code 139.</p>
+<p>The time limit is one setting for all server-side JavaScript, applied per command scope:
+default 60000 ms (like mongod's <code>internalQueryJavaScriptFnTimeoutMillis</code>), 0 = no limit.
+A busy loop and a recursive script are stopped by an execution listener plus a watchdog that
+retries <code>Context.interrupt</code>; a command with <code>maxTimeMS</code> gets the smaller of the two limits.
+Exceeding maxTimeMS fails with code 50, the configured script limit with code 11601. A
+built-in that does not call back into JavaScript cannot be interrupted while it runs and may
+run arbitrarily long: <code>Array.prototype.indexOf.call({length: 1e15}, 1)</code> blocks inside the
+built-in, and <code>BigInt</code> <code>toString</code> of a huge value was measured at 2075 ms. The limit is not a
+hard real-time bound; disable server-side JavaScript (<code>--no-server-side-javascript</code>) if you
+need one. A context that was interrupted or ran out of memory is discarded.</p>
+<p>With server-side JavaScript switched off, <code>$where</code> fails with code 6108304 ("no
+globalScriptEngine in $where parsing") and <code>mapReduce</code>/<code>$function</code> with code 31264 ("Cannot run
+server-side javascript without the javascript engine enabled"), matching mongod started with
+<code>--noscripting</code>. Without GraalJS on the class path the same coded 31264 error says the
+dependency is missing instead of silently answering false/null.</p>
+<p>The sandbox captures the JavaScript intrinsics it uses once at context creation and uses
+null-prototype property descriptors, so a script that overrides <code>Array.prototype.push</code>,
+<code>WeakMap.prototype.get</code>, <code>Object.prototype.get</code>, <code>globalThis.eval</code> or <code>ObjectId</code> cannot break
+the engine's own conversion/emit code. Later documents of the same command still see the
+client's own built-in mutations (JavaScript shares globals within the command); another
+command gets a fresh context and never sees them.</p>
+<p>Memory is not bounded per script by GraalJS community (mongod has <code>jsHeapLimitMB</code>): the string
+length limit of 16,793,600 chars is set and a memory-exhaustion error is answered with code 139, but
+a script can still fill the heap; only the collected <code>emit()</code> data is additionally bounded by
+<code>--javascript-max-emit-bytes</code> (default 256 MB). Switch server-side JavaScript off if you do
+not need it:
+<code>--no-server-side-javascript</code> (or <code>--server-side-javascript false</code>, config key
+<code>server-side-javascript</code>, programmatic <code>PoppyDB.setServerSideJavascriptEnabled(false)</code> /
+<code>InMemoryDriver.setServerSideJavascriptEnabled(false)</code>). Cold start of the engine and first
+context is about 420-490 ms and is not warmed up at server start.</p>
 <h3 id="ssltls-configuration">SSL/TLS Configuration<a class="headerlink" href="#ssltls-configuration" title="Permanent link">&para;</a></h3>
 <p>PoppyDB supports SSL/TLS encrypted connections for secure communication.</p>
 <p><strong>Quick Start with SSL:</strong></p>

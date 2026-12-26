@@ -2614,6 +2614,17 @@
 </li>
       
         <li class="md-nav__item">
+  <a href="#server-side-javascript-inmemorydriver-poppydb" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Server-Side JavaScript (InMemoryDriver / PoppyDB)
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
   <a href="#security-incident-response" class="md-nav__link">
     <span class="md-ellipsis">
       
@@ -3127,6 +3138,17 @@
         
       </ul>
     </nav>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#server-side-javascript-inmemorydriver-poppydb" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Server-Side JavaScript (InMemoryDriver / PoppyDB)
+      
+    </span>
+  </a>
   
 </li>
       
@@ -3762,6 +3784,51 @@ for details, client examples and limitations.</p>
 </span><span id="__span-29-35"><a id="__codelineno-29-35" name="__codelineno-29-35" href="#__codelineno-29-35"></a><span class="w">    </span><span class="p">}</span>
 </span><span id="__span-29-36"><a id="__codelineno-29-36" name="__codelineno-29-36" href="#__codelineno-29-36"></a><span class="p">}</span>
 </span></code></pre></div></p>
+<h2 id="server-side-javascript-inmemorydriver-poppydb">Server-Side JavaScript (InMemoryDriver / PoppyDB)<a class="headerlink" href="#server-side-javascript-inmemorydriver-poppydb" title="Permanent link">&para;</a></h2>
+<p>The in-memory driver and PoppyDB evaluate client-supplied JavaScript (<code>$where</code>, <code>mapReduce</code>,
+the Java-built <code>$function</code>) in one sandboxed polyglot context per command: no host class
+access, no file or network IO, no threads/processes, no environment access, no other
+languages, and <code>load</code>, <code>print</code> and <code>console</code> are absent. Arguments, documents and emitted
+values cross as copied data values, never as source text, so document content cannot turn
+into code. Errors carry mongod codes (139 for script failures, 2 for refused <code>$where</code>
+positions, 50/11601 for time limits, 6108304/31264 when JavaScript is disabled).</p>
+<p>Each command has a JavaScript time limit (default 60000 ms, <code>--javascript-timeout-ms</code>, 0 = no
+limit; also bounded by a command's <code>maxTimeMS</code>). The limit is enforced by an ExecutionListener
+plus a retrying context interrupt, so a busy loop or recursion ends. Host-side work over
+client input also checks the deadline: source scanning (leading/trailing comments, trailing
+<code>;</code>, line-comment detection) is one linear pass checked every 1024 characters, and
+document/argument/result conversion plus mapReduce document/emitted/group loops check on
+every element, additionally bounded by the byte budget and nesting depth 100. Script calls may be nested 300 deep; a deeper recursion fails with code 139 ("script calls are nested deeper than 300"), and the engine's own helper calls count as well. mongod allows deeper recursion. The count lowers the risk that an endless recursion reaches the end of the Java stack, where an overflow inside the engine could block every later script of the process. It does not bound the stack: a recursion through generators (<code>yield*</code>) is not counted per level, a recursion through built-ins (<code>forEach</code>, <code>sort</code>, <code>JSON.stringify</code> with <code>toJSON</code>) uses more stack per call, and on threads with less than about 1 MB of stack the stack ends before the count. A built-in that
+does not call back into JavaScript cannot be interrupted while it runs and may run arbitrarily
+long: <code>Array.prototype.indexOf.call({length: 1e15}, 1)</code> blocks inside the built-in, and
+<code>BigInt</code> <code>toString</code> of a huge value was measured at 2075 ms. Disable server-side JavaScript if
+you need a hard bound. GraalJS community has no memory limit, so a script can still allocate
+the heap until the JVM or the 16,793,600-character string limit stops it; memory exhaustion fails the
+command with code 139.</p>
+<p><strong>Value and emit limits.</strong> One converted value in either direction is limited to 16 MB + 16 KB
+(16,793,600 bytes): strings count character length, numbers 8 bytes, booleans 1, dates 8,
+ObjectId/MorphiumId 12, keys their length, and <code>byte[]</code>/binary its byte length with no element
+limit. Arrays have no separate element limit; an array whose <code>length</code> alone exceeds the
+remaining budget is refused before walking. Nesting depth is 100. mapReduce has no emit count
+cap; each emitted key/value obeys the single-value budget and one run collects at most 256 MB
+by default (<code>InMemoryDriver.setServerSideJavascriptMaxEmitBytes(long)</code> or PoppyDB
+<code>--javascript-max-emit-bytes</code>, 0 = unlimited). Exceeding a limit fails with code 139 and names
+the exceeded limit, measured size, the configurable option, and the document <code>_id</code> when known.</p>
+<p><code>ObjectId()</code> and <code>ObjectId(hex)</code> (exactly 24 hex characters; anything else is a script error
+with code 139) are provided by one shim across <code>$where</code>, mapReduce and <code>Expr.function</code>; it
+supports <code>.str</code>, <code>toString()</code>, <code>valueOf()</code>, <code>equals()</code>, <code>instanceof ObjectId</code> and converts back
+to <code>MorphiumId</code>. <code>NumberLong</code> is not shimmed. The sandbox captures the intrinsics it uses once
+per context and uses null-prototype descriptors, so a script that poisons
+<code>Array.prototype.push</code>, <code>WeakMap.prototype.get</code>, <code>Object.prototype.get</code>, <code>globalThis.eval</code> or
+<code>ObjectId</code> cannot break the sandbox's own conversion/emit machinery. Later documents of the
+same command see the client's own built-in mutations; another command gets a fresh context and
+never sees them.</p>
+<p>PoppyDB executes commands on its Netty event loop, so a script can stall other clients on the
+same worker until its deadline. If you do not need server-side JavaScript, disable it:
+<code>--no-server-side-javascript</code> (config key <code>server-side-javascript=false</code>,
+<code>PoppyDB.setServerSideJavascriptEnabled(false)</code>); the embedded driver has the same switch.
+Do not expose an unauthenticated PoppyDB to untrusted networks, and prefer disabling
+server-side JavaScript on shared or production-like servers.</p>
 <h2 id="security-incident-response">Security Incident Response<a class="headerlink" href="#security-incident-response" title="Permanent link">&para;</a></h2>
 <h3 id="incident-response-plan">Incident Response Plan<a class="headerlink" href="#incident-response-plan" title="Permanent link">&para;</a></h3>
 <p><strong>1. Immediate Response:</strong>

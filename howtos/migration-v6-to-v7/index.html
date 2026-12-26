@@ -1521,6 +1521,17 @@
 </li>
       
         <li class="md-nav__item">
+  <a href="#28-server-side-javascript-sandbox-time-limit-mongod-semantics-and-mapreduce-result-types" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        28. Server-side JavaScript: sandbox, time limit, mongod semantics and mapReduce result types
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
   <a href="#what-does-not-change" class="md-nav__link">
     <span class="md-ellipsis">
       
@@ -2950,6 +2961,17 @@
 </li>
       
         <li class="md-nav__item">
+  <a href="#28-server-side-javascript-sandbox-time-limit-mongod-semantics-and-mapreduce-result-types" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        28. Server-side JavaScript: sandbox, time limit, mongod semantics and mapReduce result types
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
   <a href="#what-does-not-change" class="md-nav__link">
     <span class="md-ellipsis">
       
@@ -3179,6 +3201,12 @@ Every item names what changed, how to find the code that is affected, and what t
 <td>morphium-core no longer brings logback</td>
 <td>you rely on the logging backend that came with Morphium, or your Spring Boot application uses <code>morphium-spring-boot-starter</code> or <code>morphium-spring-boot-autoconfigure</code> without another Boot starter</td>
 <td>add any SLF4J 2 provider (e.g. <code>logback-classic</code> 1.5.37) or a Boot logging starter; PoppyDB still brings logback, do not exclude it there</td>
+</tr>
+<tr>
+<td>28</td>
+<td>Server-side JavaScript in the InMemoryDriver/PoppyDB is sandboxed, time-limited and follows mongod; mapReduce result types are BSON values instead of JSON strings/JSON objects</td>
+<td>you run <code>$where</code>, <code>$function</code> or mapReduce on the in-memory driver or PoppyDB, read field names as <code>$where</code> globals, catch script errors as false/null, or read mapReduce results as <code>JSONObject</code>/<code>JSONArray</code>/strings</td>
+<td>write <code>this.a</code> instead of <code>a</code>; catch the coded <code>MorphiumDriverException</code>; expect <code>Map</code>/<code>List</code>/Date/id types and numeric keys of their real type; see item 28</td>
 </tr>
 </tbody>
 </table>
@@ -4712,6 +4740,73 @@ unchanged; it only switches the hostname check off.</p>
 <li><strong>PoppyDB still brings Logback.</strong> The <code>poppydb</code> module is an application and keeps <code>logback-core</code> and <code>logback-classic</code> in compile scope: <code>LogRingBuffer</code> extends a Logback appender and the server installs it at startup. Embedding PoppyDB therefore still adds Logback, and excluding it breaks the PoppyDB server.</li>
 <li><strong>Spring Boot applications:</strong> <code>morphium-spring-boot-starter</code> does not depend on <code>spring-boot-starter</code>, and <code>morphium-spring-boot-autoconfigure</code> got Logback only through Morphium so far. An application without any other Boot starter (which would bring <code>spring-boot-starter-logging</code>) must add a logging backend itself, for example <code>spring-boot-starter-logging</code> or <code>logback-classic</code>. Quarkus applications are not affected; Quarkus provides its own SLF4J provider (JBoss LogManager).</li>
 </ul>
+<h2 id="28-server-side-javascript-sandbox-time-limit-mongod-semantics-and-mapreduce-result-types">28. Server-side JavaScript: sandbox, time limit, mongod semantics and mapReduce result types<a class="headerlink" href="#28-server-side-javascript-sandbox-time-limit-mongod-semantics-and-mapreduce-result-types" title="Permanent link">&para;</a></h2>
+<p>The InMemoryDriver and PoppyDB now run <code>$where</code>, mapReduce and the Java-built <code>$function</code> in
+one sandbox (<code>JsSandbox</code>) with one lazy GraalJS engine and one context per command. There is no
+host access, IO, thread, process, environment or other-language access; <code>load</code>, <code>print</code>,
+<code>console</code>, <code>sleep</code>, <code>tojson</code> and <code>hex_md5</code> are absent. <code>print</code>/<code>sleep</code>/<code>tojson</code>/<code>hex_md5</code>
+exist on mongod but are deliberately not added; <code>NumberLong</code> is likewise not shimmed.
+<code>ObjectId()</code> is provided by one shim shared by <code>$where</code>, mapReduce and <code>Expr.function</code>:
+<code>ObjectId()</code> creates a new id, <code>ObjectId(hex)</code> accepts exactly 24 hex characters
+(case-insensitive, normalized to lowercase) and rejects other input as a script error (code
+139, <code>invalid object id</code>); the object has <code>.str</code>, <code>valueOf()</code>, <code>toString()</code>, <code>equals(other)</code>
+and <code>instanceof ObjectId</code>, and converts back to a <code>MorphiumId</code>. Documents, keys, values and
+arguments cross as copied JavaScript data, never as source text.</p>
+<p><strong>Behaviour changes in <code>$where</code>:</strong> top-level document fields are no longer JavaScript globals
+(<code>a == 5</code> now fails with code 139 like on mongod; write <code>this.a == 5</code>), truthiness follows
+JavaScript (<code>1</code>, <code>"x"</code>, <code>{}</code>, <code>[]</code> match; <code>0</code>, <code>""</code>, <code>null</code>, <code>undefined</code>, <code>NaN</code> do not), and a
+throwing script, unknown name or syntax error fails the command with code 139 instead of
+matching false. Function-body forms such as <code>var x=1; return false</code>, <code>;return false</code> and
+<code>if (this.a) { return false }</code> are compiled as bodies like on mongod (a function source whose
+expression compilation fails with a return SyntaxError falls back to the body); rejected
+syntax stays code 139. <code>$where</code> is refused with code 2 unless it is at the top level of a
+filter or inside <code>$and</code>/<code>$or</code>/<code>$nor</code>: under a field, in <code>$elemMatch</code>/<code>$not</code>, aggregation
+<code>$match</code>/<code>$lookup</code>, change-stream pipelines, validators, partial index filters, <code>$pull</code>,
+<code>arrayFilters</code> and <code>$elemMatch</code> projections it fails. <code>$where</code> nested under <code>$in</code>/<code>$nin</code> is
+refused with code 2 <code>cannot nest $ under $in</code> like mongod. <code>{a: {b: {$where: 1}}}</code> and
+<code>{a: {$eq: {$where: 1}}}</code> are literal field comparisons (no error, as on mongod). A failing
+<code>$where</code> in delete/update is reported in <code>writeErrors</code> with code 139; an unordered write
+continues with the next statement.</p>
+<p><strong>Time limit and off switch:</strong> each command has its own <code>javascript-timeout-ms</code> (default 60000,
+0 = no limit) and is bounded by its <code>maxTimeMS</code>; exceeding the script limit is code 11601,
+<code>maxTimeMS</code> code 50. <code>maxTimeMS</code> outside mongod's int32 range (<code>&lt; 0</code> or <code>&gt; 2147483647</code>) is
+rejected with code 2 instead of wrapping. Host-side loops over client input (source scanners
+every 1024 characters, conversion and mapReduce loops per element) check the deadline. A
+built-in that does not call back into JavaScript cannot be interrupted while it runs and may
+run arbitrarily long (<code>Array.prototype.indexOf.call({length: 1e15}, 1)</code>, a huge <code>BigInt</code>
+<code>toString</code>; measured 2075 ms); disable server-side JavaScript if you need a hard bound.
+<code>setServerSideJavascriptEnabled(false)</code> (PoppyDB <code>--no-server-side-javascript</code>) makes <code>$where</code>
+fail with code 6108304 and mapReduce/<code>$function</code> with code 31264. Missing GraalJS on the class
+path now fails with a coded error instead of false/null.</p>
+<p><strong>Limits:</strong> one converted value in either direction (a document, an emitted key or value, a
+function result) is limited to 16 MB + 16 KB (16,793,600 bytes): strings count character
+length, numbers 8, booleans 1, dates 8, ids 12, keys their length, and <code>byte[]</code>/binary its byte
+length. Arrays have no element limit of their own; an array whose <code>length</code> alone exceeds the
+remaining budget is refused before walking. Values may be nested 100 deep. Script calls may be nested 300 deep; a deeper recursion fails with code 139 ("script calls are nested deeper than 300"), and the engine's own helper calls count as well. mongod allows deeper recursion. The count lowers the risk that an endless recursion reaches the end of the Java stack, where an overflow inside the engine could block every later script of the process. It does not bound the stack: a recursion through generators (<code>yield*</code>) is not counted per level, a recursion through built-ins (<code>forEach</code>, <code>sort</code>, <code>JSON.stringify</code> with <code>toJSON</code>) uses more stack per call, and on threads with less than about 1 MB of stack the stack ends before the count.
+mapReduce has no limit on the number of emits; each emitted key/value is a single-conversion
+value (plus 64 bytes per emit) and the total collected bytes per run default to 256 MB,
+configurable with
+<code>InMemoryDriver.setServerSideJavascriptMaxEmitBytes(long)</code> or PoppyDB
+<code>--javascript-max-emit-bytes</code> (0 = unlimited). Exceeding any limit is code 139 and names the
+limit, measured size, the option where configurable and the document <code>_id</code> when known. The
+sandbox captures the intrinsics it uses once at context creation and uses null-prototype
+descriptors, so overriding <code>Array.prototype.push</code>, <code>WeakMap.prototype.get</code>,
+<code>Object.prototype.get</code>, <code>globalThis.eval</code> or <code>ObjectId</code> cannot break engine conversion/emit
+code; later documents of the same command see the client's own built-in mutations, another
+command does not.</p>
+<p><strong>MapReduce result types changed</strong> (verified with a comparison probe against the previous
+commit): the old implementation round-tripped values through <code>JSON.stringify</code> and a JSON
+parser. Numeric emitted keys were always <code>Double</code>; they now keep <code>Integer</code>, <code>Long</code> or <code>Double</code>
+by range. Embedded documents and arrays were <code>JSONObject</code>/<code>JSONArray</code>; they are now
+<code>Map</code>/<code>List</code>. Dates, ObjectId and MorphiumId were strings (or a document whose value could not
+be stringified produced no row because map errors were swallowed); they now stay <code>Date</code>,
+<code>ObjectId</code>/<code>MorphiumId</code> and a map error aborts the command with its code. <code>$function</code> and
+mapReduce no longer concatenate values into source text and no longer return null/false when
+GraalJS is missing. The <code>$function</code> map form and <code>$accumulator</code> remain unsupported in the
+in-memory engine.</p>
+<p><strong>Do:</strong> rewrite <code>$where</code> field references to <code>this.field</code>, catch <code>MorphiumDriverException</code>
+for script errors, read mapReduce results as BSON-compatible Java values, and disable
+server-side JavaScript on servers that do not need it (<code>--no-server-side-javascript</code>).</p>
 <h2 id="what-does-not-change">What does not change<a class="headerlink" href="#what-does-not-change" title="Permanent link">&para;</a></h2>
 <ul>
 <li>The storage format, apart from what the update paths write for <code>java.time</code> and <code>BigDecimal</code> (items 5, 9): enums by <strong>name</strong> (ordinal only as opt-in: <code>@Enumerated(ORDINAL)</code> or <code>enum-type</code>), <code>_id</code>, <code>class_name</code>, the names of the stored fields.</li>
@@ -4745,6 +4840,7 @@ unchanged; it only switches the hostname check off.</p>
 <li>Run the tests on the InMemoryDriver <strong>and</strong> on a real MongoDB; the first run will show the rejected writes and the queries that could not be sent, which were silent before.</li>
 <li>Search for <code>createTrustAllSslContext(</code>: replace it with a truststore, or move a trust-all context into your test sources (item 26).</li>
 <li>If you relied on the logging backend that came with Morphium, add any SLF4J 2 provider (e.g. <code>logback-classic</code>) to your application; an application without another Spring Boot starter also needs a logging backend (item 27).</li>
+<li>Search <code>$where</code> scripts for bare field names (use <code>this.field</code>), look for code that expects mapReduce JSON objects/strings or treats script errors as false, and consider <code>--no-server-side-javascript</code> on shared or production-like PoppyDB servers (item 28).</li>
 </ol>
 
 
