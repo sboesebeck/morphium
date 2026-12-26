@@ -178,6 +178,22 @@ python3 scripts/ledger/ledger_md.py --check
 python3 -m unittest scripts/ledger/test_ledger_md.py
 ```
 
+### Ledger or GitHub issue
+
+Both exist, and each has its place. Nothing is described twice.
+
+*   **GitHub issue**: everything somebody outside the core work must be able to see, report or follow: a defect a user
+    can run into, a feature, anything with a milestone, anything that concerns a contributor or one of the extension
+    modules (Jakarta Data, Quarkus, Spring Boot).
+*   **Ledger**: work that comes out of working on the code and has no outside reader: review findings that are not
+    confirmed yet, test gaps, cleanups, analyses, infrastructure, follow-ups of a change.
+*   A ledger task that turns out to matter to users is **promoted**: open an issue with the confirmed facts and put
+    `ticket: 'GitHub #NNN'` into the task. From then on the issue is where it is discussed and where its state is read;
+    the ledger task keeps the acceptance criteria and, when it is closed, the evidence. Close both together.
+*   An issue gets a ledger task only when it is split into parts that are worked on one by one.
+*   Findings that are only read from the code ("not run", "not reproduced") stay in the ledger until a test or a
+    measurement confirms them, unless a wrong result or lost data is at stake.
+
 The scripts need Python 3 and **PyYAML** (`python3 -m pip install pyyaml`). The `--check` command and the unit tests
 also run in the GitHub `Build` workflow. With Claude Code, use the `ledger` skill or the `/ledger` command; they keep
 YAML and Markdown in sync. The tooling (file formats, status and type vocabularies, validation rules) is shared with
