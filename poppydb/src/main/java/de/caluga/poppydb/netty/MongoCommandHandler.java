@@ -4084,10 +4084,16 @@ public class MongoCommandHandler extends ChannelInboundHandlerAdapter {
             Map<String, Object> u = (Map<String, Object>) upd.get("u");
             boolean multi = Boolean.TRUE.equals(upd.get("multi"));
             boolean upsert = Boolean.TRUE.equals(upd.get("upsert"));
+
+            // as mongod: the whole command fails at this statement, also an unordered one; the statements before it have run
+            if (multi && upd.get("sort") != null) {
+                return Doc.of("ok", 0.0, "errmsg", "Cannot specify sort with multi=true", "code", 9, "codeName", "FailedToParse");
+            }
+
             try {
                 // The per-update collation was hardcoded to null here (#252); arrayFilters
                 // were dropped entirely, breaking $[<identifier>] updates over the wire (#256).
-                var result = driver.update(db, coll, q, null, u, multi, upsert,
+                var result = driver.update(db, coll, q, (Map<String, Object>) upd.get("sort"), u, multi, upsert,
                                            (Map<String, Object>) upd.get("collation"), null,
                                            (List<Map<String, Object>>) upd.get("arrayFilters"));
                 if (result != null) {
