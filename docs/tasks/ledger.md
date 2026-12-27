@@ -4,7 +4,7 @@ As of 2026-10-15. Generated from `docs/tasks/ledger.yaml` with `python3 scripts/
 
 Sources: [reproduction](../research/reproduction-results.md), [jakarta-data](../research/jakarta-data-1.1.md), [other-clients](../research/other-clients.md)
 
-Status: open 75, blocked 2, done 141
+Status: open 74, blocked 2, done 142
 
 ## Overview
 
@@ -20,7 +20,6 @@ Status: open 75, blocked 2, done 141
 | MOR-175 | open | 2 | clarification | Decide the remaining UNREVIEWED rows of the version differential: created >= 2, and the pushed Instant that eq does not find | S |  |  |
 | MOR-182 | open | 2 | defect | AggregationCountTest is flaky on the MongoDB replica set: the aggregation sees 489 of 1000 documents right after the insert returned | M |  |  |
 | MOR-212 | open | 2 | defect | PoppyDB election: after a priority takeover the lower-priority node wins the next term 235 ms later | M | GitHub #575 |  |
-| MOR-213 | open | 2 | defect | PoppyDB tests pick a free port by closing a ServerSocket and binding later: "Address already in use" under load | M |  |  |
 | MOR-217 | open | 2 | defect | PoppyDB does not exit on SIGTERM: shutdown() waits forever for the worker event loop group | M | GitHub #574 |  |
 | MOR-219 | open | 2 | implementation | Server-side JavaScript: run scripts on worker threads with a large stack and give up on a wedged evaluation | L | GitHub #550 |  |
 | MOR-015 | blocked | 3 | implementation | Option D: opt-in INHERIT mode for @Embedded translateCamelCase | L |  | MOR-001, MOR-014 |
@@ -189,6 +188,7 @@ Status: open 75, blocked 2, done 141
 | MOR-202 | done | 2 | defect | No read-your-writes on a MongoDB replica set with the defaults: WAIT_FOR_ALL_SLAVES acknowledges without j, the entity reads with read concern majority | M |  |  |
 | MOR-203 | done | 2 | defect | Read cache: get() and asList() share a cache key, but get() caches a one-element list | S |  |  |
 | MOR-207 | done | 2 | defect | Read cache: isCached() followed by getFromCache() returns null when another thread clears the cache in between | M |  |  |
+| MOR-213 | done | 2 | defect | PoppyDB tests pick a free port by closing a ServerSocket and binding later: "Address already in use" under load | M |  |  |
 | MOR-011 | done | 3 | implementation | Typed lease / try-acquire primitive | M |  | MOR-010 |
 | MOR-012 | done | 3 | implementation | Builder accepts type-safe field references | M |  | MOR-006 |
 | MOR-013 | done | 3 | implementation | findOneAndUpdate(Map) accepts a plain field map (auto $set) | S |  | MOR-002 |
@@ -3631,9 +3631,11 @@ Ticket: GitHub #575
 
 ### MOR-213 PoppyDB tests pick a free port by closing a ServerSocket and binding later: "Address already in use" under load
 
-Status **open**, priority 2, type defect, effort M
+Status **done**, priority 2, type defect, effort M
 
 Seen in the full run on f472198b3 (2026-12-25): UsersFileBootstrapTest.usersAndMetaDocReplicateAndOnlyPrimaryApplies failed with java.net.BindException: Address already in use, green in three repeats afterwards. The helper freePort() opens a ServerSocket on port 0, closes it and returns the number; the server binds it later (in this test after another node was started in between). The five test phases and the PoppyDB module tests run in parallel on one machine, so another process can take the port in the gap. The same helper exists in many test classes of the poppydb module (grep freePort). First failure of this kind in 13 full runs. Second failure in the full run on c524be001 (2026-12-27): UserReplicationTest.rootUserIsCreatedByPrimaryAndReplicated, first node, same exception; the whole module stage repeated on the same commit was green (1042 tests). The helper is copied into 71 test classes (freePort in 32, nextPort in 39).
+
+Evidence: Commit bc1d277e3: TestPorts hands out ports from 20000-26999, one block per JVM, instead of 71 copied helpers and five inline places; the retry on BindException in RsInternalAuthTlsTest is removed. Complete poppydb module on macOS: 1051 tests, 0 failures, no "Address already in use" in the log. Not covered: five morphium-core tests use a closed ServerSocket(0) as a dead port, SingleMongoConnectDriverDeadStateTest rebinds one.
 
 Acceptance:
 
@@ -3641,6 +3643,8 @@ Acceptance:
 - One shared helper instead of a copy per test class
 
 Source: poppydb/src/test/java/de/caluga/poppydb/UsersFileBootstrapTest.java, poppydb/src/test/java/de/caluga/poppydb/UserReplicationTest.java
+
+Commits: bc1d277e3
 
 ### MOR-214 Dump files of databases whose names differ only by case or Unicode normalization overwrite each other
 
