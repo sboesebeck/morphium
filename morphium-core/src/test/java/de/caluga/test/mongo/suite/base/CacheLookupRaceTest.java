@@ -384,7 +384,7 @@ public class CacheLookupRaceTest extends MultiDriverTestBase {
         }
     }
 
-    // R4: asMapList() with a projection (cached under Map.class, MOR-206)
+    // R4: asMapList() with a projection does not use the read cache (#579), so there are no lookup steps a clear could get between
     @ParameterizedTest
     @MethodSource("getMorphiumInstances")
     public void asMapListReturnsMapsWhenClearedBetweenLookupSteps(Morphium m) {
@@ -394,7 +394,7 @@ public class CacheLookupRaceTest extends MultiDriverTestBase {
         }
         List<MorphiumId> expected = resetFixture(m);
         List<Map<String, Object>> warm = groupQuery(m).addProjection("grp").asMapList();
-        assertNotNull(warm, "asMapList() warms the cache");
+        assertNotNull(warm, "asMapList() returns a list");
         assertEquals(expected.size(), warm.size(), "asMapList() returns all matching maps");
         m.resetStatistics();
 
@@ -410,7 +410,7 @@ public class CacheLookupRaceTest extends MultiDriverTestBase {
                 assertTrue(map.containsKey("grp"), "R4: the projection is present in every map");
             }
             assertEquals(0.0, chits(m), 0.0001, "R4: no hit is counted for the raced lookup");
-            assertEquals(1.0, cmisses(m), 0.0001, "R4: one miss is counted for the raced lookup");
+            assertEquals(0.0, cmisses(m), 0.0001, "R4: asMapList() does not look up the cache");
         } finally {
             m.getConfig().cacheSettings().setCache(old);
         }

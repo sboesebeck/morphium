@@ -52,7 +52,7 @@ public class LocalDateMapper implements MorphiumTypeMapper<LocalDate> {
             return ((Date) d).toInstant().atZone(ZoneOffset.UTC).toLocalDate();
         }
         // Legacy Morphium format: epoch-day long
-        return LocalDate.ofEpochDay((Long) d);
+        return LocalDate.ofEpochDay(NumberRead.epochDay((Number) d));
     }
 
 }

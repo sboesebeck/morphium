@@ -15,7 +15,7 @@ public class TimestampMapper implements MorphiumTypeMapper<Timestamp> {
             return null;
         }
 
-        return new Timestamp((long) d);
+        return new Timestamp(NumberRead.timestamp((Number) d));
     }
 
 }

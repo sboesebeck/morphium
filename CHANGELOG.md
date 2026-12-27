@@ -413,6 +413,47 @@ The comparison ended with `true` at the first field both objects held as the sam
 #### The encryption settings were not read from properties or JSON, and a copy lost the keys (#577)
 `encryptionSettings()` was not in the list of settings objects `MorphiumConfig` reads and exports, so `credentialsEncrypted`, the two keys and the two provider classes could only be set in Java. They are read from properties, JSON and a resolver now, and `messagingClass` can be given as a class name. **Behaviour change:** entries such as `credentials_encrypted` or `credentials_encryption_key` that were ignored so far take effect, and a wrong class name stops the start with an exception that names the key and the class. A value of the wrong type for `sslContext`, `cache`, a writer or `defaultReadPreference` is an `IllegalArgumentException` that names the key (before: a raw one of `Field.set`). `asProperties()` and `toJson()` contain `credentialsEncrypted` and non-default provider class names, never the keys. `createCopy()` and `Settings.copy()` lost every `@Transient` setting (keys, classes, `SSLContext`, read preference tags); they carry them now, except the cache and the writers. `reconnectToDb` and the JMS connection factory use `createCopy()`, so they keep the providers, `credentialsEncrypted` and the `SSLContext`; the login passed to the factory stays plain text. See item 30 of [docs/howtos/migration-v6-to-v7.md](docs/howtos/migration-v6-to-v7.md). Tests: `EncryptionSettingsConfigTest`, `SettingsCopyTest`, `ReconnectKeepsConfigTest`, `MorphiumConfigPropertyKeysTest`.
 
+#### Read cache: queries with different value types no longer share an entry (#579)
+The cache key was built with `toString()` of the query, so `eq("1")` and `eq(1)` on an `Object` or `Map` field, `null` and `"null"`, an id and its hex String, patterns with
+different flags, or `in(["a, b"])` and `in(["a","b"])` shared an entry and the second query got the documents of the first. The key now carries the type of every value. Numbers
+of the same value still share an entry, as the server compares them across types. A query with a value of a type the key does not know is stored, but never found again.
+The key text changed, its method signatures did not.
+- A projection is left out of the key only if it includes exactly the fields of the class: an exclusion such as `{_id: 0, ...}` or a projection operator shared the entry of the
+  full query. An entity read without its id is no longer a `NullPointerException` when it is cached.
+- Behaviour change: `asMapList()` does not use the read cache any more. It threw `Object has no id defined` for a `@Cache` entity, and with a projection it kept returning the old
+  documents after a write.
+
+#### Behaviour change: a query with `overrideDB` reads and writes that database, in every operation (#580)
+`asList`, `get`, `asIterable`, `asMapList`, `idList`, `complexQuery` and `tail` read the configured database (while `countAll` counted in the other one), and `delete`, `set`, `inc`,
+`unset`, `push`, `pull`, `explainRemove` and `Morphium.distinct(key, query)` wrote or read the configured database, too: `query.overrideDB("other"); query.delete()` deleted in the
+default database. All of them use the database of the query now, also the buffered writer of a `@WriteBuffer` class (`UnresolvedWrite.getDatabase()` names it), and `q()` keeps the override.
+- A query for another database does not use the read cache: the cache key has no database, and `findOneAndDelete` answered from the cache deleted by id in the configured one.
+- No index and capped creation for such a write: both work on the configured database only.
+- `MorphiumBulkContext` and `Aggregator.match(query)`/`matchSubQuery(query)` work on the configured database and refuse a query for another one with an `IllegalArgumentException`
+  (they ignored the override).
+- Entity based calls (`store`, `delete(entity)`, `reread`, `set(entity, ...)`, `@Reference`) still use the configured database: an entity that was loaded with an override and
+  stored again is written into the configured database.
+
+#### Behaviour change: every update method of both writers sets `@LastChange`, in the form `store()` writes (#583)
+The buffered writer of a `@WriteBuffer` entity set no `@LastChange` in any of its update methods (`updateUsingFields`, `set`, `inc`, `pop`, `push`, `pull`, `pushAll`, `unset`); it does now,
+with the same code as the direct writer. What changes:
+- The value has the type of the field: `long`/`Long`, `Date`, `LocalDateTime`, `Instant`, or a `String` formatted with the `dateFormat` of the annotation. The direct writer wrote a
+  `long` into a `LocalDateTime` field (the entity could not be loaded afterwards) and ignored `dateFormat`. Any other field type is refused with an `IllegalStateException`.
+  `store()` writes an `Instant` too now, it wrote `null`.
+- `updateUsingFields` needs the annotation on the field only (it also needed it on the class), works for `Date` and `String` fields, honours the switched off auto values, and gives the
+  entity the value it writes. The automatic value wins over the value in the entity, as with `store()`.
+- A field that the update names itself (`inc`, `unset`, `set`, ...) is left to the caller: `inc` or `unset` on a `@LastChange` field failed with a path conflict (code 40).
+- `unset(entity, field)` and `pop(entity, field)` of the direct writer set it (it was added to the update after it had been sent).
+- The auto value switch of the calling thread decides, also for a write with a callback (the direct writer asked the thread that ran the write).
+- Buffered writer: `set(entity, collection, ...)` writes to that collection (it wrote to the default collection of the class), and `pop` sends `1`/`-1` (it sent a boolean, which is
+  rejected).
+
+#### Mapper: `LocalDate`, `LocalTime`, `Timestamp`, `AtomicLong` and `AtomicInteger` read every number type (#578, behaviour change)
+A document written by mongosh, by another driver or by a raw update can hold an int32 or a double where Morphium wrote an int64, and reading it raised a `ClassCastException`. The five mappers now read any number. A number that does not fit the target (a fraction, NaN, an infinity, outside the range) raises `IllegalArgumentException` ("The number 1.5 is no epoch day"), like the `Short` mapper does; nothing is truncated or wrapped around. For an epoch day or a nano of day outside the range of `java.time` that replaces the `DateTimeException`. A value that is no number (a string, a `Date` for a `Timestamp` field) raises the `ClassCastException` as before. What is written is unchanged. Test: `MapperNumberTypesTest`.
+
+#### `AtomicLong` elements of a list or map are no longer truncated to int (#578, behaviour change)
+The type conversion built an `AtomicLong` from the int value of the stored number: a `List<AtomicLong>` holding 3000000000 was read as -1294967296. It wrapped an `AtomicInteger` in the same silent way. It now follows the refusal rule of the mappers above: a value that was read as a wrapped or truncated number before (3000000000 or 1.5 for an `AtomicInteger`, 1.5 for an `AtomicLong`) now raises an exception.
+
 #### PooledDriver: a write no longer fails when the evicted primary comes back under the same name (#487)
 A caller that waited for a connection while the heartbeat evicted the primary waited for a successor with another name. With a single member replica set the restarted node always has the same name, so the caller sat out the grace beside a healthy primary and failed with "Host ... was removed while waiting for a connection (failover?)". The same host is accepted now once it has answered since the eviction, and a primary that has no host entry is no longer borrowed from. Still one retry and the same grace; if that retry fails on the same host, or the new primary is gone again before the borrow, the caller gets the network error of the eviction with the second failure as suppressed exception. A caller (write or read) whose host was evicted and added again within 100 ms no longer waits for the whole `serverSelectionTimeout` on the pool of the removed host. Tests: `PooledDriverPrimaryReturnsTest`.
 

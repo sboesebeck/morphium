@@ -199,8 +199,18 @@ public class AggregatorImpl<T, R> implements Aggregator<T, R> {
         }
     }
 
+    /** the pipeline runs on the configured database, a query for another one would silently filter the wrong data */
+    private void requireConfiguredDatabase(Query<?> q) {
+        String configured = morphium.getConfig().connectionSettings().getDatabase();
+
+        if (!q.getDB().equals(configured)) {
+            throw new IllegalArgumentException("The query is for the database " + q.getDB() + ", the aggregation runs on " + configured);
+        }
+    }
+
     @Override
     public Aggregator<T, R> match(Query<T> q) {
+        requireConfiguredDatabase(q);
         Map<String, Object> o = UtilsMap.of("$match", q.toQueryObject());
 
         if (collectionName == null)
@@ -212,6 +222,7 @@ public class AggregatorImpl<T, R> implements Aggregator<T, R> {
 
     @Override
     public Aggregator<T, R> matchSubQuery(Query<?> q) {
+        requireConfiguredDatabase(q);
         Map<String, Object> o = UtilsMap.of("$match", q.toQueryObject());
         addOperator(o);
         return this;

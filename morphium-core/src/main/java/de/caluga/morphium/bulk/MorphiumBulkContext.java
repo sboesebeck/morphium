@@ -25,12 +25,27 @@ import java.util.*;
 public class MorphiumBulkContext<T> {
     private final Logger log = LoggerFactory.getLogger(MorphiumBulkContext.class);
     private final BulkRequestContext ctx;
+    private final String database;
 
     private final List<Runnable> preEvents = new ArrayList<>();
     private final List<Runnable> postEvents = new ArrayList<>();
 
+    /** for a context of the configured database */
     public MorphiumBulkContext(BulkRequestContext ctx) {
+        this(ctx, ctx.getMorphium().getConfig().connectionSettings().getDatabase());
+    }
+
+    /** @param database the database the context was created for */
+    public MorphiumBulkContext(BulkRequestContext ctx, String database) {
         this.ctx = ctx;
+        this.database = database;
+    }
+
+    /** the context writes into one database, a query for another one must not end up there */
+    private void requireDatabase(Query<?> query) {
+        if (!query.getDB().equals(database)) {
+            throw new IllegalArgumentException("The query is for the database " + query.getDB() + ", the bulk context writes to " + database);
+        }
     }
 
 
@@ -80,6 +95,7 @@ public class MorphiumBulkContext<T> {
     }
 
     private void createUpdateRequest(Query<T> query, String command, Map<String,Object> valuesToSet, boolean upsert, boolean multiple) {
+        requireDatabase(query);
         @SuppressWarnings("unchecked") Map<String, Object> values = new LinkedHashMap();
         for (Map.Entry<String,Object> e:valuesToSet.entrySet()){
             values.put(ctx.getMorphium().getARHelper().getMongoFieldName(query.getType(),e.getKey(),true), marshalled(command, e.getValue(), ctx.getMorphium().getARHelper().getFieldOrNull(query.getType(), e.getKey())));
@@ -218,6 +234,7 @@ public class MorphiumBulkContext<T> {
     }
 
     public void addDeleteRequest(Query<T> q, boolean multiple) {
+        requireDatabase(q);
         DeleteBulkRequest del = ctx.addDeleteBulkRequest();
         del.setMultiple(multiple);
         del.setQuery(Doc.of(q.toQueryObject()));
@@ -229,6 +246,7 @@ public class MorphiumBulkContext<T> {
 
 
     public void addCustomUpdateRequest(Query<T> query, Map<String, Object> command, boolean upsert, boolean multiple) {
+        requireDatabase(query);
         UpdateBulkRequest up = ctx.addUpdateBulkRequest();
         up.setQuery(Doc.of(query.toQueryObject()));
         up.setUpsert(upsert);
