@@ -133,11 +133,11 @@ private int flags;
         limit = readInt(bytes, offset);
         offset += 4;
         try {
-            int sz = BsonDecoder.decodeDocumentIn(doc, bytes, offset);
+            int sz = BsonDecoder.decodeDocumentIn(doc, bytes, offset, getMaxBsonDepth());
             if (sz + offset < bytes.length) {
                 //another doc?
                 returnFieldSelector = new Doc();
-                BsonDecoder.decodeDocumentIn(returnFieldSelector, bytes, offset + sz);
+                BsonDecoder.decodeDocumentIn(returnFieldSelector, bytes, offset + sz, getMaxBsonDepth());
             }
         } catch (UnsupportedEncodingException e) {
             throw new MorphiumException(e);

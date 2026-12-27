@@ -107,7 +107,7 @@ public class OpMsg extends WireProtocolMessage {
             idx++;
             if (section == 0) {
                 Doc result = new Doc();
-                int l = BsonDecoder.decodeDocumentIn(result, bytes, idx);
+                int l = BsonDecoder.decodeDocumentIn(result, bytes, idx, getMaxBsonDepth());
                 firstDoc = result;
                 idx += l;
             } else if (section == 1) {
@@ -120,7 +120,7 @@ public class OpMsg extends WireProtocolMessage {
                 int i = 0;
                 while (4 + strLen + i < size) {
                     Doc doc = new Doc();
-                    i += BsonDecoder.decodeDocumentIn(doc, bytes, idx + 4 + strLen + i);
+                    i += BsonDecoder.decodeDocumentIn(doc, bytes, idx + 4 + strLen + i, getMaxBsonDepth());
                     addDoc(seqId, doc);
                 }
                 idx += 4 + strLen + i;

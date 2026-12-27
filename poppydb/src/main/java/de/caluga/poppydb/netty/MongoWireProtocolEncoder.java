@@ -1,11 +1,15 @@
 package de.caluga.poppydb.netty;
 
+import java.util.Map;
+
 import io.netty.buffer.ByteBuf;
 import io.netty.channel.ChannelHandlerContext;
 import io.netty.handler.codec.MessageToByteEncoder;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
+import de.caluga.morphium.driver.Doc;
+import de.caluga.morphium.driver.wireprotocol.OpMsg;
 import de.caluga.morphium.driver.wireprotocol.WireProtocolMessage;
 import de.caluga.morphium.driver.wireprotocol.OpCompressed;
 
@@ -26,8 +30,41 @@ public class MongoWireProtocolEncoder extends MessageToByteEncoder<WireProtocolM
         this.compressorId = compressorId;
     }
 
+    /** the answer for a document that is nested too deeply to be walked, written by an older version or applied by replication */
+    static Map<String, Object> documentTooDeepError() {
+        return Doc.of("ok", 0.0, "errmsg", "cannot convert document to BSON because it is nested too deeply", "code", 15, "codeName", "Overflow");
+    }
+
+    static boolean causedByStackOverflow(Throwable t) {
+        for (Throwable current = t; current != null; current = current.getCause()) {
+            if (current instanceof StackOverflowError) {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
     @Override
     protected void encode(ChannelHandlerContext ctx, WireProtocolMessage msg, ByteBuf out) throws Exception {
+        try {
+            write(msg, out);
+        } catch (StackOverflowError e) {
+            // without an answer the client waits until its timeout
+            if (!(msg instanceof OpMsg reply)) {
+                throw e;
+            }
+
+            log.warn("Reply to request {} replaced by an error: StackOverflowError while encoding it", msg.getResponseTo());
+            OpMsg error = new OpMsg();
+            error.setMessageId(reply.getMessageId());
+            error.setResponseTo(reply.getResponseTo());
+            error.setFirstDoc(documentTooDeepError());
+            write(error, out);
+        }
+    }
+
+    private void write(WireProtocolMessage msg, ByteBuf out) throws Exception {
         byte[] bytes;
 
         if (compressorId != OpCompressed.COMPRESSOR_NOOP && !(msg instanceof OpCompressed)) {
@@ -42,9 +79,8 @@ public class MongoWireProtocolEncoder extends MessageToByteEncoder<WireProtocolM
             // (the compressedMessage excludes the MsgHeader, so a header-covering crc32c could
             // not be recomputed by the receiver anyway). Drop the flag before the payload is
             // built; compression already protects the bytes.
-            if (msg instanceof de.caluga.morphium.driver.wireprotocol.OpMsg om
-                    && (om.getFlags() & de.caluga.morphium.driver.wireprotocol.OpMsg.CHECKSUM_PRESENT) != 0) {
-                om.setFlags(om.getFlags() & ~de.caluga.morphium.driver.wireprotocol.OpMsg.CHECKSUM_PRESENT);
+            if (msg instanceof OpMsg om && (om.getFlags() & OpMsg.CHECKSUM_PRESENT) != 0) {
+                om.setFlags(om.getFlags() & ~OpMsg.CHECKSUM_PRESENT);
             }
 
             byte[] originalPayload = msg.getPayload();

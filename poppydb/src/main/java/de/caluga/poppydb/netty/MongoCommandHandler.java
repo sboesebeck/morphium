@@ -11,6 +11,7 @@ import de.caluga.morphium.Utils;
 import de.caluga.morphium.driver.Doc;
 import de.caluga.morphium.driver.DriverTailableIterationCallback;
 import de.caluga.morphium.driver.MorphiumTransactionContext;
+import de.caluga.morphium.driver.bson.BsonNestingException;
 import de.caluga.morphium.driver.bson.MongoTimestamp;
 import de.caluga.morphium.driver.MorphiumDriverException;
 import de.caluga.morphium.driver.commands.GenericCommand;
@@ -316,14 +317,31 @@ public class MongoCommandHandler extends ChannelInboundHandlerAdapter {
         } catch (Exception e) {
             // A failure the engine raised with a code of mongod (a filter mongod refuses: 2, 9, 51091, 51108, ...) is an
             // answer to the client, not a defect of the server: it is logged without the stack trace and answered with the code.
-            if (deepestMongoCode(e) != null) {
+            if (MongoWireProtocolEncoder.causedByStackOverflow(e)) {
+                log.warn("Refused {} (requestId={}): StackOverflowError", wireMsg.getClass().getSimpleName(), wireMsg.getMessageId());
+            } else if (deepestMongoCode(e) != null) {
                 log.debug("Command refused: {}", e.getMessage());
             } else {
                 log.error("Error processing message: {}", e.getMessage(), e);
             }
 
             sendResponse(ctx, wireMsg.getMessageId(), errorAnswer(e, "Internal error: "));
+        } catch (StackOverflowError e) {
+            log.warn("Refused {} (requestId={}): StackOverflowError", wireMsg.getClass().getSimpleName(), wireMsg.getMessageId());
+
+            if (!moreToCome(wireMsg)) {
+                sendResponse(ctx, wireMsg.getMessageId(), MongoWireProtocolDecoder.tooDeepError());
+            }
         }
+    }
+
+    private static boolean moreToCome(WireProtocolMessage msg) {
+        if (msg instanceof OpCompressed c) {
+            byte[] payload = c.getCompressedMessage();
+            return c.getOriginalOpCode() == OpMsg.OP_CODE && MongoWireProtocolDecoder.moreToCome(payload, 0, payload.length);
+        }
+
+        return msg instanceof OpMsg m && (m.getFlags() & OpMsg.MORE_TO_COME) != 0;
     }
 
     private void processMessage(ChannelHandlerContext ctx, WireProtocolMessage msg) throws Exception {
@@ -340,13 +358,21 @@ public class MongoCommandHandler extends ChannelInboundHandlerAdapter {
                 return;
             }
 
+            if (opCode == WireProtocolMessage.OpCode.OP_COMPRESSED) {
+                // No client compresses twice, and unpacking again would bypass the size limit of the decoder, before the login.
+                log.warn("Refused a message compressed twice (requestId={}) - closing connection", compressed.getMessageId());
+                ctx.close();
+                return;
+            }
+
+            WireProtocolMessage inner;
+
             try {
-                WireProtocolMessage inner = opCode.handler.getDeclaredConstructor().newInstance();
+                inner = opCode.handler.getDeclaredConstructor().newInstance();
                 inner.setMessageId(compressed.getMessageId());
                 inner.setResponseTo(compressed.getResponseTo());
+                inner.setMaxBsonDepth(MongoWireProtocolDecoder.MAX_BSON_DEPTH);
                 inner.parsePayload(decompressed, 0);
-                log.debug("Unwrapped OpCompressed (compressor={}) -> {}", compressed.getCompressorId(), inner.getClass().getSimpleName());
-                processMessage(ctx, inner);
             } catch (de.caluga.morphium.driver.wireprotocol.OpMsgChecksumException e) {
                 // #504: a CRC-32C mismatch on the unwrapped message means the bytes we
                 // decompressed are not the bytes the sender checksummed - the stream is
@@ -354,11 +380,18 @@ public class MongoCommandHandler extends ChannelInboundHandlerAdapter {
                 log.error("OP_MSG checksum mismatch inside OP_COMPRESSED (requestId={}): {} — closing connection",
                         compressed.getMessageId(), e.getMessage());
                 ctx.close();
+                return;
+            } catch (BsonNestingException e) {
+                refuseInner(ctx, compressed, opCode, MongoWireProtocolDecoder.tooDeepError());
+                return;
             } catch (Exception e) {
-                // this catch also sees what the unwrapped command itself raised: a coded refusal keeps its code
-                log.error("Failed to unwrap compressed message: {}", e.getMessage(), e);
-                sendResponse(ctx, compressed.getMessageId(), errorAnswer(e, "Failed to decompress message: "));
+                refuseInner(ctx, compressed, opCode, MongoWireProtocolDecoder.unparsableError(e));
+                return;
             }
+
+            log.debug("Unwrapped OpCompressed (compressor={}) -> {}", compressed.getCompressorId(), inner.getClass().getSimpleName());
+            // outside of the try: a failing command is answered like an uncompressed one
+            processMessage(ctx, inner);
             return;
         }
 
@@ -384,6 +417,19 @@ public class MongoCommandHandler extends ChannelInboundHandlerAdapter {
         } else {
             log.warn("Unsupported message type: {}", msg.getClass().getSimpleName());
             sendError(ctx, msg.getMessageId(), "Unsupported operation");
+        }
+    }
+
+    /** A message inside OP_COMPRESSED that was not parsed: the same answers as for an uncompressed one. */
+    private void refuseInner(ChannelHandlerContext ctx, OpCompressed compressed, WireProtocolMessage.OpCode opCode,
+                             Map<String, Object> error) {
+        log.warn("Refused compressed {} message (requestId={}): {}", opCode.name(), compressed.getMessageId(),
+                 error.get("codeName"));
+
+        if (opCode == WireProtocolMessage.OpCode.OP_QUERY) {
+            ctx.close();
+        } else if (opCode == WireProtocolMessage.OpCode.OP_MSG && !moreToCome(compressed)) {
+            sendResponse(ctx, compressed.getMessageId(), error);
         }
     }
 
@@ -2350,6 +2396,13 @@ public class MongoCommandHandler extends ChannelInboundHandlerAdapter {
             sendResponse(ctx, requestId, answer);
 
         } catch (Exception e) {
+            // the driver wraps a StackOverflowError of a command that reads a too deeply nested document
+            if (MongoWireProtocolEncoder.causedByStackOverflow(e)) {
+                log.warn("Refused {} (requestId={}): StackOverflowError", cmd, requestId);
+                sendResponse(ctx, requestId, MongoWireProtocolEncoder.documentTooDeepError());
+                return;
+            }
+
             // Handle duplicate key errors
             String duplicateKeyMsg = findDuplicateKeyError(e);
             if (duplicateKeyMsg != null) {
@@ -2369,6 +2422,10 @@ public class MongoCommandHandler extends ChannelInboundHandlerAdapter {
             Object mongoCode = deepestMongoCode(e);
             if (mongoCode != null) {
                 response.put("code", mongoCode);
+
+                if (Integer.valueOf(15).equals(mongoCode)) {
+                    response.put("codeName", "Overflow");
+                }
             }
             sendResponse(ctx, requestId, response);
         }
@@ -2400,6 +2457,10 @@ public class MongoCommandHandler extends ChannelInboundHandlerAdapter {
      * message of the failure behind {@code uncodedPrefix} and carries no {@code code}. Package-private for a direct unit test.
      */
     static Map<String, Object> errorAnswer(Throwable e, String uncodedPrefix) {
+        if (MongoWireProtocolEncoder.causedByStackOverflow(e)) {
+            return MongoWireProtocolEncoder.documentTooDeepError();
+        }
+
         MorphiumDriverException coded = null;
 
         for (Throwable current = e; current != null; current = current.getCause()) {
