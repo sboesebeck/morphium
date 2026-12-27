@@ -2113,7 +2113,7 @@ tasks:
 - id: MOR-106
   title: 'PooledDriver: re-check the write that fails after stop/start of the only replica set member'
   type: verification
-  status: open
+  status: done
   priority: 3
   effort: S
   description: 'Issue #487 was withdrawn for the freeze case (the probe thawed too late), but the stop/start case remains: with the only member stopped for 6 s one write fails after about 5.8 s with ''removed while waiting for a connection (failover?)''. Stephan fixed related paths on develop (aa345ba2e, 297d7dc1c). Rerun the probe (.local/probe-pooled-outage/exp) on release/7.x after the merge of develop and report or close.'
@@ -2121,6 +2121,12 @@ tasks:
   - 'The probe is run on a tree that contains the develop fixes; the result is posted on issue 487 and the issue is closed or a defect is filed'
   source:
   - 'https://github.com/sboesebeck/morphium/issues/487'
+  ticket: 'GitHub #487'
+  evidence: 'Reproduced on develop with real mongod restarts (single member, 6 s outage): 6 of 6 rounds failed with ''removed while waiting''. After the fix 0 of 10 rounds, also with minConnections 0. PooledDriverPrimaryReturnsTest 13 tests. Full run on d2ff4cce4: InMem 522/522, MongoDB RS 384/384, PoppyDB RS 380/380, MongoDB single 384/384, PoppyDB single 380/380, extensions 139/139, poppydb module 1070 tests without failure. Issue closed.'
+  commits:
+  - e773c12da
+  - 761d9da90
+  - 06bfe63d7
 - id: MOR-107
   title: 'KeyRename: large collections'
   type: implementation
@@ -2176,6 +2182,7 @@ tasks:
   source:
   - poppydb/src/main/java/de/caluga/poppydb/netty/MongoCommandHandler.java
   - morphium-core/src/test/java/de/caluga/test/mongo/suite/base/ModifyOptionsTest.java
+  ticket: 'GitHub #584'
 - id: MOR-111
   title: 'Messaging without a journal: MsgLock asks for waitForJournalCommit'
   type: defect
@@ -2731,6 +2738,7 @@ tasks:
   - 'docs/research/value-parity-handover.md (MOR-142, MOR-143, MOR-144)'
   - 'docs/research/value-parity-and-tightening-options.md G9'
   - 'morphium-core/src/main/java/de/caluga/morphium/driver/inmem/QueryHelper.java'
+  ticket: 'GitHub #584'
 - id: MOR-143
   title: 'InMemoryDriver: a Decimal128 and a double are not compared by value'
   type: defect
@@ -2745,6 +2753,7 @@ tasks:
   - 'docs/research/value-parity-handover.md (MOR-142, MOR-143, MOR-144)'
   - 'docs/research/value-parity-and-tightening-options.md G9'
   - 'morphium-core/src/main/java/de/caluga/morphium/driver/inmem/QueryHelper.java'
+  ticket: 'GitHub #584'
 - id: MOR-144
   title: 'InMemoryDriver: a String filter matches a stored ObjectId, and a range on an ObjectId finds nothing'
   type: defect
@@ -2759,6 +2768,7 @@ tasks:
   source:
   - 'docs/research/value-parity-handover.md (MOR-142, MOR-143, MOR-144)'
   - 'morphium-core/src/main/java/de/caluga/morphium/driver/inmem/QueryHelper.java'
+  ticket: 'GitHub #584'
 - id: MOR-145
   title: 'RawJavaTimeFollowsMapperTest: a Set and an array in a raw map are not tested'
   type: verification
@@ -2876,7 +2886,7 @@ tasks:
   status: open
   priority: 2
   effort: M
-  description: 'BsonDecoder (case 0x11 falls through to the int64 case) hands a BSON timestamp back as a Long. A client cannot tell it from an int64, and the PoppyDB server, which decodes the wire with the same decoder, stores a Long: on PoppyDB a timestamp sorts among the numbers and matches a number, on mongod it sorts after the dates and matches no number. MOR-127 added BsonDecoder.decodeDocumentKeepingTimestamps for the InMemoryDriver; the PoppyDB server path does not use it. MixedTypeSortParityTest pins the PoppyDB order with a branch that names this task. Changing what a client reads is a breaking change and needs a decision.'
+  description: 'BsonDecoder (case 0x11 falls through to the int64 case) hands a BSON timestamp back as a Long. A client cannot tell it from an int64, and the PoppyDB server, which decodes the wire with the same decoder, stores a Long: on PoppyDB a timestamp sorts among the numbers and matches a number, on mongod it sorts after the dates and matches no number. MOR-127 added BsonDecoder.decodeDocumentKeepingTimestamps for the InMemoryDriver; the PoppyDB server path does not use it. MixedTypeSortParityTest pins the PoppyDB order with a branch that names this task. Changing what a client reads is a breaking change and needs a decision. Decided on 2026-12-27: a client reads a BSON timestamp as MongoTimestamp.'
   acceptance:
   - 'PoppyDB stores a timestamp that arrives over the wire as a MongoTimestamp and sorts it after the dates'
   - 'The PoppyDB branch in MixedTypeSortParityTest is removed'
@@ -2909,6 +2919,7 @@ tasks:
   - 'The condition in ExceptionModelTest is removed'
   source:
   - morphium-core/src/test/java/de/caluga/test/mongo/suite/base/ExceptionModelTest.java
+  ticket: 'GitHub #584'
 - id: MOR-155
   title: 'InMemoryDriver: commands that answer differently from mongod (createIndexes, distinct, $literal, aggregation $match)'
   type: defect
@@ -2921,6 +2932,7 @@ tasks:
   source:
   - morphium-core/src/main/java/de/caluga/morphium/driver/inmem/InMemoryDriver.java
   - morphium-core/src/main/java/de/caluga/morphium/driver/inmem/InMemAggregator.java
+  ticket: 'GitHub #584'
 - id: MOR-156
   title: 'Regular expressions and array ranges: remaining differences between the InMemoryDriver and mongod'
   type: defect
@@ -2933,6 +2945,7 @@ tasks:
   source:
   - morphium-core/src/main/java/de/caluga/morphium/driver/bson/RegexOptions.java
   - morphium-core/src/main/java/de/caluga/morphium/driver/inmem/CompiledQuery.java
+  ticket: 'GitHub #584'
 - id: MOR-157
   title: 'Failures that are still swallowed: aggregate with a callback, complexQueryOne, messaging reread, two mappers'
   type: defect
@@ -3064,6 +3077,7 @@ tasks:
   - '$allElementsTrue and $anyElementTrue over a field that holds an array answer what mongod answers, in a test that runs against MongoDB and the InMemoryDriver'
   source:
   - morphium-core/src/main/java/de/caluga/morphium/aggregation/Expr.java
+  ticket: 'GitHub #584'
 - id: MOR-168
   title: 'Expr.avg and Expr.sum with one operand answer another type than mongod'
   type: defect
@@ -3075,6 +3089,7 @@ tasks:
   - '$avg and $sum with one operand (a number, a string, an array of ints, an array of mixed numbers) answer the value and the BSON type mongod answers, in a test that runs against MongoDB and the InMemoryDriver'
   source:
   - morphium-core/src/main/java/de/caluga/morphium/aggregation/Expr.java
+  ticket: 'GitHub #584'
 - id: MOR-169
   title: 'JDQL: an integer literal beyond the range of a long is refused, also for a BigInteger field'
   type: defect
@@ -3295,6 +3310,7 @@ tasks:
   source:
   - morphium-core/src/main/java/de/caluga/morphium/driver/inmem/InMemoryDriver.java
   - morphium-core/src/test/java/de/caluga/test/mongo/suite/base/PullConditionParityTest.java
+  ticket: 'GitHub #584'
 - id: MOR-184
   title: 'Buffered writer: @Version is written as a plain field and store(T) sets no auto values'
   type: defect
@@ -3528,6 +3544,7 @@ tasks:
   source:
   - morphium-core/src/main/java/de/caluga/morphium/driver/inmem/IndexDefinition.java
   - morphium-core/src/main/java/de/caluga/morphium/driver/inmem/CollectionIndexStore.java
+  ticket: 'GitHub #584'
 - id: MOR-199
   title: 'InMemoryDriver collation: $expr beyond comparisons, collator options that are not applied, locales mongod knows and Java does not'
   type: implementation
@@ -3542,6 +3559,7 @@ tasks:
   source:
   - morphium-core/src/main/java/de/caluga/morphium/driver/inmem/QueryHelper.java
   - morphium-core/src/main/java/de/caluga/morphium/aggregation/Expr.java
+  ticket: 'GitHub #584'
 - id: MOR-200
   title: 'The query cache key does not contain the collation: two queries that differ only in their collation share a cache entry'
   type: defect
@@ -3572,6 +3590,7 @@ tasks:
   - 'The mapReduce command applies its limit'
   source:
   - morphium-core/src/main/java/de/caluga/morphium/driver/inmem/InMemoryDriver.java
+  ticket: 'GitHub #584'
 - id: MOR-202
   title: 'No read-your-writes on a MongoDB replica set with the defaults: WAIT_FOR_ALL_SLAVES acknowledges without j, the entity reads with read concern majority'
   type: defect
@@ -3700,7 +3719,7 @@ tasks:
   status: open
   priority: 3
   effort: M
-  description: 'Split off from MOR-160 after its spec review; read from the source, not run. store() of an entity with an ObjectId field, a List<ObjectId> or a Map<String, ObjectId> fails with IllegalArgumentException "Object is no entity: ObjectId". Reading a document written by another client throws in AnnotationAndReflectionHelper.convertType for a plain field and sets an @Id ObjectId to null with a log line ("cannot convert - ID IS SET TO NULL"), because the decoder and the InMemoryDriver always return a MorphiumId. The conversions in ObjectMapperImpl for an ObjectId id field are dead code, one of them casts a String to ObjectId. Queries with an ObjectId or MorphiumId value already match on both drivers. To decide first: a hex String is deliberately NOT converted for an ObjectId field (MOR-132, pinned by ConvertIdValueTest and by QueryExecutorIdStringTest in morphium-jakarta-data); supporting the field type must either keep that or change both pins. Also open: InMemoryDriver.dump() registers a type mapper for ObjectId on the mapper of the application and never removes it.'
+  description: 'Split off from MOR-160 after its spec review; read from the source, not run. store() of an entity with an ObjectId field, a List<ObjectId> or a Map<String, ObjectId> fails with IllegalArgumentException "Object is no entity: ObjectId". Reading a document written by another client throws in AnnotationAndReflectionHelper.convertType for a plain field and sets an @Id ObjectId to null with a log line ("cannot convert - ID IS SET TO NULL"), because the decoder and the InMemoryDriver always return a MorphiumId. The conversions in ObjectMapperImpl for an ObjectId id field are dead code, one of them casts a String to ObjectId. Queries with an ObjectId or MorphiumId value already match on both drivers. To decide first: a hex String is deliberately NOT converted for an ObjectId field (MOR-132, pinned by ConvertIdValueTest and by QueryExecutorIdStringTest in morphium-jakarta-data); supporting the field type must either keep that or change both pins. Also open: InMemoryDriver.dump() registers a type mapper for ObjectId on the mapper of the application and never removes it. Decided on 2026-12-27: a hex String is still not converted for an ObjectId field; the two pins stay.'
   acceptance:
   - 'The hex String question is decided and written down'
   - 'An entity with an ObjectId field, an @Id ObjectId, a List and a Map of ObjectId is stored as BSON ObjectId and read back as ObjectId on the InMemoryDriver and on MongoDB, or the type is documented as not supported and store() says so in its message'
