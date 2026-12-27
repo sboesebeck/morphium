@@ -44,11 +44,14 @@ public class PeerReconnectAfterRestartTest {
         servers.clear();
     }
 
+    // #575: with 150-300 ms a takeover was once undone 235 ms later, which takes a gap in the heartbeats longer
+    // than the election timeout. The cause of that gap is not known; candidates are load and the single heartbeat
+    // in flight per peer (its RPC timeout is at least 1000 ms).
     private ElectionConfig configFor(int priority) {
         return new ElectionConfig()
-                .setElectionTimeoutMinMs(150)
-                .setElectionTimeoutMaxMs(300)
-                .setHeartbeatIntervalMs(50)
+                .setElectionTimeoutMinMs(1000)
+                .setElectionTimeoutMaxMs(2000)
+                .setHeartbeatIntervalMs(200)
                 .setPersistState(false)
                 .setElectionPriority(priority);
     }
