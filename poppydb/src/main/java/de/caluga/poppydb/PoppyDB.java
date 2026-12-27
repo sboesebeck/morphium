@@ -70,6 +70,11 @@ public class PoppyDB {
     // Netty components
     private EventLoopGroup bossGroup;
     private EventLoopGroup workerGroup;
+    // #574: Netty does not hand out the threads of a group, so their factories record them
+    private EventLoopThreadFactory bossLoopThreads;
+    private EventLoopThreadFactory workerLoopThreads;
+    /** How long shutdown waits for both event loop groups together (#574). */
+    private static final long EVENT_LOOP_SHUTDOWN_LIMIT_MS = 10_000;
     private Channel serverChannel;
     private final ChannelGroup allChannels;
 
@@ -547,8 +552,10 @@ public class PoppyDB {
         // Default: 4x CPU cores for better load handling under high concurrency
         int defaultWorkers = Runtime.getRuntime().availableProcessors() * 4;
         int workerThreads = Integer.getInteger("morphiumserver.workerThreads", defaultWorkers);
-        bossGroup = new NioEventLoopGroup(bossThreads);
-        workerGroup = new NioEventLoopGroup(workerThreads);
+        bossLoopThreads = new EventLoopThreadFactory("poppydb-boss-" + port);
+        workerLoopThreads = new EventLoopThreadFactory("poppydb-worker-" + port);
+        bossGroup = new NioEventLoopGroup(bossThreads, bossLoopThreads);
+        workerGroup = new NioEventLoopGroup(workerThreads, workerLoopThreads);
 
         // Build SSL context if enabled
         io.netty.handler.ssl.SslContext nettySslContext = null;
@@ -729,6 +736,11 @@ public class PoppyDB {
 
     /**
      * Stop the server gracefully.
+     * <p>
+     * The waits for threads and channels have a limit (#574), so a hanging event loop does not hang this method.
+     * Without a limit are the monitors taken on the way ({@code stopReplicationRetryScheduler()},
+     * {@code stopReplication()}, {@code ElectionNetworkClient.stop()}) and the writing of the final dump, which has
+     * to finish.
      */
     public void shutdown() {
         if (!running || !shutdownStarted.compareAndSet(false, true)) {
@@ -833,18 +845,68 @@ public class PoppyDB {
             serverChannel.close().awaitUninterruptibly(5, TimeUnit.SECONDS);
         }
 
-        // Shutdown event loops
-        if (workerGroup != null) {
-            workerGroup.shutdownGracefully(0, 5, TimeUnit.SECONDS).awaitUninterruptibly();
-        }
-        if (bossGroup != null) {
-            bossGroup.shutdownGracefully(0, 5, TimeUnit.SECONDS).awaitUninterruptibly();
-        }
+        stopEventLoops();
 
         // Shutdown the driver (force shutdown since it's in server mode)
         driver.forceShutdown();
 
         log.info("PoppyDB shutdown complete");
+    }
+
+    private void stopEventLoops() {
+        // Start both before waiting for either: the limit is for the two together
+        var workerDone = workerGroup == null ? null : workerGroup.shutdownGracefully(0, 5, TimeUnit.SECONDS);
+        var bossDone = bossGroup == null ? null : bossGroup.shutdownGracefully(0, 5, TimeUnit.SECONDS);
+        long deadline = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(EVENT_LOOP_SHUTDOWN_LIMIT_MS);
+        awaitEventLoops("worker", workerDone, workerLoopThreads, deadline);
+        awaitEventLoops("boss", bossDone, bossLoopThreads, deadline);
+    }
+
+    private void awaitEventLoops(String group, io.netty.util.concurrent.Future<?> terminated,
+            EventLoopThreadFactory factory, long deadline) {
+        if (terminated == null) {
+            return;
+        }
+
+        if (!terminated.awaitUninterruptibly(Math.max(0, deadline - System.nanoTime()), TimeUnit.NANOSECONDS)) {
+            StringBuilder stacks = new StringBuilder();
+
+            for (Thread thread : factory.threads) {
+                if (thread.isAlive()) {
+                    stacks.append("\n\"").append(thread.getName()).append("\" ").append(thread.getState());
+
+                    for (StackTraceElement frame : thread.getStackTrace()) {
+                        stacks.append("\n\tat ").append(frame);
+                    }
+                }
+            }
+
+            log.warn("The {} event loop group did not terminate within {}ms - shutdown goes on. Writes still in "
+                    + "flight in these threads may be acknowledged and lost. Threads still alive:{}",
+                    group, EVENT_LOOP_SHUTDOWN_LIMIT_MS, stacks);
+        }
+
+        factory.threads.clear();
+    }
+
+    /**
+     * Netty's default threads, but daemons, so that a hanging event loop cannot keep the JVM alive after
+     * {@link #shutdown()} (#574), and recorded, for the stack traces in that case. The process stays up without
+     * them: the CLI has its main loop, an embedding application the threads of the driver.
+     */
+    private static final class EventLoopThreadFactory extends io.netty.util.concurrent.DefaultThreadFactory {
+        private final java.util.Queue<Thread> threads = new java.util.concurrent.ConcurrentLinkedQueue<>();
+
+        EventLoopThreadFactory(String poolName) {
+            super(poolName, true, Thread.MAX_PRIORITY);
+        }
+
+        @Override
+        protected Thread newThread(Runnable r, String name) {
+            Thread thread = super.newThread(r, name);
+            threads.add(thread);
+            return thread;
+        }
     }
 
     /**
@@ -1668,11 +1730,15 @@ public class PoppyDB {
      */
     private synchronized java.util.concurrent.ScheduledExecutorService replicationRetryScheduler() {
         if (replicationRetryScheduler == null) {
-            replicationRetryScheduler = java.util.concurrent.Executors.newSingleThreadScheduledExecutor(r -> {
+            var executor = new java.util.concurrent.ScheduledThreadPoolExecutor(1, r -> {
                 Thread t = new Thread(r, "PoppyDB-ReplicationRetry-" + host + ":" + port);
                 t.setDaemon(true);
                 return t;
             });
+            // #574: shutdown() drops a delayed task (liveness probe, backed-off retry) instead of running into
+            // its own wait limit for it; a task that is running finishes
+            executor.setExecuteExistingDelayedTasksAfterShutdownPolicy(false);
+            replicationRetryScheduler = executor;
         }
 
         return replicationRetryScheduler;
