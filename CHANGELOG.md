@@ -165,6 +165,19 @@ See item 14 of the [migration guide](docs/howtos/migration-v6-to-v7.md).
 
 ### Changed
 
+#### InMemoryDriver / PoppyDB: `$set` and `$setOnInsert` store a document as it is, like on mongod (breaking)
+- **Breaking:** a document given as a value was evaluated as an aggregation expression. It is now stored literally: `{$set: {counter: {$add: 1}}}` stores `{$add: 1}`, and a `"$field"` string inside it stays a string. Code that used `$set` to compute a value from the document has to use the update operators (`$inc`, `$mul`, `$min`, `$max`, `$rename`) or read the document and write the result.
+
+#### InMemoryDriver / PoppyDB: an aggregation does not answer with documents deeper than 200 (breaking)
+- **Breaking:** an aggregation result with an element deeper than 200 is refused with code 15, like on mongod.
+
+#### InMemoryDriver / PoppyDB: a dotted path may have at most 255 dots (breaking)
+- **Breaking:** update keys (both sides of `$rename`), index keys, filters, the upsert seed, `arrayFilters`, sort, projection and field paths in pipelines with more than 255 dots are refused before the path is split. Code 10396001 for update and index keys, 5729100 for filters, 15 for the rest. This is one limit everywhere, it is not the same as mongod's limit in every place. `distinct` keys are not limited.
+
+#### InMemoryDriver / PoppyDB: stored documents are limited to 180 levels of nesting, like on mongod (breaking)
+- **Breaking:** no element of a stored document may be deeper than 180, a top level field has depth 1. Every write is checked: insert, update, upsert, replacement, findAndModify, bulkWrite, store, `$out` and `$merge`. The refusal is code 15, reported per command as mongod 9.0.4 does it (`writeErrors`, for findAndModify, `$out` and `$merge` a command error), and nothing of the refused document is written.
+- A document that is already deeper (written by an older version) can still be read and changed, as long as a change does not make it deeper, so it can be repaired with `$unset`. Replication and the initial sync of PoppyDB are not limited, a restore of a dump neither.
+
 #### PoppyDB: server-side JavaScript is off by default (#550, breaking)
 A PoppyDB server no longer runs `$where`, `mapReduce` and `$function` of its clients unless it is started with `--server-side-javascript true` (config key `server-side-javascript`, `PoppyDB.setServerSideJavascriptEnabled(true)`), on every node of a replica set. While it is off, `$where` fails with code 6108304 and `mapReduce`/`$function` with code 31264, like a mongod with `--noscripting`. The reason: a script runs on the event loop that serves other clients, and its memory cannot be limited. The embedded InMemoryDriver keeps JavaScript on.
 
@@ -384,6 +397,24 @@ The switch that restored the silent behaviour of rejected writes was introduced 
 The mapper wrote every `BigDecimal` as a `double`, so precision was gone at write time: `12.34` came back as `12.339999999999999857891452847979962825775146484375` (of 200 random two-decimal values, 191 changed). A precision loss nobody asked for is a defect, not the contract of 7.0 (MOR-140). With `ObjectMappingSettings.useBsonDecimal128(true)` the mapper now writes the exact BSON decimal128 that the raw encoder already supported; the default is `false` in 7.x so existing installations keep the write form they store today, and it flips to `true` in the next major (the switch then becomes the escape hatch). The read path accepts both whatever the flag says: a `BigDecimal` and a decoded `Decimal128` come back unchanged (NaN/Infinity has no `BigDecimal` counterpart and fails the field read with a named reason), and the doubles already on disk keep reading. Values decimal128 cannot hold (huge exponent, more than 34 digits) fall back to the double with a warning instead of failing the write. `BigDecimalRoundtripTest` pins the behaviour: the exact roundtrip, scale-insensitive equality (2.0 and 2.00 are the same number), a mixed collection of old double rows and new decimal128 rows, the out-of-range fallback and the NaN/Infinity read failure.
 
 ### Fixed
+
+#### InMemoryDriver / PoppyDB: one too deeply nested dump file ended the restore of a directory
+A `StackOverflowError` while a dump file was read was not caught, so the following files were not restored. The database is now reported as failed like for any other error, and the others are restored.
+
+#### PoppyDB: a too deeply nested document was answered with silence or an error without code
+A reply that the encoder could not write, for a document stored by an older version, was dropped and the client waited until its timeout. It is now answered with code 15 and one log line, the same for a command that overflows the stack while it reads such a document.
+
+#### InMemoryDriver / PoppyDB: a very long dotted path could exhaust the heap
+The work on a dotted path grows with the square of its length: a path of some 20000 segments, a message of 40 KB, ended in an `OutOfMemoryError` with `-Xmx1g`. Such a path is now refused.
+
+#### InMemoryDriver / PoppyDB: a refused `$out` emptied its target
+`$out` removed the content of the target before it wrote the result, so a result document that was refused (too large, code 10334, or too deeply nested, code 15) left the target empty. All result documents are now checked first, and a refused `$out` keeps the old content.
+
+#### InMemoryDriver / PoppyDB: a small message could create a document that made its collection unreadable
+A dotted path (`$set: {"a.a.a...": 1}`), `$rename` below a long path or an aggregation pipeline could create a document of thousands of levels from a message of a few KB. It was stored, and everything that walked it later overflowed the stack: a later `find` on the collection got no answer. Writes are now checked for the nesting depth.
+
+#### PoppyDB: a deeply nested message left the client without an answer and wrote a stack trace to the log, before the login
+A message with some thousand nested documents or arrays overflowed the stack of the BSON decoder. The client got no answer, and each such message wrote about 80 KB of stack trace to the log. No login was needed, so any client that could reach the port could fill the disk. The decoder can be given a nesting limit now: PoppyDB accepts 200 levels in a request, like mongod, and answers more with code 15 (`Overflow`) on a connection that stays usable; a too deep OP_QUERY closes the connection. The limit is for requests only: clients and replication read deeper documents as before. Two related cases are fixed as well: the error answer to an unparsable message (code 22) was never sent, and an unparsable OP_QUERY left the client waiting (the connection is now closed). A message compressed twice closes the connection now: the second unpacking had no size limit. Every refused message is logged in one line. Tests: `BsonDecoderNestingTest`, `BsonNestingWireE2ETest`, `StackOverflowBackstopTest`.
 
 #### PoppyDB: a follower's peer connections no longer log a daily "Connection error" (#502)
 A node that had been leader or candidate once kept one connection per peer for the rest of its life. The server closes idle sockets after its idle timeout, and the driver's own heartbeat, set to one day because it could not be switched off, probed the dead socket once a day and logged an ERROR with a stack trace. `SingleMongoConnectDriver` now has `setHeartbeatEnabled(false)` (default: on; `PooledDriver` is unchanged): no heartbeat is scheduled, and `getConnection()` redials a connection known to be dead itself and throws if that fails. The election client uses the switch and closes peer drivers that were not used for 60 s; they are dialed again on demand. A request that is in flight when `stop()` or that cleanup closes its driver may revive the driver for the duration of the request; it closes it again when it ends. A `close()` that arrives while a `SingleMongoConnectDriver` is connecting now wins: the connect fails and leaves no socket open. A driver `connect()` that fails because of a heartbeat frequency of 0 or less no longer leaves its socket open. No wire change, so a replica set can be upgraded node by node. Tests: `SingleMongoConnectDriverDeadStateTest`, `ElectionNetworkClientIdleEvictionTest`, `ElectionNetworkClientReconnectTest`.

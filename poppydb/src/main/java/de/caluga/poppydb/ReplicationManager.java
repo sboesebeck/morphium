@@ -1048,7 +1048,8 @@ public class ReplicationManager {
     void applyEventsInOrder(List<Map<String, Object>> batch) {
         // Replication applies must never be rejected by the memory watermark: the primary is
         // the gate, and a secondary refusing what the primary accepted would silently diverge.
-        try (var ignored = localDriver.bypassMemoryGuard()) {
+        // The nesting limit of stored documents is the primary's decision as well.
+        try (var ignored = localDriver.bypassMemoryGuard(); var nesting = localDriver.bypassNestingLimit()) {
             applyEventsInOrderGuarded(batch);
         }
     }
@@ -2601,7 +2602,7 @@ public class ReplicationManager {
     private void performInitialSync() throws Exception {
         // Same as applyEventsInOrder: the snapshot copy must not be refused by the local
         // memory watermark, or a secondary could never sync a near-watermark primary.
-        try (var ignored = localDriver.bypassMemoryGuard()) {
+        try (var ignored = localDriver.bypassMemoryGuard(); var nesting = localDriver.bypassNestingLimit()) {
             performInitialSyncGuarded();
         }
     }

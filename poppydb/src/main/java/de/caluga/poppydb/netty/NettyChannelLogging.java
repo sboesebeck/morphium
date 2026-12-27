@@ -24,6 +24,9 @@ final class NettyChannelLogging {
     static void logChannelException(Logger log, String where, ChannelHandlerContext ctx, Throwable cause) {
         if (cause instanceof java.io.IOException) {
             log.debug("{}: client I/O ended on {}: {}", where, ctx.channel().remoteAddress(), cause.getMessage());
+        } else if (cause instanceof StackOverflowError) {
+            // the trace of a stack overflow is tens of kilobytes, and a client can provoke it
+            log.error("{} error on {}: StackOverflowError", where, ctx.channel().remoteAddress());
         } else {
             log.error("{} error on {}: {}", where, ctx.channel().remoteAddress(), cause.getMessage(), cause);
         }

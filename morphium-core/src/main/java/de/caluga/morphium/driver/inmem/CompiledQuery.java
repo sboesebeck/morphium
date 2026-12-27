@@ -47,6 +47,8 @@ public final class CompiledQuery {
     }
 
     public static CompiledQuery compile(Map<String, Object> query, Map<String, Object> collation) {
+        // before any path is split
+        PathLimit.checkFilter(query);
         Ctx ctx = new Ctx(collation);
         Node node = (query == null || query.isEmpty()) ? TrueNode.INSTANCE : compileQueryNode(query, ctx);
         return new CompiledQuery(node);

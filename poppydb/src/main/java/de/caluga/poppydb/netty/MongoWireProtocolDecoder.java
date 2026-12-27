@@ -6,6 +6,8 @@ import io.netty.handler.codec.ByteToMessageDecoder;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
+import de.caluga.morphium.driver.bson.BsonNestingException;
+import de.caluga.morphium.driver.wireprotocol.OpMsg;
 import de.caluga.morphium.driver.wireprotocol.WireProtocolMessage;
 import de.caluga.morphium.driver.wireprotocol.WireProtocolMessage.OpCode;
 
@@ -27,6 +29,8 @@ public class MongoWireProtocolDecoder extends ByteToMessageDecoder {
     private static final Logger log = LoggerFactory.getLogger(MongoWireProtocolDecoder.class);
     private static final int HEADER_SIZE = 16;
     private static final int MAX_MESSAGE_SIZE = 48 * 1024 * 1024; // 48MB max message
+    // nesting limit for messages the server receives, the same as mongod
+    static final int MAX_BSON_DEPTH = 200;
     private boolean aborted;
 
     @Override
@@ -117,6 +121,7 @@ public class MongoWireProtocolDecoder extends ByteToMessageDecoder {
             message.setSize(messageSize);
             message.setMessageId(requestId);
             message.setResponseTo(responseTo);
+            message.setMaxBsonDepth(MAX_BSON_DEPTH);
             if (message instanceof de.caluga.morphium.driver.wireprotocol.OpCompressed compressed) {
                 // unpacked before the login check, so the limit has to hold for the unpacked size too
                 compressed.setMaxUncompressedSize(MAX_MESSAGE_SIZE);
@@ -136,23 +141,54 @@ public class MongoWireProtocolDecoder extends ByteToMessageDecoder {
             // bytes still buffered behind the corrupt message belong to the same untrusted
             // stream - do not decode them (the close is not immediate enough to stop the loop)
             abandon(ctx, in);
+        } catch (BsonNestingException | StackOverflowError e) {
+            refuse(ctx, in, code, requestId, payload, payloadOffset, payloadSize, tooDeepError());
         } catch (Exception e) {
-            log.error("Failed to parse {} message (requestId={}, size={}): {} — rejecting",
-                    code.name(), requestId, messageSize, e.getMessage());
-            // Bytes already consumed, stream stays in sync — don't close the connection.
-            // But DO answer: silently skipping leaves the client waiting for a reply that
-            // never comes (observed as mongosh/mongorestore hanging forever on a document
-            // the BSON decoder could not parse).
-            if (code == WireProtocolMessage.OpCode.OP_MSG) {
-                de.caluga.morphium.driver.wireprotocol.OpMsg err = new de.caluga.morphium.driver.wireprotocol.OpMsg();
-                err.setMessageId(requestId + 1_000_000);
-                err.setResponseTo(requestId);
-                err.setFirstDoc(de.caluga.morphium.driver.Doc.of(
-                        "ok", 0.0, "errmsg", "message could not be parsed: " + e.getMessage(),
-                        "code", 22, "codeName", "InvalidBSON"));
-                ctx.writeAndFlush(err);
+            if (code == OpCode.OP_COMPRESSED) {
+                // nothing was parsed yet: the message is about the compression and says what is wrong
+                log.error("Failed to decompress message (requestId={}, size={}): {} - rejecting",
+                        requestId, messageSize, e.getMessage());
+            } else {
+                // no exception message in the log: it may quote the content, over several lines
+                refuse(ctx, in, code, requestId, payload, payloadOffset, payloadSize, unparsableError(e));
             }
         }
+    }
+
+    /**
+     * A message that was not parsed. Its bytes are consumed, so the stream stays in sync, but the client must not be left
+     * waiting: OP_MSG is answered, OP_QUERY closes the connection (as mongod does for a too deep one).
+     */
+    private void refuse(ChannelHandlerContext ctx, ByteBuf in, OpCode code, int requestId, byte[] payload, int offset,
+                        int size, java.util.Map<String, Object> error) {
+        log.warn("Refused {} message (requestId={}, size={}): {}", code.name(), requestId, size + HEADER_SIZE,
+                 error.get("codeName"));
+
+        if (code == OpCode.OP_QUERY) {
+            abandon(ctx, in);
+        } else if (code == OpCode.OP_MSG && !moreToCome(payload, offset, size)) {
+            OpMsg err = new OpMsg();
+            err.setMessageId(requestId + 1_000_000);
+            err.setResponseTo(requestId);
+            err.setFirstDoc(error);
+            // through the channel, as above: a write from this context would not pass the encoder
+            ctx.channel().writeAndFlush(err);
+        }
+    }
+
+    /** Whether the client of this OP_MSG payload expects no answer. Reads the flags, the rest need not be parsable. */
+    static boolean moreToCome(byte[] payload, int offset, int size) {
+        return size >= 4 && (WireProtocolMessage.readInt(payload, offset) & OpMsg.MORE_TO_COME) != 0;
+    }
+
+    static java.util.Map<String, Object> tooDeepError() {
+        return de.caluga.morphium.driver.Doc.of("ok", 0.0, "errmsg", new BsonNestingException(MAX_BSON_DEPTH).getMessage(),
+                                                "code", 15, "codeName", "Overflow");
+    }
+
+    static java.util.Map<String, Object> unparsableError(Exception e) {
+        return de.caluga.morphium.driver.Doc.of("ok", 0.0, "errmsg", "message could not be parsed: " + e.getMessage(),
+                                                "code", 22, "codeName", "InvalidBSON");
     }
 
     /**
