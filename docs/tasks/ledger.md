@@ -20,6 +20,7 @@ Status: open 75, blocked 2, done 141
 | MOR-175 | open | 2 | clarification | Decide the remaining UNREVIEWED rows of the version differential: created >= 2, and the pushed Instant that eq does not find | S |  |  |
 | MOR-182 | open | 2 | defect | AggregationCountTest is flaky on the MongoDB replica set: the aggregation sees 489 of 1000 documents right after the insert returned | M |  |  |
 | MOR-212 | open | 2 | defect | PoppyDB election: after a priority takeover the lower-priority node wins the next term 235 ms later | M | GitHub #575 |  |
+| MOR-213 | open | 2 | defect | PoppyDB tests pick a free port by closing a ServerSocket and binding later: "Address already in use" under load | M |  |  |
 | MOR-217 | open | 2 | defect | PoppyDB does not exit on SIGTERM: shutdown() waits forever for the worker event loop group | M | GitHub #574 |  |
 | MOR-219 | open | 2 | implementation | Server-side JavaScript: run scripts on worker threads with a large stack and give up on a wedged evaluation | L | GitHub #550 |  |
 | MOR-015 | blocked | 3 | implementation | Option D: opt-in INHERIT mode for @Embedded translateCamelCase | L |  | MOR-001, MOR-014 |
@@ -80,7 +81,6 @@ Status: open 75, blocked 2, done 141
 | MOR-209 | open | 3 | defect | ObjectMapperImpl: getElementClass/getKeyClass return the reflection class for a wildcard type | M |  |  |
 | MOR-210 | open | 3 | defect | An entity field of the type org.bson.types.ObjectId cannot be stored or read | M | GitHub #581 |  |
 | MOR-211 | open | 3 | clarification | Write concern gaps left open by MOR-202: transactions, WAIT_FOR_SLAVE, an arbiter in the seed list, mongod on the in-memory storage engine | M |  |  |
-| MOR-213 | open | 3 | defect | PoppyDB tests pick a free port by closing a ServerSocket and binding later: "Address already in use" under load | M |  |  |
 | MOR-214 | open | 3 | defect | Dump files of databases whose names differ only by case or Unicode normalization overwrite each other | M |  |  |
 | MOR-215 | open | 3 | defect | Wire compression: hello advertises snappy and zlib whatever is configured, and the driver compresses without looking at what the server accepted | M |  |  |
 | MOR-216 | open | 3 | defect | SingleMongoConnectDriver and ElectionNetworkClient: two lifecycle gaps left by GitHub #502 | S |  |  |
@@ -3631,16 +3631,16 @@ Ticket: GitHub #575
 
 ### MOR-213 PoppyDB tests pick a free port by closing a ServerSocket and binding later: "Address already in use" under load
 
-Status **open**, priority 3, type defect, effort M
+Status **open**, priority 2, type defect, effort M
 
-Seen in the full run on f472198b3 (2026-12-25): UsersFileBootstrapTest.usersAndMetaDocReplicateAndOnlyPrimaryApplies failed with java.net.BindException: Address already in use, green in three repeats afterwards. The helper freePort() opens a ServerSocket on port 0, closes it and returns the number; the server binds it later (in this test after another node was started in between). The five test phases and the PoppyDB module tests run in parallel on one machine, so another process can take the port in the gap. The same helper exists in many test classes of the poppydb module (grep freePort). First failure of this kind in 13 full runs.
+Seen in the full run on f472198b3 (2026-12-25): UsersFileBootstrapTest.usersAndMetaDocReplicateAndOnlyPrimaryApplies failed with java.net.BindException: Address already in use, green in three repeats afterwards. The helper freePort() opens a ServerSocket on port 0, closes it and returns the number; the server binds it later (in this test after another node was started in between). The five test phases and the PoppyDB module tests run in parallel on one machine, so another process can take the port in the gap. The same helper exists in many test classes of the poppydb module (grep freePort). First failure of this kind in 13 full runs. Second failure in the full run on c524be001 (2026-12-27): UserReplicationTest.rootUserIsCreatedByPrimaryAndReplicated, first node, same exception; the whole module stage repeated on the same commit was green (1042 tests). The helper is copied into 71 test classes (freePort in 32, nextPort in 39).
 
 Acceptance:
 
 - The PoppyDB tests get their ports in a way that cannot collide (bind port 0 in the server and read the port back, or a retry on BindException in one shared helper)
 - One shared helper instead of a copy per test class
 
-Source: poppydb/src/test/java/de/caluga/poppydb/UsersFileBootstrapTest.java
+Source: poppydb/src/test/java/de/caluga/poppydb/UsersFileBootstrapTest.java, poppydb/src/test/java/de/caluga/poppydb/UserReplicationTest.java
 
 ### MOR-214 Dump files of databases whose names differ only by case or Unicode normalization overwrite each other
 

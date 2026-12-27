@@ -3739,14 +3739,15 @@ tasks:
   title: 'PoppyDB tests pick a free port by closing a ServerSocket and binding later: "Address already in use" under load'
   type: defect
   status: open
-  priority: 3
+  priority: 2
   effort: M
-  description: 'Seen in the full run on f472198b3 (2026-12-25): UsersFileBootstrapTest.usersAndMetaDocReplicateAndOnlyPrimaryApplies failed with java.net.BindException: Address already in use, green in three repeats afterwards. The helper freePort() opens a ServerSocket on port 0, closes it and returns the number; the server binds it later (in this test after another node was started in between). The five test phases and the PoppyDB module tests run in parallel on one machine, so another process can take the port in the gap. The same helper exists in many test classes of the poppydb module (grep freePort). First failure of this kind in 13 full runs.'
+  description: 'Seen in the full run on f472198b3 (2026-12-25): UsersFileBootstrapTest.usersAndMetaDocReplicateAndOnlyPrimaryApplies failed with java.net.BindException: Address already in use, green in three repeats afterwards. The helper freePort() opens a ServerSocket on port 0, closes it and returns the number; the server binds it later (in this test after another node was started in between). The five test phases and the PoppyDB module tests run in parallel on one machine, so another process can take the port in the gap. The same helper exists in many test classes of the poppydb module (grep freePort). First failure of this kind in 13 full runs. Second failure in the full run on c524be001 (2026-12-27): UserReplicationTest.rootUserIsCreatedByPrimaryAndReplicated, first node, same exception; the whole module stage repeated on the same commit was green (1042 tests). The helper is copied into 71 test classes (freePort in 32, nextPort in 39).'
   acceptance:
   - 'The PoppyDB tests get their ports in a way that cannot collide (bind port 0 in the server and read the port back, or a retry on BindException in one shared helper)'
   - 'One shared helper instead of a copy per test class'
   source:
   - poppydb/src/test/java/de/caluga/poppydb/UsersFileBootstrapTest.java
+  - poppydb/src/test/java/de/caluga/poppydb/UserReplicationTest.java
 - id: MOR-214
   title: 'Dump files of databases whose names differ only by case or Unicode normalization overwrite each other'
   type: defect
