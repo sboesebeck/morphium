@@ -317,7 +317,9 @@ public class MongoCommandHandler extends ChannelInboundHandlerAdapter {
         } catch (Exception e) {
             // A failure the engine raised with a code of mongod (a filter mongod refuses: 2, 9, 51091, 51108, ...) is an
             // answer to the client, not a defect of the server: it is logged without the stack trace and answered with the code.
-            if (deepestMongoCode(e) != null) {
+            if (MongoWireProtocolEncoder.causedByStackOverflow(e)) {
+                log.warn("Refused {} (requestId={}): StackOverflowError", wireMsg.getClass().getSimpleName(), wireMsg.getMessageId());
+            } else if (deepestMongoCode(e) != null) {
                 log.debug("Command refused: {}", e.getMessage());
             } else {
                 log.error("Error processing message: {}", e.getMessage(), e);
@@ -2394,6 +2396,13 @@ public class MongoCommandHandler extends ChannelInboundHandlerAdapter {
             sendResponse(ctx, requestId, answer);
 
         } catch (Exception e) {
+            // the driver wraps a StackOverflowError of a command that reads a too deeply nested document
+            if (MongoWireProtocolEncoder.causedByStackOverflow(e)) {
+                log.warn("Refused {} (requestId={}): StackOverflowError", cmd, requestId);
+                sendResponse(ctx, requestId, MongoWireProtocolEncoder.documentTooDeepError());
+                return;
+            }
+
             // Handle duplicate key errors
             String duplicateKeyMsg = findDuplicateKeyError(e);
             if (duplicateKeyMsg != null) {
@@ -2413,6 +2422,10 @@ public class MongoCommandHandler extends ChannelInboundHandlerAdapter {
             Object mongoCode = deepestMongoCode(e);
             if (mongoCode != null) {
                 response.put("code", mongoCode);
+
+                if (Integer.valueOf(15).equals(mongoCode)) {
+                    response.put("codeName", "Overflow");
+                }
             }
             sendResponse(ctx, requestId, response);
         }
@@ -2444,6 +2457,10 @@ public class MongoCommandHandler extends ChannelInboundHandlerAdapter {
      * message of the failure behind {@code uncodedPrefix} and carries no {@code code}. Package-private for a direct unit test.
      */
     static Map<String, Object> errorAnswer(Throwable e, String uncodedPrefix) {
+        if (MongoWireProtocolEncoder.causedByStackOverflow(e)) {
+            return MongoWireProtocolEncoder.documentTooDeepError();
+        }
+
         MorphiumDriverException coded = null;
 
         for (Throwable current = e; current != null; current = current.getCause()) {

@@ -1881,7 +1881,7 @@ public class InMemoryDriver implements MorphiumDriver, MongoConnection {
                     log.warn("Ignoring duplicate dump file '{}' for database '{}': restoring from '{}' instead",
                             before.getName(), contentDb, dumpFile.getName());
                 }
-            } catch (Exception e) {
+            } catch (Exception | StackOverflowError e) {
                 failed.add(dumpFile.getName());
                 log.error("Failed to restore dump file {} - skipping it and continuing with the remaining dumps",
                         dumpFile.getAbsolutePath(), e);
@@ -1914,7 +1914,7 @@ public class InMemoryDriver implements MorphiumDriver, MongoConnection {
                         log.warn("Ignoring duplicate dump file '{}' for database '{}': restoring from '{}' instead",
                                 before.getName(), contentDb, dumpFile.getName());
                     }
-                } catch (Exception e) {
+                } catch (Exception | StackOverflowError e) {
                     failed.add(dumpFile.getName());
                     log.error("Failed to restore dump file {} - skipping it and continuing with the remaining dumps",
                             dumpFile.getAbsolutePath(), e);
@@ -2321,6 +2321,8 @@ public class InMemoryDriver implements MorphiumDriver, MongoConnection {
                 throw namespaceException(refusal);
             }
         }
+        PathLimit.checkExpression(settings.getPipeline(), PathLimit.OTHER);
+
         if (settings.getCb() == null) {
             if (registrationLatch != null) {
                 registrationLatch.countDown();
@@ -2983,6 +2985,7 @@ public class InMemoryDriver implements MorphiumDriver, MongoConnection {
     private volatile int memoryWarnPercent = 75;
     private volatile int memoryRejectPercent = 90;
     private final AtomicBoolean memoryWarnActive = new AtomicBoolean(false);
+    private final ThreadLocal<Boolean> nestingLimitBypass = ThreadLocal.withInitial(() -> Boolean.FALSE);
     private static final ThreadLocal<Boolean> memoryGuardBypass = ThreadLocal.withInitial(() -> Boolean.FALSE);
     // See suppressChangeStreamEvents(): thread-local because the replication initial sync runs on
     // its own dedicated thread, and only THAT thread's writes must go unobserved.
@@ -3066,6 +3069,34 @@ public class InMemoryDriver implements MorphiumDriver, MongoConnection {
         @Override
         public void close() {
             memoryGuardBypass.set(Boolean.FALSE);
+        }
+    }
+
+    /** Deepest element a stored document may have, a top level field has depth 1. The limit of mongod. */
+    public static final int MAX_STORED_NESTING_DEPTH = 180;
+
+    private static final int MAX_AGGREGATION_RESULT_DEPTH = 200;
+
+    /**
+     * try-with-resources scope for replication applies on this thread: the primary is the gate, data it has already accepted is stored here whatever its
+     * nesting depth is.
+     */
+    public NestingLimitBypassScope bypassNestingLimit() {
+        boolean previous = nestingLimitBypass.get();
+        nestingLimitBypass.set(Boolean.TRUE);
+        return new NestingLimitBypassScope(previous);
+    }
+
+    public final class NestingLimitBypassScope implements AutoCloseable {
+        private final boolean previous;
+
+        private NestingLimitBypassScope(boolean previous) {
+            this.previous = previous;
+        }
+
+        @Override
+        public void close() {
+            nestingLimitBypass.set(previous);
         }
     }
 
@@ -5430,8 +5461,9 @@ public class InMemoryDriver implements MorphiumDriver, MongoConnection {
                              (Map<String, Object>) updateObj, multi, upsert, collation, cmd.getWriteConcern(),
                              arrayFilters);
             } catch (MorphiumDriverException e) {
-                if (e.getMongoCode() instanceof Number n && n.intValue() == 139) {
-                    res = Doc.of("n", 0, "nModified", 0, "writeErrors", List.of(Doc.of("code", 139, "errmsg", e.getMessage())));
+                if (e.getMongoCode() instanceof Number n && (n.intValue() == 139 || PathLimit.isPathError(n))) {
+                    // mongod reports these per statement, also for an ordered update
+                    res = Doc.of("n", 0, "nModified", 0, "writeErrors", List.of(Doc.of("code", n, "errmsg", e.getMessage())));
                 } else {
                     if (cmd.getOrdered() == null || cmd.getOrdered() || e.getMongoCode() == null) {
                         throw e;
@@ -5508,6 +5540,7 @@ public class InMemoryDriver implements MorphiumDriver, MongoConnection {
         int ret = commandNumber.incrementAndGet();
         if (cmd.getPipeline() != null) {
             QueryHelper.rejectWhereInContext(cmd.getPipeline());
+            PathLimit.checkExpression(cmd.getPipeline(), PathLimit.OTHER);
         }
 
         // For server use: register subscription synchronously, run watch loop asynchronously
@@ -6203,6 +6236,8 @@ public class InMemoryDriver implements MorphiumDriver, MongoConnection {
         // cmd.getClass().getSimpleName() + ")");
         int ret = commandNumber.incrementAndGet();
         requireEncodableCommand(cmd.getQuery(), cmd.getUpdate(), cmd.getSort(), cmd.getArrayFilters());
+        // the projection is applied after the write, so it is checked before
+        PathLimit.checkExpression(cmd.getFields(), PathLimit.OTHER);
 
         try (JsCommandScope __jsScope = JsCommandScope.open(cmd.getMaxTimeMS() == null ? 0 : cmd.getMaxTimeMS(), serverSideJavascriptEnabled, javascriptTimeoutMs, serverSideJavascriptMaxEmitBytes)) {
         if (cmd.isRemove()) {
@@ -6464,8 +6499,8 @@ public class InMemoryDriver implements MorphiumDriver, MongoConnection {
                     break;
                 }
             } catch (MorphiumDriverException e) {
-                if (e.getMongoCode() instanceof Number n && n.intValue() == 139) {
-                    writeErrors.add(Doc.of("index", index, "code", 139, "errmsg", String.valueOf(e.getMessage())));
+                if (e.getMongoCode() instanceof Number n && (n.intValue() == 139 || PathLimit.isPathError(n))) {
+                    writeErrors.add(Doc.of("index", index, "code", n, "errmsg", String.valueOf(e.getMessage())));
                     if (cmd.isOrdered() == null || cmd.isOrdered()) {
                         break;
                     }
@@ -6606,11 +6641,26 @@ public class InMemoryDriver implements MorphiumDriver, MongoConnection {
         return ret;
     }
 
+    private static void checkIndexPaths(Map<String, Object> key, Map<String, Object> options) {
+        for (String field : key.keySet()) {
+            PathLimit.check(field, PathLimit.KEY);
+        }
+
+        if (options != null && options.get("partialFilterExpression") instanceof Map<?, ?> filter) {
+            PathLimit.checkFilter(filter);
+        }
+    }
+
     @SuppressWarnings("unchecked")
     private int runCommand(CreateIndexesCommand cmd) throws MorphiumDriverException {
         // log.info(cmd.getCommandName() + " - incoming (" +
         // cmd.getClass().getSimpleName() + ")");
         int ret = commandNumber.incrementAndGet();
+
+        // all of them before the first is created
+        for (var idx : cmd.getIndexes()) {
+            checkIndexPaths((Map<String, Object>) idx.get("key"), idx);
+        }
 
         for (var idx : cmd.getIndexes()) {
             IndexDescription descr = IndexDescription.fromMap(idx);
@@ -6938,6 +6988,17 @@ public class InMemoryDriver implements MorphiumDriver, MongoConnection {
         return ret;
     }
 
+    /** like mongod, an aggregation does not answer with documents deeper than 200 */
+    private static void requireReplyableResults(List<Map<String, Object>> results, String namespace) throws MorphiumDriverException {
+        for (Map<String, Object> result : results) {
+            if (DocumentNesting.deeperThan(result, MAX_AGGREGATION_RESULT_DEPTH)) {
+                throw nestingError("Executor error during aggregate command on namespace: " + namespace
+                        + " :: caused by :: cannot convert document to BSON because it exceeds the limit of " + MAX_AGGREGATION_RESULT_DEPTH
+                        + " levels of nesting");
+            }
+        }
+    }
+
     private int runCommand(AggregateMongoCommand cmd) {
         int ret = commandNumber.incrementAndGet();
         try (JsCommandScope __jsScope = JsCommandScope.open(cmd.getMaxTimeMS() == null ? 0 : cmd.getMaxTimeMS(), serverSideJavascriptEnabled, javascriptTimeoutMs, serverSideJavascriptMaxEmitBytes)) {
@@ -6964,6 +7025,8 @@ public class InMemoryDriver implements MorphiumDriver, MongoConnection {
 
             long __slowQueryStartNanos = System.nanoTime();
             List<Map<String, Object>> allResults = agg.aggregateMap();
+            // before the size of the reply is measured, which recurses over the results
+            requireReplyableResults(allResults, cmd.getDb() + "." + cmd.getColl());
             recordAggregateSlowQueryIfNeeded(cmd.getDb(), cmd.getColl(), cmd.getPipeline(),
                     agg.getLastInputStage(), agg.getLastInputDocsExamined(),
                     (System.nanoTime() - __slowQueryStartNanos) / 1_000_000);
@@ -7009,6 +7072,10 @@ public class InMemoryDriver implements MorphiumDriver, MongoConnection {
 
             if (display instanceof MorphiumDriverException mde && mde.getMongoCode() != null) {
                 errDoc.put("code", mde.getMongoCode());
+
+                if (Integer.valueOf(15).equals(mde.getMongoCode())) {
+                    errDoc.put("codeName", "Overflow");
+                }
             }
 
             addResult(ret, prepareResult(errDoc));
@@ -7331,7 +7398,7 @@ public class InMemoryDriver implements MorphiumDriver, MongoConnection {
      * disabled), the ready-to-throw exception otherwise - callers on the update path must
      * roll back their in-place mutation before throwing.
      */
-    private MorphiumDriverException documentTooLarge(Map<String, Object> doc, boolean afterUpdate) {
+    MorphiumDriverException documentTooLarge(Map<String, Object> doc, boolean afterUpdate) {
         int limit = maxBsonObjectSize;
 
         if (limit <= 0) {
@@ -7366,6 +7433,63 @@ public class InMemoryDriver implements MorphiumDriver, MongoConnection {
             + "Size must be between 0 and " + internalMax + "(" + (limit / (1024 * 1024)) + "MB)" + first);
         ex.setMongoCode(10334); // BSONObjectTooLarge
         return ex;
+    }
+
+    static final String INSERT_TOO_DEEP = "cannot insert document :: caused by :: object exceeds "
+            + MAX_STORED_NESTING_DEPTH + " levels of nesting";
+
+    private static String updateTooDeep(String operation) {
+        return "Plan executor error during " + operation + " :: caused by :: Document exceeds maximum nesting depth of " + MAX_STORED_NESTING_DEPTH;
+    }
+
+    /**
+     * Whether a document must not be stored because of its nesting depth. previous is the stored document it replaces, or null: one that is already
+     * too deep (written by an older version) may be changed as long as it does not get deeper, otherwise it could not be repaired. The walk is
+     * iterative, so this must run before anything that recurses over the new document.
+     */
+    boolean nestedTooDeep(Map<String, Object> doc, Map<String, Object> previous) {
+        if (nestingLimitBypass.get() || !DocumentNesting.deeperThan(doc, MAX_STORED_NESTING_DEPTH)) {
+            return false;
+        }
+
+        return previous == null || DocumentNesting.deeperThan(doc, Math.max(MAX_STORED_NESTING_DEPTH, DocumentNesting.depth(previous)));
+    }
+
+    static MorphiumDriverException nestingError(String message) {
+        MorphiumDriverException ex = new MorphiumDriverException(message);
+        ex.setMongoCode(15); // Overflow
+        return ex;
+    }
+
+    /**
+     * The nesting depth check for a document that replaces the one with the same _id, or is inserted if there is none. Changes nothing.
+     */
+    void checkNestingForReplace(String db, String collection, Map<String, Object> doc) throws MorphiumDriverException {
+        if (!nestedTooDeep(doc, null)) {
+            return;
+        }
+
+        Map<String, Object> previous = null;
+        Object id = doc.get("_id");
+
+        // a too deep _id cannot be looked up, the lookup recurses over it
+        if (id != null && !DocumentNesting.deeperThan(id, MAX_STORED_NESTING_DEPTH)) {
+            java.util.concurrent.locks.ReadWriteLock lock = getCollectionLock(db, collection);
+            // store() holds the write lock already, which allows taking the read lock
+            lock.readLock().lock();
+
+            try {
+                List<Map<String, Object>> found = getIndexStore(db, collection).equalityLookup(CollectionIndexStore.ID_INDEX_NAME,
+                        IndexKey.of(java.util.Collections.singletonList(id)));
+                previous = found.isEmpty() ? null : found.get(0);
+            } finally {
+                lock.readLock().unlock();
+            }
+        }
+
+        if (nestedTooDeep(doc, previous)) {
+            throw nestingError(previous == null ? INSERT_TOO_DEEP : updateTooDeep("update"));
+        }
     }
 
     @Override
@@ -8616,6 +8740,9 @@ public class InMemoryDriver implements MorphiumDriver, MongoConnection {
             if (query == null) {
                 query = Doc.of();
             }
+
+            PathLimit.checkExpression(sort, PathLimit.OTHER);
+            PathLimit.checkExpression(projection, PathLimit.OTHER);
 
             // Validate query operators upfront to catch invalid queries even on empty collections
             QueryHelper.validateQuery(query);
@@ -10080,10 +10207,22 @@ public class InMemoryDriver implements MorphiumDriver, MongoConnection {
             int errors = 0;
             // MOR-057: the collection keeps its own copy. A wire driver serialises the document, so a later update (or a change of the caller's map) cannot reach the other side;
             // the stored map used to be the caller's. The field order is kept, $addToSet compares documents with it.
+            // Nesting depth first: the copy below and everything after it recurses over the document.
             List<Map<String, Object>> ownCopies = new ArrayList<>(objs.size());
+            List<Integer> positions = new ArrayList<>(objs.size());
+            List<Map<String, Object>> tooDeep = new ArrayList<>();
 
-            for (Map<String, Object> original : objs) {
-                ownCopies.add(copyOrdered(original));
+            for (int i = 0; i < objs.size(); i++) {
+                if (nestedTooDeep(objs.get(i), null)) {
+                    tooDeep.add(Doc.of("index", i, "code", 15, "errmsg", INSERT_TOO_DEEP));
+
+                    if (ordered) {
+                        break;
+                    }
+                } else {
+                    ownCopies.add(copyOrdered(objs.get(i)));
+                    positions.add(i);
+                }
             }
 
             objs = ownCopies;
@@ -10092,11 +10231,7 @@ public class InMemoryDriver implements MorphiumDriver, MongoConnection {
             // every removal below. writeErrors.index must refer to the CLIENT's batch - indexing
             // into the shrunken working list silently shifted every error reported after an
             // earlier loop had already removed a document.
-            List<Integer> origIdx = new ArrayList<>(objs.size());
-
-            for (int i = 0; i < objs.size(); i++) {
-                origIdx.add(i);
-            }
+            List<Integer> origIdx = positions;
 
             // BSON size gate (mongod parity, code 10334) - like the duplicate checks below:
             // ordered inserts throw, unordered ones report a per-document writeError
@@ -10261,6 +10396,12 @@ public class InMemoryDriver implements MorphiumDriver, MongoConnection {
             }
             objs = insertedDocs;
 
+            // an ordered insert reports its first error only, one of an earlier document comes before the too deep one
+            if (!tooDeep.isEmpty() && (!ordered || writeErrors.isEmpty())) {
+                writeErrors.addAll(tooDeep);
+                writeErrors.sort(Comparator.comparingInt(e -> (Integer) e.get("index")));
+            }
+
         } finally {
             lock.writeLock().unlock();
         }
@@ -10350,6 +10491,7 @@ public class InMemoryDriver implements MorphiumDriver, MongoConnection {
         // BSON size gate (mongod parity, code 10334) - covers store() and updateInternal's
         // upsert branch; checked before any mutation, so a throw leaves nothing behind
         for (Map<String, Object> o : objs) {
+            checkNestingForReplace(db, collection, o);
             MorphiumDriverException tooBig = documentTooLarge(o, false);
 
             if (tooBig != null) {
@@ -10735,12 +10877,10 @@ public class InMemoryDriver implements MorphiumDriver, MongoConnection {
                 continue;
             }
 
-            if (v instanceof Map) {
-                try {
-                    v = Expr.parse(v).evaluate(obj);
-                } catch (Exception e) {
-                    // swallow
-                }
+            // stored as it is, like mongod. A copy, so that documents do not share it with each other or with the caller; a too deep one is
+            // refused by the nesting check, and the copy would recurse over it
+            if (v instanceof Map && !DocumentNesting.deeperThan(v, MAX_STORED_NESTING_DEPTH)) {
+                v = copyOrderedValue(v);
             }
 
             if (entry.getKey().contains(".")) {
@@ -11145,6 +11285,7 @@ public class InMemoryDriver implements MorphiumDriver, MongoConnection {
 
         for (Map<String, Object> filter : arrayFilters) {
             QueryHelper.rejectWhereInContext(filter);
+            PathLimit.checkArrayFilter(filter);
             Set<String> ids = new LinkedHashSet<>();
             collectFilterIdentifiers(filter, ids);
 
@@ -11544,10 +11685,17 @@ public class InMemoryDriver implements MorphiumDriver, MongoConnection {
             for (Map.Entry<?, ?> field : fields.entrySet()) {
                 String path = String.valueOf(field.getKey());
                 Object value = field.getValue();
+                PathLimit.check(path, PathLimit.KEY);
+
+                if (operator.equals("$rename") && value instanceof String target) {
+                    PathLimit.check(target, PathLimit.KEY);
+                }
+
                 paths.add(path);
 
                 if (operator.equals("$pull") && value instanceof Map<?, ?> condition) {
                     QueryHelper.rejectWhereInContext(condition);
+                    PathLimit.checkFilter(condition);
                     boolean hasOperator = condition.keySet().stream().anyMatch(k -> String.valueOf(k).startsWith("$"));
                     boolean hasField = condition.keySet().stream().anyMatch(k -> !String.valueOf(k).startsWith("$"));
 
@@ -11877,6 +12025,14 @@ public class InMemoryDriver implements MorphiumDriver, MongoConnection {
                         obj.put("_id", idValue);
                     }
                     obj.putAll(op);  // Copy all fields from replacement document
+
+                    if (nestedTooDeep(obj, insert ? null : original)) {
+                        obj.clear();
+                        obj.putAll(original);
+                        writeErrors.add(Doc.of("index", 0, "code", 15, "errmsg", updateTooDeep("update")));
+                        break;
+                    }
+
                     // Track modifications for watchers
                     if (!obj.equals(original)) {
                         modified.add(obj.get("_id"));
@@ -12532,6 +12688,11 @@ public class InMemoryDriver implements MorphiumDriver, MongoConnection {
                     obj.clear();
                     obj.putAll(original);
                     throw ex;
+                }
+
+                // before anything below recurses over the changed document
+                if (writeErrors.size() == writeErrorsBefore && nestedTooDeep(obj, insert ? null : original)) {
+                    writeErrors.add(Doc.of("index", 0, "code", 15, "errmsg", updateTooDeep("update")));
                 }
 
                 if (writeErrors.size() > writeErrorsBefore) {
@@ -15146,8 +15307,10 @@ public class InMemoryDriver implements MorphiumDriver, MongoConnection {
             List<Map<String, Object>> writeErrors = (List<Map<String, Object>>) updateResult.get("writeErrors");
 
             if (writeErrors != null && !writeErrors.isEmpty()) {
-                MorphiumDriverException ex = new MorphiumDriverException(String.valueOf(writeErrors.get(0).get("errmsg")));
-                ex.setMongoCode(writeErrors.get(0).get("code"));
+                Object code = writeErrors.get(0).get("code");
+                MorphiumDriverException ex = new MorphiumDriverException(Integer.valueOf(15).equals(code)
+                        ? updateTooDeep("findAndModify") : String.valueOf(writeErrors.get(0).get("errmsg")));
+                ex.setMongoCode(code);
                 ex.setWriteErrors(writeErrors);
                 throw ex;
             }
@@ -15524,6 +15687,7 @@ public class InMemoryDriver implements MorphiumDriver, MongoConnection {
         if (options != null && options.get("partialFilterExpression") != null) {
             QueryHelper.rejectWhereInContext(options.get("partialFilterExpression"));
         }
+        checkIndexPaths(indexDef, options);
         Map<String, Object> index = new HashMap<>(indexDef);
         index.put("$options", options);
 

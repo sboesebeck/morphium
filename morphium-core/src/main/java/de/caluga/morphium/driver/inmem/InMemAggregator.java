@@ -2117,8 +2117,7 @@ public class InMemAggregator<T, R> implements Aggregator<T, R> {
                                 + " and whenNotMatched is 'fail'");
                         }
 
-                        mergeDriver.store(mergeDb, mergeColl,
-                                          storedFormOf(mergeDriver, new ArrayList<>(List.of(new HashMap<>(doc)))), null);
+                        mergeStore(mergeDriver, mergeDb, mergeColl, new HashMap<>(doc));
                         continue;
                     }
 
@@ -2136,7 +2135,7 @@ public class InMemAggregator<T, R> implements Aggregator<T, R> {
                         Map<String, Object> vars = bindMergeLetVariables(letSpec, doc);
                         Map<String, Object> piped = applyMergeWhenMatchedPipeline(matchedPipeline, existing, vars);
                         piped.put("_id", existing.get("_id"));
-                        mergeDriver.store(mergeDb, mergeColl, storedFormOf(mergeDriver, new ArrayList<>(List.of(piped))), null);
+                        mergeStore(mergeDriver, mergeDb, mergeColl, piped);
                         continue;
                     }
 
@@ -2160,7 +2159,7 @@ public class InMemAggregator<T, R> implements Aggregator<T, R> {
                                                   ? new HashMap<>(existing) : new HashMap<>();
                     toStore.putAll(doc);
                     toStore.put("_id", existing.get("_id"));
-                    mergeDriver.store(mergeDb, mergeColl, storedFormOf(mergeDriver, new ArrayList<>(List.of(toStore))), null);
+                    mergeStore(mergeDriver, mergeDb, mergeColl, toStore);
                 }
 
                 ret = new ArrayList<>();
@@ -2682,6 +2681,9 @@ public class InMemAggregator<T, R> implements Aggregator<T, R> {
         if (getMorphium() == null) {
             throw new IllegalStateException("Morphium not set");
         }
+
+        // the whole pipeline before the first stage runs, so that a refused one has no effect
+        PathLimit.checkExpression(getPipeline(), PathLimit.OTHER);
 
         Query<?> q;
         // Special handling for Map-based aggregations: there is no @Entity, so creating a typed Query would fail.
@@ -3971,19 +3973,52 @@ public class InMemAggregator<T, R> implements Aggregator<T, R> {
         }
 
         InMemoryDriver drv = (InMemoryDriver) morphium.getDriver();
-        drv.delete(outDb, outColl, new HashMap<>(), null, true, null, null);
+        List<Map<String, Object>> copies = new ArrayList<>();
 
-        if (!data.isEmpty()) {
-            List<Map<String, Object>> copies = new ArrayList<>();
-
-            for (Map<String, Object> doc : data) {
-                copies.add(new HashMap<>(doc));
+        for (Map<String, Object> doc : data) {
+            // before the encoding below, which recurses over the document
+            if (drv.nestedTooDeep(doc, null)) {
+                throw aggregateTooDeep();
             }
 
-            drv.store(outDb, outColl, storedFormOf(drv, copies), null);
+            copies.add(new HashMap<>(doc));
+        }
+
+        // every result is checked before the target is emptied: a refused $out leaves the old content
+        List<Map<String, Object>> toStore = copies.isEmpty() ? copies : storedFormOf(drv, copies);
+
+        for (Map<String, Object> doc : toStore) {
+            MorphiumDriverException tooLarge = drv.documentTooLarge(doc, false);
+
+            if (tooLarge != null) {
+                throw tooLarge;
+            }
+        }
+
+        drv.delete(outDb, outColl, new HashMap<>(), null, true, null, null);
+
+        if (!toStore.isEmpty()) {
+            drv.store(outDb, outColl, toStore, null);
         }
 
         return new ArrayList<>();
+    }
+
+    private void mergeStore(InMemoryDriver drv, String db, String coll, Map<String, Object> doc) throws MorphiumDriverException {
+        try {
+            // before the encoding below, which recurses over the document
+            drv.checkNestingForReplace(db, coll, doc);
+        } catch (MorphiumDriverException e) {
+            throw aggregateTooDeep();
+        }
+
+        drv.store(db, coll, storedFormOf(drv, new ArrayList<>(List.of(doc))), null);
+    }
+
+    private MorphiumDriverException aggregateTooDeep() {
+        return InMemoryDriver.nestingError("Executor error during aggregate command on namespace: "
+                + morphium.getConfig().connectionSettings().getDatabase() + "." + getCollectionName()
+                + " :: caused by :: " + InMemoryDriver.INSERT_TOO_DEEP);
     }
 
     /**

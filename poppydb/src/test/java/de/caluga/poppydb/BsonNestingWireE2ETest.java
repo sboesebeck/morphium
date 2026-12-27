@@ -163,7 +163,12 @@ public class BsonNestingWireE2ETest {
         for (Place place : Place.values()) {
             Map<String, Object> accepted = read(sendPayload(place.message(place.highest).getPayload(), compressed));
             assertThat(accepted.get("ok")).as(place + ": " + accepted.get("errmsg")).isEqualTo(1.0);
-            assertThat(accepted.get("writeErrors")).as(place.name()).isNull();
+            // an insert of that depth passes the message limit and is refused by the lower limit of stored documents
+            if (place == Place.KIND0_DOCUMENT || place == Place.KIND1_DOCUMENT) {
+                assertThat((List<?>) accepted.get("writeErrors")).as(place.name()).hasSize(1);
+            } else {
+                assertThat(accepted.get("writeErrors")).as(place.name()).isNull();
+            }
             assertTooDeep(read(sendPayload(place.message(place.highest + 1).getPayload(), compressed)));
             assertPingWorks();
         }
