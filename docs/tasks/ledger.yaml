@@ -2816,7 +2816,7 @@ tasks:
 - id: MOR-148
   title: 'driverSettings().setUuidRepresentation(...) has no effect'
   type: defect
-  status: open
+  status: done
   priority: 3
   effort: S
   description: 'Read, not executed: DriverSettings takes the setting (DriverSettings.java:80-85), DriverBase.setUuidRepresentation is empty and getUuidRepresentation returns STANDARD (DriverBase.java:274-279), although BsonEncoder implements STANDARD, JAVA_LEGACY, C_SHARP_LEGACY and PYTHON_LEGACY (BsonEncoder.java:219-245) and BsonDecoder reads subtype 3 and 4. An application that sets a legacy representation to read data of another driver gets subtype 4 written and no hint. Confirm it with a test first.'
@@ -2831,6 +2831,9 @@ tasks:
   - 'morphium-core/src/main/java/de/caluga/morphium/config/DriverSettings.java'
   - 'morphium-core/src/main/java/de/caluga/morphium/driver/bson/BsonEncoder.java'
   ticket: 'GitHub #582'
+  evidence: 'Second option of the acceptance: the setting is deprecated, warns once, and the documentation says that the driver always writes subtype 4. Full run 2026-12-27 on 5b029b17d: InMemoryDriver 534, MongoDB replica set 396, MongoDB single 396, PoppyDB replica set 392, PoppyDB single 392 test classes, 0 failures, 0 flaky; PoppyDB module 1070 tests, 0 failures.'
+  commits:
+  - '666bb1eaa'
 - id: MOR-149
   title: 'Plan: one place that computes the stored form of a value for every way'
   type: analysis
@@ -2972,7 +2975,7 @@ tasks:
 - id: MOR-159
   title: 'Settings: equals answers true early, encryptionSettings are not read from properties or JSON, documentation names a method that does not exist'
   type: defect
-  status: open
+  status: done
   priority: 2
   effort: M
   description: 'Found while removing the deprecated MorphiumConfig delegates (#172). (1) Settings.equals has an early return true. (2) encryptionSettings are not read from properties or JSON. (3) The documentation calls connectionSettings().addHost(...), which does not exist. (4) setDefaultReadPreferenceType is marked forRemoval against the deprecation policy. (5) setUuidRepresentation has no getter (see MOR-148).'
@@ -2981,10 +2984,17 @@ tasks:
   source:
   - morphium-core/src/main/java/de/caluga/morphium/config/Settings.java
   ticket: 'GitHub #577'
+  evidence: 'equals compares every setting, the encryption settings are read, exported and copied, 58 wrong method calls in the docs are corrected and guarded by DocsConfigMethodsTest, setDefaultReadPreferenceType is no longer forRemoval, the getter exists as driverSettings().getUuidRepresentation(). Full run 2026-12-27 on 5b029b17d: InMemoryDriver 534, MongoDB replica set 396, MongoDB single 396, PoppyDB replica set 392, PoppyDB single 392 test classes, 0 failures, 0 flaky; PoppyDB module 1070 tests, 0 failures.'
+  commits:
+  - '79b31caec'
+  - '2b7245571'
+  - '666bb1eaa'
+  - 'f564e2589'
+  - '65464f355'
 - id: MOR-160
   title: 'Mappers: a cast to Long fails for an int32'
   type: defect
-  status: open
+  status: done
   priority: 2
   effort: M
   description: 'Found in MOR-132 and MOR-134. (1) The mappers of LocalDate, LocalTime, Timestamp and AtomicLong cast the stored value to Long and fail for an int32 (InstantMapper and LocalDateTimeMapper read a Number since MOR-134). (2) getElementClass/getKeyClass resolve a wildcard type wrongly. (3) An entity field of the type org.bson.types.ObjectId cannot be stored, and f().eq does not convert for it. After the spec review of 2026-12-25 this task covers point (1) only, including AnnotationAndReflectionHelper.convertType, which truncates a long to int for an AtomicLong in a container; point (2) is MOR-209, point (3) is MOR-210. The spec with binding v2 corrections is written and reviewed, the implementation has not started.'
@@ -2993,6 +3003,10 @@ tasks:
   source:
   - morphium-core/src/main/java/de/caluga/morphium/ObjectMapperImpl.java
   ticket: 'GitHub #578'
+  evidence: 'The mappers and convertType read every number type through NumberRead; a fraction or a value out of range raises an exception. MapperNumberTypesTest 15 of 15 on the InMemoryDriver and on MongoDB. Full run 2026-12-27 on 5b029b17d: InMemoryDriver 534, MongoDB replica set 396, MongoDB single 396, PoppyDB replica set 392, PoppyDB single 392 test classes, 0 failures, 0 flaky; PoppyDB module 1070 tests, 0 failures.'
+  commits:
+  - '2c6609c1c'
+  - '0e79382f3'
 - id: MOR-161
   title: 'InMemoryDriver: a find by _id is a collection scan, and a one-sided range with sort and limit collects the whole index tail'
   type: implementation
@@ -3395,7 +3409,7 @@ tasks:
 - id: MOR-189
   title: 'Buffered writer: set and updateUsingFields do not set @LastChange, the direct writer does'
   type: defect
-  status: open
+  status: done
   priority: 3
   effort: S
   description: 'Read from the code during MOR-184, not yet shown by a test. MorphiumWriterImpl sets the @LastChange field in updateUsingFields and in set of an entity; BufferedMorphiumWriterImpl queues both without it, so the same call leaves @LastChange untouched for a class with @WriteBuffer. The migration guide names it as a remaining difference (item 21).'
@@ -3406,6 +3420,9 @@ tasks:
   - morphium-core/src/main/java/de/caluga/morphium/writer/BufferedMorphiumWriterImpl.java
   - morphium-core/src/main/java/de/caluga/morphium/writer/MorphiumWriterImpl.java
   ticket: 'GitHub #583'
+  evidence: 'Both writers set @LastChange through LastChangeValues; LastChangeWriterParityTest green on the InMemoryDriver and on MongoDB. Full run 2026-12-27 on 5b029b17d: InMemoryDriver 534, MongoDB replica set 396, MongoDB single 396, PoppyDB replica set 392, PoppyDB single 392 test classes, 0 failures, 0 flaky; PoppyDB module 1070 tests, 0 failures.'
+  commits:
+  - 'f974bbbaa'
 - id: MOR-190
   title: 'Morphium.saveList with a collection and no callback seems to log and swallow the exception of the writer'
   type: defect
@@ -3631,7 +3648,7 @@ tasks:
 - id: MOR-204
   title: 'Read cache: the cache key loses value types, eq("1") and eq(1) share an entry'
   type: defect
-  status: open
+  status: done
   priority: 3
   effort: S
   description: 'Found during the spec review of MOR-200. The cache key is built from the toString() of the query object, so a String "1" and a number 1 give the same key and two different queries share one cache entry.'
@@ -3640,10 +3657,13 @@ tasks:
   source:
   - morphium-core/src/main/java/de/caluga/morphium/Utils.java
   ticket: 'GitHub #579'
+  evidence: 'The cache key keeps the type of a value; CacheKeyValueTypeTest was red before the fix. Full run 2026-12-27 on 5b029b17d: InMemoryDriver 534, MongoDB replica set 396, MongoDB single 396, PoppyDB replica set 392, PoppyDB single 392 test classes, 0 failures, 0 flaky; PoppyDB module 1070 tests, 0 failures.'
+  commits:
+  - '634247a9c'
 - id: MOR-205
   title: 'Read cache: overrideDB is not part of the cache key, and Query.getFindCmd() ignores it'
   type: defect
-  status: open
+  status: done
   priority: 3
   effort: S
   description: 'Found during the spec review of MOR-200. Two queries that differ only in their overrideDB share a cache entry. Query.getFindCmd() does not use the overrideDB either, to be checked together.'
@@ -3653,6 +3673,9 @@ tasks:
   - morphium-core/src/main/java/de/caluga/morphium/query/Query.java
   - morphium-core/src/main/java/de/caluga/morphium/Utils.java
   ticket: 'GitHub #580'
+  evidence: 'overrideDB is part of the cache key and used by every read and write of a query; OverrideDatabaseTest was red before the fix. Full run 2026-12-27 on 5b029b17d: InMemoryDriver 534, MongoDB replica set 396, MongoDB single 396, PoppyDB replica set 392, PoppyDB single 392 test classes, 0 failures, 0 flaky; PoppyDB module 1070 tests, 0 failures.'
+  commits:
+  - '53a73b0d4'
 - id: MOR-206
   title: 'Read cache: asMapList() entries live under Map.class and are never cleared by clearCachefor(entity)'
   type: defect
