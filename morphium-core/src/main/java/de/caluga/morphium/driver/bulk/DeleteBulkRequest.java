@@ -23,6 +23,27 @@ public class DeleteBulkRequest extends BulkRequest {
         this.multiple = multiple;
     }
 
+    private Map<String, Object> collation;
+
+    public Map<String, Object> getCollation() {
+        return collation;
+    }
+
+    public void setCollation(Map<String, Object> collation) {
+        this.collation = collation;
+    }
+
+    /** the delete statement as the delete command takes it */
+    public Doc toStatement() {
+        Doc ret = Doc.of("q", query, "limit", multiple ? 0 : 1);
+
+        if (collation != null) {
+            ret.put("collation", collation);
+        }
+
+        return ret;
+    }
+
     public Doc getQuery() {
         return query;
     }

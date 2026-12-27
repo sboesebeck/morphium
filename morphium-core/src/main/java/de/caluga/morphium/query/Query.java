@@ -2928,7 +2928,6 @@ public class Query<T> implements Cloneable {
     @SuppressWarnings("unchecked")
     public void tail(int batchSize, int maxWait, AsyncOperationCallback<T> cb) {
         var con = morphium.getDriver().getReadConnection(morphium.getReadPreferenceForClass(type));
-        boolean running = true;
 
         if (maxWait == 0) {
             maxWait = Integer.MAX_VALUE;
@@ -2943,53 +2942,69 @@ public class Query<T> implements Cloneable {
             }
 
             long start = System.currentTimeMillis();
-            var msgId = cmd.executeAsync();
+            cmd.executeAsync();
             long cursorId = 0;
+            // while a reply is outstanding the connection is busy: nothing can be sent over it, and a read that failed has closed it
+            boolean replyPending = true;
 
-            while (running) {
-                var answer = con.readNextMessage(maxWait); //con.getReplyFor(msgId, maxWait);
+            try {
+                while (true) {
+                    var answer = con.readNextMessage(maxWait); //con.getReplyFor(msgId, maxWait);
 
-                if (answer == null) {
-                    // readNextMessage returns null (and has closed the connection) when the peer
-                    // went away or the deadline passed: there is no reply to look for a cursor in,
-                    // so end the tailing instead of NPE-ing on answer.getFirstDoc(). Same
-                    // outcome as the "no cursor in result" break below - the cursor is gone.
-                    log.debug("Tail: no message received - ending tailing");
-                    break;
-                }
-
-                List<Map<String, Object>> batch = null;
-                Map<String, Object> cursor = (Map<String, Object>) answer.getFirstDoc().get("cursor");
-
-                if (cursor == null) {
-                    log.warn("No cursor in result");
-                    break;
-                }
-                if (cursor.containsKey("firstBatch")) {
-                    batch = (List<Map<String, Object>>) cursor.get("firstBatch");
-                }
-                else if (cursor.containsKey("nextBatch")) {
-                    batch = (List<Map<String, Object>>) cursor.get("nextBatch");
-                } else {
-                    batch = new ArrayList<>();
-                }
-                for (Map<String, Object> doc : batch) {
-                    try {
-                        cb.onOperationSucceeded(AsyncOperationType.READ, this, System.currentTimeMillis() - start, null, morphium.getMapper().deserialize(type, doc));
-                    } catch (MorphiumAccessVetoException ex) {
-                        running = false;
+                    if (answer == null) {
+                        // readNextMessage returns null (and has closed the connection) when the peer
+                        // went away or the deadline passed: there is no reply to look for a cursor in,
+                        // so end the tailing instead of NPE-ing on answer.getFirstDoc().
+                        log.debug("Tail: no message received - ending tailing");
                         break;
                     }
-                }
-                cursorId = ((Number) cursor.get("id")).longValue();
-                GetMoreMongoCommand more = new GetMoreMongoCommand(con).setBatchSize(batchSize).setColl(getCollectionName()).setDb(cmd.getDb()).setCursorId(cursorId);
-                msgId = more.executeAsync();
-            }
 
-            if (cursorId != 0) {
-                // killing cursors
-                KillCursorsCommand kill = new KillCursorsCommand(con).setCursorIds(cursorId).setColl(cmd.getColl()).setDb(cmd.getDb());
-                kill.execute();
+                    replyPending = false;
+                    List<Map<String, Object>> batch = null;
+                    Map<String, Object> cursor = (Map<String, Object>) answer.getFirstDoc().get("cursor");
+
+                    if (cursor == null) {
+                        log.warn("No cursor in result");
+                        break;
+                    }
+                    if (cursor.containsKey("firstBatch")) {
+                        batch = (List<Map<String, Object>>) cursor.get("firstBatch");
+                    }
+                    else if (cursor.containsKey("nextBatch")) {
+                        batch = (List<Map<String, Object>>) cursor.get("nextBatch");
+                    } else {
+                        batch = new ArrayList<>();
+                    }
+                    // before the callbacks run: the cursor has to be killed if one of them throws
+                    cursorId = ((Number) cursor.get("id")).longValue();
+                    boolean vetoed = false;
+
+                    for (Map<String, Object> doc : batch) {
+                        try {
+                            cb.onOperationSucceeded(AsyncOperationType.READ, this, System.currentTimeMillis() - start, null, morphium.getMapper().deserialize(type, doc));
+                        } catch (MorphiumAccessVetoException ex) {
+                            vetoed = true;
+                            break;
+                        }
+                    }
+
+                    // id 0: the server has closed the cursor
+                    if (vetoed || cursorId == 0) {
+                        break;
+                    }
+
+                    replyPending = true;
+                    new GetMoreMongoCommand(con).setBatchSize(batchSize).setColl(getCollectionName()).setDb(cmd.getDb()).setCursorId(cursorId).executeAsync();
+                }
+            } finally {
+                if (cursorId != 0 && !replyPending) {
+                    try {
+                        new KillCursorsCommand(con).setCursorIds(cursorId).setColl(cmd.getColl()).setDb(cmd.getDb()).execute();
+                    } catch (Exception e) {
+                        // must not hide what ended the tailing
+                        log.debug("Tail: could not kill cursor {}", cursorId, e);
+                    }
+                }
             }
 
             log.debug("Tail ended!");
