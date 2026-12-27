@@ -269,7 +269,7 @@ public class OverrideDatabaseTest extends MultiDriverTestBase {
                 try {
                     other(m, OvDoc.class, other).tail(10, 2000, first);
                 } catch (MorphiumException e) {
-                    // tail() still sends a getMore after the callback ended it, and the reply to its killCursors gets lost; not part of this test
+                    // tail() still sends a getMore after the callback ended it, and the reply to its killCursors gets lost (#591, remove this catch with the fix)
                     log.info("tail ended with {}", e.getMessage());
                 }
 
