@@ -1918,7 +1918,7 @@ public class InMemAggregator<T, R> implements Aggregator<T, R> {
                         // Get foreign collection data
                         InMemoryDriver inMemDriver = (InMemoryDriver) morphium.getDriver();
                         Map<String, List<Map<String, Object>>> database = inMemDriver.getDatabase(morphium.getConfig().connectionSettings().getDatabase());
-                        List<Map<String, Object>> foreignCollection = database.get(collection);
+                        List<Map<String, Object>> foreignCollection = database == null ? null : database.get(collection);
 
                         if (foreignCollection != null) {
                             // Process the pipeline with let context on the foreign collection data
@@ -1965,7 +1965,7 @@ public class InMemAggregator<T, R> implements Aggregator<T, R> {
                     InMemoryDriver inMemDriver = (InMemoryDriver) morphium.getDriver();
                     Map<String, List<Map<String, Object>>> database =
                         inMemDriver.getDatabase(morphium.getConfig().connectionSettings().getDatabase());
-                    List<Map<String, Object>> foreignCollection = database.get(collection);
+                    List<Map<String, Object>> foreignCollection = database == null ? null : database.get(collection);
 
                     if (foreignCollection == null) {
                         foreignCollection = new ArrayList<>();
@@ -2008,12 +2008,24 @@ public class InMemAggregator<T, R> implements Aggregator<T, R> {
                 //     whenNotMatched: insert|discard|fail                        // default: insert
                 // } }
                 // $merge is TERMINAL: it writes to the target collection and yields no documents.
-                @SuppressWarnings("unchecked")
-                Map<String, Object> mergeSpec = (Map<String, Object>) step.get(stage);
+                Object mergeStage = step.get(stage);
+                Map<String, Object> mergeSpec;
+                if (mergeStage instanceof Map) {
+                    @SuppressWarnings("unchecked")
+                    Map<String, Object> asMap = (Map<String, Object>) mergeStage;
+                    mergeSpec = asMap;
+                } else if (mergeStage instanceof String) {
+                    mergeSpec = Map.of();
+                } else {
+                    throw mongoCommandError(14, "$merge requires a string or object argument, but found "
+                            + (mergeStage == null ? "null" : mergeStage.getClass().getSimpleName()));
+                }
                 String mergeDb = morphium.getConfig().connectionSettings().getDatabase();
                 String mergeColl;
 
-                if (mergeSpec.get("into") instanceof Map) {
+                if (mergeStage instanceof String s) {
+                    mergeColl = s;
+                } else if (mergeSpec.get("into") instanceof Map) {
                     @SuppressWarnings("unchecked")
                     Map<String, Object> into = (Map<String, Object>) mergeSpec.get("into");
 
@@ -2470,7 +2482,7 @@ public class InMemAggregator<T, R> implements Aggregator<T, R> {
                     // Get the foreign collection data
                     InMemoryDriver inMemDriver = (InMemoryDriver) morphium.getDriver();
                     Map<String, List<Map<String, Object>>> database = inMemDriver.getDatabase(morphium.getConfig().connectionSettings().getDatabase());
-                    List<Map<String, Object>> foreignCollection = database.get(fromCollection);
+                    List<Map<String, Object>> foreignCollection = database == null ? null : database.get(fromCollection);
 
                     if (foreignCollection != null) {
                         for (Map<String, Object> doc : data) {
@@ -2680,6 +2692,14 @@ public class InMemAggregator<T, R> implements Aggregator<T, R> {
             q = getMorphium().createQueryFor(getSearchType());
             if (getCollectionName() != null) {
                 q.setCollectionName(getCollectionName());
+            }
+        }
+
+        if (getMorphium().getDriver() instanceof InMemoryDriver drv && drv.isNamespaceChecksEnabled()) {
+            NamespaceRules.Refusal refusal = NamespaceRules.checkAggregation(q.getDB(), q.getCollectionName(),
+                    getPipeline(), drv.namespaceLookup());
+            if (refusal != null) {
+                throw drv.namespaceException(refusal);
             }
         }
 
@@ -3947,7 +3967,7 @@ public class InMemAggregator<T, R> implements Aggregator<T, R> {
         }
 
         if (outColl == null || outColl.isEmpty()) {
-            throw mongoCommandError(16994, "$out requires a target collection name");
+            throw mongoCommandError(40414, "$out requires a target collection name");
         }
 
         InMemoryDriver drv = (InMemoryDriver) morphium.getDriver();
