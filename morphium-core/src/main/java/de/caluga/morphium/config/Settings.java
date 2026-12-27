@@ -16,6 +16,11 @@ public abstract class Settings {
         return asProperties(null);
     }
 
+    /**
+     * Two settings objects are equal if all their fields are equal that are not {@code @Transient}. Transient fields are
+     * left out on purpose, here and in {@link #hashCode()}: two configurations that differ only in keys, provider or
+     * messaging classes, the {@code SSLContext}, the cache, a writer or the read preference object are equal.
+     */
     @Override
     public boolean equals(Object other) {
         if (this == other) return true;
@@ -35,9 +40,7 @@ public abstract class Settings {
                 Object thisValue = f.get(this);
                 Object otherValue = f.get(other);
 
-                if (thisValue == otherValue) return true;
-                if (thisValue == null || otherValue == null) return false;
-                if (!thisValue.equals(otherValue)) return false;
+                if (!Objects.equals(thisValue, otherValue)) return false;
             } catch (Exception e) {
                 throw new RuntimeException(e);
             }

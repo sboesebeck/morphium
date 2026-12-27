@@ -398,6 +398,9 @@ The mapper wrote every `BigDecimal` as a `double`, so precision was gone at writ
 
 ### Fixed
 
+#### `Settings.equals` answered `true` as soon as one field was identical (#577)
+The comparison ended with `true` at the first field both objects held as the same instance (a shared enum, a small number, `null` on both sides), so two settings objects for different databases, hosts or logins were equal while their hash codes differed, and so were the `MorphiumConfig`s that hold them. All fields that are not `@Transient` are compared now. `@Transient` fields (keys, provider and messaging classes, `SSLContext`, cache, writers, the read preference object) stay out of `equals` and `hashCode` on purpose; the Javadoc says so. Code that relied on two different configurations being equal behaves differently. Tests: `SettingsEqualsTest`.
+
 #### PooledDriver: a write no longer fails when the evicted primary comes back under the same name (#487)
 A caller that waited for a connection while the heartbeat evicted the primary waited for a successor with another name. With a single member replica set the restarted node always has the same name, so the caller sat out the grace beside a healthy primary and failed with "Host ... was removed while waiting for a connection (failover?)". The same host is accepted now once it has answered since the eviction, and a primary that has no host entry is no longer borrowed from. Still one retry and the same grace; if that retry fails on the same host, or the new primary is gone again before the borrow, the caller gets the network error of the eviction with the second failure as suppressed exception. A caller (write or read) whose host was evicted and added again within 100 ms no longer waits for the whole `serverSelectionTimeout` on the pool of the removed host. Tests: `PooledDriverPrimaryReturnsTest`.
 
