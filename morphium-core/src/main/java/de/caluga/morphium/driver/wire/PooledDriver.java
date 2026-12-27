@@ -130,6 +130,13 @@ public class PooledDriver extends DriverBase {
             super(message);
         }
     }
+
+    /** The borrow did not find the host at all; same message and type hierarchy as before. */
+    private static final class NoSuchHostException extends MorphiumDriverException {
+        NoSuchHostException(String host) {
+            super("No such host: " + host);
+        }
+    }
     // Last error seen while trying to establish a connection to any seed host. Surfaced in the
     // "No primary node found" timeout exception so callers see the actual cause (e.g. a TLS
     // handshake failure) instead of a bare timeout message. Also exposed via
@@ -899,11 +906,18 @@ public class PooledDriver extends DriverBase {
                     int wait = host.getWaitCounter();
                     int loopCounter = 0;
 
+                    // Discovery needs one hello, also with minConnections = 0: without a pooled
+                    // connection and without a waiter in borrowConnection nobody would ever send it
+                    // (callers without a primary wait in selectPrimaryConnection). Only the first
+                    // iteration, as createNewConnection does not pool it then.
+                    boolean needsHello = (isReplicaSet() && primaryNode == null) || host.getLastSuccessfulContact() == 0;
+
                     while (getHostSeed().contains(hst) && queue != null
                             && loopCounter < getMaxConnectionsPerHost() &&
                             ((queue.size() < wait
                               && getTotalConnectionsToHost(hst) < getMaxConnectionsPerHost())
-                             || getTotalConnectionsToHost(hst) < getMinConnectionsPerHost())) {
+                             || getTotalConnectionsToHost(hst) < Math.max(getMinConnectionsPerHost(),
+                                     needsHello && loopCounter == 0 ? 1 : 0))) {
                         // log.info("Creating new connection to {}", hst);
                         loopCounter++;
                         // log.debug("Creating connection to {} - totalConnections to host is {}", hst,
@@ -1400,7 +1414,7 @@ public class PooledDriver extends DriverBase {
             // unbound port can be stopped at once. Only the eviction DURING a wait (below) is
             // the failover race worth re-selecting for. ChangeStreamMonitor.handleWatchError
             // still classifies this message as transient.
-            throw new MorphiumDriverException("No such host: " + host);
+            throw new NoSuchHostException(host);
         }
         try {
             ConnectionContainer bc = null;
@@ -1443,7 +1457,9 @@ public class PooledDriver extends DriverBase {
                     bc = null;
                     break;
                 }
-                if (!hosts.containsKey(host)) {
+                // Not containsKey: evicted and added again between two looks means a new Host with a
+                // new pool, and nobody fills the one this caller is waiting on.
+                if (hosts.get(host) != h) {
                     throw new HostRemovedException("Host " + host + " was removed while waiting for a connection (failover?)");
                 }
                 if (!running) {
@@ -1852,8 +1868,15 @@ public class PooledDriver extends DriverBase {
             long grace = Math.min(5000L, Math.max(500L, (long) getHeartbeatFrequency() * 2L + 500L));
             long deadline = System.currentTimeMillis() + grace;
             String successor;
+            Host successorHost;
 
-            while ((successor = primaryNode) == null || successor.equals(target)) {
+            // The successor may carry the same name (single member restart). Then accept it only if it
+            // answered since the eviction: the eviction removed the Host, so a new entry has no contact
+            // until a real hello. primaryNode alone is not proof - a standalone caller sets it from the
+            // seed, and a hello in flight during the eviction can name the dead host again.
+            while ((successor = primaryNode) == null
+                    || (successorHost = hosts.get(normalizeHostKey(successor))) == null
+                    || (successor.equals(target) && successorHost.getLastSuccessfulContact() == 0)) {
                 if (!running) {
                     throw new MorphiumDriverException("Driver is shutting down", e);
                 }
@@ -1870,8 +1893,28 @@ public class PooledDriver extends DriverBase {
                 }
             }
 
-            log.info("primary {} was removed while waiting for a connection - retrying once on the new primary {}", target, successor);
-            return borrowConnection(successor);
+            boolean sameHost = successor.equals(target);
+
+            if (sameHost) {
+                log.info("primary {} was removed while waiting for a connection and answered again - retrying once", target);
+            } else {
+                log.info("primary {} was removed while waiting for a connection - retrying once on the new primary {}", target, successor);
+            }
+
+            try {
+                return borrowConnection(successor);
+            } catch (MorphiumDriverException retryFailure) {
+                // Keep it a retryable network error: a timeout on the node that just came back, or a
+                // successor evicted again before the borrow, is still the same failover. Shutdown and
+                // interrupt are not and stay as they are.
+                if (running && !Thread.currentThread().isInterrupted()
+                        && (sameHost || retryFailure instanceof NoSuchHostException)) {
+                    e.addSuppressed(retryFailure);
+                    throw e;
+                }
+
+                throw retryFailure;
+            }
         }
     }
 
