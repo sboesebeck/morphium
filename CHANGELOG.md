@@ -410,6 +410,11 @@ The mapper wrote every `BigDecimal` as a `double`, so precision was gone at writ
 
 ### Fixed
 
+#### `Query.tail()` ends its cursor cleanly (#591)
+After a callback had ended the tailing with a `MorphiumAccessVetoException`, `tail()` still sent a `getMore`, and the connection went back to the pool with an unread reply. It now sends nothing more, kills the cursor and returns. The cursor is also killed when the callback or the mapping of a document throws something else, and a cursor id 0 ends the tailing without a `getMore`.
+
+InMemoryDriver: a `getMore` of a tailable cursor that times out answers an empty batch with the same cursor id, as mongod does (it answered id 0, and `tail()` never ended and got no further documents), and `killCursors` ends the watch behind the cursor.
+
 #### Buffered writer: it writes what the direct writer writes, only later (#590)
 For a `@WriteBuffer` class on a MongoDB connection the write methods that take a `Query` dropped most of what the query and the direct writer carry.
 - Collation, array filters and the sort of a single `inc` are sent; `UpdateBulkRequest` has `collation`, `arrayFilters` and `sort`, `DeleteBulkRequest` has `collation`, in all drivers. The bulk context hands the collation and the array filters of its queries on.
