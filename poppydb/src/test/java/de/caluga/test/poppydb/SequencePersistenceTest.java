@@ -5,7 +5,6 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import java.io.File;
 import java.net.InetSocketAddress;
-import java.net.ServerSocket;
 import java.net.Socket;
 import java.util.ArrayList;
 
@@ -16,6 +15,7 @@ import org.junit.jupiter.api.io.TempDir;
 import de.caluga.morphium.Morphium;
 import de.caluga.morphium.MorphiumConfig;
 import de.caluga.poppydb.PoppyDB;
+import de.caluga.poppydb.TestPorts;
 import de.caluga.test.mongo.suite.data.UncachedObject;
 
 /**
@@ -29,12 +29,6 @@ import de.caluga.test.mongo.suite.data.UncachedObject;
  */
 @Tag("server")
 public class SequencePersistenceTest {
-
-    private int freePort() throws Exception {
-        try (ServerSocket socket = new ServerSocket(0)) {
-            return socket.getLocalPort();
-        }
-    }
 
     private void startServer(PoppyDB srv, int port) throws Exception {
         long deadline = System.currentTimeMillis() + 10_000;
@@ -72,7 +66,7 @@ public class SequencePersistenceTest {
 
     @Test
     public void sequenceSurvivesOrderlyRestart(@TempDir File dumpDir) throws Exception {
-        int port = freePort();
+        int port = TestPorts.next();
         PoppyDB srv = new PoppyDB(port, "localhost", 100, 1);
         srv.setDumpDirectory(dumpDir);
         startServer(srv, port);
@@ -109,7 +103,7 @@ public class SequencePersistenceTest {
     @Test
     public void restoreWithoutStateFileKeepsSequenceUntouched(@TempDir File dumpDir) throws Exception {
         // backward compatibility: dumps from a version without sequence persistence
-        int port = freePort();
+        int port = TestPorts.next();
         PoppyDB srv = new PoppyDB(port, "localhost", 100, 1);
         srv.setDumpDirectory(dumpDir);
         try {

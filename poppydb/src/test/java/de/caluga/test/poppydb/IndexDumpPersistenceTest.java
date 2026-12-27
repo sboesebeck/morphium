@@ -6,7 +6,6 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import java.io.File;
 import java.net.InetSocketAddress;
-import java.net.ServerSocket;
 import java.net.Socket;
 import java.util.List;
 import java.util.Map;
@@ -21,6 +20,7 @@ import de.caluga.morphium.driver.Doc;
 import de.caluga.morphium.driver.commands.CreateIndexesCommand;
 import de.caluga.morphium.driver.inmem.InMemoryDriver;
 import de.caluga.poppydb.PoppyDB;
+import de.caluga.poppydb.TestPorts;
 import de.caluga.test.mongo.suite.data.UncachedObject;
 
 /**
@@ -37,12 +37,6 @@ import de.caluga.test.mongo.suite.data.UncachedObject;
 public class IndexDumpPersistenceTest {
 
     private static final String DB = "index_dump_test";
-
-    private int freePort() throws Exception {
-        try (ServerSocket socket = new ServerSocket(0)) {
-            return socket.getLocalPort();
-        }
-    }
 
     private void startServer(PoppyDB srv, int port) throws Exception {
         long deadline = System.currentTimeMillis() + 10_000;
@@ -90,7 +84,7 @@ public class IndexDumpPersistenceTest {
 
     @Test
     public void indexesSurviveFullRestartViaDump(@TempDir File dumpDir) throws Exception {
-        int port = freePort();
+        int port = TestPorts.next();
         PoppyDB srv = new PoppyDB(port, "localhost", 100, 1);
         srv.setDumpDirectory(dumpDir);
         startServer(srv, port);

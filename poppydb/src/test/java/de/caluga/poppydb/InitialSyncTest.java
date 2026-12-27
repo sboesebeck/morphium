@@ -7,7 +7,6 @@ import static org.junit.jupiter.api.Assertions.assertFalse;
 
 import java.net.InetSocketAddress;
 import java.net.Socket;
-import java.net.ServerSocket;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
@@ -54,14 +53,6 @@ public class InitialSyncTest {
     private static final int COLLECTIONS = 5;
     private static final int PRESEED_PER_COLLECTION = 10_000; // 50k total snapshot
 
-    private int nextPort() {
-        try (ServerSocket socket = new ServerSocket(0)) {
-            return socket.getLocalPort();
-        } catch (Exception e) {
-            throw new RuntimeException(e);
-        }
-    }
-
     private String coll(int i) {
         return "coll_" + i;
     }
@@ -92,8 +83,8 @@ public class InitialSyncTest {
 
     @Test
     public void writesDuringInitialSyncAreNotLost() throws Exception {
-        int port1 = nextPort();
-        int port2 = nextPort();
+        int port1 = TestPorts.next();
+        int port2 = TestPorts.next();
         PoppyDB primary = new PoppyDB(port1, "localhost", 20, 5);
         PoppyDB secondary = new PoppyDB(port2, "localhost", 20, 5);
         var hosts = List.of("localhost:" + port1, "localhost:" + port2);
@@ -265,8 +256,8 @@ public class InitialSyncTest {
      */
     @Test
     public void readsRejectedWhileSecondaryIsSyncing() throws Exception {
-        int port1 = nextPort();
-        int port2 = nextPort();
+        int port1 = TestPorts.next();
+        int port2 = TestPorts.next();
         PoppyDB primary = new PoppyDB(port1, "localhost", 20, 5);
         PoppyDB secondary = new PoppyDB(port2, "localhost", 20, 5);
         var hosts = List.of("localhost:" + port1, "localhost:" + port2);

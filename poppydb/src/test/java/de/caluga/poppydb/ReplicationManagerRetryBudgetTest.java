@@ -4,7 +4,6 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import java.net.InetSocketAddress;
-import java.net.ServerSocket;
 import java.net.Socket;
 import java.util.ArrayList;
 import java.util.List;
@@ -55,10 +54,7 @@ public class ReplicationManagerRetryBudgetTest {
 
     @Test
     public void theManagersRetryBudgetIsTheOneOnItsDriver() throws Exception {
-        int port;
-        try (ServerSocket socket = new ServerSocket(0)) {
-            port = socket.getLocalPort();
-        }
+        int port = TestPorts.next();
         PoppyDB primary = new PoppyDB(port, "localhost", 20, 5);
         nodes.add(primary);
         primary.start();

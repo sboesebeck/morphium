@@ -7,7 +7,6 @@ import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import java.net.InetSocketAddress;
-import java.net.ServerSocket;
 import java.net.Socket;
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -66,12 +65,6 @@ public class UsersFileBootstrapTest {
     }
 
     // ---- helpers (pattern of UserReplicationTest / AuthTlsWireE2ETest) -------------------
-
-    private int freePort() throws Exception {
-        try (ServerSocket socket = new ServerSocket(0)) {
-            return socket.getLocalPort();
-        }
-    }
 
     private void startServer(PoppyDB srv, int port) throws Exception {
         nodes.add(srv);
@@ -158,7 +151,7 @@ public class UsersFileBootstrapTest {
 
     @Test
     public void versionedFileProvisionsUsersAtFirstStart() throws Exception {
-        int port = freePort();
+        int port = TestPorts.next();
         PoppyDB srv = singleNode(port);
         srv.setBootstrapUsers(spec(1L,
                 user("app", "admin", "s3cret"),
@@ -178,7 +171,7 @@ public class UsersFileBootstrapTest {
 
     @Test
     public void customRolesAreProvisionedBeforeUsers() throws Exception {
-        int port = freePort();
+        int port = TestPorts.next();
         PoppyDB srv = singleNode(port);
         UsersFileSpec spec = new UsersFileSpec(1L,
                 List.of(new UserSpec("svc", "mydb", "svcpw",
@@ -198,7 +191,7 @@ public class UsersFileBootstrapTest {
 
     @Test
     public void dumpAndRestoreKeepCustomRoles(@TempDir Path dumpDir) throws Exception {
-        int port1 = freePort();
+        int port1 = TestPorts.next();
         PoppyDB first = singleNode(port1);
         first.setDumpDirectory(dumpDir.toFile());
         startServer(first, port1);
@@ -219,7 +212,7 @@ public class UsersFileBootstrapTest {
         assertEquals(1.0, userRes.get("ok"), "createUser: " + userRes);
         first.shutdown();
 
-        int port2 = freePort();
+        int port2 = TestPorts.next();
         PoppyDB second = singleNode(port2);
         second.setDumpDirectory(dumpDir.toFile());
         second.restoreFromDump();
@@ -234,7 +227,7 @@ public class UsersFileBootstrapTest {
 
     @Test
     public void unknownServerRoleInUsersFileFailsThatEntryAtApply() throws Exception {
-        int port = freePort();
+        int port = TestPorts.next();
         PoppyDB srv = singleNode(port);
         srv.setBootstrapUsers(new UsersFileSpec(1L,
                 List.of(new UserSpec("svc", "mydb", "svcpw",
@@ -247,7 +240,7 @@ public class UsersFileBootstrapTest {
 
     @Test
     public void rotationAcrossRestartAppliesBumpedVersion(@TempDir Path dumpDir) throws Exception {
-        int port1 = freePort();
+        int port1 = TestPorts.next();
         PoppyDB first = singleNode(port1);
         first.setDumpDirectory(dumpDir.toFile());
         first.setBootstrapUsers(spec(1L, user("rotate", "admin", "oldpw")));
@@ -255,7 +248,7 @@ public class UsersFileBootstrapTest {
         assertTrue(scramLoginWorks(port1, "admin", "rotate", "oldpw"));
         first.shutdown(); // final dump persists users + meta doc
 
-        int port2 = freePort();
+        int port2 = TestPorts.next();
         PoppyDB second = singleNode(port2);
         second.setDumpDirectory(dumpDir.toFile());
         second.restoreFromDump();
@@ -271,7 +264,7 @@ public class UsersFileBootstrapTest {
 
     @Test
     public void sameVersionIsNoOp(@TempDir Path dumpDir) throws Exception {
-        int port1 = freePort();
+        int port1 = TestPorts.next();
         PoppyDB first = singleNode(port1);
         first.setDumpDirectory(dumpDir.toFile());
         first.setBootstrapUsers(spec(5L, user("gate", "admin", "pw1")));
@@ -279,7 +272,7 @@ public class UsersFileBootstrapTest {
         assertTrue(scramLoginWorks(port1, "admin", "gate", "pw1"));
         first.shutdown();
 
-        int port2 = freePort();
+        int port2 = TestPorts.next();
         PoppyDB second = singleNode(port2);
         second.setDumpDirectory(dumpDir.toFile());
         second.restoreFromDump();
@@ -296,7 +289,7 @@ public class UsersFileBootstrapTest {
 
     @Test
     public void unversionedFileAlwaysApplies(@TempDir Path dumpDir) throws Exception {
-        int port1 = freePort();
+        int port1 = TestPorts.next();
         PoppyDB first = singleNode(port1);
         first.setDumpDirectory(dumpDir.toFile());
         first.setBootstrapUsers(spec(null, user("plain", "admin", "p1")));
@@ -305,7 +298,7 @@ public class UsersFileBootstrapTest {
         assertNull(appliedVersion(first), "an unversioned apply must not write a meta doc");
         first.shutdown();
 
-        int port2 = freePort();
+        int port2 = TestPorts.next();
         PoppyDB second = singleNode(port2);
         second.setDumpDirectory(dumpDir.toFile());
         second.restoreFromDump();
@@ -321,7 +314,7 @@ public class UsersFileBootstrapTest {
     @Test
     public void unversionedFileAppliesDespiteStoredVersionAndLeavesMetaUntouched(@TempDir Path dumpDir)
             throws Exception {
-        int port1 = freePort();
+        int port1 = TestPorts.next();
         PoppyDB first = singleNode(port1);
         first.setDumpDirectory(dumpDir.toFile());
         first.setBootstrapUsers(spec(3L, user("mixed", "admin", "pwA")));
@@ -329,7 +322,7 @@ public class UsersFileBootstrapTest {
         assertTrue(scramLoginWorks(port1, "admin", "mixed", "pwA"));
         first.shutdown();
 
-        int port2 = freePort();
+        int port2 = TestPorts.next();
         PoppyDB second = singleNode(port2);
         second.setDumpDirectory(dumpDir.toFile());
         second.restoreFromDump();
@@ -345,7 +338,7 @@ public class UsersFileBootstrapTest {
 
     @Test
     public void applyFailureAbortsNonElectionStartup() throws Exception {
-        int port = freePort();
+        int port = TestPorts.next();
         PoppyDB srv = singleNode(port);
         nodes.add(srv); // ensure teardown even though start() throws mid-way
         // "PLAIN" is not a supported mechanism -> createUser answers BadValue (not 51003),
@@ -364,7 +357,7 @@ public class UsersFileBootstrapTest {
     @Test
     @Tag("server")
     public void leadershipHookApplyFailureLogsButKeepsServerRunning() throws Exception {
-        int port = freePort();
+        int port = TestPorts.next();
         PoppyDB srv = new PoppyDB(port, "127.0.0.1", 20, 5);
         srv.setAuthRequired(true);
         String me = "127.0.0.1:" + port;
@@ -398,7 +391,7 @@ public class UsersFileBootstrapTest {
                 "{\"version\": 4, \"users\": [{\"user\": \"cliuser\", \"pwd\": \"clipw\"}]}");
         Files.setPosixFilePermissions(usersFile, PosixFilePermissions.fromString("rw-------"));
 
-        int port = freePort();
+        int port = TestPorts.next();
         PoppyDB srv = PoppyDBCLI.configureServer(new String[] {
             "-p", String.valueOf(port), "-b", "127.0.0.1", "--auth",
             "--users-file", usersFile.toString()
@@ -434,8 +427,8 @@ public class UsersFileBootstrapTest {
     @Test
     @Tag("server")
     public void usersAndMetaDocReplicateAndOnlyPrimaryApplies() throws Exception {
-        int port1 = freePort();
-        int port2 = freePort();
+        int port1 = TestPorts.next();
+        int port2 = TestPorts.next();
         PoppyDB primary = new PoppyDB(port1, "localhost", 20, 5);
         PoppyDB secondary = new PoppyDB(port2, "localhost", 20, 5);
         var hosts = List.of("localhost:" + port1, "localhost:" + port2);

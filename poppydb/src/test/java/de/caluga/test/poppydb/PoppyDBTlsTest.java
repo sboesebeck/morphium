@@ -5,7 +5,6 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import java.io.File;
 import java.net.InetSocketAddress;
-import java.net.ServerSocket;
 import java.net.Socket;
 
 import javax.net.ssl.SSLContext;
@@ -18,6 +17,7 @@ import org.junit.jupiter.api.Test;
 
 import de.caluga.morphium.driver.wire.SslHelper;
 import de.caluga.poppydb.PoppyDB;
+import de.caluga.poppydb.TestPorts;
 import de.caluga.test.support.TrustAllSsl;
 
 /**
@@ -29,12 +29,6 @@ import de.caluga.test.support.TrustAllSsl;
 @Tag("server")
 @Disabled("Disabled by default - starts real PoppyDB server(s) and is flaky under parallel test runs. Run manually with -Djunit.jupiter.conditions.deactivate=org.junit.*DisabledCondition (see ci/CLAUDE-testvm.md).")
 public class PoppyDBTlsTest {
-
-    private int nextPort() throws Exception {
-        try (ServerSocket s = new ServerSocket(0)) {
-            return s.getLocalPort();
-        }
-    }
 
     private void startServer(PoppyDB srv, int port) throws Exception {
         srv.start();
@@ -81,7 +75,7 @@ public class PoppyDBTlsTest {
 
     @Test
     void tlsHandshakeSucceedsWithSelfSignedFallback() throws Exception {
-        int port = nextPort();
+        int port = TestPorts.next();
         PoppyDB srv = new PoppyDB(port, "localhost", 20, 5);
         srv.setSslEnabled(true);
         // No cert/context configured -> server must fall back to a self-signed
@@ -104,7 +98,7 @@ public class PoppyDBTlsTest {
 
     @Test
     void tlsHandshakeSucceedsWithExplicitSslContext() throws Exception {
-        int port = nextPort();
+        int port = TestPorts.next();
         PoppyDB srv = new PoppyDB(port, "localhost", 20, 5);
         File keystore = generateKeystore();
 

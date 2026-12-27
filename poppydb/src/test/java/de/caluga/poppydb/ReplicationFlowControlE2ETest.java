@@ -5,7 +5,6 @@ import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import java.net.InetSocketAddress;
-import java.net.ServerSocket;
 import java.net.Socket;
 import java.util.ArrayList;
 import java.util.Collections;
@@ -86,12 +85,6 @@ public class ReplicationFlowControlE2ETest {
         nodes.clear();
     }
 
-    private int nextPort() throws Exception {
-        try (ServerSocket socket = new ServerSocket(0)) {
-            return socket.getLocalPort();
-        }
-    }
-
     /**
      * A real primary that can meaningfully brake: static replica set with two seeds, of which
      * only this node exists. The dummy second seed exists solely to make PoppyDB create the
@@ -166,7 +159,7 @@ public class ReplicationFlowControlE2ETest {
      */
     @Test
     public void writersAreBrakedInsteadOfKillingTheReplicationWatch() throws Exception {
-        int port = nextPort();
+        int port = TestPorts.next();
         PoppyDB primary = startFlowControlPrimary(port);
         // 64KB cursor budget: high water (50% = 32KB) crosses after ~32 blocked 1KB events,
         // while a kill needs the full 64KB, so a working brake has a wide margin and a dead
@@ -288,7 +281,7 @@ public class ReplicationFlowControlE2ETest {
      */
     @Test
     public void aDeadSecondaryReleasesWritersAfterMaxWait() throws Exception {
-        int port = nextPort();
+        int port = TestPorts.next();
         PoppyDB primary = startFlowControlPrimary(port);
         // 12KB cursor budget: high water (50% = 6KB) is crossed after ~6 blocked 1KB events;
         // a dozen parked writes expiring together at max-wait re-fill it past 12KB -> kill.
@@ -409,7 +402,7 @@ public class ReplicationFlowControlE2ETest {
      */
     @Test
     public void defaultSettingsLetAParkedWriteReturnWithoutException() throws Exception {
-        int port = nextPort();
+        int port = TestPorts.next();
         PoppyDB primary = startFlowControlPrimary(port);
         primary.setCursorQueueByteBudget(64 * 1024);
         // no setReplicationFlowControlSettings: default is on, 50/25, max-wait 1 s
@@ -499,7 +492,7 @@ public class ReplicationFlowControlE2ETest {
      */
     @Test
     public void disabledFlowControlKeepsTheKillBehaviour() throws Exception {
-        int port = nextPort();
+        int port = TestPorts.next();
         PoppyDB primary = startFlowControlPrimary(port);
         primary.setCursorQueueByteBudget(64 * 1024);
         primary.getCursorManagerForTest().setReplicationFlowControlSettings(

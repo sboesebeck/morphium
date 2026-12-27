@@ -5,7 +5,6 @@ import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import java.net.InetSocketAddress;
-import java.net.ServerSocket;
 import java.net.Socket;
 import java.util.ArrayList;
 import java.util.List;
@@ -79,12 +78,6 @@ public class ReplicationStopStragglerTest {
         nodes.clear();
     }
 
-    private int nextPort() throws Exception {
-        try (ServerSocket socket = new ServerSocket(0)) {
-            return socket.getLocalPort();
-        }
-    }
-
     private PoppyDB startStandalonePrimary(int port) throws Exception {
         PoppyDB srv = new PoppyDB(port, "localhost", 20, 5);
         nodes.add(srv);
@@ -136,7 +129,7 @@ public class ReplicationStopStragglerTest {
      */
     @Test
     public void aStoppedSyncThreadMustNotWriteIntoItsSuccessorsData() throws Exception {
-        int port = nextPort();
+        int port = TestPorts.next();
         PoppyDB primary = startStandalonePrimary(port);
 
         for (int c = 0; c < 5; c++) {
@@ -184,7 +177,7 @@ public class ReplicationStopStragglerTest {
      */
     @Test
     public void stopClosesTheInFlightSyncConnection() throws Exception {
-        int port = nextPort();
+        int port = TestPorts.next();
         PoppyDB primary = startStandalonePrimary(port);
         primary.getDriver().store(DB, "coll0", List.of(Doc.of("_id", "d0", "v", 0)), null);
 

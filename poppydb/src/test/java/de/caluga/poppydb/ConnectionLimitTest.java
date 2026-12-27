@@ -9,7 +9,6 @@ import org.junit.jupiter.api.Test;
 
 import java.net.InetAddress;
 import java.net.InetSocketAddress;
-import java.net.ServerSocket;
 import java.net.Socket;
 import java.net.SocketException;
 import java.net.SocketTimeoutException;
@@ -52,12 +51,6 @@ public class ConnectionLimitTest {
 
         if (srv != null) {
             srv.shutdown();
-        }
-    }
-
-    private static int freePort() throws Exception {
-        try (ServerSocket s = new ServerSocket(0)) {
-            return s.getLocalPort();
         }
     }
 
@@ -121,7 +114,7 @@ public class ConnectionLimitTest {
 
     /** Starts a standalone node; returns its port. */
     private int startServer(int maxConnections, int idleTimeoutSeconds, boolean injectedCheck) throws Exception {
-        int port = freePort();
+        int port = TestPorts.next();
         srv = new PoppyDB(port, "127.0.0.1", maxConnections, idleTimeoutSeconds);
 
         if (injectedCheck) {
@@ -177,7 +170,7 @@ public class ConnectionLimitTest {
 
     @Test
     public void theMemberCapIsEnforced() throws Exception {
-        int port = freePort();
+        int port = TestPorts.next();
         srv = new PoppyDB(port, "127.0.0.1", 2, 60);
         srv.maxMemberConnections = 3;
         srv.setMemberConnectionCheckForTest(remote -> true);
@@ -204,7 +197,7 @@ public class ConnectionLimitTest {
      */
     @Test
     public void aLoopbackSeedNeverAdmitsFewerConnectionsThanTheClientLimit() throws Exception {
-        int port = freePort();
+        int port = TestPorts.next();
         srv = new PoppyDB(port, "127.0.0.1", 6, 60);
         srv.maxMemberConnections = 4;
         srv.configureReplicaSet("rsLoopback", List.of("127.0.0.1:" + port), null);
@@ -261,9 +254,9 @@ public class ConnectionLimitTest {
      */
     @Test
     public void connectionsFromAHostAddressAreMembers() throws Exception {
-        int port = freePort();
+        int port = TestPorts.next();
         srv = new PoppyDB(port, "127.0.0.1", 1, 60);
-        srv.configureReplicaSet("rsConnLimit", List.of("127.0.0.1:" + port, "member.invalid:" + freePort()), null);
+        srv.configureReplicaSet("rsConnLimit", List.of("127.0.0.1:" + port, "member.invalid:" + TestPorts.next()), null);
 
         assertThat(srv.refreshMemberAddresses()).as("member.invalid does not resolve").isFalse();
         assertThat(srv.isMemberAddress(InetAddress.getByName("127.0.0.1"))).isTrue();

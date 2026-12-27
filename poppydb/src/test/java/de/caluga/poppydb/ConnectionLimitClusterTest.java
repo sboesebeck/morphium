@@ -5,7 +5,6 @@ import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import java.net.InetSocketAddress;
-import java.net.ServerSocket;
 import java.net.Socket;
 import java.net.SocketException;
 import java.net.SocketTimeoutException;
@@ -72,12 +71,6 @@ public class ConnectionLimitClusterTest {
         nodes.clear();
     }
 
-    private static int nextPort() throws Exception {
-        try (ServerSocket socket = new ServerSocket(0)) {
-            return socket.getLocalPort();
-        }
-    }
-
     private void startServer(PoppyDB srv, int port) throws Exception {
         nodes.add(srv);
         srv.start();
@@ -109,9 +102,9 @@ public class ConnectionLimitClusterTest {
     }
 
     private void startThreeNodeSet() throws Exception {
-        port1 = nextPort();
-        int port2 = nextPort();
-        int port3 = nextPort();
+        port1 = TestPorts.next();
+        int port2 = TestPorts.next();
+        int port3 = TestPorts.next();
         node1 = new PoppyDB(port1, "localhost", CLIENT_LIMIT, 300);
         node2 = new PoppyDB(port2, "localhost", CLIENT_LIMIT, 300);
         node3 = new PoppyDB(port3, "localhost", CLIENT_LIMIT, 300);

@@ -5,7 +5,6 @@ import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import java.net.InetSocketAddress;
-import java.net.ServerSocket;
 import java.net.Socket;
 import java.util.List;
 import java.util.Map;
@@ -39,18 +38,12 @@ public class ShutdownReleasesWriteConcernWaitsTest {
         }
     }
 
-    private static int nextPort() throws Exception {
-        try (ServerSocket socket = new ServerSocket(0)) {
-            return socket.getLocalPort();
-        }
-    }
-
     @SuppressWarnings("unchecked")
     @Test
     @Timeout(60)
     public void shutdownAnswersAPendingWaitAsPrimarySteppedDown() throws Exception {
-        int port1 = nextPort();
-        int port2 = nextPort();
+        int port1 = TestPorts.next();
+        int port2 = TestPorts.next();
         // Static two-member set; the second member is never started.
         primary = new PoppyDB(port1, "localhost", 10, 1);
         List<String> hosts = List.of("localhost:" + port1, "localhost:" + port2);

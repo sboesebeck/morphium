@@ -3,7 +3,6 @@ package de.caluga.poppydb.netty;
 import static org.assertj.core.api.Assertions.assertThat;
 
 import java.net.InetSocketAddress;
-import java.net.ServerSocket;
 import java.net.Socket;
 import java.util.ArrayList;
 import java.util.List;
@@ -17,6 +16,7 @@ import de.caluga.morphium.driver.Doc;
 import de.caluga.morphium.driver.wireprotocol.OpMsg;
 import de.caluga.morphium.driver.wireprotocol.WireProtocolMessage;
 import de.caluga.poppydb.PoppyDB;
+import de.caluga.poppydb.TestPorts;
 import de.caluga.poppydb.election.ElectionConfig;
 
 /**
@@ -41,12 +41,6 @@ public class ReplSetGetStatusDownPeerTest {
             }
         }
         nodes.clear();
-    }
-
-    private int nextPort() throws Exception {
-        try (ServerSocket socket = new ServerSocket(0)) {
-            return socket.getLocalPort();
-        }
     }
 
     private void startServer(PoppyDB srv, int port) throws Exception {
@@ -100,8 +94,8 @@ public class ReplSetGetStatusDownPeerTest {
 
     @Test
     public void deadPeerReportsDownNotSecondaryOnceHeartbeatGoesStale() throws Exception {
-        int port1 = nextPort();
-        int port2 = nextPort();
+        int port1 = TestPorts.next();
+        int port2 = TestPorts.next();
         // Short heartbeat interval so the leader picks up the follower's liveness quickly;
         // the freshness window itself has a 2000ms floor regardless (see ElectionManager -
         // isPeerReachable), so the test still needs to wait past that.
@@ -168,9 +162,9 @@ public class ReplSetGetStatusDownPeerTest {
      */
     @Test
     public void peerDeadSinceLeadershipChangeReportsDownAfterGracePeriod() throws Exception {
-        int port1 = nextPort();
-        int port2 = nextPort();
-        int port3 = nextPort(); // reserved but NEVER started - the "died with the failover" peer
+        int port1 = TestPorts.next();
+        int port2 = TestPorts.next();
+        int port3 = TestPorts.next(); // reserved but NEVER started - the "died with the failover" peer
         ElectionConfig cfg = new ElectionConfig().setHeartbeatIntervalMs(100)
                 .setElectionTimeoutMinMs(300).setElectionTimeoutMaxMs(500);
         PoppyDB leader = new PoppyDB(port1, "localhost", 20, 5);

@@ -4,7 +4,6 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import java.net.InetSocketAddress;
-import java.net.ServerSocket;
 import java.net.Socket;
 import java.util.ArrayList;
 import java.util.List;
@@ -77,12 +76,6 @@ public class ReplicationDeadWatchGateTest {
         nodes.clear();
     }
 
-    private int nextPort() throws Exception {
-        try (ServerSocket socket = new ServerSocket(0)) {
-            return socket.getLocalPort();
-        }
-    }
-
     private PoppyDB startStandalonePrimary(int port) throws Exception {
         PoppyDB srv = new PoppyDB(port, "localhost", 20, 5);
         nodes.add(srv);
@@ -132,7 +125,7 @@ public class ReplicationDeadWatchGateTest {
 
     @Test
     public void snapshotOverAKilledWatchIsDiscardedInsteadOfOpeningTheGate() throws Exception {
-        int port = nextPort();
+        int port = TestPorts.next();
         PoppyDB primary = startStandalonePrimary(port);
         // Tiny per-cursor byte budget on the PRIMARY: a blocked reader's cursor dies after a
         // handful of ~1KB events instead of after 10,000 (the #321 injectability this test

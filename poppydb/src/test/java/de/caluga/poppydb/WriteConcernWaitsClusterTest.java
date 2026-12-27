@@ -6,7 +6,6 @@ import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import java.net.InetSocketAddress;
-import java.net.ServerSocket;
 import java.net.Socket;
 import java.util.ArrayList;
 import java.util.List;
@@ -73,12 +72,6 @@ public class WriteConcernWaitsClusterTest {
 
     // ---- cluster bootstrap (pattern of StepdownReplicationTest) ----
 
-    private int nextPort() throws Exception {
-        try (ServerSocket socket = new ServerSocket(0)) {
-            return socket.getLocalPort();
-        }
-    }
-
     private void startServer(PoppyDB srv, int port) throws Exception {
         nodes.add(srv);
         srv.start();
@@ -103,9 +96,9 @@ public class WriteConcernWaitsClusterTest {
      * priority leader yields to node1 as soon as node1 is a fresh, caught-up follower again.
      */
     private void startThreeNodeSet() throws Exception {
-        port1 = nextPort();
-        port2 = nextPort();
-        port3 = nextPort();
+        port1 = TestPorts.next();
+        port2 = TestPorts.next();
+        port3 = TestPorts.next();
         node1 = new PoppyDB(port1, "localhost", 20, 5);
         node2 = new PoppyDB(port2, "localhost", 20, 5);
         node3 = new PoppyDB(port3, "localhost", 20, 5);

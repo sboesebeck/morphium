@@ -5,7 +5,6 @@ import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import java.net.InetSocketAddress;
-import java.net.ServerSocket;
 import java.net.Socket;
 import java.util.ArrayList;
 import java.util.List;
@@ -60,12 +59,6 @@ public class UserReplicationTest {
     }
 
     // ---- RS bootstrap helpers (pattern of UserWritePrimaryOnlyTest / InitialSyncTest) ----
-
-    private int nextPort() throws Exception {
-        try (ServerSocket socket = new ServerSocket(0)) {
-            return socket.getLocalPort();
-        }
-    }
 
     private void startServer(PoppyDB srv, int port) throws Exception {
         nodes.add(srv);
@@ -176,8 +169,8 @@ public class UserReplicationTest {
 
     @Test
     public void userCreatedOnPrimaryCanLoginOnSecondary() throws Exception {
-        int port1 = nextPort();
-        int port2 = nextPort();
+        int port1 = TestPorts.next();
+        int port2 = TestPorts.next();
         PoppyDB primary = new PoppyDB(port1, "localhost", 20, 5);
         PoppyDB secondary = new PoppyDB(port2, "localhost", 20, 5);
         var hosts = List.of("localhost:" + port1, "localhost:" + port2);
@@ -205,9 +198,9 @@ public class UserReplicationTest {
 
     @Test
     public void customRoleReplicatesAndInitialSyncCarriesIt() throws Exception {
-        int port1 = nextPort();
-        int port2 = nextPort();
-        int port3 = nextPort();
+        int port1 = TestPorts.next();
+        int port2 = TestPorts.next();
+        int port3 = TestPorts.next();
         PoppyDB node1 = new PoppyDB(port1, "localhost", 20, 5);
         PoppyDB node2 = new PoppyDB(port2, "localhost", 20, 5);
         PoppyDB node3 = new PoppyDB(port3, "localhost", 20, 5);
@@ -254,8 +247,8 @@ public class UserReplicationTest {
 
     @Test
     public void updateUserRotationReplicates() throws Exception {
-        int port1 = nextPort();
-        int port2 = nextPort();
+        int port1 = TestPorts.next();
+        int port2 = TestPorts.next();
         PoppyDB primary = new PoppyDB(port1, "localhost", 20, 5);
         PoppyDB secondary = new PoppyDB(port2, "localhost", 20, 5);
         var hosts = List.of("localhost:" + port1, "localhost:" + port2);
@@ -293,8 +286,8 @@ public class UserReplicationTest {
      */
     @Test
     public void dropUserReplicates() throws Exception {
-        int port1 = nextPort();
-        int port2 = nextPort();
+        int port1 = TestPorts.next();
+        int port2 = TestPorts.next();
         PoppyDB primary = new PoppyDB(port1, "localhost", 20, 5);
         PoppyDB secondary = new PoppyDB(port2, "localhost", 20, 5);
         var hosts = List.of("localhost:" + port1, "localhost:" + port2);
@@ -324,9 +317,9 @@ public class UserReplicationTest {
 
     @Test
     public void initialSyncCarriesUsers() throws Exception {
-        int port1 = nextPort();
-        int port2 = nextPort();
-        int port3 = nextPort();
+        int port1 = TestPorts.next();
+        int port2 = TestPorts.next();
+        int port3 = TestPorts.next();
         PoppyDB node1 = new PoppyDB(port1, "localhost", 20, 5);
         PoppyDB node2 = new PoppyDB(port2, "localhost", 20, 5);
         PoppyDB node3 = new PoppyDB(port3, "localhost", 20, 5);
@@ -372,8 +365,8 @@ public class UserReplicationTest {
      */
     @Test
     public void rootUserIsCreatedByPrimaryAndReplicated() throws Exception {
-        int port1 = nextPort();
-        int port2 = nextPort();
+        int port1 = TestPorts.next();
+        int port2 = TestPorts.next();
         PoppyDB primary = new PoppyDB(port1, "localhost", 20, 5);
         PoppyDB secondary = new PoppyDB(port2, "localhost", 20, 5);
         var hosts = List.of("localhost:" + port1, "localhost:" + port2);
@@ -413,8 +406,8 @@ public class UserReplicationTest {
      */
     @Test
     public void systemVersionDocReplicatesToSecondary() throws Exception {
-        int port1 = nextPort();
-        int port2 = nextPort();
+        int port1 = TestPorts.next();
+        int port2 = TestPorts.next();
         PoppyDB primary = new PoppyDB(port1, "localhost", 20, 5);
         PoppyDB secondary = new PoppyDB(port2, "localhost", 20, 5);
         var hosts = List.of("localhost:" + port1, "localhost:" + port2);

@@ -2,7 +2,6 @@ package de.caluga.poppydb;
 
 import java.io.ByteArrayOutputStream;
 import java.net.InetSocketAddress;
-import java.net.ServerSocket;
 import java.net.Socket;
 import java.nio.charset.StandardCharsets;
 import java.util.Map;
@@ -37,10 +36,7 @@ public class LegacyOpcodeE2ETest {
 
     @BeforeEach
     public void setUp() throws Exception {
-        int port;
-        try (ServerSocket s = new ServerSocket(0)) {
-            port = s.getLocalPort();
-        }
+        int port = TestPorts.next();
         srv = new PoppyDB(port, "127.0.0.1", 10, 60);
         srv.start();
         sock = new Socket();

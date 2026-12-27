@@ -5,7 +5,6 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import java.net.InetSocketAddress;
 import java.net.Socket;
-import java.net.ServerSocket;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.atomic.AtomicInteger;
@@ -47,12 +46,6 @@ public class UserWritePrimaryOnlyTest {
         }
         if (primary != null) {
             primary.shutdown();
-        }
-    }
-
-    private int nextPort() throws Exception {
-        try (ServerSocket socket = new ServerSocket(0)) {
-            return socket.getLocalPort();
         }
     }
 
@@ -100,8 +93,8 @@ public class UserWritePrimaryOnlyTest {
 
     @Test
     public void secondaryRejectsCreateAndUpdateUserWithNotWritablePrimary() throws Exception {
-        int port1 = nextPort();
-        int port2 = nextPort();
+        int port1 = TestPorts.next();
+        int port2 = TestPorts.next();
         primary = new PoppyDB(port1, "localhost", 20, 5);
         secondary = new PoppyDB(port2, "localhost", 20, 5);
         var hosts = List.of("localhost:" + port1, "localhost:" + port2);

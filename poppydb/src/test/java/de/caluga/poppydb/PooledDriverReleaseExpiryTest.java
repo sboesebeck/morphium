@@ -2,7 +2,6 @@ package de.caluga.poppydb;
 
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
-import java.net.ServerSocket;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
@@ -27,12 +26,6 @@ public class PooledDriverReleaseExpiryTest {
     private PoppyDB server;
     private PooledDriver drv;
 
-    private static int freePort() throws Exception {
-        try (ServerSocket s = new ServerSocket(0)) {
-            return s.getLocalPort();
-        }
-    }
-
     @AfterEach
     void tearDown() {
         if (drv != null) {
@@ -49,7 +42,7 @@ public class PooledDriverReleaseExpiryTest {
 
     @Test
     void expiredConnectionsAreClosedOnReleaseNotPooled() throws Exception {
-        int port = freePort();
+        int port = TestPorts.next();
         server = new PoppyDB(port, "127.0.0.1", 100, 60);
         server.start();
         Thread.sleep(500);

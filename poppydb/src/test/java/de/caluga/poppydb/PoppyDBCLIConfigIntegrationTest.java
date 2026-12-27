@@ -9,7 +9,6 @@ import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
-import java.net.ServerSocket;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -53,12 +52,6 @@ public class PoppyDBCLIConfigIntegrationTest {
         }
     }
 
-    private static int freePort() throws Exception {
-        try (ServerSocket s = new ServerSocket(0)) {
-            return s.getLocalPort();
-        }
-    }
-
     /** Mirrors PoppyDBCLI.main()'s "config tokens first, real CLI args after" construction. */
     private static String[] effectiveArgs(List<String> configTokens, String... realArgs) {
         List<String> all = new ArrayList<>(configTokens);
@@ -88,7 +81,7 @@ public class PoppyDBCLIConfigIntegrationTest {
 
     @Test
     void portAndBindComeFromConfigFileNotDefaults(@TempDir Path dir) throws Exception {
-        int port = freePort();
+        int port = TestPorts.next();
         Path cfg = dir.resolve("config");
         Files.writeString(cfg, "port=" + port + "\nbind=127.0.0.1\nmax-connections=42\n",
                 StandardCharsets.UTF_8);
@@ -111,7 +104,7 @@ public class PoppyDBCLIConfigIntegrationTest {
      */
     @Test
     void electionStatePathComesFromTheConfigFile(@TempDir Path dir) throws Exception {
-        int port = freePort();
+        int port = TestPorts.next();
         Path stateFile = dir.resolve("election-state.properties");
         Path cfg = dir.resolve("config");
         Files.writeString(cfg, "port=" + port + "\nbind=127.0.0.1\nelection-state-path=" + stateFile + "\n",
@@ -125,7 +118,7 @@ public class PoppyDBCLIConfigIntegrationTest {
 
     @Test
     void electionStatePathCliArgumentOverridesTheConfigFile(@TempDir Path dir) throws Exception {
-        int port = freePort();
+        int port = TestPorts.next();
         Path fromConfig = dir.resolve("from-config.properties");
         Path fromCli = dir.resolve("from-cli.properties");
         Path cfg = dir.resolve("config");
@@ -143,7 +136,7 @@ public class PoppyDBCLIConfigIntegrationTest {
 
     @Test
     void printConfigShowsTheEffectiveElectionStatePath(@TempDir Path dir) throws Exception {
-        int port = freePort();
+        int port = TestPorts.next();
         Path stateFile = dir.resolve("election-state.properties");
         Path cfg = dir.resolve("config");
         Files.writeString(cfg, "port=" + port + "\nbind=127.0.0.1\nelection-state-path=" + stateFile + "\n",
@@ -159,7 +152,7 @@ public class PoppyDBCLIConfigIntegrationTest {
     void deepCheckRejectsAnElectionStatePathWhoseParentIsMissing(@TempDir Path dir) throws Exception {
         Path missing = dir.resolve("no-such-dir").resolve("election-state.properties");
         ServerOptions opts = PoppyDBCLI.parse(new String[] {
-            "--no-config", "--port", String.valueOf(freePort()), "--bind", "127.0.0.1",
+            "--no-config", "--port", String.valueOf(TestPorts.next()), "--bind", "127.0.0.1",
             "--election-state-path", missing.toString()}, 0);
 
         // A path whose parent does not exist fails EVERY persist attempt at runtime, silently
@@ -169,8 +162,8 @@ public class PoppyDBCLIConfigIntegrationTest {
 
     @Test
     void realCliArgumentOverridesConfigFileValue(@TempDir Path dir) throws Exception {
-        int configPort = freePort();
-        int cliPort = freePort();
+        int configPort = TestPorts.next();
+        int cliPort = TestPorts.next();
         Path cfg = dir.resolve("config");
         Files.writeString(cfg, "port=" + configPort + "\nbind=127.0.0.1\n", StandardCharsets.UTF_8);
 
@@ -184,7 +177,7 @@ public class PoppyDBCLIConfigIntegrationTest {
 
     @Test
     void noSslCliFlagOverridesConfigSslTrue(@TempDir Path dir) throws Exception {
-        int port = freePort();
+        int port = TestPorts.next();
         Path cfg = dir.resolve("config");
         Files.writeString(cfg, "port=" + port + "\nbind=127.0.0.1\nssl=true\n", StandardCharsets.UTF_8);
 
@@ -202,7 +195,7 @@ public class PoppyDBCLIConfigIntegrationTest {
     /** Small helper bundling ConfigLoader's real pipeline (load -> permissions -> file-refs -> toArgs). */
     @Test
     void javascriptOptionsComeFromTheConfigFile(@TempDir Path dir) throws Exception {
-        int port = freePort();
+        int port = TestPorts.next();
         Path cfg = dir.resolve("config");
         Files.writeString(cfg, "port=" + port + "\nbind=127.0.0.1\n"
                 + "server-side-javascript=false\njavascript-timeout-ms=1234\n"

@@ -17,7 +17,6 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
 import java.net.InetSocketAddress;
-import java.net.ServerSocket;
 import java.net.Socket;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
@@ -51,12 +50,6 @@ public class StoredFormPoppyDbBenchmark {
     private static final String SMALL = "stored_form_bench_small";
     private static final int SMALL_SIZE = 100;
 
-    private static int freePort() throws Exception {
-        try (ServerSocket s = new ServerSocket(0)) {
-            return s.getLocalPort();
-        }
-    }
-
     private static void report(String what, List<Double> millis) {
         List<Double> sorted = new ArrayList<>(millis);
         sorted.sort(null);
@@ -81,7 +74,7 @@ public class StoredFormPoppyDbBenchmark {
 
     @Test
     public void singleNodeThroughAPooledDriver() throws Exception {
-        int port = freePort();
+        int port = TestPorts.next();
         PoppyDB server = new PoppyDB(port, "127.0.0.1", 100, 10);
         server.start();
         long deadline = System.currentTimeMillis() + 10_000;

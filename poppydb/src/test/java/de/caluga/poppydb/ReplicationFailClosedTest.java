@@ -5,7 +5,6 @@ import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import java.net.InetSocketAddress;
-import java.net.ServerSocket;
 import java.net.Socket;
 import java.util.ArrayList;
 import java.util.List;
@@ -112,12 +111,6 @@ public class ReplicationFailClosedTest {
     }
 
     // ---- bootstrap helpers (pattern of ReplicationResumeTest / FastResyncTest) --------------
-
-    private int nextPort() throws Exception {
-        try (ServerSocket socket = new ServerSocket(0)) {
-            return socket.getLocalPort();
-        }
-    }
 
     /** Starts a standalone (no RS config -> immediately primary) PoppyDB node, tracked for teardown. */
     private PoppyDB startStandalonePrimary(int port) throws Exception {
@@ -253,7 +246,7 @@ public class ReplicationFailClosedTest {
 
     @Test
     public void refusesWhenReconnectedPrimaryIsBehind() throws Exception {
-        int port1 = nextPort();
+        int port1 = TestPorts.next();
         long s = bootstrapFollowerWithData(port1);
         assertEquals(0, rm.getRefusedResyncCount(), "no refusal should have happened yet");
 
@@ -347,7 +340,7 @@ public class ReplicationFailClosedTest {
 
     @Test
     public void proceedsWhenReconnectedPrimaryIsEmptyButCaughtUp() throws Exception {
-        int port1 = nextPort();
+        int port1 = TestPorts.next();
         long s = bootstrapFollowerWithData(port1);
 
         rm.pauseReplicationForTest();
@@ -389,7 +382,7 @@ public class ReplicationFailClosedTest {
 
     @Test
     public void shortcutNotTakenWhenLocalHasExtraNamespace() throws Exception {
-        int port1 = nextPort();
+        int port1 = TestPorts.next();
         long s = bootstrapFollowerWithData(port1);
         PoppyDB primary = nodes.get(0);
 
@@ -458,8 +451,8 @@ public class ReplicationFailClosedTest {
 
     @Test
     public void carryOverAllowsNormalSyncWhenReplacementLeaderIsCaughtUp() throws Exception {
-        int portA = nextPort();
-        int portB = nextPort();
+        int portA = TestPorts.next();
+        int portB = TestPorts.next();
         startStandalonePrimary(portA);
 
         local = new InMemoryDriver();
@@ -532,8 +525,8 @@ public class ReplicationFailClosedTest {
      */
     @Test
     public void carryOverAdoptsFreshBaseWhenReplacementLeaderIsDifferentEvenIfItsCounterIsLower() throws Exception {
-        int portA = nextPort();
-        int portC = nextPort();
+        int portA = TestPorts.next();
+        int portC = TestPorts.next();
         startStandalonePrimary(portA);
 
         local = new InMemoryDriver();
@@ -590,7 +583,7 @@ public class ReplicationFailClosedTest {
      */
     @Test
     public void carryOverRefusesOnlyWhenReplacementLeaderIsTheSameAddressRegressed() throws Exception {
-        int portA = nextPort();
+        int portA = TestPorts.next();
         startStandalonePrimary(portA);
 
         local = new InMemoryDriver();
@@ -755,7 +748,7 @@ public class ReplicationFailClosedTest {
      */
     @Test
     public void adoptsNewPrimaryBaseAfterSuccessfulShortcutSoLaterResyncsAreNotRefused() throws Exception {
-        int port1 = nextPort();
+        int port1 = TestPorts.next();
         PoppyDB primaryA = startStandalonePrimary(port1);
 
         local = new InMemoryDriver();

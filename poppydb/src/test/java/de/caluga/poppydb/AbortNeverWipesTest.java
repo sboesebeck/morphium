@@ -5,7 +5,6 @@ import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
-import java.net.ServerSocket;
 import java.util.concurrent.Callable;
 
 import org.junit.jupiter.api.Test;
@@ -36,17 +35,6 @@ import org.junit.jupiter.api.Test;
  */
 public class AbortNeverWipesTest {
 
-    /**
-     * A free, currently-unbound port. Nothing needs to actually listen on it - the pause seam
-     * blocks the sync thread before it ever touches the primary driver - but a real (bound then
-     * released) port avoids any chance of colliding with something else running on the test host.
-     */
-    private int freePort() throws Exception {
-        try (ServerSocket socket = new ServerSocket(0)) {
-            return socket.getLocalPort();
-        }
-    }
-
     /** Poll a condition with a generous timeout - never a fixed sleep for an async condition. */
     private boolean poll(long timeoutMs, Callable<Boolean> condition) throws Exception {
         long deadline = System.currentTimeMillis() + timeoutMs;
@@ -61,7 +49,7 @@ public class AbortNeverWipesTest {
 
     @Test
     public void stopDuringSyncCycleNeverWipesLocalData() throws Exception {
-        ReplicationManager mgr = new ReplicationManager(null, "localhost", freePort());
+        ReplicationManager mgr = new ReplicationManager(null, "localhost", TestPorts.next());
 
         try {
             mgr.armTestPauseInShortcutForTest();

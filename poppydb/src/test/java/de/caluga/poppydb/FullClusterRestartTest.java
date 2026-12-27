@@ -7,7 +7,6 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import java.io.File;
 import java.net.InetSocketAddress;
-import java.net.ServerSocket;
 import java.net.Socket;
 import java.util.ArrayList;
 import java.util.List;
@@ -66,12 +65,6 @@ public class FullClusterRestartTest {
             }
         }
         nodes.clear();
-    }
-
-    private int nextPort() throws Exception {
-        try (ServerSocket socket = new ServerSocket(0)) {
-            return socket.getLocalPort();
-        }
     }
 
     private void startServer(PoppyDB srv, int port) throws Exception {
@@ -138,9 +131,9 @@ public class FullClusterRestartTest {
 
     @Test
     public void allNodesReturnToPrimaryOrSecondaryAfterFullClusterRestart(@TempDir File base) throws Exception {
-        int port1 = nextPort();
-        int port2 = nextPort();
-        int port3 = nextPort();
+        int port1 = TestPorts.next();
+        int port2 = TestPorts.next();
+        int port3 = TestPorts.next();
         List<String> hosts = List.of("localhost:" + port1, "localhost:" + port2, "localhost:" + port3);
         Map<String, Integer> prio = Map.of(
                 "localhost:" + port1, 100,

@@ -10,7 +10,6 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
 
 import java.net.InetSocketAddress;
-import java.net.ServerSocket;
 import java.net.Socket;
 import java.util.List;
 import java.util.Map;
@@ -38,12 +37,6 @@ public class PreSyncWindowTest {
 
     private PoppyDB db;
 
-    private static int freePort() throws Exception {
-        try (ServerSocket s = new ServerSocket(0)) {
-            return s.getLocalPort();
-        }
-    }
-
     @AfterEach
     public void tearDown() {
         if (db != null) {
@@ -57,7 +50,7 @@ public class PreSyncWindowTest {
 
     /** A three-member election-mode node, configured but not started - the state at bind time. */
     private PoppyDB electionMember() throws Exception {
-        int port = freePort();
+        int port = TestPorts.next();
         db = new PoppyDB(port, "127.0.0.1", 10, 10);
         List<String> hosts = List.of("127.0.0.1:" + port, "127.0.0.1:1", "127.0.0.1:2");
         Map<String, Integer> prio = Map.of("127.0.0.1:" + port, 100, "127.0.0.1:1", 50, "127.0.0.1:2", 25);
@@ -79,7 +72,7 @@ public class PreSyncWindowTest {
 
     @Test
     public void aStandaloneNodeIsNeverCaught() throws Exception {
-        db = new PoppyDB(freePort(), "127.0.0.1", 10, 10);
+        db = new PoppyDB(TestPorts.next(), "127.0.0.1", 10, 10);
 
         db.enterAwaitingFirstSyncIfReplicating();
 
@@ -90,7 +83,7 @@ public class PreSyncWindowTest {
 
     @Test
     public void aSingleMemberSetIsNeverCaught() throws Exception {
-        int port = freePort();
+        int port = TestPorts.next();
         db = new PoppyDB(port, "127.0.0.1", 10, 10);
         db.configureReplicaSet("rsSolo", List.of("127.0.0.1:" + port),
                 Map.of("127.0.0.1:" + port, 100), true, new ElectionConfig());

@@ -5,7 +5,6 @@ import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import java.net.InetSocketAddress;
-import java.net.ServerSocket;
 import java.net.Socket;
 import java.util.ArrayList;
 import java.util.HashSet;
@@ -26,6 +25,7 @@ import de.caluga.morphium.driver.wire.SingleMongoConnectDriver;
 import de.caluga.morphium.driver.wireprotocol.OpMsg;
 import de.caluga.morphium.driver.wireprotocol.WireProtocolMessage;
 import de.caluga.poppydb.PoppyDB;
+import de.caluga.poppydb.TestPorts;
 
 /**
  * Verifies that server-side find cursors are cleaned up when a client disconnects
@@ -41,15 +41,6 @@ import de.caluga.poppydb.PoppyDB;
 @Disabled("Disabled by default - starts real PoppyDB server(s) and is flaky under parallel test runs. Run manually with -Djunit.jupiter.conditions.deactivate=org.junit.*DisabledCondition (see ci/CLAUDE-testvm.md).")
 public class CursorLifecycleTest {
     private static final Logger log = LoggerFactory.getLogger(CursorLifecycleTest.class);
-    private static final AtomicInteger PORT = new AtomicInteger(18500);
-
-    private int nextPort() {
-        try (ServerSocket socket = new ServerSocket(0)) {
-            return socket.getLocalPort();
-        } catch (Exception e) {
-            return PORT.incrementAndGet();
-        }
-    }
 
     private void startServer(PoppyDB srv, int port) throws Exception {
         srv.start();
@@ -69,7 +60,7 @@ public class CursorLifecycleTest {
 
     @Test
     public void findCursorRemovedOnDisconnect() throws Exception {
-        int port = nextPort();
+        int port = TestPorts.next();
         var srv = new PoppyDB(port, "localhost", 20, 60);
         startServer(srv, port);
 
@@ -145,7 +136,7 @@ public class CursorLifecycleTest {
      */
     @Test
     public void findCursorBoundedRetentionAndFullPaging() throws Exception {
-        int port = nextPort();
+        int port = TestPorts.next();
         var srv = new PoppyDB(port, "localhost", 20, 60);
         startServer(srv, port);
 
@@ -263,8 +254,8 @@ public class CursorLifecycleTest {
      */
     @Test
     public void findCursorsAreIsolatedPerInstance() throws Exception {
-        int portA = nextPort();
-        int portB = nextPort();
+        int portA = TestPorts.next();
+        int portB = TestPorts.next();
         var srvA = new PoppyDB(portA, "localhost", 20, 60);
         var srvB = new PoppyDB(portB, "localhost", 20, 60);
         startServer(srvA, portA);

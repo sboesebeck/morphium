@@ -4,7 +4,6 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import java.net.InetSocketAddress;
-import java.net.ServerSocket;
 import java.net.Socket;
 import java.util.ArrayList;
 import java.util.HashMap;
@@ -20,12 +19,6 @@ import de.caluga.morphium.driver.commands.GenericCommand;
 /** #551 part B C8 T3: initial sync and index sync for an existing invalid namespace. */
 @Timeout(120)
 public class NamespaceRulesReplicationPoppyTest {
-
-    private static int nextPort() throws Exception {
-        try (ServerSocket s = new ServerSocket(0)) {
-            return s.getLocalPort();
-        }
-    }
 
     private static void startServer(PoppyDB srv, int port) throws Exception {
         srv.start();
@@ -60,8 +53,8 @@ public class NamespaceRulesReplicationPoppyTest {
 
     @Test
     public void freshSecondaryReceivesInvalidNamespacesDataIndexesAndMatchingDbHash() throws Exception {
-        int p1 = nextPort();
-        int p2 = nextPort();
+        int p1 = TestPorts.next();
+        int p2 = TestPorts.next();
         PoppyDB primary = new PoppyDB(p1, "localhost", 20, 5);
         PoppyDB secondary = new PoppyDB(p2, "localhost", 20, 5);
         var hosts = List.of("localhost:" + p1, "localhost:" + p2);

@@ -9,7 +9,6 @@ import org.junit.jupiter.api.Test;
 
 import java.net.ConnectException;
 import java.net.InetSocketAddress;
-import java.net.ServerSocket;
 import java.net.Socket;
 import java.util.List;
 import java.util.Map;
@@ -35,12 +34,6 @@ public class ShutdownCommandE2ETest {
         }
     }
 
-    private static int freePort() throws Exception {
-        try (ServerSocket s = new ServerSocket(0)) {
-            return s.getLocalPort();
-        }
-    }
-
     private static Map<String, Object> command(Socket sock, Map<String, Object> cmd) throws Exception {
         OpMsg msg = new OpMsg();
         msg.setMessageId(MSG_ID.incrementAndGet());
@@ -54,7 +47,7 @@ public class ShutdownCommandE2ETest {
 
     @Test
     public void shutdownOverTheWireStopsTheNode() throws Exception {
-        int port = freePort();
+        int port = TestPorts.next();
         srv = new PoppyDB(port, "127.0.0.1", 20, 5);
         srv.start();
         assertThat(srv.isRunning()).isTrue();

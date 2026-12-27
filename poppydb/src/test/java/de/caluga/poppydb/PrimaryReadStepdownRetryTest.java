@@ -7,7 +7,6 @@ import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import java.net.InetSocketAddress;
-import java.net.ServerSocket;
 import java.net.Socket;
 import java.util.ArrayList;
 import java.util.List;
@@ -59,12 +58,6 @@ public class PrimaryReadStepdownRetryTest {
             }
         }
         nodes.clear();
-    }
-
-    private int nextPort() throws Exception {
-        try (ServerSocket socket = new ServerSocket(0)) {
-            return socket.getLocalPort();
-        }
     }
 
     private void startServer(PoppyDB srv, int port) throws Exception {
@@ -136,9 +129,9 @@ public class PrimaryReadStepdownRetryTest {
     @Test
     @Timeout(120)
     public void primaryReadAfterStepdownLandsOnTheNewPrimary() throws Exception {
-        int port1 = nextPort();
-        int port2 = nextPort();
-        int port3 = nextPort();
+        int port1 = TestPorts.next();
+        int port2 = TestPorts.next();
+        int port3 = TestPorts.next();
         PoppyDB node1 = new PoppyDB(port1, "localhost", 20, 5);
         PoppyDB node2 = new PoppyDB(port2, "localhost", 20, 5);
         PoppyDB node3 = new PoppyDB(port3, "localhost", 20, 5);

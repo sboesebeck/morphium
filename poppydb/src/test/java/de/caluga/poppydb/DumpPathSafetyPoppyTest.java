@@ -12,7 +12,6 @@ import java.io.File;
 import java.io.IOException;
 import java.io.Reader;
 import java.net.InetSocketAddress;
-import java.net.ServerSocket;
 import java.net.Socket;
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -32,12 +31,6 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
  */
 @Tag("server")
 public class DumpPathSafetyPoppyTest {
-
-    private int freePort() throws Exception {
-        try (ServerSocket socket = new ServerSocket(0)) {
-            return socket.getLocalPort();
-        }
-    }
 
     private void waitForPort(int port) throws Exception {
         long deadline = System.currentTimeMillis() + 10_000;
@@ -61,7 +54,7 @@ public class DumpPathSafetyPoppyTest {
         Path dump = parent.resolve("dump");
         Files.createDirectories(dump);
 
-        int port = freePort();
+        int port = TestPorts.next();
         PoppyDB srv = new PoppyDB(port, "127.0.0.1", 100, 10);
         srv.setDumpDirectory(dump.toFile());
         PooledDriver client = new PooledDriver();
@@ -110,7 +103,7 @@ public class DumpPathSafetyPoppyTest {
     public void f4_failedDumpDoesNotAdvanceLastDumpMsAndPersistsSequence(@TempDir Path tmp) throws Exception {
         Path dump = tmp.resolve("dump");
         Files.createDirectories(dump);
-        PoppyDB srv = new PoppyDB(freePort(), "127.0.0.1", 100, 10);
+        PoppyDB srv = new PoppyDB(TestPorts.next(), "127.0.0.1", 100, 10);
         srv.setDumpDirectory(dump.toFile());
         try {
             srv.getDriver().store("good", "c", List.of(Doc.of("_id", "1", "v", "x")), null);

@@ -3,7 +3,6 @@ package de.caluga.poppydb;
 import java.lang.management.ManagementFactory;
 import java.lang.management.ThreadMXBean;
 import java.net.InetSocketAddress;
-import java.net.ServerSocket;
 import java.net.Socket;
 import java.util.ArrayList;
 import java.util.List;
@@ -60,10 +59,7 @@ public class StoreProfile {
         int blockSeconds = args.length > 1 ? Integer.parseInt(args[1]) : 3;
         int pairs = 3;
 
-        int port;
-        try (ServerSocket s = new ServerSocket(0)) {
-            port = s.getLocalPort();
-        }
+        int port = TestPorts.next();
         PoppyDB server = new PoppyDB(port, "127.0.0.1", 100, 10);
         server.start();
         long deadline = System.currentTimeMillis() + 10_000;

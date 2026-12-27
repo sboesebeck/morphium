@@ -12,7 +12,6 @@ import org.junit.jupiter.api.Test;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
-import java.net.ServerSocket;
 import java.util.ArrayList;
 import java.util.List;
 
@@ -68,12 +67,6 @@ public class PoppyDBGateSmokeTest {
         servers.clear();
     }
 
-    private static int freePort() throws Exception {
-        try (ServerSocket s = new ServerSocket(0)) {
-            return s.getLocalPort();
-        }
-    }
-
     private Morphium client(String db, boolean replicaSet, String... hosts) {
         MorphiumConfig cfg = new MorphiumConfig();
         cfg.connectionSettings().setDatabase(db);
@@ -104,7 +97,7 @@ public class PoppyDBGateSmokeTest {
      */
     @Test
     public void singleNodeServesCrud() throws Exception {
-        int port = freePort();
+        int port = TestPorts.next();
         PoppyDB srv = new PoppyDB(port, "127.0.0.1", 100, 10);
         servers.add(srv);
         srv.start();
@@ -135,7 +128,7 @@ public class PoppyDBGateSmokeTest {
      */
     @Test
     public void replicaSetElectsAPrimaryAndReplicates() throws Exception {
-        List<Integer> ports = List.of(freePort(), freePort(), freePort());
+        List<Integer> ports = List.of(TestPorts.next(), TestPorts.next(), TestPorts.next());
         List<String> hosts = ports.stream().map(p -> "127.0.0.1:" + p).toList();
 
         for (int port : ports) {
