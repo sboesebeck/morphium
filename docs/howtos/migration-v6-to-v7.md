@@ -778,7 +778,11 @@ before the write is queued, unless the auto values are off for the thread. With 
 immediately (the default `@WriteBuffer` without `size`, the strategies `WRITE_NEW` and `WRITE_OLD`). In 6.x a store of an existing entity that was executed immediately left
 the cache as it was, and a cached query kept answering the old entity.
 
-**Still different from the direct writer:** the buffered `set` and `updateUsingFields` do not set `@LastChange`.
+**`@LastChange` on updates** (#583). The update methods of the buffered writer (`set`, `inc`, `push`, `pull`, `unset`, `updateUsingFields`, ...) set the `@LastChange` fields
+now, as the direct writer does; in 6.x they did not. In both writers the value has the type of the field (`long`, `Date`, `LocalDateTime`, `Instant`, or a `String` in the
+`dateFormat` of the annotation; other types are refused), `updateUsingFields` needs the annotation on the field only and replaces the value in the entity, and a field that the
+update itself names keeps the value of the caller. If you relied on an unchanged timestamp, switch the auto values off for the thread (`morphium.disableAutoValuesForThread()`).
+`set(entity, collection, ...)` of the buffered writer writes to that collection, not to the default one.
 
 ## 22. Post store listeners of `store()` and `store(List)`
 

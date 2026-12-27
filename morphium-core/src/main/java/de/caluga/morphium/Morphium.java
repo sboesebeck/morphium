@@ -2395,6 +2395,8 @@ public class Morphium extends MorphiumBase implements AutoCloseable {
                     } else if (f.getType().equals(LocalDateTime.class)) {
                         val = LocalDateTime.ofInstant(java.time.Instant.ofEpochMilli(now),
                                 java.time.ZoneId.systemDefault());
+                    } else if (f.getType().equals(java.time.Instant.class)) {
+                        val = java.time.Instant.ofEpochMilli(now);
                     } else if (f.getType().equals(String.class)) {
                         LastChange ctField = f.getAnnotation(LastChange.class);
                         SimpleDateFormat df = new SimpleDateFormat(ctField.dateFormat());

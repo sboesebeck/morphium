@@ -398,6 +398,20 @@ The mapper wrote every `BigDecimal` as a `double`, so precision was gone at writ
 
 ### Fixed
 
+#### Behaviour change: every update method of both writers sets `@LastChange`, in the form `store()` writes (#583)
+The buffered writer of a `@WriteBuffer` entity set no `@LastChange` in any of its update methods (`updateUsingFields`, `set`, `inc`, `pop`, `push`, `pull`, `pushAll`, `unset`); it does now,
+with the same code as the direct writer. What changes:
+- The value has the type of the field: `long`/`Long`, `Date`, `LocalDateTime`, `Instant`, or a `String` formatted with the `dateFormat` of the annotation. The direct writer wrote a
+  `long` into a `LocalDateTime` field (the entity could not be loaded afterwards) and ignored `dateFormat`. Any other field type is refused with an `IllegalStateException`.
+  `store()` writes an `Instant` too now, it wrote `null`.
+- `updateUsingFields` needs the annotation on the field only (it also needed it on the class), works for `Date` and `String` fields, honours the switched off auto values, and gives the
+  entity the value it writes. The automatic value wins over the value in the entity, as with `store()`.
+- A field that the update names itself (`inc`, `unset`, `set`, ...) is left to the caller: `inc` or `unset` on a `@LastChange` field failed with a path conflict (code 40).
+- `unset(entity, field)` and `pop(entity, field)` of the direct writer set it (it was added to the update after it had been sent).
+- The auto value switch of the calling thread decides, also for a write with a callback (the direct writer asked the thread that ran the write).
+- Buffered writer: `set(entity, collection, ...)` writes to that collection (it wrote to the default collection of the class), and `pop` sends `1`/`-1` (it sent a boolean, which is
+  rejected).
+
 #### PooledDriver: a write no longer fails when the evicted primary comes back under the same name (#487)
 A caller that waited for a connection while the heartbeat evicted the primary waited for a successor with another name. With a single member replica set the restarted node always has the same name, so the caller sat out the grace beside a healthy primary and failed with "Host ... was removed while waiting for a connection (failover?)". The same host is accepted now once it has answered since the eviction, and a primary that has no host entry is no longer borrowed from. Still one retry and the same grace; if that retry fails on the same host, or the new primary is gone again before the borrow, the caller gets the network error of the eviction with the second failure as suppressed exception. A caller (write or read) whose host was evicted and added again within 100 ms no longer waits for the whole `serverSelectionTimeout` on the pool of the removed host. Tests: `PooledDriverPrimaryReturnsTest`.
 
