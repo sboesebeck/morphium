@@ -39,6 +39,7 @@ import java.util.*;
 import java.util.concurrent.BlockingQueue;
 import java.util.concurrent.Callable;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.ConcurrentMap;
 import java.util.concurrent.ConcurrentLinkedDeque;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.CountDownLatch;
@@ -974,7 +975,9 @@ public class InMemoryDriver implements MorphiumDriver, MongoConnection {
             return;
         }
 
-        database.put(dbn, db);
+        // The map of a database is shared by the threads working on its collections, the collection
+        // locks do not cover it: whatever map the caller built, a concurrent one is stored.
+        database.put(dbn, db instanceof ConcurrentMap ? db : new ConcurrentHashMap<>(db));
         indicesByDbCollection.remove(dbn);
         cappedCollections.remove(dbn);
         String dbPrefix = dbn + ".";
@@ -6627,7 +6630,7 @@ public class InMemoryDriver implements MorphiumDriver, MongoConnection {
         }
 
         if (cmd.getCapped() != null && cmd.getCapped()) {
-            cappedCollections.putIfAbsent(cmd.getDb(), new HashMap<>());
+            cappedCollections.putIfAbsent(cmd.getDb(), new ConcurrentHashMap<>());
             cappedCollections.get(cmd.getDb()).putIfAbsent(cmd.getColl(), new HashMap<>());
             cappedCollections.get(cmd.getDb()).get(cmd.getColl()).put("size", cmd.getSize());
             cappedCollections.get(cmd.getDb()).get(cmd.getColl()).put("max", cmd.getMax());
@@ -6646,13 +6649,11 @@ public class InMemoryDriver implements MorphiumDriver, MongoConnection {
             log.warn("pipeline not supported in memory");
         }
 
-        database.putIfAbsent(cmd.getDb(), new HashMap<>());
-
-        if (database.get(cmd.getDb()).containsKey(cmd.getColl())) {
-            // throw new IllegalArgumentException("Collection exists");
+        // concurrent like in getDB(), and one atomic step: a plain put could replace the list that
+        // another thread has just created and written to
+        if (database.computeIfAbsent(cmd.getDb(), k -> new ConcurrentHashMap<>())
+                .putIfAbsent(cmd.getColl(), new ArrayList<>()) != null) {
             log.warn("Collection already exists...");
-        } else {
-            database.get(cmd.getDb()).put(cmd.getColl(), new ArrayList<>());
         }
 
         var m = prepareResult();
@@ -15320,7 +15321,7 @@ public class InMemoryDriver implements MorphiumDriver, MongoConnection {
      * Register a collection as capped. Used for replication to sync capped collection metadata.
      */
     public void registerCappedCollection(String db, String coll, int size, int max) {
-        cappedCollections.putIfAbsent(db, new HashMap<>());
+        cappedCollections.putIfAbsent(db, new ConcurrentHashMap<>());
         cappedCollections.get(db).putIfAbsent(coll, new HashMap<>());
         cappedCollections.get(db).get(coll).put("size", size);
         cappedCollections.get(db).get(coll).put("max", max);
