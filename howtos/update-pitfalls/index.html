@@ -2687,7 +2687,8 @@ builder and <code>findOneAndUpdate(Map)</code> included, once per call.</p>
 <li>The builder (<code>query.modify()</code>) increments <code>@Version</code> and sets <code>@LastChange</code> and <code>@CreationTime</code> (on an insert), also when the
   annotation sits on the field only.</li>
 <li>The writer methods (<code>Query.set</code>, <code>inc</code>, <code>unset</code>, <code>push</code>, <code>pull</code>, ... and their <code>Morphium</code> variants) set <code>@LastChange</code> too, also when the
-  annotation sits on the field only (7.0, MOR-071); a value that the call sets for that field itself is kept. They do <strong>not</strong> touch
+  annotation sits on the field only (7.0, MOR-071), in both the direct and the buffered writer (#583). A field that the update itself names (<code>set</code>, <code>inc</code>, <code>unset</code>, ...) is
+  left to the caller. They do <strong>not</strong> touch
   <code>@Version</code>: that is the contract of the writer path. A <code>store()</code> of an entity that was read before such an update is not refused as stale,
   because the version did not move.</li>
 <li><code>findOneAndUpdate(Map)</code> maintains neither: the map is the document that the caller wrote.</li>

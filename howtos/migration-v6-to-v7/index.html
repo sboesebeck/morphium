@@ -1543,6 +1543,28 @@
 </li>
       
         <li class="md-nav__item">
+  <a href="#30-overridedb-of-a-query-is-honoured-everywhere-580" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        30. overrideDB of a query is honoured everywhere (#580)
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#31-the-encryption-settings-are-read-from-properties-json-and-a-resolver" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        31. The encryption settings are read from properties, JSON and a resolver
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
   <a href="#what-does-not-change" class="md-nav__link">
     <span class="md-ellipsis">
       
@@ -2994,6 +3016,28 @@
 </li>
       
         <li class="md-nav__item">
+  <a href="#30-overridedb-of-a-query-is-honoured-everywhere-580" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        30. overrideDB of a query is honoured everywhere (#580)
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#31-the-encryption-settings-are-read-from-properties-json-and-a-resolver" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        31. The encryption settings are read from properties, JSON and a resolver
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
   <a href="#what-does-not-change" class="md-nav__link">
     <span class="md-ellipsis">
       
@@ -3229,6 +3273,18 @@ Every item names what changed, how to find the code that is affected, and what t
 <td>Server-side JavaScript in the InMemoryDriver/PoppyDB is sandboxed, time-limited and follows mongod; mapReduce result types are BSON values instead of JSON strings/JSON objects</td>
 <td>you run <code>$where</code>, <code>$function</code> or mapReduce on the in-memory driver or PoppyDB, read field names as <code>$where</code> globals, catch script errors as false/null, or read mapReduce results as <code>JSONObject</code>/<code>JSONArray</code>/strings</td>
 <td>write <code>this.a</code> instead of <code>a</code>; catch the coded <code>MorphiumDriverException</code>; expect <code>Map</code>/<code>List</code>/Date/id types and numeric keys of their real type; see item 28</td>
+</tr>
+<tr>
+<td>30</td>
+<td>A query with <code>overrideDB</code> reads and writes that database in every operation</td>
+<td>your code calls <code>query.overrideDB(...)</code></td>
+<td>check every caller: deletes and updates that went to the configured database go to the other one now</td>
+</tr>
+<tr>
+<td>31</td>
+<td>The encryption settings are read from properties, JSON and a resolver; class names are resolved</td>
+<td>your configuration has entries such as <code>credentials_encrypted</code>, <code>credentials_encryption_key</code> or <code>encryption_key_provider_class</code>, which were ignored so far, or you set <code>messaging_class</code></td>
+<td>check these entries: they take effect now, and a wrong class name stops the start</td>
 </tr>
 </tbody>
 </table>
@@ -3744,11 +3800,14 @@ of the fields of the settings objects (<code>maxConnections</code>, <code>max_co
 <li><strong><code>heartbeatFrequency</code> exists three times.</strong> <code>setHeartbeatFrequency(int)</code> on the config set the one of <code>driverSettings()</code>; <code>connectionSettings()</code> and <code>clusterSettings()</code>
   have a field of the same name. Take <code>driverSettings()</code> to keep the behaviour.</li>
 </ul>
-<p><strong>Stays deprecated:</strong> <code>MorphiumConfig.setDefaultReadPreferenceType(String)</code> is the one deprecated delegate that is still there. It is not a pure delegation: it throws a
+<p><strong>Stays deprecated:</strong> <code>MorphiumConfig.setDefaultReadPreferenceType(String)</code> is the one deprecated delegate that is still there, now with <code>forRemoval = false</code>. It is not a pure delegation: it throws a
 <code>RuntimeException</code> for an unknown type name, <code>driverSettings().setDefaultReadPreferenceType(String)</code> logs the name and keeps the previous read preference. Move to the settings
 method where a wrong name cannot occur (a constant), and keep in mind that the check is gone where the name comes from outside.</p>
+<p><strong>Stays deprecated too:</strong> <code>setUuidRepresentation</code> on <code>MorphiumConfig</code> and on <code>driverSettings()</code>, <code>driverSettings().getUuidRepresentation()</code> and the same pair on the drivers
+(<code>DriverBase</code>), all <code>@Deprecated(since = "7.0", forRemoval = false)</code>. The setting has no effect and never had one: a <code>UUID</code> is written as binary subtype 4, subtype 3 is read
+as Java legacy. They stay so that existing configurations start; a value other than <code>STANDARD</code> is named in one warning at start. Drop the calls and the property.</p>
 <p><strong>Not deprecated, still on the config:</strong> <code>getCursorBatchSize()</code> / <code>setCursorBatchSize(int)</code>, <code>getSslContext()</code> / <code>setSslContext(SSLContext)</code>, <code>isUseSSL()</code> / <code>setUseSSL(boolean)</code>,
-<code>isSslInvalidHostNameAllowed()</code> / <code>setSslInvalidHostNameAllowed(boolean)</code>, <code>getAuthMechanism()</code> / <code>setAuthMechanism(String)</code>, <code>setUuidRepresentation(String)</code>,
+<code>isSslInvalidHostNameAllowed()</code> / <code>setSslInvalidHostNameAllowed(boolean)</code>, <code>getAuthMechanism()</code> / <code>setAuthMechanism(String)</code>,
 <code>isAutoIndexAndCappedCreationOnWrite()</code> / <code>setAutoIndexAndCappedCreationOnWrite(boolean)</code>, <code>getRestoreData()</code> / <code>setRestoreData(Map)</code>.</p>
 <p><strong>Find it:</strong> compile. Every call is a <code>cannot find symbol ... location: class MorphiumConfig</code>, and the table names the replacement. To see the size of the job before the
 upgrade, compile on 6.3 with <code>-Xlint:removal -Xmaxwarns 10000</code> (every call is a warning "... in MorphiumConfig has been deprecated and marked for removal"), or search with</p>
@@ -3974,7 +4033,7 @@ a name, and it misses a config held in a variable of another name; the compiler 
 </tr>
 <tr>
 <td><code>getUuidRepresentation()</code></td>
-<td><code>driverSettings().getUuidRepresentation()</code></td>
+<td><code>driverSettings().getUuidRepresentation()</code> (deprecated, see above)</td>
 </tr>
 <tr>
 <td><code>getIdleSleepTime()</code></td>
@@ -4638,7 +4697,11 @@ before the write is queued, unless the auto values are off for the thread. With 
 <p><strong>The cache</strong> of a <code>@Cache</code> class is cleared after the write was sent, also when it failed (its outcome is unknown then): after the bulk of a flush, and in 7 also after a write the buffered writer executes
 immediately (the default <code>@WriteBuffer</code> without <code>size</code>, the strategies <code>WRITE_NEW</code> and <code>WRITE_OLD</code>). In 6.x a store of an existing entity that was executed immediately left
 the cache as it was, and a cached query kept answering the old entity.</p>
-<p><strong>Still different from the direct writer:</strong> the buffered <code>set</code> and <code>updateUsingFields</code> do not set <code>@LastChange</code>.</p>
+<p><strong><code>@LastChange</code> on updates</strong> (#583). The update methods of the buffered writer (<code>set</code>, <code>inc</code>, <code>push</code>, <code>pull</code>, <code>unset</code>, <code>updateUsingFields</code>, ...) set the <code>@LastChange</code> fields
+now, as the direct writer does; in 6.x they did not. In both writers the value has the type of the field (<code>long</code>, <code>Date</code>, <code>LocalDateTime</code>, <code>Instant</code>, or a <code>String</code> in the
+<code>dateFormat</code> of the annotation; other types are refused), <code>updateUsingFields</code> needs the annotation on the field only and replaces the value in the entity, and a field that the
+update itself names keeps the value of the caller. If you relied on an unchanged timestamp, switch the auto values off for the thread (<code>morphium.disableAutoValuesForThread()</code>).
+<code>set(entity, collection, ...)</code> of the buffered writer writes to that collection, not to the default one.</p>
 <h2 id="22-post-store-listeners-of-store-and-storelist">22. Post store listeners of <code>store()</code> and <code>store(List)</code><a class="headerlink" href="#22-post-store-listeners-of-store-and-storelist" title="Permanent link">&para;</a></h2>
 <p>In 6.x the direct writer called the post store listeners of <code>store(List)</code> from three places (MOR-188). The single <code>store()</code> is a list of one, so this is every
 <code>store()</code> of an entity that is not buffered, and on the InMemoryDriver every <code>store()</code>.</p>
@@ -4838,6 +4901,43 @@ server-side JavaScript on for the PoppyDB servers whose clients need it (<code>-
 <p><strong>What breaks.</strong> Entities mapped with <code>useFQN</code> whose class is nested keep <code>$</code> in the collection name (the default class name is <code>Outer$Inner</code>); writes to such a collection are refused as on mongod. Messaging topics with <code>$</code> and any name over 255 bytes are refused too. Morphium does not change how it builds these names. User and role commands with an invalid <code>$db</code> now answer 73 instead of 2.</p>
 <p><strong>Existing data stays reachable.</strong> A command that names an invalid database or collection is accepted when the violation is a level-1 name (or <code>$</code> on <code>find</code>/<code>distinct</code>), the command is a read/list/index/drop/rename-source operation (<code>find</code>, <code>count</code>, <code>distinct</code>, <code>aggregate</code> without <code>$out</code>/<code>$merge</code>, <code>listCollections</code>, <code>listIndexes</code>, <code>getMore</code>, <code>killCursors</code>, <code>dbHash</code>, <code>validate</code>, <code>collStats</code>, <code>dbStats</code>, <code>explain</code> of these, <code>drop</code>, <code>dropDatabase</code>, <code>dropIndexes</code>, <code>renameCollection</code> with only the source invalid), the value is a String and every invalid name it mentions already exists. Wrong types, missing fields, <code>system.*</code> protections and write targets are never excused; <code>renameCollection</code> accepts an existing source with any invalid name (also <code>$</code> and over 255 bytes), but refuses a <code>system.*</code> source with 20 even when it exists. <code>drop</code> of a missing collection creates nothing, and reads never create a missing database or collection (<code>count</code>, estimated count, <code>distinct</code>, aggregation, <code>explain</code>, <code>listIndexes</code>, <code>collStats</code>, <code>dbStats</code>, <code>dbHash</code>, <code>listCollections</code>, <code>mapReduce</code> source, <code>validate</code>), while transaction reads see the snapshot and transactional writes still create. PoppyDB keeps its internal driver unchecked so replication and restore can take over old data, and logs one WARN per restored/replicated invalid database or collection using the same rules (normal <code>system.*</code> collections do not warn). A database with a dot cannot be addressed by <code>renameCollection</code>; read the data, copy it to a valid name and drop the old one.</p>
 <p><strong>Do:</strong> rename nested entity collections or give them an explicit valid <code>@Entity(collectionName=...)</code> before re-storing; fix messaging topic names containing <code>$</code>; on PoppyDB, check the startup warnings for restored databases or collections with invalid names and migrate their data.</p>
+<h2 id="30-overridedb-of-a-query-is-honoured-everywhere-580">30. <code>overrideDB</code> of a query is honoured everywhere (#580)<a class="headerlink" href="#30-overridedb-of-a-query-is-honoured-everywhere-580" title="Permanent link">&para;</a></h2>
+<p>In 6.x only some operations used the database of <code>query.overrideDB("other")</code> (<code>countAll</code>, <code>distinct</code>, <code>findOneAndUpdate</code>, <code>findOneAndDelete</code>, text search). <code>asList</code>, <code>get</code>, the
+iterators, <code>tail</code>, <code>delete</code>, <code>set</code>, <code>inc</code>, <code>unset</code>, <code>push</code>, <code>pull</code> and <code>Morphium.distinct</code> used the configured database. In 7 they all use the database of the query. <strong>Check every
+caller of <code>overrideDB</code>: a write that went to the configured database now goes to the other one.</strong></p>
+<ul>
+<li>Such a query does not use the read cache, and no indexes or capped collections are created for its writes.</li>
+<li><code>MorphiumBulkContext</code> and <code>Aggregator.match(query)</code> throw an <code>IllegalArgumentException</code> for it, both work on the configured database.</li>
+<li>Calls that take an entity (<code>store</code>, <code>delete(entity)</code>, <code>reread</code>, <code>set(entity, ...)</code>, <code>@Reference</code>) still use the configured database. Loading with an override and calling <code>store</code> copies
+  the document into the configured database.</li>
+</ul>
+<h2 id="31-the-encryption-settings-are-read-from-properties-json-and-a-resolver">31. The encryption settings are read from properties, JSON and a resolver<a class="headerlink" href="#31-the-encryption-settings-are-read-from-properties-json-and-a-resolver" title="Permanent link">&para;</a></h2>
+<p><code>MorphiumConfig</code> did not read the settings of <code>encryptionSettings()</code> from properties, JSON or a <code>MorphiumConfigResolver</code>, and <code>asProperties()</code> and <code>toJson()</code> did not write them (#577). They are read now:</p>
+<table>
+<thead>
+<tr>
+<th>Key (also <code>snake_case</code>, all lower case and with a prefix)</th>
+<th>Value</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>credentialsEncrypted</code></td>
+<td><code>true</code> if <code>mongoLogin</code>, <code>mongoPassword</code> and <code>mongoAuthDb</code> are encrypted (Base64)</td>
+</tr>
+<tr>
+<td><code>credentialsEncryptionKey</code>, <code>credentialsDecryptionKey</code></td>
+<td>the key is the UTF-8 bytes of the string</td>
+</tr>
+<tr>
+<td><code>encryptionKeyProviderClass</code>, <code>valueEncryptionProviderClass</code></td>
+<td>a class name (a resolver may also return the <code>Class</code>)</td>
+</tr>
+</tbody>
+</table>
+<p><code>messagingSettings().messagingClass</code> is read from a class name as well. A value for <code>sslContext</code>, <code>cache</code>, a writer or <code>defaultReadPreference</code> that is not an instance of that type (only a resolver can return one) is an <code>IllegalArgumentException</code> that names the key.</p>
+<p><strong>What to do:</strong> look at your configuration for these keys. An entry that was ignored so far takes effect, for example <code>credentials_encrypted=true</code> makes Morphium decrypt the login, and a class that does not exist or has the wrong type stops the start.</p>
+<p><code>asProperties()</code> and <code>toJson()</code> contain <code>credentialsEncrypted</code> and the provider class names if they are not the default. They never contain the two keys: set them again after reading such an export back. <code>createCopy()</code> carries them, and so do <code>reconnectToDb(String)</code> and the JMS connection factory, which also keep the <code>SSLContext</code> now. A login that is passed to <code>JMSConnectionFactory.createConnection</code> or <code>createContext</code> is taken as plain text, as before.</p>
 <h2 id="what-does-not-change">What does not change<a class="headerlink" href="#what-does-not-change" title="Permanent link">&para;</a></h2>
 <ul>
 <li>The storage format, apart from what the update paths write for <code>java.time</code> and <code>BigDecimal</code> (items 5, 9): enums by <strong>name</strong> (ordinal only as opt-in: <code>@Enumerated(ORDINAL)</code> or <code>enum-type</code>), <code>_id</code>, <code>class_name</code>, the names of the stored fields.</li>
@@ -4873,6 +4973,7 @@ server-side JavaScript on for the PoppyDB servers whose clients need it (<code>-
 <li>If you relied on the logging backend that came with Morphium, add any SLF4J 2 provider (e.g. <code>logback-classic</code>) to your application; an application without another Spring Boot starter also needs a logging backend (item 27).</li>
 <li>Search <code>$where</code> scripts for bare field names (use <code>this.field</code>), look for code that expects mapReduce JSON objects/strings or treats script errors as false, and start PoppyDB with <code>--server-side-javascript true</code> if its clients need scripts (item 28).</li>
 <li>Check entity collection names with <code>$</code> (nested <code>useFQN</code>), messaging topics with <code>$</code>, names over 255 bytes and user/role commands with an invalid <code>$db</code> (item 29); on PoppyDB check the startup WARNs for invalid namespaces restored from dumps.</li>
+<li>Search for <code>overrideDB(</code>: reads, deletes and updates of such a query go to that database now (item 30).</li>
 </ol>
 
 

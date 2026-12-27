@@ -3721,7 +3721,8 @@ See <code>docs/howtos/references-and-relationships.md</code> for a comprehensive
 <p><strong>@LastChange</strong>
 <div class="language-java highlight"><pre><span></span><code><span id="__span-52-1"><a id="__codelineno-52-1" name="__codelineno-52-1" href="#__codelineno-52-1"></a><span class="nd">@LastChange</span><span class="w">  </span>
 </span><span id="__span-52-2"><a id="__codelineno-52-2" name="__codelineno-52-2" href="#__codelineno-52-2"></a><span class="kd">private</span><span class="w"> </span><span class="kt">long</span><span class="w"> </span><span class="n">lastModified</span><span class="p">;</span><span class="w"> </span><span class="c1">// Updated on each save</span>
-</span></code></pre></div></p>
+</span></code></pre></div>
+Supported types: <code>long</code>/<code>Long</code>, <code>Date</code>, <code>LocalDateTime</code>, <code>Instant</code>, <code>String</code> (formatted with <code>dateFormat</code>). The update methods of both writers set it, too.</p>
 <p><strong>@LastAccess</strong>
 <div class="language-java highlight"><pre><span></span><code><span id="__span-53-1"><a id="__codelineno-53-1" name="__codelineno-53-1" href="#__codelineno-53-1"></a><span class="nd">@LastAccess</span>
 </span><span id="__span-53-2"><a id="__codelineno-53-2" name="__codelineno-53-2" href="#__codelineno-53-2"></a><span class="kd">private</span><span class="w"> </span><span class="kt">long</span><span class="w"> </span><span class="n">lastAccessed</span><span class="p">;</span><span class="w"> </span><span class="c1">// Updated on each read</span>
