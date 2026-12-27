@@ -13,7 +13,7 @@ public class AtomicIntegerMapper implements MorphiumTypeMapper<AtomicInteger> {
     @Override
     public AtomicInteger unmarshall(Object d) {
         if (d==null) return null;
-        return new AtomicInteger((int) d);
+        return new AtomicInteger(NumberRead.toInt((Number) d));
     }
 
 }

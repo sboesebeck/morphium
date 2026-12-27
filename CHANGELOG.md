@@ -398,6 +398,9 @@ The mapper wrote every `BigDecimal` as a `double`, so precision was gone at writ
 
 ### Fixed
 
+#### Mapper: `LocalDate`, `LocalTime`, `Timestamp`, `AtomicLong` and `AtomicInteger` read every number type (#578, behaviour change)
+A document written by mongosh, by another driver or by a raw update can hold an int32 or a double where Morphium wrote an int64, and reading it raised a `ClassCastException`. The five mappers now read any number. A number that does not fit the target (a fraction, NaN, an infinity, outside the range) raises `IllegalArgumentException` ("The number 1.5 is no epoch day"), like the `Short` mapper does; nothing is truncated or wrapped around. For an epoch day or a nano of day outside the range of `java.time` that replaces the `DateTimeException`. A value that is no number (a string, a `Date` for a `Timestamp` field) raises the `ClassCastException` as before. What is written is unchanged. Test: `MapperNumberTypesTest`.
+
 #### PooledDriver: a write no longer fails when the evicted primary comes back under the same name (#487)
 A caller that waited for a connection while the heartbeat evicted the primary waited for a successor with another name. With a single member replica set the restarted node always has the same name, so the caller sat out the grace beside a healthy primary and failed with "Host ... was removed while waiting for a connection (failover?)". The same host is accepted now once it has answered since the eviction, and a primary that has no host entry is no longer borrowed from. Still one retry and the same grace; if that retry fails on the same host, or the new primary is gone again before the borrow, the caller gets the network error of the eviction with the second failure as suppressed exception. A caller (write or read) whose host was evicted and added again within 100 ms no longer waits for the whole `serverSelectionTimeout` on the pool of the removed host. Tests: `PooledDriverPrimaryReturnsTest`.
 
