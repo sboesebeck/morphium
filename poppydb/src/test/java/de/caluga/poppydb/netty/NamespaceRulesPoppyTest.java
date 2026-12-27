@@ -317,6 +317,30 @@ public class NamespaceRulesPoppyTest {
     }
 
     @Test
+    public void dropOfAMissingCollectionCreatesNoDatabase() {
+        EmbeddedChannel ch = new EmbeddedChannel(handler(false));
+        for (String db : List.of("w22_missing_drop", "w22$missing_drop")) {
+            send(ch, Doc.of("drop", "c", "$db", db));
+            assertThat(drv.exists(db)).as(db).isFalse();
+        }
+        ch.finish();
+    }
+
+    @Test
+    public void existingDollarCollectionCanBeRenamedAway() {
+        Map<String, List<Map<String, Object>>> db = new ConcurrentHashMap<>();
+        db.put("a$b", new ArrayList<>(List.of(Doc.of("_id", 1))));
+        drv.setDatabase("w22_away", db);
+        EmbeddedChannel ch = new EmbeddedChannel(handler(false));
+        Map<String, Object> answer = send(ch, Doc.of("renameCollection", "w22_away.a$b", "to", "w22_away.good",
+                "$db", "admin"));
+        assertThat(answer.get("ok")).isEqualTo(1.0);
+        assertThat(drv.getDatabase("w22_away").keySet()).containsExactly("good");
+        assertThat(drv.getDatabase("w22_away").get("good")).hasSize(1);
+        ch.finish();
+    }
+
+    @Test
     public void wrongTypedDropDoesNotDrop5AndWrongTypesAreCoded() {
         Map<String, List<Map<String, Object>>> db = new ConcurrentHashMap<>();
         db.put("5", new ArrayList<>(List.of(Doc.of("_id", 1, "v", "x"))));

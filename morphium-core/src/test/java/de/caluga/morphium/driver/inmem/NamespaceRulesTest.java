@@ -299,6 +299,83 @@ public class NamespaceRulesTest {
     }
 
     @Test
+    public void existingSourceUnderAnyInvalidNameCanBeRenamedAway() {
+        NamespaceRules.Lookup everythingExists = new NamespaceRules.Lookup() {
+            @Override
+            public boolean databaseExists(String db) {
+                return true;
+            }
+
+            @Override
+            public boolean collectionExists(String db, String coll) {
+                return true;
+            }
+        };
+        String tooLong = "x".repeat(250);
+        for (String source : List.of("w22_ns.a$b", "w22_ns." + tooLong, "a$d.c", "a b.a$b", "w22_ns..a", "a b.c")) {
+            Map<String, Object> cmd = Doc.of("renameCollection", source, "to", "w22_ns.t", "$db", "admin");
+            assertEquals(0, code(cmd, everythingExists), source);
+            assertTrue(code(cmd) != 0, source + " without existing data");
+        }
+        for (String source : List.of("admin.system.users", "w22_ns.system.js", "w22_ns.system.foo")) {
+            assertEquals(20, code(Doc.of("renameCollection", source, "to", "w22_ns.t", "$db", "admin"),
+                    everythingExists), source);
+        }
+        // The target is never excused, and a level-1 violation on either side wins over the level-2 ones.
+        for (String target : List.of("a b.c", "a b.a$b", "a b.system.foo")) {
+            for (String source : List.of("w22_ns.src", "w22_ns.a$b")) {
+                Map<String, Object> cmd = Doc.of("renameCollection", source, "to", target, "$db", "admin");
+                assertEquals(73, code(cmd), source + " to " + target);
+                assertEquals(73, code(cmd, everythingExists), source + " to " + target);
+            }
+        }
+        assertEquals(73, code(Doc.of("renameCollection", "a b.a$b", "to", "w22_ns.t", "$db", "admin")));
+        assertEquals(73, code(Doc.of("renameCollection", "w22_ns..a$b", "to", "w22_ns.t", "$db", "admin")));
+        assertEquals(20, code(Doc.of("renameCollection", "w22_ns.a$b", "to", "w22_ns.c$d", "$db", "admin"),
+                everythingExists));
+        assertEquals(73, code(Doc.of("renameCollection", "w22_ns.src", "to", "w22_ns.t", "$db", "a b"),
+                everythingExists));
+    }
+
+    @Test
+    public void excusedStageDoesNotEndTheCheckOfThePipeline() {
+        NamespaceRules.Lookup lookup = existingInvalidNames();
+        List<Object> stages = List.of(".a", Doc.of("coll", ".a"));
+        for (Object union : stages) {
+            Map<String, Object> cmd = Doc.of("aggregate", ".a", "pipeline",
+                    List.of(Doc.of("$unionWith", union), Doc.of("$lookup", Doc.of("from", "", "as", "z"))),
+                    "$db", "a b");
+            assertEquals(73, code(cmd, lookup), String.valueOf(union));
+        }
+        assertEquals(73, code(Doc.of("aggregate", ".a", "pipeline", List.of(Doc.of("$unionWith",
+                Doc.of("coll", ".a", "pipeline", List.of(Doc.of("$lookup", Doc.of("from", "", "as", "z")))))),
+                "$db", "a b"), lookup));
+    }
+
+    @Test
+    public void explainExcusesTheSameLookupSourceAsTheCommand() {
+        Map<String, Object> inner = Doc.of("aggregate", ".a", "pipeline",
+                List.of(Doc.of("$lookup", Doc.of("from", ".a", "as", "z"))));
+        assertEquals(0, code(Doc.of("explain", inner, "$db", "a b"), existingInvalidNames()));
+        assertEquals(73, code(Doc.of("explain", inner, "$db", "w22_ns")));
+    }
+
+    @Test
+    public void lookupFromOfAWrongTypeIsAParseError() {
+        for (Object from : new Object[] {null, 5, Doc.of("db", "x", "coll", "y")}) {
+            Map<String, Object> spec = Doc.of("as", "z");
+            spec.put("from", from);
+            Map<String, Object> cmd = Doc.of("aggregate", "src", "pipeline", List.of(Doc.of("$lookup", spec)),
+                    "$db", "w22_ns");
+            NamespaceRules.Refusal refusal = NamespaceRules.checkCommand(cmd);
+            assertNotNull(refusal, String.valueOf(from));
+            assertEquals(9, refusal.code());
+            assertTrue(refusal.message().startsWith("$lookup 'from' field must be a string or an object"),
+                    refusal.message());
+        }
+    }
+
+    @Test
     public void deepNestingDoesNotOverflowAndExplainOfExplainIsRefused() throws Exception {
         List<Map<String, Object>> pipeline = List.of(Doc.of("$limit", 1));
         for (int i = 0; i < 200_000; i++) {

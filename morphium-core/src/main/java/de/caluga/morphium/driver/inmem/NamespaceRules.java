@@ -260,7 +260,7 @@ public final class NamespaceRules {
     }
 
     private static boolean canExcuseExisting(Context ctx) {
-        if (!ctx.full || ctx.lookup == null) {
+        if (ctx.lookup == null) {
             return false;
         }
         if (!EXISTING_ALLOWED_COMMANDS.contains(ctx.command)) {
@@ -397,25 +397,12 @@ public final class NamespaceRules {
         boolean writeStage = "aggregate".equals(command)
                 && pipelineHasWriteStage(commandDocument.get("pipeline"));
         Context ctx = new Context(lookup, full, command, writeStage);
-        if (full && "renameCollection".equals(command)) {
-            return checkRenameFull(first.getValue(), commandDocument.get("to"), lookup);
-        }
-        if (!full && "renameCollection".equals(command)) {
-            if (!(first.getValue() instanceof String source)) {
-                return refusal(73, "Invalid source namespace: " + first.getValue());
-            }
-            if (!(commandDocument.get("to") instanceof String target)) {
-                return refusal(73, "Invalid target namespace: " + commandDocument.get("to"));
-            }
-            Refusal sr = checkRenameNamespaceLevel1(source, "source");
-            if (sr != null) {
-                return sr;
-            }
-            return checkRenameNamespaceLevel1(target, "target");
-        }
         Refusal dbRefusal = databaseNameRefusal(ctx, db);
         if (dbRefusal != null) {
             return dbRefusal;
+        }
+        if ("renameCollection".equals(command)) {
+            return checkRename(first.getValue(), commandDocument.get("to"), lookup, full);
         }
         if ("explain".equals(command)) {
             return checkExplain(db, first.getValue(), lookup, full);
@@ -670,59 +657,65 @@ public final class NamespaceRules {
         return null;
     }
 
-    private static Refusal checkRenameFull(Object sourceValue, Object targetValue, Lookup lookup) {
+    /**
+     * Level 1 of both names comes before level 2 of either, as on mongod. An existing source may have
+     * any invalid name, so that such data can be renamed away, but never a {@code system.*} one.
+     */
+    private static Refusal checkRename(Object sourceValue, Object targetValue, Lookup lookup, boolean full) {
         if (!(sourceValue instanceof String source)) {
             return refusal(73, "Invalid source namespace: " + sourceValue);
         }
         if (!(targetValue instanceof String target)) {
             return refusal(73, "Invalid target namespace: " + targetValue);
         }
-        Refusal sourceRefusal = checkRenameNamespace(source, "source");
-        Refusal targetRefusal = checkRenameNamespace(target, "target");
-        Refusal result = sourceRefusal != null ? sourceRefusal : targetRefusal;
-        if (sourceRefusal != null && sourceRefusal.code() == 73 && lookup != null) {
-            int dot = source.indexOf('.');
-            if (dot > 0 && dot < source.length() - 1) {
-                String db = source.substring(0, dot);
-                String coll = source.substring(dot + 1);
-                if (lookup.databaseExists(db) && lookup.collectionExists(db, coll)) {
-                    result = targetRefusal;
-                }
-            }
+        Refusal sourceLevel1 = checkRenameNamespaceLevel1(source, "source");
+        Refusal sourceLevel2 = full && sourceLevel1 == null ? checkRenameNamespaceLevel2(source, "source") : null;
+        if ((sourceLevel1 != null || sourceLevel2 != null) && renameSourceExists(source, lookup)) {
+            sourceLevel1 = null;
+            sourceLevel2 = null;
         }
-        return result;
+        if (sourceLevel1 != null) {
+            return sourceLevel1;
+        }
+        Refusal targetLevel1 = checkRenameNamespaceLevel1(target, "target");
+        if (targetLevel1 != null) {
+            return targetLevel1;
+        }
+        if (sourceLevel2 != null) {
+            return sourceLevel2;
+        }
+        return full ? checkRenameNamespaceLevel2(target, "target") : null;
     }
 
-    private static Refusal checkRenameNamespace(String ns, String which) {
-        int dot = ns.indexOf('.');
-        if (dot <= 0 || dot == ns.length() - 1) {
-            return refusal(73, "Invalid " + which + " namespace: " + ns);
+    private static boolean renameSourceExists(String source, Lookup lookup) {
+        int dot = source.indexOf('.');
+        if (lookup == null || dot <= 0 || dot == source.length() - 1) {
+            return false;
         }
+        String coll = source.substring(dot + 1);
+        return !coll.startsWith("system.") && lookup.collectionExists(source.substring(0, dot), coll);
+    }
+
+    /** Expects a name that passed level 1. */
+    private static Refusal checkRenameNamespaceLevel2(String ns, String which) {
+        int dot = ns.indexOf('.');
         String db = ns.substring(0, dot);
         String coll = ns.substring(dot + 1);
-        if (coll.startsWith("system.")) {
-            return refusal(20, "error with " + which
-                    + " namespace: Invalid system namespace: " + db + "." + coll);
+        if (db.indexOf('$') >= 0) {
+            return refusal(20, "error with " + which + " namespace: Invalid database name: '"
+                    + db + "'");
         }
         if (coll.indexOf('$') >= 0) {
             return refusal(20, "error with " + which + " namespace: Invalid collection name: "
                     + coll);
         }
-        if (db.indexOf('$') >= 0) {
-            return refusal(20, "error with " + which + " namespace: Invalid database name: '"
-                    + db + "'");
+        if (coll.startsWith("system.")) {
+            return refusal(20, "error with " + which
+                    + " namespace: Invalid system namespace: " + db + "." + coll);
         }
         if (utf8Length(db) + 1 + utf8Length(coll) > 255) {
             return refusal(20, "error with " + which
                     + " namespace: Fully qualified namespace is too long. Namespace: " + ns);
-        }
-        Refusal r = checkDatabaseLevel1(db);
-        if (r != null) {
-            return refusal(73, r.message());
-        }
-        r = checkCollectionLevel1(db, coll);
-        if (r != null) {
-            return refusal(73, r.message());
         }
         return null;
     }
@@ -793,9 +786,9 @@ public final class NamespaceRules {
                         break;
                     case "$unionWith":
                         if (value instanceof String coll) {
-                            Refusal r = checkCollectionLevel1(db, coll);
+                            Refusal r = collectionNameRefusal(ctx, db, coll);
                             if (r != null) {
-                                return collectionRuleRefusal(ctx, db, coll, r);
+                                return r;
                             }
                         } else if (value instanceof Map<?, ?> map) {
                             if (map.containsKey("coll")) {
@@ -804,9 +797,9 @@ public final class NamespaceRules {
                                     return refusal(14, "BSON field '$unionWith.coll' is the wrong type '"
                                             + typeName(collValue) + "', expected type 'string'");
                                 }
-                                Refusal r = checkCollectionLevel1(db, coll);
+                                Refusal r = collectionNameRefusal(ctx, db, coll);
                                 if (r != null) {
-                                    return collectionRuleRefusal(ctx, db, coll, r);
+                                    return r;
                                 }
                             } else {
                                 Object p = map.get("pipeline");
@@ -850,18 +843,15 @@ public final class NamespaceRules {
             return null;
         }
         Object from = map.get("from");
-        if (from == null) {
-            return null;
-        }
         if (!(from instanceof String coll)) {
-            return refusal(9, "$" + stageName + " 'from' field must be a string"
-                    + ("lookup".equals(stageName) ? " or an object" : "")
+            return refusal(9, stageName + " 'from' field must be a string"
+                    + ("$lookup".equals(stageName) ? " or an object" : "")
                     + ", but found " + typeName(from));
         }
         Refusal r = checkCollectionLevel1(db, coll);
         if (r != null) {
             return collectionRuleRefusal(ctx, db, coll,
-                    refusal(73, "invalid $" + stageName + " namespace: " + db));
+                    refusal(73, "invalid " + stageName + " namespace: " + db));
         }
         return null;
     }
@@ -991,7 +981,7 @@ public final class NamespaceRules {
         }
         Refusal dbRefusal = checkDatabaseLevel1(targetDb);
         if (dbRefusal != null) {
-            return topString ? refusal(73, dbRefusal.message()) : refusal(73, dbRefusal.message());
+            return dbRefusal;
         }
         Refusal collRefusal = checkCollectionLevel1(targetDb, targetColl);
         if (collRefusal != null) {

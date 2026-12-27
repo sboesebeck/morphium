@@ -14688,7 +14688,11 @@ public class InMemoryDriver implements MorphiumDriver, MongoConnection {
         lock.writeLock().lock();
         try {
             markCollectionTouched(db, collection);
-            getDB(db).remove(collection);
+            // existingDB, not getDB: dropping a missing collection must not create its database
+            Map<String, List<Map<String, Object>>> dbMap = existingDB(db);
+            if (dbMap != null) {
+                dbMap.remove(collection);
+            }
 
             if (indicesByDbCollection.containsKey(db)) {
                 indicesByDbCollection.get(db).remove(collection);
