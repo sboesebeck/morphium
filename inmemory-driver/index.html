@@ -1078,6 +1078,17 @@
 </li>
         
           <li class="md-nav__item">
+  <a href="#namespace-rules" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Namespace rules
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
   <a href="#performance-considerations" class="md-nav__link">
     <span class="md-ellipsis">
       
@@ -3038,6 +3049,17 @@
 </li>
         
           <li class="md-nav__item">
+  <a href="#namespace-rules" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Namespace rules
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
   <a href="#performance-considerations" class="md-nav__link">
     <span class="md-ellipsis">
       
@@ -3688,6 +3710,41 @@
 <li>Standard JavaScript built-ins (Array methods, Math, Date, String, JSON, etc.)</li>
 <li>ES6 features: <code>forEach</code>, <code>map</code>, <code>reduce</code>, <code>filter</code>, arrow functions, template literals</li>
 </ul>
+<h3 id="namespace-rules">Namespace rules<a class="headerlink" href="#namespace-rules" title="Permanent link">&para;</a></h3>
+<p>Commands sent to the InMemoryDriver (and to PoppyDB, which checks at the wire) follow mongod's
+database and collection name rules; the measured table is
+<code>morphium-core/src/test/resources/namespace-rules-measured.tsv</code> and is asserted by
+<code>NamespaceRulesTest</code>. Level 1 applies to every command: database not empty, without <code>/</code>, <code>\</code>,
+space, <code>"</code>, <code>.</code> or NUL, at most 63 UTF-8 bytes; collection not empty, without NUL, not starting
+with <code>.</code>. Level 2 applies to <code>insert</code>, <code>update</code>, <code>delete</code>, <code>findAndModify</code>, <code>create</code>,
+<code>createIndexes</code>, <code>bulkWrite</code> <code>nsInfo</code> and write targets: <code>$</code> in the database or collection,
+<code>db.coll</code> over 255 UTF-8 bytes, unknown or protected <code>system.*</code> collections. <code>find</code> and
+<code>distinct</code> also refuse <code>$</code> in the collection; <code>count</code>/<code>aggregate</code>/<code>drop</code>/<code>collStats</code>/<code>mapReduce</code>
+accept it. <code>renameCollection</code>, <code>$out</code>, <code>$merge</code>, <code>$lookup</code>/<code>$graphLookup</code>/<code>$unionWith</code>,
+<code>mapReduce.out</code>, <code>explain</code> and <code>getMore</code> follow their own rules; wrong-typed stage values
+answer mongod's type/parse errors (<code>$out: 5</code> 16990, <code>$out: {}</code> 40414, <code>$merge: {}</code> 40414,
+<code>$merge: {into: 5}</code> 51178, <code>$merge: {into: {coll missing}}</code> 5786801, <code>$lookup.from: 5</code> 9,
+<code>$unionWith.coll: 5</code> 14, <code>getMore.collection: 5</code> 14) instead of 73 or a cast error.
+The string form <code>{$merge: "coll"}</code> is accepted and executed like <code>{into: "coll"}</code>.
+<code>mapReduce.out</code> checks <code>replace</code>/<code>merge</code>/<code>reduce</code> and a <code>db</code> override; a <code>system.*</code> rename
+source is refused with 20 even when it exists. Deeply nested pipelines and <code>explain</code> of an
+<code>explain</code> are refused with mongod's codes (15 and 20) without overflowing the stack. Refusals
+are <code>MorphiumDriverException</code> with the code of mongod (73, 20, 2, 9, 14, 15, 72, 40414, 17385,
+31319, 5786800).</p>
+<p>The check runs in the four command entry points (<code>sendCommand</code>, the bulk context on <code>execute</code>,
+the typed aggregation and <code>watch</code>). The public data methods and <code>runCommand(GenericCommand)</code>
+are not checked, so callers that provide the encoded form or run replication/restore paths can
+still reach existing data. <code>setNamespaceChecks(false)</code> switches the check off (PoppyDB does
+this on its internal driver). Existing data under a now-invalid name stays reachable for
+reads, lists, indexes, drops and <code>renameCollection</code> from an invalid source, as long as every
+invalid name exists; the existence lookup reads the maps directly and creates nothing.
+Reads never create a missing database or collection: <code>count</code>, estimated count, <code>distinct</code>,
+<code>find</code>, aggregation (including <code>$lookup</code>, <code>$graphLookup</code>, <code>$unionWith</code> and the source),
+<code>explain</code>, <code>listIndexes</code>, <code>collStats</code>, <code>dbStats</code>, <code>dbHash</code>, <code>listCollections</code>, <code>mapReduce</code>
+and <code>validate</code> leave the maps untouched (they still return empty/zero/missing results, and a
+transaction's reads see its snapshot; writes inside a transaction still create). The startup
+WARN for restored or replicated namespaces uses the same rules and does not warn about
+mongod's or PoppyDB's normal <code>system.*</code> collections.</p>
 <h3 id="performance-considerations">Performance Considerations<a class="headerlink" href="#performance-considerations" title="Permanent link">&para;</a></h3>
 <p>MapReduce in InMemory driver is:
 - ✅ <strong>Fast</strong>: All in-memory, no disk I/O

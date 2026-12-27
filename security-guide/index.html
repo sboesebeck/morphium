@@ -3824,11 +3824,12 @@ per context and uses null-prototype descriptors, so a script that poisons
 same command see the client's own built-in mutations; another command gets a fresh context and
 never sees them.</p>
 <p>PoppyDB executes commands on its Netty event loop, so a script can stall other clients on the
-same worker until its deadline. If you do not need server-side JavaScript, disable it:
-<code>--no-server-side-javascript</code> (config key <code>server-side-javascript=false</code>,
-<code>PoppyDB.setServerSideJavascriptEnabled(false)</code>); the embedded driver has the same switch.
-Do not expose an unauthenticated PoppyDB to untrusted networks, and prefer disabling
-server-side JavaScript on shared or production-like servers.</p>
+same worker until its deadline. That is why PoppyDB has server-side JavaScript off by default
+(since 7.0). Switch it on (<code>--server-side-javascript true</code>, config key
+<code>server-side-javascript=true</code>, <code>PoppyDB.setServerSideJavascriptEnabled(true)</code>) only where every
+client is trusted. The embedded InMemoryDriver has it on; switch it off there with
+<code>InMemoryDriver.setServerSideJavascriptEnabled(false)</code>. Do not expose an unauthenticated PoppyDB
+to untrusted networks.</p>
 <h2 id="security-incident-response">Security Incident Response<a class="headerlink" href="#security-incident-response" title="Permanent link">&para;</a></h2>
 <h3 id="incident-response-plan">Incident Response Plan<a class="headerlink" href="#incident-response-plan" title="Permanent link">&para;</a></h3>
 <p><strong>1. Immediate Response:</strong>

@@ -2779,7 +2779,7 @@ non-POSIX filesystems (Windows) the check is skipped.</p>
 </span><span id="__span-3-35"><a id="__codelineno-3-35" name="__codelineno-3-35" href="#__codelineno-3-35"></a><span class="na">memory-warn</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="s">75</span>
 </span><span id="__span-3-36"><a id="__codelineno-3-36" name="__codelineno-3-36" href="#__codelineno-3-36"></a><span class="na">memory-reject</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="s">90</span>
 </span><span id="__span-3-37"><a id="__codelineno-3-37" name="__codelineno-3-37" href="#__codelineno-3-37"></a><span class="na">max-bson-size</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="s">16777216</span>
-</span><span id="__span-3-38"><a id="__codelineno-3-38" name="__codelineno-3-38" href="#__codelineno-3-38"></a><span class="c1">#server-side-javascript = true</span>
+</span><span id="__span-3-38"><a id="__codelineno-3-38" name="__codelineno-3-38" href="#__codelineno-3-38"></a><span class="c1">#server-side-javascript = false</span>
 </span><span id="__span-3-39"><a id="__codelineno-3-39" name="__codelineno-3-39" href="#__codelineno-3-39"></a><span class="c1">#javascript-timeout-ms = 60000</span>
 </span><span id="__span-3-40"><a id="__codelineno-3-40" name="__codelineno-3-40" href="#__codelineno-3-40"></a><span class="c1">#javascript-max-emit-bytes = 268435456</span>
 </span><span id="__span-3-41"><a id="__codelineno-3-41" name="__codelineno-3-41" href="#__codelineno-3-41"></a><span class="c1">#rs-name = rs0</span>
@@ -2883,8 +2883,8 @@ case/separator-insensitive) — flags without one are CLI-only (there is nothing
 <tr>
 <td><code>--server-side-javascript &lt;true\|false&gt;</code></td>
 <td><code>server-side-javascript</code></td>
-<td>Enable server-side JavaScript (<code>$where</code>, <code>$function</code>, <code>mapReduce</code>). <code>--no-server-side-javascript</code> switches it off. See <a href="#server-side-javascript">Server-side JavaScript</a>.</td>
-<td><code>true</code></td>
+<td>Enable server-side JavaScript (<code>$where</code>, <code>$function</code>, <code>mapReduce</code>). Off by default since 7.0; needed only when clients use these. See <a href="#server-side-javascript">Server-side JavaScript</a>.</td>
+<td><code>false</code></td>
 </tr>
 <tr>
 <td><code>--javascript-timeout-ms &lt;n&gt;</code></td>
@@ -3516,6 +3516,19 @@ start) makes the dump the source of truth: index definitions, TTL and capped boo
 the replaced contents are discarded with the data they described, and whatever the dump
 carries is recreated in their place. Before 6.3.7 the pre-restore index state silently
 survived such a restore and kept answering queries for documents that no longer existed.</p>
+<p>A restored dump (or data replicated from a node of an older version) can hold a database or
+collection whose name mongod would refuse, for example <code>a b</code>, <code>.a</code> or <code>a$b</code>. Such data stays
+stored and readable through the existing-namespace rule: reads, lists, indexes, <code>drop</code>,
+<code>dropDatabase</code>, <code>dropIndexes</code> and <code>renameCollection</code> with only the source invalid still work
+when the names exist, and PoppyDB logs one <code>WARN</code> per affected database or collection after
+restore and at startup, using the same <code>NamespaceRules</code> (normal <code>system.*</code> collections do not
+warn). New writes and creates under an invalid name are refused with code 73; reads never
+create a missing database or collection, and a <code>system.*</code> source cannot be renamed even when
+it exists.
+To migrate, read the documents with a client, copy them into a collection with a valid name,
+then drop the old collection (a database with a dot cannot be used as the source of
+<code>renameCollection</code>, so drop its collections individually and then <code>dropDatabase</code>); see item 29
+of the <a href="../howtos/migration-v6-to-v7/">migration guide</a>.</p>
 <p>When a dump directory is configured, the node also persists its Raft term and vote to
 <code>&lt;dump-dir&gt;/election-state.properties</code> and reads it back on startup - without it a restarted
 node returns at term 0 and adds to term churn during rolling restarts. A <em>missing</em> file is
@@ -3675,6 +3688,12 @@ advertises a permissive 128MB), programmatic via <code>poppyDb.setMaxBsonObjectS
 enforces the same 16MB default, so tests against it catch oversized documents before a
 real MongoDB would.</p>
 <h3 id="server-side-javascript">Server-side JavaScript<a class="headerlink" href="#server-side-javascript" title="Permanent link">&para;</a></h3>
+<p><strong>Off by default since 7.0.</strong> PoppyDB does not run scripts of its clients unless you ask for it:
+<code>--server-side-javascript true</code>, <code>server-side-javascript = true</code> in the configuration file, or
+<code>PoppyDB.setServerSideJavascriptEnabled(true)</code>. While it is off, <code>$where</code> fails with code 6108304
+and <code>mapReduce</code>/<code>$function</code> with code 31264. The effective value is logged at start. The embedded
+InMemoryDriver keeps JavaScript on. In a replica set give every node the same setting, a new
+primary answers with its own. The rest of this section applies when it is switched on.</p>
 <p><code>$where</code> filters, <code>mapReduce</code> and the Java-built <code>$function</code> run in one sandbox class
 (<code>de.caluga.morphium.driver.inmem.JsSandbox</code>), shared by the embedded InMemoryDriver and
 PoppyDB. Every command gets its own context from one lazy, shared polyglot engine; the
@@ -3724,7 +3743,7 @@ Exceeding maxTimeMS fails with code 50, the configured script limit with code 11
 built-in that does not call back into JavaScript cannot be interrupted while it runs and may
 run arbitrarily long: <code>Array.prototype.indexOf.call({length: 1e15}, 1)</code> blocks inside the
 built-in, and <code>BigInt</code> <code>toString</code> of a huge value was measured at 2075 ms. The limit is not a
-hard real-time bound; disable server-side JavaScript (<code>--no-server-side-javascript</code>) if you
+hard real-time bound; leave server-side JavaScript off if you
 need one. A context that was interrupted or ran out of memory is discarded.</p>
 <p>With server-side JavaScript switched off, <code>$where</code> fails with code 6108304 ("no
 globalScriptEngine in $where parsing") and <code>mapReduce</code>/<code>$function</code> with code 31264 ("Cannot run
@@ -3740,11 +3759,8 @@ command gets a fresh context and never sees them.</p>
 <p>Memory is not bounded per script by GraalJS community (mongod has <code>jsHeapLimitMB</code>): the string
 length limit of 16,793,600 chars is set and a memory-exhaustion error is answered with code 139, but
 a script can still fill the heap; only the collected <code>emit()</code> data is additionally bounded by
-<code>--javascript-max-emit-bytes</code> (default 256 MB). Switch server-side JavaScript off if you do
-not need it:
-<code>--no-server-side-javascript</code> (or <code>--server-side-javascript false</code>, config key
-<code>server-side-javascript</code>, programmatic <code>PoppyDB.setServerSideJavascriptEnabled(false)</code> /
-<code>InMemoryDriver.setServerSideJavascriptEnabled(false)</code>). Cold start of the engine and first
+<code>--javascript-max-emit-bytes</code> (default 256 MB). Switch it on
+only where clients need it. Cold start of the engine and first
 context is about 420-490 ms and is not warmed up at server start.</p>
 <h3 id="ssltls-configuration">SSL/TLS Configuration<a class="headerlink" href="#ssltls-configuration" title="Permanent link">&para;</a></h3>
 <p>PoppyDB supports SSL/TLS encrypted connections for secure communication.</p>

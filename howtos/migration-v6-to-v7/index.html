@@ -1532,6 +1532,17 @@
 </li>
       
         <li class="md-nav__item">
+  <a href="#29-database-and-collection-names-follow-mongods-namespace-rules-551" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        29. Database and collection names follow mongod's namespace rules (#551)
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
   <a href="#what-does-not-change" class="md-nav__link">
     <span class="md-ellipsis">
       
@@ -2965,6 +2976,17 @@
     <span class="md-ellipsis">
       
         28. Server-side JavaScript: sandbox, time limit, mongod semantics and mapReduce result types
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#29-database-and-collection-names-follow-mongods-namespace-rules-551" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        29. Database and collection names follow mongod's namespace rules (#551)
       
     </span>
   </a>
@@ -4767,6 +4789,10 @@ refused with code 2 <code>cannot nest $ under $in</code> like mongod. <code>{a: 
 <code>{a: {$eq: {$where: 1}}}</code> are literal field comparisons (no error, as on mongod). A failing
 <code>$where</code> in delete/update is reported in <code>writeErrors</code> with code 139; an unordered write
 continues with the next statement.</p>
+<p><strong>PoppyDB has it off by default:</strong> a PoppyDB server answers <code>$where</code> with code 6108304 and
+mapReduce/<code>$function</code> with code 31264 until you start it with <code>--server-side-javascript true</code>
+(config key <code>server-side-javascript = true</code>, <code>PoppyDB.setServerSideJavascriptEnabled(true)</code>), on
+every node of a replica set. The embedded InMemoryDriver keeps it on.</p>
 <p><strong>Time limit and off switch:</strong> each command has its own <code>javascript-timeout-ms</code> (default 60000,
 0 = no limit) and is bounded by its <code>maxTimeMS</code>; exceeding the script limit is code 11601,
 <code>maxTimeMS</code> code 50. <code>maxTimeMS</code> outside mongod's int32 range (<code>&lt; 0</code> or <code>&gt; 2147483647</code>) is
@@ -4775,7 +4801,7 @@ every 1024 characters, conversion and mapReduce loops per element) check the dea
 built-in that does not call back into JavaScript cannot be interrupted while it runs and may
 run arbitrarily long (<code>Array.prototype.indexOf.call({length: 1e15}, 1)</code>, a huge <code>BigInt</code>
 <code>toString</code>; measured 2075 ms); disable server-side JavaScript if you need a hard bound.
-<code>setServerSideJavascriptEnabled(false)</code> (PoppyDB <code>--no-server-side-javascript</code>) makes <code>$where</code>
+<code>setServerSideJavascriptEnabled(false)</code> (the default on PoppyDB) makes <code>$where</code>
 fail with code 6108304 and mapReduce/<code>$function</code> with code 31264. Missing GraalJS on the class
 path now fails with a coded error instead of false/null.</p>
 <p><strong>Limits:</strong> one converted value in either direction (a document, an emitted key or value, a
@@ -4805,8 +4831,13 @@ mapReduce no longer concatenate values into source text and no longer return nul
 GraalJS is missing. The <code>$function</code> map form and <code>$accumulator</code> remain unsupported in the
 in-memory engine.</p>
 <p><strong>Do:</strong> rewrite <code>$where</code> field references to <code>this.field</code>, catch <code>MorphiumDriverException</code>
-for script errors, read mapReduce results as BSON-compatible Java values, and disable
-server-side JavaScript on servers that do not need it (<code>--no-server-side-javascript</code>).</p>
+for script errors, read mapReduce results as BSON-compatible Java values, and switch
+server-side JavaScript on for the PoppyDB servers whose clients need it (<code>--server-side-javascript true</code>).</p>
+<h2 id="29-database-and-collection-names-follow-mongods-namespace-rules-551">29. Database and collection names follow mongod's namespace rules (#551)<a class="headerlink" href="#29-database-and-collection-names-follow-mongods-namespace-rules-551" title="Permanent link">&para;</a></h2>
+<p>The InMemoryDriver and PoppyDB now validate database and collection names like mongod (measured on 9.0.4). Level 1 applies to every command: database not empty, without <code>/</code>, <code>\</code>, space, <code>"</code>, <code>.</code> or NUL, at most 63 UTF-8 bytes; collection not empty, without NUL, not starting with <code>.</code>. Level 2 applies to writes and creates (<code>insert</code>, <code>update</code>, <code>delete</code>, <code>findAndModify</code>, <code>create</code>, <code>createIndexes</code>, <code>bulkWrite</code> <code>nsInfo</code>, <code>$out</code>/<code>$merge</code> targets): <code>$</code> in the database or collection, a fully qualified namespace over 255 UTF-8 bytes, and unknown or protected <code>system.*</code> collections are refused. <code>find</code> and <code>distinct</code> also refuse <code>$</code>; <code>count</code>/<code>aggregate</code>/<code>drop</code>/<code>collStats</code>/<code>mapReduce</code> accept it. <code>renameCollection</code>, <code>$out</code>, <code>$merge</code>, <code>$lookup</code>/<code>$graphLookup</code>/<code>$unionWith</code>, <code>mapReduce.out</code>, <code>explain</code> and <code>getMore</code> have their own rules; wrong-typed stage values carry mongod's type/parse codes (<code>$out: 5</code> 16990, <code>$merge: {}</code> 40414, <code>$merge.into: 5</code> 51178, missing <code>$merge.into.coll</code> 5786801, <code>$lookup.from: 5</code> 9, <code>$unionWith.coll: 5</code> 14, <code>getMore.collection: 5</code> 14), the string form <code>{$merge: "coll"}</code> is accepted and executed, and deep nesting (code 15) and <code>explain</code> of an <code>explain</code> (code 20) are refused without overflow. Refusals carry mongod's codes (73, 20, 2, 9, 14, 15, 72, 40414, 17385, 31319, 5786800).</p>
+<p><strong>What breaks.</strong> Entities mapped with <code>useFQN</code> whose class is nested keep <code>$</code> in the collection name (the default class name is <code>Outer$Inner</code>); writes to such a collection are refused as on mongod. Messaging topics with <code>$</code> and any name over 255 bytes are refused too. Morphium does not change how it builds these names. User and role commands with an invalid <code>$db</code> now answer 73 instead of 2.</p>
+<p><strong>Existing data stays reachable.</strong> A command that names an invalid database or collection is accepted when the violation is a level-1 name (or <code>$</code> on <code>find</code>/<code>distinct</code>), the command is a read/list/index/drop/rename-source operation (<code>find</code>, <code>count</code>, <code>distinct</code>, <code>aggregate</code> without <code>$out</code>/<code>$merge</code>, <code>listCollections</code>, <code>listIndexes</code>, <code>getMore</code>, <code>killCursors</code>, <code>dbHash</code>, <code>validate</code>, <code>collStats</code>, <code>dbStats</code>, <code>explain</code> of these, <code>drop</code>, <code>dropDatabase</code>, <code>dropIndexes</code>, <code>renameCollection</code> with only the source invalid), the value is a String and every invalid name it mentions already exists. Wrong types, missing fields, <code>system.*</code> protections and write targets are never excused; <code>renameCollection</code> accepts an existing source with any invalid name (also <code>$</code> and over 255 bytes), but refuses a <code>system.*</code> source with 20 even when it exists. <code>drop</code> of a missing collection creates nothing, and reads never create a missing database or collection (<code>count</code>, estimated count, <code>distinct</code>, aggregation, <code>explain</code>, <code>listIndexes</code>, <code>collStats</code>, <code>dbStats</code>, <code>dbHash</code>, <code>listCollections</code>, <code>mapReduce</code> source, <code>validate</code>), while transaction reads see the snapshot and transactional writes still create. PoppyDB keeps its internal driver unchecked so replication and restore can take over old data, and logs one WARN per restored/replicated invalid database or collection using the same rules (normal <code>system.*</code> collections do not warn). A database with a dot cannot be addressed by <code>renameCollection</code>; read the data, copy it to a valid name and drop the old one.</p>
+<p><strong>Do:</strong> rename nested entity collections or give them an explicit valid <code>@Entity(collectionName=...)</code> before re-storing; fix messaging topic names containing <code>$</code>; on PoppyDB, check the startup warnings for restored databases or collections with invalid names and migrate their data.</p>
 <h2 id="what-does-not-change">What does not change<a class="headerlink" href="#what-does-not-change" title="Permanent link">&para;</a></h2>
 <ul>
 <li>The storage format, apart from what the update paths write for <code>java.time</code> and <code>BigDecimal</code> (items 5, 9): enums by <strong>name</strong> (ordinal only as opt-in: <code>@Enumerated(ORDINAL)</code> or <code>enum-type</code>), <code>_id</code>, <code>class_name</code>, the names of the stored fields.</li>
@@ -4840,7 +4871,8 @@ server-side JavaScript on servers that do not need it (<code>--no-server-side-ja
 <li>Run the tests on the InMemoryDriver <strong>and</strong> on a real MongoDB; the first run will show the rejected writes and the queries that could not be sent, which were silent before.</li>
 <li>Search for <code>createTrustAllSslContext(</code>: replace it with a truststore, or move a trust-all context into your test sources (item 26).</li>
 <li>If you relied on the logging backend that came with Morphium, add any SLF4J 2 provider (e.g. <code>logback-classic</code>) to your application; an application without another Spring Boot starter also needs a logging backend (item 27).</li>
-<li>Search <code>$where</code> scripts for bare field names (use <code>this.field</code>), look for code that expects mapReduce JSON objects/strings or treats script errors as false, and consider <code>--no-server-side-javascript</code> on shared or production-like PoppyDB servers (item 28).</li>
+<li>Search <code>$where</code> scripts for bare field names (use <code>this.field</code>), look for code that expects mapReduce JSON objects/strings or treats script errors as false, and start PoppyDB with <code>--server-side-javascript true</code> if its clients need scripts (item 28).</li>
+<li>Check entity collection names with <code>$</code> (nested <code>useFQN</code>), messaging topics with <code>$</code>, names over 255 bytes and user/role commands with an invalid <code>$db</code> (item 29); on PoppyDB check the startup WARNs for invalid namespaces restored from dumps.</li>
 </ol>
 
 
