@@ -162,10 +162,10 @@ public class DriverSettings extends Settings {
         return this;
     }
     public ReadPreference getDefaultReadPreference() {
-        // The ReadPreference object is @Transient: it survives neither a properties round trip
-        // nor Settings.copy(), both of which drop transient fields. The type name does survive,
-        // so whenever the two have drifted apart it is the one that still knows what was
-        // configured, and the object is rebuilt from it.
+        // The ReadPreference object is @Transient: it does not survive a properties round trip
+        // (Settings.copy() carries it). The type name does survive, so whenever the two have
+        // drifted apart it is the one that still knows what was configured, and the object is
+        // rebuilt from it.
         if (defaultReadPreferenceType != null
             && (defaultReadPreference == null || defaultReadPreference.getType() == null
                 || !defaultReadPreferenceType.equalsIgnoreCase(defaultReadPreference.getType().name()))) {

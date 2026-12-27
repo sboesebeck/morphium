@@ -27,13 +27,19 @@ public class JMSConnectionFactory  implements ConnectionFactory {
     @SuppressWarnings("RedundantThrows")
     @Override
     public Connection createConnection(String userName, String password) throws JMSException {
-        MorphiumConfig cfg = MorphiumConfig.fromProperties(morphium.getConfig().asProperties());
-        cfg.encryptionSettings().setCredentialsEncryptionKey(morphium.getConfig().encryptionSettings().getCredentialsEncryptionKey());
-        cfg.encryptionSettings().setCredentialsDecryptionKey(morphium.getConfig().encryptionSettings().getCredentialsDecryptionKey());
+        MorphiumConfig cfg = configFor(userName, password);
 
+        return new JMSConnection(new Morphium(cfg));
+    }
+
+    /** The configuration of {@link #morphium} with another login. */
+    private MorphiumConfig configFor(String userName, String password) {
+        MorphiumConfig cfg = morphium.getConfig().createCopy();
         cfg.authSettings().setMongoLogin(userName);
         cfg.authSettings().setMongoPassword(password);
-        return new JMSConnection(new Morphium(cfg));
+        // the login given here is plain text, whatever the configured one is
+        cfg.encryptionSettings().setCredentialsEncrypted(false);
+        return cfg;
     }
 
     @Override
@@ -43,21 +49,13 @@ public class JMSConnectionFactory  implements ConnectionFactory {
 
     @Override
     public JMSContext createContext(String userName, String password) {
-        MorphiumConfig cfg = MorphiumConfig.fromProperties(morphium.getConfig().asProperties());
-        cfg.encryptionSettings().setCredentialsEncryptionKey(morphium.getConfig().encryptionSettings().getCredentialsEncryptionKey());
-        cfg.encryptionSettings().setCredentialsDecryptionKey(morphium.getConfig().encryptionSettings().getCredentialsDecryptionKey());
-        cfg.authSettings().setMongoLogin(userName);
-        cfg.authSettings().setMongoPassword(password);
+        MorphiumConfig cfg = configFor(userName, password);
         return new Context(new Morphium(cfg));
     }
 
     @Override
     public JMSContext createContext(String userName, String password, int sessionMode) {
-        MorphiumConfig cfg = MorphiumConfig.fromProperties(morphium.getConfig().asProperties());
-        cfg.encryptionSettings().setCredentialsEncryptionKey(morphium.getConfig().encryptionSettings().getCredentialsEncryptionKey());
-        cfg.encryptionSettings().setCredentialsDecryptionKey(morphium.getConfig().encryptionSettings().getCredentialsDecryptionKey());
-        cfg.authSettings().setMongoLogin(userName);
-        cfg.authSettings().setMongoPassword(password);
+        MorphiumConfig cfg = configFor(userName, password);
         return new Context(new Morphium(cfg), "", sessionMode);
     }
 

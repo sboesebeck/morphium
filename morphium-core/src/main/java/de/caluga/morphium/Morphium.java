@@ -1128,14 +1128,10 @@ public class Morphium extends MorphiumBase implements AutoCloseable {
     }
 
     public void reconnectToDb(String db) {
-        Properties prop = getConfig().asProperties();
-        var dec = getConfig().encryptionSettings().getCredentialsDecryptionKey();
-        var enc = getConfig().encryptionSettings().getCredentialsEncryptionKey();
-        close();
-        MorphiumConfig cfg = new MorphiumConfig(prop);
-        cfg.encryptionSettings().setCredentialsDecryptionKey(dec);
-        cfg.encryptionSettings().setCredentialsEncryptionKey(enc);
+        // not asProperties(): it has neither the keys nor the SSLContext
+        MorphiumConfig cfg = getConfig().createCopy();
         cfg.connectionSettings().setDatabase(db);
+        close();
         setConfig(cfg);
     }
 

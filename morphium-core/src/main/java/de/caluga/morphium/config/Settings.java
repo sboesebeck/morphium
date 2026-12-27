@@ -8,6 +8,8 @@ import java.util.Objects;
 import de.caluga.morphium.AnnotationAndReflectionHelper;
 import de.caluga.morphium.annotations.Embedded;
 import de.caluga.morphium.annotations.Transient;
+import de.caluga.morphium.cache.MorphiumCache;
+import de.caluga.morphium.writer.MorphiumWriter;
 
 @Embedded
 public abstract class Settings {
@@ -98,6 +100,11 @@ public abstract class Settings {
         return p;
     }
 
+    /**
+     * A copy of these settings. Lists, maps and arrays are copied shallow, everything else is assigned, also the
+     * {@code @Transient} fields. Not copied are the live objects that belong to one {@code Morphium} instance, a
+     * {@link MorphiumCache} and the {@link MorphiumWriter}s: the copy has the default there.
+     */
     @SuppressWarnings("unchecked")
     public <T extends Settings> T copy() {
         try {
@@ -106,7 +113,7 @@ public abstract class Settings {
             List<Field> flds = an.getAllFields(this.getClass());
 
             for (Field f : flds) {
-                if (f.isAnnotationPresent(Transient.class)) {
+                if (MorphiumCache.class.isAssignableFrom(f.getType()) || MorphiumWriter.class.isAssignableFrom(f.getType())) {
                     continue;
                 }
 

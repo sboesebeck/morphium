@@ -158,6 +158,35 @@ cfg.authSettings().setAuthMechanism("MONGODB-X509");
 // no setMongoLogin / setMongoPassword needed
 ```
 
+## Encryption Settings
+
+Keys and providers for `@Encrypted` fields and for encrypted login credentials.
+
+```java
+cfg.encryptionSettings()
+```
+
+| Method | Default | Description |
+|--------|---------|-------------|
+| `setCredentialsEncrypted(Boolean)` | null | `mongoLogin`, `mongoPassword` and `mongoAuthDb` are encrypted (Base64) |
+| `setCredentialsEncryptionKey(String)` | null | Encryption key for the credentials |
+| `setCredentialsDecryptionKey(String)` | null | Decryption key for the credentials |
+| `setEncryptionKeyProviderClass(Class)` | `DefaultEncryptionKeyProvider` | Source of the encryption keys |
+| `setValueEncryptionProviderClass(Class)` | `AESEncryptionProvider` | Encrypts and decrypts values |
+
+All five are read from properties, JSON and a `MorphiumConfigResolver` (field name, `snake_case` or all lower case, also with a prefix), the classes by their full name:
+
+```properties
+credentials_encrypted=true
+credentials_encryption_key=1234567890123456
+credentials_decryption_key=1234567890123456
+value_encryption_provider_class=com.example.MyValueProvider
+```
+
+The keys are used as the UTF-8 bytes of the string. A class that does not exist or has the wrong type stops the start.
+
+`asProperties()` and `toJson()` write `credentialsEncrypted` and the class names (if not the default). The **two keys are never exported**: a configuration with `credentialsEncrypted=true` that was read back from such an export needs them to be set again. `createCopy()` carries everything.
+
 ## Cache Settings
 
 Configure the global caching behavior.

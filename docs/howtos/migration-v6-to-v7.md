@@ -38,6 +38,7 @@ Come from 6.2 or older? Do [6.2 to 6.3](migration-v6_2-to-v6_3.md) first.
 | 26 | `SslHelper.createTrustAllSslContext()` is removed | your code calls it | trust the certificate through a truststore with `SslHelper.createClientSslContext(...)`; for tests only, write the trust-all context into your test sources |
 | 27 | morphium-core no longer brings logback | you rely on the logging backend that came with Morphium, or your Spring Boot application uses `morphium-spring-boot-starter` or `morphium-spring-boot-autoconfigure` without another Boot starter | add any SLF4J 2 provider (e.g. `logback-classic` 1.5.37) or a Boot logging starter; PoppyDB still brings logback, do not exclude it there |
 | 28 | Server-side JavaScript in the InMemoryDriver/PoppyDB is sandboxed, time-limited and follows mongod; mapReduce result types are BSON values instead of JSON strings/JSON objects | you run `$where`, `$function` or mapReduce on the in-memory driver or PoppyDB, read field names as `$where` globals, catch script errors as false/null, or read mapReduce results as `JSONObject`/`JSONArray`/strings | write `this.a` instead of `a`; catch the coded `MorphiumDriverException`; expect `Map`/`List`/Date/id types and numeric keys of their real type; see item 28 |
+| 30 | The encryption settings are read from properties, JSON and a resolver; class names are resolved | your configuration has entries such as `credentials_encrypted`, `credentials_encryption_key` or `encryption_key_provider_class`, which were ignored so far, or you set `messaging_class` | check these entries: they take effect now, and a wrong class name stops the start |
 
 ## 1. A rejected write raises
 
@@ -1006,6 +1007,22 @@ The InMemoryDriver and PoppyDB now validate database and collection names like m
 **Existing data stays reachable.** A command that names an invalid database or collection is accepted when the violation is a level-1 name (or `$` on `find`/`distinct`), the command is a read/list/index/drop/rename-source operation (`find`, `count`, `distinct`, `aggregate` without `$out`/`$merge`, `listCollections`, `listIndexes`, `getMore`, `killCursors`, `dbHash`, `validate`, `collStats`, `dbStats`, `explain` of these, `drop`, `dropDatabase`, `dropIndexes`, `renameCollection` with only the source invalid), the value is a String and every invalid name it mentions already exists. Wrong types, missing fields, `system.*` protections and write targets are never excused; `renameCollection` accepts an existing source with any invalid name (also `$` and over 255 bytes), but refuses a `system.*` source with 20 even when it exists. `drop` of a missing collection creates nothing, and reads never create a missing database or collection (`count`, estimated count, `distinct`, aggregation, `explain`, `listIndexes`, `collStats`, `dbStats`, `dbHash`, `listCollections`, `mapReduce` source, `validate`), while transaction reads see the snapshot and transactional writes still create. PoppyDB keeps its internal driver unchecked so replication and restore can take over old data, and logs one WARN per restored/replicated invalid database or collection using the same rules (normal `system.*` collections do not warn). A database with a dot cannot be addressed by `renameCollection`; read the data, copy it to a valid name and drop the old one.
 
 **Do:** rename nested entity collections or give them an explicit valid `@Entity(collectionName=...)` before re-storing; fix messaging topic names containing `$`; on PoppyDB, check the startup warnings for restored databases or collections with invalid names and migrate their data.
+
+## 30. The encryption settings are read from properties, JSON and a resolver
+
+`MorphiumConfig` did not read the settings of `encryptionSettings()` from properties, JSON or a `MorphiumConfigResolver`, and `asProperties()` and `toJson()` did not write them (#577). They are read now:
+
+| Key (also `snake_case`, all lower case and with a prefix) | Value |
+|---|---|
+| `credentialsEncrypted` | `true` if `mongoLogin`, `mongoPassword` and `mongoAuthDb` are encrypted (Base64) |
+| `credentialsEncryptionKey`, `credentialsDecryptionKey` | the key is the UTF-8 bytes of the string |
+| `encryptionKeyProviderClass`, `valueEncryptionProviderClass` | a class name (a resolver may also return the `Class`) |
+
+`messagingSettings().messagingClass` is read from a class name as well. A value for `sslContext`, `cache`, a writer or `defaultReadPreference` that is not an instance of that type (only a resolver can return one) is an `IllegalArgumentException` that names the key.
+
+**What to do:** look at your configuration for these keys. An entry that was ignored so far takes effect, for example `credentials_encrypted=true` makes Morphium decrypt the login, and a class that does not exist or has the wrong type stops the start.
+
+`asProperties()` and `toJson()` contain `credentialsEncrypted` and the provider class names if they are not the default. They never contain the two keys: set them again after reading such an export back. `createCopy()` carries them, and so do `reconnectToDb(String)` and the JMS connection factory, which also keep the `SSLContext` now. A login that is passed to `JMSConnectionFactory.createConnection` or `createContext` is taken as plain text, as before.
 
 ## What does not change
 

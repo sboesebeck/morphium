@@ -126,15 +126,9 @@ public class MorphiumConfigPropertyKeysTest {
             "objectMappingSettings.translateUpdateFieldNames",
             "objectMappingSettings.strictEmbeddedNaming",
             "collectionCheckSettings.indexCheck",
-            "collectionCheckSettings.cappedCheck"
+            "collectionCheckSettings.cappedCheck",
+            "encryptionSettings.credentialsEncrypted"
                                              );
-
-    /**
-     * Settings objects whose fields were never read from properties in 6.3 (the object is not in the
-     * list the constructor scans). Named here so that {@link #theKeyListIsComplete()} can tell
-     * "known and unchanged" from "forgotten".
-     */
-    private static final List<String> NOT_SCANNED = List.of("encryptionSettings");
 
     // ---- the three spellings of a key ------------------------------------------------------
 
@@ -204,6 +198,10 @@ public class MorphiumConfigPropertyKeysTest {
             return String.valueOf(!((Boolean) def));
         }
 
+        if (t == Boolean.class) {
+            return String.valueOf(!Boolean.TRUE.equals(def));
+        }
+
         if (List.class.isAssignableFrom(t)) {
             return "hosta:27017, hostb:27018";
         }
@@ -239,7 +237,7 @@ public class MorphiumConfigPropertyKeysTest {
             return Long.parseLong(v);
         }
 
-        if (t == boolean.class) {
+        if (t == boolean.class || t == Boolean.class) {
             return Boolean.parseBoolean(v);
         }
 
@@ -293,8 +291,8 @@ public class MorphiumConfigPropertyKeysTest {
             }
         }
 
-        // 96 fields; every one has at least its own name as a key
-        assertThat(KEYS).hasSize(96);
+        // 97 fields; every one has at least its own name as a key. The transient ones of EncryptionSettings are keys too, see EncryptionSettingsConfigTest
+        assertThat(KEYS).hasSize(97);
         assertThat(checked).isGreaterThanOrEqualTo(2 * KEYS.size());
     }
 
@@ -408,7 +406,7 @@ public class MorphiumConfigPropertyKeysTest {
         MorphiumConfig cfg = new MorphiumConfig();
 
         for (Method m : MorphiumConfig.class.getMethods()) {
-            if (m.getParameterCount() != 0 || !Settings.class.isAssignableFrom(m.getReturnType()) || NOT_SCANNED.contains(m.getName())) {
+            if (m.getParameterCount() != 0 || !Settings.class.isAssignableFrom(m.getReturnType())) {
                 continue;
             }
 
