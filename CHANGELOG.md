@@ -407,6 +407,9 @@ The mapper wrote every `BigDecimal` as a `double`, so precision was gone at writ
 
 ### Fixed
 
+#### PoppyDB: `explain` of a `delete`, `update`, `findAndModify`, `distinct` or `mapReduce` names the collection
+The namespace in the answer was the text of the whole wrapped command (`db.{delete=coll, deletes=[...]}`), and the plan was looked up for a collection of that name.
+
 #### `Settings.equals` answered `true` as soon as one field was identical (#577)
 The comparison ended with `true` at the first field both objects held as the same instance (a shared enum, a small number, `null` on both sides), so two settings objects for different databases, hosts or logins were equal while their hash codes differed, and so were the `MorphiumConfig`s that hold them. All fields that are not `@Transient` are compared now. `@Transient` fields (keys, provider and messaging classes, `SSLContext`, cache, writers, the read preference object) stay out of `equals` and `hashCode` on purpose; the Javadoc says so. Code that relied on two different configurations being equal behaves differently. Tests: `SettingsEqualsTest`.
 
