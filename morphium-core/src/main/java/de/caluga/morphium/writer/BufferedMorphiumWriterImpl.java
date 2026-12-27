@@ -138,7 +138,7 @@ public class BufferedMorphiumWriterImpl implements MorphiumWriter, ShutdownListe
         synchronized (q) {
             localQueue = new ArrayList<>(q);
         }
-        Map<String, BulkRequestContext> bulkByCollectionName = new HashMap<>();
+        Map<Namespace, BulkRequestContext> bulkByNamespace = new HashMap<>();
         Map<BulkRequestContext, List<WriteBufferEntry>> entriesByContext = new IdentityHashMap<>();
         Set<BulkRequestContext> failedContexts = Collections.newSetFromMap(new IdentityHashMap<>());
 
@@ -148,23 +148,25 @@ public class BufferedMorphiumWriterImpl implements MorphiumWriter, ShutdownListe
             }
 
             try {
+                // index and capped creation work on the configured database only
                 if (morphium.getConfig().isAutoIndexAndCappedCreationOnWrite()
-                        && !morphium.exists(morphium.getConfig().connectionSettings().getDatabase(), entry.getCollectionName())) {
+                        && entry.getDatabase().equals(morphium.getConfig().connectionSettings().getDatabase())
+                        && !morphium.exists(entry.getDatabase(), entry.getCollectionName())) {
                     createCappedColl(entry.getEntityType(), entry.getCollectionName());
                     morphium.ensureIndicesFor(entry.getEntityType(), entry.getCollectionName(), entry.getCb(), directWriter);
                 }
 
-                BulkRequestContext context = bulkByCollectionName.get(entry.getCollectionName());
+                BulkRequestContext context = bulkByNamespace.get(entry.getNamespace());
                 if (context == null) {
                     WriteBuffer w = morphium.getARHelper().getAnnotationFromHierarchy(entry.getEntityType(), WriteBuffer.class);
                     boolean ordered = w != null && w.ordered();
                     context = morphium.getDriver().createBulkContext(
                             morphium,
-                            morphium.getConfig().connectionSettings().getDatabase(),
+                            entry.getDatabase(),
                             entry.getCollectionName(),
                             ordered,
                             morphium.getWriteConcernForClass(entry.getEntityType()));
-                    bulkByCollectionName.put(entry.getCollectionName(), context);
+                    bulkByNamespace.put(entry.getNamespace(), context);
                 }
 
                 if (failedContexts.contains(context)) {
@@ -177,7 +179,7 @@ public class BufferedMorphiumWriterImpl implements MorphiumWriter, ShutdownListe
             } catch (Exception e) {
                 logger.error("Could not enqueue buffered write; retaining it as unresolved", e);
                 failEntry(entry, e);
-                BulkRequestContext context = bulkByCollectionName.get(entry.getCollectionName());
+                BulkRequestContext context = bulkByNamespace.get(entry.getNamespace());
                 if (context != null) {
                     failedContexts.add(context);
                     for (WriteBufferEntry queued : entriesByContext.getOrDefault(context, Collections.emptyList())) {
@@ -308,6 +310,7 @@ public class BufferedMorphiumWriterImpl implements MorphiumWriter, ShutdownListe
         }
 
         public Class<?> getEntityType() { return entry.getEntityType(); }
+        public String getDatabase() { return entry.getDatabase(); }
         public String getCollectionName() { return entry.getCollectionName(); }
         public AsyncOperationType getType() { return entry.getType(); }
         public long getTimestamp() { return entry.getTimestamp(); }
@@ -351,7 +354,7 @@ public class BufferedMorphiumWriterImpl implements MorphiumWriter, ShutdownListe
     private void executeImmediately(WriteBufferEntry entry, boolean ordered) {
         try {
             BulkRequestContext context = morphium.getDriver().createBulkContext(morphium,
-                    morphium.getConfig().connectionSettings().getDatabase(), entry.getCollectionName(),
+                    entry.getDatabase(), entry.getCollectionName(),
                     ordered, morphium.getWriteConcernForClass(entry.getEntityType()));
             entry.getToRun().queue(context);
 
@@ -370,11 +373,16 @@ public class BufferedMorphiumWriterImpl implements MorphiumWriter, ShutdownListe
     }
 
     public void addToWriteQueue(Class<?> type, String collectionName, BufferedBulkOp r, AsyncOperationCallback c, AsyncOperationType t) {
+        addToWriteQueue(type, morphium.getConfig().connectionSettings().getDatabase(), collectionName, r, c, t);
+    }
+
+    /** as the method without a database, for a write into another database than the configured one */
+    public void addToWriteQueue(Class<?> type, String database, String collectionName, BufferedBulkOp r, AsyncOperationCallback c, AsyncOperationType t) {
         if (collectionName == null) {
             collectionName = morphium.getMapper().getCollectionName(type);
         }
 
-        WriteBufferEntry wb = new WriteBufferEntry(type, collectionName, r, System.currentTimeMillis(), c, t);
+        WriteBufferEntry wb = new WriteBufferEntry(type, database, collectionName, r, System.currentTimeMillis(), c, t);
         WriteBuffer w = morphium.getARHelper().getAnnotationFromHierarchy(type, WriteBuffer.class);
         int size = 0;
         //        int timeout = morphium.getConfig().getWriteBufferTime();
@@ -877,7 +885,7 @@ public class BufferedMorphiumWriterImpl implements MorphiumWriter, ShutdownListe
 
         final LastChangeValues lastChange = LastChangeValues.of(morphium, query.getType());
         morphium.inc(StatisticKeys.WRITES_CACHED);
-        addToWriteQueue(query.getType(), query.getCollectionName(), ctx -> {
+        addToWriteQueue(query.getType(), query.getDB(), query.getCollectionName(), ctx -> {
             //                directWriter.set(toSet, collection, field, value, upsert,
             // multiple, callback);
             morphium.firePreUpdateEvent(query.getType(), MorphiumStorageListener.UpdateTypes.SET);
@@ -907,7 +915,7 @@ public class BufferedMorphiumWriterImpl implements MorphiumWriter, ShutdownListe
 
         final LastChangeValues lastChange = LastChangeValues.of(morphium, query.getType());
         morphium.inc(StatisticKeys.WRITES_CACHED);
-        addToWriteQueue(query.getType(), query.getCollectionName(), ctx -> {
+        addToWriteQueue(query.getType(), query.getDB(), query.getCollectionName(), ctx -> {
             //                directWriter.set(toSet, collection, field, value, upsert,
             // multiple, callback);
             morphium.firePreUpdateEvent(query.getType(), MorphiumStorageListener.UpdateTypes.INC);
@@ -938,7 +946,7 @@ public class BufferedMorphiumWriterImpl implements MorphiumWriter, ShutdownListe
 
         final LastChangeValues lastChange = LastChangeValues.of(morphium, query.getType());
         morphium.inc(StatisticKeys.WRITES_CACHED);
-        addToWriteQueue(query.getType(), query.getCollectionName(), ctx -> {
+        addToWriteQueue(query.getType(), query.getDB(), query.getCollectionName(), ctx -> {
             //                directWriter.set(toSet, collection, field, value, upsert,
             // multiple, callback);
             UpdateBulkRequest wr = ctx.addUpdateBulkRequest();
@@ -1144,7 +1152,7 @@ public class BufferedMorphiumWriterImpl implements MorphiumWriter, ShutdownListe
 
         //        final AsyncOperationCallback<T> cb = c;
         morphium.inc(StatisticKeys.WRITES_CACHED);
-        addToWriteQueue(q.getType(), q.getCollectionName(), ctx -> {
+        addToWriteQueue(q.getType(), q.getDB(), q.getCollectionName(), ctx -> {
             morphium.firePreRemoveEvent(q);
             DeleteBulkRequest r = ctx.addDeleteBulkRequest();
             r.setQuery(Doc.of(q.toQueryObject()));
@@ -1195,7 +1203,7 @@ public class BufferedMorphiumWriterImpl implements MorphiumWriter, ShutdownListe
         final Object marshalledValue = type == MorphiumStorageListener.UpdateTypes.PULL ? morphium.getMapper().marshallUpdatePullOperand(value, target) : morphium.getMapper().marshallUpdateElement(value, target);
         final LastChangeValues lastChange = LastChangeValues.of(morphium, q.getType());
         morphium.inc(StatisticKeys.WRITES_CACHED);
-        addToWriteQueue(q.getType(), q.getCollectionName(), ctx -> {
+        addToWriteQueue(q.getType(), q.getDB(), q.getCollectionName(), ctx -> {
             UpdateBulkRequest r = ctx.addUpdateBulkRequest();
             r.setQuery(Doc.of(q.toQueryObject()));
             r.setUpsert(upsert);
@@ -1255,7 +1263,7 @@ public class BufferedMorphiumWriterImpl implements MorphiumWriter, ShutdownListe
 
         final LastChangeValues lastChange = LastChangeValues.of(morphium, q.getType());
         morphium.inc(StatisticKeys.WRITES_CACHED);
-        addToWriteQueue(q.getType(), q.getCollectionName(), ctx -> {
+        addToWriteQueue(q.getType(), q.getDB(), q.getCollectionName(), ctx -> {
             //                directWriter.pushPull(push, query, field, value, upsert,
             // multiple, callback);
             morphium.getCache().clearCacheIfNecessary(q.getType());
@@ -1342,7 +1350,7 @@ public class BufferedMorphiumWriterImpl implements MorphiumWriter, ShutdownListe
 
         final LastChangeValues lastChange = LastChangeValues.of(morphium, query.getType());
         morphium.inc(StatisticKeys.WRITES_CACHED);
-        addToWriteQueue(query.getType(), query.getCollectionName(), ctx -> {
+        addToWriteQueue(query.getType(), query.getDB(), query.getCollectionName(), ctx -> {
             //                directWriter.set(toSet, collection, field, value, upsert,
             // multiple, callback);
             morphium.firePreUpdateEvent(query.getType(), MorphiumStorageListener.UpdateTypes.UNSET);
@@ -1369,7 +1377,7 @@ public class BufferedMorphiumWriterImpl implements MorphiumWriter, ShutdownListe
 
         final LastChangeValues lastChange = LastChangeValues.of(morphium, query.getType());
         morphium.inc(StatisticKeys.WRITES_CACHED);
-        addToWriteQueue(query.getType(), query.getCollectionName(), ctx -> {
+        addToWriteQueue(query.getType(), query.getDB(), query.getCollectionName(), ctx -> {
             //                directWriter.set(toSet, collection, field, value, upsert,
             // multiple, callback);
             morphium.firePreUpdateEvent(query.getType(), MorphiumStorageListener.UpdateTypes.UNSET);
@@ -1493,7 +1501,11 @@ public class BufferedMorphiumWriterImpl implements MorphiumWriter, ShutdownListe
         void queue(BulkRequestContext ctx);
     }
 
+    private record Namespace(String database, String collection) {
+    }
+
     private static class WriteBufferEntry {
+        private final String database;
         private final String collection;
         private BufferedBulkOp toRun;
         private AsyncOperationCallback cb;
@@ -1502,13 +1514,22 @@ public class BufferedMorphiumWriterImpl implements MorphiumWriter, ShutdownListe
         private Class entityType;
         private volatile Throwable failure;
 
-        private WriteBufferEntry(Class entitiyType, String collectionName, BufferedBulkOp toRun, long timestamp, AsyncOperationCallback c, AsyncOperationType t) {
+        private WriteBufferEntry(Class entitiyType, String database, String collectionName, BufferedBulkOp toRun, long timestamp, AsyncOperationCallback c, AsyncOperationType t) {
             this.toRun = toRun;
             this.timestamp = timestamp;
             this.cb = c;
             this.type = t;
             this.entityType = entitiyType;
             this.collection = collectionName;
+            this.database = database;
+        }
+
+        public String getDatabase() {
+            return database;
+        }
+
+        private Namespace getNamespace() {
+            return new Namespace(database, collection);
         }
 
         public String getCollectionName() {

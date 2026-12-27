@@ -2187,7 +2187,7 @@ public class Morphium extends MorphiumBase implements AutoCloseable {
 
         try {
             con = getDriver().getPrimaryConnection(null);
-            settings = new DistinctMongoCommand(con).setColl(q.getCollectionName()).setDb(getConfig().connectionSettings().getDatabase()).setQuery(Doc.of(q.toQueryObject())).setKey(key);
+            settings = new DistinctMongoCommand(con).setColl(q.getCollectionName()).setDb(q.getDB()).setQuery(Doc.of(q.toQueryObject())).setKey(key);
 
             if (q.getCollation() != null) {
                 settings.setCollation(Doc.of(q.getCollation().toQueryObject()));

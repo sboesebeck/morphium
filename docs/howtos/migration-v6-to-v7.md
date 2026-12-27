@@ -1011,6 +1011,17 @@ The InMemoryDriver and PoppyDB now validate database and collection names like m
 
 **Do:** rename nested entity collections or give them an explicit valid `@Entity(collectionName=...)` before re-storing; fix messaging topic names containing `$`; on PoppyDB, check the startup warnings for restored databases or collections with invalid names and migrate their data.
 
+## 30. `overrideDB` of a query is honoured everywhere (#580)
+
+In 6.x only some operations used the database of `query.overrideDB("other")` (`countAll`, `distinct`, `findOneAndUpdate`, `findOneAndDelete`, text search). `asList`, `get`, the
+iterators, `tail`, `delete`, `set`, `inc`, `unset`, `push`, `pull` and `Morphium.distinct` used the configured database. In 7 they all use the database of the query. **Check every
+caller of `overrideDB`: a write that went to the configured database now goes to the other one.**
+
+- Such a query does not use the read cache, and no indexes or capped collections are created for its writes.
+- `MorphiumBulkContext` and `Aggregator.match(query)` throw an `IllegalArgumentException` for it, both work on the configured database.
+- Calls that take an entity (`store`, `delete(entity)`, `reread`, `set(entity, ...)`, `@Reference`) still use the configured database. Loading with an override and calling `store` copies
+  the document into the configured database.
+
 ## What does not change
 
 - The storage format, apart from what the update paths write for `java.time` and `BigDecimal` (items 5, 9): enums by **name** (ordinal only as opt-in: `@Enumerated(ORDINAL)` or `enum-type`), `_id`, `class_name`, the names of the stored fields.
@@ -1048,3 +1059,4 @@ The InMemoryDriver and PoppyDB now validate database and collection names like m
 18. If you relied on the logging backend that came with Morphium, add any SLF4J 2 provider (e.g. `logback-classic`) to your application; an application without another Spring Boot starter also needs a logging backend (item 27).
 19. Search `$where` scripts for bare field names (use `this.field`), look for code that expects mapReduce JSON objects/strings or treats script errors as false, and start PoppyDB with `--server-side-javascript true` if its clients need scripts (item 28).
 20. Check entity collection names with `$` (nested `useFQN`), messaging topics with `$`, names over 255 bytes and user/role commands with an invalid `$db` (item 29); on PoppyDB check the startup WARNs for invalid namespaces restored from dumps.
+21. Search for `overrideDB(`: reads, deletes and updates of such a query go to that database now (item 30).

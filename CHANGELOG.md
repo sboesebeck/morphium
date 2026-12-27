@@ -398,6 +398,17 @@ The mapper wrote every `BigDecimal` as a `double`, so precision was gone at writ
 
 ### Fixed
 
+#### Behaviour change: a query with `overrideDB` reads and writes that database, in every operation (#580)
+`asList`, `get`, `asIterable`, `asMapList`, `idList`, `complexQuery` and `tail` read the configured database (while `countAll` counted in the other one), and `delete`, `set`, `inc`,
+`unset`, `push`, `pull`, `explainRemove` and `Morphium.distinct(key, query)` wrote or read the configured database, too: `query.overrideDB("other"); query.delete()` deleted in the
+default database. All of them use the database of the query now, also the buffered writer of a `@WriteBuffer` class (`UnresolvedWrite.getDatabase()` names it), and `q()` keeps the override.
+- A query for another database does not use the read cache: the cache key has no database, and `findOneAndDelete` answered from the cache deleted by id in the configured one.
+- No index and capped creation for such a write: both work on the configured database only.
+- `MorphiumBulkContext` and `Aggregator.match(query)`/`matchSubQuery(query)` work on the configured database and refuse a query for another one with an `IllegalArgumentException`
+  (they ignored the override).
+- Entity based calls (`store`, `delete(entity)`, `reread`, `set(entity, ...)`, `@Reference`) still use the configured database: an entity that was loaded with an override and
+  stored again is written into the configured database.
+
 #### Behaviour change: every update method of both writers sets `@LastChange`, in the form `store()` writes (#583)
 The buffered writer of a `@WriteBuffer` entity set no `@LastChange` in any of its update methods (`updateUsingFields`, `set`, `inc`, `pop`, `push`, `pull`, `pushAll`, `unset`); it does now,
 with the same code as the direct writer. What changes:

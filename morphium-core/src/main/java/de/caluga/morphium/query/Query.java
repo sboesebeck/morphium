@@ -184,6 +184,19 @@ public class Query<T> implements Cloneable {
         return overrideDB;
     }
 
+    /** whether {@code overrideDB} points to another database than the configured one */
+    private boolean isForeignDatabase() {
+        return !getDB().equals(morphium.getConfig().connectionSettings().getDatabase());
+    }
+
+    /**
+     * The read cache is keyed without the database and its id cache answers {@code findById}, which knows no query: a query for another database does not use it.
+     */
+    private boolean useReadCache(Cache c) {
+        return c != null && c.readCache() && morphium.isReadCacheEnabledForThread() && !InMemoryDriver.driverName.equals(morphium.getDriver().getName())
+               && !isForeignDatabase();
+    }
+
     public void overrideDB(String overrideDB) {
         this.overrideDB = overrideDB;
     }
@@ -273,6 +286,7 @@ public class Query<T> implements Cloneable {
     public Query<T> q() {
         Query<T> q = new Query<>(morphium, type, executor);
         q.setCollectionName(getCollectionName());
+        q.overrideDB = overrideDB;
         return q;
     }
 
@@ -343,7 +357,7 @@ public class Query<T> implements Cloneable {
     @SuppressWarnings("ConstantConditions")
     public T findOneAndDelete() {
         Cache c = getARHelper().getAnnotationFromHierarchy(type, Cache.class); // type.getAnnotation(Cache.class);
-        boolean useCache = c != null && c.readCache() && morphium.isReadCacheEnabledForThread() && !InMemoryDriver.driverName.equals(morphium.getDriver().getName());
+        boolean useCache = useReadCache(c);
         String ck = null;
         if (useCache) {
             ck = morphium.getCache().getCacheKey(this);
@@ -1036,7 +1050,7 @@ public class Query<T> implements Cloneable {
     @Deprecated(since = "6.3", forRemoval = true)
     public List<T> complexQuery(Map<String, Object> query, Map<String, Integer> sort, int skip, int limit) {
         Cache ca = getARHelper().getAnnotationFromHierarchy(type, Cache.class); // type.getAnnotation(Cache.class);
-        boolean useCache = ca != null && ca.readCache() && morphium.isReadCacheEnabledForThread() && !morphium.getDriver().getName().equals(InMemoryDriver.driverName);
+        boolean useCache = useReadCache(ca);
         Map<String, Object> lst = getFieldListForQuery();
         String ck = null;
         if (useCache) {
@@ -1795,7 +1809,7 @@ public class Query<T> implements Cloneable {
         morphium.inc(StatisticKeys.READS);
         if (type != null) {
             Cache c = getARHelper().getAnnotationFromHierarchy(type, Cache.class); // type.getAnnotation(Cache.class);
-            boolean useCache = c != null && c.readCache() && morphium.isReadCacheEnabledForThread() && !InMemoryDriver.driverName.equals(morphium.getDriver().getName());
+            boolean useCache = useReadCache(c);
             Class type = Map.class;
             String ck = null;
             if (useCache) {
@@ -1870,7 +1884,7 @@ public class Query<T> implements Cloneable {
 
         morphium.inc(StatisticKeys.READS);
         Cache c = getARHelper().getAnnotationFromHierarchy(type, Cache.class); // type.getAnnotation(Cache.class);
-        boolean useCache = c != null && c.readCache() && morphium.isReadCacheEnabledForThread() && !InMemoryDriver.driverName.equals(morphium.getDriver().getName());
+        boolean useCache = useReadCache(c);
 
         String ck = null;
         if (useCache) {
@@ -2160,7 +2174,7 @@ public class Query<T> implements Cloneable {
     @SuppressWarnings("unchecked")
     public T get() {
         Cache c = getARHelper().getAnnotationFromHierarchy(type, Cache.class); // type.getAnnotation(Cache.class);
-        boolean useCache = c != null && c.readCache() && morphium.isReadCacheEnabledForThread() && !InMemoryDriver.driverName.equals(morphium.getDriver().getName());
+        boolean useCache = useReadCache(c);
 
         String ck = null;
         if (useCache) {
@@ -2258,7 +2272,7 @@ public class Query<T> implements Cloneable {
     @SuppressWarnings({"CommentedOutCode", "unchecked"})
     public <R> List<R> idList() {
         Cache c = getARHelper().getAnnotationFromHierarchy(type, Cache.class);// type.getAnnotation(Cache.class);
-        boolean useCache = c != null && c.readCache() && morphium.isReadCacheEnabledForThread() && !InMemoryDriver.driverName.equals(morphium.getDriver().getName());
+        boolean useCache = useReadCache(c);
 
         String ck = null;
         if (useCache) {
@@ -2956,7 +2970,7 @@ public class Query<T> implements Cloneable {
 
         try {
             FindCommand cmd = new FindCommand(con).setTailable(true).setFilter(toQueryObject()).setSort(getSort()).setHint(hint).setLimit(getLimit()).setBatchSize(batchSize).setMaxTimeMS(maxWait)
-            .setDb(morphium.getDatabase()).setColl(getCollectionName());
+            .setDb(getDB()).setColl(getCollectionName());
 
             if (collation != null) {
                 cmd.setCollation(collation.toQueryObject());
@@ -3083,7 +3097,7 @@ public class Query<T> implements Cloneable {
         FindCommand settings = null;
         try {
             con = getMorphium().getDriver().getReadConnection(getRP());
-            settings = new FindCommand(con).setDb(getMorphium().getConfig().connectionSettings().getDatabase()).setColl(getCollectionName()).setFilter(toQueryObject()).setSort(getSort())
+            settings = new FindCommand(con).setDb(getDB()).setColl(getCollectionName()).setFilter(toQueryObject()).setSort(getSort())
             .setProjection(getFieldListForQuery()).setSkip(getSkip()).setLimit(getLimit()).setHint(hint);
             settings.setBatchSize(getBatchSize());
 
