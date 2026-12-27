@@ -28,12 +28,9 @@ cfg.connectionSettings()
 |--------|---------|-------------|
 | `setDatabase(String)` | required | Database name to connect to |
 | `setConnectionTimeout(int)` | 0 | Connection timeout in milliseconds |
-| `setMaxConnectionIdleTime(int)` | 30000 | Max time connection can be idle (ms) |
-| `setMaxConnectionLifetime(int)` | 600000 | Max connection lifetime (ms) |
-| `setMinConnections(int)` | 1 | Minimum connections |
-| `setMaxConnections(int)` | 250 | Maximum connections |
+| `setMinConnections(int)` | 1 | Minimum connections per host |
+| `setMaxConnections(int)` | 250 | Maximum connections per host |
 | `setMaxWaitTime(int)` | 2000 | Max wait time for connection from pool (ms) |
-| `setHeartbeatFrequency(int)` | 1000 | Heartbeat frequency in milliseconds |
 | `setRetriesOnNetworkError(int)` | 5 | Number of retries on network error - copied to the driver when it is constructed from this config (#394) |
 | `setSleepBetweenNetworkErrorRetries(int)` | 100 | Sleep between network error retries (ms) - copied to the driver (#394) |
 | `setChangeStreamReRegistrationPause(int)` | 1000 | Pause before the ChangeStreamMonitor re-registers a watch after a transient failure (#394) |
@@ -53,9 +50,7 @@ cfg.clusterSettings()
 |--------|---------|-------------|
 | `addHostToSeed(String, int)` | required | Add host:port to seed list |
 | `setRequiredReplicaSetName(String)` | null | Replica set name (auto-detected if null) |
-| `setHeartbeatFrequency(int)` | 0 | Heartbeat frequency in milliseconds |
 | `setReplicaset(boolean)` | true | Enable replica set monitoring |
-| `setReplicaSetMonitoringTimeout(int)` | 5000 | Monitoring timeout (ms) |
 
 ### Example
 ```java
@@ -137,18 +132,12 @@ cfg.authSettings()
 |--------|---------|-------------|
 | `setMongoLogin(String)` | null | MongoDB username |
 | `setMongoPassword(String)` | null | MongoDB password |
-| `setMongoAdminUser(String)` | null | Admin user for replica set operations |
-| `setMongoAdminPwd(String)` | null | Admin password for replica set operations |
 | `setAuthMechanism(String)` | null | Auth mechanism: `"MONGODB-X509"` for certificate-based auth (requires SSL) |
 
 ### Example — password authentication
 ```java
 cfg.authSettings().setMongoLogin("appuser");
 cfg.authSettings().setMongoPassword("secret123");
-
-// Admin user for replica set status (optional)
-cfg.authSettings().setMongoAdminUser("admin");
-cfg.authSettings().setMongoAdminPwd("adminsecret");
 ```
 
 ### Example — MONGODB-X509 (certificate-based, no password)
@@ -325,9 +314,9 @@ Example `morphium.properties`:
 ```properties
 database=myapp
 hosts=mongo1:27017,mongo2:27017,mongo3:27017
-replica_set_name=myReplicaSet
+required_replica_set_name=myReplicaSet
 driver_name=PooledDriver
-max_connections_per_host=50
+max_connections=50
 mongo_login=appuser
 mongo_password=secret123
 ```
@@ -347,9 +336,9 @@ Example JSON:
 {
   "database": "myapp",
   "hosts": ["mongo1:27017", "mongo2:27017", "mongo3:27017"],
-  "replicaSetName": "myReplicaSet",
+  "requiredReplicaSetName": "myReplicaSet",
   "driverName": "PooledDriver",
-  "maxConnectionsPerHost": 50,
+  "maxConnections": 50,
   "mongoLogin": "appuser",
   "mongoPassword": "secret123"
 }
@@ -363,7 +352,7 @@ MorphiumConfig cfg = new MorphiumConfig();
 cfg.connectionSettings().setDatabase("myapp_dev");
 cfg.clusterSettings().addHostToSeed("localhost", 27017);
 cfg.driverSettings().setDriverName("PooledDriver");
-cfg.connectionSettings().setMaxConnectionsPerHost(10); // Lower for dev
+cfg.connectionSettings().setMaxConnections(10); // Lower for dev
 ```
 
 ### Testing
@@ -380,7 +369,7 @@ cfg.connectionSettings().setDatabase("myapp_prod");
 cfg.clusterSettings().addHostToSeed("mongo1", 27017);
 cfg.clusterSettings().addHostToSeed("mongo2", 27017);
 cfg.clusterSettings().addHostToSeed("mongo3", 27017);
-cfg.connectionSettings().setMaxConnectionsPerHost(100);
+cfg.connectionSettings().setMaxConnections(100);
 cfg.connectionSettings().setMaxWaitTime(10000);
 cfg.authSettings().setMongoLogin("produser");
 cfg.authSettings().setMongoPassword(System.getenv("MONGO_PASSWORD"));
@@ -390,7 +379,7 @@ cfg.authSettings().setMongoPassword(System.getenv("MONGO_PASSWORD"));
 
 ### High Throughput
 ```java
-cfg.connectionSettings().setMaxConnectionsPerHost(200);
+cfg.connectionSettings().setMaxConnections(200);
 cfg.connectionSettings().setMaxWaitTime(5000);
 cfg.messagingSettings().setMessagingWindowSize(500);
 cfg.messagingSettings().setMessagingMultithreadded(true);
@@ -398,16 +387,15 @@ cfg.messagingSettings().setMessagingMultithreadded(true);
 
 ### Low Latency
 ```java
-cfg.connectionSettings().setMinConnectionsPerHost(20);
+cfg.connectionSettings().setMinConnections(20);
 cfg.connectionSettings().setConnectionTimeout(500);
 cfg.connectionSettings().setMaxWaitTime(1000);
-cfg.clusterSettings().setHeartbeatFrequency(1000);
 ```
 
 ### High Availability
 ```java
 cfg.connectionSettings().setRetriesOnNetworkError(10);      // reaches the driver (#394)
 cfg.connectionSettings().setSleepBetweenNetworkErrorRetries(200);
-cfg.clusterSettings().setServerSelectionTimeout(5000);
-cfg.connectionSettings().setMaxConnectionIdleTime(300000);
+cfg.driverSettings().setServerSelectionTimeout(5000);
+cfg.driverSettings().setMaxConnectionIdleTime(300000);
 ```
