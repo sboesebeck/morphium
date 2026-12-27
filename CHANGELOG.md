@@ -407,6 +407,9 @@ The mapper wrote every `BigDecimal` as a `double`, so precision was gone at writ
 
 ### Fixed
 
+#### PoppyDB: `shutdown()` ends in bounded time (#574)
+`PoppyDB.shutdown()` waited for its Netty event loop groups without a limit, so one hanging event loop thread kept it (and the process) from ending. It now waits 10 s for both groups together, then logs a WARN with the stack traces of the threads still alive and goes on with the remaining steps; writes still in flight in those threads may be acknowledged and lost. The event loop threads are daemon threads now. A follower also no longer takes 5 s to stop: the delayed replication liveness probe is dropped on shutdown instead of waited for. Tests: `ShutdownBoundedTest`.
+
 #### PoppyDB: `explain` of a `delete`, `update`, `findAndModify`, `distinct` or `mapReduce` names the collection
 The namespace in the answer was the text of the whole wrapped command (`db.{delete=coll, deletes=[...]}`), and the plan was looked up for a collection of that name.
 
