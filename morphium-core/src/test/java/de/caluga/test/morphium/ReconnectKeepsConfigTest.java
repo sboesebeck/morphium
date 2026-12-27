@@ -6,7 +6,6 @@ import de.caluga.morphium.driver.inmem.InMemoryDriver;
 import de.caluga.morphium.encryption.AESEncryptionProvider;
 import de.caluga.morphium.encryption.DefaultEncryptionKeyProvider;
 import de.caluga.morphium.messaging.jms.JMSConnectionFactory;
-import de.caluga.test.support.TestConfig;
 import org.junit.jupiter.api.Tag;
 import org.junit.jupiter.api.Test;
 
@@ -62,7 +61,10 @@ public class ReconnectKeepsConfigTest {
 
     @Test
     public void reconnectToDbKeepsProvidersKeysAndSslContext() throws Exception {
-        MorphiumConfig cfg = withEncryption(TestConfig.load());
+        MorphiumConfig cfg = new MorphiumConfig();
+        cfg.connectionSettings().setDatabase("gh577_first");
+        cfg.driverSettings().setDriverName(InMemoryDriver.driverName);
+        withEncryption(cfg);
 
         try (Morphium m = new Morphium(cfg)) {
             m.reconnectToDb("gh577_second");
