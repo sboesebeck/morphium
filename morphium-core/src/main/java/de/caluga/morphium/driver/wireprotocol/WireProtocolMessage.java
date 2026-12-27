@@ -10,12 +10,14 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.xerial.snappy.Snappy;
 import de.caluga.morphium.driver.MorphiumDriverNetworkException;
+import de.caluga.morphium.driver.bson.BsonDecoder;
 
 @SuppressWarnings("WeakerAccess")
 public abstract class WireProtocolMessage {
     private int size;
     private int messageId;
     private int responseTo;
+    private int maxBsonDepth = BsonDecoder.UNLIMITED_DEPTH;
     private static Logger log = LoggerFactory.getLogger(WireProtocolMessage.class);
 
     public static WireProtocolMessage parseFromStream(InputStream in) throws java.net.SocketException, java.net.SocketTimeoutException {
@@ -181,6 +183,18 @@ public abstract class WireProtocolMessage {
         for (int i = 7; i >= 0; i--) {
             out.write((byte)((lng >> ((7 - i) * 8)) & 0xff));
         }
+    }
+
+    /**
+     * Nesting limit for the BSON documents of this message (default: none), see {@link BsonDecoder#decodeDocumentIn(java.util.Map, byte[], int, int)}.
+     * Has to be set before {@link #parsePayload(byte[], int)}.
+     */
+    public void setMaxBsonDepth(int maxBsonDepth) {
+        this.maxBsonDepth = maxBsonDepth;
+    }
+
+    protected int getMaxBsonDepth() {
+        return maxBsonDepth;
     }
 
     public abstract void parsePayload(byte[] bytes, int offset) throws IOException;

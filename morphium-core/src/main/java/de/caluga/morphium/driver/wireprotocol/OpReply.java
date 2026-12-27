@@ -139,7 +139,7 @@ public class OpReply extends WireProtocolMessage {
         documents = new ArrayList<>();
         for (int i = 0; i < numReturned; i++) {
             Doc m = new Doc();
-            int l = BsonDecoder.decodeDocumentIn(m, bytes, offset);
+            int l = BsonDecoder.decodeDocumentIn(m, bytes, offset, getMaxBsonDepth());
             offset += l;
             documents.add(m);
         }

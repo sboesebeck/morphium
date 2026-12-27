@@ -17,6 +17,12 @@ import java.util.regex.Pattern;
 @SuppressWarnings("WeakerAccess")
 public class BsonDecoder {
 
+    /**
+     * The default: no limit. Replies may be deeper than any limit for requests, and a replica that refuses a document
+     * its primary holds would never get past it.
+     */
+    public static final int UNLIMITED_DEPTH = Integer.MAX_VALUE;
+
     public static Map<String, Object> decodeDocument(byte[] in) throws UnsupportedEncodingException {
         Doc ret = Doc.of();
         decodeDocumentIn(ret, in, 0);
@@ -30,15 +36,29 @@ public class BsonDecoder {
      */
     public static Map<String, Object> decodeDocumentKeepingTimestamps(byte[] in) throws UnsupportedEncodingException {
         Doc ret = Doc.of();
-        decodeDocumentIn(ret, in, 0, true);
+        decodeDocumentIn(ret, in, 0, true, UNLIMITED_DEPTH, 0);
         return ret;
     }
 
     public static int decodeDocumentIn(Map<String, Object> ret, byte[] in, int startIndex) throws UnsupportedEncodingException {
-        return decodeDocumentIn(ret, in, startIndex, false);
+        return decodeDocumentIn(ret, in, startIndex, UNLIMITED_DEPTH);
     }
 
-    private static int decodeDocumentIn(Map<String, Object> ret, byte[] in, int startIndex, boolean keepTimestamps) throws UnsupportedEncodingException {
+    /**
+     * @param maxDepth how many documents and arrays may be nested below the root document, a javascript scope counts two
+     * @throws BsonNestingException if the document is nested deeper
+     */
+    public static int decodeDocumentIn(Map<String, Object> ret, byte[] in, int startIndex, int maxDepth) throws UnsupportedEncodingException {
+        return decodeDocumentIn(ret, in, startIndex, false, maxDepth, 0);
+    }
+
+    private static int decodeDocumentIn(Map<String, Object> ret, byte[] in, int startIndex, boolean keepTimestamps, int maxDepth, int depth)
+            throws UnsupportedEncodingException {
+        // checked on entry, i.e. before this container is read and before any further recursion
+        if (depth > maxDepth) {
+            throw new BsonNestingException(maxDepth);
+        }
+
         int sz = readInt(in, startIndex);
 
         if (sz > in.length) {
@@ -81,7 +101,7 @@ public class BsonDecoder {
                 case 0x03:
                     //document
                     Doc doc = Doc.of();
-                    int len = decodeDocumentIn(doc, in, idx, keepTimestamps);
+                    int len = decodeDocumentIn(doc, in, idx, keepTimestamps, maxDepth, depth + 1);
                     value = doc;
                     idx += len;
                     break;
@@ -89,7 +109,7 @@ public class BsonDecoder {
                 case 0x04:
                     //array
                     doc = Doc.of();
-                    len = decodeDocumentIn(doc, in, idx, keepTimestamps);
+                    len = decodeDocumentIn(doc, in, idx, keepTimestamps, maxDepth, depth + 1);
                     List<Object> lst = new ArrayList<>();
 
                     for (int i = 0; i < doc.size(); i++) {
@@ -192,7 +212,8 @@ public class BsonDecoder {
                             strlen = readInt(in, idx + 4);
                             code = new String(in, idx + 8, strlen - 1, StandardCharsets.UTF_8);
                             Doc scope = Doc.of();
-                            int doclen = decodeDocumentIn(scope, in, idx + 8 + strlen, keepTimestamps);
+                            // code with scope counts two levels: the wrapper and the scope
+                            int doclen = decodeDocumentIn(scope, in, idx + 8 + strlen, keepTimestamps, maxDepth, depth + 2);
                             value = new MongoJSScript(code, scope);
                             idx += doclen + 8 + strlen;
                             break;
