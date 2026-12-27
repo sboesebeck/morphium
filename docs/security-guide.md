@@ -736,11 +736,12 @@ same command see the client's own built-in mutations; another command gets a fre
 never sees them.
 
 PoppyDB executes commands on its Netty event loop, so a script can stall other clients on the
-same worker until its deadline. If you do not need server-side JavaScript, disable it:
-`--no-server-side-javascript` (config key `server-side-javascript=false`,
-`PoppyDB.setServerSideJavascriptEnabled(false)`); the embedded driver has the same switch.
-Do not expose an unauthenticated PoppyDB to untrusted networks, and prefer disabling
-server-side JavaScript on shared or production-like servers.
+same worker until its deadline. That is why PoppyDB has server-side JavaScript off by default
+(since 7.0). Switch it on (`--server-side-javascript true`, config key
+`server-side-javascript=true`, `PoppyDB.setServerSideJavascriptEnabled(true)`) only where every
+client is trusted. The embedded InMemoryDriver has it on; switch it off there with
+`InMemoryDriver.setServerSideJavascriptEnabled(false)`. Do not expose an unauthenticated PoppyDB
+to untrusted networks.
 
 ## Security Incident Response
 

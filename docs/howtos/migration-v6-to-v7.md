@@ -948,6 +948,11 @@ refused with code 2 `cannot nest $ under $in` like mongod. `{a: {b: {$where: 1}}
 `$where` in delete/update is reported in `writeErrors` with code 139; an unordered write
 continues with the next statement.
 
+**PoppyDB has it off by default:** a PoppyDB server answers `$where` with code 6108304 and
+mapReduce/`$function` with code 31264 until you start it with `--server-side-javascript true`
+(config key `server-side-javascript = true`, `PoppyDB.setServerSideJavascriptEnabled(true)`), on
+every node of a replica set. The embedded InMemoryDriver keeps it on.
+
 **Time limit and off switch:** each command has its own `javascript-timeout-ms` (default 60000,
 0 = no limit) and is bounded by its `maxTimeMS`; exceeding the script limit is code 11601,
 `maxTimeMS` code 50. `maxTimeMS` outside mongod's int32 range (`< 0` or `> 2147483647`) is
@@ -956,7 +961,7 @@ every 1024 characters, conversion and mapReduce loops per element) check the dea
 built-in that does not call back into JavaScript cannot be interrupted while it runs and may
 run arbitrarily long (`Array.prototype.indexOf.call({length: 1e15}, 1)`, a huge `BigInt`
 `toString`; measured 2075 ms); disable server-side JavaScript if you need a hard bound.
-`setServerSideJavascriptEnabled(false)` (PoppyDB `--no-server-side-javascript`) makes `$where`
+`setServerSideJavascriptEnabled(false)` (the default on PoppyDB) makes `$where`
 fail with code 6108304 and mapReduce/`$function` with code 31264. Missing GraalJS on the class
 path now fails with a coded error instead of false/null.
 
@@ -989,8 +994,18 @@ GraalJS is missing. The `$function` map form and `$accumulator` remain unsupport
 in-memory engine.
 
 **Do:** rewrite `$where` field references to `this.field`, catch `MorphiumDriverException`
-for script errors, read mapReduce results as BSON-compatible Java values, and disable
-server-side JavaScript on servers that do not need it (`--no-server-side-javascript`).
+for script errors, read mapReduce results as BSON-compatible Java values, and switch
+server-side JavaScript on for the PoppyDB servers whose clients need it (`--server-side-javascript true`).
+
+## 29. Database and collection names follow mongod's namespace rules (#551)
+
+The InMemoryDriver and PoppyDB now validate database and collection names like mongod (measured on 9.0.4). Level 1 applies to every command: database not empty, without `/`, `\`, space, `"`, `.` or NUL, at most 63 UTF-8 bytes; collection not empty, without NUL, not starting with `.`. Level 2 applies to writes and creates (`insert`, `update`, `delete`, `findAndModify`, `create`, `createIndexes`, `bulkWrite` `nsInfo`, `$out`/`$merge` targets): `$` in the database or collection, a fully qualified namespace over 255 UTF-8 bytes, and unknown or protected `system.*` collections are refused. `find` and `distinct` also refuse `$`; `count`/`aggregate`/`drop`/`collStats`/`mapReduce` accept it. `renameCollection`, `$out`, `$merge`, `$lookup`/`$graphLookup`/`$unionWith`, `mapReduce.out`, `explain` and `getMore` have their own rules; wrong-typed stage values carry mongod's type/parse codes (`$out: 5` 16990, `$merge: {}` 40414, `$merge.into: 5` 51178, missing `$merge.into.coll` 5786801, `$lookup.from: 5` 9, `$unionWith.coll: 5` 14, `getMore.collection: 5` 14), the string form `{$merge: "coll"}` is accepted and executed, and deep nesting (code 15) and `explain` of an `explain` (code 20) are refused without overflow. Refusals carry mongod's codes (73, 20, 2, 9, 14, 15, 72, 40414, 17385, 31319, 5786800).
+
+**What breaks.** Entities mapped with `useFQN` whose class is nested keep `$` in the collection name (the default class name is `Outer$Inner`); writes to such a collection are refused as on mongod. Messaging topics with `$` and any name over 255 bytes are refused too. Morphium does not change how it builds these names. User and role commands with an invalid `$db` now answer 73 instead of 2.
+
+**Existing data stays reachable.** A command that names an invalid database or collection is accepted when the violation is a level-1 name (or `$` on `find`/`distinct`), the command is a read/list/index/drop/rename-source operation (`find`, `count`, `distinct`, `aggregate` without `$out`/`$merge`, `listCollections`, `listIndexes`, `getMore`, `killCursors`, `dbHash`, `validate`, `collStats`, `dbStats`, `explain` of these, `drop`, `dropDatabase`, `dropIndexes`, `renameCollection` with only the source invalid), the value is a String and every invalid name it mentions already exists. Wrong types, missing fields, `system.*` protections and write targets are never excused; `renameCollection` accepts an existing source with any invalid name (also `$` and over 255 bytes), but refuses a `system.*` source with 20 even when it exists. `drop` of a missing collection creates nothing, and reads never create a missing database or collection (`count`, estimated count, `distinct`, aggregation, `explain`, `listIndexes`, `collStats`, `dbStats`, `dbHash`, `listCollections`, `mapReduce` source, `validate`), while transaction reads see the snapshot and transactional writes still create. PoppyDB keeps its internal driver unchecked so replication and restore can take over old data, and logs one WARN per restored/replicated invalid database or collection using the same rules (normal `system.*` collections do not warn). A database with a dot cannot be addressed by `renameCollection`; read the data, copy it to a valid name and drop the old one.
+
+**Do:** rename nested entity collections or give them an explicit valid `@Entity(collectionName=...)` before re-storing; fix messaging topic names containing `$`; on PoppyDB, check the startup warnings for restored databases or collections with invalid names and migrate their data.
 
 ## What does not change
 
@@ -1027,4 +1042,5 @@ server-side JavaScript on servers that do not need it (`--no-server-side-javascr
 16. Run the tests on the InMemoryDriver **and** on a real MongoDB; the first run will show the rejected writes and the queries that could not be sent, which were silent before.
 17. Search for `createTrustAllSslContext(`: replace it with a truststore, or move a trust-all context into your test sources (item 26).
 18. If you relied on the logging backend that came with Morphium, add any SLF4J 2 provider (e.g. `logback-classic`) to your application; an application without another Spring Boot starter also needs a logging backend (item 27).
-19. Search `$where` scripts for bare field names (use `this.field`), look for code that expects mapReduce JSON objects/strings or treats script errors as false, and consider `--no-server-side-javascript` on shared or production-like PoppyDB servers (item 28).
+19. Search `$where` scripts for bare field names (use `this.field`), look for code that expects mapReduce JSON objects/strings or treats script errors as false, and start PoppyDB with `--server-side-javascript true` if its clients need scripts (item 28).
+20. Check entity collection names with `$` (nested `useFQN`), messaging topics with `$`, names over 255 bytes and user/role commands with an invalid `$db` (item 29); on PoppyDB check the startup WARNs for invalid namespaces restored from dumps.

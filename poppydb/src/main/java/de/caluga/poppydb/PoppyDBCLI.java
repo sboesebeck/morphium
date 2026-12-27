@@ -884,7 +884,7 @@ public class PoppyDBCLI {
         System.out.println("                               heap percentage; updates/deletes/TTL keep working (default: 90, 100 = off)");
         System.out.println("  --max-bson-size <bytes>    : BSON document size limit, enforced like mongod (code 10334 BSONObjectTooLarge,");
         System.out.println("                               update results get mongod's 16KB margin; default: 16777216 = 16MB, 0 = off)");
-        System.out.println("  --server-side-javascript <true|false>: Enable server-side JavaScript ($where, $function, mapReduce)");
+        System.out.println("  --server-side-javascript <true|false>: Enable server-side JavaScript ($where, $function, mapReduce), default: false");
         System.out.println("                               in the in-memory engine (default: true; --no-server-side-javascript switches it off).");
         System.out.println("  --javascript-timeout-ms <n>: Per-command JavaScript time limit in milliseconds (default: 60000, 0 = no limit)");
         System.out.println("  --javascript-max-emit-bytes <n>: Total byte budget for all emit() data collected by one mapReduce");

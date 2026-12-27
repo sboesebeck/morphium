@@ -23,6 +23,7 @@ import org.slf4j.LoggerFactory;
 import de.caluga.morphium.driver.Doc;
 import de.caluga.morphium.driver.commands.GenericCommand;
 import de.caluga.morphium.driver.inmem.InMemoryDriver;
+import de.caluga.morphium.driver.inmem.NamespaceRules;
 import de.caluga.morphium.driver.wireprotocol.OpCompressed;
 import de.caluga.poppydb.config.ConfigException;
 import de.caluga.poppydb.config.UserSpec;
@@ -184,6 +185,7 @@ public class PoppyDB {
 
     // Persistence configuration
     private File dumpDirectory = null;
+    private final java.util.Set<String> warnedInvalidNamespaces = java.util.concurrent.ConcurrentHashMap.newKeySet();
     private long dumpIntervalMs = 0;
     private java.util.concurrent.ScheduledExecutorService dumpScheduler = null;
     private volatile long lastDumpTime = 0;
@@ -314,6 +316,8 @@ public class PoppyDB {
         this.compressorId = compressorId;
         this.allChannels = new DefaultChannelGroup(GlobalEventExecutor.INSTANCE);
         this.driver = new InMemoryDriver();
+        // a server runs scripts of its clients only when the operator asked for it
+        this.driver.setServerSideJavascriptEnabled(false);
         this.cursorManager = new WatchCursorManager();
         this.findCursorRegistry = new FindCursorRegistry();
         this.cursorOwners = new CursorOwners(
@@ -325,6 +329,8 @@ public class PoppyDB {
         driver.connect();
         // Enable server mode to prevent internal Morphium instances from shutting down the driver
         driver.setServerMode(true);
+        // #551 part B: the wire handler validates namespaces; internal paths take over existing data
+        driver.setNamespaceChecks(false);
         // Size the change-event replay buffer for replication resume-after-disconnect: a reconnecting
         // secondary replays events after its last-applied sequence from this buffer instead of doing a
         // full re-sync. Bounds: 100_000 events AND a byte budget (ring buffer, oldest evicted on
@@ -475,8 +481,8 @@ public class PoppyDB {
     }
 
     /**
-     * Enables server-side JavaScript ($where, $function, mapReduce). On by default; switch it
-     * off with --no-server-side-javascript when no client needs it.
+     * Enables server-side JavaScript ($where, $function, mapReduce). Off by default, unlike the
+     * embedded InMemoryDriver; the command line switch is --server-side-javascript true.
      */
     public void setServerSideJavascriptEnabled(boolean enabled) {
         driver.setServerSideJavascriptEnabled(enabled);
@@ -649,6 +655,7 @@ public class PoppyDB {
         startMemberAddressResolver(memberAddressesResolved);
 
         log.info("PoppyDB started on {}:{} (workers: {})", host, port, workerThreads);
+        warnAboutInvalidNamespaces();
 
         if (rootUser != null && rootPassword != null) {
             if (!electionEnabled) {
@@ -2705,8 +2712,39 @@ public class PoppyDB {
                     + "peer that still has them).",
                     result.getFailedIndexes().size(), result.getFailedIndexes());
         }
+        warnAboutInvalidNamespaces();
 
         return result;
+    }
+
+    /**
+     * #551 part B C4: data restored or replicated under a name a client can no longer use stays
+     * stored and readable through the existing-namespace lookup, but the operator has to know.
+     * One WARN per affected database or collection; see docs/poppydb.md for how to migrate it.
+     */
+    private void warnAboutInvalidNamespaces() {
+        for (String db : driver.listDatabases()) {
+            boolean dbBad = NamespaceRules.checkRestoredDatabase(db) != null;
+            if (dbBad && warnedInvalidNamespaces.add("db:" + db)) {
+                log.warn("Database '{}' has a namespace clients can no longer write to (or, for an "
+                        + "invalid name, read/drop only through the existing-namespace rule). "
+                        + "Read the data, copy it to a valid name and drop the old one; there is no "
+                        + "database rename and a name with a dot cannot be addressed by "
+                        + "renameCollection. See docs/poppydb.md.", db);
+            }
+            Map<String, List<Map<String, Object>>> collections = driver.getDatabase(db);
+            if (collections == null) {
+                continue;
+            }
+            for (String coll : new ArrayList<>(collections.keySet())) {
+                boolean collBad = NamespaceRules.checkRestoredCollection(db, coll) != null;
+                if (collBad && warnedInvalidNamespaces.add("coll:" + db + "." + coll)) {
+                    log.warn("Collection '{}.{}' has a namespace clients can no longer write to; "
+                            + "read the data, copy it to a valid name and drop the old one. "
+                            + "See docs/poppydb.md.", db, coll);
+                }
+            }
+        }
     }
 
     // Status methods

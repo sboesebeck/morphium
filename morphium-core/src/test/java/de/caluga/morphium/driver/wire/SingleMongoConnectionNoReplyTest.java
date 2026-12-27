@@ -5,6 +5,7 @@ import org.junit.jupiter.api.Tag;
 import org.junit.jupiter.api.Test;
 
 import java.lang.reflect.Field;
+import java.net.InetAddress;
 import java.net.ServerSocket;
 import java.net.Socket;
 import java.util.List;
@@ -39,7 +40,8 @@ public class SingleMongoConnectionNoReplyTest {
     private SingleMongoConnection con;
 
     private SingleMongoConnection connect(int maxWaitTime) throws Exception {
-        serverSocket = new ServerSocket(0);
+        // loopback only: over a wildcard socket another process may bind 127.0.0.1 with the same port and take the connections (macOS)
+        serverSocket = new ServerSocket(0, 50, InetAddress.getByName("127.0.0.1"));
         clientSide = new Socket("127.0.0.1", serverSocket.getLocalPort());
         serverSide = serverSocket.accept();
 

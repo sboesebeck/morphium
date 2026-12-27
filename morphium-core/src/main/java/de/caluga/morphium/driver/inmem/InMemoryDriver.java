@@ -39,6 +39,7 @@ import java.util.*;
 import java.util.concurrent.BlockingQueue;
 import java.util.concurrent.Callable;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.ConcurrentMap;
 import java.util.concurrent.ConcurrentLinkedDeque;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.CountDownLatch;
@@ -819,6 +820,7 @@ public class InMemoryDriver implements MorphiumDriver, MongoConnection {
     // When true, close() is a no-op. Used when InMemoryDriver is managed by PoppyDB
     // to prevent internal Morphium instances from shutting down the driver via their shutdown hooks.
     private volatile boolean serverMode = false;
+    private volatile boolean namespaceChecks = true;
 
     private Morphium getAggregationMorphium(String db) {
         return aggregationMorphiumByDb.computeIfAbsent(db, dbName -> {
@@ -840,7 +842,44 @@ public class InMemoryDriver implements MorphiumDriver, MongoConnection {
     }
 
     public Map<String, List<Map<String, Object>>> getDatabase(String dbn) {
-        return database.get(dbn);
+        return existingDB(dbn);
+    }
+
+    @SuppressWarnings("unchecked")
+    private Map<String, List<Map<String, Object>>> existingDB(String db) {
+        InMemTransactionContext ctx = currentTransaction.get();
+        if (ctx != null) {
+            Object m = ctx.getDatabase().get(db);
+            return m instanceof Map<?, ?> ? (Map<String, List<Map<String, Object>>>) m : null;
+        }
+        return database.get(db);
+    }
+
+    private List<Map<String, Object>> existingCollection(String db, String coll) {
+        Map<String, List<Map<String, Object>>> dbMap = existingDB(db);
+        return dbMap == null ? null : dbMap.get(coll);
+    }
+
+    private List<Map<String, Object>> existingIndexes(String db, String coll) {
+        Map<String, List<Map<String, Object>>> byDb = indicesByDbCollection.get(db);
+        return byDb == null ? null : byDb.get(coll);
+    }
+
+    private List<Map<String, Object>> indexesForRead(String db, String coll) {
+        List<Map<String, Object>> idx = existingIndexes(db, coll);
+        if (idx != null) {
+            return idx;
+        }
+        return List.of(Doc.of("_id", 1, "$options", Doc.of("name", "_id_1")));
+    }
+
+    private List<String> existingDatabaseNames() {
+        InMemTransactionContext ctx = currentTransaction.get();
+        if (ctx != null) {
+            return new ArrayList<>(((Map<?, ?>) ctx.getDatabase()).keySet().stream()
+                    .map(String::valueOf).toList());
+        }
+        return new ArrayList<>(database.keySet());
     }
 
     public InMemoryDriver() {
@@ -853,6 +892,50 @@ public class InMemoryDriver implements MorphiumDriver, MongoConnection {
      */
     public void setServerMode(boolean serverMode) {
         this.serverMode = serverMode;
+    }
+
+    /** Namespace validation (#551 part B), on by default; PoppyDB switches it off behind its wire check. */
+    public void setNamespaceChecks(boolean namespaceChecks) {
+        this.namespaceChecks = namespaceChecks;
+    }
+
+    public boolean isNamespaceChecksEnabled() {
+        return namespaceChecks;
+    }
+
+    NamespaceRules.Lookup namespaceLookup() {
+        return new NamespaceRules.Lookup() {
+            @Override
+            public boolean databaseExists(String db) {
+                return databaseExistsRaw(db);
+            }
+
+            @Override
+            public boolean collectionExists(String db, String coll) {
+                return collectionExistsRaw(db, coll);
+            }
+        };
+    }
+
+    private boolean databaseExistsRaw(String db) {
+        InMemTransactionContext ctx = currentTransaction.get();
+        if (ctx != null) {
+            return ctx.getDatabase().containsKey(db);
+        }
+        return database.containsKey(db);
+    }
+
+    @SuppressWarnings("unchecked")
+    private boolean collectionExistsRaw(String db, String coll) {
+        Map<String, List<Map<String, Object>>> dbMap = existingDB(db);
+        return dbMap != null && dbMap.containsKey(coll);
+    }
+
+    MorphiumDriverException namespaceException(NamespaceRules.Refusal refusal) {
+        MorphiumDriverException ex = new MorphiumDriverException(refusal.message());
+        ex.setMongoCode(refusal.code());
+        ex.setMongoReason(refusal.codeName());
+        return ex;
     }
 
     public boolean isServerMode() {
@@ -892,7 +975,9 @@ public class InMemoryDriver implements MorphiumDriver, MongoConnection {
             return;
         }
 
-        database.put(dbn, db);
+        // The map of a database is shared by the threads working on its collections, the collection
+        // locks do not cover it: whatever map the caller built, a concurrent one is stored.
+        database.put(dbn, db instanceof ConcurrentMap ? db : new ConcurrentHashMap<>(db));
         indicesByDbCollection.remove(dbn);
         cappedCollections.remove(dbn);
         String dbPrefix = dbn + ".";
@@ -2227,7 +2312,16 @@ public class InMemoryDriver implements MorphiumDriver, MongoConnection {
     }
 
     private long watchInternal(WatchCommand settings, CountDownLatch registrationLatch) throws MorphiumDriverException {
-        if (settings == null || settings.getCb() == null) {
+        if (settings == null) {
+            return 0L;
+        }
+        if (namespaceChecks && settings.getDb() != null && !settings.getDb().isBlank()) {
+            NamespaceRules.Refusal refusal = NamespaceRules.checkWatch(settings.getDb(), settings.getColl(), namespaceLookup());
+            if (refusal != null) {
+                throw namespaceException(refusal);
+            }
+        }
+        if (settings.getCb() == null) {
             if (registrationLatch != null) {
                 registrationLatch.countDown();
             }
@@ -2554,7 +2648,15 @@ public class InMemoryDriver implements MorphiumDriver, MongoConnection {
             cmd.applyJavaTimeAsBsonDate();
         }
 
-        if (cmd.asMap().get("$db") == null) {
+        Map<String, Object> cmdMap = cmd.asMap();
+        if (namespaceChecks) {
+            NamespaceRules.Refusal refusal = NamespaceRules.checkCommand(cmdMap, namespaceLookup());
+            if (refusal != null) {
+                throw namespaceException(refusal);
+            }
+        }
+
+        if (cmdMap.get("$db") == null) {
             throw new IllegalArgumentException("DB cannot be null");
         }
 
@@ -2654,7 +2756,7 @@ public class InMemoryDriver implements MorphiumDriver, MongoConnection {
     private int handleDbHash(Map<String, Object> cmdMap) {
         long start = System.currentTimeMillis();
         String db = (String) cmdMap.get("$db");
-        Map<String, List<Map<String, Object>>> dbMap = database.get(db);
+        Map<String, List<Map<String, Object>>> dbMap = existingDB(db);
         List<String> requested = null;
 
         if (cmdMap.get("collections") instanceof List<?> l) {
@@ -2699,8 +2801,7 @@ public class InMemoryDriver implements MorphiumDriver, MongoConnection {
         lock.readLock().lock();
 
         try {
-            Map<String, List<Map<String, Object>>> dbMap = database.get(db);
-            List<Map<String, Object>> data = dbMap == null ? null : dbMap.get(coll);
+            List<Map<String, Object>> data = existingCollection(db, coll);
             java.security.MessageDigest md = java.security.MessageDigest.getInstance("MD5");
 
             if (data != null) {
@@ -2777,8 +2878,7 @@ public class InMemoryDriver implements MorphiumDriver, MongoConnection {
             return errorResult(2, "BadValue", "validate requires a collection name");
         }
 
-        Map<String, List<Map<String, Object>>> dbMap = database.get(db);
-        List<Map<String, Object>> data = dbMap == null ? null : dbMap.get(coll);
+        List<Map<String, Object>> data = existingCollection(db, coll);
 
         if (data == null) {
             return errorResult(26, "NamespaceNotFound",
@@ -3134,7 +3234,10 @@ public class InMemoryDriver implements MorphiumDriver, MongoConnection {
         List<Map<String, Object>> result = new ArrayList<>();
 
         try {
-            List<Map<String, Object>> users = getCollection(USERS_DB, USERS_COLLECTION);
+            List<Map<String, Object>> users = existingCollection(USERS_DB, USERS_COLLECTION);
+            if (users == null) {
+                users = List.of();
+            }
             java.util.concurrent.locks.ReadWriteLock lock = getCollectionLock(USERS_DB, USERS_COLLECTION);
             lock.readLock().lock();
 
@@ -3193,7 +3296,10 @@ public class InMemoryDriver implements MorphiumDriver, MongoConnection {
 
     private Map<String, Object> findUserDocument(String authDb, String user) {
         try {
-            List<Map<String, Object>> users = getCollection(USERS_DB, USERS_COLLECTION);
+            List<Map<String, Object>> users = existingCollection(USERS_DB, USERS_COLLECTION);
+            if (users == null) {
+                return null;
+            }
             String id = de.caluga.morphium.driver.inmem.auth.UserDocuments.userId(authDb, user);
 
             java.util.concurrent.locks.ReadWriteLock lock = getCollectionLock(USERS_DB, USERS_COLLECTION);
@@ -3570,7 +3676,10 @@ public class InMemoryDriver implements MorphiumDriver, MongoConnection {
 
     private Map<String, Object> findRoleDocument(String roleDb, String role) {
         try {
-            List<Map<String, Object>> roles = getCollection(ROLES_DB, ROLES_COLLECTION);
+            List<Map<String, Object>> roles = existingCollection(ROLES_DB, ROLES_COLLECTION);
+            if (roles == null) {
+                return null;
+            }
             String id = de.caluga.morphium.driver.inmem.auth.RoleDocuments.roleId(roleDb, role);
             java.util.concurrent.locks.ReadWriteLock lock = getCollectionLock(ROLES_DB, ROLES_COLLECTION);
             lock.readLock().lock();
@@ -4201,7 +4310,10 @@ public class InMemoryDriver implements MorphiumDriver, MongoConnection {
         List<Map<String, Object>> storedRoles;
         try {
             storedRoles = new ArrayList<>();
-            List<Map<String, Object>> roleDocs = getCollection(ROLES_DB, ROLES_COLLECTION);
+            List<Map<String, Object>> roleDocs = existingCollection(ROLES_DB, ROLES_COLLECTION);
+            if (roleDocs == null) {
+                roleDocs = List.of();
+            }
             java.util.concurrent.locks.ReadWriteLock lock = getCollectionLock(ROLES_DB, ROLES_COLLECTION);
             lock.readLock().lock();
             try {
@@ -4647,7 +4759,8 @@ public class InMemoryDriver implements MorphiumDriver, MongoConnection {
             }
         }
 
-        CollectionIndexStore store = getIndexStore(db, coll);
+        CollectionIndexStore store = collectionExistsRaw(db, coll)
+                ? getIndexStore(db, coll) : new CollectionIndexStore();
         // planningDefinitions(), not definitions(): a multikey index cannot answer a lookup and
         // would silently report zero candidates (#289).
         Collection<IndexDefinition> defs = store.planningDefinitions();
@@ -4743,7 +4856,8 @@ public class InMemoryDriver implements MorphiumDriver, MongoConnection {
         long docsExamined;
         long keysExamined;
         if (plan instanceof IndexPlanner.FullScan) {
-            docsExamined = getCollection(db, coll).size();
+            List<Map<String, Object>> existing = existingCollection(db, coll);
+            docsExamined = existing == null ? 0 : existing.size();
             keysExamined = 0;
         } else {
             List<Map<String, Object>> candidates = executeIndexPlan(store, plan);
@@ -5610,8 +5724,8 @@ public class InMemoryDriver implements MorphiumDriver, MongoConnection {
      * collection alone does not count - a read creates one here (see getCollection), on mongod it does not.
      */
     private boolean hasContent(String db, String collection) {
-        List<Map<String, Object>> docs = getDB(db).get(collection);
-        List<Map<String, Object>> indexes = getIndexesForDB(db).get(collection);
+        List<Map<String, Object>> docs = existingCollection(db, collection);
+        List<Map<String, Object>> indexes = existingIndexes(db, collection);
         Map<String, Map<String, Integer>> capped = cappedCollections.get(db);
         return docs != null && !docs.isEmpty()
                 || indexes != null && indexes.size() > 1
@@ -5780,10 +5894,12 @@ public class InMemoryDriver implements MorphiumDriver, MongoConnection {
         data.put("databases", dbList);
         int sum = 0;
 
-        for (var k : database.keySet()) {
-            sum += database.get(k).size();
-            Map<String, Object> db = Doc.of("name", k, "sizeOnDisk", 0, "entries", database.get(k).size(), "empty",
-                                            database.get(k).isEmpty());
+        for (String k : existingDatabaseNames()) {
+            Map<String, List<Map<String, Object>>> dbMap = existingDB(k);
+            int size = dbMap == null ? 0 : dbMap.size();
+            sum += size;
+            Map<String, Object> db = Doc.of("name", k, "sizeOnDisk", 0, "entries", size, "empty",
+                                            size == 0);
             dbList.add(db);
         }
         data.put("ok", 1.0);
@@ -5801,13 +5917,7 @@ public class InMemoryDriver implements MorphiumDriver, MongoConnection {
         int ret = commandNumber.incrementAndGet();
         var m = prepareResult();
         var cursorData = new ArrayList<Map<String, Object>>();
-        if (!database.containsKey(cmd.getDb())) {
-            // m.put("ok", 0.0);
-            // m.put("errmsg", "no such database");
-            // commandResults.add(m);
-            // return ret;
-            database.putIfAbsent(cmd.getDb(), new HashMap<>());
-        }
+        Map<String, List<Map<String, Object>>> collectionsOfDb = existingDB(cmd.getDb());
 
         // Get the name filter if specified. MongoDB's listCollections accepts either an exact
         // string (equality) or a BSON regex for filter.name; the wire protocol decodes a BSON
@@ -5832,7 +5942,9 @@ public class InMemoryDriver implements MorphiumDriver, MongoConnection {
             }
         }
 
-        for (String coll : database.get(cmd.getDb()).keySet()) {
+        List<String> collectionKeys = collectionsOfDb == null ? List.of()
+                : new ArrayList<>(collectionsOfDb.keySet());
+        for (String coll : collectionKeys) {
             // Apply name filter if specified
             if (nameFilter != null && !nameFilter.equals(coll)) {
                 continue;
@@ -6394,8 +6506,7 @@ public class InMemoryDriver implements MorphiumDriver, MongoConnection {
      * Package-private: also used by the $collStats aggregation stage.
      */
     long collectionDataSize(String db, String coll) {
-        Map<String, List<Map<String, Object>>> dbMap = database.get(db);
-        List<Map<String, Object>> data = dbMap == null ? null : dbMap.get(coll);
+        List<Map<String, Object>> data = existingCollection(db, coll);
 
         if (data == null) {
             return 0;
@@ -6426,7 +6537,7 @@ public class InMemoryDriver implements MorphiumDriver, MongoConnection {
      * the rough per-entry cost. Package-private: also used by the $collStats aggregation stage.
      */
     long estimatedIndexSize(String db, String coll, long docCount) {
-        return (long) getIndexes(db, coll).size() * docCount * INDEX_ENTRY_ESTIMATE_BYTES;
+        return (long) indexesForRead(db, coll).size() * docCount * INDEX_ENTRY_ESTIMATE_BYTES;
     }
 
     private int runCommand(DbStatsCommand cmd) {
@@ -6439,7 +6550,7 @@ public class InMemoryDriver implements MorphiumDriver, MongoConnection {
         // the implicit _id index like mongod does.
         int ret = commandNumber.incrementAndGet();
         String db = cmd.getDb();
-        Map<String, List<Map<String, Object>>> dbMap = database.get(db);
+        Map<String, List<Map<String, Object>>> dbMap = existingDB(db);
 
         long collections = 0;
         long objects = 0;
@@ -6460,7 +6571,7 @@ public class InMemoryDriver implements MorphiumDriver, MongoConnection {
                 long cnt = coll.size();
                 objects += cnt;
                 dataSize += collectionDataSize(db, collName);
-                indexes += getIndexes(db, collName).size();
+                indexes += indexesForRead(db, collName).size();
                 indexSize += estimatedIndexSize(db, collName, cnt);
             }
         }
@@ -6519,7 +6630,7 @@ public class InMemoryDriver implements MorphiumDriver, MongoConnection {
         }
 
         if (cmd.getCapped() != null && cmd.getCapped()) {
-            cappedCollections.putIfAbsent(cmd.getDb(), new HashMap<>());
+            cappedCollections.putIfAbsent(cmd.getDb(), new ConcurrentHashMap<>());
             cappedCollections.get(cmd.getDb()).putIfAbsent(cmd.getColl(), new HashMap<>());
             cappedCollections.get(cmd.getDb()).get(cmd.getColl()).put("size", cmd.getSize());
             cappedCollections.get(cmd.getDb()).get(cmd.getColl()).put("max", cmd.getMax());
@@ -6538,13 +6649,11 @@ public class InMemoryDriver implements MorphiumDriver, MongoConnection {
             log.warn("pipeline not supported in memory");
         }
 
-        database.putIfAbsent(cmd.getDb(), new HashMap<>());
-
-        if (database.get(cmd.getDb()).containsKey(cmd.getColl())) {
-            // throw new IllegalArgumentException("Collection exists");
+        // concurrent like in getDB(), and one atomic step: a plain put could replace the list that
+        // another thread has just created and written to
+        if (database.computeIfAbsent(cmd.getDb(), k -> new ConcurrentHashMap<>())
+                .putIfAbsent(cmd.getColl(), new ArrayList<>()) != null) {
             log.warn("Collection already exists...");
-        } else {
-            database.get(cmd.getDb()).put(cmd.getColl(), new ArrayList<>());
         }
 
         var m = prepareResult();
@@ -6754,8 +6863,7 @@ public class InMemoryDriver implements MorphiumDriver, MongoConnection {
         int ret = commandNumber.incrementAndGet();
         String db = cmd.getDb();
         String coll = cmd.getColl();
-        Map<String, List<Map<String, Object>>> dbMap = database.get(db);
-        List<Map<String, Object>> data = dbMap == null ? null : dbMap.get(coll);
+        List<Map<String, Object>> data = existingCollection(db, coll);
         long count = data == null ? 0 : data.size();
         long size = data == null ? 0 : collectionDataSize(db, coll);
 
@@ -6772,7 +6880,7 @@ public class InMemoryDriver implements MorphiumDriver, MongoConnection {
         int nindexes = 0;
 
         if (data != null) {
-            List<Map<String, Object>> indexes = getIndexes(db, coll);
+            List<Map<String, Object>> indexes = indexesForRead(db, coll);
             nindexes = indexes.size();
             long perIndex = count * INDEX_ENTRY_ESTIMATE_BYTES;
 
@@ -8204,7 +8312,8 @@ public class InMemoryDriver implements MorphiumDriver, MongoConnection {
     @Override
     public Map<String, Object> getDBStats(String db) {
         Map<String, Object> ret = new ConcurrentHashMap<>();
-        ret.put("collections", getDB(db).size());
+        Map<String, List<Map<String, Object>>> dbMap = existingDB(db);
+        ret.put("collections", dbMap == null ? 0 : dbMap.size());
         return ret;
     }
 
@@ -8228,7 +8337,8 @@ public class InMemoryDriver implements MorphiumDriver, MongoConnection {
     @Override
     public Map<String, Object> getCollStats(String db, String coll) throws MorphiumDriverException {
         Map<String, Object> ret = new ConcurrentHashMap<>();
-        ret.put("entries", getDB(db).get(coll).size());
+        List<Map<String, Object>> data = existingCollection(db, coll);
+        ret.put("entries", data == null ? 0 : data.size());
         return ret;
     }
 
@@ -8432,11 +8542,13 @@ public class InMemoryDriver implements MorphiumDriver, MongoConnection {
      */
     @SuppressWarnings("unchecked")
     private boolean existsMatchingDocument(String db, String collection, Map<String, Object> query) throws MorphiumDriverException {
-        if (query == null || query.isEmpty()) {
-            return !getCollection(db, collection).isEmpty();
+        List<Map<String, Object>> data = existingCollection(db, collection);
+        if (data == null) {
+            return false;
         }
-
-        List<Map<String, Object>> data = getCollection(db, collection);
+        if (query == null || query.isEmpty()) {
+            return !data.isEmpty();
+        }
         CompiledQuery compiled = CompiledQuery.compile(query);
         for (Map<String, Object> doc : data) {
             if (compiled.matches(doc)) {
@@ -8509,6 +8621,13 @@ public class InMemoryDriver implements MorphiumDriver, MongoConnection {
             QueryHelper.validateQuery(query);
             if (projection != null) {
                 QueryHelper.rejectWhereInContext(projection);
+            }
+
+            // A read of a missing collection must not create it (mongod semantics, also C4 of #551B),
+            // but its filter is still checked in full: compiling refuses what validateQuery lets pass.
+            if (!collectionExistsRaw(db, collection)) {
+                CompiledQuery.compile(rewriteTextSearch(db, collection, query), collation);
+                return new ArrayList<>();
             }
 
             query = rewriteTextSearch(db, collection, query);
@@ -9638,12 +9757,19 @@ public class InMemoryDriver implements MorphiumDriver, MongoConnection {
             QueryHelper.validateQuery(query);
             query = rewriteTextSearch(db, collection, query);
 
+            if (!collectionExistsRaw(db, collection)) {
+                CompiledQuery.compile(query, collation); // checks the filter, see find()
+                return new AggregationInput(new ArrayList<>(), "COLLSCAN", 0);
+            }
             List<Map<String, Object>> candidates = query.isEmpty() ? null : selectIndexCandidates(db, collection, query, collation);
             List<Map<String, Object>> source;
             String stage;
 
             if (candidates == null) {
-                source = getCollection(db, collection);
+                source = existingCollection(db, collection);
+                if (source == null) {
+                    source = new ArrayList<>();
+                }
                 fullScans++;
                 stage = "COLLSCAN";
             } else {
@@ -9799,11 +9925,19 @@ public class InMemoryDriver implements MorphiumDriver, MongoConnection {
         lock.readLock().lock();
         long __slowQueryStartNanos = System.nanoTime();
         try (JsCommandScope __jsScope = JsCommandScope.open(0, serverSideJavascriptEnabled, javascriptTimeoutMs, serverSideJavascriptMaxEmitBytes)) {
+            List<Map<String, Object>> existing = existingCollection(db, collection);
+            if (existing == null) {
+                CompiledQuery.compile(query, collation); // checks the filter, see find()
+                fullScans++;
+                recordSlowQueryIfNeeded(db, collection, query, "COLLSCAN", 0,
+                        (System.nanoTime() - __slowQueryStartNanos) / 1_000_000);
+                return 0;
+            }
             if (query == null || query.isEmpty()) {
                 // Consistent with find(): an empty query counts as a full scan (even though
                 // size() is O(1) here, the counter tracks "no index consulted", not cost).
                 fullScans++;
-                long __size = getCollection(db, collection).size();
+                long __size = existing.size();
                 recordSlowQueryIfNeeded(db, collection, query, "COLLSCAN", __size,
                         (System.nanoTime() - __slowQueryStartNanos) / 1_000_000);
                 return __size;
@@ -9816,7 +9950,7 @@ public class InMemoryDriver implements MorphiumDriver, MongoConnection {
             List<Map<String, Object>> data;
             String __stage;
             if (candidates == null) {
-                data = getCollection(db, collection);
+                data = existing;
                 fullScans++;
                 __stage = "COLLSCAN";
             } else {
@@ -9843,7 +9977,8 @@ public class InMemoryDriver implements MorphiumDriver, MongoConnection {
     }
 
     public long estimatedDocumentCount(String db, String collection, ReadPreference rp) throws MorphiumDriverException {
-        return getCollection(db, collection).size();
+        List<Map<String, Object>> data = existingCollection(db, collection);
+        return data == null ? 0 : data.size();
     }
 
     public List<Map<String, Object>> findByFieldValue(String db, String coll, String field, Object value)
@@ -9853,7 +9988,10 @@ public class InMemoryDriver implements MorphiumDriver, MongoConnection {
         lock.readLock().lock();
         try {
             List<Map<String, Object>> ret = new ArrayList<>();
-            List<Map<String, Object>> data = getCollection(db, coll);
+            List<Map<String, Object>> data = existingCollection(db, coll);
+            if (data == null) {
+                return ret;
+            }
 
             for (Map<String, Object> obj : data) {
                 // MongoDB behavior: when searching for null, only match documents where field
@@ -14463,7 +14601,8 @@ public class InMemoryDriver implements MorphiumDriver, MongoConnection {
         java.util.concurrent.locks.ReadWriteLock lock = getCollectionLock(db, collection);
         lock.readLock().lock();
         try {
-            return new ArrayList<>(getCollection(db, collection));
+            List<Map<String, Object>> existing = existingCollection(db, collection);
+            return existing == null ? new ArrayList<>() : new ArrayList<>(existing);
         } finally {
             lock.readLock().unlock();
         }
@@ -14554,7 +14693,11 @@ public class InMemoryDriver implements MorphiumDriver, MongoConnection {
         lock.writeLock().lock();
         try {
             markCollectionTouched(db, collection);
-            getDB(db).remove(collection);
+            // existingDB, not getDB: dropping a missing collection must not create its database
+            Map<String, List<Map<String, Object>>> dbMap = existingDB(db);
+            if (dbMap != null) {
+                dbMap.remove(collection);
+            }
 
             if (indicesByDbCollection.containsKey(db)) {
                 indicesByDbCollection.get(db).remove(collection);
@@ -14648,7 +14791,7 @@ public class InMemoryDriver implements MorphiumDriver, MongoConnection {
     }
 
     public boolean exists(String db) {
-        return database.containsKey(db);
+        return databaseExistsRaw(db);
     }
 
     @Override
@@ -14795,7 +14938,7 @@ public class InMemoryDriver implements MorphiumDriver, MongoConnection {
     }
 
     public boolean exists(String db, String collection) {
-        return getDB(db) != null && getDB(db).containsKey(collection);
+        return collectionExistsRaw(db, collection);
     }
 
     private Map<String, List<Map<String, Object>>> getIndexesForDB(String db) {
@@ -14837,7 +14980,7 @@ public class InMemoryDriver implements MorphiumDriver, MongoConnection {
      */
     private List<String> getTextIndexFields(String db, String collection) {
         List<String> textFields = new ArrayList<>();
-        List<Map<String, Object>> indexes = getIndexes(db, collection);
+        List<Map<String, Object>> indexes = indexesForRead(db, collection);
         if (indexes == null) {
             return textFields;
         }
@@ -14854,7 +14997,8 @@ public class InMemoryDriver implements MorphiumDriver, MongoConnection {
 
     public List<String> getCollectionNames(String db) {
         try {
-            return new ArrayList<>(getDB(db).keySet());
+            Map<String, List<Map<String, Object>>> dbMap = existingDB(db);
+            return dbMap == null ? new ArrayList<>() : new ArrayList<>(dbMap.keySet());
         } catch (Exception e) {
             return new ArrayList<>();
         }
@@ -15177,7 +15321,7 @@ public class InMemoryDriver implements MorphiumDriver, MongoConnection {
      * Register a collection as capped. Used for replication to sync capped collection metadata.
      */
     public void registerCappedCollection(String db, String coll, int size, int max) {
-        cappedCollections.putIfAbsent(db, new HashMap<>());
+        cappedCollections.putIfAbsent(db, new ConcurrentHashMap<>());
         cappedCollections.get(db).putIfAbsent(coll, new HashMap<>());
         cappedCollections.get(db).get(coll).put("size", size);
         cappedCollections.get(db).get(coll).put("max", max);
@@ -15200,7 +15344,14 @@ public class InMemoryDriver implements MorphiumDriver, MongoConnection {
             private final List<BulkRequest> requests = new ArrayList<>();
 
             @Override
-            public Map<String, Object> execute() {
+            public Map<String, Object> execute() throws MorphiumDriverException {
+                if (namespaceChecks) {
+                    NamespaceRules.Refusal refusal = NamespaceRules.checkWriteTarget(db,
+                            collection == null ? "" : collection);
+                    if (refusal != null) {
+                        throw namespaceException(refusal);
+                    }
+                }
                 int delCount = 0;
                 int matchedCount = 0;
                 int insertCount = 0;

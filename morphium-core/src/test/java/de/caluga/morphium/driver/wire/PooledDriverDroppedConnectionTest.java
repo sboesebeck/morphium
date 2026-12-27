@@ -9,6 +9,7 @@ import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.ValueSource;
 
 import java.io.IOException;
+import java.net.InetAddress;
 import java.net.ServerSocket;
 import java.net.Socket;
 import java.nio.file.Path;
@@ -71,7 +72,8 @@ public class PooledDriverDroppedConnectionTest {
         CannedBackend(SSLContext tls, String tlsProtocol) throws IOException {
             this.tls = tls;
             this.tlsProtocol = tlsProtocol;
-            listener = new ServerSocket(0);
+            // loopback only: over a wildcard socket another process may bind 127.0.0.1 with the same port and take the connections (macOS)
+            listener = new ServerSocket(0, 50, InetAddress.getByName("127.0.0.1"));
             acceptor = new Thread(this::acceptLoop, "canned-backend");
             acceptor.setDaemon(true);
             acceptor.start();

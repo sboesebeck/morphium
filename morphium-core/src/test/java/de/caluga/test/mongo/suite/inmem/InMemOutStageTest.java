@@ -154,6 +154,6 @@ public class InMemOutStageTest extends MorphiumInMemTestBase {
         Aggregator<Object, Map> agg = srcAgg();
         agg.addOperator(UtilsMap.of("$out", Doc.of("db", "somewhere")));
         MorphiumDriverException ex = assertThrows(MorphiumDriverException.class, agg::aggregateMap);
-        assertEquals(16994, ex.getMongoCode());
+        assertEquals(40414, ex.getMongoCode());
     }
 }
