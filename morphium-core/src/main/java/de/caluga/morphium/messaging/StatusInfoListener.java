@@ -142,7 +142,7 @@ public class StatusInfoListener implements MessageListener<Msg> {
                     if (msg.getMorphium().getConfig() == null) {
                         answer.getMapValue().put(morphiumConfigKey, "NULL!");
                     } else {
-                        answer.getMapValue().put(morphiumConfigKey, msg.getMorphium().getConfig().asProperties());
+                        answer.getMapValue().put(morphiumConfigKey, msg.getMorphium().getConfig().asMaskedProperties());
                     }
 
                     answer.getMapValue().put(morphiumDriverStatsKey, msg.getMorphium().getDriver().getDriverStats());
@@ -173,7 +173,7 @@ public class StatusInfoListener implements MessageListener<Msg> {
                         if (alternativeMorphium.getConfig() == null) {
                             stats.put(morphiumConfigKey, "NULL!");
                         } else {
-                            stats.put(morphiumConfigKey, alternativeMorphium.getConfig().asProperties());
+                            stats.put(morphiumConfigKey, alternativeMorphium.getConfig().asMaskedProperties());
                         }
 
                         stats.put(morphiumDriverStatsKey, alternativeMorphium.getDriver().getDriverStats());

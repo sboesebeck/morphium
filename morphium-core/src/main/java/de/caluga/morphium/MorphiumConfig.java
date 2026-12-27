@@ -559,6 +559,22 @@ public class MorphiumConfig {
         return asProperties(null);
     }
 
+    /**
+     * As {@link #asProperties()}, but with masked secrets like {@link #toString()}: for showing the configuration, not for
+     * reading it back.
+     *
+     * @return properties without secrets
+     */
+    public Properties asMaskedProperties() {
+        Properties p = new Properties();
+
+        for (Settings s : settings) {
+            p.putAll(Secrets.masked(s).asProperties());
+        }
+
+        return p;
+    }
+
 
     /**
      * A copy with its own settings objects. Unlike a round trip through {@link #asProperties()} it carries the
