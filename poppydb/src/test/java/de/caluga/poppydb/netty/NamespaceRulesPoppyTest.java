@@ -16,10 +16,12 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
 import de.caluga.morphium.driver.Doc;
+import de.caluga.morphium.driver.commands.auth.CreateUserAdminCommand;
 import de.caluga.morphium.driver.inmem.InMemoryDriver;
 import de.caluga.morphium.driver.wireprotocol.OpCompressed;
 import de.caluga.morphium.driver.wireprotocol.OpMsg;
 import de.caluga.poppydb.PoppyDB;
+import de.caluga.poppydb.auth.RoleLookup;
 import de.caluga.poppydb.messaging.MessagingOptimizer;
 import ch.qos.logback.classic.Logger;
 import ch.qos.logback.classic.spi.ILoggingEvent;
@@ -27,6 +29,9 @@ import ch.qos.logback.core.read.ListAppender;
 import org.slf4j.LoggerFactory;
 import java.nio.file.Path;
 import io.netty.channel.embedded.EmbeddedChannel;
+import com.ongres.scram.client.ChannelBindingPolicy;
+import com.ongres.scram.client.ScramClient;
+import static com.ongres.scram.common.StringPreparation.SASL_PREPARATION;
 
 /** #551 part B / C8 T3: the namespace rules at the PoppyDB wire handler. */
 public class NamespaceRulesPoppyTest {
@@ -74,7 +79,8 @@ public class NamespaceRulesPoppyTest {
                 .setAuthorizationEnabled(auth)
                 .setCursorOwners(cursorOwners)
                 .setOpRegistry(opRegistry)
-                .setWarningClock(clock::get);
+                .setWarningClock(clock::get)
+                .setRoleLookup(new RoleLookup(drv, () -> false));
     }
 
     private Map<String, Object> send(EmbeddedChannel ch, Map<String, Object> cmd) {
@@ -84,12 +90,59 @@ public class NamespaceRulesPoppyTest {
         ch.writeInbound(msg);
         ch.runPendingTasks();
         OpMsg reply = ch.readOutbound();
-        assertThat(reply).as("no reply for " + cmd).isNotNull();
+        assertThat(reply).as("no reply for " + cmd.keySet().iterator().next()).isNotNull();
         return reply.getFirstDoc();
     }
 
     private static int code(Map<String, Object> reply) {
         return reply.get("code") instanceof Number n ? n.intValue() : 0;
+    }
+
+    private List<String> databaseNames(EmbeddedChannel ch) {
+        Map<String, Object> reply = send(ch, Doc.of("listDatabases", 1, "$db", "admin"));
+        List<String> names = new ArrayList<>();
+        for (Object o : (List<?>) reply.get("databases")) {
+            names.add(String.valueOf(((Map<?, ?>) o).get("name")));
+        }
+        return names;
+    }
+
+    private List<String> collectionNames(EmbeddedChannel ch, String db) {
+        Map<String, Object> reply = send(ch, Doc.of("listCollections", 1, "nameOnly", true, "$db", db));
+        List<String> names = new ArrayList<>();
+        Map<?, ?> cursor = (Map<?, ?>) reply.get("cursor");
+        if (cursor != null && cursor.get("firstBatch") instanceof List<?> batch) {
+            for (Object o : batch) {
+                names.add(String.valueOf(((Map<?, ?>) o).get("name")));
+            }
+        }
+        return names;
+    }
+
+    private void createUser(String user, String pwd) throws Exception {
+        CreateUserAdminCommand cmd = new CreateUserAdminCommand(null).setUserName(user).setPwd(pwd)
+                .setRoles(List.of(Map.of("role", "readWrite", "db", "authtestdb")));
+        cmd.setDb("admin");
+        Map<String, Object> res = drv.readSingleAnswer(drv.runCommand(cmd));
+        assertThat(res.get("ok")).isEqualTo(1.0);
+    }
+
+    private Map<String, Object> authenticate(EmbeddedChannel ch, String user, String pwd) throws Exception {
+        ScramClient client = ScramClient.builder()
+                .advertisedMechanisms(java.util.List.of("SCRAM-SHA-256"))
+                .username(user)
+                .password(pwd.toCharArray())
+                .channelBindingPolicy(ChannelBindingPolicy.DISABLE)
+                .stringPreparation(SASL_PREPARATION)
+                .build();
+        Map<String, Object> first = send(ch, Doc.of("saslStart", 1, "mechanism", "SCRAM-SHA-256",
+                "payload", client.clientFirstMessage().toString().getBytes(java.nio.charset.StandardCharsets.UTF_8),
+                "options", Doc.of("skipEmptyExchange", true), "$db", "admin"));
+        assertThat(first.get("ok")).as("saslStart: " + first).isEqualTo(1.0);
+        client.serverFirstMessage(new String((byte[]) first.get("payload"), java.nio.charset.StandardCharsets.UTF_8));
+        return send(ch, Doc.of("saslContinue", 1, "conversationId", first.get("conversationId"),
+                "payload", client.clientFinalMessage().toString().getBytes(java.nio.charset.StandardCharsets.UTF_8),
+                "$db", "admin"));
     }
 
     @Test
@@ -220,4 +273,105 @@ public class NamespaceRulesPoppyTest {
         }
     }
 
+
+    @Test
+    public void readsWithoutExistingCollectionNeverCreateNamespaces() {
+        Map<String, List<Map<String, Object>>> db = new ConcurrentHashMap<>();
+        db.put("keep", new ArrayList<>(List.of(Doc.of("_id", 1))));
+        drv.setDatabase("a b", db);
+        EmbeddedChannel ch = new EmbeddedChannel(handler(false));
+        List<String> dbsBefore = databaseNames(ch);
+        List<String> collsBefore = collectionNames(ch, "a b");
+        for (String readDb : List.of("w22_missing_read", "a b")) {
+            for (String coll : List.of("missing", "a$b", "system.foo")) {
+                send(ch, Doc.of("count", coll, "query", Doc.of(), "$db", readDb));
+                send(ch, Doc.of("distinct", coll, "key", "_id", "$db", readDb));
+                send(ch, Doc.of("aggregate", coll, "pipeline", List.of(), "cursor", Doc.of(), "$db", readDb));
+                send(ch, Doc.of("aggregate", coll, "pipeline", List.of(Doc.of("$lookup",
+                        Doc.of("from", coll, "localField", "_id", "foreignField", "_id", "as", "z"))),
+                        "cursor", Doc.of(), "$db", readDb));
+                send(ch, Doc.of("aggregate", coll, "pipeline", List.of(Doc.of("$graphLookup",
+                        Doc.of("from", coll, "startWith", "$_id", "connectFromField", "_id",
+                                "connectToField", "_id", "as", "g"))),
+                        "cursor", Doc.of(), "$db", readDb));
+                send(ch, Doc.of("aggregate", coll, "pipeline", List.of(Doc.of("$unionWith", coll)),
+                        "cursor", Doc.of(), "$db", readDb));
+                send(ch, Doc.of("explain", Doc.of("find", coll, "filter", Doc.of()), "$db", readDb));
+                send(ch, Doc.of("explain", Doc.of("count", coll, "query", Doc.of()), "$db", readDb));
+                send(ch, Doc.of("listIndexes", coll, "$db", readDb));
+                send(ch, Doc.of("collStats", coll, "$db", readDb));
+                send(ch, Doc.of("dbHash", 1, "$db", readDb));
+                send(ch, Doc.of("listCollections", 1, "$db", readDb));
+                send(ch, Doc.of("mapReduce", coll, "map", "function(){}", "reduce", "function(){}",
+                        "out", Doc.of("inline", 1), "$db", readDb));
+                send(ch, Doc.of("validate", coll, "$db", readDb));
+            }
+            send(ch, Doc.of("dbStats", 1, "$db", readDb));
+            send(ch, Doc.of("find", "missing", "filter", Doc.of(), "$db", readDb));
+        }
+        assertThat(drv.exists("w22_missing_read")).isFalse();
+        assertThat(drv.getDatabase("a b").keySet()).containsExactlyInAnyOrderElementsOf(collsBefore);
+        assertThat(databaseNames(ch)).isEqualTo(dbsBefore);
+        assertThat(collectionNames(ch, "a b")).isEqualTo(collsBefore);
+        ch.finish();
+    }
+
+    @Test
+    public void wrongTypedDropDoesNotDrop5AndWrongTypesAreCoded() {
+        Map<String, List<Map<String, Object>>> db = new ConcurrentHashMap<>();
+        db.put("5", new ArrayList<>(List.of(Doc.of("_id", 1, "v", "x"))));
+        drv.setDatabase("w22_wire", db);
+        EmbeddedChannel ch = new EmbeddedChannel(handler(false));
+        assertThat(code(send(ch, Doc.of("drop", 5, "$db", "w22_wire")))).isEqualTo(73);
+        assertThat(drv.exists("w22_wire", "5")).isTrue();
+        assertThat(drv.getDatabase("w22_wire").get("5")).hasSize(1);
+        assertThat(code(send(ch, Doc.of("find", 5, "$db", "w22_wire")))).isEqualTo(73);
+        assertThat(code(send(ch, Doc.of("aggregate", Map.of("x", 1), "pipeline", List.of(),
+                "cursor", Doc.of(), "$db", "w22_wire")))).isEqualTo(73);
+        assertThat(code(send(ch, Doc.of("getMore", 1L, "collection", 5, "$db", "w22_wire")))).isEqualTo(14);
+        assertThat(code(send(ch, Doc.of("aggregate", "src", "pipeline",
+                List.of(Doc.of("$unionWith", Doc.of("coll", 5))), "cursor", Doc.of(),
+                "$db", "w22_wire")))).isEqualTo(14);
+        assertThat(code(send(ch, Doc.of("aggregate", "src", "pipeline",
+                List.of(Doc.of("$lookup", Doc.of("from", 5, "as", "z"))), "cursor", Doc.of(),
+                "$db", "w22_wire")))).isEqualTo(9);
+        assertThat(code(send(ch, Doc.of("aggregate", "src", "pipeline",
+                List.of(Doc.of("$out", 5)), "cursor", Doc.of(), "$db", "w22_wire")))).isEqualTo(16990);
+        ch.finish();
+    }
+
+    @Test
+    public void renameSystemUsersRefusedAndLoginStillWorks() throws Exception {
+        createUser("wireuser", "wirepass");
+        EmbeddedChannel open = new EmbeddedChannel(handler(false));
+        assertThat(code(send(open, Doc.of("renameCollection", "admin.system.users",
+                "to", "admin.tgt", "dropTarget", true, "$db", "admin")))).isEqualTo(20);
+        assertThat(drv.exists("admin", "system.users")).isTrue();
+        assertThat(drv.exists("admin", "tgt")).isFalse();
+        open.finish();
+
+        EmbeddedChannel auth = new EmbeddedChannel(handler(true));
+        Map<String, Object> authReply = authenticate(auth, "wireuser", "wirepass");
+        assertThat(authReply.get("ok")).as("SCRAM exchange: " + authReply).isEqualTo(1.0);
+        Map<String, Object> find = send(auth, Doc.of("find", "somecoll", "filter", Doc.of(),
+                "$db", "authtestdb"));
+        assertThat(find.get("ok")).as("authenticated find: " + find).isEqualTo(1.0);
+        auth.finish();
+    }
+
+    @Test
+    public void nestedDepthAndExplainOfExplainAreCodedWithoutOverflow() {
+        List<Map<String, Object>> pipeline = List.of(Doc.of("$limit", 1));
+        for (int i = 0; i < 20_000; i++) {
+            pipeline = List.of(Doc.of("$facet", Map.of("f", pipeline)));
+        }
+        EmbeddedChannel ch = new EmbeddedChannel(handler(false));
+        Map<String, Object> deep = send(ch, Doc.of("aggregate", "src", "pipeline", pipeline,
+                "cursor", Doc.of(), "$db", "w22_wire"));
+        assertThat(code(deep)).isEqualTo(15);
+        Map<String, Object> explain = send(ch, Doc.of("explain",
+                Doc.of("explain", Doc.of("find", "src")), "$db", "w22_wire"));
+        assertThat(code(explain)).isEqualTo(20);
+        ch.finish();
+    }
 }

@@ -101,6 +101,12 @@ public class MongoCommandHandler extends ChannelInboundHandlerAdapter {
     // Commands a connection may run BEFORE authenticating when --auth is enabled: the
     // handshake, the SASL conversation itself, logout and basic health probes - mirroring
     // mongod's pre-auth allowance.
+    private static final Set<String> PRE_AUTH_COMMANDS = Set.of(
+            "hello", "ismaster", "saslstart", "saslcontinue", "logout",
+            "ping", "buildinfo",
+            // mongod allows these unauthenticated too (connectionStatus then reports no users)
+            "whatsmyuri", "connectionstatus");
+
     private final NamespaceRules.Lookup namespaceLookup = new NamespaceRules.Lookup() {
         @Override
         public boolean databaseExists(String db) {
@@ -112,12 +118,6 @@ public class MongoCommandHandler extends ChannelInboundHandlerAdapter {
             return driver.exists(db, coll);
         }
     };
-
-    private static final Set<String> PRE_AUTH_COMMANDS = Set.of(
-            "hello", "ismaster", "saslstart", "saslcontinue", "logout",
-            "ping", "buildinfo",
-            // mongod allows these unauthenticated too (connectionStatus then reports no users)
-            "whatsmyuri", "connectionstatus");
 
     // Auth enforcement state - one handler instance per channel, so these fields ARE the
     // per-connection authentication state. Enforcement is strictly opt-in via setAuthRequired.
@@ -1052,6 +1052,12 @@ public class MongoCommandHandler extends ChannelInboundHandlerAdapter {
         }
     }
 
+    private void sendNamespaceRefusal(ChannelHandlerContext ctx, int requestId,
+                                      NamespaceRules.Refusal refusal) {
+        sendResponse(ctx, requestId, Doc.of("ok", 0.0, "code", refusal.code(),
+                "codeName", refusal.codeName(), "errmsg", refusal.message()));
+    }
+
     private void dispatchOpMsg(ChannelHandlerContext ctx, Map<String, Object> doc, String cmd,
                                int requestId) throws Exception {
 
@@ -1069,12 +1075,6 @@ public class MongoCommandHandler extends ChannelInboundHandlerAdapter {
      * The ordinary dispatch body. A released parked command re-enters HERE, bypassing the park
      * check: it already waited its turn.
      */
-    private void sendNamespaceRefusal(ChannelHandlerContext ctx, int requestId,
-                                      NamespaceRules.Refusal refusal) {
-        sendResponse(ctx, requestId, Doc.of("ok", 0.0, "code", refusal.code(),
-                "codeName", refusal.codeName(), "errmsg", refusal.message()));
-    }
-
     private void dispatchOpMsgNow(ChannelHandlerContext ctx, Map<String, Object> doc, String cmd,
                                   int requestId) throws Exception {
         String lowerCmd = cmd.toLowerCase(Locale.ROOT);

@@ -106,7 +106,9 @@ public class DumpPathSafetyTest {
         InMemoryDriver drv = new InMemoryDriver();
         drv.connect();
         try {
-            drv.count("../escape", "c", Doc.of(), null, null);
+            // A read no longer materializes a missing database, so seed the traversal name directly;
+            // this test is about the dump refusing to write it, not about how it got stored.
+            drv.setDatabase("../escape", data("escape"));
             drv.store("ok", "c", List.of(Doc.of("_id", "1", "v", "ok")), null);
 
             int written = drv.dumpAllToDirectory(dump.toFile());

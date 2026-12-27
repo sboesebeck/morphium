@@ -23,6 +23,7 @@ import org.slf4j.LoggerFactory;
 import de.caluga.morphium.driver.Doc;
 import de.caluga.morphium.driver.commands.GenericCommand;
 import de.caluga.morphium.driver.inmem.InMemoryDriver;
+import de.caluga.morphium.driver.inmem.NamespaceRules;
 import de.caluga.morphium.driver.wireprotocol.OpCompressed;
 import de.caluga.poppydb.config.ConfigException;
 import de.caluga.poppydb.config.UserSpec;
@@ -2721,8 +2722,7 @@ public class PoppyDB {
      */
     private void warnAboutInvalidNamespaces() {
         for (String db : driver.listDatabases()) {
-            boolean dbBad = de.caluga.morphium.driver.inmem.NamespaceRules.checkDatabaseName(db) != null
-                    || db.indexOf('$') >= 0;
+            boolean dbBad = NamespaceRules.checkRestoredDatabase(db) != null;
             if (dbBad && warnedInvalidNamespaces.add("db:" + db)) {
                 log.warn("Database '{}' has a namespace clients can no longer write to (or, for an "
                         + "invalid name, read/drop only through the existing-namespace rule). "
@@ -2735,12 +2735,7 @@ public class PoppyDB {
                 continue;
             }
             for (String coll : new ArrayList<>(collections.keySet())) {
-                boolean collBad = de.caluga.morphium.driver.inmem.NamespaceRules.checkCollectionName(db, coll) != null
-                        || coll.indexOf('$') >= 0;
-                if (!collBad && coll.startsWith("system.")) {
-                    collBad = de.caluga.morphium.driver.inmem.NamespaceRules
-                            .checkWriteTarget(dbBad ? "admin" : db, coll) != null;
-                }
+                boolean collBad = NamespaceRules.checkRestoredCollection(db, coll) != null;
                 if (collBad && warnedInvalidNamespaces.add("coll:" + db + "." + coll)) {
                     log.warn("Collection '{}.{}' has a namespace clients can no longer write to; "
                             + "read the data, copy it to a valid name and drop the old one. "

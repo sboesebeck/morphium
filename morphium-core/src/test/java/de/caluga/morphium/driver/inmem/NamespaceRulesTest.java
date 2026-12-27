@@ -51,6 +51,17 @@ public class NamespaceRulesTest {
     public void matchesAllMeasuredMongodRows() throws Exception {
         int rows = 0;
         List<String> mismatches = new ArrayList<>();
+        NamespaceRules.Lookup nothingExists = new NamespaceRules.Lookup() {
+            @Override
+            public boolean databaseExists(String db) {
+                return false;
+            }
+
+            @Override
+            public boolean collectionExists(String db, String coll) {
+                return false;
+            }
+        };
         try (BufferedReader reader = new BufferedReader(new InputStreamReader(
                 NamespaceRulesTest.class.getResourceAsStream("/namespace-rules-measured.tsv"),
                 StandardCharsets.UTF_8))) {
@@ -72,9 +83,17 @@ public class NamespaceRulesTest {
                     mismatches.add(json + " expected=" + expected + " actual=" + actual
                             + (refusal == null ? "" : " msg=" + refusal.message()));
                 }
+                Map<String, Object> commandCopy = parse(json);
+                NamespaceRules.Refusal withLookup = NamespaceRules.checkCommand(commandCopy, nothingExists);
+                int actualWithLookup = withLookup == null ? 0 : withLookup.code();
+                if (actualWithLookup != expectedCode) {
+                    mismatches.add(json + " [empty lookup] expected=" + expected + " actual="
+                            + actualWithLookup
+                            + (withLookup == null ? "" : " msg=" + withLookup.message()));
+                }
             }
         }
-        assertEquals(457, rows, "the measured table has 457 rows");
+        assertEquals(500, rows, "the measured table has 500 rows");
         assertTrue(mismatches.isEmpty(), () -> mismatches.size() + " mismatches:\n"
                 + String.join("\n", mismatches.subList(0, Math.min(20, mismatches.size()))));
     }
@@ -188,5 +207,138 @@ public class NamespaceRulesTest {
                 parse("{\"renameCollection\":\"a b..a\",\"to\":\"w22_ns.t\",\"$db\":\"admin\"}"), existing));
         assertEquals(73, NamespaceRules.checkCommand(
                 parse("{\"renameCollection\":\"w22_ns.t\",\"to\":\"a b..a\",\"$db\":\"admin\"}"), existing).code());
+    }
+
+    private static NamespaceRules.Lookup existingInvalidNames() {
+        return new NamespaceRules.Lookup() {
+            @Override
+            public boolean databaseExists(String db) {
+                return "a b".equals(db) || "admin".equals(db) || "w22_ns".equals(db);
+            }
+
+            @Override
+            public boolean collectionExists(String db, String coll) {
+                return ("a b".equals(db) && ".a".equals(coll))
+                        || ("admin".equals(db) && "system.users".equals(coll))
+                        || ("w22_ns".equals(db) && "src".equals(coll));
+            }
+        };
+    }
+
+    private static int code(Map<String, Object> command, NamespaceRules.Lookup lookup) {
+        NamespaceRules.Refusal refusal = NamespaceRules.checkCommand(command, lookup);
+        return refusal == null ? 0 : refusal.code();
+    }
+
+    @Test
+    public void c4ExcusesOnlyNameViolationsOfExistingReads() throws Exception {
+        NamespaceRules.Lookup lookup = existingInvalidNames();
+        String db = "a b";
+        for (String json : List.of(
+                "{\"find\":\".a\",\"$db\":\"a b\"}",
+                "{\"count\":\".a\",\"$db\":\"a b\"}",
+                "{\"distinct\":\".a\",\"key\":\"x\",\"$db\":\"a b\"}",
+                "{\"aggregate\":\".a\",\"pipeline\":[{\"$lookup\":{\"from\":\".a\",\"as\":\"z\"}}],\"$db\":\"a b\"}",
+                "{\"listCollections\":1,\"$db\":\"a b\"}",
+                "{\"listIndexes\":\".a\",\"$db\":\"a b\"}",
+                "{\"getMore\":1,\"collection\":\".a\",\"$db\":\"a b\"}",
+                "{\"killCursors\":\".a\",\"cursors\":[],\"$db\":\"a b\"}",
+                "{\"dbHash\":1,\"$db\":\"a b\"}",
+                "{\"validate\":\".a\",\"$db\":\"a b\"}",
+                "{\"collStats\":\".a\",\"$db\":\"a b\"}",
+                "{\"dbStats\":1,\"$db\":\"a b\"}",
+                "{\"explain\":{\"find\":\".a\"},\"$db\":\"a b\"}",
+                "{\"explain\":{\"aggregate\":\".a\",\"pipeline\":[]},\"$db\":\"a b\"}",
+                "{\"drop\":\".a\",\"$db\":\"a b\"}",
+                "{\"dropDatabase\":1,\"$db\":\"a b\"}",
+                "{\"dropIndexes\":\".a\",\"index\":\"x_1\",\"$db\":\"a b\"}",
+                "{\"renameCollection\":\"a b..a\",\"to\":\"w22_ns.t\",\"$db\":\"admin\"}")) {
+            assertEquals(0, code(parse(json), lookup), json);
+        }
+
+        for (String json : List.of(
+                "{\"insert\":\".a\",\"documents\":[],\"$db\":\"a b\"}",
+                "{\"update\":\".a\",\"updates\":[],\"$db\":\"a b\"}",
+                "{\"delete\":\".a\",\"deletes\":[],\"$db\":\"a b\"}",
+                "{\"findAndModify\":\".a\",\"query\":{},\"update\":{},\"$db\":\"a b\"}",
+                "{\"create\":\".a\",\"$db\":\"a b\"}",
+                "{\"createIndexes\":\".a\",\"indexes\":[],\"$db\":\"a b\"}",
+                "{\"aggregate\":\".a\",\"pipeline\":[{\"$out\":\"w22_ns.t\"}],\"$db\":\"a b\"}",
+                "{\"aggregate\":\".a\",\"pipeline\":[{\"$merge\":\"w22_ns.t\"}],\"$db\":\"a b\"}",
+                "{\"mapReduce\":\".a\",\"out\":{\"inline\":1},\"$db\":\"a b\"}",
+                "{\"find\":5,\"$db\":\"a b\"}",
+                "{\"drop\":5,\"$db\":\"a b\"}",
+                "{\"aggregate\":{\"x\":1},\"pipeline\":[],\"$db\":\"a b\"}",
+                "{\"getMore\":1,\"collection\":5,\"$db\":\"a b\"}",
+                "{\"aggregate\":\"src\",\"pipeline\":[{\"$unionWith\":{\"coll\":5}}],\"$db\":\"w22_ns\"}",
+                "{\"aggregate\":\"src\",\"pipeline\":[{\"$lookup\":{\"from\":5,\"as\":\"z\"}}],\"$db\":\"w22_ns\"}",
+                "{\"aggregate\":\"src\",\"pipeline\":[{\"$merge\":{\"into\":5}}],\"$db\":\"w22_ns\"}",
+                "{\"aggregate\":\"src\",\"pipeline\":[{\"$out\":5}],\"$db\":\"w22_ns\"}",
+                "{\"renameCollection\":\"w22_ns.src\",\"to\":\"a b..a\",\"$db\":\"admin\"}",
+                "{\"renameCollection\":\"admin.system.users\",\"to\":\"admin.tgt\",\"$db\":\"admin\"}")) {
+            assertTrue(code(parse(json), lookup) != 0, json);
+        }
+        assertEquals(73, code(parse("{\"find\":5,\"$db\":\"w22_ns\"}"), lookup));
+        assertEquals(73, code(parse("{\"drop\":5,\"$db\":\"w22_ns\"}"), lookup));
+        assertEquals(73, code(parse("{\"aggregate\":{\"x\":1},\"pipeline\":[],\"$db\":\"w22_ns\"}"), lookup));
+        assertEquals(14, code(parse("{\"getMore\":1,\"collection\":5,\"$db\":\"w22_ns\"}"), lookup));
+        assertEquals(14, code(parse("{\"aggregate\":\"src\",\"pipeline\":[{\"$unionWith\":{\"coll\":5}}],\"$db\":\"w22_ns\"}"), lookup));
+        assertEquals(9, code(parse("{\"aggregate\":\"src\",\"pipeline\":[{\"$lookup\":{\"from\":5,\"as\":\"z\"}}],\"$db\":\"w22_ns\"}"), lookup));
+        assertEquals(16990, code(parse("{\"aggregate\":\"src\",\"pipeline\":[{\"$out\":5}],\"$db\":\"w22_ns\"}"), lookup));
+        assertEquals(20, code(parse("{\"renameCollection\":\"admin.system.users\",\"to\":\"admin.tgt\",\"$db\":\"admin\"}"), lookup));
+        assertEquals(20, code(parse("{\"renameCollection\":\"admin.system.users\",\"to\":\"w22_ns.tgt\",\"$db\":\"admin\"}"), lookup));
+        assertEquals(20, code(parse("{\"renameCollection\":\"admin.system.users\",\"to\":\"w22_ns.tgt\",\"$db\":\"admin\"}")));
+
+        assertNull(NamespaceRules.checkCommand(
+                parse("{\"aggregate\":\"src\",\"pipeline\":[{\"$merge\":\"tgt\"}],\"$db\":\"w22_ns\"}"),
+                lookup));
+        assertNull(NamespaceRules.checkCommand(
+                parse("{\"aggregate\":\"src\",\"pipeline\":[{\"$merge\":\"tgt\"}],\"$db\":\"w22_ns\"}")));
+        assertEquals(20, code(parse("{\"mapReduce\":\"src\",\"out\":{\"replace\":\"a$b\"},\"$db\":\"w22_ns\"}")));
+        assertEquals(73, code(parse("{\"mapReduce\":\"src\",\"out\":{\"db\":\"a/b\",\"replace\":\"c\"},\"$db\":\"w22_ns\"}")));
+    }
+
+    @Test
+    public void deepNestingDoesNotOverflowAndExplainOfExplainIsRefused() throws Exception {
+        List<Map<String, Object>> pipeline = List.of(Doc.of("$limit", 1));
+        for (int i = 0; i < 200_000; i++) {
+            pipeline = List.of(Doc.of("$facet", Map.of("f", pipeline)));
+        }
+        Map<String, Object> command = new LinkedHashMap<>();
+        command.put("aggregate", "src");
+        command.put("pipeline", pipeline);
+        command.put("cursor", Doc.of());
+        command.put("$db", "w22_ns");
+        NamespaceRules.Refusal full = NamespaceRules.checkCommand(command);
+        NamespaceRules.Refusal level1 = NamespaceRules.checkCommandLevel1(command);
+        assertTrue(full == null || full.code() == 15, "full: " + full);
+        assertTrue(level1 == null || level1.code() == 15, "level1: " + level1);
+
+        Map<String, Object> explain = new LinkedHashMap<>();
+        explain.put("explain", Map.of("explain", Map.of("find", "src")));
+        explain.put("$db", "w22_ns");
+        assertEquals(20, NamespaceRules.checkCommand(explain).code());
+        assertEquals(20, NamespaceRules.checkCommandLevel1(explain).code());
+    }
+
+    @Test
+    public void restoredNamespaceRulesAllowNormalSystemCollections() {
+        assertNull(NamespaceRules.checkRestoredDatabase("admin"));
+        assertEquals(73, NamespaceRules.checkRestoredDatabase("a b").code());
+        assertEquals(73, NamespaceRules.checkRestoredDatabase("a$b").code());
+        assertNull(NamespaceRules.checkRestoredCollection("admin", "system.users"));
+        assertNull(NamespaceRules.checkRestoredCollection("admin", "system.roles"));
+        assertNull(NamespaceRules.checkRestoredCollection("admin", "system.version"));
+        assertNull(NamespaceRules.checkRestoredCollection("config", "system.sessions"));
+        assertNull(NamespaceRules.checkRestoredCollection("local", "system.replset"));
+        assertNull(NamespaceRules.checkRestoredCollection("w22_ns", "system.js"));
+        assertNull(NamespaceRules.checkRestoredCollection("w22_ns", "system.resharding.x"));
+        assertNull(NamespaceRules.checkRestoredCollection("w22_ns", "system.views"));
+        assertNull(NamespaceRules.checkRestoredCollection("w22_ns", "system.profile"));
+        assertEquals(73, NamespaceRules.checkRestoredCollection("w22_ns", "system.foo").code());
+        assertEquals(73, NamespaceRules.checkRestoredCollection("w22_ns", "a$b").code());
+        assertEquals(73, NamespaceRules.checkRestoredCollection("w22_ns", ".a").code());
+        assertEquals(73, NamespaceRules.checkRestoredCollection("w22_ns",
+                "x".repeat(256 - "w22_ns.".length())).code());
     }
 }

@@ -359,9 +359,16 @@ with `.`. Level 2 applies to `insert`, `update`, `delete`, `findAndModify`, `cre
 `db.coll` over 255 UTF-8 bytes, unknown or protected `system.*` collections. `find` and
 `distinct` also refuse `$` in the collection; `count`/`aggregate`/`drop`/`collStats`/`mapReduce`
 accept it. `renameCollection`, `$out`, `$merge`, `$lookup`/`$graphLookup`/`$unionWith`,
-`mapReduce.out`, `explain` and `getMore` follow their own rules. Refusals are
-`MorphiumDriverException` with the code of mongod (73, 20, 2, 14, 40414, 17385, 31319,
-5786800).
+`mapReduce.out`, `explain` and `getMore` follow their own rules; wrong-typed stage values
+answer mongod's type/parse errors (`$out: 5` 16990, `$out: {}` 40414, `$merge: {}` 40414,
+`$merge: {into: 5}` 51178, `$merge: {into: {coll missing}}` 5786801, `$lookup.from: 5` 9,
+`$unionWith.coll: 5` 14, `getMore.collection: 5` 14) instead of 73 or a cast error.
+The string form `{$merge: "coll"}` is accepted and executed like `{into: "coll"}`.
+`mapReduce.out` checks `replace`/`merge`/`reduce` and a `db` override; a `system.*` rename
+source is refused with 20 even when it exists. Deeply nested pipelines and `explain` of an
+`explain` are refused with mongod's codes (15 and 20) without overflowing the stack. Refusals
+are `MorphiumDriverException` with the code of mongod (73, 20, 2, 9, 14, 15, 72, 40414, 17385,
+31319, 5786800).
 
 The check runs in the four command entry points (`sendCommand`, the bulk context on `execute`,
 the typed aggregation and `watch`). The public data methods and `runCommand(GenericCommand)`
@@ -369,8 +376,14 @@ are not checked, so callers that provide the encoded form or run replication/res
 still reach existing data. `setNamespaceChecks(false)` switches the check off (PoppyDB does
 this on its internal driver). Existing data under a now-invalid name stays reachable for
 reads, lists, indexes, drops and `renameCollection` from an invalid source, as long as every
-invalid name exists; the existence lookup reads the maps directly and creates nothing. A
-`find` on a missing collection returns empty without creating the collection or database.
+invalid name exists; the existence lookup reads the maps directly and creates nothing.
+Reads never create a missing database or collection: `count`, estimated count, `distinct`,
+`find`, aggregation (including `$lookup`, `$graphLookup`, `$unionWith` and the source),
+`explain`, `listIndexes`, `collStats`, `dbStats`, `dbHash`, `listCollections`, `mapReduce`
+and `validate` leave the maps untouched (they still return empty/zero/missing results, and a
+transaction's reads see its snapshot; writes inside a transaction still create). The startup
+WARN for restored or replicated namespaces uses the same rules and does not warn about
+mongod's or PoppyDB's normal `system.*` collections.
 
 ### Performance Considerations
 

@@ -666,7 +666,10 @@ collection whose name mongod would refuse, for example `a b`, `.a` or `a$b`. Suc
 stored and readable through the existing-namespace rule: reads, lists, indexes, `drop`,
 `dropDatabase`, `dropIndexes` and `renameCollection` with only the source invalid still work
 when the names exist, and PoppyDB logs one `WARN` per affected database or collection after
-restore and at startup. New writes and creates under an invalid name are refused with code 73.
+restore and at startup, using the same `NamespaceRules` (normal `system.*` collections do not
+warn). New writes and creates under an invalid name are refused with code 73; reads never
+create a missing database or collection, and a `system.*` source cannot be renamed even when
+it exists.
 To migrate, read the documents with a client, copy them into a collection with a valid name,
 then drop the old collection (a database with a dot cannot be used as the source of
 `renameCollection`, so drop its collections individually and then `dropDatabase`); see item 29

@@ -82,6 +82,15 @@ public class NamespaceRulesParityTest extends MultiDriverTestBase {
                     assertEquals(73, codeOf(() -> new AggregateMongoCommand(con).setDb(db).setColl("src_ns")
                             .setPipeline(List.of(Doc.of("$out", Doc.of("db", "../x", "coll", "c")))).execute()));
                     assertEquals(73, codeOf(() -> new CreateCommand(con).setDb(db).setColl("system.foo").execute()));
+                    String mergeSrc = "ns_merge_src_" + System.nanoTime();
+                    String mergeTgt = "ns_merge_tgt_" + System.nanoTime();
+                    assertEquals(0, codeOf(() -> new InsertMongoCommand(con).setDb(db).setColl(mergeSrc)
+                            .setDocuments(List.of(Doc.of("_id", 1, "v", "x"))).execute()));
+                    assertEquals(0, codeOf(() -> new AggregateMongoCommand(con).setDb(db).setColl(mergeSrc)
+                            .setPipeline(List.of(Doc.of("$merge", mergeTgt))).execute()));
+                    List<Map<String, Object>> merged = new FindCommand(con).setDb(db).setColl(mergeTgt)
+                            .setFilter(Doc.of("_id", 1)).execute();
+                    assertEquals(1, merged.size(), "string $merge must execute on " + db);
                     return null;
                 } catch (Exception e) {
                     throw new RuntimeException(e);
