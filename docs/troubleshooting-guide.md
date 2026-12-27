@@ -41,7 +41,7 @@ Common issues and their solutions when using Morphium.
 4. **Connection pool exhaustion**
    ```java
    // Increase connection limits
-   cfg.connectionSettings().setMaxConnectionsPerHost(200);
+   cfg.connectionSettings().setMaxConnections(200);
    cfg.connectionSettings().setMaxWaitTime(10000);
    ```
 
@@ -61,7 +61,7 @@ Common issues and their solutions when using Morphium.
 
 2. **Check replica set name**
    ```java
-   cfg.clusterSettings().setReplicaSetName("correct-replica-set-name");
+   cfg.clusterSettings().setRequiredReplicaSetName("correct-replica-set-name");
    ```
 
 3. **Add all replica set members to seed list**
@@ -182,9 +182,9 @@ System.out.println("Memory usage - Connections: " + connectionsInUse + "/" + con
 1. **Connection pool sizing**
    ```java
    // Adjust pool size based on actual usage
-   cfg.connectionSettings().setMaxConnectionsPerHost(50); // Reduce if too high
-   cfg.connectionSettings().setMaxConnectionIdleTime(60000); // Close idle connections sooner
-   cfg.connectionSettings().setMaxConnectionLifetime(300000); // Shorter connection lifetime
+   cfg.connectionSettings().setMaxConnections(50); // Reduce if too high
+   cfg.driverSettings().setMaxConnectionIdleTime(60000); // Close idle connections sooner
+   cfg.driverSettings().setMaxConnectionLifeTime(300000); // Shorter connection lifetime
    ```
 
 2. **Cache tuning**
@@ -240,7 +240,7 @@ System.out.println("Messages failed: " + stats.getMessagesFailed());
    // Configure for higher throughput
    cfg.messagingSettings().setMessagingWindowSize(200);
    cfg.messagingSettings().setMessagingMultithreadded(true);
-   cfg.messagingSettings().setPollPauseTime(100); // Reduce pause time
+   cfg.messagingSettings().setMessagingPollPause(100); // Reduce pause time
    ```
 
 3. **Check for exceptions in listeners**
@@ -359,7 +359,7 @@ Double threadsWaiting = stats.get(DriverStatsKey.THREADS_WAITING_FOR_CONNECTION)
 Set up monitoring for these conditions:
 
 1. **Connection pool exhaustion**
-   - `connectionsInUse / maxConnectionsPerHost > 0.8`
+   - `connectionsInUse / maxConnections > 0.8`
 
 2. **High error rate**
    - `errors / (connectionsOpened + errors) > 0.05`
@@ -375,10 +375,10 @@ Set up monitoring for these conditions:
 ### 1. Undersized Connection Pool
 ```java
 // Problem: Too few connections for load
-cfg.connectionSettings().setMaxConnectionsPerHost(5); // Too small
+cfg.connectionSettings().setMaxConnections(5); // Too small
 
 // Solution: Size based on concurrent operations
-cfg.connectionSettings().setMaxConnectionsPerHost(50);
+cfg.connectionSettings().setMaxConnections(50);
 ```
 
 ### 2. Excessive Connection Timeout

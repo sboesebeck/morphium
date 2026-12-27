@@ -38,15 +38,10 @@ Morphium supports SSL/TLS encrypted connections to MongoDB servers.
 MorphiumConfig cfg = new MorphiumConfig();
 cfg.connectionSettings()
    .setDatabase("mydb")
-   .addHost("mongo.example.com", 27017);
+   .setUseSSL(true); // uses the system default trust store
+cfg.clusterSettings().addHostToSeed("mongo.example.com", 27017);
 
-// Enable SSL with system default trust store
-cfg.driverSettings().setDriverName("PooledDriver");
-
-// Get the driver and enable SSL
 Morphium morphium = new Morphium(cfg);
-PooledDriver driver = (PooledDriver) morphium.getDriver();
-driver.setUseSSL(true);
 ```
 
 **Custom SSL Context (for self-signed certificates or custom CA):**
@@ -59,12 +54,13 @@ SSLContext sslContext = SslHelper.createClientSslContext(
     "truststorePassword"
 );
 
-// Configure driver with custom SSL context
-driver.setSslContext(sslContext);
-driver.setUseSSL(true);
+// Set before creating the Morphium instance
+cfg.connectionSettings()
+   .setUseSSL(true)
+   .setSslContext(sslContext);
 
 // Optional: Allow invalid hostnames (for testing only!)
-driver.setSslInvalidHostNameAllowed(true);
+cfg.connectionSettings().setSslInvalidHostNameAllowed(true);
 ```
 
 **Using SslHelper Utility:**
@@ -268,10 +264,6 @@ MorphiumConfig cfg = new MorphiumConfig();
 // Use environment variables for credentials
 cfg.authSettings().setMongoLogin(System.getenv("MONGO_USERNAME"));
 cfg.authSettings().setMongoPassword(System.getenv("MONGO_PASSWORD"));
-
-// For replica set operations (if needed)
-cfg.authSettings().setMongoAdminUser(System.getenv("MONGO_ADMIN_USER"));
-cfg.authSettings().setMongoAdminPwd(System.getenv("MONGO_ADMIN_PWD"));
 ```
 
 **Never hardcode credentials:**
@@ -299,17 +291,6 @@ db.createUser({
   roles: [
     { role: "readWrite", db: "myapp_prod" },
     { role: "read", db: "myapp_config" }
-  ]
-})
-
-// Admin user for replica set operations (if needed)
-use admin
-db.createUser({
-  user: "myapp_admin",
-  pwd: "admin_secure_password", 
-  roles: [
-    { role: "read", db: "local" },
-    { role: "clusterMonitor", db: "admin" }
   ]
 })
 ```
@@ -351,18 +332,44 @@ public class SensitiveData {
     @Id
     private MorphiumId id;
     
-    @Encrypted // Encrypted before storing to MongoDB
+    @Encrypted(keyName = "sensitive") // Encrypted before storing to MongoDB
     private String socialSecurityNumber;
     
-    @Encrypted
+    @Encrypted(keyName = "sensitive")
     private String creditCardNumber;
     
     private String publicData; // Not encrypted
 }
 
-// Configure encryption provider
-cfg.encryptionSettings().setEncryptionKeyProvider(new AESEncryptionProvider());
-cfg.encryptionSettings().setEncryptionKey(getEncryptionKey());
+// Providers are configured as classes (these two are the defaults)
+cfg.encryptionSettings()
+   .setEncryptionKeyProviderClass(DefaultEncryptionKeyProvider.class)
+   .setValueEncryptionProviderClass(AESEncryptionProvider.class);
+
+Morphium morphium = new Morphium(cfg);
+
+// Keys for @Encrypted fields are registered on the key provider, under the field's keyName.
+// AES is symmetric: register the same key for encryption and decryption.
+byte[] key = getEncryptionKey(); // e.g. 16 bytes from your secret store
+morphium.getEncryptionKeyProvider().setEncryptionKey("sensitive", key);
+morphium.getEncryptionKeyProvider().setDecryptionKey("sensitive", key);
+```
+
+Always set `keyName` on `@Encrypted`: with the default, writing and reading look up different key names.
+The field's cipher is chosen by `@Encrypted(provider = ...)` (default `AESEncryptionProvider`).
+
+**Encrypted login credentials:** the two keys in `encryptionSettings()` are only used for the MongoDB
+login, not for `@Encrypted` fields. With `setCredentialsEncrypted(true)`, user, password and (if set)
+auth database are expected AES-encrypted and Base64-encoded:
+
+```java
+cfg.encryptionSettings()
+   .setCredentialsEncrypted(true)
+   .setCredentialsEncryptionKey(System.getenv("MORPHIUM_CRED_KEY"))  // 16 characters
+   .setCredentialsDecryptionKey(System.getenv("MORPHIUM_CRED_KEY"));
+cfg.authSettings()
+   .setMongoLogin(System.getenv("MONGO_USERNAME_ENCRYPTED"))
+   .setMongoPassword(System.getenv("MONGO_PASSWORD_ENCRYPTED"));
 ```
 
 **Custom Encryption Implementation:**
@@ -398,10 +405,10 @@ public class UserProfile {
     @Id
     private MorphiumId id;
     
-    @Encrypted
+    @Encrypted(keyName = "sensitive")
     private String email;
     
-    @Encrypted  
+    @Encrypted(keyName = "sensitive")
     private String phoneNumber;
     
     // Hash instead of storing directly

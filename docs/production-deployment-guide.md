@@ -26,8 +26,8 @@ of the checklist below (systemd unit, secrets handling, backup/restore, monitori
 **Connection Pool Sizing:**
 ```java
 // Standard recommendation: 10-100 connections for most scenarios
-cfg.connectionSettings().setMaxConnectionsPerHost(50);  // Sweet spot for most loads
-cfg.connectionSettings().setMinConnectionsPerHost(10);  // Maintain baseline
+cfg.connectionSettings().setMaxConnections(50);  // Sweet spot for most loads
+cfg.connectionSettings().setMinConnections(10);  // Maintain baseline
 ```
 
 **Performance Testing Validation:**
@@ -36,8 +36,8 @@ cfg.connectionSettings().setMinConnectionsPerHost(10);  // Maintain baseline
 MorphiumConfig cfg = new MorphiumConfig();
 
 // Start conservative, monitor, and adjust
-cfg.connectionSettings().setMaxConnectionsPerHost(25);
-cfg.connectionSettings().setMinConnectionsPerHost(5);
+cfg.connectionSettings().setMaxConnections(25);
+cfg.connectionSettings().setMinConnections(5);
 cfg.connectionSettings().setMaxWaitTime(5000); // Fail fast to detect issues
 
 // Monitor and adjust based on actual load:
@@ -52,10 +52,6 @@ cfg.connectionSettings().setMaxWaitTime(5000); // Fail fast to detect issues
 ```java
 cfg.authSettings().setMongoLogin(System.getenv("MONGO_USERNAME"));
 cfg.authSettings().setMongoPassword(System.getenv("MONGO_PASSWORD"));
-
-// For replica set operations (if needed)
-cfg.authSettings().setMongoAdminUser(System.getenv("MONGO_ADMIN_USER"));
-cfg.authSettings().setMongoAdminPwd(System.getenv("MONGO_ADMIN_PWD"));
 ```
 
 **Network Security:**
@@ -73,7 +69,7 @@ MorphiumConfig createDevConfig() {
     MorphiumConfig cfg = new MorphiumConfig();
     cfg.connectionSettings().setDatabase("myapp_dev");
     cfg.clusterSettings().addHostToSeed("dev-mongo", 27017);
-    cfg.connectionSettings().setMaxConnectionsPerHost(10);  // Lower for dev
+    cfg.connectionSettings().setMaxConnections(10);  // Lower for dev
     cfg.cacheSettings().setGlobalCacheValidTime(30000);     // Shorter cache for dev
     // Debug logging configured via log4j2.xml
     return cfg;
@@ -87,7 +83,7 @@ MorphiumConfig createStagingConfig() {
     cfg.connectionSettings().setDatabase("myapp_staging");
     cfg.clusterSettings().addHostToSeed("staging-mongo1", 27017);
     cfg.clusterSettings().addHostToSeed("staging-mongo2", 27017);
-    cfg.connectionSettings().setMaxConnectionsPerHost(25);  // Moderate load
+    cfg.connectionSettings().setMaxConnections(25);  // Moderate load
     cfg.connectionSettings().setRetriesOnNetworkError(5);   // reaches the driver (#394)
     cfg.authSettings().setMongoLogin(System.getenv("MONGO_USERNAME"));
     cfg.authSettings().setMongoPassword(System.getenv("MONGO_PASSWORD"));
@@ -105,18 +101,18 @@ MorphiumConfig createProductionConfig() {
     cfg.clusterSettings().addHostToSeed("prod-mongo1", 27017);
     cfg.clusterSettings().addHostToSeed("prod-mongo2", 27017);
     cfg.clusterSettings().addHostToSeed("prod-mongo3", 27017);
-    cfg.clusterSettings().setReplicaSetName("prod-replica-set");
+    cfg.clusterSettings().setRequiredReplicaSetName("prod-replica-set");
     
     // Production-tuned connection pool
-    cfg.connectionSettings().setMaxConnectionsPerHost(50);
-    cfg.connectionSettings().setMinConnectionsPerHost(10);
+    cfg.connectionSettings().setMaxConnections(50);
+    cfg.connectionSettings().setMinConnections(10);
     cfg.connectionSettings().setMaxWaitTime(3000); // Fail fast
     cfg.connectionSettings().setRetriesOnNetworkError(10);      // reaches the driver (#394)
     cfg.connectionSettings().setSleepBetweenNetworkErrorRetries(200);
     
     // Longer connection lifecycles for stability
-    cfg.connectionSettings().setMaxConnectionIdleTime(300000);  // 5 minutes
-    cfg.connectionSettings().setMaxConnectionLifetime(1800000); // 30 minutes
+    cfg.driverSettings().setMaxConnectionIdleTime(300000);  // 5 minutes
+    cfg.driverSettings().setMaxConnectionLifeTime(1800000); // 30 minutes
     
     // Production cache settings
     cfg.cacheSettings().setGlobalCacheValidTime(300000); // 5 minute default cache
@@ -570,7 +566,7 @@ public class PerformanceMonitor {
 **Solution:**
 ```java
 // Immediate: Increase pool size
-cfg.connectionSettings().setMaxConnectionsPerHost(100);
+cfg.connectionSettings().setMaxConnections(100);
 
 // Long-term: Optimize query patterns and add caching
 ```
@@ -580,8 +576,8 @@ cfg.connectionSettings().setMaxConnectionsPerHost(100);
 **Solution:**
 ```java
 // Add connection lifecycle limits
-cfg.connectionSettings().setMaxConnectionLifetime(600000); // 10 minutes
-cfg.connectionSettings().setMaxConnectionIdleTime(180000); // 3 minutes
+cfg.driverSettings().setMaxConnectionLifeTime(600000); // 10 minutes
+cfg.driverSettings().setMaxConnectionIdleTime(180000); // 3 minutes
 
 // Review cache sizes
 @Cache(maxEntries = 5000, timeout = 300000) // Bounded cache
@@ -594,7 +590,7 @@ cfg.connectionSettings().setMaxConnectionIdleTime(180000); // 3 minutes
 // Increase retry tolerance
 cfg.connectionSettings().setRetriesOnNetworkError(15);          // reaches the driver (#394)
 cfg.connectionSettings().setSleepBetweenNetworkErrorRetries(500);
-cfg.clusterSettings().setServerSelectionTimeout(10000);
+cfg.driverSettings().setServerSelectionTimeout(10000);
 ```
 
 This comprehensive deployment guide covers the essential aspects of running Morphium in production, from initial configuration to ongoing monitoring and maintenance.

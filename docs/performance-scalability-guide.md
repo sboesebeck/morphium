@@ -10,8 +10,8 @@ Optimizing Morphium for different scale scenarios, from small applications to sy
 **Recommended Configuration:**
 ```java
 MorphiumConfig cfg = new MorphiumConfig();
-cfg.connectionSettings().setMaxConnectionsPerHost(10);
-cfg.connectionSettings().setMinConnectionsPerHost(2);
+cfg.connectionSettings().setMaxConnections(10);
+cfg.connectionSettings().setMinConnections(2);
 cfg.cacheSettings().setGlobalCacheValidTime(60000); // 1 minute cache
 ```
 
@@ -21,8 +21,8 @@ cfg.cacheSettings().setGlobalCacheValidTime(60000); // 1 minute cache
 **Recommended Configuration:**
 ```java
 MorphiumConfig cfg = new MorphiumConfig();
-cfg.connectionSettings().setMaxConnectionsPerHost(50);
-cfg.connectionSettings().setMinConnectionsPerHost(10);
+cfg.connectionSettings().setMaxConnections(50);
+cfg.connectionSettings().setMinConnections(10);
 cfg.connectionSettings().setMaxWaitTime(5000);
 cfg.cacheSettings().setGlobalCacheValidTime(300000); // 5 minute cache
 cfg.messagingSettings().setMessagingWindowSize(200);
@@ -35,15 +35,15 @@ cfg.messagingSettings().setMessagingMultithreadded(true);
 **Recommended Configuration:**
 ```java
 MorphiumConfig cfg = new MorphiumConfig();
-cfg.connectionSettings().setMaxConnectionsPerHost(200);
-cfg.connectionSettings().setMinConnectionsPerHost(50);
+cfg.connectionSettings().setMaxConnections(200);
+cfg.connectionSettings().setMinConnections(50);
 cfg.connectionSettings().setMaxWaitTime(3000); // Fail fast
 cfg.connectionSettings().setRetriesOnNetworkError(10);
 cfg.connectionSettings().setSleepBetweenNetworkErrorRetries(100);   // reaches the driver (#394)
 cfg.cacheSettings().setGlobalCacheValidTime(600000); // 10 minute cache
 cfg.messagingSettings().setMessagingWindowSize(500);
 cfg.messagingSettings().setMessagingMultithreadded(true);
-cfg.messagingSettings().setPollPauseTime(50); // Reduce latency
+cfg.messagingSettings().setMessagingPollPause(50); // ms, default 250
 ```
 
 ## Startup Performance
@@ -112,12 +112,12 @@ if (waitingThreads > 0) {
 ### Connection Lifecycle Tuning
 ```java
 // For high-throughput systems
-cfg.connectionSettings().setMaxConnectionIdleTime(300000); // 5 minutes
-cfg.connectionSettings().setMaxConnectionLifetime(1800000); // 30 minutes
+cfg.driverSettings().setMaxConnectionIdleTime(300000); // 5 minutes
+cfg.driverSettings().setMaxConnectionLifeTime(1800000); // 30 minutes
 
 // For low-latency systems
-cfg.connectionSettings().setMaxConnectionIdleTime(60000);  // 1 minute
-cfg.connectionSettings().setMaxConnectionLifetime(600000); // 10 minutes
+cfg.driverSettings().setMaxConnectionIdleTime(60000);  // 1 minute
+cfg.driverSettings().setMaxConnectionLifeTime(600000); // 10 minutes
 ```
 
 ## Query Performance Optimization
@@ -266,7 +266,7 @@ if (hitRatio < 0.7) {
 // Configuration for high message volume
 cfg.messagingSettings().setMessagingWindowSize(1000);     // Large batch size
 cfg.messagingSettings().setMessagingMultithreadded(true); // Parallel processing
-cfg.messagingSettings().setPollPauseTime(10);             // Aggressive polling
+cfg.messagingSettings().setMessagingPollPause(10);           // ms, default 250
 cfg.messagingSettings().setUseChangeStream(true);         // Real-time processing
 ```
 
@@ -416,8 +416,8 @@ Query<User> readQuery = morphium.createQueryFor(User.class)
 int cpuCores = Runtime.getRuntime().availableProcessors();
 int maxConnections = Math.max(50, cpuCores * 10); // 10 connections per core
 
-cfg.connectionSettings().setMaxConnectionsPerHost(maxConnections);
-cfg.connectionSettings().setMinConnectionsPerHost(maxConnections / 4);
+cfg.connectionSettings().setMaxConnections(maxConnections);
+cfg.connectionSettings().setMinConnections(maxConnections / 4);
 ```
 
 ## Performance Testing
