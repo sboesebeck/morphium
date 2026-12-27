@@ -4,7 +4,6 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import java.net.InetSocketAddress;
-import java.net.ServerSocket;
 import java.net.Socket;
 import java.util.ArrayList;
 import java.util.concurrent.atomic.AtomicInteger;
@@ -20,6 +19,7 @@ import de.caluga.morphium.Morphium;
 import de.caluga.morphium.MorphiumConfig;
 import de.caluga.morphium.changestream.ChangeStreamMonitor;
 import de.caluga.poppydb.PoppyDB;
+import de.caluga.poppydb.TestPorts;
 import de.caluga.test.mongo.suite.base.TestUtils;
 import de.caluga.test.mongo.suite.data.UncachedObject;
 
@@ -41,12 +41,6 @@ import de.caluga.test.mongo.suite.data.UncachedObject;
 public class ServerRestartResumeTest {
 
     private final Logger log = LoggerFactory.getLogger(ServerRestartResumeTest.class);
-
-    private int freePort() throws Exception {
-        try (ServerSocket socket = new ServerSocket(0)) {
-            return socket.getLocalPort();
-        }
-    }
 
     private void startServer(PoppyDB srv, int port) throws Exception {
         // bind may race the previous instance's socket teardown - retry the start itself
@@ -85,7 +79,7 @@ public class ServerRestartResumeTest {
 
     @Test
     public void monitorRecoversAfterServerRestartWithoutResumeHammering() throws Exception {
-        int port = freePort();
+        int port = TestPorts.next();
         PoppyDB srv = new PoppyDB(port, "localhost", 100, 1);
         startServer(srv, port);
 

@@ -4,7 +4,6 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import java.net.InetSocketAddress;
-import java.net.ServerSocket;
 import java.net.Socket;
 import java.util.ArrayList;
 import java.util.List;
@@ -39,12 +38,6 @@ public class RenameReplicationTest {
     }
 
     // ---- RS bootstrap helpers (pattern of UserWritePrimaryOnlyTest / InitialSyncTest) ----
-
-    private int nextPort() throws Exception {
-        try (ServerSocket socket = new ServerSocket(0)) {
-            return socket.getLocalPort();
-        }
-    }
 
     private void startServer(PoppyDB srv, int port) throws Exception {
         nodes.add(srv);
@@ -159,8 +152,8 @@ public class RenameReplicationTest {
 
     @Test
     public void renameReplicatesAndIsRefusedOnTheSecondary() throws Exception {
-        int port1 = nextPort();
-        int port2 = nextPort();
+        int port1 = TestPorts.next();
+        int port2 = TestPorts.next();
         PoppyDB primary = new PoppyDB(port1, "localhost", 20, 5);
         PoppyDB secondary = new PoppyDB(port2, "localhost", 20, 5);
         List<String> hosts = List.of("localhost:" + port1, "localhost:" + port2);

@@ -4,7 +4,6 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import java.net.InetSocketAddress;
-import java.net.ServerSocket;
 import java.net.Socket;
 import java.util.ArrayList;
 import java.util.List;
@@ -64,12 +63,6 @@ public class ReplicationWatchMarkerSecondaryTest {
         nodes.clear();
     }
 
-    private int nextPort() throws Exception {
-        try (ServerSocket socket = new ServerSocket(0)) {
-            return socket.getLocalPort();
-        }
-    }
-
     private PoppyDB startStandalonePrimary(int port) throws Exception {
         PoppyDB srv = new PoppyDB(port, "localhost", 20, 5);
         nodes.add(srv);
@@ -106,7 +99,7 @@ public class ReplicationWatchMarkerSecondaryTest {
 
     @Test
     public void watchForChangesSendsTheMarkerAndTheMemberAddress() throws Exception {
-        int port = nextPort();
+        int port = TestPorts.next();
         PoppyDB primary = startStandalonePrimary(port);
 
         local = new InMemoryDriver();

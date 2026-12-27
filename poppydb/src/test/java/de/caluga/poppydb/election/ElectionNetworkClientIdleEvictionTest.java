@@ -7,11 +7,11 @@ import ch.qos.logback.core.read.ListAppender;
 import de.caluga.morphium.driver.Doc;
 import de.caluga.morphium.driver.wire.SingleMongoConnectDriver;
 import de.caluga.poppydb.PoppyDB;
+import de.caluga.poppydb.TestPorts;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
 import org.slf4j.LoggerFactory;
 
-import java.net.ServerSocket;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
@@ -45,12 +45,6 @@ public class ElectionNetworkClientIdleEvictionTest {
                 // best effort
             }
             peer = null;
-        }
-    }
-
-    private static int freePort() throws Exception {
-        try (ServerSocket s = new ServerSocket(0)) {
-            return s.getLocalPort();
         }
     }
 
@@ -97,7 +91,7 @@ public class ElectionNetworkClientIdleEvictionTest {
     }
 
     private String startPeer(int idleTimeoutSeconds) throws Exception {
-        int port = freePort();
+        int port = TestPorts.next();
         peer = new PoppyDB(port, "localhost", 100, idleTimeoutSeconds);
         peer.start();
         return "localhost:" + port;
@@ -236,11 +230,11 @@ public class ElectionNetworkClientIdleEvictionTest {
 
     @Test
     void aRedialInsideTheDriverDoesNotWidenItsSeedBeyondThePeer() throws Exception {
-        int port = freePort();
+        int port = TestPorts.next();
         String address = "localhost:" + port;
         // a replica-set member: its hello names the other members, which enlarges the seed on every dial
         peer = new PoppyDB(port, "localhost", 100, 60);
-        peer.configureReplicaSet("rs0", List.of(address, "localhost:" + freePort(), "localhost:" + freePort()),
+        peer.configureReplicaSet("rs0", List.of(address, "localhost:" + TestPorts.next(), "localhost:" + TestPorts.next()),
                 null, true, new ElectionConfig());
         peer.start();
         ObservedClient observed = new ObservedClient(managerFor(address));

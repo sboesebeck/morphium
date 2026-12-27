@@ -5,7 +5,6 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
 import java.io.FileOutputStream;
-import java.net.ServerSocket;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -46,12 +45,6 @@ public class RestoreErrorStartupGuardTest {
         }
     }
 
-    private static int freePort() throws Exception {
-        try (ServerSocket s = new ServerSocket(0)) {
-            return s.getLocalPort();
-        }
-    }
-
     /** A dump whose documents nest deep enough to exhaust the stack while being converted. */
     private void writeDeeplyNestedDump(Path dir, int depth) throws Exception {
         StringBuilder json = new StringBuilder();
@@ -73,7 +66,7 @@ public class RestoreErrorStartupGuardTest {
         // configureServer() is the seam the CLI integration tests use: it wires everything up,
         // including the restore, and hands back a configured-but-unstarted server.
         server = PoppyDBCLI.configureServer(new String[] {
-            "--port", String.valueOf(freePort()), "--bind", "127.0.0.1", "--dump-dir", dumps.toString()
+            "--port", String.valueOf(TestPorts.next()), "--bind", "127.0.0.1", "--dump-dir", dumps.toString()
         });
 
         assertThat(server)
@@ -101,7 +94,7 @@ public class RestoreErrorStartupGuardTest {
         }
 
         server = PoppyDBCLI.configureServer(new String[] {
-            "--port", String.valueOf(freePort()), "--bind", "127.0.0.1", "--dump-dir", dumps.toString()
+            "--port", String.valueOf(TestPorts.next()), "--bind", "127.0.0.1", "--dump-dir", dumps.toString()
         });
 
         assertThat(server.isLocalDataComplete())

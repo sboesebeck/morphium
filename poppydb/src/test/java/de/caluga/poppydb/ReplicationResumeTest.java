@@ -5,7 +5,6 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import java.net.InetSocketAddress;
 import java.net.Socket;
-import java.net.ServerSocket;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
@@ -47,14 +46,6 @@ public class ReplicationResumeTest {
     private static final String DB = "resumetest";
     private static final String COLL = "objs";
     private static final int BATCH = 100;
-
-    private int nextPort() {
-        try (ServerSocket socket = new ServerSocket(0)) {
-            return socket.getLocalPort();
-        } catch (Exception e) {
-            throw new RuntimeException(e);
-        }
-    }
 
     private void startServer(PoppyDB srv, int port) throws Exception {
         srv.start();
@@ -120,8 +111,8 @@ public class ReplicationResumeTest {
     }
 
     private void runScenario(boolean shrinkBuffer) throws Exception {
-        int port1 = nextPort();
-        int port2 = nextPort();
+        int port1 = TestPorts.next();
+        int port2 = TestPorts.next();
         PoppyDB primary = new PoppyDB(port1, "localhost", 20, 5);
         PoppyDB secondary = new PoppyDB(port2, "localhost", 20, 5);
         var hosts = List.of("localhost:" + port1, "localhost:" + port2);
@@ -216,8 +207,8 @@ public class ReplicationResumeTest {
      */
     @Test
     public void resumesAfterIdleInitialSyncWithoutResync() throws Exception {
-        int port1 = nextPort();
-        int port2 = nextPort();
+        int port1 = TestPorts.next();
+        int port2 = TestPorts.next();
         PoppyDB primary = new PoppyDB(port1, "localhost", 20, 5);
         PoppyDB secondary = new PoppyDB(port2, "localhost", 20, 5);
         var hosts = List.of("localhost:" + port1, "localhost:" + port2);

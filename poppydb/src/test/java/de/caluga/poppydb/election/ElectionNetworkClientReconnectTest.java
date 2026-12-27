@@ -2,10 +2,10 @@ package de.caluga.poppydb.election;
 
 import de.caluga.morphium.driver.wire.SingleMongoConnectDriver;
 import de.caluga.poppydb.PoppyDB;
+import de.caluga.poppydb.TestPorts;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
 
-import java.net.ServerSocket;
 import java.util.List;
 
 import static org.junit.jupiter.api.Assertions.*;
@@ -37,15 +37,9 @@ public class ElectionNetworkClientReconnectTest {
         }
     }
 
-    private static int freePort() throws Exception {
-        try (ServerSocket s = new ServerSocket(0)) {
-            return s.getLocalPort();
-        }
-    }
-
     @Test
     void deadCachedConnectionIsReplacedByAFreshOne() throws Exception {
-        int peerPort = freePort();
+        int peerPort = TestPorts.next();
         String peerAddress = "localhost:" + peerPort;
 
         peer = new PoppyDB(peerPort, "localhost", 100, 60);
@@ -85,7 +79,7 @@ public class ElectionNetworkClientReconnectTest {
      */
     @Test
     void peerDriversDoNotRunTheirOwnRecoveryHeartbeat() throws Exception {
-        int peerPort = freePort();
+        int peerPort = TestPorts.next();
         String peerAddress = "localhost:" + peerPort;
 
         peer = new PoppyDB(peerPort, "localhost", 100, 60);
@@ -119,11 +113,11 @@ public class ElectionNetworkClientReconnectTest {
      */
     @Test
     void peerDriverSeedStaysPinnedToTheOnePeerItWasDialedFor() throws Exception {
-        int peerPort = freePort();
+        int peerPort = TestPorts.next();
         String peerAddress = "localhost:" + peerPort;
         // The peer must answer hello as a replica-set member - that answer is what enlarges the
         // seed. The two other members do not have to exist; only their names travel.
-        List<String> rsHosts = List.of(peerAddress, "localhost:" + freePort(), "localhost:" + freePort());
+        List<String> rsHosts = List.of(peerAddress, "localhost:" + TestPorts.next(), "localhost:" + TestPorts.next());
 
         peer = new PoppyDB(peerPort, "localhost", 100, 60);
         peer.configureReplicaSet("rs0", rsHosts, null, true, new ElectionConfig());
@@ -150,7 +144,7 @@ public class ElectionNetworkClientReconnectTest {
     void deadCachedConnectionIsEvictedEvenWhenThePeerStaysUnreachable() throws Exception {
         // Nothing listens here - the redial fails. The dead driver must still be gone, so the
         // next attempt dials again instead of reusing it.
-        String unreachable = "localhost:" + freePort();
+        String unreachable = "localhost:" + TestPorts.next();
 
         ElectionManager em = new ElectionManager("localhost:1", List.of("localhost:1", unreachable),
                 new ElectionConfig());

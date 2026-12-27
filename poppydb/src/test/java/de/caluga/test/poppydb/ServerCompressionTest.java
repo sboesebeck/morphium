@@ -3,7 +3,6 @@ package de.caluga.test.poppydb;
 import static org.junit.jupiter.api.Assertions.*;
 
 import java.net.InetSocketAddress;
-import java.net.ServerSocket;
 import java.net.Socket;
 import java.util.Arrays;
 import java.util.List;
@@ -23,6 +22,7 @@ import de.caluga.morphium.driver.Doc;
 import de.caluga.morphium.driver.wire.SingleMongoConnectDriver;
 import de.caluga.morphium.driver.wireprotocol.OpCompressed;
 import de.caluga.poppydb.PoppyDB;
+import de.caluga.poppydb.TestPorts;
 import de.caluga.test.mongo.suite.data.UncachedObject;
 
 /**
@@ -33,14 +33,6 @@ import de.caluga.test.mongo.suite.data.UncachedObject;
 @Disabled("Disabled by default - starts real PoppyDB server(s) and is flaky under parallel test runs. Run manually with -Djunit.jupiter.conditions.deactivate=org.junit.*DisabledCondition (see ci/CLAUDE-testvm.md).")
 public class ServerCompressionTest {
     private static final Logger log = LoggerFactory.getLogger(ServerCompressionTest.class);
-
-    private int nextPort() {
-        try (ServerSocket socket = new ServerSocket(0)) {
-            return socket.getLocalPort();
-        } catch (Exception e) {
-            return 19000 + (int) (Math.random() * 1000);
-        }
-    }
 
     private void startServer(PoppyDB srv, int port) throws Exception {
         srv.start();
@@ -64,7 +56,7 @@ public class ServerCompressionTest {
      */
     @Test
     public void testClientSnappyServerNoop() throws Exception {
-        int port = nextPort();
+        int port = TestPorts.next();
         var srv = new PoppyDB(port, "localhost", 20, 60);
         startServer(srv, port);
 
@@ -107,7 +99,7 @@ public class ServerCompressionTest {
      */
     @Test
     public void testClientNoopServerSnappy() throws Exception {
-        int port = nextPort();
+        int port = TestPorts.next();
         var srv = new PoppyDB(port, "localhost", 20, 60, OpCompressed.COMPRESSOR_SNAPPY);
         startServer(srv, port);
 
@@ -148,7 +140,7 @@ public class ServerCompressionTest {
      */
     @Test
     public void testBothSnappy() throws Exception {
-        int port = nextPort();
+        int port = TestPorts.next();
         var srv = new PoppyDB(port, "localhost", 20, 60, OpCompressed.COMPRESSOR_SNAPPY);
         startServer(srv, port);
 
@@ -217,7 +209,7 @@ public class ServerCompressionTest {
      */
     @Test
     public void testBothZlib() throws Exception {
-        int port = nextPort();
+        int port = TestPorts.next();
         var srv = new PoppyDB(port, "localhost", 20, 60, OpCompressed.COMPRESSOR_ZLIB);
         startServer(srv, port);
 
@@ -257,7 +249,7 @@ public class ServerCompressionTest {
      */
     @Test
     public void testClientSnappyServerZlib() throws Exception {
-        int port = nextPort();
+        int port = TestPorts.next();
         var srv = new PoppyDB(port, "localhost", 20, 60, OpCompressed.COMPRESSOR_ZLIB);
         startServer(srv, port);
 
@@ -293,7 +285,7 @@ public class ServerCompressionTest {
      */
     @Test
     public void testDriverLevelSnappy() throws Exception {
-        int port = nextPort();
+        int port = TestPorts.next();
         var srv = new PoppyDB(port, "localhost", 20, 60);
         startServer(srv, port);
 
@@ -334,7 +326,7 @@ public class ServerCompressionTest {
      */
     @Test
     public void testHelloResponseAdvertisesCompression() throws Exception {
-        int port = nextPort();
+        int port = TestPorts.next();
         var srv = new PoppyDB(port, "localhost", 20, 60, OpCompressed.COMPRESSOR_SNAPPY);
         startServer(srv, port);
 
@@ -377,7 +369,7 @@ public class ServerCompressionTest {
      */
     @Test
     public void testConcurrentSnappyConnections() throws Exception {
-        int port = nextPort();
+        int port = TestPorts.next();
         var srv = new PoppyDB(port, "localhost", 100, 60, OpCompressed.COMPRESSOR_SNAPPY);
         startServer(srv, port);
 
@@ -438,7 +430,7 @@ public class ServerCompressionTest {
      */
     @Test
     public void testLargeDocumentSnappy() throws Exception {
-        int port = nextPort();
+        int port = TestPorts.next();
         var srv = new PoppyDB(port, "localhost", 20, 60, OpCompressed.COMPRESSOR_SNAPPY);
         startServer(srv, port);
 

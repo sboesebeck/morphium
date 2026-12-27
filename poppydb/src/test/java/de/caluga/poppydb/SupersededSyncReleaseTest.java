@@ -4,7 +4,6 @@ import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Tag;
 import org.junit.jupiter.api.Test;
 
-import java.net.ServerSocket;
 
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -21,12 +20,6 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 public class SupersededSyncReleaseTest {
 
     private PoppyDB db;
-
-    private static int freePort() throws Exception {
-        try (ServerSocket s = new ServerSocket(0)) {
-            return s.getLocalPort();
-        }
-    }
 
     @AfterEach
     public void tearDown() {
@@ -45,7 +38,7 @@ public class SupersededSyncReleaseTest {
 
     @Test
     public void onlyTheCurrentManagersCompletionReleasesWhatAnEarlierOneBarred() throws Exception {
-        db = new PoppyDB(freePort(), "127.0.0.1", 10, 10);
+        db = new PoppyDB(TestPorts.next(), "127.0.0.1", 10, 10);
         ReplicationManager first = manager();
         db.installReplicationManagerForTest(first);
 
@@ -72,7 +65,7 @@ public class SupersededSyncReleaseTest {
 
     @Test
     public void aSupersededManagerCannotBarTheNodeEither() throws Exception {
-        db = new PoppyDB(freePort(), "127.0.0.1", 10, 10);
+        db = new PoppyDB(TestPorts.next(), "127.0.0.1", 10, 10);
         ReplicationManager first = manager();
         db.installReplicationManagerForTest(first);
         ReplicationManager replacement = manager();

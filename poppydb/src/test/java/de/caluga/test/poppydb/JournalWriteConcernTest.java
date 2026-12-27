@@ -6,7 +6,6 @@ import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import java.net.InetSocketAddress;
-import java.net.ServerSocket;
 import java.net.Socket;
 import java.util.Map;
 
@@ -19,6 +18,7 @@ import de.caluga.morphium.driver.MorphiumId;
 import de.caluga.morphium.driver.WriteConcern;
 import de.caluga.morphium.messaging.MsgLock;
 import de.caluga.poppydb.PoppyDB;
+import de.caluga.poppydb.TestPorts;
 
 /**
  * MOR-111: {@link MsgLock} is annotated {@code @WriteSafety(waitForJournalCommit = true, level = MAJORITY)} and PoppyDB
@@ -34,12 +34,6 @@ import de.caluga.poppydb.PoppyDB;
 public class JournalWriteConcernTest {
 
     private static final String DB = "journal_write_concern_test";
-
-    private int freePort() throws Exception {
-        try (ServerSocket socket = new ServerSocket(0)) {
-            return socket.getLocalPort();
-        }
-    }
 
     private void startServer(PoppyDB srv, int port) throws Exception {
         long deadline = System.currentTimeMillis() + 10_000;
@@ -77,7 +71,7 @@ public class JournalWriteConcernTest {
 
     @Test
     public void aLockWriteConcernCarriesNoJournalFlagOnPoppyDB() throws Exception {
-        int port = freePort();
+        int port = TestPorts.next();
         PoppyDB srv = new PoppyDB(port, "localhost", 100, 1);
         startServer(srv, port);
         try (Morphium m = connect(port)) {
@@ -98,7 +92,7 @@ public class JournalWriteConcernTest {
 
     @Test
     public void aLockCanBeStoredAndDeletedOnPoppyDB() throws Exception {
-        int port = freePort();
+        int port = TestPorts.next();
         PoppyDB srv = new PoppyDB(port, "localhost", 100, 1);
         startServer(srv, port);
         try (Morphium m = connect(port)) {

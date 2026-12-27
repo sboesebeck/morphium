@@ -8,7 +8,6 @@ import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
 
 import java.net.InetSocketAddress;
-import java.net.ServerSocket;
 import java.net.Socket;
 import java.util.List;
 import java.util.Map;
@@ -31,12 +30,6 @@ public class PoppyDBRootUserTest {
                 srv.shutdown();
             } catch (Exception ignored) {
             }
-        }
-    }
-
-    private int freePort() throws Exception {
-        try (ServerSocket socket = new ServerSocket(0)) {
-            return socket.getLocalPort();
         }
     }
 
@@ -102,7 +95,7 @@ public class PoppyDBRootUserTest {
 
     @Test
     public void newRootUserIsStoredWithTheRootRole() throws Exception {
-        int port = freePort();
+        int port = TestPorts.next();
         PoppyDB server = new PoppyDB(port, "127.0.0.1", 20, 60);
         server.setAuthRequired(true);
         server.setRootUser("root", "rootpw");
@@ -116,7 +109,7 @@ public class PoppyDBRootUserTest {
 
     @Test
     public void existingRootWithoutRolesGetsTheRootRole() throws Exception {
-        int port = freePort();
+        int port = TestPorts.next();
         PoppyDB server = new PoppyDB(port, "127.0.0.1", 20, 60);
         server.setAuthRequired(true);
         preCreateUser(server, "originalpw", List.of());
@@ -133,7 +126,7 @@ public class PoppyDBRootUserTest {
 
     @Test
     public void existingRootWithOtherRolesKeepsThem() throws Exception {
-        int port = freePort();
+        int port = TestPorts.next();
         PoppyDB server = new PoppyDB(port, "127.0.0.1", 20, 60);
         server.setAuthRequired(true);
         Map<String, String> rw = Map.of("role", "readWrite", "db", "db1");
@@ -153,7 +146,7 @@ public class PoppyDBRootUserTest {
 
     @Test
     public void existingRootWithTheRootRoleIsLeftAlone() throws Exception {
-        int port = freePort();
+        int port = TestPorts.next();
         PoppyDB server = new PoppyDB(port, "127.0.0.1", 20, 60);
         server.setAuthRequired(true);
         preCreateUser(server, "originalpw", List.of(Map.of("role", "root", "db", "admin")));

@@ -6,7 +6,6 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
 import java.io.IOException;
-import java.net.ServerSocket;
 import java.nio.file.Path;
 import java.util.concurrent.atomic.AtomicInteger;
 
@@ -60,12 +59,6 @@ public class DumpDuringResyncTest {
 
     private ResyncablePoppyDB db;
 
-    private static int freePort() throws Exception {
-        try (ServerSocket s = new ServerSocket(0)) {
-            return s.getLocalPort();
-        }
-    }
-
     @AfterEach
     public void tearDown() {
         if (db != null) {
@@ -78,7 +71,7 @@ public class DumpDuringResyncTest {
     }
 
     private ResyncablePoppyDB serverWithDumpDir(Path dir) throws Exception {
-        ResyncablePoppyDB srv = new ResyncablePoppyDB(freePort());
+        ResyncablePoppyDB srv = new ResyncablePoppyDB(TestPorts.next());
         srv.setDumpDirectory(dir.toFile());
         return srv;
     }

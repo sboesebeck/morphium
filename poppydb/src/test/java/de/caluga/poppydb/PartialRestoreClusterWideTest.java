@@ -8,7 +8,6 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 import java.io.File;
 import java.io.FileOutputStream;
 import java.net.InetSocketAddress;
-import java.net.ServerSocket;
 import java.net.Socket;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
@@ -53,12 +52,6 @@ public class PartialRestoreClusterWideTest {
             }
         }
         nodes.clear();
-    }
-
-    private int nextPort() throws Exception {
-        try (ServerSocket socket = new ServerSocket(0)) {
-            return socket.getLocalPort();
-        }
     }
 
     private void startServer(PoppyDB srv, int port) throws Exception {
@@ -137,9 +130,9 @@ public class PartialRestoreClusterWideTest {
 
     @Test
     public void identicalPartialRestoreOnEveryNodeStillElectsTheHighestPriorityNode(@TempDir File base) throws Exception {
-        int port1 = nextPort();
-        int port2 = nextPort();
-        int port3 = nextPort();
+        int port1 = TestPorts.next();
+        int port2 = TestPorts.next();
+        int port3 = TestPorts.next();
         List<String> hosts = List.of("localhost:" + port1, "localhost:" + port2, "localhost:" + port3);
         Map<String, Integer> prio = Map.of(
                 "localhost:" + port1, 100,
@@ -189,9 +182,9 @@ public class PartialRestoreClusterWideTest {
 
     @Test
     public void aNodeWithACompleteCopyWinsAndNoGuardIsLifted(@TempDir File base) throws Exception {
-        int port1 = nextPort();
-        int port2 = nextPort();
-        int port3 = nextPort();
+        int port1 = TestPorts.next();
+        int port2 = TestPorts.next();
+        int port3 = TestPorts.next();
         List<String> hosts = List.of("localhost:" + port1, "localhost:" + port2, "localhost:" + port3);
         Map<String, Integer> prio = Map.of(
                 "localhost:" + port1, 100,

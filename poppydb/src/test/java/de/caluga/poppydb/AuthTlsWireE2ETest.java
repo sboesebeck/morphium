@@ -13,7 +13,6 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
 import java.io.File;
-import java.net.ServerSocket;
 import java.nio.file.Path;
 import java.util.List;
 import java.util.Map;
@@ -48,14 +47,8 @@ public class AuthTlsWireE2ETest {
         }
     }
 
-    private static int freePort() throws Exception {
-        try (ServerSocket s = new ServerSocket(0)) {
-            return s.getLocalPort();
-        }
-    }
-
     private int startServer(boolean auth, javax.net.ssl.SSLContext serverSsl) throws Exception {
-        int port = freePort();
+        int port = TestPorts.next();
         server = new PoppyDB(port, "127.0.0.1", 100, 60);
         if (auth) {
             server.setAuthRequired(true);

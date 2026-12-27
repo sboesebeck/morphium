@@ -1,6 +1,7 @@
 package de.caluga.test.poppydb.election;
 
 import de.caluga.poppydb.PoppyDB;
+import de.caluga.poppydb.TestPorts;
 import de.caluga.poppydb.election.ElectionConfig;
 import de.caluga.poppydb.election.ElectionManager;
 import org.junit.jupiter.api.AfterEach;
@@ -10,7 +11,6 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
 import java.net.InetSocketAddress;
-import java.net.ServerSocket;
 import java.net.Socket;
 import java.util.ArrayList;
 import java.util.List;
@@ -63,12 +63,6 @@ public class PriorityOrderedElectionTest {
             }
         }
         nodes.clear();
-    }
-
-    private int nextPort() throws Exception {
-        try (ServerSocket socket = new ServerSocket(0)) {
-            return socket.getLocalPort();
-        }
     }
 
     private void startServer(PoppyDB srv, int port) throws Exception {
@@ -130,9 +124,9 @@ public class PriorityOrderedElectionTest {
 
     @Test
     void highestPrioritySurvivorWinsEveryReElection() throws Exception {
-        int port1 = nextPort();
-        int port2 = nextPort();
-        int port3 = nextPort();
+        int port1 = TestPorts.next();
+        int port2 = TestPorts.next();
+        int port3 = TestPorts.next();
         List<String> hosts = List.of("localhost:" + port1, "localhost:" + port2, "localhost:" + port3);
         Map<String, Integer> prio = Map.of(hosts.get(0), 100, hosts.get(1), 50, hosts.get(2), 40);
 

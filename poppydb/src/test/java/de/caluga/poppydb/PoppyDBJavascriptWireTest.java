@@ -17,7 +17,6 @@ import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
 
-import java.net.ServerSocket;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.TimeUnit;
@@ -46,12 +45,6 @@ public class PoppyDBJavascriptWireTest {
         }
     }
 
-    private static int freePort() throws Exception {
-        try (ServerSocket s = new ServerSocket(0)) {
-            return s.getLocalPort();
-        }
-    }
-
     private static int code(Throwable t) {
         for (Throwable c = t; c != null; c = c.getCause()) {
             if (c instanceof MorphiumDriverException e && e.getMongoCode() instanceof Number n) {
@@ -75,7 +68,7 @@ public class PoppyDBJavascriptWireTest {
 
     @Test
     void infiniteWhereTimesOutAndSameConnectionRecovers() throws Exception {
-        int port = freePort();
+        int port = TestPorts.next();
         server = new PoppyDB(port, "127.0.0.1", 100, 30);
         server.setServerSideJavascriptEnabled(true);
         server.setJavascriptTimeoutMs(300);
@@ -98,7 +91,7 @@ public class PoppyDBJavascriptWireTest {
 
     @Test
     void scriptErrorsCarryTheirCodeForAllCommands() throws Exception {
-        int port = freePort();
+        int port = TestPorts.next();
         server = new PoppyDB(port, "127.0.0.1", 100, 30);
         server.setServerSideJavascriptEnabled(true);
         server.start();
@@ -142,7 +135,7 @@ public class PoppyDBJavascriptWireTest {
     @Test
     @Timeout(value = 5, unit = TimeUnit.SECONDS, threadMode = Timeout.ThreadMode.SEPARATE_THREAD)
     void trailingSemicolonsAnswerWithinOneSecondOverWire() throws Exception {
-        int port = freePort();
+        int port = TestPorts.next();
         server = new PoppyDB(port, "127.0.0.1", 100, 30);
         server.setServerSideJavascriptEnabled(true);
         server.start();
@@ -160,7 +153,7 @@ public class PoppyDBJavascriptWireTest {
     @Test
     @Timeout(value = 20, unit = TimeUnit.SECONDS, threadMode = Timeout.ThreadMode.SEPARATE_THREAD)
     void configuredEmitBudgetStopsLoopWithCodedErrorOverWire() throws Exception {
-        int port = freePort();
+        int port = TestPorts.next();
         server = new PoppyDB(port, "127.0.0.1", 100, 30);
         server.setServerSideJavascriptEnabled(true);
         server.setJavascriptMaxEmitBytes(4L * 1024 * 1024);
@@ -183,7 +176,7 @@ public class PoppyDBJavascriptWireTest {
 
     @Test
     void javascriptIsOffByDefaultWithMongodDisabledCodes() throws Exception {
-        int port = freePort();
+        int port = TestPorts.next();
         server = new PoppyDB(port, "127.0.0.1", 100, 30);
         // no switch set: off is the default of a server
         server.start();
@@ -215,7 +208,7 @@ public class PoppyDBJavascriptWireTest {
 
     @Test
     void escapedPayloadsLeaveConnectionHealthyAndThreadsBounded() throws Exception {
-        int port = freePort();
+        int port = TestPorts.next();
         server = new PoppyDB(port, "127.0.0.1", 100, 30);
         server.setServerSideJavascriptEnabled(true);
         server.setJavascriptTimeoutMs(100);
@@ -261,7 +254,7 @@ public class PoppyDBJavascriptWireTest {
 
     @Test
     void aggregateWhereIsRefusedWithCodeOverWire() throws Exception {
-        int port = freePort();
+        int port = TestPorts.next();
         server = new PoppyDB(port, "127.0.0.1", 100, 30);
         server.setServerSideJavascriptEnabled(true);
         server.start();
@@ -285,7 +278,7 @@ public class PoppyDBJavascriptWireTest {
 
     @Test
     void maxTimeMSIsHonoredForAllScriptCommandsOverWire() throws Exception {
-        int port = freePort();
+        int port = TestPorts.next();
         server = new PoppyDB(port, "127.0.0.1", 100, 30);
         server.setServerSideJavascriptEnabled(true);
         server.start();

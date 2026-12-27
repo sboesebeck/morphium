@@ -8,7 +8,6 @@ import org.junit.jupiter.api.io.TempDir;
 
 import java.io.File;
 import java.io.IOException;
-import java.net.ServerSocket;
 import java.nio.file.Path;
 import java.util.List;
 import java.util.concurrent.CountDownLatch;
@@ -125,14 +124,8 @@ public class DumpGuardTest {
         }
     }
 
-    private static int freePort() throws Exception {
-        try (ServerSocket s = new ServerSocket(0)) {
-            return s.getLocalPort();
-        }
-    }
-
     private BlockingDumpPoppyDB serverWithDumpDir(File dumpDir) throws Exception {
-        BlockingDumpPoppyDB srv = new BlockingDumpPoppyDB(freePort());
+        BlockingDumpPoppyDB srv = new BlockingDumpPoppyDB(TestPorts.next());
         srv.setDumpDirectory(dumpDir);
         srv.getDriver().store("guarded", "docs", List.of(Doc.of("_id", 1, "v", "x")), null);
         return srv;
@@ -297,7 +290,7 @@ public class DumpGuardTest {
 
     @Test
     public void withoutADumpDirectoryNothingIsTriggered() throws Exception {
-        server = new BlockingDumpPoppyDB(freePort());
+        server = new BlockingDumpPoppyDB(TestPorts.next());
 
         assertFalse(server.triggerDumpNow(), "no dump directory - nothing to trigger");
         assertEquals(0, server.dumpCalls.get());

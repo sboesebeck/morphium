@@ -1,6 +1,5 @@
 package de.caluga.poppydb;
 
-import java.net.ServerSocket;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -26,12 +25,6 @@ public class PoolConvergenceReproTest {
 
     private PoppyDB server;
 
-    private static int freePort() throws Exception {
-        try (ServerSocket s = new ServerSocket(0)) {
-            return s.getLocalPort();
-        }
-    }
-
     @AfterEach
     void tearDown() {
         if (server != null) {
@@ -55,8 +48,8 @@ public class PoolConvergenceReproTest {
     /** same observation loop, but against an in-JVM 2-node replica set and with repeated bursts */
     @Test
     void observePoolConvergenceAgainstReplicaSet() throws Exception {
-        int p1 = freePort();
-        int p2 = freePort();
+        int p1 = TestPorts.next();
+        int p2 = TestPorts.next();
         List<String> hosts = List.of("127.0.0.1:" + p1, "127.0.0.1:" + p2);
         rsServers = new ArrayList<>();
         rsServers.add(new PoppyDB(p1, "127.0.0.1", 1000, 10));
@@ -154,7 +147,7 @@ public class PoolConvergenceReproTest {
 
     @Test
     void observePoolConvergenceAfterBorrowBurst() throws Exception {
-        int port = freePort();
+        int port = TestPorts.next();
         server = new PoppyDB(port, "127.0.0.1", 100, 60);
         server.start();
         Thread.sleep(500);

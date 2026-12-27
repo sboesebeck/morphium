@@ -5,7 +5,6 @@ import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import java.net.InetSocketAddress;
-import java.net.ServerSocket;
 import java.net.Socket;
 import java.util.ArrayList;
 import java.util.List;
@@ -60,12 +59,6 @@ public class ReplicationBulkInsertResyncE2ETest {
             }
         }
         nodes.clear();
-    }
-
-    private int nextPort() throws Exception {
-        try (ServerSocket socket = new ServerSocket(0)) {
-            return socket.getLocalPort();
-        }
     }
 
     private PoppyDB startPrimary(int port) throws Exception {
@@ -130,7 +123,7 @@ public class ReplicationBulkInsertResyncE2ETest {
 
     @Test
     public void oneInsertOf25000DocumentsDoesNotKillTheReplicationCursorOrResync() throws Exception {
-        int port = nextPort();
+        int port = TestPorts.next();
         PoppyDB primary = startPrimary(port);
         Morphium writer = writerFor(port, DB);
         try {

@@ -16,7 +16,6 @@ import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 
-import java.net.ServerSocket;
 import java.util.List;
 import java.util.Map;
 
@@ -44,11 +43,7 @@ public class ReadErrorCodeWireE2ETest {
 
     @BeforeEach
     void start() throws Exception {
-        int port;
-
-        try (ServerSocket s = new ServerSocket(0)) {
-            port = s.getLocalPort();
-        }
+        int port = TestPorts.next();
 
         server = new PoppyDB(port, "127.0.0.1", 100, 10);
         server.start();

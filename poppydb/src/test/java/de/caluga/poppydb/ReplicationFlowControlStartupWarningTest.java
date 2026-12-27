@@ -2,7 +2,6 @@ package de.caluga.poppydb;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
-import java.net.ServerSocket;
 import java.util.ArrayList;
 import java.util.List;
 
@@ -23,18 +22,12 @@ import de.caluga.poppydb.netty.ReplicationFlowControlSettings;
  */
 public class ReplicationFlowControlStartupWarningTest {
 
-    private int nextPort() throws Exception {
-        try (ServerSocket socket = new ServerSocket(0)) {
-            return socket.getLocalPort();
-        }
-    }
-
     private List<ILoggingEvent> startAndCapture(long maxWaitMs) throws Exception {
         Logger logger = (Logger) LoggerFactory.getLogger(PoppyDB.class);
         ListAppender<ILoggingEvent> appender = new ListAppender<>();
         appender.start();
         logger.addAppender(appender);
-        PoppyDB srv = new PoppyDB(nextPort(), "127.0.0.1", 5, 2);
+        PoppyDB srv = new PoppyDB(TestPorts.next(), "127.0.0.1", 5, 2);
         srv.setReplicationFlowControlSettings(new ReplicationFlowControlSettings(true, 50, 25, maxWaitMs));
         try {
             srv.start();

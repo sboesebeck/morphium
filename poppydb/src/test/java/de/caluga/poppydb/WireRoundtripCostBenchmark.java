@@ -4,7 +4,6 @@ import java.io.BufferedInputStream;
 import java.io.InputStream;
 import java.io.OutputStream;
 import java.net.InetSocketAddress;
-import java.net.ServerSocket;
 import java.net.Socket;
 import java.util.ArrayList;
 import java.util.List;
@@ -78,14 +77,8 @@ public class WireRoundtripCostBenchmark {
     private record WireConfig(String label, boolean tcpNoDelay, boolean bufferedIn,
                               boolean setSoTimeoutPerRead) {}
 
-    private static int freePort() throws Exception {
-        try (ServerSocket s = new ServerSocket(0)) {
-            return s.getLocalPort();
-        }
-    }
-
     private PoppyDB startServer() throws Exception {
-        int port = freePort();
+        int port = TestPorts.next();
         PoppyDB srv = new PoppyDB(port, "127.0.0.1", 100, 10);
         srv.start();
         long deadline = System.currentTimeMillis() + 10_000;

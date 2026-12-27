@@ -5,7 +5,6 @@ import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import java.net.InetSocketAddress;
-import java.net.ServerSocket;
 import java.net.Socket;
 import java.util.ArrayList;
 import java.util.Collections;
@@ -75,12 +74,6 @@ public class InitialSyncChangeStreamSilenceTest {
                 leader.shutdown();
             } catch (Exception ignored) {
             }
-        }
-    }
-
-    private int nextPort() throws Exception {
-        try (ServerSocket socket = new ServerSocket(0)) {
-            return socket.getLocalPort();
         }
     }
 
@@ -165,7 +158,7 @@ public class InitialSyncChangeStreamSilenceTest {
 
     @Test
     public void initialSyncEmitsNoChangeStreamEvents() throws Exception {
-        int port = nextPort();
+        int port = TestPorts.next();
         leader = new PoppyDB(port, "localhost", 20, 5);
         startServer(leader, port);
         assertTrue(leader.isPrimary(), "standalone PoppyDB must act as primary");

@@ -4,7 +4,6 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import java.net.InetSocketAddress;
-import java.net.ServerSocket;
 import java.net.Socket;
 import java.util.List;
 import java.util.Map;
@@ -20,6 +19,7 @@ import de.caluga.morphium.Morphium;
 import de.caluga.morphium.MorphiumConfig;
 import de.caluga.morphium.changestream.ChangeStreamMonitor;
 import de.caluga.poppydb.PoppyDB;
+import de.caluga.poppydb.TestPorts;
 import de.caluga.poppydb.config.UserSpec;
 import de.caluga.poppydb.config.UsersFileSpec;
 import de.caluga.test.mongo.suite.base.TestUtils;
@@ -32,12 +32,6 @@ import de.caluga.test.mongo.suite.data.UncachedObject;
  */
 @Tag("server")
 public class ChangeStreamRestartAuthTest {
-
-    private int freePort() throws Exception {
-        try (ServerSocket socket = new ServerSocket(0)) {
-            return socket.getLocalPort();
-        }
-    }
 
     private void startServer(PoppyDB srv, int port) throws Exception {
         long deadline = System.currentTimeMillis() + 10_000;
@@ -86,7 +80,7 @@ public class ChangeStreamRestartAuthTest {
 
     @Test
     public void changeStreamRecoversAfterRestartWithAuth() throws Exception {
-        int port = freePort();
+        int port = TestPorts.next();
         PoppyDB srv = newServer(port);
         startServer(srv, port);
 

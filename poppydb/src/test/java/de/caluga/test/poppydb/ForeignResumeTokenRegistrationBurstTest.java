@@ -4,7 +4,6 @@ import static org.assertj.core.api.Assertions.assertThat;
 
 import java.lang.reflect.Field;
 import java.net.InetSocketAddress;
-import java.net.ServerSocket;
 import java.net.Socket;
 import java.util.Locale;
 import java.util.Map;
@@ -21,6 +20,7 @@ import de.caluga.morphium.driver.Doc;
 import de.caluga.morphium.driver.wire.MongoConnection;
 import de.caluga.morphium.driver.commands.GenericCommand;
 import de.caluga.poppydb.PoppyDB;
+import de.caluga.poppydb.TestPorts;
 
 /**
  * #383, the real thing end to end: a client whose resume token is from a foreign sequence space
@@ -62,7 +62,7 @@ public class ForeignResumeTokenRegistrationBurstTest {
     @Test
     @Timeout(60)
     public void foreignResumeTokenDoesNotCauseARegistrationBurst() throws Exception {
-        int port = freePort();
+        int port = TestPorts.next();
         srv = new PoppyDB(port, "localhost", 100, 1);
         startServer(srv, port);
 
@@ -104,12 +104,6 @@ public class ForeignResumeTokenRegistrationBurstTest {
             return (Map<String, Object>) con.readSingleAnswer(id).get("changeStreams");
         } finally {
             morphium.getDriver().releaseConnection(con);
-        }
-    }
-
-    private static int freePort() throws Exception {
-        try (ServerSocket socket = new ServerSocket(0)) {
-            return socket.getLocalPort();
         }
     }
 

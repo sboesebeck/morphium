@@ -4,7 +4,6 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assumptions.assumeTrue;
 
 import java.net.InetSocketAddress;
-import java.net.ServerSocket;
 import java.net.Socket;
 import java.util.ArrayList;
 import java.util.List;
@@ -64,10 +63,7 @@ public class MessagingOneWayThroughputBenchmark {
 
     @Test
     public void oneWayThroughputPoppyDB() throws Exception {
-        int port;
-        try (ServerSocket s = new ServerSocket(0)) {
-            port = s.getLocalPort();
-        }
+        int port = TestPorts.next();
         server = new PoppyDB(port, "localhost", 100, 10);
         server.start();
         long deadline = System.currentTimeMillis() + 10_000;

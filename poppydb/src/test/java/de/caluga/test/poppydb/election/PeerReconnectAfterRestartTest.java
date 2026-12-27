@@ -1,6 +1,7 @@
 package de.caluga.test.poppydb.election;
 
 import de.caluga.poppydb.PoppyDB;
+import de.caluga.poppydb.TestPorts;
 import de.caluga.poppydb.election.ElectionConfig;
 import de.caluga.poppydb.election.ElectionManager;
 import de.caluga.poppydb.election.ElectionState;
@@ -9,7 +10,6 @@ import org.junit.jupiter.api.Test;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
-import java.net.ServerSocket;
 import java.util.ArrayList;
 import java.util.List;
 
@@ -42,15 +42,6 @@ public class PeerReconnectAfterRestartTest {
             }
         }
         servers.clear();
-    }
-
-    /**
-     * Ports the OS just handed out - fixed ports collide when surefire runs forks in parallel.
-     */
-    private static int freePort() throws Exception {
-        try (ServerSocket s = new ServerSocket(0)) {
-            return s.getLocalPort();
-        }
     }
 
     private ElectionConfig configFor(int priority) {
@@ -98,9 +89,9 @@ public class PeerReconnectAfterRestartTest {
 
     @Test
     void restartedFollowerIsHeartbeatedAgain() throws Exception {
-        int firstPort = freePort();
-        int middlePort = freePort();
-        int restartPort = freePort();
+        int firstPort = TestPorts.next();
+        int middlePort = TestPorts.next();
+        int restartPort = TestPorts.next();
         List<String> hosts = List.of("localhost:" + firstPort, "localhost:" + middlePort,
                 "localhost:" + restartPort);
 

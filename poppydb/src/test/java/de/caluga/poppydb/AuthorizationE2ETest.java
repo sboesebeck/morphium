@@ -23,7 +23,6 @@ import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
 
 import java.net.InetSocketAddress;
-import java.net.ServerSocket;
 import java.net.Socket;
 import java.util.ArrayList;
 import java.util.Arrays;
@@ -59,12 +58,6 @@ public class AuthorizationE2ETest {
             }
         }
         servers.clear();
-    }
-
-    private static int freePort() throws Exception {
-        try (ServerSocket s = new ServerSocket(0)) {
-            return s.getLocalPort();
-        }
     }
 
     private PoppyDB newServer(int port, boolean auth, boolean authorization) {
@@ -172,7 +165,7 @@ public class AuthorizationE2ETest {
 
     @Test
     public void readWriteClientCoversTheDataSurface() throws Exception {
-        int port = freePort();
+        int port = TestPorts.next();
         PoppyDB srv = newServer(port, true, true);
         createUserDirect(srv, "admin", "app", "apppw",
                 List.of(Map.of("role", "readWrite", "db", "appdb")));
@@ -250,7 +243,7 @@ public class AuthorizationE2ETest {
 
     @Test
     public void allThreeMessagingImplementationsAnswerWithReadWrite() throws Exception {
-        int port = freePort();
+        int port = TestPorts.next();
         PoppyDB srv = newServer(port, true, true);
         createUserDirect(srv, "admin", "app", "apppw",
                 List.of(Map.of("role", "readWrite", "db", "appdb")));
@@ -305,7 +298,7 @@ public class AuthorizationE2ETest {
 
     @Test
     public void customRoleForMessagingQueueSendsReceivesAndAnswers() throws Exception {
-        int port = freePort();
+        int port = TestPorts.next();
         PoppyDB srv = newServer(port, true, true);
         String queue = "customroleq";
         String base = "mmsg_" + queue;
@@ -360,7 +353,7 @@ public class AuthorizationE2ETest {
 
     @Test
     public void sameClientIsDeniedOutsideItsDatabaseAndForAdminCommands() throws Exception {
-        int port = freePort();
+        int port = TestPorts.next();
         PoppyDB srv = newServer(port, true, true);
         createUserDirect(srv, "admin", "app", "apppw",
                 List.of(Map.of("role", "readWrite", "db", "appdb")));
@@ -381,9 +374,9 @@ public class AuthorizationE2ETest {
 
     @Test
     public void replicaSetFailoverKeepsRoles() throws Exception {
-        int p1 = freePort();
-        int p2 = freePort();
-        int p3 = freePort();
+        int p1 = TestPorts.next();
+        int p2 = TestPorts.next();
+        int p3 = TestPorts.next();
         PoppyDB n1 = newServer(p1, true, true);
         PoppyDB n2 = newServer(p2, true, true);
         PoppyDB n3 = newServer(p3, true, true);
@@ -433,7 +426,7 @@ public class AuthorizationE2ETest {
 
     @Test
     public void storedEmptyRootRolesStillWork() throws Exception {
-        int port = freePort();
+        int port = TestPorts.next();
         PoppyDB srv = newServer(port, true, true);
         createUserDirect(srv, "admin", "root", "rootpw", List.of());
         srv.setRootUser("root", "rootpw");
@@ -453,7 +446,7 @@ public class AuthorizationE2ETest {
 
     @Test
     public void authorizationFalseRestoresSixBehaviourWithWarning() throws Exception {
-        int port = freePort();
+        int port = TestPorts.next();
         PoppyDB srv = newServer(port, true, false);
         createUserDirect(srv, "admin", "app", "apppw", List.of());
         start(srv, port);
@@ -508,8 +501,8 @@ public class AuthorizationE2ETest {
 
     @Test
     public void measureFindAndInsertCost() throws Exception {
-        int authPort = freePort();
-        int noAuthzPort = freePort();
+        int authPort = TestPorts.next();
+        int noAuthzPort = TestPorts.next();
         PoppyDB authSrv = newServer(authPort, true, true);
         PoppyDB noAuthzSrv = newServer(noAuthzPort, true, false);
         List<Object> rw = List.of(Map.of("role", "readWrite", "db", "costdb"));
@@ -561,7 +554,7 @@ public class AuthorizationE2ETest {
 
     @Test
     public void measureFindAndInsertCostWithFiveNestedCustomRoles() throws Exception {
-        int port = freePort();
+        int port = TestPorts.next();
         PoppyDB srv = newServer(port, true, true);
         List<Object> costPrivilege = List.of(Doc.of("resource",
                 Doc.of("db", "costdb", "collection", "cost"), "actions", List.of("find", "insert")));

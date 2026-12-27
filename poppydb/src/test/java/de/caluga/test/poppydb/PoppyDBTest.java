@@ -9,7 +9,6 @@ import java.util.Map;
 import java.util.List;
 import java.net.InetSocketAddress;
 import java.net.Socket;
-import java.net.ServerSocket;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
@@ -33,27 +32,17 @@ import de.caluga.morphium.driver.wire.SingleMongoConnectDriver;
 import de.caluga.morphium.messaging.MessageListener;
 import de.caluga.morphium.messaging.Msg;
 import de.caluga.poppydb.PoppyDB;
+import de.caluga.poppydb.TestPorts;
 import de.caluga.test.mongo.suite.data.UncachedObject;
 
 @Tag("server")
 @Disabled("Disabled by default - starts real PoppyDB server(s) and is flaky under parallel test runs. Run manually with -Djunit.jupiter.conditions.deactivate=org.junit.*DisabledCondition (see ci/CLAUDE-testvm.md).")
 public class PoppyDBTest {
     private Logger log = LoggerFactory.getLogger(PoppyDBTest.class);
-    private static final AtomicInteger PORT = new AtomicInteger(18000);
-
-    private int nextPort() {
-        // try to find a free port to avoid BindException when previous server still running
-        try (ServerSocket socket = new ServerSocket(0)) {
-            return socket.getLocalPort();
-        } catch (Exception e) {
-            return PORT.incrementAndGet();
-        }
-    }
-
 
     @Test
     public void messagingPerformanceTest()throws Exception {
-        int port = nextPort();
+        int port = TestPorts.next();
         var srv = new PoppyDB(port, "localhost", 220, 20);
         startServer(srv, port);
         MorphiumConfig cfg = new MorphiumConfig();
@@ -112,7 +101,7 @@ public class PoppyDBTest {
 
     @Test
     public void singleConnectToServerTest()throws Exception {
-        int port = nextPort();
+        int port = TestPorts.next();
         var srv = new PoppyDB(port, "localhost", 20, 1);
         startServer(srv, port);
         SingleMongoConnectDriver drv = new SingleMongoConnectDriver();
@@ -137,7 +126,7 @@ public class PoppyDBTest {
 
     @Test
     public void testConnectionPool() throws Exception {
-        int port = nextPort();
+        int port = TestPorts.next();
         var srv = new PoppyDB(port, "localhost", 10, 1);
         startServer(srv, port);
         MorphiumConfig cfg = new MorphiumConfig();
@@ -191,7 +180,7 @@ public class PoppyDBTest {
 
     @Test
     public void testServerMessaging() throws Exception {
-        int port = nextPort();
+        int port = TestPorts.next();
         var srv = new PoppyDB(port, "localhost", 100, 1);
         startServer(srv, port);
         MorphiumConfig cfg = new MorphiumConfig();
@@ -231,7 +220,7 @@ public class PoppyDBTest {
 
     @Test
     public void testServerMessagingMoreThanOne() throws Exception {
-        int port = nextPort();
+        int port = TestPorts.next();
         var srv = new PoppyDB(port, "localhost", 100, 1);
         startServer(srv, port);
         MorphiumConfig cfg = new MorphiumConfig();
@@ -281,7 +270,7 @@ public class PoppyDBTest {
 
     @Test
     public void testServer() throws Exception {
-        int port = nextPort();
+        int port = TestPorts.next();
         var srv = new PoppyDB(port, "localhost", 100, 1);
         startServer(srv, port);
         MorphiumConfig cfg = new MorphiumConfig();
@@ -324,7 +313,7 @@ public class PoppyDBTest {
 
     @Test
     public void multithreaddedMessagingTest() throws Exception {
-        int port = nextPort();
+        int port = TestPorts.next();
         var srv = new PoppyDB(port, "localhost", 100, 60);  // 60 second idle timeout
         startServer(srv, port);
         MorphiumConfig cfg = new MorphiumConfig();
@@ -409,7 +398,7 @@ public class PoppyDBTest {
 
     @Test
     public void multithreaddedMessaging() throws Exception {
-        int port = nextPort();
+        int port = TestPorts.next();
         var srv = new PoppyDB(port, "localhost", 100, 60);  // 60 second idle timeout
         startServer(srv, port);
         MorphiumConfig cfg = new MorphiumConfig();
@@ -555,8 +544,8 @@ public class PoppyDBTest {
 
     @Test
     public void priorityBasedPrimarySelection() throws Exception {
-        int port1 = nextPort();
-        int port2 = nextPort();
+        int port1 = TestPorts.next();
+        int port2 = TestPorts.next();
         PoppyDB s1 = new PoppyDB(port1, "localhost", 10, 1);
         PoppyDB s2 = new PoppyDB(port2, "localhost", 10, 1);
         var hosts = List.of("localhost:" + port1, "localhost:" + port2);
@@ -594,8 +583,8 @@ public class PoppyDBTest {
 
     @Test
     public void testReplicaSetDataReplication() throws Exception {
-        int port1 = nextPort();
-        int port2 = nextPort();
+        int port1 = TestPorts.next();
+        int port2 = TestPorts.next();
 
         // Start primary server
         PoppyDB primary = new PoppyDB(port1, "localhost", 10, 1);
@@ -662,8 +651,8 @@ public class PoppyDBTest {
 
     @Test
     public void testReplicaSetOngoingReplication() throws Exception {
-        int port1 = nextPort();
-        int port2 = nextPort();
+        int port1 = TestPorts.next();
+        int port2 = TestPorts.next();
 
         // Start both servers
         PoppyDB primary = new PoppyDB(port1, "localhost", 10, 1);
@@ -718,9 +707,9 @@ public class PoppyDBTest {
 
     @Test
     public void testLateJoiningNodeInitialSync() throws Exception {
-        int port1 = nextPort();
-        int port2 = nextPort();
-        int port3 = nextPort();
+        int port1 = TestPorts.next();
+        int port2 = TestPorts.next();
+        int port3 = TestPorts.next();
         PoppyDB primary = new PoppyDB(port1, "localhost", 10, 1);
         PoppyDB secondary = new PoppyDB(port2, "localhost", 10, 1);
         PoppyDB lateJoiner = new PoppyDB(port3, "localhost", 10, 1);

@@ -7,7 +7,6 @@ import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import java.net.InetSocketAddress;
-import java.net.ServerSocket;
 import java.net.Socket;
 import java.util.ArrayList;
 import java.util.List;
@@ -81,12 +80,6 @@ public class ReplicationStartRetryTest {
     }
 
     // ---- RS bootstrap helpers (pattern of UserFailoverTest / StepdownReplicationTest) ----
-
-    private int nextPort() throws Exception {
-        try (ServerSocket socket = new ServerSocket(0)) {
-            return socket.getLocalPort();
-        }
-    }
 
     private void startServer(PoppyDB srv, int port) throws Exception {
         nodes.add(srv);
@@ -176,8 +169,8 @@ public class ReplicationStartRetryTest {
      */
     @Test
     public void scheduledRetryIsSafeNoOpWhenNoLeaderIsKnown() throws Exception {
-        int followerPort = nextPort();
-        int fakeLeaderPort = nextPort(); // never bound - address is never dialed, guard bails first
+        int followerPort = TestPorts.next();
+        int fakeLeaderPort = TestPorts.next(); // never bound - address is never dialed, guard bails first
         String fakeLeaderAddress = "localhost:" + fakeLeaderPort;
         String followerAddress = "localhost:" + followerPort;
         List<String> hosts = List.of(fakeLeaderAddress, followerAddress);
@@ -209,8 +202,8 @@ public class ReplicationStartRetryTest {
      */
     @Test
     public void followerRetriesFailedReplicationStartAndEventuallyReplicates() throws Exception {
-        int leaderPort = nextPort();
-        int followerPort = nextPort();
+        int leaderPort = TestPorts.next();
+        int followerPort = TestPorts.next();
         String leaderAddress = "localhost:" + leaderPort;
         String followerAddress = "localhost:" + followerPort;
         List<String> hosts = List.of(leaderAddress, followerAddress);
@@ -297,8 +290,8 @@ public class ReplicationStartRetryTest {
      */
     @Test
     public void probeTearsDownNeverLiveReplicationManagerAndSchedulesRetry() throws Exception {
-        int leaderPort = nextPort();
-        int followerPort = nextPort();
+        int leaderPort = TestPorts.next();
+        int followerPort = TestPorts.next();
         PoppyDB follower = startLeaderAndConnectedFollower("rsProbeDead", leaderPort, followerPort);
         String leaderAddress = "localhost:" + leaderPort;
 
@@ -352,8 +345,8 @@ public class ReplicationStartRetryTest {
      */
     @Test
     public void probeNoOpsWhenWatchIsLive() throws Exception {
-        int leaderPort = nextPort();
-        int followerPort = nextPort();
+        int leaderPort = TestPorts.next();
+        int followerPort = TestPorts.next();
         PoppyDB follower = startLeaderAndConnectedFollower("rsProbeLive", leaderPort, followerPort);
         String leaderAddress = "localhost:" + leaderPort;
 
@@ -375,8 +368,8 @@ public class ReplicationStartRetryTest {
      */
     @Test
     public void probeNoOpsDuringTransientWatchGap() throws Exception {
-        int leaderPort = nextPort();
-        int followerPort = nextPort();
+        int leaderPort = TestPorts.next();
+        int followerPort = TestPorts.next();
         PoppyDB follower = startLeaderAndConnectedFollower("rsProbeGap", leaderPort, followerPort);
         String leaderAddress = "localhost:" + leaderPort;
 
@@ -398,8 +391,8 @@ public class ReplicationStartRetryTest {
      */
     @Test
     public void probeNoOpsWhenReplicationManagerWasReplaced() throws Exception {
-        int leaderPort = nextPort();
-        int followerPort = nextPort();
+        int leaderPort = TestPorts.next();
+        int followerPort = TestPorts.next();
         PoppyDB follower = startLeaderAndConnectedFollower("rsProbeReplaced", leaderPort, followerPort);
         String leaderAddress = "localhost:" + leaderPort;
 

@@ -4,10 +4,10 @@ import de.caluga.morphium.driver.Doc;
 import de.caluga.morphium.driver.wire.SingleMongoConnection;
 import de.caluga.morphium.driver.wire.SingleMongoConnectDriver;
 import de.caluga.poppydb.PoppyDB;
+import de.caluga.poppydb.TestPorts;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
 
-import java.net.ServerSocket;
 import java.util.List;
 import java.util.Map;
 
@@ -45,15 +45,9 @@ public class ElectionNetworkClientStaleSocketTest {
         }
     }
 
-    private static int freePort() throws Exception {
-        try (ServerSocket s = new ServerSocket(0)) {
-            return s.getLocalPort();
-        }
-    }
-
     /** Peer with a 1s idle timeout; a warmed connection, left alone for 2.5s, is closed by the peer. */
     private String idleClosedPeerConnection() throws Exception {
-        int peerPort = freePort();
+        int peerPort = TestPorts.next();
         String peerAddress = "localhost:" + peerPort;
         peer = new PoppyDB(peerPort, "localhost", 100, 1);
         peer.start();
@@ -84,7 +78,7 @@ public class ElectionNetworkClientStaleSocketTest {
      */
     @Test
     void eofOnTheReplyReadClosesTheConnection() throws Exception {
-        int peerPort = freePort();
+        int peerPort = TestPorts.next();
         peer = new PoppyDB(peerPort, "localhost", 100, 1);
         peer.start();
 

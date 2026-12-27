@@ -5,7 +5,6 @@ import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
 
 import java.net.InetSocketAddress;
-import java.net.ServerSocket;
 import java.net.Socket;
 import java.util.ArrayList;
 import java.util.HashMap;
@@ -24,6 +23,7 @@ import de.caluga.morphium.driver.Doc;
 import de.caluga.morphium.driver.wireprotocol.OpMsg;
 import de.caluga.morphium.driver.wireprotocol.WireProtocolMessage;
 import de.caluga.poppydb.PoppyDB;
+import de.caluga.poppydb.TestPorts;
 import de.caluga.test.mongo.suite.base.TestUtils;
 
 /**
@@ -41,14 +41,6 @@ import de.caluga.test.mongo.suite.base.TestUtils;
 public class CommandSemanticsTest {
     private static final Logger log = LoggerFactory.getLogger(CommandSemanticsTest.class);
     private static final AtomicInteger MSG_ID = new AtomicInteger(1);
-
-    private int freePort() {
-        try (ServerSocket socket = new ServerSocket(0)) {
-            return socket.getLocalPort();
-        } catch (Exception e) {
-            throw new RuntimeException(e);
-        }
-    }
 
     /** Send one OP_MSG command over a raw socket and return the reply's first document. */
     private Map<String, Object> command(Socket sock, Map<String, Object> cmd) throws Exception {
@@ -107,7 +99,7 @@ public class CommandSemanticsTest {
     // Scenario 1: a secondary must reject a fast-path (direct-dispatch) insert.
     @Test
     public void secondaryRejectsDirectInsert() throws Exception {
-        List<PoppyDB> servers = startReplicaSet(freePort(), freePort(), freePort());
+        List<PoppyDB> servers = startReplicaSet(TestPorts.next(), TestPorts.next(), TestPorts.next());
         try {
             PoppyDB secondary = servers.stream().filter(s -> !s.isPrimary()).findFirst()
                     .orElseThrow(() -> new AssertionError("no secondary found"));
@@ -141,7 +133,7 @@ public class CommandSemanticsTest {
     // (PoppyDB wiring, not just the handler) and actually write the dump files.
     @Test
     public void dumpNowWritesDumpFilesOnDemand() throws Exception {
-        int port = freePort();
+        int port = TestPorts.next();
         PoppyDB srv = new PoppyDB(port, "127.0.0.1", 1000, 10);
         java.io.File dumpDir = java.nio.file.Files.createTempDirectory("poppy-dumpnow").toFile();
         srv.setDumpDirectory(dumpDir);
@@ -207,7 +199,7 @@ public class CommandSemanticsTest {
     // and surface a writeConcernError instead of an immediate OK.
     @Test
     public void writeConcernHonoredOnDirectInsert() throws Exception {
-        List<PoppyDB> servers = startReplicaSet(freePort(), freePort(), freePort());
+        List<PoppyDB> servers = startReplicaSet(TestPorts.next(), TestPorts.next(), TestPorts.next());
         try {
             PoppyDB primary = servers.stream().filter(PoppyDB::isPrimary).findFirst()
                     .orElseThrow(() -> new AssertionError("no primary found"));
@@ -244,7 +236,7 @@ public class CommandSemanticsTest {
     // would be flaky/fail because the secondary would not reliably have the document yet.
     @Test
     public void writeConcernW2WaitsForSecondaryAckOnHealthyTwoNodeSet() throws Exception {
-        List<PoppyDB> servers = startReplicaSet(freePort(), freePort());
+        List<PoppyDB> servers = startReplicaSet(TestPorts.next(), TestPorts.next());
         try {
             PoppyDB primary = servers.stream().filter(PoppyDB::isPrimary).findFirst()
                     .orElseThrow(() -> new AssertionError("no primary found"));
@@ -285,7 +277,7 @@ public class CommandSemanticsTest {
     // rolled back on abort.
     @Test
     public void fastPathInsertParticipatesInTransaction() throws Exception {
-        int port = freePort();
+        int port = TestPorts.next();
         PoppyDB srv = new PoppyDB(port, "127.0.0.1", 1000, 10); // standalone primary
         srv.start();
         TestUtils.waitForConditionToBecomeTrue(10000, "server not up", srv::isRunning);
@@ -328,9 +320,9 @@ public class CommandSemanticsTest {
     // not keep serving the stale (null) reference it captured when the pipeline was built.
     @Test
     public void writeConcernHonoredAfterLeadershipChangeOnPreExistingConnection() throws Exception {
-        int p0 = freePort();
-        int p1 = freePort();
-        int p2 = freePort();
+        int p0 = TestPorts.next();
+        int p1 = TestPorts.next();
+        int p2 = TestPorts.next();
         List<String> hostList = List.of("127.0.0.1:" + p0, "127.0.0.1:" + p1, "127.0.0.1:" + p2);
 
         // Use a generous idle timeout: this test deliberately holds connections open across a
@@ -426,7 +418,7 @@ public class CommandSemanticsTest {
     public void plainInsertNotSwallowedByAnotherConnectionsTransaction() throws Exception {
         String prevWorkers = System.getProperty("morphiumserver.workerThreads");
         System.setProperty("morphiumserver.workerThreads", "1");
-        int port = freePort();
+        int port = TestPorts.next();
         PoppyDB srv = new PoppyDB(port, "127.0.0.1", 1000, 10); // standalone primary
         try {
             srv.start();
@@ -493,7 +485,7 @@ public class CommandSemanticsTest {
     // of command error (ok:0 + errmsg + code) over the wire instead of a fake-empty result.
     @Test
     public void aggregateUnrecognizedStage_isCommandErrorNotEmptyResult() throws Exception {
-        int port = freePort();
+        int port = TestPorts.next();
         PoppyDB srv = new PoppyDB(port, "127.0.0.1", 1000, 10); // standalone primary
         try {
             srv.start();
@@ -529,7 +521,7 @@ public class CommandSemanticsTest {
     // writes (see scenario 1 above).
     @Test
     public void secondaryRejectsPrimaryReadPreferenceRead_withNotPrimaryNoSecondaryOk() throws Exception {
-        List<PoppyDB> servers = startReplicaSet(freePort(), freePort(), freePort());
+        List<PoppyDB> servers = startReplicaSet(TestPorts.next(), TestPorts.next(), TestPorts.next());
         try {
             PoppyDB secondary = servers.stream().filter(s -> !s.isPrimary()).findFirst()
                     .orElseThrow(() -> new AssertionError("no secondary found"));
@@ -589,7 +581,7 @@ public class CommandSemanticsTest {
     // explain's read-classification and wire round trip on a secondary - stays fast and focused.
     @Test
     public void secondaryServesPlainExplainAsARead() throws Exception {
-        List<PoppyDB> servers = startReplicaSet(freePort(), freePort(), freePort());
+        List<PoppyDB> servers = startReplicaSet(TestPorts.next(), TestPorts.next(), TestPorts.next());
         try {
             PoppyDB primary = servers.stream().filter(PoppyDB::isPrimary).findFirst()
                     .orElseThrow(() -> new AssertionError("no primary found"));
@@ -662,7 +654,7 @@ public class CommandSemanticsTest {
 
     @Test
     public void aggregateUnknownGroupOperator_isCommandErrorNotEmptyResult() throws Exception {
-        int port = freePort();
+        int port = TestPorts.next();
         PoppyDB srv = new PoppyDB(port, "127.0.0.1", 1000, 10); // standalone primary
         try {
             srv.start();

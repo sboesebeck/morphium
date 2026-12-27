@@ -3,7 +3,6 @@ package de.caluga.poppydb;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import java.net.InetSocketAddress;
-import java.net.ServerSocket;
 import java.net.Socket;
 import java.util.List;
 import java.util.concurrent.TimeUnit;
@@ -66,12 +65,6 @@ public class InitialSyncElectionSeedTest {
         }
     }
 
-    private int nextPort() throws Exception {
-        try (ServerSocket socket = new ServerSocket(0)) {
-            return socket.getLocalPort();
-        }
-    }
-
     private void startServer(PoppyDB srv, int port) throws Exception {
         srv.start();
         long deadline = System.currentTimeMillis() + 10_000;
@@ -90,7 +83,7 @@ public class InitialSyncElectionSeedTest {
 
     @Test
     public void freshlySyncedNodeReportsNonZeroIndexWithoutAnyLiveEvent() throws Exception {
-        int port = nextPort();
+        int port = TestPorts.next();
         leader = new PoppyDB(port, "localhost", 20, 5);
         startServer(leader, port);
         assertTrue(leader.isPrimary(), "standalone PoppyDB must act as primary");

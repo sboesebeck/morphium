@@ -13,7 +13,6 @@ import org.slf4j.LoggerFactory;
 
 import java.io.File;
 import java.io.FileOutputStream;
-import java.net.ServerSocket;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Path;
 import java.util.ArrayList;
@@ -50,12 +49,6 @@ public class RestorePartialFailureTest {
         }
     }
 
-    private static int freePort() throws Exception {
-        try (ServerSocket s = new ServerSocket(0)) {
-            return s.getLocalPort();
-        }
-    }
-
     private static void createDump(File dir, String dbName) throws Exception {
         InMemoryDriver src = new InMemoryDriver();
         Map<String, List<Map<String, Object>>> db = new HashMap<>();
@@ -79,7 +72,7 @@ public class RestorePartialFailureTest {
         createDump(dir, "db_omega");
         createGarbageDump(dir, "db_broken");
 
-        server = new PoppyDB(freePort(), "127.0.0.1", 20, 60);
+        server = new PoppyDB(TestPorts.next(), "127.0.0.1", 20, 60);
         server.setDumpDirectory(dir);
 
         InMemoryDriver.DirectoryRestoreResult result = server.restoreFromDump();
@@ -107,7 +100,7 @@ public class RestorePartialFailureTest {
         createDump(dir, "db_alpha");
         createDump(dir, "db_omega");
 
-        server = new PoppyDB(freePort(), "127.0.0.1", 20, 60);
+        server = new PoppyDB(TestPorts.next(), "127.0.0.1", 20, 60);
         server.setDumpDirectory(dir);
 
         InMemoryDriver.DirectoryRestoreResult result = server.restoreFromDump();
@@ -131,7 +124,7 @@ public class RestorePartialFailureTest {
         // same seam as PoppyDBCLIConfigIntegrationTest: configureServer is the real CLI wiring
         // path (including restore-on-startup), minus main()'s keep-alive loop / System.exit.
         server = PoppyDBCLI.configureServer(new String[] {
-            "-p", String.valueOf(freePort()),
+            "-p", String.valueOf(TestPorts.next()),
             "-b", "127.0.0.1",
             "--dump-dir", dir.getAbsolutePath()
         });
@@ -162,7 +155,7 @@ public class RestorePartialFailureTest {
         ((Logger) LoggerFactory.getLogger(PoppyDBCLI.class)).addAppender(cliLogWatcher);
 
         server = PoppyDBCLI.configureServer(new String[] {
-            "-p", String.valueOf(freePort()),
+            "-p", String.valueOf(TestPorts.next()),
             "-b", "127.0.0.1",
             "--dump-dir", dir.getAbsolutePath()
         });
