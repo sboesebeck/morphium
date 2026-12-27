@@ -273,10 +273,24 @@ public abstract class DriverBase implements MorphiumDriver {
         return this;
     }
 
+    /**
+     * @return always {@code STANDARD}
+     * @deprecated since 7.0. A driver always writes a UUID as binary subtype 4 and reads subtype 3 as Java legacy, there
+     *             is no other representation to choose. It stays for code that calls it. No replacement.
+     */
+    @Deprecated(since = "7.0", forRemoval = false)
     public String getUuidRepresentation() {
         return UUIDRepresentation.STANDARD.name();
     }
 
+    /**
+     * Has no effect.
+     *
+     * @param uuidRepresentation ignored
+     * @deprecated since 7.0. A driver always writes a UUID as binary subtype 4 and reads subtype 3 as Java legacy, there
+     *             is no other representation to choose. It stays for code that calls it. No replacement.
+     */
+    @Deprecated(since = "7.0", forRemoval = false)
     public void setUuidRepresentation(String uuidRepresentation) {
     }
 

@@ -443,12 +443,16 @@ Three things differ from a plain "put the settings object in between":
 - **`heartbeatFrequency` exists three times.** `setHeartbeatFrequency(int)` on the config set the one of `driverSettings()`; `connectionSettings()` and `clusterSettings()`
   have a field of the same name. Take `driverSettings()` to keep the behaviour.
 
-**Stays deprecated:** `MorphiumConfig.setDefaultReadPreferenceType(String)` is the one deprecated delegate that is still there. It is not a pure delegation: it throws a
+**Stays deprecated:** `MorphiumConfig.setDefaultReadPreferenceType(String)` is the one deprecated delegate that is still there, now with `forRemoval = false`. It is not a pure delegation: it throws a
 `RuntimeException` for an unknown type name, `driverSettings().setDefaultReadPreferenceType(String)` logs the name and keeps the previous read preference. Move to the settings
 method where a wrong name cannot occur (a constant), and keep in mind that the check is gone where the name comes from outside.
 
+**Stays deprecated too:** `setUuidRepresentation` on `MorphiumConfig` and on `driverSettings()`, `driverSettings().getUuidRepresentation()` and the same pair on the drivers
+(`DriverBase`), all `@Deprecated(since = "7.0", forRemoval = false)`. The setting has no effect and never had one: a `UUID` is written as binary subtype 4, subtype 3 is read
+as Java legacy. They stay so that existing configurations start; a value other than `STANDARD` is named in one warning at start. Drop the calls and the property.
+
 **Not deprecated, still on the config:** `getCursorBatchSize()` / `setCursorBatchSize(int)`, `getSslContext()` / `setSslContext(SSLContext)`, `isUseSSL()` / `setUseSSL(boolean)`,
-`isSslInvalidHostNameAllowed()` / `setSslInvalidHostNameAllowed(boolean)`, `getAuthMechanism()` / `setAuthMechanism(String)`, `setUuidRepresentation(String)`,
+`isSslInvalidHostNameAllowed()` / `setSslInvalidHostNameAllowed(boolean)`, `getAuthMechanism()` / `setAuthMechanism(String)`,
 `isAutoIndexAndCappedCreationOnWrite()` / `setAutoIndexAndCappedCreationOnWrite(boolean)`, `getRestoreData()` / `setRestoreData(Map)`.
 
 **Find it:** compile. Every call is a `cannot find symbol ... location: class MorphiumConfig`, and the table names the replacement. To see the size of the job before the
@@ -515,7 +519,7 @@ a name, and it misses a config held in a variable of another name; the compiler 
 | `setRetryReads(boolean)` | `driverSettings().setRetryReads(boolean)` |
 | `isRetryWrites()` | `driverSettings().isRetryWrites()` |
 | `setRetryWrites(boolean)` | `driverSettings().setRetryWrites(boolean)` |
-| `getUuidRepresentation()` | `driverSettings().getUuidRepresentation()` |
+| `getUuidRepresentation()` | `driverSettings().getUuidRepresentation()` (deprecated, see above) |
 | `getIdleSleepTime()` | `driverSettings().getIdleSleepTime()` |
 | `setIdleSleepTime(int)` | `driverSettings().setIdleSleepTime(int)` |
 | **`authSettings()`** | |

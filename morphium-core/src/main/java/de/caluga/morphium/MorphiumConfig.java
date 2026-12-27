@@ -469,9 +469,11 @@ public class MorphiumConfig {
      * for {@code null}), while {@link DriverSettings#setDefaultReadPreferenceType(String)} logs an
      * unknown name and keeps the previous read preference.
      *
-     * @deprecated use {@link DriverSettings#setDefaultReadPreferenceType(String)} via {@code driverSettings()} instead
+     * @deprecated use {@link DriverSettings#setDefaultReadPreferenceType(String)} via {@code driverSettings()} instead.
+     *             It is kept beyond 7.0: a caller whose type name comes from outside would silently lose the check with
+     *             the successor.
      */
-    @Deprecated(since = "6.3", forRemoval = true)
+    @Deprecated(since = "6.3", forRemoval = false)
     public MorphiumConfig setDefaultReadPreferenceType(String stringDefaultReadPreference) {
         driverSettings.setDefaultReadPreferenceType(stringDefaultReadPreference);
         ReadPreferenceType readPreferenceType;
@@ -741,25 +743,16 @@ public class MorphiumConfig {
     }
 
     /**
-     * Sets the UUID representation to use when encoding instances of {@link UUID}
-     * and when decoding BSON binary values with
-     * subtype of 3.
+     * Has no effect, apart from a warning at start for a value other than {@code STANDARD}.
      *
-     * <p>
-     * The default is UNSPECIFIED, If your application stores UUID values in
-     * MongoDB, you must set this
-     * value to the desired representation. New applications should prefer STANDARD,
-     * while existing Java
-     * applications should prefer JAVA_LEGACY. Applications wishing to interoperate
-     * with existing Python or
-     * .NET applications should prefer PYTHON_LEGACY or C_SHARP_LEGACY,
-     * respectively. Applications that do not store UUID values in MongoDB don't
-     * need to set this value.
-     * </p>
-     *
-     * @param uuidRepresentation the UUID representation
+     * @param uuidRepresentation ignored
      * @since 3.12
+     * @deprecated since 7.0. The setting has no effect and never had one: the drivers always write a UUID as binary
+     *             subtype 4 (standard), and binary subtype 3 is always read as Java legacy. The option {@code uuidRepresentation}
+     *             of a connection URI is not evaluated either. It stays so that existing configurations still start. No replacement,
+     *             drop the call.
      */
+    @Deprecated(since = "7.0", forRemoval = false)
     public void setUuidRepresentation(String uuidRepresentation) {
         driverSettings.setUuidRepresentation(uuidRepresentation);
     }

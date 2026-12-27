@@ -95,6 +95,14 @@ cfg.driverSettings()
 | `setMaxConnectionLifeTime(int)` | 600000 | Max connection lifetime (ms) |
 | `setCursorBatchSize(int)` | 1000 | Default batch size for cursors |
 | `setChangeStreamBatchSize(int)` | 100 | `getMore` batch size for change stream cursors (messaging, watch). See note below. |
+| `setUuidRepresentation(String)` | null | Deprecated, has no effect. See [UUID representation](#uuid-representation). |
+
+### UUID representation
+
+The drivers always write a `UUID` as binary **subtype 4** (standard), also in embedded documents and lists, and they always read binary subtype 3 as **Java legacy**.
+`driverSettings().setUuidRepresentation(...)` (property `uuidRepresentation`) has no effect and never had one; it is deprecated and stays so that existing configurations
+start. A value other than `STANDARD` is named in one warning when Morphium starts. The option `uuidRepresentation` of a connection URI (`atlasUrl`) is not evaluated either,
+without a warning. Data another application has to read as a legacy representation cannot be written by Morphium as a `UUID` field.
 
 ### Change Stream Batch Size
 

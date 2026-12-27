@@ -204,6 +204,7 @@ public class Morphium extends MorphiumBase implements AutoCloseable {
         // a new configuration opens this instance again (reconnectToDb: close(), then setConfig()); without it the next close() would return early and keep the config
         closed = false;
         config = cfg;
+        warnAboutUuidRepresentation();
         annotationHelper = new AnnotationAndReflectionHelper(cfg.objectMappingSettings().isCamelCaseConversionEnabled());
         // BlockingQueue<Runnable> queue = new LinkedBlockingQueue<Runnable>() {
         //     private static final long serialVersionUID = -6903933921423432194L;
@@ -251,6 +252,19 @@ public class Morphium extends MorphiumBase implements AutoCloseable {
         //     }
         // });
         initializeAndConnect();
+    }
+
+    private boolean uuidRepresentationWarned;
+
+    /** The one place that reads the deprecated setting: to tell that it does nothing. */
+    @SuppressWarnings("deprecation")
+    private void warnAboutUuidRepresentation() {
+        String value = config.driverSettings().getUuidRepresentation();
+
+        if (!uuidRepresentationWarned && value != null && !value.isBlank() && !value.equalsIgnoreCase("STANDARD")) {
+            uuidRepresentationWarned = true;
+            log.warn("uuidRepresentation={} has no effect: a UUID is written as binary subtype 4 (STANDARD), subtype 3 is read as Java legacy", value);
+        }
     }
 
     public ThreadPoolExecutor getAsyncOperationsThreadPool() {

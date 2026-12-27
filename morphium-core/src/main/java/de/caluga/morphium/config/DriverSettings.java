@@ -82,9 +82,31 @@ public class DriverSettings extends Settings {
         this.compressionType = compressionType;
         return this;
     }
+    /**
+     * The configured value, which nothing uses.
+     *
+     * @return the value as configured, may be {@code null}
+     * @deprecated since 7.0. The setting has no effect and never had one: the drivers always write a UUID as binary
+     *             subtype 4 (standard), and binary subtype 3 is always read as Java legacy. The option {@code uuidRepresentation}
+     *             of a connection URI is not evaluated either. It stays so that existing configurations still start. No replacement,
+     *             drop the call.
+     */
+    @Deprecated(since = "7.0", forRemoval = false)
     public String getUuidRepresentation() {
         return uuidRepresentation;
     }
+
+    /**
+     * Has no effect, apart from a warning at start for a value other than {@code STANDARD}.
+     *
+     * @param uuidRepresentation ignored
+     * @return this
+     * @deprecated since 7.0. The setting has no effect and never had one: the drivers always write a UUID as binary
+     *             subtype 4 (standard), and binary subtype 3 is always read as Java legacy. The option {@code uuidRepresentation}
+     *             of a connection URI is not evaluated either. It stays so that existing configurations still start. No replacement,
+     *             drop the call.
+     */
+    @Deprecated(since = "7.0", forRemoval = false)
     public DriverSettings setUuidRepresentation(String uuidRepresentation) {
         this.uuidRepresentation = uuidRepresentation;
         return this;
