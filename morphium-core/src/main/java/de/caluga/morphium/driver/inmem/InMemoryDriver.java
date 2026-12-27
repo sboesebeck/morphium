@@ -8622,8 +8622,10 @@ public class InMemoryDriver implements MorphiumDriver, MongoConnection {
                 QueryHelper.rejectWhereInContext(projection);
             }
 
-            // A read of a missing collection must not create it (mongod semantics, also C4 of #551B).
+            // A read of a missing collection must not create it (mongod semantics, also C4 of #551B),
+            // but its filter is still checked in full: compiling refuses what validateQuery lets pass.
             if (!collectionExistsRaw(db, collection)) {
+                CompiledQuery.compile(rewriteTextSearch(db, collection, query), collation);
                 return new ArrayList<>();
             }
 
@@ -9755,6 +9757,7 @@ public class InMemoryDriver implements MorphiumDriver, MongoConnection {
             query = rewriteTextSearch(db, collection, query);
 
             if (!collectionExistsRaw(db, collection)) {
+                CompiledQuery.compile(query, collation); // checks the filter, see find()
                 return new AggregationInput(new ArrayList<>(), "COLLSCAN", 0);
             }
             List<Map<String, Object>> candidates = query.isEmpty() ? null : selectIndexCandidates(db, collection, query, collation);
@@ -9923,6 +9926,7 @@ public class InMemoryDriver implements MorphiumDriver, MongoConnection {
         try (JsCommandScope __jsScope = JsCommandScope.open(0, serverSideJavascriptEnabled, javascriptTimeoutMs, serverSideJavascriptMaxEmitBytes)) {
             List<Map<String, Object>> existing = existingCollection(db, collection);
             if (existing == null) {
+                CompiledQuery.compile(query, collation); // checks the filter, see find()
                 fullScans++;
                 recordSlowQueryIfNeeded(db, collection, query, "COLLSCAN", 0,
                         (System.nanoTime() - __slowQueryStartNanos) / 1_000_000);
