@@ -3856,3 +3856,29 @@ tasks:
   source:
   - morphium-core/src/main/java/de/caluga/morphium/driver/inmem/JsSandbox.java
   ticket: 'GitHub #550'
+- id: MOR-222
+  title: 'Tests: election tests still use fixed ports'
+  type: infrastructure
+  status: open
+  priority: 3
+  effort: S
+  description: 'Left over by MOR-213, which moved the port helpers to TestPorts but not port numbers written as literals. PriorityTakeoverTest (27110-27112) and MultiNodeElectionTest (27100-27102) start real nodes on them; LeadershipEpochGuardTest (27201-27203), PoppyDBCLIElectionPersistenceTest (27391-27394), FailoverTests (16016-16018) and LocalRsWriteProbe (16116-16119) name fixed ports and have to be checked. On 2026-12-27 a mongod started by hand on 27110 broke PriorityTakeoverTest.testOriginalPrimaryReclaimsLeadershipAfterRestart in a full run (BindException); the repeat was green. Also five morphium-core tests use a closed ServerSocket(0) as a dead port, and SingleMongoConnectDriverDeadStateTest rebinds one.'
+  acceptance:
+  - 'No test in poppydb binds a port that is written as a literal; all take it from TestPorts'
+  source:
+  - poppydb/src/test/java/de/caluga/test/poppydb/election/PriorityTakeoverTest.java
+  - poppydb/src/test/java/de/caluga/test/poppydb/election/MultiNodeElectionTest.java
+  - poppydb/src/test/java/de/caluga/poppydb/TestPorts.java
+- id: MOR-223
+  title: 'Wire protocol: small leftovers of the nesting limit'
+  type: cleanup
+  status: open
+  priority: 3
+  effort: S
+  description: 'Left open by GitHub #585. (1) OpQuery.parsePayload checks lengths against the size of the byte array instead of the size of the message. (2) A message that cannot be decompressed gets no answer from the PoppyDB decoder. (3) A refused insert or upsert may leave a new empty collection behind.'
+  acceptance:
+  - 'Each point is fixed with a test, or a comment in the code says why it stays'
+  source:
+  - morphium-core/src/main/java/de/caluga/morphium/driver/wireprotocol/OpQuery.java
+  - poppydb/src/main/java/de/caluga/poppydb/netty/MongoWireProtocolDecoder.java
+  ticket: 'GitHub #585'

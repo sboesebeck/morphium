@@ -4,7 +4,7 @@ As of 2026-10-15. Generated from `docs/tasks/ledger.yaml` with `python3 scripts/
 
 Sources: [reproduction](../research/reproduction-results.md), [jakarta-data](../research/jakarta-data-1.1.md), [other-clients](../research/other-clients.md)
 
-Status: open 74, blocked 2, done 142
+Status: open 76, blocked 2, done 142
 
 ## Overview
 
@@ -86,6 +86,8 @@ Status: open 74, blocked 2, done 142
 | MOR-218 | open | 3 | defect | JMS adapter: sends with a Map, byte[] or Serializable body send nothing, most setProperty overloads drop the value, setJMSExpiration looks reversed | M | GitHub #573 |  |
 | MOR-220 | open | 3 | implementation | Server-side JavaScript: cheaper object construction for $where, off the Netty event loop, memory limit, $function over the wire | M | GitHub #550 |  |
 | MOR-221 | open | 3 | defect | Server-side JavaScript: small differences to mongod left after #550 | S | GitHub #550 |  |
+| MOR-222 | open | 3 | infrastructure | Tests: election tests still use fixed ports | S |  |  |
+| MOR-223 | open | 3 | cleanup | Wire protocol: small leftovers of the nesting limit | S | GitHub #585 |  |
 | MOR-001 | done | 1 | analysis | Decide the serialisation approach for update operator maps (options A to E) | S |  |  |
 | MOR-002 | done | 1 | defect | Option B: marshal every operator map in Query.findOneAndUpdate | M |  | MOR-001 |
 | MOR-003 | done | 1 | defect | findOneAndUpdate with a compound filter and upsert collides on _id (code 66) | S |  |  |
@@ -3759,4 +3761,30 @@ Acceptance:
 Source: morphium-core/src/main/java/de/caluga/morphium/driver/inmem/JsSandbox.java
 
 Ticket: GitHub #550
+
+### MOR-222 Tests: election tests still use fixed ports
+
+Status **open**, priority 3, type infrastructure, effort S
+
+Left over by MOR-213, which moved the port helpers to TestPorts but not port numbers written as literals. PriorityTakeoverTest (27110-27112) and MultiNodeElectionTest (27100-27102) start real nodes on them; LeadershipEpochGuardTest (27201-27203), PoppyDBCLIElectionPersistenceTest (27391-27394), FailoverTests (16016-16018) and LocalRsWriteProbe (16116-16119) name fixed ports and have to be checked. On 2026-12-27 a mongod started by hand on 27110 broke PriorityTakeoverTest.testOriginalPrimaryReclaimsLeadershipAfterRestart in a full run (BindException); the repeat was green. Also five morphium-core tests use a closed ServerSocket(0) as a dead port, and SingleMongoConnectDriverDeadStateTest rebinds one.
+
+Acceptance:
+
+- No test in poppydb binds a port that is written as a literal; all take it from TestPorts
+
+Source: poppydb/src/test/java/de/caluga/test/poppydb/election/PriorityTakeoverTest.java, poppydb/src/test/java/de/caluga/test/poppydb/election/MultiNodeElectionTest.java, poppydb/src/test/java/de/caluga/poppydb/TestPorts.java
+
+### MOR-223 Wire protocol: small leftovers of the nesting limit
+
+Status **open**, priority 3, type cleanup, effort S
+
+Left open by GitHub #585. (1) OpQuery.parsePayload checks lengths against the size of the byte array instead of the size of the message. (2) A message that cannot be decompressed gets no answer from the PoppyDB decoder. (3) A refused insert or upsert may leave a new empty collection behind.
+
+Acceptance:
+
+- Each point is fixed with a test, or a comment in the code says why it stays
+
+Source: morphium-core/src/main/java/de/caluga/morphium/driver/wireprotocol/OpQuery.java, poppydb/src/main/java/de/caluga/poppydb/netty/MongoWireProtocolDecoder.java
+
+Ticket: GitHub #585
 

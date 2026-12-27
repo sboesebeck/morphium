@@ -174,7 +174,7 @@ See item 14 of the [migration guide](docs/howtos/migration-v6-to-v7.md).
 #### InMemoryDriver / PoppyDB: a dotted path may have at most 255 dots (breaking)
 - **Breaking:** update keys (both sides of `$rename`), index keys, filters, the upsert seed, `arrayFilters`, sort, projection and field paths in pipelines with more than 255 dots are refused before the path is split. Code 10396001 for update and index keys, 5729100 for filters, 15 for the rest. This is one limit everywhere, it is not the same as mongod's limit in every place. `distinct` keys are not limited.
 
-#### InMemoryDriver / PoppyDB: stored documents are limited to 180 levels of nesting, like on mongod (breaking)
+#### InMemoryDriver / PoppyDB: stored documents are limited to 180 levels of nesting, like on mongod (#585, breaking)
 - **Breaking:** no element of a stored document may be deeper than 180, a top level field has depth 1. Every write is checked: insert, update, upsert, replacement, findAndModify, bulkWrite, store, `$out` and `$merge`. The refusal is code 15, reported per command as mongod 9.0.4 does it (`writeErrors`, for findAndModify, `$out` and `$merge` a command error), and nothing of the refused document is written.
 - A document that is already deeper (written by an older version) can still be read and changed, as long as a change does not make it deeper, so it can be repaired with `$unset`. Replication and the initial sync of PoppyDB are not limited, a restore of a dump neither.
 
@@ -413,7 +413,7 @@ The work on a dotted path grows with the square of its length: a path of some 20
 #### InMemoryDriver / PoppyDB: a small message could create a document that made its collection unreadable
 A dotted path (`$set: {"a.a.a...": 1}`), `$rename` below a long path or an aggregation pipeline could create a document of thousands of levels from a message of a few KB. It was stored, and everything that walked it later overflowed the stack: a later `find` on the collection got no answer. Writes are now checked for the nesting depth.
 
-#### PoppyDB: a deeply nested message left the client without an answer and wrote a stack trace to the log, before the login
+#### PoppyDB: a deeply nested message left the client without an answer and wrote a stack trace to the log, before the login (#585)
 A message with some thousand nested documents or arrays overflowed the stack of the BSON decoder. The client got no answer, and each such message wrote about 80 KB of stack trace to the log. No login was needed, so any client that could reach the port could fill the disk. The decoder can be given a nesting limit now: PoppyDB accepts 200 levels in a request, like mongod, and answers more with code 15 (`Overflow`) on a connection that stays usable; a too deep OP_QUERY closes the connection. The limit is for requests only: clients and replication read deeper documents as before. Two related cases are fixed as well: the error answer to an unparsable message (code 22) was never sent, and an unparsable OP_QUERY left the client waiting (the connection is now closed). A message compressed twice closes the connection now: the second unpacking had no size limit. Every refused message is logged in one line. Tests: `BsonDecoderNestingTest`, `BsonNestingWireE2ETest`, `StackOverflowBackstopTest`.
 
 #### PoppyDB: a follower's peer connections no longer log a daily "Connection error" (#502)
