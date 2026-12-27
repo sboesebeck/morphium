@@ -77,11 +77,13 @@ during the move, or if Option A doesn't cover your case:
 
 ```java
 MorphiumConfig sourceCfg = new MorphiumConfig();
-sourceCfg.connectionSettings().setDatabase("mydb").addHost("source-mongo-host", 27017);
+sourceCfg.connectionSettings().setDatabase("mydb");
+sourceCfg.clusterSettings().addHostToSeed("source-mongo-host", 27017);
 Morphium source = new Morphium(sourceCfg);
 
 MorphiumConfig targetCfg = new MorphiumConfig();
-targetCfg.connectionSettings().setDatabase("mydb").addHost("poppydb-host", 27017);
+targetCfg.connectionSettings().setDatabase("mydb");
+targetCfg.clusterSettings().addHostToSeed("poppydb-host", 27017);
 Morphium target = new Morphium(targetCfg);
 
 for (String collectionName : source.listCollections()) {

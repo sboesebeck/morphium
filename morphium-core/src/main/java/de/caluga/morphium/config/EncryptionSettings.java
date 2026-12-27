@@ -7,6 +7,8 @@ import de.caluga.morphium.encryption.DefaultEncryptionKeyProvider;
 import de.caluga.morphium.encryption.EncryptionKeyProvider;
 import de.caluga.morphium.encryption.ValueEncryptionProvider;
 
+import java.util.Properties;
+
 @Embedded
 public class EncryptionSettings extends Settings {
     @Transient
@@ -57,6 +59,26 @@ public class EncryptionSettings extends Settings {
     public EncryptionSettings setCredentialsEncrypted(Boolean credentialsEncrypted) {
         this.credentialsEncrypted = credentialsEncrypted;
         return this;
+    }
+
+    /**
+     * {@code credentialsEncrypted} and, if they are not the default, the names of the two provider classes. The keys are
+     * not exported.
+     */
+    @Override
+    public Properties asProperties(String prefix) {
+        Properties p = super.asProperties(prefix);
+        String pre = prefix == null || prefix.isEmpty() ? "" : prefix + ".";
+
+        if (encryptionKeyProviderClass != null && encryptionKeyProviderClass != DefaultEncryptionKeyProvider.class) {
+            p.put(pre + "encryptionKeyProviderClass", encryptionKeyProviderClass.getName());
+        }
+
+        if (valueEncryptionProviderClass != null && valueEncryptionProviderClass != AESEncryptionProvider.class) {
+            p.put(pre + "valueEncryptionProviderClass", valueEncryptionProviderClass.getName());
+        }
+
+        return p;
     }
 
 }

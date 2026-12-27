@@ -82,9 +82,31 @@ public class DriverSettings extends Settings {
         this.compressionType = compressionType;
         return this;
     }
+    /**
+     * The configured value, which nothing uses.
+     *
+     * @return the value as configured, may be {@code null}
+     * @deprecated since 7.0. The setting has no effect and never had one: the drivers always write a UUID as binary
+     *             subtype 4 (standard), and binary subtype 3 is always read as Java legacy. The option {@code uuidRepresentation}
+     *             of a connection URI is not evaluated either. It stays so that existing configurations still start. No replacement,
+     *             drop the call.
+     */
+    @Deprecated(since = "7.0", forRemoval = false)
     public String getUuidRepresentation() {
         return uuidRepresentation;
     }
+
+    /**
+     * Has no effect, apart from a warning at start for a value other than {@code STANDARD}.
+     *
+     * @param uuidRepresentation ignored
+     * @return this
+     * @deprecated since 7.0. The setting has no effect and never had one: the drivers always write a UUID as binary
+     *             subtype 4 (standard), and binary subtype 3 is always read as Java legacy. The option {@code uuidRepresentation}
+     *             of a connection URI is not evaluated either. It stays so that existing configurations still start. No replacement,
+     *             drop the call.
+     */
+    @Deprecated(since = "7.0", forRemoval = false)
     public DriverSettings setUuidRepresentation(String uuidRepresentation) {
         this.uuidRepresentation = uuidRepresentation;
         return this;
@@ -162,10 +184,10 @@ public class DriverSettings extends Settings {
         return this;
     }
     public ReadPreference getDefaultReadPreference() {
-        // The ReadPreference object is @Transient: it survives neither a properties round trip
-        // nor Settings.copy(), both of which drop transient fields. The type name does survive,
-        // so whenever the two have drifted apart it is the one that still knows what was
-        // configured, and the object is rebuilt from it.
+        // The ReadPreference object is @Transient: it does not survive a properties round trip
+        // (Settings.copy() carries it). The type name does survive, so whenever the two have
+        // drifted apart it is the one that still knows what was configured, and the object is
+        // rebuilt from it.
         if (defaultReadPreferenceType != null
             && (defaultReadPreference == null || defaultReadPreference.getType() == null
                 || !defaultReadPreferenceType.equalsIgnoreCase(defaultReadPreference.getType().name()))) {

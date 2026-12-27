@@ -1399,9 +1399,8 @@ Practical consequences for non-Morphium drivers:
 
 ```java
 MorphiumConfig cfg = new MorphiumConfig();
-cfg.connectionSettings()
-   .setDatabase("mydb")
-   .addHost("localhost", 27017);
+cfg.connectionSettings().setDatabase("mydb");
+cfg.clusterSettings().addHostToSeed("localhost", 27017);
 cfg.driverSettings()
    .setDriverName("SingleMongoConnectDriver");
 
@@ -1517,7 +1516,8 @@ static void startServer() throws Exception {
 void testCrossLanguageCompatibility() throws Exception {
     // Insert from Java
     MorphiumConfig cfg = new MorphiumConfig();
-    cfg.connectionSettings().setDatabase("test").addHost("localhost", 27017);
+    cfg.connectionSettings().setDatabase("test");
+    cfg.clusterSettings().addHostToSeed("localhost", 27017);
     cfg.driverSettings().setDriverName("SingleMongoConnectDriver");
 
     Morphium morphium = new Morphium(cfg);

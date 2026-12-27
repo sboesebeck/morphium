@@ -43,7 +43,6 @@ import de.caluga.morphium.annotations.Capped;
 import de.caluga.morphium.annotations.CreationTime;
 import de.caluga.morphium.annotations.Embedded;
 import de.caluga.morphium.annotations.Entity;
-import de.caluga.morphium.annotations.LastChange;
 import de.caluga.morphium.annotations.Reference;
 import de.caluga.morphium.annotations.Version;
 import de.caluga.morphium.async.AsyncOperationCallback;
@@ -425,6 +424,14 @@ public class MorphiumWriterImpl implements MorphiumWriter, ShutdownListener {
         }
 
         insert(Arrays.asList(obj), collection, callback);
+    }
+
+    /**
+     * whether the database of a query is another one than the configured one. Index and capped creation work on the configured database only, so a write of
+     * such a query does without them.
+     */
+    private boolean isForeignDatabase(String db) {
+        return !db.equals(getDbName());
     }
 
     private <T> void checkIndexAndCaps(Class type, String coll, AsyncOperationCallback<T> callback) throws MorphiumDriverException {
@@ -1454,6 +1461,8 @@ public class MorphiumWriterImpl implements MorphiumWriter, ShutdownListener {
             return;
         }
 
+        final LastChangeValues lastChange = LastChangeValues.of(morphium, morphium.getARHelper().getRealClass(ent.getClass()));
+
         WriterTask r = new WriterTask() {
             private AsyncOperationCallback<T> callback;
             @Override
@@ -1512,27 +1521,8 @@ public class MorphiumWriterImpl implements MorphiumWriter, ShutdownListener {
                 }
 
                 Class<?> type = morphium.getARHelper().getRealClass(ent.getClass());
-                LastChange t = morphium.getARHelper().getAnnotationFromHierarchy(type, LastChange.class); // (StoreLastChange)
-
-                // type.getAnnotation(StoreLastChange.class);
-                if (t != null) {
-                    List<String> lst = morphium.getARHelper().getFields(ent.getClass(), LastChange.class);
-                    long now = System.currentTimeMillis();
-
-                    for (String ctf : lst) {
-                        Field f = morphium.getARHelper().getField(type, ctf);
-
-                        if (f != null) {
-                            try {
-                                f.set(ent, now);
-                            } catch (IllegalAccessException e) {
-                                logger.error("Could not set modification time", e);
-                            }
-                        }
-
-                        update.put(ctf, now);
-                    }
-                }
+                lastChange.putInto(update);
+                lastChange.setOn(ent);
 
                 update = UtilsMap.of("$set", update);
                 WriteConcern wc = morphium.getWriteConcernForClass(type);
@@ -1678,7 +1668,7 @@ public class MorphiumWriterImpl implements MorphiumWriter, ShutdownListener {
             con = morphium.getDriver().getPrimaryConnection(wc);
             String collectionName = q.getCollectionName();
             var limit = q.getLimit();
-            settings = new DeleteMongoCommand(con).setRaiseOnWriteErrors(false).setColl(collectionName).setDb(getDbName())
+            settings = new DeleteMongoCommand(con).setRaiseOnWriteErrors(false).setColl(collectionName).setDb(q.getDB())
             .setDeletes(Arrays.asList(Doc.of("q", q.toQueryObject(), "limit", limit).addIfNotNull("collation", q.getCollation() == null ? null : q.getCollation().toQueryObject())));
             return settings.explain(verbosity);
         } finally {
@@ -1730,7 +1720,7 @@ public class MorphiumWriterImpl implements MorphiumWriter, ShutdownListener {
                         limit = q.getLimit();
                     }
 
-                    settings = new DeleteMongoCommand(con).setRaiseOnWriteErrors(false).setColl(collectionName).setDb(getDbName())
+                    settings = new DeleteMongoCommand(con).setRaiseOnWriteErrors(false).setColl(collectionName).setDb(q.getDB())
                     .setDeletes(Arrays.asList(Doc.of("q", q.toQueryObject(), "limit", limit).addIfNotNull("collation", q.getCollation() == null ? null : q.getCollation().toQueryObject())));
 
                     if (wc != null) {
@@ -1897,6 +1887,7 @@ public class MorphiumWriterImpl implements MorphiumWriter, ShutdownListener {
      */
     @Override
     public <T> void inc(final T toInc, final String collection, final String field, final Number amount, AsyncOperationCallback<T> callback) {
+        final LastChangeValues lastChange = LastChangeValues.of(morphium, toInc.getClass());
         WriterTask r = new WriterTask() {
             private AsyncOperationCallback<T> callback;
             @Override
@@ -1941,7 +1932,7 @@ public class MorphiumWriterImpl implements MorphiumWriter, ShutdownListener {
                     // Entity en = morphium.getARHelper().getAnnotationFromHierarchy(cls,
                     // Entity.class);
                     con = morphium.getDriver().getPrimaryConnection(wc);
-                    handleLastChange(cls, update);
+                    lastChange.applyTo(update);
                     settings = new UpdateMongoCommand(con).setRaiseOnWriteErrors(false).setColl(coll).setDb(getDbName()).addUpdate(Doc.of(query), Doc.of(update), null, false, false, null, null, null);
 
                     if (wc != null) {
@@ -2062,7 +2053,7 @@ public class MorphiumWriterImpl implements MorphiumWriter, ShutdownListener {
      * caches and fires the events for what was applied before it throws.
      */
     private MorphiumDriverException rejectionOf(Query<?> query, String coll, Map<String, Object> reply) {
-        return query.isRaiseOnWriteErrors() ? WriteReplyErrors.rejectionOf(getDbName(), coll, reply) : null;
+        return query.isRaiseOnWriteErrors() ? WriteReplyErrors.rejectionOf(query.getDB(), coll, reply) : null;
     }
 
     /** as {@link #rejectionOf(Query, String, Map)} for the writes that start from an entity and have no query to carry an override: they always raise */
@@ -2080,6 +2071,7 @@ public class MorphiumWriterImpl implements MorphiumWriter, ShutdownListener {
 
     @Override
     public <T> Map<String, Object> inc(final Query<T> query, final Map<String, Number> fieldsToInc, final boolean upsert, final boolean multiple, AsyncOperationCallback<T> callback) {
+        final LastChangeValues lastChange = LastChangeValues.of(morphium, query.getType());
         WriterTask r = new WriterTask() {
             private AsyncOperationCallback<T> callback;
             private Map<String, Object> ret = new HashMap<>();
@@ -2105,7 +2097,7 @@ public class MorphiumWriterImpl implements MorphiumWriter, ShutdownListener {
                 Map<String, Object> incs = new LinkedHashMap<>();
                 fieldsToInc.forEach((k, v) -> incs.put(storedName(cls, k), v));
                 update.put("$inc", incs);
-                handleLastChange((Class <? extends T > ) cls, update);
+                lastChange.applyTo(update);
                 Map<String, Object> qobj = query.toQueryObject();
 
                 if (upsert) {
@@ -2117,7 +2109,7 @@ public class MorphiumWriterImpl implements MorphiumWriter, ShutdownListener {
                 UpdateMongoCommand settings = null;
 
                 try {
-                    if (upsert) {
+                    if (upsert && !isForeignDatabase(query.getDB())) {
                         checkIndexAndCaps(cls, coll, callback);
                     }
 
@@ -2131,7 +2123,7 @@ public class MorphiumWriterImpl implements MorphiumWriter, ShutdownListener {
                     WriteConcern wc = morphium.getWriteConcernForClass(cls);
                     con = morphium.getDriver().getPrimaryConnection(wc);
                     settings = new UpdateMongoCommand(con).setRaiseOnWriteErrors(false)
-                    .setDb(getDbName())
+                    .setDb(query.getDB())
                     .setColl(coll)
                     .setWriteConcern(wc != null ? wc.asMap() : null);
                     settings.addUpdate(
@@ -2189,42 +2181,9 @@ public class MorphiumWriterImpl implements MorphiumWriter, ShutdownListener {
         return submitAndBlockIfNecessary(callback, r);
     }
 
-    /**
-     * Sets the {@code @LastChange} fields of the type with the update, as {@code store()} and the update builder do: the annotation on the field is enough, the one on the
-     * type is not required (MOR-071). A value that the caller sets for the field itself is kept. {@code @Version} is not maintained by the writer methods.
-     *
-     * @param cls
-     * @param update: Content will be changed!!!!!
-     * @param <T>
-     */
-    private <T> void handleLastChange(Class <? extends T> cls, Map<String, Object> update) {
-        if (!morphium.isAutoValuesEnabledForThread()) {
-            return;
-        }
-
-        List<String> latChangeFlds = morphium.getARHelper().getFields(cls, LastChange.class);
-
-        if (latChangeFlds != null && !latChangeFlds.isEmpty()) {
-            for (String fL : latChangeFlds) {
-                Field fld = morphium.getARHelper().getField(cls, fL);
-                Class<?> type = fld.getType();
-                update.putIfAbsent("$set", new HashMap<>());
-
-                if (type.equals(Long.class) || type.equals(long.class)) {
-                    ((Map) update.get("$set")).putIfAbsent(morphium.getARHelper().getMongoFieldName(cls, fld.getName()), System.currentTimeMillis());
-                } else if (type.equals(Date.class)) {
-                    ((Map) update.get("$set")).putIfAbsent(morphium.getARHelper().getMongoFieldName(cls, fld.getName()), new Date());
-                } else if (type.equals(String.class)) {
-                    ((Map) update.get("$set")).putIfAbsent(morphium.getARHelper().getMongoFieldName(cls, fld.getName()), new Date().toString());
-                } else {
-                    ((Map) update.get("$set")).putIfAbsent(morphium.getARHelper().getMongoFieldName(cls, fld.getName()), System.currentTimeMillis());
-                }
-            }
-        }
-    }
-
     @Override
     public <T> Map<String, Object> inc(final Query<T> query, final String field, final Number amount, final boolean upsert, final boolean multiple, AsyncOperationCallback<T> callback) {
+        final LastChangeValues lastChange = LastChangeValues.of(morphium, query.getType());
         WriterTask r = new WriterTask() {
             private AsyncOperationCallback<T> callback;
             private Map<String, Object> ret = new HashMap<>();
@@ -2255,7 +2214,7 @@ public class MorphiumWriterImpl implements MorphiumWriter, ShutdownListener {
                 UpdateMongoCommand settings = null;
 
                 try {
-                    if (upsert) {
+                    if (upsert && !isForeignDatabase(query.getDB())) {
                         checkIndexAndCaps(cls, coll, callback);
                     }
 
@@ -2271,12 +2230,12 @@ public class MorphiumWriterImpl implements MorphiumWriter, ShutdownListener {
                     // callback);
                     //
                     // }
-                    handleLastChange(cls, update);
+                    lastChange.applyTo(update);
                     WriteConcern wc = morphium.getWriteConcernForClass(cls);
                     settings = null;
                     con = morphium.getDriver().getPrimaryConnection(wc);
                     settings = new UpdateMongoCommand(con).setRaiseOnWriteErrors(false)
-                    .setDb(getDbName())
+                    .setDb(query.getDB())
                     .setColl(coll)
                     .setWriteConcern(wc != null ? wc.asMap() : null);
 
@@ -2373,8 +2332,8 @@ public class MorphiumWriterImpl implements MorphiumWriter, ShutdownListener {
      * @param update: the update commmand - will be changed!
      * @param upsert
      */
-    private void handleCreationTimeOnUpsert(Class cls, String coll, Map<String, Object> query, Map<String, Object> update, boolean upsert) {
-        if (upsert && morphium.getARHelper().isAnnotationPresentInHierarchy(cls, CreationTime.class) && morphium.isAutoValuesEnabledForThread()) {
+    private void handleCreationTimeOnUpsert(String db, Class cls, String coll, Map<String, Object> query, Map<String, Object> update, boolean upsert, boolean autoValues) {
+        if (upsert && morphium.getARHelper().isAnnotationPresentInHierarchy(cls, CreationTime.class) && autoValues) {
             Map<String, Object> qobj = morphium.simplifyQueryObject(query);
 
             if (coll == null) {
@@ -2387,7 +2346,7 @@ public class MorphiumWriterImpl implements MorphiumWriter, ShutdownListener {
 
             try {
                 con = morphium.getDriver().getReadConnection(null);
-                settings = new CountMongoCommand(con).setQuery(Doc.of(qobj)).setDb(getDbName()).setColl(coll);
+                settings = new CountMongoCommand(con).setQuery(Doc.of(qobj)).setDb(db).setColl(coll);
                 cnt = settings.getCount();
             } catch (MorphiumDriverException e) {
                 logger.error("Error counting", e);
@@ -2458,6 +2417,8 @@ public class MorphiumWriterImpl implements MorphiumWriter, ShutdownListener {
             marshalled.put(ef.getKey(), morphium.getMapper().marshallUpdateValue(ef.getValue(), target));
         }
 
+        final LastChangeValues lastChange = LastChangeValues.of(morphium, query.getType());
+
         return submitAndBlockIfNecessary(callback, new WriterTask() {
             private AsyncOperationCallback<T> callback;
             private Map<String, Object> ret = new HashMap<>();
@@ -2510,15 +2471,15 @@ public class MorphiumWriterImpl implements MorphiumWriter, ShutdownListener {
                 Map<String, Object> qobj = query.toQueryObject();
                 // Entity en = morphium.getARHelper() .getAnnotationFromHierarchy(cls,
                 // Entity.class);
-                handleLastChange(cls, update);
-                handleCreationTimeOnUpsert(cls, coll, query.toQueryObject(), update, upsert);
+                lastChange.applyTo(update);
+                handleCreationTimeOnUpsert(query.getDB(), cls, coll, query.toQueryObject(), update, upsert, lastChange.autoValuesEnabled());
                 WriteConcern wc = morphium.getWriteConcernForClass(cls);
                 long start = System.currentTimeMillis();
                 MongoConnection con = null;
                 UpdateMongoCommand settings = null;
 
                 try {
-                    if (upsert) {
+                    if (upsert && !isForeignDatabase(query.getDB())) {
                         checkIndexAndCaps(cls, coll, callback);
                     }
 
@@ -2530,7 +2491,7 @@ public class MorphiumWriterImpl implements MorphiumWriter, ShutdownListener {
                     // coll, callback);
                     // }
                     con = morphium.getDriver().getPrimaryConnection(wc);
-                    settings = new UpdateMongoCommand(con).setRaiseOnWriteErrors(false).setDb(getDbName()).setColl(coll).setWriteConcern(wc != null ? wc.asMap() : null);
+                    settings = new UpdateMongoCommand(con).setRaiseOnWriteErrors(false).setDb(query.getDB()).setColl(coll).setWriteConcern(wc != null ? wc.asMap() : null);
 
                     MorphiumDriverException rejection = null;
 
@@ -2605,6 +2566,7 @@ public class MorphiumWriterImpl implements MorphiumWriter, ShutdownListener {
 
     @Override
     public <T> Map<String, Object> unset(final Query<T> query, AsyncOperationCallback<T> callback, final boolean multiple, final String ... fields) {
+        final LastChangeValues lastChange = LastChangeValues.of(morphium, query.getType());
         WriterTask r = new WriterTask() {
             private AsyncOperationCallback<T> callback;
             private Map<String, Object> ret = new HashMap<>();
@@ -2629,7 +2591,7 @@ public class MorphiumWriterImpl implements MorphiumWriter, ShutdownListener {
                 }
 
                 Map<String, Object> update = UtilsMap.of("$unset", toSet);
-                handleLastChange(cls, update);
+                lastChange.applyTo(update);
                 WriteConcern wc = morphium.getWriteConcernForClass(cls);
                 long start = System.currentTimeMillis();
                 MongoConnection con = null;
@@ -2642,7 +2604,7 @@ public class MorphiumWriterImpl implements MorphiumWriter, ShutdownListener {
 
                 try {
                     con = morphium.getDriver().getPrimaryConnection(wc);
-                    settings = new UpdateMongoCommand(con).setRaiseOnWriteErrors(false).setDb(getDbName()).setColl(coll);
+                    settings = new UpdateMongoCommand(con).setRaiseOnWriteErrors(false).setDb(query.getDB()).setColl(coll);
 
                     if (wc != null) {
                         settings.setWriteConcern(wc.asMap());
@@ -2731,6 +2693,8 @@ public class MorphiumWriterImpl implements MorphiumWriter, ShutdownListener {
             store(toSet, collection, callback);
         }
 
+        final LastChangeValues lastChange = LastChangeValues.of(morphium, toSet.getClass());
+
         WriterTask r = new WT() {
             @Override
             public void run() {
@@ -2752,6 +2716,7 @@ public class MorphiumWriterImpl implements MorphiumWriter, ShutdownListener {
 
                 String fieldName = morphium.getARHelper().getMongoFieldName(cls, field);
                 Map<String, Object> update = UtilsMap.of("$unset", UtilsMap.of(fieldName, 1));
+                lastChange.applyTo(update);
                 WriteConcern wc = morphium.getWriteConcernForClass(toSet.getClass());
                 doUpdate(cls, toSet, coll, field, query, f, update, wc);
             }
@@ -2769,6 +2734,8 @@ public class MorphiumWriterImpl implements MorphiumWriter, ShutdownListener {
             logger.info("just storing object as it is new...");
             store(obj, collection, callback);
         }
+
+        final LastChangeValues lastChange = LastChangeValues.of(morphium, obj.getClass());
 
         WriterTask r = new WT() {
             @Override
@@ -2791,6 +2758,7 @@ public class MorphiumWriterImpl implements MorphiumWriter, ShutdownListener {
 
                 String fieldName = morphium.getARHelper().getMongoFieldName(cls, field);
                 Map<String, Object> update = UtilsMap.of("$pop", UtilsMap.of(fieldName, first ? -1 : 1));
+                lastChange.applyTo(update);
                 WriteConcern wc = morphium.getWriteConcernForClass(obj.getClass());
                 doUpdate(cls, obj, coll, field, query, f, update, wc);
             }
@@ -2810,6 +2778,7 @@ public class MorphiumWriterImpl implements MorphiumWriter, ShutdownListener {
         final java.lang.reflect.Field target = morphium.getARHelper().getFieldOrNull(query.getType(), field);
         UpdateFieldGuards.guardWriterUpdate(morphium.getARHelper(), query.getType(), target, field, type, value);
         final Object marshalledValue = type == MorphiumStorageListener.UpdateTypes.PULL ? morphium.getMapper().marshallUpdatePullOperand(value, target) : morphium.getMapper().marshallUpdateElement(value, target);
+        final LastChangeValues lastChange = LastChangeValues.of(morphium, query.getType());
         WriterTask r = new WriterTask() {
             private AsyncOperationCallback<T> callback;
             private Map<String, Object> ret = new HashMap<>();
@@ -2861,7 +2830,7 @@ public class MorphiumWriterImpl implements MorphiumWriter, ShutdownListener {
                         LoggerFactory.getLogger(MorphiumWriterImpl.class).warn("Limit on push/pull queries not useful!");
                     }
 
-                    ret = pushIt(type, upsert, multiple, cls, coll, qobj, update, query.getCollation(), query.getArrayFilters(), query.isRaiseOnWriteErrors());
+                    ret = pushIt(query.getDB(), type, upsert, multiple, cls, coll, qobj, update, query.getCollation(), query.getArrayFilters(), query.isRaiseOnWriteErrors(), lastChange);
 
                     if (CommandStatus.of(ret).isFailure()) {
                         throw new RuntimeException("Error: " + ret.get("code") + " - " + ret.get("errmsg"));
@@ -2911,8 +2880,8 @@ public class MorphiumWriterImpl implements MorphiumWriter, ShutdownListener {
     }
 
     @SuppressWarnings("CommentedOutCode")
-    private Map<String, Object> pushIt(MorphiumStorageListener.UpdateTypes type, boolean upsert, boolean multiple, Class<?> cls, String coll, Map<String, Object> qobj, Map<String, Object> update, Collation collation,
-                                       List<Map<String, Object>> arrayFilters, boolean raise) {
+    private Map<String, Object> pushIt(String db, MorphiumStorageListener.UpdateTypes type, boolean upsert, boolean multiple, Class<?> cls, String coll, Map<String, Object> qobj, Map<String, Object> update, Collation collation,
+                                       List<Map<String, Object>> arrayFilters, boolean raise, LastChangeValues lastChange) {
         // the pre event is fired by pushPull, once
         Entity en = morphium.getARHelper().getAnnotationFromHierarchy(cls, Entity.class);
 
@@ -2920,8 +2889,8 @@ public class MorphiumWriterImpl implements MorphiumWriter, ShutdownListener {
             coll = morphium.getMapper().getCollectionName(cls);
         }
 
-        handleLastChange(cls, update);
-        handleCreationTimeOnUpsert(cls, coll, qobj, update, upsert);
+        lastChange.applyTo(update);
+        handleCreationTimeOnUpsert(db, cls, coll, qobj, update, upsert, lastChange.autoValuesEnabled());
         WriteConcern wc = morphium.getWriteConcernForClass(cls);
         long start = System.currentTimeMillis();
         MongoConnection con = null;
@@ -2930,14 +2899,17 @@ public class MorphiumWriterImpl implements MorphiumWriter, ShutdownListener {
         MorphiumDriverException rejection = null;
 
         try {
-            checkIndexAndCaps(cls, coll, null);
+            if (!isForeignDatabase(db)) {
+                checkIndexAndCaps(cls, coll, null);
+            }
+
             con = morphium.getDriver().getPrimaryConnection(wc);
-            settings = new UpdateMongoCommand(con).setRaiseOnWriteErrors(false).setColl(coll).setDb(getDbName()).setWriteConcern(wc != null ? wc.asMap() : null);
+            settings = new UpdateMongoCommand(con).setRaiseOnWriteErrors(false).setColl(coll).setDb(db).setWriteConcern(wc != null ? wc.asMap() : null);
             settings.addUpdate(Doc.of(qobj), Doc.of(update), null, upsert, multiple, collation, arrayFilters, null);
             var r = settings.execute();
             settings.releaseConnection();
             sumUp(r, result);
-            rejection = raise ? WriteReplyErrors.rejectionOf(getDbName(), coll, r) : null;
+            rejection = raise ? WriteReplyErrors.rejectionOf(db, coll, r) : null;
 
             if (CommandStatus.of(result).isFailure()) {
                 throw new MorphiumDriverException("Error: " + result.get("code") + " - " + result.get("errmsg"));
@@ -2985,6 +2957,8 @@ public class MorphiumWriterImpl implements MorphiumWriter, ShutdownListener {
         for (Object o : v) {
             marshalledValues.add(morphium.getMapper().marshallUpdateElement(o, target));
         }
+
+        final LastChangeValues lastChange = LastChangeValues.of(morphium, query.getType());
 
         WriterTask r = new WriterTask() {
             private AsyncOperationCallback<T> callback;
@@ -3040,8 +3014,8 @@ public class MorphiumWriterImpl implements MorphiumWriter, ShutdownListener {
                             throw new IllegalArgumentException("Unsupported update type " + type.name());
                     }
 
-                    handleLastChange(cls, update);
-                    handleCreationTimeOnUpsert(cls, coll, query.toQueryObject(), update, upsert);
+                    lastChange.applyTo(update);
+                    handleCreationTimeOnUpsert(query.getDB(), cls, coll, query.toQueryObject(), update, upsert, lastChange.autoValuesEnabled());
                     WriteConcern wc = morphium.getWriteConcernForClass(cls);
                     MongoConnection con = null;
                     UpdateMongoCommand settings = null;
@@ -3053,7 +3027,7 @@ public class MorphiumWriterImpl implements MorphiumWriter, ShutdownListener {
                         }
 
                         con = morphium.getDriver().getPrimaryConnection(wc);
-                        settings = new UpdateMongoCommand(con).setRaiseOnWriteErrors(false).setColl(coll).setDb(getDbName());
+                        settings = new UpdateMongoCommand(con).setRaiseOnWriteErrors(false).setColl(coll).setDb(query.getDB());
 
                         if (wc != null) {
                             settings.setWriteConcern(wc.asMap());
@@ -3341,7 +3315,6 @@ public class MorphiumWriterImpl implements MorphiumWriter, ShutdownListener {
                 settings.releaseConnection();
                 MorphiumDriverException rejection = entityRejectionOf(coll, reply);
                 morphium.inc(StatisticKeys.WRITES);
-                handleLastChange(cls, update);
                 long dur = System.currentTimeMillis() - start;
                 // morphium.fireProfilingWriteEvent(toSet.getClass(), update, dur, false,
                 // WriteAccessType.SINGLE_UPDATE);

@@ -5,6 +5,9 @@ import java.lang.reflect.Field;
 import java.lang.reflect.InvocationTargetException;
 import java.lang.reflect.Method;
 import java.lang.reflect.Modifier;
+import java.lang.reflect.ParameterizedType;
+import java.lang.reflect.Type;
+import java.lang.reflect.WildcardType;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.HashMap;
@@ -78,11 +81,11 @@ public class MorphiumConfig {
             cacheSettings,
             threadPoolSettings,
             objectMappingSettings,
-            cacheSettings,
             driverSettings,
             connectionSettings,
             collectionCheckSettings,
-            messagingSettings
+            messagingSettings,
+            encryptionSettings
                                       );
 
     private void rebuildSettingsList() {
@@ -96,7 +99,8 @@ public class MorphiumConfig {
                                    connectionSettings,
                                    cacheSettings,
                                    collectionCheckSettings,
-                                   messagingSettings
+                                   messagingSettings,
+                                   encryptionSettings
                    );
     }
 
@@ -190,6 +194,8 @@ public class MorphiumConfig {
                         f.set(settingObject, Long.parseLong((String) setting));
                     } else if (f.getType().equals(String.class)) {
                         f.set(settingObject, setting);
+                    } else if (f.getType().equals(Class.class)) {
+                        f.set(settingObject, classSetting(fName, f, setting));
                     } else if (f.getType().equals(boolean.class) || f.getType().equals(Boolean.class)) {
                         f.set(settingObject, setting.equals("true"));
                     } else if (List.class.isAssignableFrom(f.getType())) {
@@ -204,8 +210,12 @@ public class MorphiumConfig {
                         }
 
                         f.set(settingObject, ret);
-                    } else {
+                    } else if (f.getType().isInstance(setting)) {
                         f.set(settingObject, setting);
+                    } else {
+                        // not the value: it can be a secret
+                        throw new IllegalArgumentException("Setting " + fName + " expects an instance of " + f.getType().getName()
+                            + ", got " + setting.getClass().getName());
                     }
                 } catch (IllegalAccessException e) {
                     throw new MorphiumException(e);
@@ -253,6 +263,39 @@ public class MorphiumConfig {
         rebuildSettingsList();
     }
 
+
+    /**
+     * The value of a setting of type {@link Class}: a class object or the name of a class, which has to be of the type
+     * the field is declared with.
+     */
+    private static Class<?> classSetting(String key, Field field, Object setting) {
+        Type bound = ((ParameterizedType) field.getGenericType()).getActualTypeArguments()[0];
+
+        if (bound instanceof WildcardType wildcard) {
+            bound = wildcard.getUpperBounds()[0];
+        }
+
+        Class<?> expected = (Class<?>) (bound instanceof ParameterizedType p ? p.getRawType() : bound);
+        Class<?> cls;
+
+        if (setting instanceof Class<?> c) {
+            cls = c;
+        } else if (setting instanceof String name) {
+            try {
+                cls = AnnotationAndReflectionHelper.classForName(name.trim());
+            } catch (ClassNotFoundException e) {
+                throw new IllegalArgumentException("Setting " + key + ": class not found: " + name, e);
+            }
+        } else {
+            throw new IllegalArgumentException("Setting " + key + " expects a class or a class name, got " + setting.getClass().getName());
+        }
+
+        if (!expected.isAssignableFrom(cls)) {
+            throw new IllegalArgumentException("Setting " + key + ": " + cls.getName() + " is not a " + expected.getName());
+        }
+
+        return cls;
+    }
 
     public MorphiumConfig() {
         this("test", 10, 60000, 10000);
@@ -332,10 +375,7 @@ public class MorphiumConfig {
 
         String name = key.substring(key.lastIndexOf('.') + 1);
         AnnotationAndReflectionHelper an = new AnnotationAndReflectionHelper(true);
-        List<Settings> all = new ArrayList<>(settings);
-        all.add(encryptionSettings);
-
-        for (Settings s : all) {
+        for (Settings s : settings) {
             for (Field f : an.getAllFields(s.getClass())) {
                 if (name.equals(f.getName()) || name.equals(an.convertCamelCase(f.getName())) || name.equals(an.createCamelCase(f.getName(), false))) {
                     Object shown = Secrets.redact(f, value);
@@ -429,9 +469,11 @@ public class MorphiumConfig {
      * for {@code null}), while {@link DriverSettings#setDefaultReadPreferenceType(String)} logs an
      * unknown name and keeps the previous read preference.
      *
-     * @deprecated use {@link DriverSettings#setDefaultReadPreferenceType(String)} via {@code driverSettings()} instead
+     * @deprecated use {@link DriverSettings#setDefaultReadPreferenceType(String)} via {@code driverSettings()} instead.
+     *             It is kept beyond 7.0: a caller whose type name comes from outside would silently lose the check with
+     *             the successor.
      */
-    @Deprecated(since = "6.3", forRemoval = true)
+    @Deprecated(since = "6.3", forRemoval = false)
     public MorphiumConfig setDefaultReadPreferenceType(String stringDefaultReadPreference) {
         driverSettings.setDefaultReadPreferenceType(stringDefaultReadPreference);
         ReadPreferenceType readPreferenceType;
@@ -456,7 +498,7 @@ public class MorphiumConfig {
      * JSON representation of the settings for logs and support requests. Secrets are masked: a password is shown as
      * {@code ***}, the userinfo of {@code atlasUrl} is replaced. Because of that the result is not a complete
      * configuration: {@link #createFromJson(String)} would take {@code ***} as the password. Use {@link #toJson()}
-     * to export a configuration that can be read back.
+     * to export a configuration that can be read back. The two credential encryption keys are not part of it.
      *
      * @return json string without secrets
      */
@@ -469,6 +511,10 @@ public class MorphiumConfig {
      * JSON representation of the settings that {@link #createFromJson(String)} reads back.
      * <b>Contains the secrets (password, userinfo of {@code atlasUrl}) in clear text</b> - do not log it.
      * {@link #asProperties()} is the unmasked export as properties.
+     * <p>
+     * The keys of {@link EncryptionSettings} ({@code credentialsEncryptionKey}, {@code credentialsDecryptionKey}) are
+     * <b>not</b> exported: a configuration with {@code credentialsEncrypted=true} needs them to be set again after it
+     * has been read back. {@code messagingClass} is not exported either.
      *
      * @return json string including secrets
      */
@@ -484,6 +530,15 @@ public class MorphiumConfig {
             for (var s : settings) {
                 data.putAll(om.serialize(maskSecrets ? Secrets.masked(s) : s));
             }
+
+            // the provider classes are @Transient, the mapper does not see them
+            Properties encryption = encryptionSettings.asProperties();
+
+            for (String name : List.of("encryptionKeyProviderClass", "valueEncryptionProviderClass")) {
+                if (encryption.containsKey(name)) {
+                    data.put(om.getARHelper().convertCamelCase(name), encryption.get(name));
+                }
+            }
             return Utils.toJsonString(data);
         } catch (Exception e) {
             throw new RuntimeException(e);
@@ -493,6 +548,10 @@ public class MorphiumConfig {
     /**
      * returns a property set only containing non-default values set. It is meant for export and contains the
      * secrets in clear text - do not log it.
+     * <p>
+     * The keys of {@link EncryptionSettings} ({@code credentialsEncryptionKey}, {@code credentialsDecryptionKey}) are
+     * <b>not</b> exported: a configuration with {@code credentialsEncrypted=true} needs them to be set again after it
+     * has been read back. {@code messagingClass} is not exported either. {@link #createCopy()} carries all of them.
      *
      * @return properties
      */
@@ -500,7 +559,31 @@ public class MorphiumConfig {
         return asProperties(null);
     }
 
+    /**
+     * As {@link #asProperties()}, but with masked secrets like {@link #toString()}: for showing the configuration, not for
+     * reading it back.
+     *
+     * @return properties without secrets
+     */
+    public Properties asMaskedProperties() {
+        Properties p = new Properties();
 
+        for (Settings s : settings) {
+            p.putAll(Secrets.masked(s).asProperties());
+        }
+
+        return p;
+    }
+
+
+    /**
+     * A copy with its own settings objects. Unlike a round trip through {@link #asProperties()} it carries the
+     * {@code @Transient} settings, by reference: keys, provider and messaging classes, {@code SSLContext} and the read
+     * preference with its tags. Not copied are the live objects that belong to one {@code Morphium} instance: the cache
+     * and the writers.
+     *
+     * @return the copy
+     */
     public MorphiumConfig createCopy() {
         MorphiumConfig c = new MorphiumConfig();
         // deep-copy settings using reflection-based copy to avoid property round-trips
@@ -676,25 +759,16 @@ public class MorphiumConfig {
     }
 
     /**
-     * Sets the UUID representation to use when encoding instances of {@link UUID}
-     * and when decoding BSON binary values with
-     * subtype of 3.
+     * Has no effect, apart from a warning at start for a value other than {@code STANDARD}.
      *
-     * <p>
-     * The default is UNSPECIFIED, If your application stores UUID values in
-     * MongoDB, you must set this
-     * value to the desired representation. New applications should prefer STANDARD,
-     * while existing Java
-     * applications should prefer JAVA_LEGACY. Applications wishing to interoperate
-     * with existing Python or
-     * .NET applications should prefer PYTHON_LEGACY or C_SHARP_LEGACY,
-     * respectively. Applications that do not store UUID values in MongoDB don't
-     * need to set this value.
-     * </p>
-     *
-     * @param uuidRepresentation the UUID representation
+     * @param uuidRepresentation ignored
      * @since 3.12
+     * @deprecated since 7.0. The setting has no effect and never had one: the drivers always write a UUID as binary
+     *             subtype 4 (standard), and binary subtype 3 is always read as Java legacy. The option {@code uuidRepresentation}
+     *             of a connection URI is not evaluated either. It stays so that existing configurations still start. No replacement,
+     *             drop the call.
      */
+    @Deprecated(since = "7.0", forRemoval = false)
     public void setUuidRepresentation(String uuidRepresentation) {
         driverSettings.setUuidRepresentation(uuidRepresentation);
     }

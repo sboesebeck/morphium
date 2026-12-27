@@ -28,12 +28,9 @@ cfg.connectionSettings()
 |--------|---------|-------------|
 | `setDatabase(String)` | required | Database name to connect to |
 | `setConnectionTimeout(int)` | 0 | Connection timeout in milliseconds |
-| `setMaxConnectionIdleTime(int)` | 30000 | Max time connection can be idle (ms) |
-| `setMaxConnectionLifetime(int)` | 600000 | Max connection lifetime (ms) |
-| `setMinConnections(int)` | 1 | Minimum connections |
-| `setMaxConnections(int)` | 250 | Maximum connections |
+| `setMinConnections(int)` | 1 | Minimum connections per host |
+| `setMaxConnections(int)` | 250 | Maximum connections per host |
 | `setMaxWaitTime(int)` | 2000 | Max wait time for connection from pool (ms) |
-| `setHeartbeatFrequency(int)` | 1000 | Heartbeat frequency in milliseconds |
 | `setRetriesOnNetworkError(int)` | 5 | Number of retries on network error - copied to the driver when it is constructed from this config (#394) |
 | `setSleepBetweenNetworkErrorRetries(int)` | 100 | Sleep between network error retries (ms) - copied to the driver (#394) |
 | `setChangeStreamReRegistrationPause(int)` | 1000 | Pause before the ChangeStreamMonitor re-registers a watch after a transient failure (#394) |
@@ -53,9 +50,7 @@ cfg.clusterSettings()
 |--------|---------|-------------|
 | `addHostToSeed(String, int)` | required | Add host:port to seed list |
 | `setRequiredReplicaSetName(String)` | null | Replica set name (auto-detected if null) |
-| `setHeartbeatFrequency(int)` | 0 | Heartbeat frequency in milliseconds |
 | `setReplicaset(boolean)` | true | Enable replica set monitoring |
-| `setReplicaSetMonitoringTimeout(int)` | 5000 | Monitoring timeout (ms) |
 
 ### Example
 ```java
@@ -95,6 +90,14 @@ cfg.driverSettings()
 | `setMaxConnectionLifeTime(int)` | 600000 | Max connection lifetime (ms) |
 | `setCursorBatchSize(int)` | 1000 | Default batch size for cursors |
 | `setChangeStreamBatchSize(int)` | 100 | `getMore` batch size for change stream cursors (messaging, watch). See note below. |
+| `setUuidRepresentation(String)` | null | Deprecated, has no effect. See [UUID representation](#uuid-representation). |
+
+### UUID representation
+
+The drivers always write a `UUID` as binary **subtype 4** (standard), also in embedded documents and lists, and they always read binary subtype 3 as **Java legacy**.
+`driverSettings().setUuidRepresentation(...)` (property `uuidRepresentation`) has no effect and never had one; it is deprecated and stays so that existing configurations
+start. A value other than `STANDARD` is named in one warning when Morphium starts. The option `uuidRepresentation` of a connection URI (`atlasUrl`) is not evaluated either,
+without a warning. Data another application has to read as a legacy representation cannot be written by Morphium as a `UUID` field.
 
 ### Change Stream Batch Size
 
@@ -137,18 +140,12 @@ cfg.authSettings()
 |--------|---------|-------------|
 | `setMongoLogin(String)` | null | MongoDB username |
 | `setMongoPassword(String)` | null | MongoDB password |
-| `setMongoAdminUser(String)` | null | Admin user for replica set operations |
-| `setMongoAdminPwd(String)` | null | Admin password for replica set operations |
 | `setAuthMechanism(String)` | null | Auth mechanism: `"MONGODB-X509"` for certificate-based auth (requires SSL) |
 
 ### Example — password authentication
 ```java
 cfg.authSettings().setMongoLogin("appuser");
 cfg.authSettings().setMongoPassword("secret123");
-
-// Admin user for replica set status (optional)
-cfg.authSettings().setMongoAdminUser("admin");
-cfg.authSettings().setMongoAdminPwd("adminsecret");
 ```
 
 ### Example — MONGODB-X509 (certificate-based, no password)
@@ -157,6 +154,35 @@ cfg.authSettings().setMongoAdminPwd("adminsecret");
 cfg.authSettings().setAuthMechanism("MONGODB-X509");
 // no setMongoLogin / setMongoPassword needed
 ```
+
+## Encryption Settings
+
+Keys and providers for `@Encrypted` fields and for encrypted login credentials.
+
+```java
+cfg.encryptionSettings()
+```
+
+| Method | Default | Description |
+|--------|---------|-------------|
+| `setCredentialsEncrypted(Boolean)` | null | `mongoLogin`, `mongoPassword` and `mongoAuthDb` are encrypted (Base64) |
+| `setCredentialsEncryptionKey(String)` | null | Encryption key for the credentials |
+| `setCredentialsDecryptionKey(String)` | null | Decryption key for the credentials |
+| `setEncryptionKeyProviderClass(Class)` | `DefaultEncryptionKeyProvider` | Source of the encryption keys |
+| `setValueEncryptionProviderClass(Class)` | `AESEncryptionProvider` | Encrypts and decrypts values |
+
+All five are read from properties, JSON and a `MorphiumConfigResolver` (field name, `snake_case` or all lower case, also with a prefix), the classes by their full name:
+
+```properties
+credentials_encrypted=true
+credentials_encryption_key=1234567890123456
+credentials_decryption_key=1234567890123456
+value_encryption_provider_class=com.example.MyValueProvider
+```
+
+The keys are used as the UTF-8 bytes of the string. A class that does not exist or has the wrong type stops the start.
+
+`asProperties()` and `toJson()` write `credentialsEncrypted` and the class names (if not the default). The **two keys are never exported**: a configuration with `credentialsEncrypted=true` that was read back from such an export needs them to be set again. `createCopy()` carries everything.
 
 ## Cache Settings
 
@@ -325,9 +351,9 @@ Example `morphium.properties`:
 ```properties
 database=myapp
 hosts=mongo1:27017,mongo2:27017,mongo3:27017
-replica_set_name=myReplicaSet
+required_replica_set_name=myReplicaSet
 driver_name=PooledDriver
-max_connections_per_host=50
+max_connections=50
 mongo_login=appuser
 mongo_password=secret123
 ```
@@ -347,9 +373,9 @@ Example JSON:
 {
   "database": "myapp",
   "hosts": ["mongo1:27017", "mongo2:27017", "mongo3:27017"],
-  "replicaSetName": "myReplicaSet",
+  "requiredReplicaSetName": "myReplicaSet",
   "driverName": "PooledDriver",
-  "maxConnectionsPerHost": 50,
+  "maxConnections": 50,
   "mongoLogin": "appuser",
   "mongoPassword": "secret123"
 }
@@ -363,7 +389,7 @@ MorphiumConfig cfg = new MorphiumConfig();
 cfg.connectionSettings().setDatabase("myapp_dev");
 cfg.clusterSettings().addHostToSeed("localhost", 27017);
 cfg.driverSettings().setDriverName("PooledDriver");
-cfg.connectionSettings().setMaxConnectionsPerHost(10); // Lower for dev
+cfg.connectionSettings().setMaxConnections(10); // Lower for dev
 ```
 
 ### Testing
@@ -380,7 +406,7 @@ cfg.connectionSettings().setDatabase("myapp_prod");
 cfg.clusterSettings().addHostToSeed("mongo1", 27017);
 cfg.clusterSettings().addHostToSeed("mongo2", 27017);
 cfg.clusterSettings().addHostToSeed("mongo3", 27017);
-cfg.connectionSettings().setMaxConnectionsPerHost(100);
+cfg.connectionSettings().setMaxConnections(100);
 cfg.connectionSettings().setMaxWaitTime(10000);
 cfg.authSettings().setMongoLogin("produser");
 cfg.authSettings().setMongoPassword(System.getenv("MONGO_PASSWORD"));
@@ -390,7 +416,7 @@ cfg.authSettings().setMongoPassword(System.getenv("MONGO_PASSWORD"));
 
 ### High Throughput
 ```java
-cfg.connectionSettings().setMaxConnectionsPerHost(200);
+cfg.connectionSettings().setMaxConnections(200);
 cfg.connectionSettings().setMaxWaitTime(5000);
 cfg.messagingSettings().setMessagingWindowSize(500);
 cfg.messagingSettings().setMessagingMultithreadded(true);
@@ -398,16 +424,15 @@ cfg.messagingSettings().setMessagingMultithreadded(true);
 
 ### Low Latency
 ```java
-cfg.connectionSettings().setMinConnectionsPerHost(20);
+cfg.connectionSettings().setMinConnections(20);
 cfg.connectionSettings().setConnectionTimeout(500);
 cfg.connectionSettings().setMaxWaitTime(1000);
-cfg.clusterSettings().setHeartbeatFrequency(1000);
 ```
 
 ### High Availability
 ```java
 cfg.connectionSettings().setRetriesOnNetworkError(10);      // reaches the driver (#394)
 cfg.connectionSettings().setSleepBetweenNetworkErrorRetries(200);
-cfg.clusterSettings().setServerSelectionTimeout(5000);
-cfg.connectionSettings().setMaxConnectionIdleTime(300000);
+cfg.driverSettings().setServerSelectionTimeout(5000);
+cfg.driverSettings().setMaxConnectionIdleTime(300000);
 ```

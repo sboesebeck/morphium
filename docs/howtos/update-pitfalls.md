@@ -123,7 +123,8 @@ The annotations that describe the document differ by entry point:
 - The builder (`query.modify()`) increments `@Version` and sets `@LastChange` and `@CreationTime` (on an insert), also when the
   annotation sits on the field only.
 - The writer methods (`Query.set`, `inc`, `unset`, `push`, `pull`, ... and their `Morphium` variants) set `@LastChange` too, also when the
-  annotation sits on the field only (7.0, MOR-071); a value that the call sets for that field itself is kept. They do **not** touch
+  annotation sits on the field only (7.0, MOR-071), in both the direct and the buffered writer (#583). A field that the update itself names (`set`, `inc`, `unset`, ...) is
+  left to the caller. They do **not** touch
   `@Version`: that is the contract of the writer path. A `store()` of an entity that was read before such an update is not refused as stale,
   because the version did not move.
 - `findOneAndUpdate(Map)` maintains neither: the map is the document that the caller wrote.

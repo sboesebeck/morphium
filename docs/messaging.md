@@ -241,7 +241,7 @@ for (Msg response : responses) {
 
 **Morphium/Driver Metrics (ALL or MORPHIUM_ONLY):**
 - `morphium.cachestats` - Cache statistics
-- `morphium.config` - Configuration properties
+- `morphium.config` - Configuration properties, secrets are masked (`***`)
 - `morphium.driver.stats` - Driver statistics
 - `morphium.driver.connections` - Connection count per host
 - `morphium.driver.replicaset_status` - Replica set status

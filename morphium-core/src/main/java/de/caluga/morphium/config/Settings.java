@@ -8,6 +8,8 @@ import java.util.Objects;
 import de.caluga.morphium.AnnotationAndReflectionHelper;
 import de.caluga.morphium.annotations.Embedded;
 import de.caluga.morphium.annotations.Transient;
+import de.caluga.morphium.cache.MorphiumCache;
+import de.caluga.morphium.writer.MorphiumWriter;
 
 @Embedded
 public abstract class Settings {
@@ -16,6 +18,11 @@ public abstract class Settings {
         return asProperties(null);
     }
 
+    /**
+     * Two settings objects are equal if all their fields are equal that are not {@code @Transient}. Transient fields are
+     * left out on purpose, here and in {@link #hashCode()}: two configurations that differ only in keys, provider or
+     * messaging classes, the {@code SSLContext}, the cache, a writer or the read preference object are equal.
+     */
     @Override
     public boolean equals(Object other) {
         if (this == other) return true;
@@ -35,9 +42,7 @@ public abstract class Settings {
                 Object thisValue = f.get(this);
                 Object otherValue = f.get(other);
 
-                if (thisValue == otherValue) return true;
-                if (thisValue == null || otherValue == null) return false;
-                if (!thisValue.equals(otherValue)) return false;
+                if (!Objects.equals(thisValue, otherValue)) return false;
             } catch (Exception e) {
                 throw new RuntimeException(e);
             }
@@ -95,6 +100,11 @@ public abstract class Settings {
         return p;
     }
 
+    /**
+     * A copy of these settings. Lists, maps and arrays are copied shallow, everything else is assigned, also the
+     * {@code @Transient} fields. Not copied are the live objects that belong to one {@code Morphium} instance, a
+     * {@link MorphiumCache} and the {@link MorphiumWriter}s: the copy has the default there.
+     */
     @SuppressWarnings("unchecked")
     public <T extends Settings> T copy() {
         try {
@@ -103,7 +113,7 @@ public abstract class Settings {
             List<Field> flds = an.getAllFields(this.getClass());
 
             for (Field f : flds) {
-                if (f.isAnnotationPresent(Transient.class)) {
+                if (MorphiumCache.class.isAssignableFrom(f.getType()) || MorphiumWriter.class.isAssignableFrom(f.getType())) {
                     continue;
                 }
 

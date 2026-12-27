@@ -204,6 +204,7 @@ public class Morphium extends MorphiumBase implements AutoCloseable {
         // a new configuration opens this instance again (reconnectToDb: close(), then setConfig()); without it the next close() would return early and keep the config
         closed = false;
         config = cfg;
+        warnAboutUuidRepresentation();
         annotationHelper = new AnnotationAndReflectionHelper(cfg.objectMappingSettings().isCamelCaseConversionEnabled());
         // BlockingQueue<Runnable> queue = new LinkedBlockingQueue<Runnable>() {
         //     private static final long serialVersionUID = -6903933921423432194L;
@@ -251,6 +252,19 @@ public class Morphium extends MorphiumBase implements AutoCloseable {
         //     }
         // });
         initializeAndConnect();
+    }
+
+    private boolean uuidRepresentationWarned;
+
+    /** The one place that reads the deprecated setting: to tell that it does nothing. */
+    @SuppressWarnings("deprecation")
+    private void warnAboutUuidRepresentation() {
+        String value = config.driverSettings().getUuidRepresentation();
+
+        if (!uuidRepresentationWarned && value != null && !value.isBlank() && !value.equalsIgnoreCase("STANDARD")) {
+            uuidRepresentationWarned = true;
+            log.warn("uuidRepresentation={} has no effect: a UUID is written as binary subtype 4 (STANDARD), subtype 3 is read as Java legacy", value);
+        }
     }
 
     public ThreadPoolExecutor getAsyncOperationsThreadPool() {
@@ -1128,14 +1142,10 @@ public class Morphium extends MorphiumBase implements AutoCloseable {
     }
 
     public void reconnectToDb(String db) {
-        Properties prop = getConfig().asProperties();
-        var dec = getConfig().encryptionSettings().getCredentialsDecryptionKey();
-        var enc = getConfig().encryptionSettings().getCredentialsEncryptionKey();
-        close();
-        MorphiumConfig cfg = new MorphiumConfig(prop);
-        cfg.encryptionSettings().setCredentialsDecryptionKey(dec);
-        cfg.encryptionSettings().setCredentialsEncryptionKey(enc);
+        // not asProperties(): it has neither the keys nor the SSLContext
+        MorphiumConfig cfg = getConfig().createCopy();
         cfg.connectionSettings().setDatabase(db);
+        close();
         setConfig(cfg);
     }
 
@@ -2187,7 +2197,7 @@ public class Morphium extends MorphiumBase implements AutoCloseable {
 
         try {
             con = getDriver().getPrimaryConnection(null);
-            settings = new DistinctMongoCommand(con).setColl(q.getCollectionName()).setDb(getConfig().connectionSettings().getDatabase()).setQuery(Doc.of(q.toQueryObject())).setKey(key);
+            settings = new DistinctMongoCommand(con).setColl(q.getCollectionName()).setDb(q.getDB()).setQuery(Doc.of(q.toQueryObject())).setKey(key);
 
             if (q.getCollation() != null) {
                 settings.setCollation(Doc.of(q.getCollation().toQueryObject()));
@@ -2395,6 +2405,8 @@ public class Morphium extends MorphiumBase implements AutoCloseable {
                     } else if (f.getType().equals(LocalDateTime.class)) {
                         val = LocalDateTime.ofInstant(java.time.Instant.ofEpochMilli(now),
                                 java.time.ZoneId.systemDefault());
+                    } else if (f.getType().equals(java.time.Instant.class)) {
+                        val = java.time.Instant.ofEpochMilli(now);
                     } else if (f.getType().equals(String.class)) {
                         LastChange ctField = f.getAnnotation(LastChange.class);
                         SimpleDateFormat df = new SimpleDateFormat(ctField.dateFormat());

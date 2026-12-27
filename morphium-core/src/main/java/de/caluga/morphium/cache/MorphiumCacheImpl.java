@@ -113,7 +113,12 @@ public class MorphiumCacheImpl implements MorphiumCache {
 
             for (T record : ret) {
                 Map<Object, Object> idMap = idCacheClone.computeIfAbsent(type, t -> new ConcurrentHashMap<>());
-                idMap.put(annotationHelper.getId(record), record);
+                Object id = annotationHelper.getId(record);
+
+                // e.g. read with a projection without _id
+                if (id != null) {
+                    idMap.put(id, record);
+                }
             }
 
             // setIdCache(idCacheClone);

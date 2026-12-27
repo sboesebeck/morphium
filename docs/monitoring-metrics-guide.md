@@ -428,8 +428,8 @@ public class MorphiumDiagnosticsController {
         MorphiumConfig config = morphium.getConfig();
         
         Map<String, Object> response = new HashMap<>();
-        response.put("maxConnectionsPerHost", config.connectionSettings().getMaxConnectionsPerHost());
-        response.put("minConnectionsPerHost", config.connectionSettings().getMinConnectionsPerHost());
+        response.put("maxConnections", config.connectionSettings().getMaxConnections());
+        response.put("minConnections", config.connectionSettings().getMinConnections());
         response.put("maxWaitTime", config.connectionSettings().getMaxWaitTime());
         response.put("database", config.connectionSettings().getDatabase());
         response.put("driverName", config.driverSettings().getDriverName());
@@ -454,7 +454,7 @@ public class MorphiumDiagnosticsController {
         
         if (utilization > 0.8) {
             issues.add("High connection pool utilization (" + (utilization * 100) + "%)");
-            recommendations.add("Consider increasing maxConnectionsPerHost");
+            recommendations.add("Consider increasing maxConnections");
         }
         
         if (stats.get(DriverStatsKey.THREADS_WAITING_FOR_CONNECTION) > 0) {

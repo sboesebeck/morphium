@@ -753,6 +753,7 @@ private long createdAt; // Set on first save
 @LastChange  
 private long lastModified; // Updated on each save
 ```
+Supported types: `long`/`Long`, `Date`, `LocalDateTime`, `Instant`, `String` (formatted with `dateFormat`). The update methods of both writers set it, too.
 
 **@LastAccess**
 ```java

@@ -4,6 +4,7 @@ package de.caluga.test.morphium.driver.command;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
+import java.util.List;
 import java.util.Map;
 
 import org.junit.jupiter.api.Test;
@@ -30,5 +31,14 @@ public class ExplainCommandTest {
         LoggerFactory.getLogger(ExplainCommandTest.class).info(Utils.toJsonString(map));
         assertTrue(map.get("explain") instanceof Map);
         assertEquals("queryPlanner", map.get("verbosity"));
+    }
+
+    /** a command that comes from the wire: the collection is the one of the wrapped command, not the text of the whole command */
+    @Test
+    public void fromMapTakesTheCollectionOfTheWrappedCommand() {
+        for (String name : List.of("find", "count", "aggregate", "distinct", "delete", "update", "findAndModify", "mapReduce")) {
+            ExplainCommand cmd = new ExplainCommand(null).fromMap(Doc.of("explain", Doc.of(name, "testcoll"), "$db", "testdb"));
+            assertEquals("testcoll", cmd.getColl(), name);
+        }
     }
 }

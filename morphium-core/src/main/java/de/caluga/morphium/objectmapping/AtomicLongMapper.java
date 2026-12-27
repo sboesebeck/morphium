@@ -14,7 +14,7 @@ public class AtomicLongMapper  implements MorphiumTypeMapper<AtomicLong>{
     @Override
     public AtomicLong unmarshall(Object d) {
         if (d==null) return null;
-        return new AtomicLong((long)d);
+        return new AtomicLong(NumberRead.toLong((Number) d));
     }
 
 

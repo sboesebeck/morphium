@@ -38,6 +38,8 @@ Come from 6.2 or older? Do [6.2 to 6.3](migration-v6_2-to-v6_3.md) first.
 | 26 | `SslHelper.createTrustAllSslContext()` is removed | your code calls it | trust the certificate through a truststore with `SslHelper.createClientSslContext(...)`; for tests only, write the trust-all context into your test sources |
 | 27 | morphium-core no longer brings logback | you rely on the logging backend that came with Morphium, or your Spring Boot application uses `morphium-spring-boot-starter` or `morphium-spring-boot-autoconfigure` without another Boot starter | add any SLF4J 2 provider (e.g. `logback-classic` 1.5.37) or a Boot logging starter; PoppyDB still brings logback, do not exclude it there |
 | 28 | Server-side JavaScript in the InMemoryDriver/PoppyDB is sandboxed, time-limited and follows mongod; mapReduce result types are BSON values instead of JSON strings/JSON objects | you run `$where`, `$function` or mapReduce on the in-memory driver or PoppyDB, read field names as `$where` globals, catch script errors as false/null, or read mapReduce results as `JSONObject`/`JSONArray`/strings | write `this.a` instead of `a`; catch the coded `MorphiumDriverException`; expect `Map`/`List`/Date/id types and numeric keys of their real type; see item 28 |
+| 30 | A query with `overrideDB` reads and writes that database in every operation | your code calls `query.overrideDB(...)` | check every caller: deletes and updates that went to the configured database go to the other one now |
+| 31 | The encryption settings are read from properties, JSON and a resolver; class names are resolved | your configuration has entries such as `credentials_encrypted`, `credentials_encryption_key` or `encryption_key_provider_class`, which were ignored so far, or you set `messaging_class` | check these entries: they take effect now, and a wrong class name stops the start |
 
 ## 1. A rejected write raises
 
@@ -442,12 +444,16 @@ Three things differ from a plain "put the settings object in between":
 - **`heartbeatFrequency` exists three times.** `setHeartbeatFrequency(int)` on the config set the one of `driverSettings()`; `connectionSettings()` and `clusterSettings()`
   have a field of the same name. Take `driverSettings()` to keep the behaviour.
 
-**Stays deprecated:** `MorphiumConfig.setDefaultReadPreferenceType(String)` is the one deprecated delegate that is still there. It is not a pure delegation: it throws a
+**Stays deprecated:** `MorphiumConfig.setDefaultReadPreferenceType(String)` is the one deprecated delegate that is still there, now with `forRemoval = false`. It is not a pure delegation: it throws a
 `RuntimeException` for an unknown type name, `driverSettings().setDefaultReadPreferenceType(String)` logs the name and keeps the previous read preference. Move to the settings
 method where a wrong name cannot occur (a constant), and keep in mind that the check is gone where the name comes from outside.
 
+**Stays deprecated too:** `setUuidRepresentation` on `MorphiumConfig` and on `driverSettings()`, `driverSettings().getUuidRepresentation()` and the same pair on the drivers
+(`DriverBase`), all `@Deprecated(since = "7.0", forRemoval = false)`. The setting has no effect and never had one: a `UUID` is written as binary subtype 4, subtype 3 is read
+as Java legacy. They stay so that existing configurations start; a value other than `STANDARD` is named in one warning at start. Drop the calls and the property.
+
 **Not deprecated, still on the config:** `getCursorBatchSize()` / `setCursorBatchSize(int)`, `getSslContext()` / `setSslContext(SSLContext)`, `isUseSSL()` / `setUseSSL(boolean)`,
-`isSslInvalidHostNameAllowed()` / `setSslInvalidHostNameAllowed(boolean)`, `getAuthMechanism()` / `setAuthMechanism(String)`, `setUuidRepresentation(String)`,
+`isSslInvalidHostNameAllowed()` / `setSslInvalidHostNameAllowed(boolean)`, `getAuthMechanism()` / `setAuthMechanism(String)`,
 `isAutoIndexAndCappedCreationOnWrite()` / `setAutoIndexAndCappedCreationOnWrite(boolean)`, `getRestoreData()` / `setRestoreData(Map)`.
 
 **Find it:** compile. Every call is a `cannot find symbol ... location: class MorphiumConfig`, and the table names the replacement. To see the size of the job before the
@@ -514,7 +520,7 @@ a name, and it misses a config held in a variable of another name; the compiler 
 | `setRetryReads(boolean)` | `driverSettings().setRetryReads(boolean)` |
 | `isRetryWrites()` | `driverSettings().isRetryWrites()` |
 | `setRetryWrites(boolean)` | `driverSettings().setRetryWrites(boolean)` |
-| `getUuidRepresentation()` | `driverSettings().getUuidRepresentation()` |
+| `getUuidRepresentation()` | `driverSettings().getUuidRepresentation()` (deprecated, see above) |
 | `getIdleSleepTime()` | `driverSettings().getIdleSleepTime()` |
 | `setIdleSleepTime(int)` | `driverSettings().setIdleSleepTime(int)` |
 | **`authSettings()`** | |
@@ -778,7 +784,11 @@ before the write is queued, unless the auto values are off for the thread. With 
 immediately (the default `@WriteBuffer` without `size`, the strategies `WRITE_NEW` and `WRITE_OLD`). In 6.x a store of an existing entity that was executed immediately left
 the cache as it was, and a cached query kept answering the old entity.
 
-**Still different from the direct writer:** the buffered `set` and `updateUsingFields` do not set `@LastChange`.
+**`@LastChange` on updates** (#583). The update methods of the buffered writer (`set`, `inc`, `push`, `pull`, `unset`, `updateUsingFields`, ...) set the `@LastChange` fields
+now, as the direct writer does; in 6.x they did not. In both writers the value has the type of the field (`long`, `Date`, `LocalDateTime`, `Instant`, or a `String` in the
+`dateFormat` of the annotation; other types are refused), `updateUsingFields` needs the annotation on the field only and replaces the value in the entity, and a field that the
+update itself names keeps the value of the caller. If you relied on an unchanged timestamp, switch the auto values off for the thread (`morphium.disableAutoValuesForThread()`).
+`set(entity, collection, ...)` of the buffered writer writes to that collection, not to the default one.
 
 ## 22. Post store listeners of `store()` and `store(List)`
 
@@ -1007,6 +1017,33 @@ The InMemoryDriver and PoppyDB now validate database and collection names like m
 
 **Do:** rename nested entity collections or give them an explicit valid `@Entity(collectionName=...)` before re-storing; fix messaging topic names containing `$`; on PoppyDB, check the startup warnings for restored databases or collections with invalid names and migrate their data.
 
+## 30. `overrideDB` of a query is honoured everywhere (#580)
+
+In 6.x only some operations used the database of `query.overrideDB("other")` (`countAll`, `distinct`, `findOneAndUpdate`, `findOneAndDelete`, text search). `asList`, `get`, the
+iterators, `tail`, `delete`, `set`, `inc`, `unset`, `push`, `pull` and `Morphium.distinct` used the configured database. In 7 they all use the database of the query. **Check every
+caller of `overrideDB`: a write that went to the configured database now goes to the other one.**
+
+- Such a query does not use the read cache, and no indexes or capped collections are created for its writes.
+- `MorphiumBulkContext` and `Aggregator.match(query)` throw an `IllegalArgumentException` for it, both work on the configured database.
+- Calls that take an entity (`store`, `delete(entity)`, `reread`, `set(entity, ...)`, `@Reference`) still use the configured database. Loading with an override and calling `store` copies
+  the document into the configured database.
+
+## 31. The encryption settings are read from properties, JSON and a resolver
+
+`MorphiumConfig` did not read the settings of `encryptionSettings()` from properties, JSON or a `MorphiumConfigResolver`, and `asProperties()` and `toJson()` did not write them (#577). They are read now:
+
+| Key (also `snake_case`, all lower case and with a prefix) | Value |
+|---|---|
+| `credentialsEncrypted` | `true` if `mongoLogin`, `mongoPassword` and `mongoAuthDb` are encrypted (Base64) |
+| `credentialsEncryptionKey`, `credentialsDecryptionKey` | the key is the UTF-8 bytes of the string |
+| `encryptionKeyProviderClass`, `valueEncryptionProviderClass` | a class name (a resolver may also return the `Class`) |
+
+`messagingSettings().messagingClass` is read from a class name as well. A value for `sslContext`, `cache`, a writer or `defaultReadPreference` that is not an instance of that type (only a resolver can return one) is an `IllegalArgumentException` that names the key.
+
+**What to do:** look at your configuration for these keys. An entry that was ignored so far takes effect, for example `credentials_encrypted=true` makes Morphium decrypt the login, and a class that does not exist or has the wrong type stops the start.
+
+`asProperties()` and `toJson()` contain `credentialsEncrypted` and the provider class names if they are not the default. They never contain the two keys: set them again after reading such an export back. `createCopy()` carries them, and so do `reconnectToDb(String)` and the JMS connection factory, which also keep the `SSLContext` now. A login that is passed to `JMSConnectionFactory.createConnection` or `createContext` is taken as plain text, as before.
+
 ## What does not change
 
 - The storage format, apart from what the update paths write for `java.time` and `BigDecimal` (items 5, 9): enums by **name** (ordinal only as opt-in: `@Enumerated(ORDINAL)` or `enum-type`), `_id`, `class_name`, the names of the stored fields.
@@ -1044,3 +1081,4 @@ The InMemoryDriver and PoppyDB now validate database and collection names like m
 18. If you relied on the logging backend that came with Morphium, add any SLF4J 2 provider (e.g. `logback-classic`) to your application; an application without another Spring Boot starter also needs a logging backend (item 27).
 19. Search `$where` scripts for bare field names (use `this.field`), look for code that expects mapReduce JSON objects/strings or treats script errors as false, and start PoppyDB with `--server-side-javascript true` if its clients need scripts (item 28).
 20. Check entity collection names with `$` (nested `useFQN`), messaging topics with `$`, names over 255 bytes and user/role commands with an invalid `$db` (item 29); on PoppyDB check the startup WARNs for invalid namespaces restored from dumps.
+21. Search for `overrideDB(`: reads, deletes and updates of such a query go to that database now (item 30).
