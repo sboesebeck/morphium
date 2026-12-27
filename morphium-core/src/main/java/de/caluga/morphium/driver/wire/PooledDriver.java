@@ -2802,8 +2802,7 @@ public class PooledDriver extends DriverBase {
                                         con = getPrimaryConnection(wc);
                                         upCmd = new UpdateMongoCommand(con).setRaiseOnWriteErrors(false);
                                         upCmd.setRetryNetworkErrors(false);
-                                        upCmd.setColl(collection).setDb(db).setUpdates(Arrays.asList(Doc.of("q", update.getQuery(), "u",
-                                                update.getCmd(), "upsert", update.isUpsert(), "multi", update.isMultiple())))
+                                        upCmd.setColl(collection).setDb(db).setUpdates(Arrays.asList(update.toStatement()))
                                              .setWriteConcern(wc != null ? wc.asMap() : null);
                                         Map<String, Object> result = upCmd.execute();
                                         upCmd.releaseConnection();
@@ -2839,7 +2838,7 @@ public class PooledDriver extends DriverBase {
                                         del = new DeleteMongoCommand(con).setRaiseOnWriteErrors(false);
                                         del.setRetryNetworkErrors(false);
                                         del.setColl(collection).setDb(db).setDeletes(
-                                                           Arrays.asList(Doc.of("q", delete.getQuery(), "limit", delete.isMultiple() ? 0 : 1)))
+                                                           Arrays.asList(delete.toStatement()))
                                            .setWriteConcern(wc != null ? wc.asMap() : null);
                                         Map<String, Object> result = del.execute();
                                         del.releaseConnection();

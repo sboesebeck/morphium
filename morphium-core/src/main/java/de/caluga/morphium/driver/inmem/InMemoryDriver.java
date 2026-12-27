@@ -5393,6 +5393,8 @@ public class InMemoryDriver implements MorphiumDriver, MongoConnection {
         return ret;
     }
 
+    private static final String SORT_WITH_MULTI = "Cannot specify sort with multi=true";
+
     @SuppressWarnings("unchecked")
     private int runCommand(UpdateMongoCommand cmd) throws MorphiumDriverException {
         log.debug("runCommand(UpdateMongoCommand) called - updates count: {}",
@@ -5405,7 +5407,7 @@ public class InMemoryDriver implements MorphiumDriver, MongoConnection {
 
         if (cmd.getUpdates() != null) {
             for (var statement : cmd.getUpdates()) {
-                requireEncodableCommand(statement.get("q"), statement.get("u"), statement.get("arrayFilters"));
+                requireEncodableCommand(statement.get("q"), statement.get("u"), statement.get("arrayFilters"), statement.get("sort"));
             }
         }
 
@@ -5454,10 +5456,15 @@ public class InMemoryDriver implements MorphiumDriver, MongoConnection {
                 throw new RuntimeException("Update document must be a Map, got: " + (updateObj != null ? updateObj.getClass() : "null"));
             }
 
+            // as mongod: the whole command fails at this statement, also an unordered one; the statements before it have run
+            if (multi && update.get("sort") != null) {
+                throw updateError(9, SORT_WITH_MULTI);
+            }
+
             Map<String, Object> res;
 
             try {
-                res = update(cmd.getDb(), cmd.getColl(), (Map<String, Object>) queryObj, null,
+                res = update(cmd.getDb(), cmd.getColl(), (Map<String, Object>) queryObj, (Map<String, Object>) update.get("sort"),
                              (Map<String, Object>) updateObj, multi, upsert, collation, cmd.getWriteConcern(),
                              arrayFilters);
             } catch (MorphiumDriverException e) {
@@ -10684,6 +10691,10 @@ public class InMemoryDriver implements MorphiumDriver, MongoConnection {
                                       Map<String, Object> op, boolean multiple, boolean upsert,
                                       Map<String, Object> collation, Map<String, Object> wc,
                                       List<Map<String, Object>> arrayFilters) throws MorphiumDriverException {
+        if (multiple && sort != null && !sort.isEmpty()) {
+            throw updateError(9, SORT_WITH_MULTI);
+        }
+
         // Acquire write lock for this collection to block all reads and other writes
         java.util.concurrent.locks.ReadWriteLock lock = getCollectionLock(db, collection);
         lock.writeLock().lock();
@@ -15532,6 +15543,9 @@ public class InMemoryDriver implements MorphiumDriver, MongoConnection {
                         List<Map<String, Object>> toInsert = null;
                         Map<String, Object> bulkQuery = null;
                         Map<String, Object> bulkUpdate = null;
+                        Map<String, Object> bulkCollation = null;
+                        Map<String, Object> bulkSort = null;
+                        List<Map<String, Object>> bulkArrayFilters = null;
 
                         if (r instanceof InsertBulkRequest ibrCheck) {
                             toInsert = ibrCheck.getToInsert();
@@ -15544,20 +15558,28 @@ public class InMemoryDriver implements MorphiumDriver, MongoConnection {
                         } else if (r instanceof UpdateBulkRequest upCheck) {
                             bulkQuery = upCheck.getQuery();
                             bulkUpdate = upCheck.getCmd();
+                            bulkCollation = upCheck.getCollation();
+                            bulkSort = upCheck.getSort();
+                            bulkArrayFilters = upCheck.getArrayFilters();
 
                             if (encodedForm) {
                                 bulkQuery = EncodedForm.ofDocument(bulkJavaTime(bulkQuery));
                                 bulkUpdate = EncodedForm.ofDocument(bulkJavaTime(bulkUpdate));
+                                bulkCollation = EncodedForm.ofDocument(bulkJavaTime(bulkCollation));
+                                bulkSort = EncodedForm.ofDocument(bulkJavaTime(bulkSort));
+                                bulkArrayFilters = EncodedForm.ofDocuments(bulkJavaTime(bulkArrayFilters));
                             } else {
-                                requireEncodableCommand(bulkQuery, bulkUpdate);
+                                requireEncodableCommand(bulkQuery, bulkUpdate, bulkCollation, bulkSort, bulkArrayFilters);
                             }
                         } else if (r instanceof DeleteBulkRequest delCheck) {
                             bulkQuery = delCheck.getQuery();
+                            bulkCollation = delCheck.getCollation();
 
                             if (encodedForm) {
                                 bulkQuery = EncodedForm.ofDocument(bulkJavaTime(bulkQuery));
+                                bulkCollation = EncodedForm.ofDocument(bulkJavaTime(bulkCollation));
                             } else {
-                                requireEncodableCommand(bulkQuery);
+                                requireEncodableCommand(bulkQuery, bulkCollation);
                             }
                         }
 
@@ -15574,8 +15596,8 @@ public class InMemoryDriver implements MorphiumDriver, MongoConnection {
                             insertCount += ibr.getToInsert().size();
                         } else if (r instanceof UpdateBulkRequest) {
                             UpdateBulkRequest up = (UpdateBulkRequest) r;
-                            Map<String, Object> updateResult = update(db, collection, bulkQuery, null, bulkUpdate,
-                                                               up.isMultiple(), up.isUpsert(), null, null);
+                            Map<String, Object> updateResult = update(db, collection, bulkQuery, bulkSort, bulkUpdate,
+                                                               up.isMultiple(), up.isUpsert(), bulkCollation, null, bulkArrayFilters);
                             if (updateResult.containsKey("n")) {
                                 matchedCount += ((Number) updateResult.get("n")).intValue();
                             }
@@ -15598,7 +15620,7 @@ public class InMemoryDriver implements MorphiumDriver, MongoConnection {
                             }
                         } else if (r instanceof DeleteBulkRequest) {
                             Map<String, Object> delResult = delete (db, collection, bulkQuery,
-                                                                    null, ((DeleteBulkRequest) r).isMultiple(), null, null);
+                                                                    null, ((DeleteBulkRequest) r).isMultiple(), bulkCollation, null);
                             if (delResult.containsKey("n")) {
                                 delCount += ((Number) delResult.get("n")).intValue();
                             }

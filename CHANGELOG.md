@@ -168,6 +168,9 @@ See item 14 of the [migration guide](docs/howtos/migration-v6-to-v7.md).
 
 ### Changed
 
+#### Buffered writer: a limit above 1 with `multiple` is refused (#590, breaking)
+- **Breaking:** `set`, `inc`, `pushPull`, `pushPullAll`, `unset` and `remove` with a query that has a limit above 1 and `multiple` (every `remove` without the flag) throw an `IllegalArgumentException` on the calling thread for a `@WriteBuffer` class; nothing is queued. The buffered writer used to ignore the limit and wrote every match. A limit of 1 is the single write, including the upsert.
+
 #### InMemoryDriver / PoppyDB: `$set` and `$setOnInsert` store a document as it is, like on mongod (breaking)
 - **Breaking:** a document given as a value was evaluated as an aggregation expression. It is now stored literally: `{$set: {counter: {$add: 1}}}` stores `{$add: 1}`, and a `"$field"` string inside it stays a string. Code that used `$set` to compute a value from the document has to use the update operators (`$inc`, `$mul`, `$min`, `$max`, `$rename`) or read the document and write the result.
 
@@ -406,6 +409,15 @@ The switch that restored the silent behaviour of rejected writes was introduced 
 The mapper wrote every `BigDecimal` as a `double`, so precision was gone at write time: `12.34` came back as `12.339999999999999857891452847979962825775146484375` (of 200 random two-decimal values, 191 changed). A precision loss nobody asked for is a defect, not the contract of 7.0 (MOR-140). With `ObjectMappingSettings.useBsonDecimal128(true)` the mapper now writes the exact BSON decimal128 that the raw encoder already supported; the default is `false` in 7.x so existing installations keep the write form they store today, and it flips to `true` in the next major (the switch then becomes the escape hatch). The read path accepts both whatever the flag says: a `BigDecimal` and a decoded `Decimal128` come back unchanged (NaN/Infinity has no `BigDecimal` counterpart and fails the field read with a named reason), and the doubles already on disk keep reading. Values decimal128 cannot hold (huge exponent, more than 34 digits) fall back to the double with a warning instead of failing the write. `BigDecimalRoundtripTest` pins the behaviour: the exact roundtrip, scale-insensitive equality (2.0 and 2.00 are the same number), a mixed collection of old double rows and new decimal128 rows, the out-of-range fallback and the NaN/Infinity read failure.
 
 ### Fixed
+
+#### Buffered writer: it writes what the direct writer writes, only later (#590)
+For a `@WriteBuffer` class on a MongoDB connection the write methods that take a `Query` dropped most of what the query and the direct writer carry.
+- Collation, array filters and the sort of a single `inc` are sent; `UpdateBulkRequest` has `collation`, `arrayFilters` and `sort`, `DeleteBulkRequest` has `collation`, in all drivers. The bulk context hands the collation and the array filters of its queries on.
+- The filter is taken on the calling thread, with copies of the maps and lists: a query, field map or field array that is changed after the call does not change the write.
+- `remove` fires `preRemove` on the calling thread before the filter is taken: a listener that narrows the query keeps its effect, a veto reaches the caller and nothing is queued (it failed the whole bulk of the flush).
+- An upsert of `set`, `pushPull` and `pushPullAll` sets `@CreationTime` with `$setOnInsert`. Unlike the direct writer it does not write the fields of the filter again when the document exists.
+- `$currentDate` and other operators inside `set()` work, `inc`, `unset` and `pop` translate dotted Java paths, and `pushPullAll` sends one request with `$each`, so an empty list creates the field and an upsert without `multiple` cannot hit different documents.
+- InMemoryDriver and PoppyDB: the `sort` of an update statement is honoured (it was ignored); with `multi: true` it is refused with code 9, like on mongod. Bulk requests of the InMemoryDriver use their collation and array filters.
 
 #### PoppyDB: `explain` of a `delete`, `update`, `findAndModify`, `distinct` or `mapReduce` names the collection
 The namespace in the answer was the text of the whole wrapped command (`db.{delete=coll, deletes=[...]}`), and the plan was looked up for a collection of that name.

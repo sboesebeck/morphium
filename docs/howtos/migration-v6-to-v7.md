@@ -40,6 +40,7 @@ Come from 6.2 or older? Do [6.2 to 6.3](migration-v6_2-to-v6_3.md) first.
 | 28 | Server-side JavaScript in the InMemoryDriver/PoppyDB is sandboxed, time-limited and follows mongod; mapReduce result types are BSON values instead of JSON strings/JSON objects | you run `$where`, `$function` or mapReduce on the in-memory driver or PoppyDB, read field names as `$where` globals, catch script errors as false/null, or read mapReduce results as `JSONObject`/`JSONArray`/strings | write `this.a` instead of `a`; catch the coded `MorphiumDriverException`; expect `Map`/`List`/Date/id types and numeric keys of their real type; see item 28 |
 | 30 | A query with `overrideDB` reads and writes that database in every operation | your code calls `query.overrideDB(...)` | check every caller: deletes and updates that went to the configured database go to the other one now |
 | 31 | The encryption settings are read from properties, JSON and a resolver; class names are resolved | your configuration has entries such as `credentials_encrypted`, `credentials_encryption_key` or `encryption_key_provider_class`, which were ignored so far, or you set `messaging_class` | check these entries: they take effect now, and a wrong class name stops the start |
+| 32 | A buffered write by query with a limit above 1 and `multiple` is refused; the query is read at the call | a `@WriteBuffer` class with `limit()` on a writing query, or a query changed after the call | build a new query per write, drop the limit |
 
 ## 1. A rejected write raises
 
@@ -1044,6 +1045,20 @@ caller of `overrideDB`: a write that went to the configured database now goes to
 
 `asProperties()` and `toJson()` contain `credentialsEncrypted` and the provider class names if they are not the default. They never contain the two keys: set them again after reading such an export back. `createCopy()` carries them, and so do `reconnectToDb(String)` and the JMS connection factory, which also keep the `SSLContext` now. A login that is passed to `JMSConnectionFactory.createConnection` or `createContext` is taken as plain text, as before.
 
+## 32. Buffered writes by query (#590)
+
+**A limit is refused.** A bulk request cannot limit the number of documents. For a class with `@WriteBuffer` a query with a limit above 1 and `multiple` (every `remove`
+without the flag) throws an `IllegalArgumentException` in `set`, `inc`, `push`, `pull`, `pushAll`, `addToSet`, `unset` and `remove`; nothing is queued. Up to 6.x the
+limit was ignored and every match was written. A limit of 1 is the single write.
+
+**The query is read at the call.** Up to 6.x the filter was taken at the flush, so a query that was changed after the call wrote with the changed filter. In 7 the filter,
+collation, array filters and sort are those of the call. `preRemove` is fired at the call as well, so a veto is thrown to the caller.
+
+**Do:** build a new query for every write, and remove `limit()` from queries of buffered writes, or write them directly.
+
+The sort of a single `inc` is sent now. MongoDB knows `sort` in an update since 8.0; an older server refuses the statement, as it does for the direct writer, and the
+entry ends in `onOperationError` and `getUnresolvedWrites()`.
+
 ## What does not change
 
 - The storage format, apart from what the update paths write for `java.time` and `BigDecimal` (items 5, 9): enums by **name** (ordinal only as opt-in: `@Enumerated(ORDINAL)` or `enum-type`), `_id`, `class_name`, the names of the stored fields.
@@ -1082,3 +1097,4 @@ caller of `overrideDB`: a write that went to the configured database now goes to
 19. Search `$where` scripts for bare field names (use `this.field`), look for code that expects mapReduce JSON objects/strings or treats script errors as false, and start PoppyDB with `--server-side-javascript true` if its clients need scripts (item 28).
 20. Check entity collection names with `$` (nested `useFQN`), messaging topics with `$`, names over 255 bytes and user/role commands with an invalid `$db` (item 29); on PoppyDB check the startup WARNs for invalid namespaces restored from dumps.
 21. Search for `overrideDB(`: reads, deletes and updates of such a query go to that database now (item 30).
+22. Search for queries with `limit()` that write to `@WriteBuffer` classes, and for queries changed after a buffered write (item 32).
