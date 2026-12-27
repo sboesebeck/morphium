@@ -398,6 +398,16 @@ The mapper wrote every `BigDecimal` as a `double`, so precision was gone at writ
 
 ### Fixed
 
+#### Read cache: queries with different value types no longer share an entry (#579)
+The cache key was built with `toString()` of the query, so `eq("1")` and `eq(1)` on an `Object` or `Map` field, `null` and `"null"`, an id and its hex String, patterns with
+different flags, or `in(["a, b"])` and `in(["a","b"])` shared an entry and the second query got the documents of the first. The key now carries the type of every value. Numbers
+of the same value still share an entry, as the server compares them across types. A query with a value of a type the key does not know is stored, but never found again.
+The key text changed, its method signatures did not.
+- A projection is left out of the key only if it includes exactly the fields of the class: an exclusion such as `{_id: 0, ...}` or a projection operator shared the entry of the
+  full query. An entity read without its id is no longer a `NullPointerException` when it is cached.
+- Behaviour change: `asMapList()` does not use the read cache any more. It threw `Object has no id defined` for a `@Cache` entity, and with a projection it kept returning the old
+  documents after a write.
+
 #### Behaviour change: a query with `overrideDB` reads and writes that database, in every operation (#580)
 `asList`, `get`, `asIterable`, `asMapList`, `idList`, `complexQuery` and `tail` read the configured database (while `countAll` counted in the other one), and `delete`, `set`, `inc`,
 `unset`, `push`, `pull`, `explainRemove` and `Morphium.distinct(key, query)` wrote or read the configured database, too: `query.overrideDB("other"); query.delete()` deleted in the

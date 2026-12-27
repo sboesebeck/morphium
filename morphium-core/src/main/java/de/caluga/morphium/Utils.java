@@ -4,6 +4,10 @@ package de.caluga.morphium;/**
 
 import de.caluga.morphium.aggregation.Expr;
 import de.caluga.morphium.driver.MorphiumId;
+import de.caluga.morphium.driver.bson.MongoMaxKey;
+import de.caluga.morphium.driver.bson.MongoMinKey;
+import de.caluga.morphium.driver.bson.MongoTimestamp;
+import org.bson.types.Decimal128;
 import org.bson.types.ObjectId;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -13,8 +17,12 @@ import java.io.StringWriter;
 import java.io.Writer;
 import java.lang.reflect.Array;
 import java.lang.reflect.Field;
+import java.math.BigDecimal;
 import java.nio.charset.StandardCharsets;
+import java.time.temporal.Temporal;
 import java.util.*;
+import java.util.concurrent.atomic.AtomicLong;
+import java.util.regex.Pattern;
 
 /**
  * Utility class
@@ -223,25 +231,24 @@ public class Utils {
         Map<String, Object> collation) {
 
         StringBuilder b = new StringBuilder();
-        b.append(qo.toString());
+        appendKeyValue(b, qo);
         b.append(" c:").append(collection);
         b.append(" l:");
         b.append(limit);
         b.append(" s:");
         b.append(skip);
         if (sort != null) {
-            b.append(" sort:{");
-            for (Map.Entry<String, Integer> s : sort.entrySet()) {
-                b.append(" ").append(s.getKey()).append(":").append(s.getValue());
-            }
-            b.append("}");
+            b.append(" sort:");
+            // for a $meta sort the values are documents, not numbers
+            appendKeyValue(b, sort);
         }
         if (projection != null) {
             List<Field> fields = anHelper.getAllFields(type);
             boolean addProjection = false;
             if (projection.size() == fields.size()) {
                 for (Field f : fields) {
-                    if (!projection.containsKey(anHelper.getMongoFieldName(type, f.getName()))) {
+                    // only the plain inclusion of all fields is the full query, not an exclusion or an operator
+                    if (!(projection.get(anHelper.getMongoFieldName(type, f.getName())) instanceof Number n && n.doubleValue() == 1)) {
                         addProjection = true;
                         break;
                     }
@@ -251,14 +258,114 @@ public class Utils {
             }
 
             if (addProjection) {
-                b.append(" project:{");
-                for (Map.Entry<String, Object> s : projection.entrySet()) {
-                    b.append(" ").append(s.getKey()).append(":").append(s.getValue());
-                }
-                b.append("}");
+                b.append(" project:");
+                appendKeyValue(b, projection);
             }
         }
         return appendCollation(b.toString(), collation);
+    }
+
+    /** makes the text of a value of an unknown type unique, so that such a cache key is never found again */
+    private static final AtomicLong UNKNOWN_KEY_VALUES = new AtomicLong();
+
+    /**
+     * Appends a value of a query to a cache key. Values that can match different documents give different texts: the type is part of the text, strings are quoted and
+     * escaped. Numbers of the same value share a text, as the server compares them across types. Maps and lists keep their iteration order.
+     */
+    private static void appendKeyValue(StringBuilder b, Object value) {
+        if (value == null || value instanceof Boolean) {
+            b.append(value);
+        } else if (value instanceof String s) {
+            appendQuoted(b, s);
+        } else if (value instanceof Integer || value instanceof Long || value instanceof Short || value instanceof Byte) {
+            b.append(((Number) value).longValue());
+        } else if (value instanceof Float || value instanceof Double) {
+            double d = ((Number) value).doubleValue();
+
+            // 0x1p63 is the first value above the long range
+            if (d == Math.rint(d) && d >= Long.MIN_VALUE && d < 0x1p63) {
+                b.append((long) d);
+            } else {
+                b.append(d);
+            }
+        } else if (value instanceof Map<?, ?> map) {
+            b.append('{');
+            String separator = "";
+
+            for (Map.Entry<?, ?> e : map.entrySet()) {
+                b.append(separator);
+                appendQuoted(b, String.valueOf(e.getKey()));
+                b.append(':');
+                appendKeyValue(b, e.getValue());
+                separator = ",";
+            }
+
+            b.append('}');
+        } else if (value instanceof Iterable<?> values) {
+            b.append('[');
+            String separator = "";
+
+            for (Object o : values) {
+                b.append(separator);
+                appendKeyValue(b, o);
+                separator = ",";
+            }
+
+            b.append(']');
+        } else if (value instanceof byte[] bytes) {
+            b.append("bytes:").append(Base64.getEncoder().encodeToString(bytes));
+        } else if (value.getClass().isArray()) {
+            b.append('[');
+
+            for (int i = 0; i < Array.getLength(value); i++) {
+                if (i > 0) {
+                    b.append(',');
+                }
+
+                appendKeyValue(b, Array.get(value, i));
+            }
+
+            b.append(']');
+        } else if (value instanceof Expr expr) {
+            appendKeyValue(b, expr.toQueryObject());
+        } else if (value instanceof MorphiumId || value instanceof ObjectId) {
+            // the same hex matches the same documents
+            b.append("id:").append(value);
+        } else if (value instanceof Date date) {
+            b.append("Date:").append(date.getTime());
+        } else if (value instanceof Pattern pattern) {
+            b.append("Pattern:").append(pattern.flags()).append(':');
+            appendQuoted(b, pattern.pattern());
+        } else if (value instanceof Enum<?> e) {
+            b.append(e.getDeclaringClass().getName()).append(':').append(e.name());
+        } else if (value instanceof BigDecimal || value instanceof Decimal128 || value instanceof UUID || value instanceof Character || value instanceof MongoTimestamp
+            || value instanceof MongoMinKey || value instanceof MongoMaxKey || value instanceof Temporal) {
+            // toString() of these contains all that distinguishes two values, the min and max key have no state
+            b.append(value.getClass().getName()).append(':');
+
+            if (!(value instanceof MongoMinKey || value instanceof MongoMaxKey)) {
+                appendQuoted(b, value.toString());
+            }
+        } else {
+            // a wrong hit would be worse than none
+            b.append(value.getClass().getName()).append('#').append(UNKNOWN_KEY_VALUES.incrementAndGet());
+        }
+    }
+
+    private static void appendQuoted(StringBuilder b, String s) {
+        b.append('"');
+
+        for (int i = 0; i < s.length(); i++) {
+            char c = s.charAt(i);
+
+            if (c == '"' || c == '\\') {
+                b.append('\\');
+            }
+
+            b.append(c);
+        }
+
+        b.append('"');
     }
 
     /**

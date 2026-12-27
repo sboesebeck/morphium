@@ -1807,66 +1807,32 @@ public class Query<T> implements Cloneable {
 
     public List<Map<String, Object>> asMapList() {
         morphium.inc(StatisticKeys.READS);
-        if (type != null) {
-            Cache c = getARHelper().getAnnotationFromHierarchy(type, Cache.class); // type.getAnnotation(Cache.class);
-            boolean useCache = useReadCache(c);
-            Class type = Map.class;
-            String ck = null;
-            if (useCache) {
-                ck = morphium.getCache().getCacheKey(this);
-                List<Map<String, Object>> cached = morphium.getCache().getFromCache(type, ck);
-                if (cached != null) {
-                    morphium.inc(StatisticKeys.CHITS);
-                    // noinspection unchecked
-                    return cached;
-                }
-                morphium.inc(StatisticKeys.CMISS);
-            }
-            else {
-                morphium.inc(StatisticKeys.NO_CACHED_READS);
-            }
-            long start = System.currentTimeMillis();
-            Map<String, Object> lst = getFieldListForQuery();
-            List<Map<String, Object>> ret = new ArrayList<>();
-            var fnd = getFindCmd();
+        // the read cache is not used: it is kept per class and Map.class is cleared by no write
+        morphium.inc(StatisticKeys.NO_CACHED_READS);
+        List<Map<String, Object>> ret = new ArrayList<>();
+        FindCommand settings = getFindCmd();
 
-            try {
-                ret = fnd.execute();
-            } finally {
-                fnd.releaseConnection();
-            }
+        try {
+            ret = settings.execute();
+            srv = (String) settings.getMetaData().get("server");
+        } finally {
+            settings.releaseConnection();
+        }
+        // morphium.fireProfilingReadEvent(this, System.currentTimeMillis() - start,
+        // ReadAccessType.AS_LIST);
 
-            // morphium.fireProfilingReadEvent(this, System.currentTimeMillis() - start,
-            // ReadAccessType.AS_LIST);
-
-            if (useCache) {
-                // noinspection unchecked
-                morphium.getCache().addToCache(ck, type, ret);
-            }
-            morphium.firePostLoad(ret);
-            List<Map<String, Object>> result = new ArrayList<>();
-
-            for (var o : ret) {
-                result.add(new HashMap<>(o));
-            }
-            return result;
-        } else {
-            morphium.inc(StatisticKeys.NO_CACHED_READS);
-            long start = System.currentTimeMillis();
-            Map<String, Object> lst = getFieldListForQuery();
-            List<Map<String, Object>> ret = new ArrayList<>();
-            FindCommand settings = getFindCmd();
-
-            try {
-                ret = settings.execute();
-                srv = (String) settings.getMetaData().get("server");
-            } finally {
-                settings.releaseConnection();
-            }
-            // morphium.fireProfilingReadEvent(this, System.currentTimeMillis() - start,
-            // ReadAccessType.AS_LIST);
+        if (type == null) {
             return new ArrayList<>(ret);
         }
+
+        morphium.firePostLoad(ret);
+        List<Map<String, Object>> result = new ArrayList<>();
+
+        for (var o : ret) {
+            result.add(new HashMap<>(o));
+        }
+
+        return result;
     }
 
     @SuppressWarnings("unchecked")
