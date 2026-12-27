@@ -1,9 +1,12 @@
 package de.caluga.test.mongo.suite.base;
 
+import de.caluga.morphium.AnnotationAndReflectionHelper;
 import de.caluga.morphium.MongoType;
 import de.caluga.morphium.Morphium;
 import de.caluga.morphium.annotations.Entity;
 import de.caluga.morphium.annotations.Id;
+import de.caluga.morphium.driver.Doc;
+import de.caluga.morphium.driver.commands.UpdateMongoCommand;
 import de.caluga.morphium.objectmapping.AtomicIntegerMapper;
 import de.caluga.morphium.objectmapping.AtomicLongMapper;
 import de.caluga.morphium.objectmapping.LocalDateMapper;
@@ -22,6 +25,8 @@ import java.sql.Timestamp;
 import java.time.LocalDate;
 import java.time.LocalTime;
 import java.util.Date;
+import java.util.List;
+import java.util.Map;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicLong;
 
@@ -49,6 +54,9 @@ public class MapperNumberTypesTest extends MultiDriverTestBase {
         public Timestamp ts;
         public AtomicLong counter;
         public AtomicInteger small;
+        public List<AtomicLong> counters;
+        public Map<String, AtomicLong> byName;
+        public List<AtomicInteger> smalls;
     }
 
     // ---- unit, no database ---------------------------------------------------------------------------------------------------------------------------------------------------
@@ -156,6 +164,84 @@ public class MapperNumberTypesTest extends MultiDriverTestBase {
             () -> assertThrows(ClassCastException.class, () -> new TimestampMapper().unmarshall(new Date())),
             () -> assertThrows(ClassCastException.class, () -> new AtomicLongMapper().unmarshall("1")),
             () -> assertThrows(ClassCastException.class, () -> new AtomicIntegerMapper().unmarshall("1")));
+    }
+
+    // ---- the type conversion (containers, setValue) -----------------------------------------------------------------------------------------------------------------------------
+
+    @Test
+    public void theTypeConversionKeepsALongForAtomicLong() {
+        assertEquals(3_000_000_000L, ((AtomicLong) AnnotationAndReflectionHelper.convertType(3_000_000_000L, "counter", AtomicLong.class)).get());
+        assertEquals(5, ((AtomicInteger) AnnotationAndReflectionHelper.convertType(5.0, "small", AtomicInteger.class)).get());
+    }
+
+    @Test
+    public void theTypeConversionRefusesWhatDoesNotFit() {
+        assertAll(
+            () -> refused(() -> AnnotationAndReflectionHelper.convertType(3_000_000_000L, "small", AtomicInteger.class), "The number 3000000000 is no int"),
+            () -> refused(() -> AnnotationAndReflectionHelper.convertType(1.5, "small", AtomicInteger.class), "The number 1.5 is no int"),
+            () -> refused(() -> AnnotationAndReflectionHelper.convertType(1.5, "counter", AtomicLong.class), "The number 1.5 is no long"));
+    }
+
+    @ParameterizedTest
+    @MethodSource("getMorphiumInstances")
+    public void setValueOfAPlainFieldKeepsTheLong(Morphium m) {
+        try (m) {
+            Times t = new Times();
+            m.getARHelper().setValue(t, 3_000_000_000L, "counter");
+            assertEquals(3_000_000_000L, t.counter.get());
+            assertThrows(IllegalArgumentException.class, () -> m.getARHelper().setValue(t, 3_000_000_000L, "small"));
+        }
+    }
+
+    @ParameterizedTest
+    @MethodSource("getMorphiumInstances")
+    public void longsInContainersAreNotTruncated(Morphium m) throws Exception {
+        try (m) {
+            store(m);
+            rawSet(m, Doc.of(field(m, "counter"), 3_000_000_000L,
+                             field(m, "counters"), List.of(3_000_000_000L, 5),
+                             field(m, "byName"), Doc.of("a", 3_000_000_000L),
+                             field(m, "smalls"), List.of(7L, 8.0)));
+            Times t = read(m);
+            assertAll(
+                () -> assertEquals(3_000_000_000L, t.counter.get(), "plain field"),
+                () -> assertEquals(List.of(3_000_000_000L, 5L), t.counters.stream().map(AtomicLong::get).toList(), "List<AtomicLong>"),
+                () -> assertEquals(3_000_000_000L, t.byName.get("a").get(), "Map<String, AtomicLong>"),
+                () -> assertEquals(List.of(7, 8), t.smalls.stream().map(AtomicInteger::get).toList(), "List<AtomicInteger>"));
+        }
+    }
+
+    @ParameterizedTest
+    @MethodSource("getMorphiumInstances")
+    public void aLongBeyondTheIntRangeInAListIsRefused(Morphium m) throws Exception {
+        try (m) {
+            store(m);
+            rawSet(m, Doc.of(field(m, "smalls"), List.of(3_000_000_000L)));
+            RuntimeException e = assertThrows(RuntimeException.class, () -> read(m));
+            Throwable cause = e;
+
+            while (cause.getCause() != null) {
+                cause = cause.getCause();
+            }
+
+            assertEquals("The number 3000000000 is no int", cause.getMessage());
+        }
+    }
+
+    private static String field(Morphium m, String javaField) {
+        return m.getARHelper().getMongoFieldName(Times.class, javaField);
+    }
+
+    /** a raw {@code $set} on the document "t": the values reach the server as they are */
+    private static void rawSet(Morphium m, Map<String, Object> values) throws Exception {
+        UpdateMongoCommand upd = new UpdateMongoCommand(m.getDriver().getPrimaryConnection(null)).setDb(m.getDatabase()).setColl(m.getMapper().getCollectionName(Times.class));
+
+        try {
+            upd.addUpdate(Doc.of("_id", "t"), Doc.of("$set", values), null, false, false, null, null, null);
+            upd.execute();
+        } finally {
+            upd.releaseConnection();
+        }
     }
 
     // ---- through a driver ----------------------------------------------------------------------------------------------------------------------------------------------------

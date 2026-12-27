@@ -791,9 +791,10 @@ public class AnnotationAndReflectionHelper {
                 // a character is written as its number (see the update-value walk and store()), so it is read back from the number
                 return de.caluga.morphium.objectmapping.CharacterMapper.read(n);
             } else if (fieldType.equals(AtomicInteger.class)) {
-                return new AtomicInteger(n.intValue());
+                // refuses a number that is no int instead of wrapping around (#578)
+                return new AtomicInteger(de.caluga.morphium.objectmapping.NumberRead.toInt(n));
             } else if (fieldType.equals(AtomicLong.class)) {
-                return new AtomicLong(n.intValue());
+                return new AtomicLong(de.caluga.morphium.objectmapping.NumberRead.toLong(n));
             } else if (fieldType.equals(Date.class)) {
                 //Fucking date / timestamp mixup
                 return new Date(n.longValue());
