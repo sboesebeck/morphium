@@ -992,6 +992,16 @@ in-memory engine.
 for script errors, read mapReduce results as BSON-compatible Java values, and disable
 server-side JavaScript on servers that do not need it (`--no-server-side-javascript`).
 
+## 29. Database and collection names follow mongod's namespace rules (#551)
+
+The InMemoryDriver and PoppyDB now validate database and collection names like mongod (measured on 9.0.4). Level 1 applies to every command: database not empty, without `/`, `\`, space, `"`, `.` or NUL, at most 63 UTF-8 bytes; collection not empty, without NUL, not starting with `.`. Level 2 applies to writes and creates (`insert`, `update`, `delete`, `findAndModify`, `create`, `createIndexes`, `bulkWrite` `nsInfo`, `$out`/`$merge` targets): `$` in the database or collection, a fully qualified namespace over 255 UTF-8 bytes, and unknown or protected `system.*` collections are refused. `find` and `distinct` also refuse `$`; `count`/`aggregate`/`drop`/`collStats`/`mapReduce` accept it. `renameCollection`, `$out`, `$merge`, `$lookup`/`$graphLookup`/`$unionWith`, `mapReduce.out`, `explain` and `getMore` have their own rules. Refusals carry mongod's codes (73, 20, 2, 14, 40414, 17385, 31319, 5786800).
+
+**What breaks.** Entities mapped with `useFQN` whose class is nested keep `$` in the collection name (the default class name is `Outer$Inner`); writes to such a collection are refused as on mongod. Messaging topics with `$` and any name over 255 bytes are refused too. Morphium does not change how it builds these names. User and role commands with an invalid `$db` now answer 73 instead of 2.
+
+**Existing data stays reachable.** A command that names an invalid database or collection is accepted when every invalid name it mentions already exists and the command is a read/list/index/drop/rename-source operation (`find`, `count`, `distinct`, `aggregate` without `$out`/`$merge`, `listCollections`, `listIndexes`, `getMore`, `killCursors`, `dbHash`, `validate`, `collStats`, `dbStats`, `explain` of these, `drop`, `dropDatabase`, `dropIndexes`, `renameCollection` with only the source invalid). Writes and creates are refused. PoppyDB keeps its internal driver unchecked so replication and restore can take over old data, and logs one WARN per restored/replicated invalid database or collection. A database with a dot cannot be addressed by `renameCollection`; read the data, copy it to a valid name and drop the old one.
+
+**Do:** rename nested entity collections or give them an explicit valid `@Entity(collectionName=...)` before re-storing; fix messaging topic names containing `$`; on PoppyDB, check the startup warnings for restored databases or collections with invalid names and migrate their data.
+
 ## What does not change
 
 - The storage format, apart from what the update paths write for `java.time` and `BigDecimal` (items 5, 9): enums by **name** (ordinal only as opt-in: `@Enumerated(ORDINAL)` or `enum-type`), `_id`, `class_name`, the names of the stored fields.
@@ -1028,3 +1038,4 @@ server-side JavaScript on servers that do not need it (`--no-server-side-javascr
 17. Search for `createTrustAllSslContext(`: replace it with a truststore, or move a trust-all context into your test sources (item 26).
 18. If you relied on the logging backend that came with Morphium, add any SLF4J 2 provider (e.g. `logback-classic`) to your application; an application without another Spring Boot starter also needs a logging backend (item 27).
 19. Search `$where` scripts for bare field names (use `this.field`), look for code that expects mapReduce JSON objects/strings or treats script errors as false, and consider `--no-server-side-javascript` on shared or production-like PoppyDB servers (item 28).
+20. Check entity collection names with `$` (nested `useFQN`), messaging topics with `$`, names over 255 bytes and user/role commands with an invalid `$db` (item 29); on PoppyDB check the startup WARNs for invalid namespaces restored from dumps.

@@ -2683,6 +2683,14 @@ public class InMemAggregator<T, R> implements Aggregator<T, R> {
             }
         }
 
+        if (getMorphium().getDriver() instanceof InMemoryDriver drv && drv.isNamespaceChecksEnabled()) {
+            NamespaceRules.Refusal refusal = NamespaceRules.checkAggregation(q.getDB(), q.getCollectionName(),
+                    getPipeline(), drv.namespaceLookup());
+            if (refusal != null) {
+                throw drv.namespaceException(refusal);
+            }
+        }
+
         List<Map<String, Object>> pipeline = getPipeline();
         QueryHelper.rejectWhereInContext(pipeline);
         List<Map<String, Object>> result;

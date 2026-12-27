@@ -17,6 +17,7 @@ import de.caluga.morphium.driver.commands.GenericCommand;
 import de.caluga.morphium.driver.commands.WatchCommand;
 import de.caluga.morphium.driver.inmem.InMemoryDriver;
 import de.caluga.morphium.driver.inmem.JsCommandScope;
+import de.caluga.morphium.driver.inmem.NamespaceRules;
 import de.caluga.poppydb.ReplicationCoordinator;
 import de.caluga.poppydb.WriteConcernWaitStats;
 import de.caluga.poppydb.auth.AuthenticatedUser;
@@ -100,6 +101,18 @@ public class MongoCommandHandler extends ChannelInboundHandlerAdapter {
     // Commands a connection may run BEFORE authenticating when --auth is enabled: the
     // handshake, the SASL conversation itself, logout and basic health probes - mirroring
     // mongod's pre-auth allowance.
+    private final NamespaceRules.Lookup namespaceLookup = new NamespaceRules.Lookup() {
+        @Override
+        public boolean databaseExists(String db) {
+            return driver.exists(db);
+        }
+
+        @Override
+        public boolean collectionExists(String db, String coll) {
+            return driver.exists(db, coll);
+        }
+    };
+
     private static final Set<String> PRE_AUTH_COMMANDS = Set.of(
             "hello", "ismaster", "saslstart", "saslcontinue", "logout",
             "ping", "buildinfo",
@@ -1056,13 +1069,38 @@ public class MongoCommandHandler extends ChannelInboundHandlerAdapter {
      * The ordinary dispatch body. A released parked command re-enters HERE, bypassing the park
      * check: it already waited its turn.
      */
+    private void sendNamespaceRefusal(ChannelHandlerContext ctx, int requestId,
+                                      NamespaceRules.Refusal refusal) {
+        sendResponse(ctx, requestId, Doc.of("ok", 0.0, "code", refusal.code(),
+                "codeName", refusal.codeName(), "errmsg", refusal.message()));
+    }
+
     private void dispatchOpMsgNow(ChannelHandlerContext ctx, Map<String, Object> doc, String cmd,
                                   int requestId) throws Exception {
+        String lowerCmd = cmd.toLowerCase(Locale.ROOT);
+        boolean sasl = "saslstart".equals(lowerCmd) || "saslcontinue".equals(lowerCmd);
+
+        // #551 part B C2: unauthenticated clients only learn level-1 namespace errors, without the
+        // existing-namespace lookup (which would reveal stored names).
+        if (!sasl && authRequired && authenticatedUser == null) {
+            NamespaceRules.Refusal refusal = NamespaceRules.checkCommandLevel1(doc);
+            if (refusal != null) {
+                sendNamespaceRefusal(ctx, requestId, refusal);
+                return;
+            }
+        } else if (!sasl && (isUserCommand(lowerCmd) || isRoleCommand(lowerCmd))) {
+            // C6: an invalid $db on user/role commands is 73, not the user-db BadValue (2)
+            NamespaceRules.Refusal refusal = NamespaceRules.checkCommandLevel1(doc);
+            if (refusal != null && refusal.code() == 73) {
+                sendNamespaceRefusal(ctx, requestId, refusal);
+                return;
+            }
+        }
 
         // Auth enforcement (--auth, strictly opt-in): until this connection completed a SCRAM
         // exchange, only the handshake/SASL/health commands may run. One handler instance
         // exists per channel, so authenticatedUser IS the per-connection auth state.
-        if (authRequired && authenticatedUser == null && !PRE_AUTH_COMMANDS.contains(cmd.toLowerCase())) {
+        if (authRequired && authenticatedUser == null && !PRE_AUTH_COMMANDS.contains(lowerCmd)) {
             sendResponse(ctx, requestId, Doc.of(
                 "ok", 0.0,
                 "code", 13,
@@ -1073,6 +1111,14 @@ public class MongoCommandHandler extends ChannelInboundHandlerAdapter {
 
         if (enforceAuthorization(ctx, doc, cmd, requestId)) {
             return;
+        }
+
+        if (!sasl) {
+            NamespaceRules.Refusal refusal = NamespaceRules.checkCommand(doc, namespaceLookup);
+            if (refusal != null) {
+                sendNamespaceRefusal(ctx, requestId, refusal);
+                return;
+            }
         }
 
         // remember who is trying to authenticate - the identity is bound to its conversation and

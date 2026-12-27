@@ -347,6 +347,31 @@ List<Map<String, Object>> wordCounts = morphium.mapReduce(
   - Standard JavaScript built-ins (Array methods, Math, Date, String, JSON, etc.)
   - ES6 features: `forEach`, `map`, `reduce`, `filter`, arrow functions, template literals
 
+### Namespace rules
+
+Commands sent to the InMemoryDriver (and to PoppyDB, which checks at the wire) follow mongod's
+database and collection name rules; the measured table is
+`morphium-core/src/test/resources/namespace-rules-measured.tsv` and is asserted by
+`NamespaceRulesTest`. Level 1 applies to every command: database not empty, without `/`, `\`,
+space, `"`, `.` or NUL, at most 63 UTF-8 bytes; collection not empty, without NUL, not starting
+with `.`. Level 2 applies to `insert`, `update`, `delete`, `findAndModify`, `create`,
+`createIndexes`, `bulkWrite` `nsInfo` and write targets: `$` in the database or collection,
+`db.coll` over 255 UTF-8 bytes, unknown or protected `system.*` collections. `find` and
+`distinct` also refuse `$` in the collection; `count`/`aggregate`/`drop`/`collStats`/`mapReduce`
+accept it. `renameCollection`, `$out`, `$merge`, `$lookup`/`$graphLookup`/`$unionWith`,
+`mapReduce.out`, `explain` and `getMore` follow their own rules. Refusals are
+`MorphiumDriverException` with the code of mongod (73, 20, 2, 14, 40414, 17385, 31319,
+5786800).
+
+The check runs in the four command entry points (`sendCommand`, the bulk context on `execute`,
+the typed aggregation and `watch`). The public data methods and `runCommand(GenericCommand)`
+are not checked, so callers that provide the encoded form or run replication/restore paths can
+still reach existing data. `setNamespaceChecks(false)` switches the check off (PoppyDB does
+this on its internal driver). Existing data under a now-invalid name stays reachable for
+reads, lists, indexes, drops and `renameCollection` from an invalid source, as long as every
+invalid name exists; the existence lookup reads the maps directly and creates nothing. A
+`find` on a missing collection returns empty without creating the collection or database.
+
 ### Performance Considerations
 
 MapReduce in InMemory driver is:

@@ -819,6 +819,7 @@ public class InMemoryDriver implements MorphiumDriver, MongoConnection {
     // When true, close() is a no-op. Used when InMemoryDriver is managed by PoppyDB
     // to prevent internal Morphium instances from shutting down the driver via their shutdown hooks.
     private volatile boolean serverMode = false;
+    private volatile boolean namespaceChecks = true;
 
     private Morphium getAggregationMorphium(String db) {
         return aggregationMorphiumByDb.computeIfAbsent(db, dbName -> {
@@ -853,6 +854,58 @@ public class InMemoryDriver implements MorphiumDriver, MongoConnection {
      */
     public void setServerMode(boolean serverMode) {
         this.serverMode = serverMode;
+    }
+
+    /** Namespace validation (#551 part B), on by default; PoppyDB switches it off behind its wire check. */
+    public void setNamespaceChecks(boolean namespaceChecks) {
+        this.namespaceChecks = namespaceChecks;
+    }
+
+    public boolean isNamespaceChecksEnabled() {
+        return namespaceChecks;
+    }
+
+    NamespaceRules.Lookup namespaceLookup() {
+        return new NamespaceRules.Lookup() {
+            @Override
+            public boolean databaseExists(String db) {
+                return databaseExistsRaw(db);
+            }
+
+            @Override
+            public boolean collectionExists(String db, String coll) {
+                return collectionExistsRaw(db, coll);
+            }
+        };
+    }
+
+    private boolean databaseExistsRaw(String db) {
+        if (database.containsKey(db)) {
+            return true;
+        }
+        InMemTransactionContext ctx = currentTransaction.get();
+        return ctx != null && ctx.getDatabase().containsKey(db);
+    }
+
+    @SuppressWarnings("unchecked")
+    private boolean collectionExistsRaw(String db, String coll) {
+        Map<String, List<Map<String, Object>>> dbMap = database.get(db);
+        if (dbMap != null && dbMap.containsKey(coll)) {
+            return true;
+        }
+        InMemTransactionContext ctx = currentTransaction.get();
+        if (ctx != null) {
+            Object txDb = ctx.getDatabase().get(db);
+            return txDb instanceof Map<?, ?> map && map.containsKey(coll);
+        }
+        return false;
+    }
+
+    MorphiumDriverException namespaceException(NamespaceRules.Refusal refusal) {
+        MorphiumDriverException ex = new MorphiumDriverException(refusal.message());
+        ex.setMongoCode(refusal.code());
+        ex.setMongoReason(refusal.codeName());
+        return ex;
     }
 
     public boolean isServerMode() {
@@ -2227,7 +2280,16 @@ public class InMemoryDriver implements MorphiumDriver, MongoConnection {
     }
 
     private long watchInternal(WatchCommand settings, CountDownLatch registrationLatch) throws MorphiumDriverException {
-        if (settings == null || settings.getCb() == null) {
+        if (settings == null) {
+            return 0L;
+        }
+        if (namespaceChecks && settings.getDb() != null && !settings.getDb().isBlank()) {
+            NamespaceRules.Refusal refusal = NamespaceRules.checkWatch(settings.getDb(), settings.getColl(), namespaceLookup());
+            if (refusal != null) {
+                throw namespaceException(refusal);
+            }
+        }
+        if (settings.getCb() == null) {
             if (registrationLatch != null) {
                 registrationLatch.countDown();
             }
@@ -2552,6 +2614,13 @@ public class InMemoryDriver implements MorphiumDriver, MongoConnection {
         } else if (isJavaTimeAsBsonDate()) {
             // the wire driver does this in MongoCommand.asMap(); this driver dispatches on the fields of the command and never calls it
             cmd.applyJavaTimeAsBsonDate();
+        }
+
+        if (namespaceChecks) {
+            NamespaceRules.Refusal refusal = NamespaceRules.checkCommand(cmd.asMap(), namespaceLookup());
+            if (refusal != null) {
+                throw namespaceException(refusal);
+            }
         }
 
         if (cmd.asMap().get("$db") == null) {
@@ -8509,6 +8578,11 @@ public class InMemoryDriver implements MorphiumDriver, MongoConnection {
             QueryHelper.validateQuery(query);
             if (projection != null) {
                 QueryHelper.rejectWhereInContext(projection);
+            }
+
+            // A read of a missing collection must not create it (mongod semantics, also C4 of #551B).
+            if (!collectionExistsRaw(db, collection)) {
+                return new ArrayList<>();
             }
 
             query = rewriteTextSearch(db, collection, query);
@@ -14648,7 +14722,7 @@ public class InMemoryDriver implements MorphiumDriver, MongoConnection {
     }
 
     public boolean exists(String db) {
-        return database.containsKey(db);
+        return databaseExistsRaw(db);
     }
 
     @Override
@@ -14795,7 +14869,7 @@ public class InMemoryDriver implements MorphiumDriver, MongoConnection {
     }
 
     public boolean exists(String db, String collection) {
-        return getDB(db) != null && getDB(db).containsKey(collection);
+        return collectionExistsRaw(db, collection);
     }
 
     private Map<String, List<Map<String, Object>>> getIndexesForDB(String db) {
@@ -15200,7 +15274,14 @@ public class InMemoryDriver implements MorphiumDriver, MongoConnection {
             private final List<BulkRequest> requests = new ArrayList<>();
 
             @Override
-            public Map<String, Object> execute() {
+            public Map<String, Object> execute() throws MorphiumDriverException {
+                if (namespaceChecks) {
+                    NamespaceRules.Refusal refusal = NamespaceRules.checkWriteTarget(db,
+                            collection == null ? "" : collection);
+                    if (refusal != null) {
+                        throw namespaceException(refusal);
+                    }
+                }
                 int delCount = 0;
                 int matchedCount = 0;
                 int insertCount = 0;

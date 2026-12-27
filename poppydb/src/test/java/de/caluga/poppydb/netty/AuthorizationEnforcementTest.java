@@ -293,9 +293,12 @@ public class AuthorizationEnforcementTest {
             EmbeddedChannel admin = login(handler(true, true), "uadmin", "admin", "pw");
             Map<String, Object> userCmd = send(admin, Doc.of("createUser", "x", "pwd", "p",
                     "roles", List.of(), "$db", bad));
-            assertThat(code(userCmd)).as("createUser $db=" + bad).isEqualTo(2);
-            assertThat(code(send(admin, Doc.of("dropUser", "x", "$db", bad)))).isEqualTo(2);
-            assertThat(code(send(admin, Doc.of("usersInfo", 1, "$db", bad)))).isEqualTo(2);
+            int expectedUserCode = bad.equals("admin$x") ? 2 : 73;
+            assertThat(code(userCmd)).as("createUser $db=" + bad).isEqualTo(expectedUserCode);
+            assertThat(code(send(admin, Doc.of("dropUser", "x", "$db", bad))))
+                    .as("dropUser $db=" + bad).isEqualTo(expectedUserCode);
+            assertThat(code(send(admin, Doc.of("usersInfo", 1, "$db", bad))))
+                    .as("usersInfo $db=" + bad).isEqualTo(expectedUserCode);
         }
     }
 

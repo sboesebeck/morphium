@@ -661,6 +661,17 @@ the replaced contents are discarded with the data they described, and whatever t
 carries is recreated in their place. Before 6.3.7 the pre-restore index state silently
 survived such a restore and kept answering queries for documents that no longer existed.
 
+A restored dump (or data replicated from a node of an older version) can hold a database or
+collection whose name mongod would refuse, for example `a b`, `.a` or `a$b`. Such data stays
+stored and readable through the existing-namespace rule: reads, lists, indexes, `drop`,
+`dropDatabase`, `dropIndexes` and `renameCollection` with only the source invalid still work
+when the names exist, and PoppyDB logs one `WARN` per affected database or collection after
+restore and at startup. New writes and creates under an invalid name are refused with code 73.
+To migrate, read the documents with a client, copy them into a collection with a valid name,
+then drop the old collection (a database with a dot cannot be used as the source of
+`renameCollection`, so drop its collections individually and then `dropDatabase`); see item 29
+of the [migration guide](howtos/migration-v6-to-v7.md).
+
 When a dump directory is configured, the node also persists its Raft term and vote to
 `<dump-dir>/election-state.properties` and reads it back on startup - without it a restarted
 node returns at term 0 and adds to term churn during rolling restarts. A *missing* file is

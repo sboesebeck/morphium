@@ -73,14 +73,9 @@ public class DumpPathSafetyPoppyTest {
             client.setMaxConnections(10);
             client.setConnectionTimeout(3000);
             client.connect();
-            MongoConnection con = client.getPrimaryConnection(null);
-            try {
-                assertEquals(0, new CountMongoCommand(con).setDb("../escape").setColl("c")
-                        .setQuery(Doc.of()).getCount(),
-                        "the read creates the traversal database on the in-memory store");
-            } finally {
-                client.releaseConnection(con);
-            }
+            // C8: inject the invalid database name through the driver, not over the wire
+            srv.getDriver().setDatabase("../escape", new java.util.concurrent.ConcurrentHashMap<>(
+                    Map.of("c", new java.util.ArrayList<Map<String, Object>>())));
 
             int dumped = srv.dumpNow();
 
