@@ -165,6 +165,9 @@ See item 14 of the [migration guide](docs/howtos/migration-v6-to-v7.md).
 
 ### Changed
 
+#### PoppyDB: server-side JavaScript is off by default (#550, breaking)
+A PoppyDB server no longer runs `$where`, `mapReduce` and `$function` of its clients unless it is started with `--server-side-javascript true` (config key `server-side-javascript`, `PoppyDB.setServerSideJavascriptEnabled(true)`), on every node of a replica set. While it is off, `$where` fails with code 6108304 and `mapReduce`/`$function` with code 31264, like a mongod with `--noscripting`. The reason: a script runs on the event loop that serves other clients, and its memory cannot be limited. The embedded InMemoryDriver keeps JavaScript on.
+
 #### InMemoryDriver / PoppyDB: server-side JavaScript behaviour changes (#550, breaking)
 - **Breaking:** `$where` no longer exposes top-level document fields as JavaScript globals; `a == 5` now fails with code 139 like on mongod. Rewrite field references to `this.a` (done in `CompiledQueryTest`; `WhereTest` and `QueryCountDistinctTest` no longer skip in-memory/PoppyDB backends).
 - **Breaking:** `$where` uses JavaScript truthiness instead of `equals(Boolean.TRUE)`: `1`, `"x"`, `{}` and `[]` match; `0`, `""`, `null`, `undefined` and `NaN` do not. A throwing script, unknown name or syntax error fails the command with code 139 instead of matching false; a non-string `$where` is code 2 (`$where got bad type`); syntax errors fail at compile time also on an empty collection (code 139 here; mongod answers 6108306 for that empty-collection case).

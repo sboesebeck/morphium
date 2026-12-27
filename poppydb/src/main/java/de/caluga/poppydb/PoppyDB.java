@@ -314,6 +314,8 @@ public class PoppyDB {
         this.compressorId = compressorId;
         this.allChannels = new DefaultChannelGroup(GlobalEventExecutor.INSTANCE);
         this.driver = new InMemoryDriver();
+        // a server runs scripts of its clients only when the operator asked for it
+        this.driver.setServerSideJavascriptEnabled(false);
         this.cursorManager = new WatchCursorManager();
         this.findCursorRegistry = new FindCursorRegistry();
         this.cursorOwners = new CursorOwners(
@@ -475,8 +477,8 @@ public class PoppyDB {
     }
 
     /**
-     * Enables server-side JavaScript ($where, $function, mapReduce). On by default; switch it
-     * off with --no-server-side-javascript when no client needs it.
+     * Enables server-side JavaScript ($where, $function, mapReduce). Off by default, unlike the
+     * embedded InMemoryDriver; the command line switch is --server-side-javascript true.
      */
     public void setServerSideJavascriptEnabled(boolean enabled) {
         driver.setServerSideJavascriptEnabled(enabled);
