@@ -1457,7 +1457,9 @@ public class PooledDriver extends DriverBase {
                     bc = null;
                     break;
                 }
-                if (!hosts.containsKey(host)) {
+                // Not containsKey: evicted and added again between two looks means a new Host with a
+                // new pool, and nobody fills the one this caller is waiting on.
+                if (hosts.get(host) != h) {
                     throw new HostRemovedException("Host " + host + " was removed while waiting for a connection (failover?)");
                 }
                 if (!running) {

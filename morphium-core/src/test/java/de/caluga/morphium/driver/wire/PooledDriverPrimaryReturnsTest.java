@@ -43,7 +43,6 @@ public class PooledDriverPrimaryReturnsTest {
         volatile Thread watched;
         volatile Thread intruder;
         volatile RetryHook beforeRetry;
-        volatile boolean watchedIsBorrowing;
 
         interface RetryHook {
             void run(String host) throws Exception;
@@ -62,30 +61,15 @@ public class PooledDriverPrimaryReturnsTest {
                 return super.borrowConnection(host);
             }
 
-            watchedIsBorrowing = true;
-
-            try {
-                if (attempts.incrementAndGet() == 2 && beforeRetry != null) {
-                    try {
-                        beforeRetry.run(host);
-                    } catch (Exception e) {
-                        throw new AssertionError(e);
-                    }
+            if (attempts.incrementAndGet() == 2 && beforeRetry != null) {
+                try {
+                    beforeRetry.run(host);
+                } catch (Exception e) {
+                    throw new AssertionError(e);
                 }
-
-                return super.borrowConnection(host);
-            } finally {
-                watchedIsBorrowing = false;
             }
-        }
 
-        // A queued borrow notices an eviction only by polling the hosts map every 100ms. A reseed
-        // within that window would hide the eviction from it and make these tests a lottery.
-        @Override
-        void reseedIfAllHostsEvicted() {
-            if (!watchedIsBorrowing) {
-                super.reseedIfAllHostsEvicted();
-            }
+            return super.borrowConnection(host);
         }
 
         MongoConnection borrowUnobserved(String host) throws MorphiumDriverException {
@@ -277,6 +261,24 @@ public class PooledDriverPrimaryReturnsTest {
         assertThat(drv.attempts.get()).isEqualTo(2);
     }
 
+    /**
+     * The queued caller looks at the hosts map only every 100ms. If the host is evicted and added
+     * again in between, the caller still holds the pool of the removed Host, which nobody fills.
+     */
+    @Test
+    public void hostReplacedBetweenTwoLooksEndsTheWaitOnTheOldPool() throws Exception {
+        Backend server = backend(true);
+        connect(server, 2000, 60_000, 1);
+        var caller = queuedCaller(server.address());
+
+        evict(server.address());
+        drv.reseedIfAllHostsEvicted();
+
+        MongoConnection con = caller.get(30, TimeUnit.SECONDS);
+        assertThat(con.isConnected()).isTrue();
+        assertThat(drv.attempts.get()).isEqualTo(2);
+    }
+
     @Test
     public void otherHostThatBecomesPrimaryIsAccepted() throws Exception {
         Backend server = backend(true);
@@ -427,8 +429,6 @@ public class PooledDriverPrimaryReturnsTest {
         server.close();
         long start = System.currentTimeMillis();
         evict(server.address());
-        // the hello re-adds the host: deliver it only after the caller has seen the eviction
-        await(() -> !drv.watchedIsBorrowing, 10_000, "the caller did not notice the eviction");
 
         while (!caller.isDone()) {
             drv.handleHelloResult(HelloResult.fromMsg(hello(server.address(), true)), server.address());
