@@ -72,7 +72,7 @@ mvn test -Dmorphium.driver=inmem
 - ✅ **Single Field Indexes**: Basic indexing support
 - ⚠️ **Compound Indexes**: Limited support
 - ✅ **Text Indexes**: Full text search support with MongoDB-compatible `$text` queries (v6.1)
-- ❌ **Geospatial Indexes**: Limited geospatial support
+- **Geo indexes**: `2d` and `2dsphere` decide which geo queries are answered, see [Geo queries](#geo-queries) (they do not speed a query up)
 
 ### Transactions
 - **Transactions**: start, commit, abort (single instance), see [Transaction semantics](#transaction-semantics)
@@ -508,12 +508,59 @@ List<Article> results = query.asList();
 - `$language` option for language-specific stemming
 - `$diacriticSensitive` option
 
+## ObjectId and String
+
+A String never equals an `ObjectId`/`MorphiumId`, as on MongoDB (#604): `{_id: "5f00..."}` does not find the document whose `_id` is the `ObjectId` of
+these digits. `ObjectId` and `MorphiumId` are one BSON type and equal. The mapper converts the String for `@Id` and `@Reference` fields; a raw query has to
+pass the stored type.
+
+## Matching of arrays, types and bits
+
+`$type`, array operands, dotted paths through arrays and the `$bits*` operators follow MongoDB (#401), including the errors: an unknown `$type` alias or an
+unusable bit mask raises a `MorphiumDriverException` with MongoDB's code instead of answering an empty result.
+
+`$size` and `$elemMatch` ask each array at the end of a dotted path. `$elemMatch` with operators does not open an element that is an array, and
+`$all` is one condition per element. A null condition matches a missing field of a document on the path, not an array without documents.
+
+## Timestamps and dates
+
+`$currentDate` can store a BSON timestamp, and replies carry `operationTime` and `$clusterTime` as timestamps. Conversions and arithmetic on dates and
+timestamps in aggregation expressions answer and refuse as on MongoDB (#401). `$convert` converts dates and timestamps only, other values are handed on as
+they are. Change events keep `clusterTime` as epoch milliseconds.
+
+## Geo queries
+
+Supported as on MongoDB (#401):
+
+- `$near`, `$nearSphere`: GeoJSON form (`$geometry`, metres, earth radius 6378100, needs a `2dsphere` index) and legacy pair (`$near` flat in the units
+  of the coordinates and needs a `2d` index; `$nearSphere` in radians, `2d` or `2dsphere`). Without a usable index: error 291. The result is sorted by
+  distance before skip and limit; an explicit sort wins; updates, deletes and `findAndModify` of one document take the nearest.
+- `$geoWithin` (and `$within`): `$box`, `$polygon`, `$center`, `$centerSphere`, `$geometry` with a `Polygon` or `MultiPolygon` (edges are great circles).
+  A document with several points matches if one is inside. No index needed.
+- `$geoNear` as the first stage: `near`, `distanceField`, `key`, `spherical`, `maxDistance`, `minDistance`, `distanceMultiplier`, `query`, `includeLocs`.
+- Stored points: GeoJSON `Point`, `[x, y]`, a sub-document with two numbers; with a `2d` index also arrays of pairs.
+
+Refused with a `MorphiumDriverException`: polygons with holes, polygons that do not fit into a hemisphere, other coordinate reference systems
+(big polygons), stored lines, polygons, multi points and geometry collections in a `$near` or a spherical `$geoWithin`, `$near` below `$or`, `$nor`,
+`$not`, `$elemMatch` or in `$match`, and `$near` together with `$nearSphere` on one field.
+
+Differences to MongoDB:
+
+- With a `2d` index MongoDB does not wrap the date line in `$nearSphere`, a spherical `$geoNear` and `$centerSphere`, and can miss documents near the
+  poles. The InMemoryDriver answers as MongoDB does with a `2dsphere` index (or without an index for `$geoWithin`).
+- A point exactly on an edge of a `$geometry` polygon is inside; MongoDB includes some of these and not others.
+- Documents at the same distance come in the order they are stored.
+- A geo index does not refuse a document with an unusable location on insert; the `$near` that reads it raises instead.
+- A partial geo index is used only if the query repeats the conditions of its filter.
+
+`$geoIntersects` is not part of this list and unchanged.
+
 ## Limitations
 
 ### Not Supported
 - ❌ **Replica Sets**: No replica set simulation
 - ❌ **Sharding**: No shard key or distributed queries
-- ❌ **Advanced Geospatial**: Basic $near/$geoWithin only
+- **Advanced Geospatial**: points only as stored values, see [Geo queries](#geo-queries)
 - ❌ **GridFS**: No file storage support
 - ❌ **Time Series Collections**: Not implemented
 - ❌ **Authentication**: No user/role management
@@ -587,8 +634,7 @@ decoder, the same on a wire driver, and not repaired by the InMemoryDriver:
 A `MongoTimestamp` stays a `MongoTimestamp`, as it does when a wire driver reads it back.
 
 **Not covered by this change**: the order of the keys of a sub-document in a comparison
-(MOR-142), a `Decimal128` compared with a double (MOR-143) and a String filter on an
-`ObjectId` (MOR-144) still differ from MongoDB. A value that a read returns can be the stored
+(MOR-142) and a `Decimal128` compared with a double (MOR-143) still differ from MongoDB. A value that a read returns can be the stored
 object itself (a `byte[]`, a `Date`): do not change it.
 
 **The switch.** `driverSettings.inMemoryStoresEncodedForm` (default `true`) switches the

@@ -51,6 +51,8 @@ Come from 6.2 or older? Do [6.2 to 6.3](migration-v6_2-to-v6_3.md) first.
 | 40 | Transactions are applied by the commit, as a whole, with conflicts and a write concern | you use transactions, on the InMemoryDriver, PoppyDB or (commit errors in the driver) MongoDB | rerun on `TransientTransactionError`, see the item |
 | 41 | `updateUsingFields` calls its callback, and then runs asynchronously | you pass a callback to `updateUsingFields` | do not rely on the write being done, or on an exception, when the call returns |
 | 42 | `limit()` of an update or delete holds in every method of the direct writer | you set `limit()` on a query you update or delete with | check what the call is meant to change |
+| 43 | InMemoryDriver and PoppyDB: a hex String no longer equals an `ObjectId`/`MorphiumId` | a raw query, an `Object` field or a `List<MorphiumId>` is queried with the String of an id, or the other way round | pass the id type that is stored |
+| 44 | InMemoryDriver and PoppyDB answer and refuse more like MongoDB | tests rely on `$type`, `$bits*`, array operands, `$currentDate` with a timestamp, date arithmetic, or on a failed `aggregate` command answering nothing | expect what MongoDB answers |
 | 45 | The login mechanism is used as configured, an unknown one is refused | you set `authMechanism`, also in an `atlasUrl` | remove it, or make sure the server and the user support it |
 | 46 | The JMS adapter and the `javax.jms` dependency are gone | you use `de.caluga.morphium.messaging.jms`, or `javax.jms` through Morphium | use `MorphiumMessaging`; declare the JMS API yourself |
 | 49 | An enum in a raw map is written with its `name()` | you put enums that override `toString()` into maps or driver commands | change the stored strings, or put the string you want into the map |
@@ -419,6 +421,7 @@ the JCache `CacheImpl`, `$accumulator` in a `$group` on the InMemoryDriver, `Sas
 `assertEquals(RuntimeException.class, ...)` or `hasCauseInstanceOf(...)` in tests; `catch (CacheSyncVetoException`.
 **What to do:** catch `MorphiumDriverException` for "the database could not do it", `MorphiumException` for "Morphium could not do it". Code that walks the whole cause
 chain for a `MorphiumDriverException` works unchanged. Nothing changes on the wire or in stored data: no exception is stored or sent as a serialized object.
+
 ## 18. The deprecated top-level setters and getters of `MorphiumConfig` are removed
 
 `MorphiumConfig` is a holder of eleven settings objects since 6.0 (`connectionSettings()`, `clusterSettings()`, `driverSettings()`, `authSettings()`, `cacheSettings()`,
@@ -641,6 +644,7 @@ a name, and it misses a config held in a variable of another name; the compiler 
 | `setCredentialsDecryptionKey(String)` | `encryptionSettings().setCredentialsDecryptionKey(String)` |
 | `getCredentialsEncrypted()` | `encryptionSettings().getCredentialsEncrypted()` |
 | `setCredentialsEncrypted(Boolean)` | `encryptionSettings().setCredentialsEncrypted(Boolean)` |
+
 ## 19. Regular expressions: accepted before, refused now
 
 The flags of a `java.util.regex.Pattern` are sent completely now (MOR-133; before, at most one of them reached the server). What cannot be sent is refused instead of dropped:
@@ -942,7 +946,6 @@ Two special cases:
 
 - **PoppyDB still brings Logback.** The `poppydb` module is an application and keeps `logback-core` and `logback-classic` in compile scope: `LogRingBuffer` extends a Logback appender and the server installs it at startup. Embedding PoppyDB therefore still adds Logback, and excluding it breaks the PoppyDB server.
 - **Spring Boot applications:** `morphium-spring-boot-starter` does not depend on `spring-boot-starter`, and `morphium-spring-boot-autoconfigure` got Logback only through Morphium so far. An application without any other Boot starter (which would bring `spring-boot-starter-logging`) must add a logging backend itself, for example `spring-boot-starter-logging` or `logback-classic`. Quarkus applications are not affected; Quarkus provides its own SLF4J provider (JBoss LogManager).
-
 
 ## 28. Server-side JavaScript: sandbox, time limit, mongod semantics and mapReduce result types
 
@@ -1271,6 +1274,35 @@ otherwise. Writes of `@WriteBuffer` classes keep their own rule (item 32).
 
 **Do:** remove `limit()` where the whole result was meant, and use `multiple` false for "one of them".
 
+## 43. A hex String is not an ObjectId (InMemoryDriver, PoppyDB, #604)
+
+Up to 6.x the InMemoryDriver and PoppyDB compared an id by its 24 hex digits: `{ref: "5f00..."}` found a stored `ObjectId`, `{ref: ObjectId("5f00...")}`
+found a stored String, in the query operators, `$all`, `$elemMatch`, `$lookup` and the `_id` lookup. MongoDB never did, and in 7 the engine does not
+either. `ObjectId` and `MorphiumId` are one type and stay equal. (In 6.x a delete by `ObjectId` could even remove the document whose `_id` is the String
+of the same digits.)
+
+Not affected: `findById(hex)`, `f(idField).eq(hex)` and `@Reference` fields, the mapper converts those. Affected: `rawQuery` and raw driver commands,
+fields of the type `Object`, and `List<MorphiumId>` fields that are queried with Strings. Such a query finds nothing now, as it always did against MongoDB.
+
+**Do:** pass `new MorphiumId(hex)` (or the String, if a String is what is stored). Data written with both types has to be made uniform.
+
+## 44. Operators of the InMemoryDriver and PoppyDB (#401)
+
+Filters and expressions that were answered before can give another result or an error now, the same as on MongoDB:
+
+- `$type` with an unknown type, `$bits*` with a negative or fractional mask and `$currentDate` with another specification are errors. A byte mask of
+  `$bits*` is read little-endian (the first byte holds bits 0 to 7).
+- A comparison with an array compares the whole array too; a dotted path looks into its arrays.
+- `$size`, `$elemMatch`, `$all` and null conditions on arrays find what MongoDB finds, which is often less than before.
+- `$toBool` of null is null, of a number other than 0 true.
+- `$currentDate: {$type: "timestamp"}` stores a `MongoTimestamp`, the reply of a command has timestamps.
+- `$add`/`$subtract` with a date give a date, not a number; converting a timestamp to a number is an error.
+- A failed `aggregate` command raises instead of answering an empty list.
+
+Geo queries answer as on MongoDB as well: distances of the GeoJSON form and of `$geoNear` are metres (before kilometres), `$near` returns the nearest first
+and raises error 291 without a `2d`/`2dsphere` index. Morphium creates no index with the default `WARN_ON_STARTUP`, so a test with `$near` has to create it
+(`morphium.ensureIndicesFor(Entity.class)`). See [Geo queries](../inmemory-driver.md#geo-queries).
+
 ## 45. The login mechanism is used as configured (#505)
 
 Up to 6.x only `MONGODB-X509` was looked at. Every other value of `authMechanism` ran SCRAM with the mechanism chosen from the answer of the server, so a wrong value
@@ -1391,6 +1423,8 @@ With MongoDB, a compressor its `net.compression.compressors` does not list is no
 29. Check the code around `startTransaction()`: rerun on `TransientTransactionError`, handle `UnknownTransactionCommitResult`, no `drop`
     inside a transaction (item 40).
 30. Search for `limit(` on queries that are updated or deleted, also `push`, `pull` and `inc` with a map, which ignored it (item 42).
+31. Search for queries that pass the hex String of an id where an `ObjectId`/`MorphiumId` is stored, or the reverse (item 43).
+32. Run the tests on the InMemoryDriver and check the ones that use the operators of item 44.
 33. Search your settings and connection strings for `authMechanism`: a value Morphium does not implement stops the start now (item 45).
 34. Search for `de.caluga.morphium.messaging.jms` and for `javax.jms`: the adapter and the API dependency are gone (item 46).
 37. Search for enums that override `toString()` and are put into maps or driver commands without the mapper (item 49).

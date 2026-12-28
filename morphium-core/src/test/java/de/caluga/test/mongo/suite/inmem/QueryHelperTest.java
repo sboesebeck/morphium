@@ -54,8 +54,11 @@ public class QueryHelperTest extends MorphiumInMemTestBase {
         query = morphium.createQueryFor(UncachedObject.class).f(UncachedObject.Fields.longData).type(MongoType.STRING).toQueryObject();
         assertFalse(QueryHelper.matchesQuery(query, morphium.getMapper().serialize(uc), null));
 
+        // the mapper leaves a null field out, and MongoDB's $type: "null" matches a stored null only, not a missing field (GH-401)
         query = morphium.createQueryFor(UncachedObject.class).f(UncachedObject.Fields.boolData).type(MongoType.NULL).toQueryObject();
-        assertTrue(QueryHelper.matchesQuery(query, morphium.getMapper().serialize(uc), null));
+        assertFalse(morphium.getMapper().serialize(uc).containsKey("bool_data"));
+        assertFalse(QueryHelper.matchesQuery(query, morphium.getMapper().serialize(uc), null));
+        assertTrue(QueryHelper.matchesQuery(query, Doc.of("bool_data", null), null));
 
     }
     @Test
@@ -408,15 +411,14 @@ public class QueryHelperTest extends MorphiumInMemTestBase {
         assertFalse(QueryHelper.matchesQuery(query.toQueryObject(), doc, null));
     }
 
+    /** GH-401: $near orders a result and is no predicate; the driver takes it out of the query before matching */
     @Test
-    public void geoNearTests() {
-        GeoSearchTests.Place p = new GeoSearchTests.Place();
-        p.setPosition(Arrays.asList(-73.9667,40.78));
-        var ret=QueryHelper.matchesQuery(Doc.of("position",Doc.of("$near",Doc.of(
-          "$geometry",Doc.of("type","Point","coordinates",Arrays.asList(-73.9966,40.77)),
-          "$minDistance",1.0,"$maxDistance",5.0))),
-          morphium.getMapper().serialize(p), null);
-        assertTrue(ret);
+    public void nearIsNoPredicate() {
+        Map<String, Object> near = Doc.of("position", Doc.of("$near", Doc.of("$geometry",
+                                          Doc.of("type", "Point", "coordinates", Arrays.asList(-73.9966, 40.77)))));
+        var e = assertThrows(RuntimeException.class,
+                             () -> QueryHelper.matchesQuery(near, Doc.of("position", Arrays.asList(-73.9667, 40.78)), null));
+        assertEquals(2, ((Number) ((de.caluga.morphium.driver.MorphiumDriverException) e).getMongoCode()).intValue());
     }
 
     @Test
@@ -614,13 +616,13 @@ public class QueryHelperTest extends MorphiumInMemTestBase {
                 Doc.of("f", Doc.of("$bitsAnySet", new byte[] {1})), Doc.of("f", 1), null),
             "a single-byte mask must decode to its value, not silently to zero");
 
-        // two bytes, big-endian: {0x01, 0x00} -> 256
+        // two bytes, the first one holds bits 0-7 as on MongoDB: {0x00, 0x01} -> 256
         assertTrue(QueryHelper.matchesQuery(
-                Doc.of("f", Doc.of("$bitsAnySet", new byte[] {1, 0})), Doc.of("f", 256), null),
+                Doc.of("f", Doc.of("$bitsAnySet", new byte[] {0, 1})), Doc.of("f", 256), null),
             "a multi-byte mask must decode without going out of bounds");
         assertFalse(QueryHelper.matchesQuery(
-                Doc.of("f", Doc.of("$bitsAnySet", new byte[] {1, 0})), Doc.of("f", 1), null),
-            "bit 0 is not set in a 0x0100 mask");
+                Doc.of("f", Doc.of("$bitsAnySet", new byte[] {0, 1})), Doc.of("f", 1), null),
+            "bit 0 is not set in a mask of bit 8");
     }
 
     // #242: $geoWithin with $center/$centerSphere/$polygon used to fall through to an

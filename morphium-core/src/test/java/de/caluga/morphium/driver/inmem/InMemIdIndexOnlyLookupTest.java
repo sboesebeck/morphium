@@ -105,12 +105,11 @@ public class InMemIdIndexOnlyLookupTest {
         List<Map<String, Object>> result = drv.find(DB, COLL,
                 Doc.of("_id", "0123456789abcdef01234567"), null, null, 0, 0);
 
-        assertEquals(1, result.size(), "a 24-hex String filter must match a stored ObjectId _id");
-        assertEquals("p0", result.get(0).get("payload"));
+        assertEquals(0, result.size(), "a 24-hex String filter must not match a stored ObjectId _id, as on MongoDB");
     }
 
     @Test
-    void twentyFourHexStringIdLookupScansBecauseThePlannerExpandsIdVariants() throws Exception {
+    void twentyFourHexStringIdLookupUsesTheIdIndex() throws Exception {
         InMemoryDriver drv = newDriver();
         String hex = "0123456789abcdef01234567";
         drv.insert(DB, COLL, List.of(
@@ -121,28 +120,18 @@ public class InMemIdIndexOnlyLookupTest {
         long indexHitsBefore = drv.indexHits;
 
         List<Map<String, Object>> found = drv.find(DB, COLL, Doc.of("_id", hex), null, null, 0, 0);
-        assertEquals(2, found.size(), "both the ObjectId and the String hex id must match {_id: hex}");
-        assertEquals("objectid", found.get(0).get("which"),
-                "the scan returns both documents in insertion order");
-        assertEquals("string", found.get(1).get("which"),
-                "the scan returns both documents in insertion order");
-        assertEquals(fullScansBefore + 1, drv.fullScans,
-                "a 24-hex String _id lookup must bypass the _id-only index and scan");
-        assertEquals(indexHitsBefore, drv.indexHits,
-                "a 24-hex String _id lookup must not count as an index hit");
+        assertEquals(1, found.size(), "a String asks for the String _id only");
+        assertEquals("string", found.get(0).get("which"));
+        assertEquals(fullScansBefore, drv.fullScans, "the _id index answers");
+        assertEquals(indexHitsBefore + 1, drv.indexHits);
 
         drv.update(DB, COLL, Doc.of("_id", hex), null,
                 Doc.of("$set", Doc.of("updated", true)), false, false, null, null);
-        assertEquals(fullScansBefore + 2, drv.fullScans,
-                "an update by 24-hex String _id must bypass the _id-only index and scan");
-        assertEquals(indexHitsBefore, drv.indexHits,
-                "an update by 24-hex String _id must not count as an index hit");
+        assertEquals(fullScansBefore, drv.fullScans, "the update by String _id uses the index too");
 
-        List<Map<String, Object>> after = drv.find(DB, COLL, Doc.of("_id", hex), null, null, 0, 0);
-        assertEquals(Boolean.TRUE, after.get(0).get("updated"),
-                "multi=false update must modify the first inserted document, the one the scan picks");
-        assertEquals(Boolean.FALSE, after.get(1).get("updated"),
-                "the second inserted document must stay unchanged");
+        List<Map<String, Object>> after = drv.find(DB, COLL, Doc.of("_id", new ObjectId(hex)), null, null, 0, 0);
+        assertEquals(Boolean.FALSE, after.get(0).get("updated"), "the ObjectId document stays unchanged");
+        assertEquals(Boolean.TRUE, drv.find(DB, COLL, Doc.of("_id", hex), null, null, 0, 0).get(0).get("updated"));
     }
 
     @Test

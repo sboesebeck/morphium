@@ -458,18 +458,14 @@ public class IndexEqualKeysParityTest extends MultiDriverTestBase {
     }
 
     /**
-     * An ObjectId and the string of its 24 hex digits are two values for mongod. The matcher of the InMemoryDriver has always taken them for equal (an id is compared
-     * by its {@code toString()}), which this test does not judge: it asks that an index gives the answer of the collection scan, and that the order is the one of the
-     * types (a string before an ObjectId).
+     * An ObjectId and the string of its 24 hex digits are two values, for mongod and, since GH-604, for the InMemoryDriver: an index gives the answer of the
+     * collection scan, and the order is the one of the types (a string before an ObjectId).
      */
     @ParameterizedTest
     @MethodSource("getMorphiumInstancesNoSingle")
     public void anObjectIdAndTheStringOfItsDigits(Morphium m) throws Exception {
         try (m) {
             String hex = "64b0000000000000000000a1";
-            // what the driver answers for a filter with the string where the id is stored: mongod nothing, the InMemoryDriver the document
-            boolean idIsItsString = isInMemoryBacked(m);
-
             for (Index index : INDEXES) {
                 String how = index.how();
                 drop(m, COLL);
@@ -479,15 +475,15 @@ public class IndexEqualKeysParityTest extends MultiDriverTestBase {
                 }
 
                 insert(m, COLL, Doc.of("name", "id", "f", new ObjectId(hex)));
-                assertEquals(idIsItsString ? List.of("id") : List.of(), names(find(m, COLL, Doc.of("f", hex), null, 0)), how + ": the string asks for the id");
+                assertEquals(List.of(), names(find(m, COLL, Doc.of("f", hex), null, 0)), how + ": the string does not ask for the id");
                 insert(m, COLL, Doc.of("name", "string", "f", hex));
                 insert(m, COLL, Doc.of("name", "true", "f", true));
-                assertEquals(idIsItsString ? List.of("id", "string") : List.of("string"), sortedNames(find(m, COLL, Doc.of("f", hex), null, 0)), how + ": the string");
-                // the other way round both drivers agree: an id does not ask for a string
+                assertEquals(List.of("string"), sortedNames(find(m, COLL, Doc.of("f", hex), null, 0)), how + ": the string");
+                // and an id does not ask for a string
                 assertEquals(List.of("id"), sortedNames(find(m, COLL, Doc.of("f", new MorphiumId(hex)), null, 0)), how + ": the id");
                 assertEquals(List.of("id"), sortedNames(find(m, COLL, Doc.of("f", new ObjectId(hex)), Doc.of("f", 1), 0)), how + ": the id, sorted");
-                assertEquals(idIsItsString ? 2 : 1, count(m, COLL, Doc.of("f", hex)), how + ": count with the string");
-                assertEquals(idIsItsString ? List.of("id", "string") : List.of("string"), sortedNames(find(m, COLL, Doc.of("f", Doc.of("$in", List.of(hex, "x"))), null, 0)), how + ": $in with the string");
+                assertEquals(1, count(m, COLL, Doc.of("f", hex)), how + ": count with the string");
+                assertEquals(List.of("string"), sortedNames(find(m, COLL, Doc.of("f", Doc.of("$in", List.of(hex, "x"))), null, 0)), how + ": $in with the string");
                 // the order is the one of the types on both drivers, and a range only matches its own type
                 assertEquals(List.of("string", "id", "true"), names(find(m, COLL, Doc.of(), Doc.of("f", 1), 0)), how + ": sort ascending");
                 assertEquals(List.of("true", "id", "string"), names(find(m, COLL, Doc.of(), Doc.of("f", -1), 0)), how + ": sort descending");
@@ -511,10 +507,10 @@ public class IndexEqualKeysParityTest extends MultiDriverTestBase {
             // the _id index
             drop(m, COLL);
             insert(m, COLL, Doc.of("_id", new ObjectId(hex), "name", "id"));
-            assertEquals(idIsItsString ? List.of("id") : List.of(), names(find(m, COLL, Doc.of("_id", hex), null, 0)), "_id: the string asks for the id");
+            assertEquals(List.of(), names(find(m, COLL, Doc.of("_id", hex), null, 0)), "_id: the string does not ask for the id");
             assertEquals(List.of("id"), names(find(m, COLL, Doc.of("_id", new MorphiumId(hex)), null, 0)), "_id: the id");
             insert(m, COLL, Doc.of("_id", hex, "name", "string"));
-            assertEquals(idIsItsString ? List.of("id", "string") : List.of("string"), sortedNames(find(m, COLL, Doc.of("_id", hex), null, 0)), "_id: both are stored");
+            assertEquals(List.of("string"), sortedNames(find(m, COLL, Doc.of("_id", hex), null, 0)), "_id: both are stored");
             assertEquals(List.of("string", "id"), names(find(m, COLL, Doc.of(), Doc.of("_id", 1), 0)), "_id: sort ascending, the string first");
         }
     }

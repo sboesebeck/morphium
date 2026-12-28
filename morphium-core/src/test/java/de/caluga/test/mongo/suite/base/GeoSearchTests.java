@@ -1,5 +1,7 @@
 package de.caluga.test.mongo.suite.base;
 
+import static org.junit.jupiter.api.Assertions.assertEquals;
+
 import de.caluga.morphium.Morphium;
 import de.caluga.morphium.annotations.*;
 import de.caluga.morphium.annotations.caching.NoCache;
@@ -46,6 +48,10 @@ public class GeoSearchTests extends MultiDriverTestBase {
             List<Place> lst = q.asList();
             log.info("Found " + lst.size() + " places around 0,0 (10)");
 
+            assertEquals(toStore.stream().filter(p -> Math.hypot(p.getPosition().get(0), p.getPosition().get(1)) <= 10).map(Place::getName).sorted().toList(),
+                         lst.stream().map(Place::getName).sorted().toList());
+            List<Double> distances = lst.stream().map(p -> Math.hypot(p.getPosition().get(0), p.getPosition().get(1))).toList();
+            assertEquals(distances.stream().sorted().toList(), distances, "nearest first");
             for (Place p : lst) {
                 log.info("Position: " + p.getPosition().get(0) + " / " + p.getPosition().get(1));
             }
@@ -75,6 +81,10 @@ public class GeoSearchTests extends MultiDriverTestBase {
             List<Place> lst = q.asList();
             log.info("Found " + lst.size() + " places around 0,0 ");
 
+            // all places, by their great circle distance
+            assertEquals(1000, lst.size());
+            List<Double> angles = lst.stream().map(p -> angle(p.getPosition())).toList();
+            assertEquals(angles.stream().sorted().toList(), angles, "nearest first");
             for (Place p : lst) {
                 log.info("Position: " + p.getPosition().get(0) + " / " + p.getPosition().get(1));
             }
@@ -106,6 +116,8 @@ public class GeoSearchTests extends MultiDriverTestBase {
             log.info("Found " + cnt + " places around 0,0 -> (10,10)");
             List<Place> lst = q.asList();
 
+            assertEquals(toStore.stream().filter(p -> p.getPosition().get(0) >= 0 && p.getPosition().get(0) <= 10 && p.getPosition().get(1) >= 0 && p.getPosition().get(1) <= 10).map(Place::getName).sorted().toList(),
+                         lst.stream().map(Place::getName).sorted().toList());
             for (Place p : lst) {
                 log.info("Position: " + p.getPosition().get(0) + " / " + p.getPosition().get(1));
             }
@@ -137,6 +149,8 @@ public class GeoSearchTests extends MultiDriverTestBase {
             log.info("Found " + cnt + " places around 0,0 -> 0.01 rad");
             List<Place> lst = q.asList();
 
+            assertEquals(toStore.stream().filter(p -> angle(p.getPosition()) <= 0.01).map(Place::getName).sorted().toList(),
+                         lst.stream().map(Place::getName).sorted().toList());
             for (Place p : lst) {
                 log.info("Position: " + p.getPosition().get(0) + " / " + p.getPosition().get(1));
             }
@@ -199,10 +213,17 @@ public class GeoSearchTests extends MultiDriverTestBase {
             log.info("Found " + cnt + " places around 0,0 -> 10");
             List<Place> lst = q.asList();
 
+            assertEquals(toStore.stream().filter(p -> Math.hypot(p.getPosition().get(0), p.getPosition().get(1)) <= 10).map(Place::getName).sorted().toList(),
+                         lst.stream().map(Place::getName).sorted().toList());
             for (Place p : lst) {
                 log.info("Position: " + p.getPosition().get(0) + " / " + p.getPosition().get(1));
             }
         }
+    }
+
+    /** great circle distance to 0/0 in radians */
+    private static double angle(List<Double> pos) {
+        return Math.acos(Math.cos(Math.toRadians(pos.get(0))) * Math.cos(Math.toRadians(pos.get(1))));
     }
 
     @Index(value = {"position:2d"})

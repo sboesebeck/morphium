@@ -399,10 +399,20 @@ public class MongoFieldImpl<T> implements MongoField<T> {
         return query;
     }
 
-    @SuppressWarnings("unchecked")
+    /** {@code $polygon} takes a list of points: the one ring of the GeoJSON polygon */
     @Override
     public Query<T> polygon(Polygon p) {
-        createGeoWithinFilterExpression((List) p.getCoordinates(), "$polygon");
+        if (p.getCoordinates().size() != 1) {
+            throw new IllegalArgumentException("$polygon takes exactly one ring, a polygon with holes needs geoWithin()");
+        }
+
+        List<Object> lst = new ArrayList<>();
+
+        for (double[] point : p.getCoordinates().get(0)) {
+            lst.add(Arrays.asList(point[0], point[1]));
+        }
+
+        createGeoWithinFilterExpression(lst, "$polygon");
         return query;
     }
 
@@ -595,9 +605,9 @@ public class MongoFieldImpl<T> implements MongoField<T> {
         expressionList.add(maxDistanceExpression);
 
         FilterExpression minDistanceExpression = new FilterExpression();
-        maxDistanceExpression.setField("$minDistance");
-        maxDistanceExpression.setValue(minDistance);
-        expressionList.add(maxDistanceExpression);
+        minDistanceExpression.setField("$minDistance");
+        minDistanceExpression.setValue(minDistance);
+        expressionList.add(minDistanceExpression);
 
         add(expressionList);
         return query;

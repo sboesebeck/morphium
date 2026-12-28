@@ -2634,6 +2634,19 @@ public class InMemoryDriver implements MorphiumDriver, MongoConnection {
         return null;
     }
 
+    /** the reply of an aggregation that failed: a caller that reads documents gets the error instead of an empty result (GH-401) */
+    private static final class FailedAggregation extends LinkedHashMap<String, Object> {
+        private static final long serialVersionUID = 1L;
+    }
+
+    private static void raiseFailedAggregation(Map<String, Object> reply) throws MorphiumDriverException {
+        if (reply instanceof FailedAggregation) {
+            MorphiumDriverException ex = new MorphiumDriverException(String.valueOf(reply.get("errmsg")));
+            ex.setMongoCode(reply.get("code"));
+            throw ex;
+        }
+    }
+
     @Override
     @SuppressWarnings("unchecked")
     public List<Map<String, Object>> readAnswerFor(int queryId) throws MorphiumDriverException {
@@ -2646,6 +2659,8 @@ public class InMemoryDriver implements MorphiumDriver, MongoConnection {
         if (data == null) {
             return List.of();
         }
+
+        raiseFailedAggregation(data);
 
         if (data.containsKey("results")) {
             return ((List<Map<String, Object>>) data.get("results"));
@@ -2675,6 +2690,8 @@ public class InMemoryDriver implements MorphiumDriver, MongoConnection {
         if (data == null) {
             return new SingleBatchCursor(List.of());
         }
+
+        raiseFailedAggregation(data);
 
         if (data.containsKey("cursor")) {
             Map<String, Object> cursorDoc = (Map<String, Object>) data.get("cursor");
@@ -7235,7 +7252,9 @@ public class InMemoryDriver implements MorphiumDriver, MongoConnection {
                 cause = cause.getCause();
             }
             Throwable display = cause instanceof MorphiumDriverException ? cause : e;
-            Doc errDoc = Doc.of("ok", 0.0, "errmsg", "aggregate failed: " + display.getMessage());
+            Map<String, Object> errDoc = new FailedAggregation();
+            errDoc.put("ok", 0.0);
+            errDoc.put("errmsg", "aggregate failed: " + display.getMessage());
 
             if (display instanceof MorphiumDriverException mde && mde.getMongoCode() != null) {
                 errDoc.put("code", mde.getMongoCode());
@@ -7401,6 +7420,8 @@ public class InMemoryDriver implements MorphiumDriver, MongoConnection {
         return activeQueryCursors.containsKey(cursorId) || iterationCursors.containsKey(cursorId);
     }
 
+    private final AtomicLong lastTimestamp = new AtomicLong();
+
     private Map<String, Object> prepareResult() {
         return prepareResult(Doc.of());
     }
@@ -7410,9 +7431,11 @@ public class InMemoryDriver implements MorphiumDriver, MongoConnection {
             result.put("ok", 1.0);
         }
 
-        result.put("$clusterTime", Doc.of("clusterTime", System.currentTimeMillis(), "signature",
+        // BSON timestamps, as a server answers; the change events of this driver keep epoch millis (ChangeStreamEvent.getClusterTime)
+        MongoTimestamp now = nextTimestamp();
+        result.put("$clusterTime", Doc.of("clusterTime", now, "signature",
                                           Doc.of("hash", new byte[20], "keyId", 0)));
-        result.put("operationTime", System.currentTimeMillis());
+        result.put("operationTime", now);
         return result;
     }
 
@@ -9047,6 +9070,14 @@ public class InMemoryDriver implements MorphiumDriver, MongoConnection {
                 QueryHelper.rejectWhereInContext(projection);
             }
 
+            // GH-401: $near is no predicate, it filters and orders the candidates below
+            Map<String, Object> wholeQuery = query;
+            GeoMatching.Near near = GeoMatching.extractNear(query);
+
+            if (near != null) {
+                query = near.rest();
+            }
+
             // A read of a missing collection must not create it (mongod semantics, also C4 of #551B),
             // but its filter is still checked in full: compiling refuses what validateQuery lets pass.
             if (!collectionExistsRaw(db, collection)) {
@@ -9068,7 +9099,7 @@ public class InMemoryDriver implements MorphiumDriver, MongoConnection {
             // occasionally less selective) choice for this eligibility check - matchesQuery below
             // still re-validates every candidate regardless of how it was reached.
             Iterator<Map<String, Object>> indexSortIterator = null;
-            if (sort != null && !sort.isEmpty() && !hasCollation(collation)) {
+            if (near == null && sort != null && !sort.isEmpty() && !hasCollation(collation)) {
                 CollectionIndexStore indexStore = getIndexStore(db, collection);
                 // planningDefinitions(), not definitions() - see getDataFromIndex (#289).
                 Collection<IndexDefinition> defs = indexStore.planningDefinitions();
@@ -9088,6 +9119,12 @@ public class InMemoryDriver implements MorphiumDriver, MongoConnection {
                 fullScans++;
             } else {
                 indexHits++;
+            }
+
+            if (near != null) {
+                // nearest first; an explicit sort below wins, skip and limit count in this order
+                partialHitData = near.order(partialHitData != null ? partialHitData : getCollection(db, collection),
+                                            indexesForRead(db, collection), wholeQuery);
             }
 
             List<Map<String, Object>> ret = new ArrayList<>();
@@ -10189,6 +10226,11 @@ public class InMemoryDriver implements MorphiumDriver, MongoConnection {
         try {
             Map<String, Object> query = leadingMatch == null ? Doc.of() : leadingMatch;
             QueryHelper.validateQuery(query);
+
+            if (GeoMatching.containsNear(query)) {
+                throw GeoMatching.nearInAggregation();
+            }
+
             query = rewriteTextSearch(db, collection, query);
 
             if (!collectionExistsRaw(db, collection)) {
@@ -10232,6 +10274,48 @@ public class InMemoryDriver implements MorphiumDriver, MongoConnection {
             }
 
             return new AggregationInput(documents, stage, source.size());
+        } finally {
+            lock.readLock().unlock();
+        }
+    }
+
+    /**
+     * The {@code $geoNear} stage (GH-401): the documents that match its query and are in its distance range, nearest
+     * first, as copies with the distance in them. Always the first stage, so it reads the stored documents.
+     */
+    AggregationInput geoNear(String db, String collection, Map<String, Object> params, Map<String, Object> collation)
+    throws MorphiumDriverException {
+        GeoMatching.Stage stage = new GeoMatching.Stage(params);
+        java.util.concurrent.locks.ReadWriteLock lock = getCollectionLock(db, collection);
+        lock.readLock().lock();
+
+        try {
+            if (!collectionExistsRaw(db, collection)) {
+                throw updateError(26, "$geoNear needs a collection to run, but " + db + "." + collection + " does not exist");
+            }
+
+            QueryHelper.validateQuery(stage.query);
+            CompiledQuery compiledQuery = CompiledQuery.compile(stage.query, collation);
+            List<Map<String, Object>> matching = new ArrayList<>();
+            List<Map<String, Object>> stored = getCollection(db, collection);
+
+            for (Map<String, Object> o : stored) {
+                if (compiledQuery.matches(o)) {
+                    matching.add(o);
+                }
+            }
+
+            List<Map<String, Object>> documents = stage.run(matching, indexesForRead(db, collection), db + "." + collection, o -> {
+                Map<String, Object> copy = deepCopyDocWithRetry(o);
+
+                if (copy.get("_id") instanceof ObjectId id) {
+                    copy.put("_id", new MorphiumId(id));
+                }
+
+                return copy;
+            });
+            fullScans++;
+            return new AggregationInput(documents, "GEO_NEAR", stored.size());
         } finally {
             lock.readLock().unlock();
         }
@@ -10285,12 +10369,9 @@ public class InMemoryDriver implements MorphiumDriver, MongoConnection {
      * <p>
      * Without a collation and with more than one plannable index this is {@link IndexPlanner#plan} unchanged. When only
      * the built-in _id index is plannable, a plain top-level {@code _id} equality ({@code {_id: v}} or
-     * {@code {_id: v, other: ...}}) is still worth using the index for: when the value is not a
-     * 24-hex String that the planner expands into String and ObjectId keys, the lookup yields at
-     * most one candidate document, so the result order cannot change. A 24-hex String does expand
-     * into both keys and can match two stored documents (an ObjectId and its String hex), so it
-     * keeps scanning. Operator maps, $in/ranges, $and/$or subqueries, document or list values and
-     * null keep scanning as before.
+     * {@code {_id: v, other: ...}}) is still worth using the index for: the lookup yields at most one candidate document, so
+     * the result order cannot change. Operator maps, $in/ranges, $and/$or subqueries, document or list values and null keep
+     * scanning as before.
      */
     private static IndexPlanner.IndexPlan planQuery(Collection<IndexDefinition> defs, Map<String, Object> query,
             Map<String, Object> collation, boolean allowIdOnlyLookup) {
@@ -10326,13 +10407,7 @@ public class InMemoryDriver implements MorphiumDriver, MongoConnection {
             return false;
         }
         Object idValue = query.get("_id");
-        if (idValue == null || idValue instanceof Map || idValue instanceof List) {
-            return false;
-        }
-        // The planner expands a 24-hex String into a String and an ObjectId key (see
-        // IndexPlanner.hasIdDigits), so the lookup can yield two documents and their order would
-        // depend on the union key order rather than insertion order. Keep scanning for it.
-        return !IndexPlanner.isIdDigits(idValue);
+        return idValue != null && !(idValue instanceof Map) && !(idValue instanceof List);
     }
 
     /**
@@ -10375,6 +10450,10 @@ public class InMemoryDriver implements MorphiumDriver, MongoConnection {
                 recordSlowQueryIfNeeded(db, collection, query, "COLLSCAN", __size,
                         (System.nanoTime() - __slowQueryStartNanos) / 1_000_000);
                 return __size;
+            }
+
+            if (GeoMatching.hasNear(query)) {
+                return find(db, collection, query, null, null, collation, 0, 0, true).size();
             }
 
             // Same null/empty candidate-selection reasoning as find() - see getDataFromIndex's
@@ -12110,6 +12189,33 @@ public class InMemoryDriver implements MorphiumDriver, MongoConnection {
         return value.getClass().getSimpleName();
     }
 
+    /** GH-401: {@code true}, {@code false}, {@code {$type: "date"}} or {@code {$type: "timestamp"}}, codes and messages as mongod */
+    private static void validateCurrentDate(Object value) {
+        if (value instanceof Boolean) {
+            return;
+        }
+
+        if (!(value instanceof Map<?, ?> spec)) {
+            throw updateError(2, bsonTypeName(value) + " is not valid type for $currentDate. Please use a boolean ('true') or a $type expression ({$type: 'timestamp/date'}).");
+        }
+
+        for (Object key : spec.keySet()) {
+            if (!"$type".equals(key)) {
+                throw updateError(2, "Unrecognized $currentDate option: " + key);
+            }
+        }
+
+        if (!"date".equals(spec.get("$type")) && !"timestamp".equals(spec.get("$type"))) {
+            throw updateError(2, "The '$type' string field is required to be 'date' or 'timestamp': {$currentDate: {field : {$type: 'date'}}}");
+        }
+    }
+
+    /** the seconds of now and an increment, each one larger than the one before */
+    private MongoTimestamp nextTimestamp() {
+        long now = (System.currentTimeMillis() / 1000L) << 32 | 1L;
+        return new MongoTimestamp(lastTimestamp.accumulateAndGet(now, (last, candidate) -> Math.max(last + 1, candidate)));
+    }
+
     /**
      * The checks that mongod makes while it parses an update document, before it reads or changes a document - so also when nothing matches:
      * unknown operators and operators mixed with fields (9, a field in front of an operator is a replacement with an operator in it, 52), a
@@ -12168,6 +12274,10 @@ public class InMemoryDriver implements MorphiumDriver, MongoConnection {
                         throw updateError(2, "unknown top level operator: " + bad
                                           + ". If you have a field name that starts with a '$' symbol, consider using $getField or $setField.");
                     }
+                }
+
+                if (operator.equals("$currentDate")) {
+                    validateCurrentDate(value);
                 }
 
                 if (operator.equals("$pop") && !(value instanceof Number n && n.doubleValue() == Math.rint(n.doubleValue()) && Math.abs(n.doubleValue()) == 1)) {
@@ -12642,15 +12752,12 @@ public class InMemoryDriver implements MorphiumDriver, MongoConnection {
 
                             case "$currentDate":
 
-                                // $currentDate: { <field1>: <typeSpecification1>, ... }
-                                // Previously only cmd.keySet().toArray()[0] was written, so every field
-                                // beyond the first was silently dropped (#249). Note: {$type:"timestamp"}
-                                // is accepted but stored as a java.util.Date - the in-memory driver has no
-                                // distinct BSON Timestamp representation. writePathValue (not setByPath) so
-                                // concrete numeric paths from positional resolution descend into arrays.
+                                // $currentDate: { <field1>: <typeSpecification1>, ... }, checked by validateUpdate
+                                // writePathValue (not setByPath) so concrete numeric paths from positional resolution descend into arrays.
                                 for (Map.Entry<String, Object> entry : cmd.entrySet()) {
                                     requireViablePath(obj, entry.getKey());
-                                    writePathValue(obj, entry.getKey(), new Date());
+                                    boolean timestamp = entry.getValue() instanceof Map<?, ?> spec && "timestamp".equals(spec.get("$type"));
+                                    writePathValue(obj, entry.getKey(), timestamp ? nextTimestamp() : new Date());
                                     modified.add(obj.get("_id"));
                                 }
 
@@ -15310,6 +15417,14 @@ public class InMemoryDriver implements MorphiumDriver, MongoConnection {
         data.removeIf(gone::contains);
     }
 
+    /**
+     * The key under which a delete finds a matched document again: an ObjectId and a MorphiumId are one value, a String of
+     * the same digits is another one (GH-604), a byte[] is equal by content (MOR-137).
+     */
+    private static Object deleteKey(Object id) {
+        return id instanceof ObjectId o ? new MorphiumId(o) : QueryHelper.contentKey(id);
+    }
+
     public Map<String, Object> delete (String db, String collection, Map<String, Object> query, Map<String, Object> sort,
                                        boolean multiple, Map<String, Object> collation, WriteConcern wc)
     throws MorphiumDriverException {
@@ -15330,9 +15445,7 @@ public class InMemoryDriver implements MorphiumDriver, MongoConnection {
             Set<Object> idsToDelete = new HashSet<>(toDel.size());
             for (Map<String, Object> doc : toDel) {
                 Object id = doc.get("_id");
-                // Normalize to string for ObjectId/MorphiumId comparison
-                // a byte[] _id is looked up by its content (MOR-137), not by the identity of the array
-                idsToDelete.add(id instanceof ObjectId || id instanceof MorphiumId ? id.toString() : QueryHelper.contentKey(id));
+                idsToDelete.add(deleteKey(id));
             }
 
             List<Map<String, Object>> collectionData = getCollection(db, collection);
@@ -15344,7 +15457,7 @@ public class InMemoryDriver implements MorphiumDriver, MongoConnection {
             // Find documents to delete (CopyOnWriteArrayList doesn't support Iterator.remove)
             for (Map<String, Object> dat : collectionData) {
                 Object datId = dat.get("_id");
-                Object lookupId = datId instanceof ObjectId || datId instanceof MorphiumId ? datId.toString() : QueryHelper.contentKey(datId);
+                Object lookupId = deleteKey(datId);
 
                 if (idsToDelete.contains(lookupId)) {
                     deletedDocs.add(dat);

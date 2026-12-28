@@ -59,7 +59,7 @@ public class QueryHelper {
         // Bitwise
         "$bitsAllClear", "$bitsAllSet", "$bitsAnyClear", "$bitsAnySet",
         // Geospatial
-        "$geoIntersects", "$geoWithin", "$near", "$nearSphere", "$box", "$center",
+        "$geoIntersects", "$geoWithin", "$within", "$near", "$nearSphere", "$box", "$center",
         "$centerSphere", "$geometry", "$maxDistance", "$minDistance", "$polygon",
         // Miscellaneous
         "$comment", "$meta", "$slice", "$natural",
@@ -234,140 +234,6 @@ public class QueryHelper {
 
     public static void rejectWhereInContext(Object value) {
         rejectWhereInContext(value, "$where is not allowed in this context");
-    }
-
-    /**
-     * Flattens a legacy-coordinate value into a list of [x,y] points. Accepts either a single
-     * coordinate pair ({@code [x,y]}) or a list of such pairs. Used by the {@code $geoWithin}
-     * shapes (#242).
-     */
-    @SuppressWarnings("rawtypes")
-    private static List<double[]> extractGeoPoints(Object raw) {
-        List<double[]> points = new ArrayList<>();
-
-        if (!(raw instanceof List)) {
-            return points;
-        }
-
-        List list = (List) raw;
-
-        if (list.size() == 2 && list.get(0) instanceof Number && list.get(1) instanceof Number) {
-            points.add(new double[] {((Number) list.get(0)).doubleValue(), ((Number) list.get(1)).doubleValue()});
-            return points;
-        }
-
-        for (Object o : list) {
-            if (o instanceof List) {
-                List p = (List) o;
-
-                if (p.size() >= 2 && p.get(0) instanceof Number && p.get(1) instanceof Number) {
-                    points.add(new double[] {((Number) p.get(0)).doubleValue(), ((Number) p.get(1)).doubleValue()});
-                }
-            }
-        }
-
-        return points;
-    }
-
-    /**
-     * {@code $geoWithin: {$center: [[x,y], r]}} (planar) and {@code $centerSphere: [[lon,lat], rRad]}
-     * (spherical, radius in radians). Every point of the checked value must lie inside the circle,
-     * mirroring the {@code $box} branch's semantics.
-     */
-    @SuppressWarnings("rawtypes")
-    private static boolean geoWithinCircle(Object checkValue, Object shape, boolean spherical) {
-        if (!(shape instanceof List) || ((List) shape).size() < 2) {
-            return false;
-        }
-
-        List shapeList = (List) shape;
-
-        if (!(shapeList.get(0) instanceof List) || !(shapeList.get(1) instanceof Number)) {
-            return false;
-        }
-
-        List centerList = (List) shapeList.get(0);
-
-        if (centerList.size() < 2 || !(centerList.get(0) instanceof Number) || !(centerList.get(1) instanceof Number)) {
-            return false;
-        }
-
-        double cx = ((Number) centerList.get(0)).doubleValue();
-        double cy = ((Number) centerList.get(1)).doubleValue();
-        double radius = ((Number) shapeList.get(1)).doubleValue();
-        List<double[]> points = extractGeoPoints(checkValue);
-
-        if (points.isEmpty()) {
-            return false;
-        }
-
-        for (double[] p : points) {
-            double distance = spherical ? centralAngleRadians(cx, cy, p[0], p[1])
-                              : Math.hypot(p[0] - cx, p[1] - cy);
-
-            if (distance > radius) {
-                return false;
-            }
-        }
-
-        return true;
-    }
-
-    /**
-     * Great-circle central angle (in radians) between two lon/lat points - the unit
-     * {@code $centerSphere} expresses its radius in.
-     */
-    private static double centralAngleRadians(double lon1, double lat1, double lon2, double lat2) {
-        double phi1 = Math.toRadians(lat1);
-        double phi2 = Math.toRadians(lat2);
-        double dPhi = phi2 - phi1;
-        double dLambda = Math.toRadians(lon2 - lon1);
-        double a = Math.sin(dPhi / 2) * Math.sin(dPhi / 2)
-                   + Math.cos(phi1) * Math.cos(phi2) * Math.sin(dLambda / 2) * Math.sin(dLambda / 2);
-        return 2 * Math.asin(Math.min(1.0, Math.sqrt(a)));
-    }
-
-    /**
-     * {@code $geoWithin: {$polygon: [[x,y], ...]}} - ray-casting point-in-polygon test. Every point of
-     * the checked value must lie inside the polygon.
-     */
-    private static boolean geoWithinPolygon(Object checkValue, Object shape) {
-        List<double[]> polygon = extractGeoPoints(shape);
-
-        if (polygon.size() < 3) {
-            return false;
-        }
-
-        List<double[]> points = extractGeoPoints(checkValue);
-
-        if (points.isEmpty()) {
-            return false;
-        }
-
-        for (double[] p : points) {
-            if (!pointInPolygon(p[0], p[1], polygon)) {
-                return false;
-            }
-        }
-
-        return true;
-    }
-
-    private static boolean pointInPolygon(double x, double y, List<double[]> polygon) {
-        boolean inside = false;
-
-        for (int i = 0, j = polygon.size() - 1; i < polygon.size(); j = i++) {
-            double xi = polygon.get(i)[0];
-            double yi = polygon.get(i)[1];
-            double xj = polygon.get(j)[0];
-            double yj = polygon.get(j)[1];
-
-            if (((yi > y) != (yj > y)) && (x < (xj - xi) * (y - yi) / (yj - yi) + xi)) {
-                inside = !inside;
-            }
-        }
-
-        return inside;
     }
 
     /**
@@ -674,6 +540,10 @@ public class QueryHelper {
                         // MOR-133: a regular expression as the value of a field is a predicate, as on mongod
                         return matchesFieldCondition(keyQuery, Doc.of(keyQuery, Doc.of("$regex", query.get(keyQuery))), toCheck, collation);
                     }
+                    if (query.get(keyQuery) == null) {
+                        return matchesFieldCondition(keyQuery, Doc.of(keyQuery, Doc.of("$eq", null)), toCheck, collation);
+                    }
+
                     if (query.get(keyQuery) instanceof Map && isOperatorMap((Map<?, ?>) query.get(keyQuery))) {
                         // probably a query operand
                         @SuppressWarnings("unchecked")
@@ -768,6 +638,9 @@ public class QueryHelper {
 
                                                 checkValue = lst;
                                             }
+                                        } else {
+                                            // below a value that is no document and no array there is nothing
+                                            checkValue = null;
                                         }
                                     }
                                 }
@@ -798,11 +671,70 @@ public class QueryHelper {
 
                                             checkValue = lst;
                                         }
+                                    } else {
+                                        // below a value that is no document and no array there is nothing
+                                        checkValue = null;
                                     }
                                 }
                             }
                         } else {
                             checkValue = toCheck.get(keyQuery);
+                        }
+
+                        Object operand = commandMap.get(commandKey);
+                        String[] keyPath = keyQuery.contains(".") ? keyQuery.split("\\.") : null;
+
+                        if (GeoMatching.isGeoOperator(commandKey)) {
+                            return GeoMatching.condition(keyQuery, commandKey, operand).test(toCheck);
+                        }
+
+                        if ("$size".equals(commandKey)) {
+                            return ValueMatching.matchesSize(toCheck, keyQuery, keyQuery.contains(".") ? keyQuery.split("\\.") : null, commandMap.get(commandKey));
+                        }
+
+                        if ("$elemMatch".equals(commandKey)) {
+                            return ValueMatching.matchesElement(toCheck, keyQuery, keyQuery.contains(".") ? keyQuery.split("\\.") : null,
+                                                                ValueMatching.elementCondition(commandMap.get(commandKey), collation));
+                        }
+
+                        if ("$all".equals(commandKey)) {
+                            List<Map<String, Object>> conditions = ValueMatching.allConditions(commandMap.get(commandKey));
+
+                            for (Map<String, Object> condition : conditions) {
+                                if (!matchesFieldCondition(keyQuery, Doc.of(keyQuery, condition), toCheck, collation)) {
+                                    return false;
+                                }
+                            }
+
+                            return !conditions.isEmpty();
+                        }
+
+                        // nothing is greater or less than null, and "or equal" leaves equality with null
+                        if (operand == null && ("$gt".equals(commandKey) || "$lt".equals(commandKey))) {
+                            return false;
+                        }
+
+                        if (operand == null && ("$gte".equals(commandKey) || "$lte".equals(commandKey))) {
+                            return matchesFieldCondition(keyQuery, Doc.of(keyQuery, Doc.of("$eq", null)), toCheck, collation);
+                        }
+
+                        if (ValueMatching.asksForNull(commandKey, operand)) {
+                            return ValueMatching.matches(commandKey, operand, null, ValueMatching.nullCandidates(toCheck, keyQuery, keyPath), coll);
+                        }
+
+                        if (commandKey.equals("$type")) {
+                            return ValueMatching.matchesTypes(toCheck, keyQuery, keyPath, ValueMatching.parseTypes(keyQuery, operand));
+                        }
+
+                        if (ValueMatching.isBitsOperator(commandKey)) {
+                            return ValueMatching.matchesBits(toCheck, keyQuery, keyPath, commandKey,
+                                                             ValueMatching.parseBitPositions(keyQuery, commandKey, operand));
+                        }
+
+                        if (ValueMatching.hasArrayOperand(commandKey, operand)
+                                || keyPath != null && ValueMatching.traverses(commandKey, operand) && ValueMatching.crossesArray(toCheck, keyPath)) {
+                            Pattern regex = commandKey.startsWith("$reg") ? buildRegexPattern(commandMap, regexOptionFlags(commandMap)) : null;
+                            return ValueMatching.matches(commandKey, operand, regex, ValueMatching.candidates(toCheck, keyQuery, keyPath), coll);
                         }
 
                         switch (commandKey) {
@@ -1148,49 +1080,6 @@ public class QueryHelper {
                                     return regexMatches(regexPattern, valtoCheck);
                                 }
 
-                            case "$type":
-                                Object typeSpec = commandMap.get(commandKey);
-                                List<MongoType> types = new ArrayList<>();
-
-                                if (typeSpec instanceof List) {
-                                    // MongoDB's array form: match if the field is ANY of the listed
-                                    // types. This previously fell into the else-branch below and always
-                                    // returned false (#251).
-                                    for (Object t : (List) typeSpec) {
-                                        if (t instanceof Number) {
-                                            types.add(MongoType.findByValue(((Number) t).intValue()));
-                                        } else if (t instanceof String) {
-                                            types.add(MongoType.findByTxt((String) t));
-                                        }
-                                    }
-                                } else if (typeSpec instanceof Number) {
-                                    types.add(MongoType.findByValue(((Number) typeSpec).intValue()));
-                                } else if (typeSpec instanceof String) {
-                                    types.add(MongoType.findByTxt((String) typeSpec));
-                                } else {
-                                    log.error("Type specification needs to be an int, a string or an array of those - not "
-                                              + (typeSpec == null ? "null" : typeSpec.getClass().getName()));
-                                    return false;
-                                }
-
-                                List elements = new ArrayList();
-
-                                if (checkValue instanceof List) {
-                                    elements = (List) checkValue;
-                                } else {
-                                    elements.add(checkValue);
-                                }
-
-                                for (Object o : elements) {
-                                    for (MongoType t : types) {
-                                        if (t != null && matchesType(o, t)) {
-                                            return true;
-                                        }
-                                    }
-                                }
-
-                                return false;
-
                             case "$jsonSchema":
                                 // $jsonSchema is only valid as a top-level predicate in MongoDB
                                 // ({ $jsonSchema: <schema> }). In field position mongod rejects the
@@ -1204,347 +1093,6 @@ public class QueryHelper {
                                 }
 
                                 return true;
-
-                            case "$nearSphere":
-                            case "$near":
-                                if (!(checkValue instanceof List)) {
-                                    log.warn("No proper coordinates found");
-                                    return false;
-                                }
-
-                                if ((commandMap.get(commandKey) instanceof Map)) {
-                                    Map qmap = ((Map) commandMap.get(commandKey));
-                                    Map geo = (Map) qmap.get("$geometry");
-
-                                    if (geo.containsKey("type")) {
-                                        if (!geo.get("type").equals("Point")) {
-                                            log.warn("$near needs a point as parameter");
-                                            return false;
-                                        }
-
-                                        List<Double> coord = (List<Double>) geo.get("coordinates");
-
-                                        if (coord == null || coord.size() != 2) {
-                                            log.warn("Coordinates for point wrong!");
-                                            return false;
-                                        }
-
-                                        double lat1 = (Double) coord.get(1);
-                                        double lon1 = (Double) coord.get(0);
-                                        double lat2 = ((List<Double>) checkValue).get(1);
-                                        double lon2 = ((List<Double>) checkValue).get(0);
-                                        // The math module contains a function
-                                        // named toRadians which converts from
-                                        // degrees to radians.
-                                        lon1 = Math.toRadians(lon1);
-                                        lon2 = Math.toRadians(lon2);
-                                        lat1 = Math.toRadians(lat1);
-                                        lat2 = Math.toRadians(lat2);
-                                        // Haversine toRadiansent,eol,start
-                                        double dlon = lon2 - lon1;
-                                        double dlat = lat2 - lat1;
-                                        double a = Math.pow(Math.sin(dlat / 2), 2) + Math.cos(lat1) * Math.cos(lat2) * Math.pow(Math.sin(dlon / 2), 2);
-                                        double c = 2 * Math.asin(Math.sqrt(a));
-                                        // Radius of earth
-                                        double r = 6371;
-                                        double distance = c * r;
-
-                                        if (qmap.containsKey("$minDistance") && distance < (Double) qmap.get("$minDistance")) {
-                                            return false;
-                                        }
-
-                                        if (qmap.containsKey("$maxDistance") && distance > (Double) qmap.get("$maxDistance")) {
-                                            return false;
-                                        }
-
-                                        if (!qmap.containsKey("$maxDistance") && !qmap.containsKey("$minDistance")) {
-                                            log.warn("No distance given?");
-                                            return true;
-                                        }
-
-                                        return true;
-                                    }
-
-                                    return false;
-                                } else {
-                                    log.error("Could not parse near query");
-                                    return false;
-                                }
-
-                            case "$geoWithin":
-                                if (!(checkValue instanceof List)) {
-                                    log.warn("No proper coordinates found");
-                                    return false;
-                                }
-
-                                if (!(commandMap.get(commandKey) instanceof Map)) {
-                                    log.warn("No proper geoWithin query for " + keyQuery);
-                                    return false;
-                                }
-
-                                Map<String, Object> geoQuery = (Map<String, Object>) commandMap.get(commandKey);
-                                List coordToCheckWithin = (List) checkValue;
-
-                                if (geoQuery.containsKey("$box")) {
-                                    // coordinates=list of 2 points
-                                    List coords = (List) geoQuery.get("$box");
-
-                                    if (coords.size() > 2) {
-                                        log.error("Box coordinates should be 2 Points!");
-                                    } else if (coords.size() < 2) {
-                                        log.error("No proper box coordinates");
-                                        return false;
-                                    }
-
-                                    // checking on a flat surface!
-                                    var upperLeftX = (Double)((List)(coords.get(0))).get(0);
-                                    var upperLeftY = (Double)((List)(coords.get(0))).get(1);
-                                    var lowerRightX = (Double)((List)(coords.get(1))).get(0);
-                                    var lowerRightY = (Double)((List)(coords.get(1))).get(1);
-
-                                    if (lowerRightX < upperLeftX) {
-                                        var tmp = upperLeftX;
-                                        upperLeftX = lowerRightX;
-                                        lowerRightX = tmp;
-                                    }
-
-                                    if (lowerRightY < upperLeftY) {
-                                        var tmp = upperLeftY;
-                                        upperLeftY = lowerRightY;
-                                        lowerRightY = tmp;
-                                    }
-
-                                    if (coordToCheckWithin.size() == 2 && coordToCheckWithin.get(0) instanceof Double) {
-                                        // single coordinate
-                                        var x = (Double)((List) coordToCheckWithin).get(0);
-                                        var y = (Double)((List) coordToCheckWithin).get(1);
-
-                                        if (x > lowerRightX || x < upperLeftX) {
-                                            return false;
-                                        }
-
-                                        if (y > lowerRightY || y < upperLeftY) {
-                                            return false;
-                                        }
-
-                                        return true;
-                                    }
-
-                                    for (Object o : coordToCheckWithin) {
-                                        for (List<Double> coord : ((List<List<Double >> ) o)) {
-                                            var x = coord.get(0);
-                                            var y = coord.get(1);
-
-                                            if (x > lowerRightX || x < upperLeftX) {
-                                                return false;
-                                            }
-
-                                            if (y > lowerRightY || y < upperLeftY) {
-                                                return false;
-                                            }
-                                        }
-                                    }
-
-                                    return true;
-                                }
-
-                                // #242: $center/$centerSphere/$polygon previously matched no branch here
-                                // and fell through to the method's unconditional "return true", so EVERY
-                                // document silently matched. Like $box above, a multi-point field must
-                                // have all of its points inside the shape.
-                                if (geoQuery.containsKey("$center")) {
-                                    return geoWithinCircle(coordToCheckWithin, geoQuery.get("$center"), false);
-                                }
-
-                                if (geoQuery.containsKey("$centerSphere")) {
-                                    return geoWithinCircle(coordToCheckWithin, geoQuery.get("$centerSphere"), true);
-                                }
-
-                                if (geoQuery.containsKey("$polygon")) {
-                                    return geoWithinPolygon(coordToCheckWithin, geoQuery.get("$polygon"));
-                                }
-
-                                // Unknown/unimplemented shape (e.g. GeoJSON $geometry): fail closed rather
-                                // than matching the whole collection.
-                                log.error("Unsupported $geoWithin shape " + geoQuery.keySet() + " - not matching");
-                                return false;
-
-                            case "$all":
-                                if (checkValue == null) {
-                                    return false;
-                                }
-
-                                if (!(checkValue instanceof List)) {
-                                    log.warn("Trying $all on non-list value");
-                                    return false;
-                                }
-
-                                if (!(commandMap.get(commandKey) instanceof List)) {
-                                    log.warn("Syntax: $all: [ v1,v2,v3... ]");
-                                    return false;
-                                }
-
-                                List toCheckValList = (List) checkValue;
-                                List queryValues = (List) commandMap.get(commandKey);
-
-                                // $all with an empty array never matches in MongoDB. The old code's loop
-                                // body simply never ran and fell through to "return true" (#251).
-                                if (queryValues.isEmpty()) {
-                                    return false;
-                                }
-
-                                // Optimize: use HashSet for O(1) lookups instead of O(n) List.contains().
-                                // #342/#344: both sides are canonicalized exactly like the $in/$nin sets
-                                // (integral wrappers and exactly-integral Doubles lifted to Long), or
-                                // {$all: [2]} misses a stored [2L] / [2.0] while $in hits it.
-                                Set<Object> checkSet = new HashSet<>(toCheckValList.size());
-                                for (Object element : toCheckValList) {
-                                    checkSet.add(normalizeNumeric(normalizeId(element)));
-                                }
-
-                                for (Object o : queryValues) {
-                                    // {$all: [{$elemMatch: {...}}, ...]}: each entry is a sub-query to be
-                                    // evaluated against the array's elements. The old code looked the
-                                    // literal {$elemMatch:...} map up by equality in checkSet, so this
-                                    // combination never matched anything (#251).
-                                    if (o instanceof Map && ((Map<?, ?>) o).size() == 1
-                                            && ((Map<?, ?>) o).get("$elemMatch") instanceof Map) {
-                                        Map<String, Object> criteria = (Map<String, Object>) ((Map<?, ?>) o).get("$elemMatch");
-                                        boolean anyMatch = false;
-
-                                        for (Object element : toCheckValList) {
-                                            Map<String, Object> asDoc = element instanceof Map
-                                                                        ? (Map<String, Object>) element : Doc.of("value", element);
-
-                                            if (matchesQueryInterpreted(criteria, asDoc, null)
-                                                    || matchesQueryInterpreted(Doc.of("value", criteria), asDoc, null)) {
-                                                anyMatch = true;
-                                                break;
-                                            }
-                                        }
-
-                                        if (!anyMatch) {
-                                            return false;
-                                        }
-
-                                        continue;
-                                    }
-
-                                    if (o instanceof Pattern) {
-                                        // MOR-133: a regular expression in $all is a predicate on the elements
-                                        if (!anyRegexMatches(regexElements(List.of(o)), toCheckValList)) {
-                                            return false;
-                                        }
-
-                                        continue;
-                                    }
-
-                                    if (!checkSet.contains(normalizeNumeric(normalizeId(o)))) {
-                                        return false;
-                                    }
-                                }
-
-                                return true;
-
-                            case "$size":
-                                if (checkValue == null) {
-                                    // A missing field is not an empty array - MongoDB never matches it
-                                    // against $size (the old code matched it against $size: 0) (#251).
-                                    return false;
-                                }
-
-                                if (!(checkValue instanceof List)) {
-                                    log.warn("Trying $size on non-list value");
-                                    return false;
-                                }
-
-                                return commandMap.get(commandKey).equals(((List) checkValue).size());
-
-                            case "$elemMatch":
-                                if (checkValue == null) {
-                                    return false;
-                                }
-
-                                if (!(checkValue instanceof List)) {
-                                    log.warn("Trying $elemMatch on non-list value");
-                                    return false;
-                                }
-
-                                if (!(commandMap.get(commandKey) instanceof Map)) {
-                                    log.warn("Syntax: $elemMatch { field: QUERYMAP}");
-                                    return false;
-                                }
-
-                                List valList = (List) checkValue;
-                                Map<String, Object> queryMap = (Map<String, Object>) commandMap.get(commandKey);
-
-                                for (Object o : valList) {
-                                    if (!(o instanceof Map)) {
-                                        o = Doc.of("value", o);
-                                    }
-
-                                    if (matchesQueryInterpreted(queryMap, (Map<String, Object>) o, null) || matchesQueryInterpreted(Doc.of("value", queryMap), (Map<String, Object>) o, null)) {
-                                        return true;
-                                    }
-                                }
-
-                                return false;
-
-                            case "$bitsAnySet":
-                            case "$bitsAllClear":
-                            case "$bitsAllSet":
-                            case "$bitsAnyClear":
-                                if (checkValue == null) {
-                                    return false;
-                                }
-
-                                long value = 0;
-
-                                if (commandMap.get(commandKey) instanceof Integer) {
-                                    value = ((Integer) commandMap.get(commandKey)).longValue();
-                                } else if (commandMap.get(commandKey) instanceof Long) {
-                                    value = ((Long) commandMap.get(commandKey));
-                                } else if (commandMap.get(commandKey) instanceof List) {
-                                    for (Object o : ((List) commandMap.get(commandKey))) {
-                                        if (o instanceof Number) {
-                                            value = value | 1L << ((Number) o).intValue();
-                                        }
-                                    }
-                                } else if (commandMap.get(commandKey) instanceof byte[]) {
-                                    var b = (byte[]) commandMap.get(commandKey);
-                                    // long
-                                    var bits = 0;
-
-                                    // Walk from the least significant (last) byte down to index 0. The
-                                    // old loop counted UP from b.length-1, so a multi-byte mask threw
-                                    // an ArrayIndexOutOfBoundsException and a single-byte mask never
-                                    // entered the loop at all, silently decoding to 0 (#251).
-                                    // The & 0xFF keeps a high-bit byte from sign-extending.
-                                    for (int idx = b.length - 1; idx >= 0; idx--) {
-                                        value = value | ((b[idx] & 0xFFL) << bits);
-                                        bits += 8;
-                                    }
-                                }
-
-                                long chkVal = 0;
-
-                                if (checkValue instanceof Integer) {
-                                    chkVal = ((Integer) checkValue).longValue();
-                                } else if (checkValue instanceof Long) {
-                                    chkVal = ((Long) checkValue);
-                                } else if (checkValue instanceof Byte) {
-                                    chkVal = ((Byte) checkValue).byteValue();
-                                }
-
-                                if (commandKey.equals("$bitsAnySet")) {
-                                    return (value & chkVal) != 0;
-                                } else if (commandKey.equals("$bitsAllSet")) {
-                                    return (value & chkVal) == value;
-                                } else if (commandKey.equals("$bitsAnyClear")) {
-                                    return (value & chkVal) < value;
-                                } else {                                                                                         // if (k.equals("$bitsAllClear")
-                                    return (value & chkVal) == 0;
-                                }
 
                             case "$options":
                                 break;
@@ -1598,20 +1146,8 @@ public class QueryHelper {
                                 coll = getCollator(collation);
                             }
 
+                            // the candidates hold the elements of an array at the end of the path already
                             for (Object candidate : lookup.values) {
-                                if (candidate instanceof List) {
-                                    if (expected instanceof List && listEquals((List<?>) candidate, (List<?>) expected, coll)) {
-                                        return true;
-                                    }
-
-                                    for (Object element : (List) candidate) {
-                                        if (compareValues(element, expected, coll)) {
-                                            return true;
-                                        }
-                                    }
-                                    continue;
-                                }
-
                                 if (compareValues(candidate, expected, coll)) {
                                     return true;
                                 }
@@ -1632,11 +1168,9 @@ public class QueryHelper {
                         // Note: query may contain multiple fields due to auto-variables, but we only check keyQuery
 
                         if (toCheck.get(keyQuery) instanceof MorphiumId || toCheck.get(keyQuery) instanceof ObjectId) {
+                            // GH-604: an id equals an id, never the String of its digits
                             Object queryValue = query.get(keyQuery);
-                            if (queryValue == null) {
-                                return false;
-                            }
-                            return toCheck.get(keyQuery).toString().equals(queryValue.toString());
+                            return queryValue != null && valueEquals(toCheck.get(keyQuery), queryValue);
                         }
 
                         if (toCheck.get(keyQuery) instanceof List) {
@@ -1656,6 +1190,9 @@ public class QueryHelper {
                                 return true;
                             }
                             if (lst.contains(qv)) {
+                                return true;
+                            }
+                            if ((qv instanceof MorphiumId || qv instanceof ObjectId) && lst.stream().anyMatch(e -> e != null && valueEquals(e, qv))) {
                                 return true;
                             }
                             // #342: contains() is equals-based - a Long element never equals an
@@ -2619,7 +2156,7 @@ public class QueryHelper {
         return Collections.singletonList(value);
     }
 
-    private static List<?> toListView(Object value) {
+    static List<?> toListView(Object value) {
         if (value instanceof List) {
             return (List<?>) value;
         }
@@ -2759,6 +2296,12 @@ public class QueryHelper {
                     return result;
                 }
 
+                if (position == path.length - 1 && list.get(index) instanceof List<?> addressed) {
+                    result.pathExists = true;
+                    result.values.add(addressed);
+                    return result;
+                }
+
                 LookupResult sub = resolveValuesForPath(list.get(index), path, position + 1);
                 result.pathExists = sub.pathExists;
                 result.values.addAll(sub.values);
@@ -2768,6 +2311,10 @@ public class QueryHelper {
             boolean anyExists = false;
 
             for (Object element : list) {
+                if (element instanceof List) {
+                    continue;
+                }
+
                 LookupResult sub = resolveValuesForPath(element, path, position);
 
                 if (sub.pathExists) {
@@ -3221,10 +2768,21 @@ public class QueryHelper {
 
     /** content equality for byte arrays, equality/numeric equality for scalars (MOR-137/143) */
     static boolean valueEquals(Object a, Object b) {
+        if (a == null || b == null) {
+            return a == b;
+        }
         if (a instanceof byte[] x && b instanceof byte[] y) {
             return Arrays.equals(x, y);
         }
-        return a.equals(b) || numericEquals(a, b);
+        if (a.equals(b) || numericEquals(a, b)) {
+            return true;
+        }
+        if (a instanceof List<?> x && b instanceof List<?> y) {
+            return listEquals(x, y, null);
+        }
+        // an ObjectId and a MorphiumId of the same bytes are one BSON value
+        return (a instanceof ObjectId && b instanceof MorphiumId || a instanceof MorphiumId && b instanceof ObjectId)
+               && normalizeId(a).equals(normalizeId(b));
     }
 
     static boolean compareValues(Object left, Object right, Collator coll) {
@@ -3237,6 +2795,10 @@ public class QueryHelper {
 
         if (normalizedLeft instanceof byte[] x && normalizedRight instanceof byte[] y) {
             return Arrays.equals(x, y);
+        }
+
+        if (normalizedLeft instanceof List<?> x && normalizedRight instanceof List<?> y) {
+            return listEquals(x, y, coll);
         }
 
         if (normalizedLeft instanceof String && normalizedRight instanceof String && coll != null) {
@@ -3273,8 +2835,9 @@ public class QueryHelper {
     }
 
     static Object normalizeId(Object value) {
-        if (value instanceof MorphiumId || value instanceof ObjectId) {
-            return value == null ? null : value.toString();
+        if (value instanceof ObjectId o) {
+            // one class for the BSON type ObjectId; a String stays a String (GH-604)
+            return new MorphiumId(o);
         }
         if (value instanceof byte[] b) {
             // content-based hash key (MOR-137), see normalizeNumeric
@@ -3526,7 +3089,7 @@ public class QueryHelper {
 
         if (value instanceof List) {
             for (Object element : (List<?>) value) {
-                if (element != null && pattern.matcher(element.toString()).find()) {
+                if (element != null && !(element instanceof List) && pattern.matcher(element.toString()).find()) {
                     return true;
                 }
             }

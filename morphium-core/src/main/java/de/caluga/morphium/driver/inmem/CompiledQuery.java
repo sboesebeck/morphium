@@ -7,6 +7,7 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.function.Predicate;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.regex.Pattern;
 
@@ -29,7 +30,7 @@ import de.caluga.morphium.driver.MorphiumId;
  * corners). This is enforced by the differential test {@code CompiledQueryTest}.
  *
  * <p>Operators that are rare, exotic, or already effectively free of per-document redundant work
- * (geo predicates, bitwise predicates, $jsonSchema, $text, $where, $comment, and any operator this
+ * ($geoIntersects, $jsonSchema, $text, $where, $comment, and any operator this
  * class does not special-case) are NOT hand-compiled; a leaf node for those delegates straight to
  * {@link QueryHelper#matchesFieldCondition}, which is byte-for-byte the same code the interpreter
  * runs. This keeps the interpreter as the single source of truth for those operators while still
@@ -459,7 +460,9 @@ public final class CompiledQuery {
     // ------------------------------------------------------------------
     private static final Set<String> HAND_COMPILED_OPS = Set.of(
         "$eq", "$ne", "$gt", "$gte", "$lt", "$lte", "$in", "$nin", "$exists",
-        "$mod", "$size", "$all", "$type", "$regex", "$regularExpression", "$not", "$elemMatch", "$expr"
+        "$mod", "$size", "$all", "$type", "$regex", "$regularExpression", "$not", "$elemMatch", "$expr",
+        "$bitsAllClear", "$bitsAllSet", "$bitsAnyClear", "$bitsAnySet",
+        "$geoWithin", "$within", "$near", "$nearSphere", "$maxDistance", "$minDistance"
     );
 
     @SuppressWarnings("unchecked")
@@ -469,6 +472,10 @@ public final class CompiledQuery {
         if (value instanceof Pattern) {
             // MOR-133: a regular expression as the value of a field is a predicate, as on mongod
             return compileStandardFieldCondition(key, Doc.of(key, Doc.of("$regex", value)), ctx);
+        }
+
+        if (value == null) {
+            return compileSingleOp(key, "$eq", Doc.of("$eq", null), ctx);
         }
 
         if (!(value instanceof Map) || !QueryHelper.isOperatorMap((Map<?, ?>) value)) {
@@ -571,8 +578,10 @@ public final class CompiledQuery {
                     checkValue = lst;
                 }
             }
-            // else: neither Map nor List - checkValue is left unchanged for remaining path
-            // segments, matching the interpreter (a quirk, not "fixed" here).
+            else {
+                // below a value that is no document and no array there is nothing
+                checkValue = null;
+            }
         }
 
         return checkValue;
@@ -585,8 +594,84 @@ public final class CompiledQuery {
         return resolveOperatorCheckValue(path, doc);
     }
 
-    @SuppressWarnings("unchecked")
+    /** GH-401: $type, $bits, array operands and arrays on a dotted path, see {@link ValueMatching} */
     private static Node compileSingleOp(String key, String op, Map<String, Object> commandMap, Ctx ctx) {
+        Object operand = commandMap.get(op);
+        String[] path = key.contains(".") ? key.split("\\.") : null;
+
+        if (GeoMatching.isGeoOperator(op)) {
+            Predicate<Map<String, Object>> geo = GeoMatching.condition(key, op, operand);
+            return geo::test;
+        }
+
+        if ("$type".equals(op)) {
+            Set<de.caluga.morphium.MongoType> types = ValueMatching.parseTypes(key, operand);
+            return doc -> ValueMatching.matchesTypes(doc, key, path, types);
+        }
+
+        // nothing is greater or less than null, and "or equal" leaves equality with null
+        if (operand == null && ("$gt".equals(op) || "$lt".equals(op))) {
+            return doc -> false;
+        }
+
+        if (operand == null && ("$gte".equals(op) || "$lte".equals(op))) {
+            return compileSingleOp(key, "$eq", Doc.of("$eq", null), ctx);
+        }
+
+        if (ValueMatching.asksForNull(op, operand)) {
+            Collator nullCollator = ctx.collChecked;
+            return doc -> ValueMatching.matches(op, operand, null, ValueMatching.nullCandidates(doc, key, path), nullCollator);
+        }
+
+        if ("$size".equals(op)) {
+            return doc -> ValueMatching.matchesSize(doc, key, path, operand);
+        }
+
+        if ("$elemMatch".equals(op)) {
+            Predicate<Object> condition = ValueMatching.elementCondition(operand, ctx.collationMap);
+            return doc -> ValueMatching.matchesElement(doc, key, path, condition);
+        }
+
+        if ("$all".equals(op)) {
+            List<Node> conditions = new ArrayList<>();
+
+            for (Map<String, Object> condition : ValueMatching.allConditions(operand)) {
+                conditions.add(compileSingleOp(key, condition.keySet().iterator().next(), condition, ctx));
+            }
+
+            return doc -> {
+                for (Node condition : conditions) {
+                    if (!condition.test(doc)) {
+                        return false;
+                    }
+                }
+
+                return !conditions.isEmpty();
+            };
+        }
+
+        if (ValueMatching.isBitsOperator(op)) {
+            int[] positions = ValueMatching.parseBitPositions(key, op, operand);
+            return doc -> ValueMatching.matchesBits(doc, key, path, op, positions);
+        }
+
+        boolean arrayOperand = ValueMatching.hasArrayOperand(op, operand);
+        boolean traverses = path != null && ValueMatching.traverses(op, operand);
+        Node plain = compilePlainOp(key, op, commandMap, ctx);
+
+        if (!arrayOperand && !traverses) {
+            return plain;
+        }
+
+        Pattern regex = op.startsWith("$reg") ? QueryHelper.buildRegexPattern(commandMap, QueryHelper.regexOptionFlags(commandMap)) : null;
+        Collator coll = ctx.collChecked;
+        return doc -> arrayOperand || ValueMatching.crossesArray(doc, path)
+               ? ValueMatching.matches(op, operand, regex, ValueMatching.candidates(doc, key, path), coll)
+               : plain.test(doc);
+    }
+
+    @SuppressWarnings("unchecked")
+    private static Node compilePlainOp(String key, String op, Map<String, Object> commandMap, Ctx ctx) {
         Object operand = commandMap.get(op);
         String[] path = key.contains(".") ? key.split("\\.") : null;
         Collator coll = ctx.collChecked;
@@ -853,140 +938,6 @@ public final class CompiledQuery {
                 };
             }
 
-            case "$type": {
-                // MongoDB also accepts an array of types ("match if the field is any of these"),
-                // which previously fell into the null-type branch and never matched (#251).
-                List<de.caluga.morphium.MongoType> types = new ArrayList<>();
-                if (operand instanceof List) {
-                    for (Object t : (List<?>) operand) {
-                        if (t instanceof Number) {
-                            types.add(de.caluga.morphium.MongoType.findByValue(((Number) t).intValue()));
-                        } else if (t instanceof String) {
-                            types.add(de.caluga.morphium.MongoType.findByTxt((String) t));
-                        }
-                    }
-                } else if (operand instanceof Number) {
-                    types.add(de.caluga.morphium.MongoType.findByValue(((Number) operand).intValue()));
-                } else if (operand instanceof String) {
-                    types.add(de.caluga.morphium.MongoType.findByTxt((String) operand));
-                }
-                return doc -> {
-                    if (types.isEmpty()) {
-                        return false;
-                    }
-                    Object checkValue = resolveCheckValue(key, path, doc);
-                    List<Object> elements = new ArrayList<>();
-                    if (checkValue instanceof List) {
-                        elements.addAll((List<Object>) checkValue);
-                    } else {
-                        elements.add(checkValue);
-                    }
-                    for (Object o : elements) {
-                        for (de.caluga.morphium.MongoType t : types) {
-                            if (t != null && QueryHelper.matchesType(o, t)) {
-                                return true;
-                            }
-                        }
-                    }
-                    return false;
-                };
-            }
-
-            case "$all": {
-                List<?> queryValues = (operand instanceof List) ? (List<?>) operand : null;
-                return doc -> {
-                    if (queryValues == null) {
-                        return false;
-                    }
-                    // $all with an empty array never matches in MongoDB (#251).
-                    if (queryValues.isEmpty()) {
-                        return false;
-                    }
-                    Object checkValue = resolveCheckValue(key, path, doc);
-                    if (checkValue == null || !(checkValue instanceof List)) {
-                        return false;
-                    }
-                    List<Object> checkList = (List<Object>) checkValue;
-                    // #342/#344: same canonicalization as the $in/$nin sets above, so $all and $in
-                    // cannot disagree on a stored [2L] or [2.0] probed with the literal 2.
-                    Set<Object> checkSet = new HashSet<>(checkList.size());
-                    for (Object element : checkList) {
-                        checkSet.add(QueryHelper.normalizeNumeric(QueryHelper.normalizeId(element)));
-                    }
-                    for (Object o : queryValues) {
-                        // {$all: [{$elemMatch: {...}}]}: each entry is a sub-query evaluated against
-                        // the array's elements, not a literal value looked up by equality (#251).
-                        if (o instanceof Map && ((Map<?, ?>) o).size() == 1
-                                && ((Map<?, ?>) o).get("$elemMatch") instanceof Map) {
-                            Map<String, Object> criteria = (Map<String, Object>) ((Map<?, ?>) o).get("$elemMatch");
-                            boolean anyMatch = false;
-                            for (Object element : checkList) {
-                                Map<String, Object> asDoc = element instanceof Map
-                                    ? (Map<String, Object>) element : Doc.of("value", element);
-                                if (QueryHelper.matchesQueryInterpreted(criteria, asDoc, null)
-                                        || QueryHelper.matchesQueryInterpreted(Doc.of("value", criteria), asDoc, null)) {
-                                    anyMatch = true;
-                                    break;
-                                }
-                            }
-                            if (!anyMatch) {
-                                return false;
-                            }
-                            continue;
-                        }
-                        if (o instanceof Pattern) {
-                            // MOR-133: a regular expression in $all is a predicate on the elements
-                            if (!QueryHelper.anyRegexMatches(QueryHelper.regexElements(List.of(o)), checkList)) {
-                                return false;
-                            }
-                            continue;
-                        }
-                        if (!checkSet.contains(QueryHelper.normalizeNumeric(QueryHelper.normalizeId(o)))) {
-                            return false;
-                        }
-                    }
-                    return true;
-                };
-            }
-
-            case "$size": {
-                return doc -> {
-                    Object checkValue = resolveCheckValue(key, path, doc);
-                    if (checkValue == null) {
-                        // A missing field is not an empty array - it never matches $size (#251).
-                        return false;
-                    }
-                    if (!(checkValue instanceof List)) {
-                        return false;
-                    }
-                    return operand.equals(((List<?>) checkValue).size());
-                };
-            }
-
-            case "$elemMatch": {
-                if (!(operand instanceof Map)) {
-                    return doc -> false;
-                }
-                Map<String, Object> queryMap = (Map<String, Object>) operand;
-                // The interpreter tries BOTH interpretations with null collation regardless of
-                // the outer collation - preserved exactly.
-                CompiledQuery direct = compile(queryMap, null);
-                CompiledQuery wrapped = compile(Doc.of("value", queryMap), null);
-                return doc -> {
-                    Object checkValue = resolveCheckValue(key, path, doc);
-                    if (checkValue == null || !(checkValue instanceof List)) {
-                        return false;
-                    }
-                    for (Object o : (List<Object>) checkValue) {
-                        Map<String, Object> el = (o instanceof Map) ? (Map<String, Object>) o : Doc.of("value", o);
-                        if (direct.matches(el) || wrapped.matches(el)) {
-                            return true;
-                        }
-                    }
-                    return false;
-                };
-            }
-
             default:
                 throw new IllegalStateException("unreachable: " + op);
         }
@@ -1046,19 +997,8 @@ public final class CompiledQuery {
                     }
                     return false;
                 }
+                // the candidates hold the elements of an array at the end of the path already
                 for (Object candidate : lookup.values) {
-                    if (candidate instanceof List) {
-                        if (expected instanceof List
-                                && QueryHelper.listEquals((List<?>) candidate, (List<?>) expected, coll)) {
-                            return true;
-                        }
-                        for (Object element : (List<Object>) candidate) {
-                            if (QueryHelper.compareValues(element, expected, coll)) {
-                                return true;
-                            }
-                        }
-                        continue;
-                    }
                     if (QueryHelper.compareValues(candidate, expected, coll)) {
                         return true;
                     }
@@ -1072,9 +1012,8 @@ public final class CompiledQuery {
         // empty map, an empty collation map still compares binary here (no divergence).
         Collator collUnchecked = ctx.collUnchecked;
         Map<String, Object> collationMap = ctx.collationMap;
-        // the text an id is compared with is the same for every document of the scan: built once (MOR-127: a find by _id is a scan, and since the stored _id is a
-        // MorphiumId its text costs more than that of the ObjectId the mapper used to hand to this driver)
-        String expectedIdText = expected instanceof MorphiumId || expected instanceof ObjectId || expected instanceof String ? expected.toString() : null;
+        // one conversion for the whole scan; the stored id is a MorphiumId (MOR-127). A String never equals an id (GH-604).
+        Object expectedId = expected instanceof ObjectId o ? new MorphiumId(o) : expected;
 
         return doc -> {
             Object docValue = doc.get(key);
@@ -1086,11 +1025,11 @@ public final class CompiledQuery {
                 return false;
             }
 
-            if (docValue instanceof MorphiumId || docValue instanceof ObjectId) {
-                if (expected == null) {
-                    return false;
-                }
-                return docValue.toString().equals(expectedIdText != null ? expectedIdText : expected.toString());
+            if (docValue instanceof MorphiumId) {
+                return docValue.equals(expectedId);
+            }
+            if (docValue instanceof ObjectId o) {
+                return expectedId instanceof MorphiumId && expectedId.equals(new MorphiumId(o));
             }
 
             if (docValue instanceof List) {

@@ -474,6 +474,11 @@ documents meanwhile.
 - Rolling upgrade: a secondary or primary without this applies the events one by one, as before. Upgrade all nodes before you
   rely on it.
 
+### Geo queries
+
+`$near`, `$nearSphere`, `$geoWithin` and `$geoNear` answer as the InMemoryDriver does (metres, sorted by distance, error 291 without a `2d` or
+`2dsphere` index, errors for what is not supported), see [InMemory Driver: Geo queries](inmemory-driver.md#geo-queries).
+
 ### Index replication
 
 Secondaries replicate **index definitions** as well as documents (since 6.3.0, #258): the initial
@@ -894,6 +899,16 @@ advertises a permissive 128MB), programmatic via `poppyDb.setMaxBsonObjectSize(b
 `InMemoryDriver.setMaxBsonObjectSize(bytes)` for embedded use. The embedded InMemoryDriver
 enforces the same 16MB default, so tests against it catch oversized documents before a
 real MongoDB would.
+
+### ObjectId and String
+
+A String never equals an `ObjectId`, as on MongoDB (#604). Clients that queried an `ObjectId` field with its hex String, which PoppyDB 6.x answered, find
+nothing now.
+
+### Query matching
+
+`$type`, comparisons with arrays, regular expressions on dotted paths and `$bits*` answer as MongoDB does, and refuse with MongoDB's error codes (#401). `$currentDate` with `{$type: "timestamp"}` stores a BSON timestamp, and conversions and
+arithmetic on dates and timestamps in aggregations follow MongoDB, too.
 
 ### Server-side JavaScript
 
