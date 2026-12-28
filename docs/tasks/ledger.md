@@ -4,13 +4,12 @@ As of 2026-10-15. Generated from `docs/tasks/ledger.yaml` with `python3 scripts/
 
 Sources: [reproduction](../research/reproduction-results.md), [jakarta-data](../research/jakarta-data-1.1.md), [other-clients](../research/other-clients.md)
 
-Status: open 68, blocked 2, done 151
+Status: open 67, blocked 2, done 152
 
 ## Overview
 
 | ID | Status | Prio | Type | Title | Effort | Ticket | Depends on |
 |---|---|---|---|---|---|---|---|
-| MOR-224 | open | 1 | defect | Eight PoppyDB test classes are disabled as flaky and run in no full run; two of them fail when they are run | L |  |  |
 | MOR-152 | open | 2 | defect | BsonDecoder returns a BSON timestamp as a Long, so PoppyDB stores and sorts it as a number | M | GitHub #576 |  |
 | MOR-155 | open | 2 | defect | InMemoryDriver: commands that answer differently from mongod (createIndexes, distinct, $literal, aggregation $match) | M | GitHub #584 |  |
 | MOR-157 | open | 2 | defect | Failures that are still swallowed: aggregate with a callback, complexQueryOne, messaging reread, two mappers | M |  |  |
@@ -96,6 +95,7 @@ Status: open 68, blocked 2, done 151
 | MOR-131 | done | 1 | infrastructure | CI runs the value parity matrix and the value tests against a real MongoDB | S |  |  |
 | MOR-150 | done | 1 | defect | A primitive short field cannot read a document that 6.x wrote | S |  |  |
 | MOR-187 | done | 1 | defect | CI: StoredFormEntryPointsTest watch test fails on the standalone MongoDB of the value step | S |  |  |
+| MOR-224 | done | 1 | defect | Eight PoppyDB test classes are disabled as flaky and run in no full run; two of them fail when they are run | L |  |  |
 | MOR-005 | done | 2 | verification | Audit Query.set/inc/push write paths for swallowed writeErrors and missing name translation | S |  |  |
 | MOR-007 | done | 2 | implementation | Option A extension: min, max, mul, rename, currentDate, addToSet/push with each | M |  | MOR-006 |
 | MOR-008 | done | 2 | implementation | Options object for findAndModify and a defined result for upsert without returnNew | S |  | MOR-006 |
@@ -3855,9 +3855,11 @@ Ticket: GitHub #585
 
 ### MOR-224 Eight PoppyDB test classes are disabled as flaky and run in no full run; two of them fail when they are run
 
-Status **open**, priority 1, type defect, effort L
+Status **done**, priority 1, type defect, effort L
 
 Found on 2026-12-27 while GitHub #574 was implemented. PoppyDBTest, CommandSemanticsTest, CursorLifecycleTest, PoppyDBTlsTest, ServerCompressionTest, InitialSyncTest, ReplicationResumeTest and ReplicationStatsTest carry @Disabled("... flaky under parallel test runs"), so neither the test runner nor GitHub runs them. Forced to run, ReplicationResumeTest and ReplicationStatsTest fail with 4 errors (MorphiumWriteStateUnknown on an insert), also on 5c2dbd9ac, so this is not caused by #574. NOT established: whether the tests are out of date or the replication has a defect. The reason given for disabling them may be gone since MOR-213 (ports from TestPorts).
+
+Evidence: The 4 errors came from the tests: they wrote with a write concern that a partitioned set can not confirm. The partition tests write with w:1 now (PrimaryAckedObject), CommandSemanticsTest waits for the first sync and sends $readPreference. One failure under load was a defect of the product, fixed as GitHub #597. Full run on 0993d4d8d on 2026-12-28: all eight classes ran in the PoppyDB module stage (44 tests, 0 failures, 0 skipped), module 1092 tests, 0 failures, 2 skipped; InMem 537, MongoDB 399 and 399, PoppyDB 395 and 395 classes, extension modules 139, 0 failures, 0 flaky.
 
 Acceptance:
 
@@ -3865,4 +3867,6 @@ Acceptance:
 - All eight classes run in the PoppyDB module stage of the full run, or a class is deleted with the name of the test that covers the same behaviour
 
 Source: poppydb/src/test/java/de/caluga/poppydb/ReplicationResumeTest.java, poppydb/src/test/java/de/caluga/poppydb/ReplicationStatsTest.java, poppydb/src/test/java/de/caluga/poppydb/InitialSyncTest.java, poppydb/src/test/java/de/caluga/test/poppydb/PoppyDBTest.java, poppydb/src/test/java/de/caluga/test/poppydb/CommandSemanticsTest.java, poppydb/src/test/java/de/caluga/test/poppydb/CursorLifecycleTest.java, poppydb/src/test/java/de/caluga/test/poppydb/PoppyDBTlsTest.java, poppydb/src/test/java/de/caluga/test/poppydb/ServerCompressionTest.java
+
+Commits: ced9ff21b, 024cb7688
 

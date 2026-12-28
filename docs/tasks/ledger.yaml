@@ -3933,7 +3933,7 @@ tasks:
 - id: MOR-224
   title: 'Eight PoppyDB test classes are disabled as flaky and run in no full run; two of them fail when they are run'
   type: defect
-  status: open
+  status: done
   priority: 1
   effort: L
   description: 'Found on 2026-12-27 while GitHub #574 was implemented. PoppyDBTest, CommandSemanticsTest, CursorLifecycleTest, PoppyDBTlsTest, ServerCompressionTest, InitialSyncTest, ReplicationResumeTest and ReplicationStatsTest carry @Disabled("... flaky under parallel test runs"), so neither the test runner nor GitHub runs them. Forced to run, ReplicationResumeTest and ReplicationStatsTest fail with 4 errors (MorphiumWriteStateUnknown on an insert), also on 5c2dbd9ac, so this is not caused by #574. NOT established: whether the tests are out of date or the replication has a defect. The reason given for disabling them may be gone since MOR-213 (ports from TestPorts).'
@@ -3949,3 +3949,7 @@ tasks:
   - poppydb/src/test/java/de/caluga/test/poppydb/CursorLifecycleTest.java
   - poppydb/src/test/java/de/caluga/test/poppydb/PoppyDBTlsTest.java
   - poppydb/src/test/java/de/caluga/test/poppydb/ServerCompressionTest.java
+  evidence: 'The 4 errors came from the tests: they wrote with a write concern that a partitioned set can not confirm. The partition tests write with w:1 now (PrimaryAckedObject), CommandSemanticsTest waits for the first sync and sends $readPreference. One failure under load was a defect of the product, fixed as GitHub #597. Full run on 0993d4d8d on 2026-12-28: all eight classes ran in the PoppyDB module stage (44 tests, 0 failures, 0 skipped), module 1092 tests, 0 failures, 2 skipped; InMem 537, MongoDB 399 and 399, PoppyDB 395 and 395 classes, extension modules 139, 0 failures, 0 flaky.'
+  commits:
+  - ced9ff21b
+  - 024cb7688
