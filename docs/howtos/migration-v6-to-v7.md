@@ -1125,6 +1125,14 @@ the field.
 **Do:** look for values that were written in plain text and encrypt them: [security guide](../security-guide.md), "Find values that were
 written in plain text". Replace updates that are refused now by `updateUsingFields()` or `store()`.
 
+## 40. `updateUsingFields` with a callback calls it (#606)
+
+6.x accepted an `AsyncOperationCallback` in `updateUsingFields` and never called it: the write ran on the calling thread and errors were thrown. 7 hands the callback to
+the writer, as `store()` does: the call can return before the document is written, an error goes to `onOperationError` and is not thrown, and `onOperationSucceeded`
+is called once after the write. Calls without a callback (or with `null`) behave as before.
+
+**Do:** where you pass a callback and rely on the write being done, or on the exception, when the call returns, pass `null` or move that code into the callback.
+
 ## What does not change
 
 - The storage format, apart from what the update paths write for `java.time` and `BigDecimal` (items 5, 9): enums by **name** (ordinal only as opt-in: `@Enumerated(ORDINAL)` or `enum-type`), `_id`, `class_name`, the names of the stored fields.

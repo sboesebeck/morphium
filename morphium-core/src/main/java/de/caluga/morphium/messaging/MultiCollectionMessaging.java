@@ -36,7 +36,7 @@ import de.caluga.morphium.Utils;
 import de.caluga.morphium.UtilsMap;
 import de.caluga.morphium.annotations.Messaging;
 import de.caluga.morphium.annotations.ReadPreferenceLevel;
-import de.caluga.morphium.async.AsyncCallbackAdapter;
+import de.caluga.morphium.async.AsyncOperationCallback;
 import de.caluga.morphium.async.AsyncOperationCallback;
 import de.caluga.morphium.async.AsyncOperationType;
 import de.caluga.morphium.changestream.ChangeStreamMonitor;
@@ -344,7 +344,7 @@ public class MultiCollectionMessaging implements MorphiumMessaging {
                                             msg.setDeleteAt(
                                                             new Date(System.currentTimeMillis() + msg.getDeleteAfterProcessingTime()));
                                             msg.addProcessedId(getSenderId());
-                                            morphium.updateUsingFields(msg, dmCollectionName, new AsyncCallbackAdapter(),
+                                            morphium.updateUsingFields(msg, dmCollectionName, (AsyncOperationCallback<Msg>) null,
                                                                        Msg.Fields.deleteAt, Msg.Fields.processedBy);
                                         }
                                     }

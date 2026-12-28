@@ -952,73 +952,7 @@ public class ObjectMapperImpl implements MorphiumObjectMapper {
                 }
 
                 if (fld.isAnnotationPresent(Reference.class)) {
-                    Reference r = fld.getAnnotation(Reference.class);
-
-                    //reference handling...
-                    //field should point to a certain type - store ObjectID only
-                    if (value == null) {
-                        //no reference to be stored...
-                        v = null;
-                    } else {
-                        if (Collection.class.isAssignableFrom(fld.getType())) {
-                            //list of references....
-                            List<Map<String, Object>> lst = new ArrayList<>();
-
-                            for (Object rec : ((Collection) value)) {
-                                if (rec != null) { //noinspection DuplicatedCode
-                                    Object id = annotationHelper.getId(rec);
-
-                                    if (id == null) {
-                                        id = automaticStore(r, rec);
-                                    }
-
-                                    if (morphium == null) {
-                                        throw new RuntimeException("cannot set dbRef - morphium is not set");
-                                    }
-
-                                    MorphiumReference ref = new MorphiumReference(annotationHelper.getTypeIdForClass(rec.getClass()), id);
-                                    lst.add(serialize(ref));
-                                } else {
-                                    lst.add(null);
-                                }
-                            }
-                            v = lst;
-                        } else if (Map.class.isAssignableFrom(fld.getType())) {
-                            //trying to store references
-                            Map<Object, Map<String, Object>> map = new HashMap<>();
-                            //noinspection DuplicatedCode
-                            ((Map) value).forEach((key, rec) -> {
-                                Object id = annotationHelper.getId(rec);
-
-                                if (id == null) {
-                                    id = automaticStore(r, rec);
-                                }
-                                if (morphium == null) {
-                                    throw new RuntimeException("cannot set dbRef - morphium is not set");
-                                }
-                                MorphiumReference ref = new MorphiumReference(annotationHelper.getTypeIdForClass(rec.getClass()), id);
-                                map.put(key, serialize(ref));
-                            });
-                            v = map;
-                        } else {
-                            if (annotationHelper.getId(value) == null) {
-                                //not stored yet
-                                if (r.automaticStore()) {
-                                    //Attention: this could cause an endless loop!
-                                    if (morphium == null) {
-                                        log.error("Could not store - no Morphium set!");
-                                    } else {
-                                        morphium.storeNoCache(value);
-                                    }
-                                } else {
-                                    throw new IllegalArgumentException("Reference to be stored, that is null!");
-                                }
-                            }
-
-                            //DBRef ref = new DBRef(morphium.getDatabase(), value.getClass().getName(), getId(value));
-                            v = annotationHelper.getId(value);
-                        }
-                    }
+                    v = marshallReference(fld, value);
                 } else {
                     //check, what type field has
                     //Store Entities recursively
@@ -1101,6 +1035,80 @@ public class ObjectMapperImpl implements MorphiumObjectMapper {
                 serializingObjects.remove(); // Clean ThreadLocal to prevent leaks
             }
         }
+    }
+
+    @Override
+    public Object marshallReference(Field fld, Object value) {
+        Reference r = fld.getAnnotation(Reference.class);
+        Object v;
+
+        //reference handling...
+        //field should point to a certain type - store ObjectID only
+        if (value == null) {
+            //no reference to be stored...
+            v = null;
+        } else {
+            if (Collection.class.isAssignableFrom(fld.getType())) {
+                //list of references....
+                List<Map<String, Object>> lst = new ArrayList<>();
+
+                for (Object rec : ((Collection) value)) {
+                    if (rec != null) { //noinspection DuplicatedCode
+                        Object id = annotationHelper.getId(rec);
+
+                        if (id == null) {
+                            id = automaticStore(r, rec);
+                        }
+
+                        if (morphium == null) {
+                            throw new RuntimeException("cannot set dbRef - morphium is not set");
+                        }
+
+                        MorphiumReference ref = new MorphiumReference(annotationHelper.getTypeIdForClass(rec.getClass()), id);
+                        lst.add(serialize(ref));
+                    } else {
+                        lst.add(null);
+                    }
+                }
+                v = lst;
+            } else if (Map.class.isAssignableFrom(fld.getType())) {
+                //trying to store references
+                Map<Object, Map<String, Object>> map = new HashMap<>();
+                //noinspection DuplicatedCode
+                ((Map) value).forEach((key, rec) -> {
+                    Object id = annotationHelper.getId(rec);
+
+                    if (id == null) {
+                        id = automaticStore(r, rec);
+                    }
+                    if (morphium == null) {
+                        throw new RuntimeException("cannot set dbRef - morphium is not set");
+                    }
+                    MorphiumReference ref = new MorphiumReference(annotationHelper.getTypeIdForClass(rec.getClass()), id);
+                    map.put(key, serialize(ref));
+                });
+                v = map;
+            } else {
+                if (annotationHelper.getId(value) == null) {
+                    //not stored yet
+                    if (r.automaticStore()) {
+                        //Attention: this could cause an endless loop!
+                        if (morphium == null) {
+                            log.error("Could not store - no Morphium set!");
+                        } else {
+                            morphium.storeNoCache(value);
+                        }
+                    } else {
+                        throw new IllegalArgumentException("Cannot store reference to unstored entity if automaticStore in @Reference is set to false!");
+                    }
+                }
+
+                //DBRef ref = new DBRef(morphium.getDatabase(), value.getClass().getName(), getId(value));
+                v = annotationHelper.getId(value);
+            }
+        }
+
+        return v;
     }
 
     private Object automaticStore(Reference r, Object rec) {

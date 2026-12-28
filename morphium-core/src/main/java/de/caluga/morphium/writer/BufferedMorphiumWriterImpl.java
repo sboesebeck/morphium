@@ -2,6 +2,7 @@ package de.caluga.morphium.writer;
 
 import static de.caluga.morphium.annotations.caching.WriteBuffer.STRATEGY.JUST_WARN;
 
+import de.caluga.morphium.annotations.Reference;
 import de.caluga.morphium.*;
 import de.caluga.morphium.annotations.Capped;
 import de.caluga.morphium.annotations.CreationTime;
@@ -817,10 +818,18 @@ public class BufferedMorphiumWriterImpl implements MorphiumWriter, ShutdownListe
 
     @Override
     public <T> void updateUsingFields(final T ent, final String collection, AsyncOperationCallback<T> c, final String... fields) {
-        if (c == null) {
-            c = new AsyncOpAdapter<>();
-        }
+        try {
+            bufferUpdate(ent, collection, c == null ? new AsyncOpAdapter<>() : c, fields);
+        } catch (RuntimeException e) {
+            if (c == null) {
+                throw e;
+            }
 
+            MorphiumWriterImpl.reportError(c, AsyncOperationType.UPDATE, System.currentTimeMillis(), e, ent, fields);
+        }
+    }
+
+    private <T> void bufferUpdate(final T ent, final String collection, AsyncOperationCallback<T> c, final String... fields) {
         final LastChangeValues lastChange = LastChangeValues.of(morphium, morphium.getARHelper().getRealClass(ent.getClass()));
 
         if (morphium.getARHelper().getId(ent) != null) {
@@ -867,6 +876,11 @@ public class BufferedMorphiumWriterImpl implements MorphiumWriter, ShutdownListe
 
             if (value != null && MorphiumWriterImpl.isEncrypted(field)) {
                 ret.put(stored, morphium.getMapper().encryptField(cls, stored, field, value));
+                continue;
+            }
+
+            if (field != null && field.isAnnotationPresent(Reference.class)) {
+                ret.put(stored, morphium.getMapper().marshallReference(field, value));
                 continue;
             }
 

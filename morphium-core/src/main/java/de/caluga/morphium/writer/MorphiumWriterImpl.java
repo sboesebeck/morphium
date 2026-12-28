@@ -1497,6 +1497,23 @@ public class MorphiumWriterImpl implements MorphiumWriter, ShutdownListener {
         return null;
     }
 
+    /** calls the callback; what it throws is logged, so that it is not taken for a failure of the write */
+    static <T> void reportSuccess(AsyncOperationCallback<T> callback, AsyncOperationType type, long start, T ent, String[] fields) {
+        try {
+            callback.onOperationSucceeded(type, null, System.currentTimeMillis() - start, null, ent, (Object) fields);
+        } catch (RuntimeException e) {
+            LoggerFactory.getLogger(MorphiumWriterImpl.class).error("Success callback threw an exception", e);
+        }
+    }
+
+    static <T> void reportError(AsyncOperationCallback<T> callback, AsyncOperationType type, long start, Exception error, T ent, String[] fields) {
+        try {
+            callback.onOperationError(type, null, System.currentTimeMillis() - start, error.getMessage(), error, ent, (Object) fields);
+        } catch (RuntimeException e) {
+            LoggerFactory.getLogger(MorphiumWriterImpl.class).error("Error callback threw an exception", e);
+        }
+    }
+
     @Override
     public <T> void updateUsingFields(final T ent, final String collection, AsyncOperationCallback<T> callback, final String... fields) {
         if (ent == null) {
@@ -1511,18 +1528,37 @@ public class MorphiumWriterImpl implements MorphiumWriter, ShutdownListener {
             public void setCallback(AsyncOperationCallback cb) {
                 callback = cb;
             }
-            @SuppressWarnings("CommentedOutCode")
             @Override
             public void run() {
-                Object id = morphium.getARHelper().getId(ent);
+                long start = System.currentTimeMillis();
 
-                if (id == null) {
-                    // new object - update not working
-                    logger.warn("trying to partially update new object - storing it in full!");
-                    store(ent, collection, callback);
+                try {
+                    Object id = morphium.getARHelper().getId(ent);
+
+                    if (id == null) {
+                        // new object - update not working; store() calls the callback itself
+                        logger.warn("trying to partially update new object - storing it in full!");
+                        store(ent, collection, callback);
+                        return;
+                    }
+
+                    write(id);
+                } catch (RuntimeException e) {
+                    if (callback == null) {
+                        throw e;
+                    }
+
+                    reportError(callback, AsyncOperationType.UPDATE, start, e, ent, fields);
                     return;
                 }
 
+                // outside of the try: a callback that throws is not called a second time
+                if (callback != null) {
+                    reportSuccess(callback, AsyncOperationType.UPDATE, start, ent, fields);
+                }
+            }
+
+            private void write(Object id) {
                 morphium.firePreStore(ent, false);
                 morphium.inc(StatisticKeys.WRITES);
                 Entity entityDefinition = morphium.getARHelper().getAnnotationFromHierarchy(ent.getClass(), Entity.class);
@@ -1544,6 +1580,11 @@ public class MorphiumWriterImpl implements MorphiumWriter, ShutdownListener {
                             continue;
                         }
 
+                        if (field != null && field.isAnnotationPresent(Reference.class)) {
+                            update.put(f, morphium.getMapper().marshallReference(field, value));
+                            continue;
+                        }
+
                         Object mapped = value == null ? null : embeddedValue(morphium, ent.getClass(), field, f, value);
 
                         if (mapped != null) {
@@ -1551,23 +1592,8 @@ public class MorphiumWriterImpl implements MorphiumWriter, ShutdownListener {
                             continue;
                         }
 
-                        if (value != null) {
-                            Entity en = morphium.getARHelper().getAnnotationFromHierarchy(value.getClass(), Entity.class);
-
-                            if (morphium.getARHelper().isAnnotationPresentInHierarchy(value.getClass(), Entity.class)) {
-                                if (morphium.getARHelper().getField(ent.getClass(), f).getAnnotation(Reference.class) != null) {
-                                    // need to store reference
-                                    value = morphium.getARHelper().getId(ent);
-                                } else {
-                                    value = morphium.getMapper().serialize(value);
-                                }
-                            }
-
-                            //
-                            // if (convertCamelCase) {
-                            // f =
-                            // morphium.getARHelper().convertCamelCase(f);
-                            // }
+                        if (value != null && morphium.getARHelper().isAnnotationPresentInHierarchy(value.getClass(), Entity.class)) {
+                            value = morphium.getMapper().serialize(value);
                         }
 
                         update.put(f, morphium.getMapper().marshallEnumsIn(value, field));
@@ -1582,8 +1608,6 @@ public class MorphiumWriterImpl implements MorphiumWriter, ShutdownListener {
 
                 update = UtilsMap.of("$set", update);
                 WriteConcern wc = morphium.getWriteConcernForClass(type);
-                long start = System.currentTimeMillis();
-
                 try {
                     String collectionName = collection;
 
@@ -1635,29 +1659,12 @@ public class MorphiumWriterImpl implements MorphiumWriter, ShutdownListener {
                         }
                     }
 
-                    long dur = System.currentTimeMillis() - start;
-                    // morphium.fireProfilingWriteEvent(
-                    // ent.getClass(),
-                    // update,
-                    // dur,
-                    // false,
-                    // WriteAccessType.SINGLE_UPDATE);
                     morphium.getCache().clearCacheIfNecessary(morphium.getARHelper().getRealClass(ent.getClass()));
                     morphium.firePostStore(ent, false);
-
-                    if (callback != null) {
-                        callback.onOperationSucceeded(AsyncOperationType.UPDATE, null, System.currentTimeMillis() - start, null, ent, (Object) fields);
-                    }
+                } catch (MorphiumDriverException e) {
+                    throw e;
                 } catch (Exception e) {
-                    if (callback == null) {
-                        if (e instanceof RuntimeException) {
-                            throw (RuntimeException) e;
-                        }
-
-                        throw new MorphiumException(e);
-                    }
-
-                    callback.onOperationError(AsyncOperationType.UPDATE, null, System.currentTimeMillis() - start, e.getMessage(), e, ent, (Object) fields);
+                    throw MorphiumException.unchecked(e);
                 }
             }
         };
