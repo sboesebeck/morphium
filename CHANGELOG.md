@@ -437,6 +437,12 @@ The mapper wrote every `BigDecimal` as a `double`, so precision was gone at writ
 
 ### Fixed
 
+#### Test: `AggregationCountTest` reads its count from the primary (MOR-182)
+The test inserted 1000 documents with `WAIT_FOR_ALL_SLAVES` and counted them with `NEAREST`. A majority read from a secondary directly after an acknowledged write may not
+see it yet, also with the `j: true` of MOR-202, which covers reads from the primary only (see "WAIT_FOR_ALL_SLAVES" in the developer guide). Measured on a
+primary-secondary-arbiter set under load: before MOR-202 4 of 86 counts from the secondary were stale, after it 20 of 113; counts from the primary 2 of 114 and 0 of 87.
+
+
 #### BsonEncoder: what one value told about its class, and enums in raw maps (MOR-162)
 `BsonEncoder.requireEncodable`, which the InMemoryDriver asks before a command changes anything, remembered per class whether a value can be encoded. For `BigDecimal` and
 `MongoJSScript` the value decides: after one `BigDecimal` with more than 34 digits every `BigDecimal` was refused (and the other way round, too precise ones passed). An enum in
