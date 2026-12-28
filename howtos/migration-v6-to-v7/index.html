@@ -3467,7 +3467,8 @@ are now read by the driver: <code>false</code> means one attempt, the error goes
   network error is the driver's job.</li>
 <li><strong>A write that takes longer on the server than the client's <code>connectionSettings.maxWaitTime</code></strong> (default 2000 ms) ends the same way: the client times out waiting
   for the reply and throws <code>MorphiumWriteStateUnknownException</code>; the server may still execute it. That is not a retry, it is the same unknown state as a lost
-  connection.</li>
+  connection. A write with a write concern <code>wtimeout</code> is different: the client waits <code>maxWaitTime + wtimeout</code> for its reply, so such a call may block longer than
+  <code>maxWaitTime</code>.</li>
 <li><strong>PoppyDB replication flow control</strong> parks writes while the slowest secondary lags. Its <code>replication-flow-control-max-wait</code> default dropped from <code>10s</code> to <code>1s</code>
   so a parked write is released and answered <strong>before</strong> the client's default <code>maxWaitTime</code> (2000 ms) expires. <strong>Keep <code>replication-flow-control-max-wait</code> below
   <code>maxWaitTime</code></strong>; with a value at or above 2000 ms PoppyDB warns at startup and clients with the default configuration see <code>MorphiumWriteStateUnknownException</code>.</li>

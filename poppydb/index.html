@@ -3191,6 +3191,10 @@ the primary and answered with <code>ok: 1</code>; a concern that could not be me
 <td>the primary stepped down (or shut down) while the write was waiting</td>
 <td><code>code: 189</code>, <code>codeName: "PrimarySteppedDown"</code> - answered at once, not at the end of <code>wtimeout</code></td>
 </tr>
+<tr>
+<td>the primary changed between applying the write and starting the wait (more than one member)</td>
+<td><code>code: 189</code>, <code>codeName: "PrimarySteppedDown"</code> - answered at once, counted as <code>steppedDown</code></td>
+</tr>
 </tbody>
 </table>
 <p><code>PrimarySteppedDown</code> is deliberately a write-concern error and not a top-level not-primary error:

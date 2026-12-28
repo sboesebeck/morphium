@@ -3411,7 +3411,13 @@ See How‑To: <a href="../howtos/aggregation-examples/">Aggregation Examples</a>
 </tr>
 </tbody>
 </table>
-<p><code>timeout</code> is the <code>wtimeout</code> in ms (<code>0</code> = wait forever), <code>waitForJournalCommit</code> sets <code>j: true</code>. Against a
+<p><code>timeout</code> is the <code>wtimeout</code> in ms, <code>waitForJournalCommit</code> sets <code>j: true</code>. With <code>timeout &gt; 0</code> the client waits
+<code>maxWaitTime + timeout</code> for the reply of a write that waits for other members (<code>w</code> above 1, <code>"majority"</code>, a
+tag, or no <code>w</code>). With <code>0</code> the server waits without a limit on MongoDB and at most 10 s on PoppyDB, but the
+client gives up after <code>maxWaitTime</code> with <code>MorphiumWriteStateUnknownException</code>. A host that goes silent without
+closing the connection can therefore hold such a write for <code>maxWaitTime + timeout</code>; with
+<code>SingleMongoConnectDriver</code> the other callers of its one connection wait as well and give up after
+<code>5 * maxWaitTime</code>. Against a
 standalone server everything above <code>w:1</code> is downgraded to <code>w:1</code>, because the server could never satisfy it.
 <code>WAIT_FOR_ALL_SLAVES</code> sends <code>j: true</code> on a replica set even when <code>waitForJournalCommit</code> is left at <code>false</code>
 (see "Caveat: <code>WAIT_FOR_ALL_SLAVES</code> waits for the journal" below); no other level does.</p>
@@ -3438,7 +3444,8 @@ against it (at most one <code>heartbeatFrequency</code>, default 1 s, plus the c
 with the old <code>w</code> and block for their <code>wtimeout</code>. A member that was never reachable since the client
 started, or that comes and goes, keeps <code>w</code> low. Two consequences to plan for:</p>
 <ul>
-<li>Set a finite <code>timeout</code>. With <code>timeout = 0</code> a write issued inside the detection window waits forever.</li>
+<li>Set a finite <code>timeout</code>. With <code>timeout = 0</code> a write issued inside the detection window keeps waiting on the
+  server, and the client gives up after <code>maxWaitTime</code> with <code>MorphiumWriteStateUnknownException</code>.</li>
 <li>Treat a write that ran into <code>wtimeout</code> as "durability not confirmed", not as "failed": MongoDB (and
   PoppyDB) apply the write on the primary and report the missed replication as a <code>writeConcernError</code> in
   an otherwise successful reply. Morphium raises this as a <code>WriteConcernNotSatisfiedException</code> (GitHub #408):
