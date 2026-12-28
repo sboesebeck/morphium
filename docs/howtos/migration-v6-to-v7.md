@@ -42,6 +42,7 @@ Come from 6.2 or older? Do [6.2 to 6.3](migration-v6_2-to-v6_3.md) first.
 | 31 | The encryption settings are read from properties, JSON and a resolver; class names are resolved | your configuration has entries such as `credentials_encrypted`, `credentials_encryption_key` or `encryption_key_provider_class`, which were ignored so far, or you set `messaging_class` | check these entries: they take effect now, and a wrong class name stops the start |
 | 32 | A buffered write by query with a limit above 1 and `multiple` is refused; the query is read at the call | a `@WriteBuffer` class with `limit()` on a writing query, or a query changed after the call | build a new query per write, drop the limit |
 | 33 | The drivers treat members with priority 0 as members of the set: secondary reads can reach them, and `WAIT_FOR_ALL_SLAVES` counts them | your replica set has a data-bearing member with priority 0 that should serve no reads | hide that member |
+| 36 | A stored number is read as its value or refused by the `BigInteger` and `java.time` readers | documents of another writer hold plain numbers in `BigInteger` fields, or numbers that do not fit | check those values |
 
 ## 1. A rejected write raises
 
@@ -1104,6 +1105,16 @@ A hex String is not converted: a document that holds a String where the entity d
 ObjectId on a server. Pass `new ObjectId(hex)`. One exception: in an update, a hex String given for an `ObjectId` or `MorphiumId` `_id` in `$set` or `$setOnInsert`
 is turned into the id.
 
+## 36. Stored numbers that do not fit are refused (#589)
+
+- `BigInteger`: 6.x read a plain number as hexadecimal digits (a stored 31 came back as 49) and failed on a double. It is read as its value now; a fraction, NaN
+  and an infinity are refused. A String and the `{type, value}` document that Morphium writes are still hexadecimal.
+- `Instant`, `LocalDateTime` in the form `{seconds, nanos}` / `{sec, n}`: a member with a fraction, or out of range, is refused.
+- Plain `byte`, `short`, `int`, `long`, `float` and `double` fields behave as before.
+- The `SingleValueMapper`, new in 7, refuses a number that does not fit its component.
+
+**Do:** if code relied on the hexadecimal reading of a number that another writer stored, store the value as a String.
+
 ## What does not change
 
 - The storage format, apart from what the update paths write for `java.time` and `BigDecimal` (items 5, 9): enums by **name** (ordinal only as opt-in: `@Enumerated(ORDINAL)` or `enum-type`), `_id`, `class_name`, the names of the stored fields.
@@ -1144,3 +1155,4 @@ is turned into the id.
 21. Search for `overrideDB(`: reads, deletes and updates of such a query go to that database now (item 30).
 22. Search for queries with `limit()` that write to `@WriteBuffer` classes, and for queries changed after a buffered write (item 32).
 23. Search for casts to `Long` or `Number` on values of raw documents, `Object` fields and maps that hold a BSON timestamp (item 34).
+24. Look for numbers that another writer stored in `BigInteger` fields (item 36).
