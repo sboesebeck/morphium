@@ -21,7 +21,7 @@ public final class CommandAuthorizer {
             // pre-auth / any logged-in user
             "hello", "ismaster", "ping", "buildinfo", "saslstart", "saslcontinue", "logout",
             "whatsmyuri", "connectionstatus", "getfreemonitoringstatus",
-            "endsessions", "startsession", "refreshsessions", "aborttransaction", "committransaction",
+            "endsessions", "startsession", "refreshsessions", "killsessions", "aborttransaction", "committransaction",
             "listcommands", "listdatabases", "currentop", "getmore", "killcursors", "poppycursoralive",
             // read
             "find", "count", "distinct", "aggregate", "listcollections", "listindexes",
@@ -174,6 +174,7 @@ public final class CommandAuthorizer {
             case "endsessions":
             case "startsession":
             case "refreshsessions":
+            case "killsessions":
             case "aborttransaction":
             case "committransaction":
             case "listcommands":

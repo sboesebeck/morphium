@@ -442,6 +442,24 @@ This is particularly useful for testing scenarios where you want to:
 2. Store initial test data
 3. Start secondary nodes and verify data replication
 
+### Transactions
+
+A transaction belongs to the logical session (`lsid`, per authenticated user) and its `txnNumber`, so a pooled client
+may send its statements and the commit over any connection. It works on a copy of the data taken at its start; the
+commit applies it completely or not at all and fails with 112 `WriteConflict` if somebody else wrote one of its
+documents meanwhile.
+
+- Limits: 60 seconds lifetime, 32 open transactions (246 `SnapshotUnavailable`, retryable). Each open transaction holds
+  a copy of the whole data set.
+- A failed statement aborts the transaction, a refused command (263) does not. Refused: `count`, `listCollections`,
+  `listIndexes`, `drop`, `dropIndexes`, `$out`, `$merge`, change streams, tailable cursors, user and role commands.
+- A closed connection and `endSessions` keep the transaction; `killSessions`, a step down, the lifetime limit and a
+  restart end it.
+- The state is held in memory: a commit of a transaction the node does not know is answered with 251
+  `UnknownTransactionCommitResult`. A finished transaction is remembered for 30 minutes.
+- Not there yet: the commit does not wait for a write concern, and a secondary applies the writes of a commit one by
+  one, so a reader there can see part of it (#599).
+
 ### Index replication
 
 Secondaries replicate **index definitions** as well as documents (since 6.3.0, #258): the initial

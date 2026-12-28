@@ -418,6 +418,15 @@ The mapper wrote every `BigDecimal` as a `double`, so precision was gone at writ
 
 ### Fixed
 
+#### PoppyDB: a transaction belongs to the session, not to the connection (#602)
+A pooled client sends the statements and the commit of a transaction over any connection. PoppyDB bound the transaction to the connection,
+so statements ran outside of it, a commit was answered `ok` without having committed anything, and aborted data stayed visible. The
+transaction now belongs to the `lsid` (and its user) and the `txnNumber`. Commit and abort answer as mongod does (251, 225, 256, 117);
+a commit of an unknown transaction, for example after a restart, is `UnknownTransactionCommitResult`. A write error aborts the transaction.
+A closed connection no longer ends it; `killSessions` (new), a step down and the shutdown do. A transaction lives at most 60 seconds, at
+most 32 are open at the same time (246 `SnapshotUnavailable`, retryable). `count`, `listCollections`, `listIndexes`, change streams and
+tailable cursors are refused in a transaction with 263. Tests: `TransactionProtocolTest`, `TransactionLimitsTest`, `TransactionPinningTest`.
+
 #### InMemoryDriver and PoppyDB: `findOneAndDelete` and `$merge` are atomic per document (#608)
 
 Parallel `findOneAndDelete` calls (also `findAndModify` with `remove: true`) could return the same document to several clients:

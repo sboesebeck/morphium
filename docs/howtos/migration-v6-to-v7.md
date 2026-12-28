@@ -1164,6 +1164,12 @@ the start were lost. In 7.0:
   `count`, `listCollections` and `listIndexes` are still answered.
 - An index or a collection created in a transaction exists from the commit on.
 
+PoppyDB (#602): a transaction belongs to the session, not to the connection. A `commitTransaction` or
+`abortTransaction` for a transaction the server does not know is an error now (251) where 6.x answered `ok`; after a
+restart or a failover the label of such a commit is `UnknownTransactionCommitResult`. A closed connection does not end
+a transaction. A transaction lives at most 60 seconds and at most 32 are open at the same time. `count`,
+`listCollections` and `listIndexes` are refused in a transaction, as on MongoDB (263).
+
 ## What does not change
 
 - The storage format, apart from what the update paths write for `java.time` and `BigDecimal` (items 5, 9): enums by **name** (ordinal only as opt-in: `@Enumerated(ORDINAL)` or `enum-type`), `_id`, `class_name`, the names of the stored fields.

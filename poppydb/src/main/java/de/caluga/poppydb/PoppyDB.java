@@ -89,6 +89,8 @@ public class PoppyDB {
     // #506 package B: who opened which cursor, and the stored roles of a logged-in user. Both
     // live per server and are handed to every MongoCommandHandler this instance creates.
     private final CursorOwners cursorOwners;
+    // the transactions of all connections (#602)
+    private final de.caluga.poppydb.netty.TransactionRegistry transactions;
     private final RoleLookup roleLookup;
     private final MessagingOptimizer messagingOptimizer;
     private final AtomicInteger msgId = new AtomicInteger(1000);
@@ -325,6 +327,7 @@ public class PoppyDB {
         this.driver.setServerSideJavascriptEnabled(false);
         this.cursorManager = new WatchCursorManager();
         this.findCursorRegistry = new FindCursorRegistry();
+        this.transactions = new de.caluga.poppydb.netty.TransactionRegistry(driver);
         this.cursorOwners = new CursorOwners(
                 id -> CursorOwners.exists(cursorManager, findCursorRegistry, driver, id),
                 System::currentTimeMillis);
@@ -624,6 +627,7 @@ public class PoppyDB {
                          .setAuthorizationEnabled(authorizationEnabled)
                          .setRoleLookup(roleLookup)
                          .setCursorOwners(cursorOwners)
+                         .setTransactionRegistry(transactions)
                          .setOpRegistry(opRegistry)
                          .setWriteConcernWaitStats(writeConcernWaitStats)
                          .setConnectionCounters(allChannels::size, connectionsCreated::get)
@@ -753,6 +757,9 @@ public class PoppyDB {
 
         // Stop election system
         stopElection();
+
+        // open transactions end with the server
+        transactions.close();
 
         // stopElection() does not go through onLeadershipChange(false): release the write-concern
         // waits here, while the event loops can still send their answers. Left alone they would
@@ -1265,6 +1272,9 @@ public class PoppyDB {
      * locking rule as {@link #onLeadershipGained}.
      */
     private void onLeadershipLost() {
+        // does not wait for a running statement or commit, the commit checks the leadership itself
+        transactions.abortAll();
+
         ReplicationCoordinator coordinator = replicationCoordinatorRef.getAndSet(null);
 
         if (coordinator != null) {
@@ -1402,6 +1412,7 @@ public class PoppyDB {
             }
         } else {
             // Stepping down from leader (primary flag already flipped to false by the caller)
+            transactions.abortAll();
 
             // The replication coordinator is not touched here: onLeadershipLost released it, and
             // this body may run late enough to meet the coordinator of a newer leadership.
