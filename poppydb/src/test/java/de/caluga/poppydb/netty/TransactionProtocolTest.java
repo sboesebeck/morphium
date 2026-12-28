@@ -11,6 +11,9 @@ import java.util.UUID;
 import org.junit.jupiter.api.Test;
 
 import de.caluga.morphium.driver.Doc;
+import de.caluga.morphium.driver.MorphiumDriverException;
+import de.caluga.morphium.driver.WriteConcern;
+import de.caluga.morphium.driver.inmem.InMemoryDriver;
 import io.netty.channel.embedded.EmbeddedChannel;
 
 /** #602: the answers of the transaction commands, over two connections of one client. The codes are those of mongod 9.0. */
@@ -175,8 +178,100 @@ public class TransactionProtocolTest extends TransactionWireTestBase {
         UUID s = UUID.randomUUID();
         assertError(10107, TRANSIENT, send(toSecondary, inTxn(insert("a"), s, 1, true)));
         assertOk(send(one, inTxn(insert("b"), s, 2, true)));
-        assertError(10107, TRANSIENT, send(toSecondary, commit(s, 2)));
+        // whether a commit has happened elsewhere this node cannot tell
+        assertError(10107, UNKNOWN, send(toSecondary, commit(s, 2)));
         assertEquals(0, stored("a"));
         assertEquals(0, stored("b"));
+    }
+
+    @Test
+    public void aRepeatedCommitAfterAStepDownNeverAsksToRunTheTransactionAgain() throws Exception {
+        MongoCommandHandler secondary = handler(false);
+        share(secondary);
+        EmbeddedChannel steppedDown = channel(secondary);
+        UUID s = UUID.randomUUID();
+        assertOk(send(one, inTxn(insert("a"), s, 1, true)));
+        assertOk(send(one, commit(s, 1)));
+        // the reply was lost, the node stepped down, the client repeats the commit
+        assertError(10107, UNKNOWN, send(steppedDown, commit(s, 1)));
+        assertEquals(1, stored("a"));
+    }
+
+    @Test
+    public void aCommitOnASteppedDownNodeAnswersARecordedAbort() throws Exception {
+        MongoCommandHandler secondary = handler(false);
+        share(secondary);
+        EmbeddedChannel steppedDown = channel(secondary);
+        UUID s = UUID.randomUUID();
+        assertOk(send(one, inTxn(insert("a"), s, 1, true)));
+        handler.transactionRegistry().abortAll();
+        assertError(251, TRANSIENT, send(steppedDown, commit(s, 1)));
+        assertEquals(0, stored("a"));
+    }
+
+    @Test
+    public void aSessionIdSentAsPlainBinaryIsTheSameSessionEveryTime() throws Exception {
+        byte[] id = new byte[16];
+        id[3] = 7;
+        Map<String, Object> first = inTxn(insert("a"), UUID.randomUUID(), 1, true);
+        first.put("lsid", Doc.of("id", id.clone()));
+        assertOk(send(one, first));
+        Map<String, Object> commit = commit(UUID.randomUUID(), 1);
+        commit.put("lsid", Doc.of("id", id.clone()));
+        assertOk(send(two, commit));
+        assertEquals(1, stored("a"));
+    }
+
+    @Test
+    public void startingATransactionRespectsTheMemoryWatermark() throws Exception {
+        drv.setMemoryWatermarks(1, 1);
+        // any JVM with a small heap is above one percent; make sure of it for a large one
+        byte[] ballast = new byte[(int) Math.min(Runtime.getRuntime().maxMemory() / 50, Integer.MAX_VALUE - 8)];
+        System.gc();
+        assertError(146, TRANSIENT, send(one, inTxn(insert("a"), UUID.randomUUID(), 1, true)));
+        assertEquals(0, handler.transactionRegistry().openTransactions());
+        assertEquals(1, ballast[0] + 1);
+    }
+
+    @Test
+    public void anErrorDuringTheCommitEndsTheTransaction() throws Exception {
+        UUID s = UUID.randomUUID();
+        assertOk(send(one, inTxn(insert("a"), s, 1, true)));
+        TransactionRegistry registry = handler.transactionRegistry();
+        TransactionRegistry.Key key = new TransactionRegistry.Key(s.toString(), null);
+        Map<String, Object> answer = registry.commit(key, 1, false, () -> {
+            throw new StackOverflowError("test");
+        });
+        assertError(8, UNKNOWN, answer);
+        assertEquals(0, registry.openTransactions());
+        assertError(8, UNKNOWN, send(one, commit(s, 1)));
+    }
+
+    @Test
+    public void anErrorInAStatementAbortsTheTransaction() throws Exception {
+        drv.close();
+        drv = new InMemoryDriver() {
+            @Override
+            public Map<String, Object> delete(String db, String collection, Map<String, Object> query, Map<String, Object> sort,
+                    boolean multiple, Map<String, Object> collation, WriteConcern wc) throws MorphiumDriverException {
+                throw new StackOverflowError("test");
+            }
+        };
+        drv.connect();
+        handler = handler(true);
+        EmbeddedChannel channel = channel(handler);
+        UUID s = UUID.randomUUID();
+        assertOk(send(channel, inTxn(insert("a"), s, 1, true)));
+        Map<String, Object> delete = Doc.of("delete", COLL, "deletes", new ArrayList<>(List.of(Doc.of("q", Doc.of("_id", "a"), "limit", 1))));
+
+        try {
+            send(channel, inTxn(delete, s, 1, false));
+        } catch (Throwable expected) {
+            // without a reply: the channel reports the error
+        }
+
+        // half a statement must never be committed
+        assertError(251, TRANSIENT, send(channel, commit(s, 1)));
+        assertEquals(0, stored("a"));
     }
 }

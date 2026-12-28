@@ -32,6 +32,9 @@ import de.caluga.poppydb.messaging.MessagingOptimizer;
 import de.caluga.morphium.driver.wire.HelloResult;
 import de.caluga.morphium.driver.wireprotocol.*;
 
+import java.nio.ByteBuffer;
+import java.util.UUID;
+import java.util.HexFormat;
 import java.util.*;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ConcurrentHashMap;
@@ -3492,6 +3495,9 @@ public class MongoCommandHandler extends ChannelInboundHandlerAdapter {
         } catch (Exception e) {
             log.debug("Statement {} of a transaction failed", cmd, e);
             sendResponse(ctx, requestId, errorAnswer(e, ""));
+        } catch (Error e) {
+            current.failed = true;
+            throw e;
         } finally {
             driver.setTransactionContext(null);
             statement = null;
@@ -3564,7 +3570,7 @@ public class MongoCommandHandler extends ChannelInboundHandlerAdapter {
 
         // a commit does not pass preDispatch
         if (!isCurrentPrimary()) {
-            return notPrimaryForTransaction();
+            return transactions.commitWhileNotPrimary(transactionKey(lsid), txnNumber.longValue());
         }
 
         return transactions.commit(transactionKey(lsid), txnNumber.longValue(), startsTransaction(doc), () -> {
@@ -3597,7 +3603,7 @@ public class MongoCommandHandler extends ChannelInboundHandlerAdapter {
         if (doc.get("killSessions") instanceof List<?> sessions) {
             for (Object session : sessions) {
                 if (session instanceof Map<?, ?> m && m.get("id") != null) {
-                    ids.add(m.get("id").toString());
+                    ids.add(sessionKey(m.get("id")));
                 }
             }
         }
@@ -3607,12 +3613,29 @@ public class MongoCommandHandler extends ChannelInboundHandlerAdapter {
         return Doc.of("ok", 1.0);
     }
 
+    /**
+     * BSON binary of subtype 3 and 4 arrives as a UUID, every other subtype as a byte array, whose toString() is a different one each
+     * time.
+     */
+    private static String sessionKey(Object id) {
+        if (id instanceof byte[] bytes) {
+            if (bytes.length == 16) {
+                ByteBuffer buffer = ByteBuffer.wrap(bytes);
+                return new UUID(buffer.getLong(), buffer.getLong()).toString();
+            }
+
+            return HexFormat.of().formatHex(bytes);
+        }
+
+        return id.toString();
+    }
+
     private String extractSessionId(Map<String, Object> doc) {
         Object lsid = doc.get("lsid");
         if (lsid instanceof Map) {
             Object id = ((Map<?, ?>) lsid).get("id");
             if (id != null) {
-                return id.toString();
+                return sessionKey(id);
             }
         }
         return null;

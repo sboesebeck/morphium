@@ -449,14 +449,20 @@ may send its statements and the commit over any connection. It works on a copy o
 commit applies it completely or not at all and fails with 112 `WriteConflict` if somebody else wrote one of its
 documents meanwhile.
 
-- Limits: 60 seconds lifetime, 32 open transactions (246 `SnapshotUnavailable`, retryable). Each open transaction holds
-  a copy of the whole data set.
+- Limits: 60 seconds lifetime, 32 open transactions (246 `SnapshotUnavailable`, retryable).
+- Memory: each open transaction holds a copy of all documents of the server (the maps and lists; strings and other
+  values are shared). Expect about 80 bytes per document and embedded document plus 48 per field: a million documents
+  with ten fields take about 560 MB **per open transaction**, on top of the data. A transaction whose copy would not fit
+  below the reject [memory watermark](#memory-watermark) is not started (146 `ExceededMemoryLimit`,
+  `TransientTransactionError`); the size is estimated from a sample before the copy is made.
 - A failed statement aborts the transaction, a refused command (263) does not. Refused: `count`, `listCollections`,
   `listIndexes`, `drop`, `dropIndexes`, `$out`, `$merge`, change streams, tailable cursors, user and role commands.
 - A closed connection and `endSessions` keep the transaction; `killSessions`, a step down, the lifetime limit and a
   restart end it.
 - The state is held in memory: a commit of a transaction the node does not know is answered with 251
   `UnknownTransactionCommitResult`. A finished transaction is remembered for 30 minutes.
+  A node that is not primary answers a commit with 10107 `UnknownTransactionCommitResult` (also for a commit it has
+  applied itself, the new primary may roll it back), or with the recorded abort.
 - Not there yet: the commit does not wait for a write concern, and a secondary applies the writes of a commit one by
   one, so a reader there can see part of it (#599).
 

@@ -425,7 +425,9 @@ transaction now belongs to the `lsid` (and its user) and the `txnNumber`. Commit
 a commit of an unknown transaction, for example after a restart, is `UnknownTransactionCommitResult`. A write error aborts the transaction.
 A closed connection no longer ends it; `killSessions` (new), a step down and the shutdown do. A transaction lives at most 60 seconds, at
 most 32 are open at the same time (246 `SnapshotUnavailable`, retryable). `count`, `listCollections`, `listIndexes`, change streams and
-tailable cursors are refused in a transaction with 263. Tests: `TransactionProtocolTest`, `TransactionLimitsTest`, `TransactionPinningTest`.
+tailable cursors are refused in a transaction with 263. Every transaction is a
+copy of the data: starting one respects the reject memory watermark (146 `ExceededMemoryLimit`, `TransientTransactionError`), checked with an
+estimate of the copy before it is made; this also holds for transactions of an embedded `InMemoryDriver`. Tests: `TransactionProtocolTest`, `TransactionLimitsTest`, `TransactionPinningTest`.
 
 #### InMemoryDriver and PoppyDB: `findOneAndDelete` and `$merge` are atomic per document (#608)
 

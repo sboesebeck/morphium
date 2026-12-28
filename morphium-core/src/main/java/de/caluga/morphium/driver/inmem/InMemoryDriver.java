@@ -8441,10 +8441,115 @@ public class InMemoryDriver implements MorphiumDriver, MongoConnection {
         }
     }
 
+    private static final int SNAPSHOT_SAMPLE = 32;
+    /** the copies admitted since the reading {@link #snapshotReading}, which therefore does not contain them */
+    private long snapshotBytes;
+    private final Object snapshotAdmissionLock = new Object();
+    private HeapAfterGc.Reading snapshotReading;
+
+    /** refuses a transaction whose copy of the data would cross the reject watermark, like the writes are refused above it */
+    private void checkMemoryForSnapshot() throws MorphiumDriverException {
+        if (memoryRejectPercent >= 100 || Boolean.TRUE.equals(memoryGuardBypass.get())) {
+            return;
+        }
+
+        long max = Runtime.getRuntime().maxMemory();
+        long limit = max / 100 * memoryRejectPercent;
+        long bytes = estimateSnapshotBytes();
+
+        synchronized (snapshotAdmissionLock) {
+            HeapAfterGc.Reading reading = HeapAfterGc.latest();
+
+            if (reading != snapshotReading) {
+                snapshotReading = reading;
+                snapshotBytes = 0;
+            }
+
+            long raw = (long) (heapUsedPercent() / 100.0 * max);
+            long live = reading == null ? raw : reading.usedBytes + snapshotBytes;
+
+            // both bounds, as for writes: the live set is at most either of them
+            if (raw + bytes >= limit && live + bytes >= limit) {
+                MorphiumDriverException e = new MorphiumDriverException("a transaction needs a copy of the data (about "
+                        + (bytes >> 20) + " MB), which does not fit below the memory watermark (" + memoryRejectPercent
+                        + "%) - commit or abort open transactions, delete data or raise the heap");
+                e.setMongoCode(146); // ExceededMemoryLimit
+                throw e;
+            }
+
+            snapshotBytes += bytes;
+        }
+    }
+
+    /**
+     * About the heap a copy of the data takes: the maps and lists, the values are shared. A sample of every collection is measured, so
+     * it costs far less than the copy.
+     */
+    private long estimateSnapshotBytes() {
+        long bytes = 0;
+
+        for (var db : database.entrySet()) {
+            for (var coll : db.getValue().entrySet()) {
+                java.util.concurrent.locks.Lock lock = getCollectionLock(db.getKey(), coll.getKey()).readLock();
+                lock.lock();
+
+                try {
+                    List<Map<String, Object>> docs = coll.getValue();
+                    int step = Math.max(1, docs.size() / SNAPSHOT_SAMPLE);
+                    long sampled = 0;
+                    int samples = 0;
+
+                    for (int i = 0; i < docs.size(); i += step) {
+                        sampled += copiedBytes(docs.get(i));
+                        samples++;
+                    }
+
+                    if (samples > 0) {
+                        bytes += sampled / samples * docs.size();
+                    }
+                } finally {
+                    lock.unlock();
+                }
+            }
+        }
+
+        return bytes;
+    }
+
+    /** a LinkedHashMap takes about 80 bytes and 48 for each entry, an ArrayList 40 and 4 */
+    private static long copiedBytes(Object value) {
+        long bytes = 0;
+
+        if (value instanceof Map<?, ?> map) {
+            bytes = 80 + 48L * map.size();
+
+            for (Object v : map.values()) {
+                bytes += copiedBytes(v);
+            }
+        } else if (value instanceof List<?> list) {
+            bytes = 40 + 4L * list.size();
+
+            for (Object v : list) {
+                bytes += copiedBytes(v);
+            }
+        }
+
+        return bytes;
+    }
+
     @Override
     public MorphiumTransactionContext startTransaction(boolean autoCommit) {
         if (currentTransaction.get() != null) {
             throw new IllegalArgumentException("transaction in progress");
+        }
+
+        // every transaction is a copy of the data: refuse before making it, not after
+        try {
+            checkMemoryWatermark();
+            checkMemoryForSnapshot();
+        } catch (MorphiumDriverException e) {
+            e.setErrorLabels(List.of("TransientTransactionError"));
+            throw e;
         }
 
         InMemTransactionContext ctx = new InMemTransactionContext();

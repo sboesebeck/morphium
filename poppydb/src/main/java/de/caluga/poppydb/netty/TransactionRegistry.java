@@ -43,6 +43,9 @@ public class TransactionRegistry implements AutoCloseable {
     /** how long the outcome of a finished transaction is kept for a repeated commit, like mongod's session timeout */
     private static final long KEEP_FINISHED_MS = TimeUnit.MINUTES.toMillis(30);
     private static final int MAX_FINISHED = 10_000;
+    /** built in advance: after an OutOfMemoryError there may be nothing left to build it with */
+    private static final Map<String, Object> COMMIT_DIED = error(8, "UnknownError", "commitTransaction failed with a JVM error",
+            UNKNOWN_RESULT);
 
     private static final Logger log = LoggerFactory.getLogger(TransactionRegistry.class);
 
@@ -189,6 +192,9 @@ public class TransactionRegistry implements AutoCloseable {
             driver.setTransactionContext(null);
             s.context = driver.startTransaction(false);
             started = true;
+        } catch (MorphiumDriverException e) {
+            // the memory watermark: a transaction is a copy of the data
+            throw new Refused(error(146, "ExceededMemoryLimit", e.getMessage(), TRANSIENT));
         } finally {
             driver.setTransactionContext(null);
 
@@ -261,6 +267,12 @@ public class TransactionRegistry implements AutoCloseable {
                 finish(s, State.ABORTED);
                 s.failedCommit = commitError(e);
                 return new LinkedHashMap<>(s.failedCommit);
+            } catch (Error e) {
+                // unlike an exception it does not tell whether something was applied
+                s.failedCommit = COMMIT_DIED;
+                finish(s, State.ABORTED);
+                log.error("Commit failed", e);
+                return new LinkedHashMap<>(COMMIT_DIED);
             } finally {
                 driver.setTransactionContext(null);
             }
@@ -272,6 +284,26 @@ public class TransactionRegistry implements AutoCloseable {
             s.lastUse = System.currentTimeMillis();
             unlock(s);
         }
+    }
+
+    /**
+     * The answer to a commit on a node that is not primary. It never commits, and it claims only what is certain: a recorded abort is
+     * answered as such. A recorded commit is no {@code ok}: the new primary may not have the write and roll it back.
+     */
+    Map<String, Object> commitWhileNotPrimary(Key key, long txnNumber) {
+        Session s = lock(key, false);
+
+        if (s != null) {
+            try {
+                if (txnNumber == s.txnNumber && s.state == State.ABORTED) {
+                    return s.failedCommit != null ? new LinkedHashMap<>(s.failedCommit) : noSuchTransaction(txnNumber, TRANSIENT);
+                }
+            } finally {
+                unlock(s);
+            }
+        }
+
+        return error(10107, "NotWritablePrimary", "not primary", UNKNOWN_RESULT);
     }
 
     private static Map<String, Object> commitError(Exception e) {
