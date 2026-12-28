@@ -822,10 +822,22 @@ public class SingleMongoConnectDriver extends DriverBase {
         }
 
         MorphiumTransactionContext ctx = getTransactionContext();
-        var cmd = new CommitTransactionCommand(connection).setTxnNumber(ctx.getTxnNumber()).setAutocommit(false).setLsid(ctx.getLsid());
-        cmd.execute();
-        clearTransactionContext();
-        markTransactionCommitted();
+
+        try {
+            // without a statement the server knows nothing of the transaction
+            if (!ctx.isStarted()) {
+                return;
+            }
+
+            new CommitTransactionCommand(connection).setTxnNumber(ctx.getTxnNumber()).setAutocommit(false).setLsid(ctx.getLsid()).execute();
+            markTransactionCommitted();
+        } catch (de.caluga.morphium.driver.WriteConcernNotSatisfiedException e) {
+            // applied on the primary all the same
+            markTransactionCommitted();
+            throw e;
+        } finally {
+            clearTransactionContext();
+        }
     }
 
     @Override
@@ -835,9 +847,14 @@ public class SingleMongoConnectDriver extends DriverBase {
         }
 
         MorphiumTransactionContext ctx = getTransactionContext();
-        var cmd = new AbortTransactionCommand(connection).setTxnNumber(ctx.getTxnNumber()).setAutocommit(false).setLsid(ctx.getLsid());
-        cmd.execute();
-        clearTransactionContext();
+
+        try {
+            if (ctx.isStarted()) {
+                new AbortTransactionCommand(connection).setTxnNumber(ctx.getTxnNumber()).setAutocommit(false).setLsid(ctx.getLsid()).execute();
+            }
+        } finally {
+            clearTransactionContext();
+        }
     }
 
     @Override

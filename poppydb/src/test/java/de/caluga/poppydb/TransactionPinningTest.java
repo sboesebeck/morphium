@@ -23,6 +23,9 @@ import de.caluga.morphium.annotations.Id;
 import de.caluga.morphium.annotations.SafetyLevel;
 import de.caluga.morphium.annotations.WriteSafety;
 import de.caluga.morphium.driver.Doc;
+import de.caluga.morphium.driver.MorphiumDriverException;
+import de.caluga.morphium.driver.wire.MongoConnection;
+import de.caluga.morphium.driver.wire.PooledDriver;
 import de.caluga.poppydb.election.ElectionConfig;
 
 /**
@@ -215,7 +218,20 @@ public class TransactionPinningTest {
         m.store(new D("open"));
         primary.getElectionManager().stepDown(30, 5, true);
         await(() -> !primary.isPrimary(), "node 1 stepped down");
-        assertThrows(Exception.class, m::commitTransaction);
+        await(secondary::isPrimary, "node 2 is primary");
+        PooledDriver driver = (PooledDriver) m.getDriver();
+        await(() -> {
+            MongoConnection con = driver.getPrimaryConnection(null);
+
+            try {
+                return con.getConnectedToPort() == port2;
+            } finally {
+                driver.releaseConnection(con);
+            }
+        }, "the driver knows the new primary");
+        // the commit goes where the statements ran: that node has recorded the abort, the new primary would not know the transaction
+        MorphiumDriverException e = assertThrows(MorphiumDriverException.class, driver::commitTransaction);
+        assertEquals("251 [TransientTransactionError]", ((Number) e.getMongoCode()).intValue() + " " + e.getErrorLabels());
         assertEquals(List.of("base", "committed"), ids(primary));
     }
 }

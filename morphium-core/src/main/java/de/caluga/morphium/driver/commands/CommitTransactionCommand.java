@@ -1,8 +1,12 @@
 package de.caluga.morphium.driver.commands;
 
 import de.caluga.morphium.driver.Doc;
+import de.caluga.morphium.driver.MorphiumDriverException;
+import de.caluga.morphium.driver.WriteConcernNotSatisfiedException;
 import de.caluga.morphium.driver.wire.MongoConnection;
 
+import java.util.ArrayList;
+import java.util.List;
 import java.util.Map;
 import java.util.UUID;
 
@@ -20,6 +24,33 @@ public class CommitTransactionCommand extends AdminMongoCommand<CommitTransactio
         var m=super.asMap();
         m.put("lsid", Doc.of("id",lsid));
         return m;
+    }
+
+    /** a commit answered {@code ok:1} with a {@code writeConcernError} has not succeeded: the new primary may not have the writes */
+    @Override
+    public Map<String, Object> execute() throws MorphiumDriverException {
+        Map<String, Object> reply = super.execute();
+
+        if (reply != null && reply.get("writeConcernError") instanceof Map<?, ?> error) {
+            WriteConcernNotSatisfiedException e = new WriteConcernNotSatisfiedException("The transaction WAS COMMITTED on the primary but the "
+                    + "write concern was not satisfied: " + error.get("errmsg") + " (code " + error.get("code") + ")");
+            e.setMongoCode(error.get("code"));
+            List<String> labels = new ArrayList<>();
+
+            if (reply.get("errorLabels") instanceof List<?> fromServer) {
+                fromServer.forEach(l -> labels.add(String.valueOf(l)));
+            }
+
+            if (!labels.contains("UnknownTransactionCommitResult")) {
+                labels.add("UnknownTransactionCommitResult");
+            }
+
+            e.setErrorLabels(labels);
+            e.setWriteResult(reply);
+            throw e;
+        }
+
+        return reply;
     }
 
     @Override

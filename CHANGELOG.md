@@ -418,6 +418,16 @@ The mapper wrote every `BigDecimal` as a `double`, so precision was gone at writ
 
 ### Fixed
 
+#### Driver: end of a transaction (#602)
+- Error 251 (NoSuchTransaction) is no `MorphiumDriverNetworkException` any more and no longer closes the connection; code and
+  `errorLabels` reach the caller as with every server error.
+- `commitTransaction` throws `WriteConcernNotSatisfiedException` (label `UnknownTransactionCommitResult`) when the reply carries a
+  `writeConcernError`.
+- A commit or abort that throws leaves no transaction on the thread.
+- A transaction without a statement sends nothing (mongod refused the commit of one with 263).
+- Commit and abort go to the node that ran the statements.
+- A statement refused with `TransientTransactionError` is not sent again inside the transaction.
+
 #### PoppyDB: a transaction belongs to the session, not to the connection (#602)
 A pooled client sends the statements and the commit of a transaction over any connection. PoppyDB bound the transaction to the connection,
 so statements ran outside of it, a commit was answered `ok` without having committed anything, and aborted data stayed visible. The

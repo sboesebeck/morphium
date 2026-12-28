@@ -1170,6 +1170,10 @@ restart or a failover the label of such a commit is `UnknownTransactionCommitRes
 a transaction. A transaction lives at most 60 seconds and at most 32 are open at the same time. `count`,
 `listCollections` and `listIndexes` are refused in a transaction, as on MongoDB (263).
 
+In the driver, error 251 (`NoSuchTransaction`) is a plain `MorphiumDriverException` with its code and error labels, no longer a
+`MorphiumDriverNetworkException`: change a `catch` that relied on that. `commitTransaction` now also throws for a
+`writeConcernError`.
+
 ## What does not change
 
 - The storage format, apart from what the update paths write for `java.time` and `BigDecimal` (items 5, 9): enums by **name** (ordinal only as opt-in: `@Enumerated(ORDINAL)` or `enum-type`), `_id`, `class_name`, the names of the stored fields.

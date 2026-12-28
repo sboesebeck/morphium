@@ -701,6 +701,12 @@ public class SingleMongoConnection implements MongoConnection {
 
             if (!driver.getTransactionContext().isStarted()) {
                 q.getFirstDoc().put("startTransaction", true);
+
+                // the commit has to go to the node the statements ran on
+                if (driver.getTransactionContext() instanceof MorphiumTransactionContextImpl ctx && getConnectedToHost() != null) {
+                    ctx.setHost(getConnectedToHost() + ":" + getConnectedToPort());
+                }
+
                 driver.getTransactionContext().setStarted(true);
             }
 
@@ -932,18 +938,6 @@ public class SingleMongoConnection implements MongoConnection {
             Object codeObj = doc.get("code");
             int code = codeObj instanceof Number ? ((Number) codeObj).intValue() : -1;
             String formattedMsg = "Error: " + code + " - " + errmsg;
-
-            // Error 251 (NoSuchTransaction): close poisoned connection, throw retriable exception
-            if (code == 251) {
-                log.warn("Transient transaction error on connection (code 251) — closing connection: {}", errmsg);
-                close();
-                var ex = new MorphiumDriverNetworkException(formattedMsg);
-                ex.setMongoCode(code);
-                // #293: the reply arrived and carried the failure; labels go with the code
-                ex.setFailurePhase(de.caluga.morphium.driver.retry.FailurePhase.POST_REPLY);
-                ex.setErrorLabels(errorLabelsOf(doc));
-                throw ex;
-            }
 
             // BSON document size limit: 10334 (legacy) or 17280 (newer storage path) — both mean
             // the single document exceeded MongoDB's hard 16 MB BSON limit. Surface as a
@@ -1346,21 +1340,6 @@ public class SingleMongoConnection implements MongoConnection {
             Object codeObj = doc.get("code");
             int code = codeObj instanceof Number ? ((Number) codeObj).intValue() : -1;
             String errmsg = "Error: " + codeObj + " - " + doc.get("errmsg");
-
-            // Error 251 (NoSuchTransaction): the server-side session on this connection
-            // has an aborted transaction (e.g. from a previous write conflict or timeout).
-            // Close the TCP connection to force server-side session cleanup, and throw a
-            // retriable network exception so callers can retry on a fresh connection.
-            if (code == 251) {
-                log.warn("Transient transaction error on connection (code 251) — closing connection: {}", errmsg);
-                close();
-                var ex = new MorphiumDriverNetworkException(errmsg);
-                ex.setMongoCode(code);
-                // #293: the reply arrived and carried the failure; its labels are the server's verdict
-                ex.setFailurePhase(de.caluga.morphium.driver.retry.FailurePhase.POST_REPLY);
-                ex.setErrorLabels(errorLabelsOf(doc));
-                throw ex;
-            }
 
             var ex = new MorphiumDriverException(errmsg);
             ex.setMongoCode(codeObj);
