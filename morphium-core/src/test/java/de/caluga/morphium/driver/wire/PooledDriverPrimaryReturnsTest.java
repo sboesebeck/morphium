@@ -2,6 +2,8 @@ package de.caluga.morphium.driver.wire;
 
 import de.caluga.morphium.driver.Doc;
 import de.caluga.morphium.driver.MorphiumDriverException;
+import de.caluga.morphium.driver.ReadPreference;
+import de.caluga.morphium.driver.ReadPreferenceType;
 import de.caluga.morphium.driver.wireprotocol.OpMsg;
 import de.caluga.morphium.driver.wireprotocol.WireProtocolMessage;
 import org.junit.jupiter.api.AfterEach;
@@ -304,6 +306,72 @@ public class PooledDriverPrimaryReturnsTest {
         }
 
         assertThat(most.get()).isBetween(1, 3);
+    }
+
+    /** As {@link #queuedCaller}, but the queued one reads with read preference primary. */
+    private FutureTask<MongoConnection> queuedReader(String host) throws Exception {
+        await(() -> drv.hosts.get(host).getConnectionPool().size() == 1, 10_000, "no pooled connection");
+        drv.getPrimaryConnection(null);
+        FutureTask<MongoConnection> task = new FutureTask<>(() -> drv.getReadConnection(ReadPreference.primary()));
+        Thread t = new Thread(task, "queued-reader");
+        t.setDaemon(true);
+        drv.watched = t;
+        t.start();
+        await(() -> drv.hosts.get(host).getWaitCounter() > 0, 10_000, "the reader never queued");
+        return task;
+    }
+
+    @Test
+    public void primaryReadGetsTheSameHostThatAnswersAgain() throws Exception {
+        Backend server = backend(true);
+        connect(server, 2000, 30_000, 1);
+        var reader = queuedReader(server.address());
+
+        evict(server.address());
+
+        MongoConnection con = reader.get(30, TimeUnit.SECONDS);
+        assertThat(con.getConnectedTo()).isEqualTo(server.address());
+        assertThat(con.getEffectiveReadPreference().getType()).isEqualTo(ReadPreferenceType.PRIMARY);
+        assertThat(drv.attempts.get()).isEqualTo(2);
+    }
+
+    @Test
+    public void primaryReadGetsTheSuccessor() throws Exception {
+        Backend server = backend(true);
+        Backend successor = backend(true);
+        connect(server, 2000, 30_000, 1);
+        var reader = queuedReader(server.address());
+
+        server.close();
+        evict(server.address());
+        drv.handleHelloResult(HelloResult.fromMsg(hello(successor.address(), true)), successor.address());
+
+        assertThat(reader.get(30, TimeUnit.SECONDS).getConnectedTo()).isEqualTo(successor.address());
+    }
+
+    @Test
+    public void standaloneReadGetsTheSameHostThatAnswersAgain() throws Exception {
+        Backend server = backend(false);
+        connect(server, 2000, 30_000, 1);
+        var reader = queuedReader(server.address());
+
+        evict(server.address());
+
+        assertThat(reader.get(30, TimeUnit.SECONDS).getConnectedTo()).isEqualTo(server.address());
+    }
+
+    @Test
+    public void primaryReadGivesUpAfterTheGrace() throws Exception {
+        Backend server = backend(true);
+        connect(server, 500, 60_000, 1); // grace 1500ms, far below the selection timeout
+        var reader = queuedReader(server.address());
+
+        server.close();
+        long start = System.currentTimeMillis();
+        evict(server.address());
+
+        assertThat(failureOf(reader)).isInstanceOf(PooledDriver.HostRemovedException.class);
+        assertThat(System.currentTimeMillis() - start).isBetween(1400L, 20_000L);
     }
 
     @Test

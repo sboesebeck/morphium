@@ -424,6 +424,9 @@ The mapper wrote every `BigDecimal` as a `double`, so precision was gone at writ
 
 ### Fixed
 
+#### PooledDriver: a primary read gets the same second chance as a write (#587)
+When the heartbeat evicted the primary (or the only node of a standalone) while a read with read preference `PRIMARY` waited for a connection, the read failed at once. It waits the same short grace as a write now and tries once more. Without a primary such a read waits as long as a write does, at least twice the heartbeat frequency, and reports "No primary node found". Test: `PooledDriverPrimaryReturnsTest`.
+
 #### PooledDriver: `maxConnections` 1 with `minConnections` 0 gets a connection (#586)
 A new connection was counted twice against the maximum, so a waiting caller never got the last slot of the pool: with a maximum of 1 and no minimum every operation failed, and against a healthy server the driver kept opening and closing connections until the caller gave up. Test: `PooledDriverPrimaryReturnsTest`.
 
