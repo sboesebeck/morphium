@@ -1620,6 +1620,17 @@
 </li>
       
         <li class="md-nav__item">
+  <a href="#37-encrypted-fields-no-update-writes-plain-text-593" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        37. @Encrypted fields: no update writes plain text (#593)
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
   <a href="#38-the-id-cache-holds-the-default-collection-only-588" class="md-nav__link">
     <span class="md-ellipsis">
       
@@ -1635,6 +1646,17 @@
     <span class="md-ellipsis">
       
         39. findOneAndDelete does not use the read cache (#605)
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#41-updateusingfields-with-a-callback-calls-it-606" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        41. updateUsingFields with a callback calls it (#606)
       
     </span>
   </a>
@@ -3170,6 +3192,17 @@
 </li>
       
         <li class="md-nav__item">
+  <a href="#37-encrypted-fields-no-update-writes-plain-text-593" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        37. @Encrypted fields: no update writes plain text (#593)
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
   <a href="#38-the-id-cache-holds-the-default-collection-only-588" class="md-nav__link">
     <span class="md-ellipsis">
       
@@ -3185,6 +3218,17 @@
     <span class="md-ellipsis">
       
         39. findOneAndDelete does not use the read cache (#605)
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#41-updateusingfields-with-a-callback-calls-it-606" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        41. updateUsingFields with a callback calls it (#606)
       
     </span>
   </a>
@@ -3466,9 +3510,15 @@ Every item names what changed, how to find the code that is affected, and what t
 </tr>
 <tr>
 <td>36</td>
-<td>A stored number is read as its value or refused by the <code>BigInteger</code> and <code>java.time</code> readers</td>
-<td>documents of another writer hold plain numbers in <code>BigInteger</code> fields, or numbers that do not fit</td>
-<td>check those values</td>
+<td>A stored number that does not fit raises when it is read</td>
+<td>documents hold a fraction, NaN or a too large number where an entity declares <code>int</code>, <code>long</code>, <code>short</code>, <code>byte</code> (or a container or record of them), or a plain number in a <code>BigInteger</code> field</td>
+<td>find and correct them before the upgrade</td>
+</tr>
+<tr>
+<td>37</td>
+<td>No update writes an <code>@Encrypted</code> field in plain text: it is encrypted or refused</td>
+<td>you change <code>@Encrypted</code> fields with <code>updateUsingFields()</code>, or with updates of a path or a raw map</td>
+<td>use <code>updateUsingFields()</code> or <code>store()</code>, and look for values stored in plain text</td>
 </tr>
 <tr>
 <td>38</td>
@@ -3481,6 +3531,12 @@ Every item names what changed, how to find the code that is affected, and what t
 <td><code>findOneAndDelete</code> always goes to the server</td>
 <td>you call it on a <code>@Cache</code> class and rely on remove callbacks, cascades or cache clear messages</td>
 <td>see the item</td>
+</tr>
+<tr>
+<td>41</td>
+<td><code>updateUsingFields</code> calls its callback, and then runs asynchronously</td>
+<td>you pass a callback to <code>updateUsingFields</code></td>
+<td>do not rely on the write being done, or on an exception, when the call returns</td>
 </tr>
 </tbody>
 </table>
@@ -5181,10 +5237,51 @@ is turned into the id.</p>
 <li><code>BigInteger</code>: 6.x read a plain number as hexadecimal digits (a stored 31 came back as 49) and failed on a double. It is read as its value now; a fraction, NaN
   and an infinity are refused. A String and the <code>{type, value}</code> document that Morphium writes are still hexadecimal.</li>
 <li><code>Instant</code>, <code>LocalDateTime</code> in the form <code>{seconds, nanos}</code> / <code>{sec, n}</code>: a member with a fraction, or out of range, is refused.</li>
-<li>Plain <code>byte</code>, <code>short</code>, <code>int</code>, <code>long</code>, <code>float</code> and <code>double</code> fields behave as before.</li>
+<li><code>int</code>, <code>long</code>, <code>short</code> and <code>byte</code>, primitive or boxed, as field, record component, array or collection element and map value: 6.x truncated a fraction (1.5
+  was read as 1), wrapped a number out of range (3000000000 in an <code>int</code> was -1294967296, 300 in a <code>byte</code> 44) and read NaN as 0. All of these raise now. A whole
+  number of another type is still converted (<code>1.0</code> is 1). A BSON timestamp in such a field counts with its raw 64 bit value (item 34), so it does not fit an <code>int</code>.</li>
+<li><code>float</code> and <code>double</code> round as before, large integers too. A finite number that would become an infinity is refused.</li>
+<li><code>Date</code>, <code>Boolean</code> and <code>String</code> fields convert a stored number as before (<code>Date</code> drops a fraction, <code>Boolean</code> is true for a number whose <code>int</code> value is 1).</li>
 <li>The <code>SingleValueMapper</code>, new in 7, refuses a number that does not fit its component.</li>
 </ul>
-<p><strong>Do:</strong> if code relied on the hexadecimal reading of a number that another writer stored, store the value as a String.</p>
+<p><strong>What an application sees:</strong> a plain field raises an <code>IllegalArgumentException</code> ("Cannot read field 'count' of com.example.Order from the value 1.5: The
+number 1.5 is no int"), a record component the same ("Cannot read component ..."), a container element a <code>RuntimeException</code> that names field and position; the
+cause is an <code>IllegalArgumentException</code> in every case. The read that hits the document fails as a whole: <strong>one such document makes <code>asList()</code>, an iteration or an
+aggregation over it fail</strong>, not only the read of that document.</p>
+<p><strong>Do:</strong> look for such values before the upgrade. MongoDB (mongosh), for a field <code>count</code>; replace the bounds for the other types (<code>byte</code> -128 to 127, <code>short</code>
+-32768 to 32767, <code>long</code> <code>Long("-9223372036854775808")</code> to <code>Long("9223372036854775807")</code>):</p>
+<div class="language-javascript highlight"><pre><span></span><code><span id="__span-10-1"><a id="__codelineno-10-1" name="__codelineno-10-1" href="#__codelineno-10-1"></a><span class="kd">const</span><span class="w"> </span><span class="nx">bad</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="nx">v</span><span class="w"> </span><span class="p">=&gt;</span><span class="w"> </span><span class="p">({</span><span class="nx">$cond</span><span class="o">:</span><span class="w"> </span><span class="p">[{</span><span class="nx">$isNumber</span><span class="o">:</span><span class="w"> </span><span class="nx">v</span><span class="p">},</span>
+</span><span id="__span-10-2"><a id="__codelineno-10-2" name="__codelineno-10-2" href="#__codelineno-10-2"></a><span class="w">    </span><span class="p">{</span><span class="nx">$or</span><span class="o">:</span><span class="w"> </span><span class="p">[{</span><span class="nx">$lt</span><span class="o">:</span><span class="w"> </span><span class="p">[</span><span class="nx">v</span><span class="p">,</span><span class="w"> </span><span class="o">-</span><span class="mf">2147483648</span><span class="p">]},</span><span class="w"> </span><span class="p">{</span><span class="nx">$gt</span><span class="o">:</span><span class="w"> </span><span class="p">[</span><span class="nx">v</span><span class="p">,</span><span class="w"> </span><span class="mf">2147483647</span><span class="p">]},</span><span class="w"> </span><span class="p">{</span><span class="nx">$ne</span><span class="o">:</span><span class="w"> </span><span class="p">[</span><span class="nx">v</span><span class="p">,</span><span class="w"> </span><span class="p">{</span><span class="nx">$trunc</span><span class="o">:</span><span class="w"> </span><span class="nx">v</span><span class="p">}]}]},</span>
+</span><span id="__span-10-3"><a id="__codelineno-10-3" name="__codelineno-10-3" href="#__codelineno-10-3"></a><span class="w">    </span><span class="kc">false</span><span class="p">]});</span>
+</span><span id="__span-10-4"><a id="__codelineno-10-4" name="__codelineno-10-4" href="#__codelineno-10-4"></a>
+</span><span id="__span-10-5"><a id="__codelineno-10-5" name="__codelineno-10-5" href="#__codelineno-10-5"></a><span class="nx">db</span><span class="p">.</span><span class="nx">orders</span><span class="p">.</span><span class="nx">find</span><span class="p">({</span><span class="nx">$expr</span><span class="o">:</span><span class="w"> </span><span class="nx">bad</span><span class="p">(</span><span class="s2">"$count"</span><span class="p">)})</span>
+</span><span id="__span-10-6"><a id="__codelineno-10-6" name="__codelineno-10-6" href="#__codelineno-10-6"></a>
+</span><span id="__span-10-7"><a id="__codelineno-10-7" name="__codelineno-10-7" href="#__codelineno-10-7"></a><span class="c1">// a list, set or array field "counts" (the field is an array or missing)</span>
+</span><span id="__span-10-8"><a id="__codelineno-10-8" name="__codelineno-10-8" href="#__codelineno-10-8"></a><span class="nx">db</span><span class="p">.</span><span class="nx">orders</span><span class="p">.</span><span class="nx">find</span><span class="p">({</span><span class="nx">$expr</span><span class="o">:</span><span class="w"> </span><span class="p">{</span><span class="nx">$anyElementTrue</span><span class="o">:</span><span class="w"> </span><span class="p">[{</span><span class="nx">$map</span><span class="o">:</span><span class="w"> </span><span class="p">{</span><span class="nx">input</span><span class="o">:</span><span class="w"> </span><span class="p">{</span><span class="nx">$ifNull</span><span class="o">:</span><span class="w"> </span><span class="p">[</span><span class="s2">"$counts"</span><span class="p">,</span><span class="w"> </span><span class="p">[]]},</span><span class="w"> </span><span class="kr">as</span><span class="o">:</span><span class="w"> </span><span class="s2">"v"</span><span class="p">,</span><span class="w"> </span><span class="ow">in</span><span class="o">:</span><span class="w"> </span><span class="nx">bad</span><span class="p">(</span><span class="s2">"$$v"</span><span class="p">)}}]}})</span>
+</span><span id="__span-10-9"><a id="__codelineno-10-9" name="__codelineno-10-9" href="#__codelineno-10-9"></a>
+</span><span id="__span-10-10"><a id="__codelineno-10-10" name="__codelineno-10-10" href="#__codelineno-10-10"></a><span class="c1">// a float field: finite values beyond its range</span>
+</span><span id="__span-10-11"><a id="__codelineno-10-11" name="__codelineno-10-11" href="#__codelineno-10-11"></a><span class="nx">db</span><span class="p">.</span><span class="nx">orders</span><span class="p">.</span><span class="nx">find</span><span class="p">({</span><span class="nx">$and</span><span class="o">:</span><span class="w"> </span><span class="p">[{</span><span class="nx">price</span><span class="o">:</span><span class="w"> </span><span class="p">{</span><span class="nx">$type</span><span class="o">:</span><span class="w"> </span><span class="s2">"number"</span><span class="p">}},</span><span class="w"> </span><span class="p">{</span><span class="nx">price</span><span class="o">:</span><span class="w"> </span><span class="p">{</span><span class="nx">$nin</span><span class="o">:</span><span class="w"> </span><span class="p">[</span><span class="kc">Infinity</span><span class="p">,</span><span class="w"> </span><span class="o">-</span><span class="kc">Infinity</span><span class="p">]}},</span>
+</span><span id="__span-10-12"><a id="__codelineno-10-12" name="__codelineno-10-12" href="#__codelineno-10-12"></a><span class="w">    </span><span class="p">{</span><span class="nx">$or</span><span class="o">:</span><span class="w"> </span><span class="p">[{</span><span class="nx">price</span><span class="o">:</span><span class="w"> </span><span class="p">{</span><span class="nx">$gt</span><span class="o">:</span><span class="w"> </span><span class="mf">3.4028235e38</span><span class="p">}},</span><span class="w"> </span><span class="p">{</span><span class="nx">price</span><span class="o">:</span><span class="w"> </span><span class="p">{</span><span class="nx">$lt</span><span class="o">:</span><span class="w"> </span><span class="o">-</span><span class="mf">3.4028235e38</span><span class="p">}}]}]})</span>
+</span></code></pre></div>
+<p>For a field inside an embedded document use its path (<code>"$inner.count"</code>). If code relied on the hexadecimal reading of a number that another writer stored in a
+<code>BigInteger</code> field, store the value as a String.</p>
+<h2 id="37-encrypted-fields-no-update-writes-plain-text-593">37. <code>@Encrypted</code> fields: no update writes plain text (#593)<a class="headerlink" href="#37-encrypted-fields-no-update-writes-plain-text-593" title="Permanent link">&para;</a></h2>
+<p>6.x (and 7.0 previews) wrote the plain text of an <code>@Encrypted</code> field with <code>updateUsingFields()</code>, with updates of a dotted path into an
+embedded document, and with bulk requests. Now these encrypt or throw an <code>IllegalArgumentException</code>:</p>
+<ul>
+<li>encrypted: <code>updateUsingFields()</code> (direct and buffered, also of fields that hold embedded documents), and updates with an entity or
+  embedded object as the value.</li>
+<li>refused: an update of the field or of a path into it (<code>set("sub.secret", v)</code>, <code>inc</code>, <code>dec</code>, <code>min</code>, <code>max</code>, <code>push</code>, <code>currentDate</code>, also in
+  bulk requests), a raw <code>Map</code> that sets it (<code>set("sub", Map.of("secret", v))</code>, <code>storeMap(Class, ...)</code>), <code>$rename</code> of an unencrypted field to
+  it, and an upsert with such a field in its filter.</li>
+</ul>
+<p>Reading: fields of the types <code>MorphiumId</code>, enum, <code>Date</code>, <code>Instant</code>, <code>LocalDate</code>, <code>LocalDateTime</code>, <code>LocalTime</code>, <code>BigDecimal</code>, <code>byte[]</code>,
+<code>Short</code>, <code>char</code> and <code>Map</code> can be read now, and lists hold elements of the declared type (ids, embedded objects, enums) instead of Strings
+and Maps. A <code>Date</code> is written with its milliseconds; what 6.x wrote is read without them (it never stored them).</p>
+<p>Without a <code>keyName</code>, reading falls back to the key <code>"."</code> if there is no key of the class name. A missing key is reported with its name and
+the field.</p>
+<p><strong>Do:</strong> look for values that were written in plain text and encrypt them: <a href="../../security-guide/">security guide</a>, "Find values that were
+written in plain text". Replace updates that are refused now by <code>updateUsingFields()</code> or <code>store()</code>.</p>
 <h2 id="38-the-id-cache-holds-the-default-collection-only-588">38. The id cache holds the default collection only (#588)<a class="headerlink" href="#38-the-id-cache-holds-the-default-collection-only-588" title="Permanent link">&para;</a></h2>
 <p>The read cache keeps a second map by class and id, which <code>findById</code> asks. It is now used only for the default collection of a class, and only if the class uses the
 <code>DefaultNameProvider</code>. <code>findById</code> of another collection, or of a class with its own <code>NameProvider</code>, is answered by a query and the result cache.</p>
@@ -5203,6 +5300,11 @@ and no longer happen (they never happened without a cached read):</p>
 </ul>
 <p><code>postLoad</code> is now called for every returned document.</p>
 <p><strong>Do:</strong> if you rely on one of these, read the entity and call <code>delete(entity)</code>, which is not atomic, or do the work after <code>findOneAndDelete</code> yourself.</p>
+<h2 id="41-updateusingfields-with-a-callback-calls-it-606">41. <code>updateUsingFields</code> with a callback calls it (#606)<a class="headerlink" href="#41-updateusingfields-with-a-callback-calls-it-606" title="Permanent link">&para;</a></h2>
+<p>6.x accepted an <code>AsyncOperationCallback</code> in <code>updateUsingFields</code> and never called it: the write ran on the calling thread and errors were thrown. 7 hands the callback to
+the writer, as <code>store()</code> does: the call can return before the document is written, an error goes to <code>onOperationError</code> and is not thrown, and <code>onOperationSucceeded</code>
+is called once after the write. Calls without a callback (or with <code>null</code>) behave as before.</p>
+<p><strong>Do:</strong> where you pass a callback and rely on the write being done, or on the exception, when the call returns, pass <code>null</code> or move that code into the callback.</p>
 <h2 id="what-does-not-change">What does not change<a class="headerlink" href="#what-does-not-change" title="Permanent link">&para;</a></h2>
 <ul>
 <li>The storage format, apart from what the update paths write for <code>java.time</code> and <code>BigDecimal</code> (items 5, 9): enums by <strong>name</strong> (ordinal only as opt-in: <code>@Enumerated(ORDINAL)</code> or <code>enum-type</code>), <code>_id</code>, <code>class_name</code>, the names of the stored fields.</li>
@@ -5241,9 +5343,11 @@ and no longer happen (they never happened without a cached read):</p>
 <li>Search for <code>overrideDB(</code>: reads, deletes and updates of such a query go to that database now (item 30).</li>
 <li>Search for queries with <code>limit()</code> that write to <code>@WriteBuffer</code> classes, and for queries changed after a buffered write (item 32).</li>
 <li>Search for casts to <code>Long</code> or <code>Number</code> on values of raw documents, <code>Object</code> fields and maps that hold a BSON timestamp (item 34).</li>
-<li>Look for numbers that another writer stored in <code>BigInteger</code> fields (item 36).</li>
+<li>Run the queries of item 36 for numeric fields, and look for numbers that another writer stored in <code>BigInteger</code> fields.</li>
 <li>Search for fields of the type <code>ObjectId</code> in entities with data of 6.x (item 35).</li>
 <li>Search for <code>findOneAndDelete</code> on <code>@Cache</code> classes (item 39).</li>
+<li>Look for plain text in <code>@Encrypted</code> fields (item 37).</li>
+<li>Search for <code>updateUsingFields(</code> with a callback (item 41), and check documents whose references were written with it: they can hold their own <code>_id</code> (#606).</li>
 </ol>
 
 
