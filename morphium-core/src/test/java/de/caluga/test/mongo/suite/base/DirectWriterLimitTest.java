@@ -8,6 +8,7 @@ import de.caluga.morphium.annotations.Id;
 import de.caluga.morphium.annotations.Index;
 import de.caluga.morphium.annotations.caching.NoCache;
 import de.caluga.morphium.driver.Doc;
+import de.caluga.morphium.driver.MorphiumDriver.DriverStatsKey;
 import de.caluga.morphium.query.Query;
 import de.caluga.morphium.writer.MorphiumWriter;
 import org.junit.jupiter.api.Tag;
@@ -256,6 +257,48 @@ public class DirectWriterLimitTest extends MultiDriverTestBase {
         }
     }
 
+    private static double stat(Morphium m, DriverStatsKey key) {
+        return m.getDriver().getDriverStats().getOrDefault(key, 0.0);
+    }
+
+    /** a read that returned fewer ids than asked for found everything: no second read */
+    @ParameterizedTest
+    @MethodSource("getMorphiumInstancesNoSingle")
+    public void fewerMatchesThanTheLimitAreReadOnce(Morphium morphium) throws Exception {
+        try (morphium) {
+            String coll = insert(morphium, 3);
+            Query<Item> q = query(morphium, coll).limit(10);
+            double borrowed = stat(morphium, DriverStatsKey.CONNECTIONS_BORROWED);
+            q.inc("counter", 1, false, true);
+            // one for the read of the ids, one for the statements
+            assertEquals(2, stat(morphium, DriverStatsKey.CONNECTIONS_BORROWED) - borrowed);
+        }
+    }
+
+    @ParameterizedTest
+    @MethodSource("getMorphiumInstancesNoSingle")
+    public void everyConnectionIsReleasedOnce(Morphium morphium) throws Exception {
+        assumeFalse(morphium.getDriver().getName().contains("InMem"), "the InMemoryDriver has no pool");
+
+        try (morphium) {
+            String coll = insert(morphium, 8);
+            MorphiumWriter w = morphium.getWriterForClass(Item.class);
+            List<Runnable> limited = List.of(
+                                    () -> w.set(query(morphium, coll).limit(3), Map.of("owner", "x"), false, true, null),
+                                    () -> w.unset(query(morphium, coll).limit(3), null, true, "owner"),
+                                    () -> query(morphium, coll).limit(3).remove());
+
+            for (Runnable write : limited) {
+                double borrowed = stat(morphium, DriverStatsKey.CONNECTIONS_BORROWED);
+                double released = stat(morphium, DriverStatsKey.CONNECTIONS_RELEASED);
+                double closed = stat(morphium, DriverStatsKey.CONNECTIONS_CLOSED);
+                write.run();
+                assertEquals(stat(morphium, DriverStatsKey.CONNECTIONS_BORROWED) - borrowed, stat(morphium, DriverStatsKey.CONNECTIONS_RELEASED) - released);
+                assertEquals(0, stat(morphium, DriverStatsKey.CONNECTIONS_CLOSED) - closed);
+            }
+        }
+    }
+
     @ParameterizedTest
     @MethodSource("getMorphiumInstancesNoSingle")
     public void positionalOperatorKeepsWorking(Morphium morphium) throws Exception {
@@ -356,8 +399,10 @@ public class DirectWriterLimitTest extends MultiDriverTestBase {
             Map<String, Object> ret = query(morphium, coll).limit(batch * 2 + 5).inc("counter", 1, false, true);
             assertEquals(batch * 2 + 5, matching(morphium, coll, i -> i.counter == 1));
             assertEquals(batch * 2 + 5, ((Number) ret.get("n")).intValue());
+            assertEquals(1.0, ((Number) ret.get("ok")).doubleValue());
             ret = query(morphium, coll).limit(batch + 3).remove();
             assertEquals(batch + 3, ((Number) ret.get("n")).intValue());
+            assertEquals(1.0, ((Number) ret.get("ok")).doubleValue());
             assertEquals(batch + 7, all(morphium, coll).size());
         }
     }

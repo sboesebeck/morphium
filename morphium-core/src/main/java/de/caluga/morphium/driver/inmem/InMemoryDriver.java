@@ -10094,6 +10094,12 @@ public class InMemoryDriver implements MorphiumDriver, MongoConnection {
         // Morphium mapper, so they already share the same casing. A previous camelCase->snake_case
         // rewrite of the first path segment broke any field whose stored name is not snake_case
         // (e.g. upper-case field names), turning the query key into a non-existent path.
+        List<Map<String, Object>> byId = candidatesById(db, collection, query, collation);
+
+        if (byId != null) {
+            return byId;
+        }
+
         if (query.containsKey("$and")) {
             // and complex query handling ?!?!?
             List<Map<String, Object>> m = (List<Map<String, Object>>) query.get("$and");
@@ -10244,6 +10250,37 @@ public class InMemoryDriver implements MorphiumDriver, MongoConnection {
      * (see {@link IndexPlanner}'s class Javadoc), so an empty prefilter can only mean the true
      * result is also empty - scanning the rest of the collection could never find more.
      */
+    /**
+     * The candidates for an {@code _id} equality that stands next to {@code $and}/{@code $or}, or is a member of the {@code $and}: every match has to meet it, so its
+     * index lookup is enough. Null if there is no such condition or the index cannot answer it.
+     */
+    private List<Map<String, Object>> candidatesById(String db, String collection, Map<String, Object> query, Map<String, Object> collation)
+    throws MorphiumDriverException {
+        List<Object> conditions = new ArrayList<>();
+
+        if (query.containsKey("_id") && (query.containsKey("$and") || query.containsKey("$or"))) {
+            conditions.add(query.get("_id"));
+        }
+
+        if (query.get("$and") instanceof List<?> members) {
+            for (Object member : members) {
+                if (member instanceof Map<?, ?> map && map.containsKey("_id")) {
+                    conditions.add(map.get("_id"));
+                }
+            }
+        }
+
+        for (Object condition : conditions) {
+            List<Map<String, Object>> candidates = getDataFromIndex(db, collection, Doc.of("_id", condition), collation, true);
+
+            if (candidates != null) {
+                return candidates;
+            }
+        }
+
+        return null;
+    }
+
     private List<Map<String, Object>> getDataFromIndex(String db, String collection, Map<String, Object> query,
             Map<String, Object> collation, boolean allowIdOnlyLookup) throws MorphiumDriverException {
         CollectionIndexStore store = getIndexStore(db, collection);
@@ -15280,6 +15317,26 @@ public class InMemoryDriver implements MorphiumDriver, MongoConnection {
         }
     }
 
+    /** removes exactly these instances; removeAll() would compare them with every document field by field */
+    private static void removeByIdentity(List<Map<String, Object>> data, List<Map<String, Object>> docs) {
+        if (docs.size() == 1) {
+            Map<String, Object> doc = docs.get(0);
+
+            for (int i = 0; i < data.size(); i++) {
+                if (data.get(i) == doc) {
+                    data.remove(i);
+                    return;
+                }
+            }
+
+            return;
+        }
+
+        Set<Map<String, Object>> gone = Collections.newSetFromMap(new IdentityHashMap<>());
+        gone.addAll(docs);
+        data.removeIf(gone::contains);
+    }
+
     public Map<String, Object> delete (String db, String collection, Map<String, Object> query, Map<String, Object> sort,
                                        boolean multiple, Map<String, Object> collation, WriteConcern wc)
     throws MorphiumDriverException {
@@ -15328,7 +15385,7 @@ public class InMemoryDriver implements MorphiumDriver, MongoConnection {
             // Remove all found documents in one operation
             int deleted = deletedDocs.size();
             if (deleted > 0) {
-                collectionData.removeAll(deletedDocs);
+                removeByIdentity(collectionData, deletedDocs);
                 // Incremental index maintenance (Phase B1, Task 4) - replaces the old
                 // indexDataByDBCollection bucket cleanup.
                 for (Map<String, Object> doc : deletedDocs) {

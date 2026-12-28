@@ -1261,8 +1261,8 @@ and `pushAll` dropped the upsert; `remove` with a limit above 1 was refused by M
 | any | negative | `IllegalArgumentException` |
 
 The third and fourth case honour `sort` and `skip`. With a limit above 1 the call reads on the primary before it writes and is not atomic as a whole: each statement
-keeps the filter, so a document that stopped matching is left alone, and further ids are read (without a skip, at most 10 times) until the limit is reached or
-nothing matches any more. An upsert happens only if the first read finds nothing. `explainRemove` explains a delete of one document for a limit of 1 and of every match
+keeps the filter, so a document that stopped matching is left alone, and further ids are read until the limit is reached or a read finds
+fewer than asked for (without a skip, at most 10 times, and not after 10,000 ids were tried). An upsert happens only if the first read finds nothing. `explainRemove` explains a delete of one document for a limit of 1 and of every match
 otherwise. Writes of `@WriteBuffer` classes keep their own rule (item 32).
 
 **Do:** remove `limit()` where the whole result was meant, and use `multiple` false for "one of them".

@@ -91,6 +91,8 @@ public class MorphiumWriterImpl implements MorphiumWriter, ShutdownListener {
     private Morphium morphium;
     /** how often a write with a limit reads further ids, if documents stopped matching between the read and the write */
     private static final int MAX_ID_ROUNDS = 10;
+    /** no further ids are read beyond this: the $nin of the tried ones would grow towards the BSON limit and fail a write that was done */
+    private static final int MAX_TRIED_IDS = 10_000;
     private int maximumRetries = 10;
     private int pause = 250;
 
@@ -2167,7 +2169,7 @@ public class MorphiumWriterImpl implements MorphiumWriter, ShutdownListener {
         return query.getLimit() > 1 || query.getSkip() > 0 || (query.getSort() != null && !query.getSort().isEmpty());
     }
 
-    /** sends one statement per filter, each of them changing at most one document, on the given connection */
+    /** sends one statement per filter, each of them changing at most one document, on the given connection, and releases the connection */
     @FunctionalInterface
     private interface SingleWrites {
         Map<String, Object> send(MongoConnection con, List<Map<String, Object>> filters, boolean upsert) throws MorphiumDriverException;
@@ -2175,7 +2177,7 @@ public class MorphiumWriterImpl implements MorphiumWriter, ShutdownListener {
 
     /**
      * Writes at most {@code query.getLimit()} documents: reads their ids on the primary and sends one statement per id. The statement keeps the filter, so a
-     * document that stopped matching in the meantime is left alone; then further ids are read until the limit is reached or nothing matches any more.
+     * document that stopped matching in the meantime is left alone; then further ids are read until the limit is reached or a read finds fewer than asked for.
      *
      * @param upsertFilter the filter of the upsert that is sent if the first read finds nothing, null without upsert
      * @param ret          receives the sum of the replies
@@ -2188,7 +2190,8 @@ public class MorphiumWriterImpl implements MorphiumWriter, ShutdownListener {
         List<Object> tried = new ArrayList<>();
 
         for (int round = 0; round < MAX_ID_ROUNDS && missing > 0; round++) {
-            List<Object> ids = readIds(query, coll, filter, tried, missing, wc);
+            int asked = missing;
+            List<Object> ids = readIds(query, coll, filter, tried, asked, wc);
 
             if (ids.isEmpty()) {
                 if (round == 0 && upsertFilter != null) {
@@ -2204,12 +2207,13 @@ public class MorphiumWriterImpl implements MorphiumWriter, ShutdownListener {
                 List<Map<String, Object>> filters = new ArrayList<>();
 
                 for (Object id : ids.subList(i, Math.min(ids.size(), i + batchSize))) {
-                    filters.add(withCondition(filter, id));
+                    filters.add(narrowedToId(filter, id));
                 }
 
                 Map<String, Object> reply = new HashMap<>();
                 MorphiumDriverException rejection = sendSingleWrites(query, coll, filters, false, wc, reply, writes);
                 sumUp(reply, ret);
+                ret.put("ok", 1.0); // a failed batch throws, so the replies are not to be added up here
 
                 // the rest of an ordered batch was not sent after a write error, rejected or not
                 if (rejection != null || reply.containsKey("writeErrors")) {
@@ -2219,8 +2223,8 @@ public class MorphiumWriterImpl implements MorphiumWriter, ShutdownListener {
                 missing -= reply.get("n") instanceof Number n ? n.intValue() : 0;
             }
 
-            // with a skip, the next read would not start where this one ended
-            if (query.getSkip() > 0) {
+            // fewer than asked for: there is nothing more. With a skip, the next read would not start where this one ended
+            if (ids.size() < asked || query.getSkip() > 0 || tried.size() > MAX_TRIED_IDS) {
                 break;
             }
         }
@@ -2235,20 +2239,14 @@ public class MorphiumWriterImpl implements MorphiumWriter, ShutdownListener {
 
     private MorphiumDriverException sendSingleWrites(Query<?> query, String coll, List<Map<String, Object>> filters, boolean upsert, WriteConcern wc,
             Map<String, Object> ret, SingleWrites writes) throws MorphiumDriverException {
-        MongoConnection con = morphium.getDriver().getPrimaryConnection(wc);
+        Map<String, Object> reply = writes.send(morphium.getDriver().getPrimaryConnection(wc), filters, upsert);
+        sumUp(reply, ret);
 
-        try {
-            Map<String, Object> reply = writes.send(con, filters, upsert);
-            sumUp(reply, ret);
-
-            if (CommandStatus.of(reply).isFailure()) {
-                throw new MorphiumDriverException("Error: " + reply.get("code") + " - " + reply.get("errmsg"));
-            }
-
-            return rejectionOf(query, coll, reply);
-        } finally {
-            morphium.getDriver().releaseConnection(con);
+        if (CommandStatus.of(reply).isFailure()) {
+            throw new MorphiumDriverException("Error: " + reply.get("code") + " - " + reply.get("errmsg"));
         }
+
+        return rejectionOf(query, coll, reply);
     }
 
     private SingleWrites singleUpdates(Query<?> query, String coll, Map<String, Object> update, WriteConcern wc) {
@@ -2291,7 +2289,21 @@ public class MorphiumWriterImpl implements MorphiumWriter, ShutdownListener {
         }
     }
 
-    /** the filter narrowed by a condition on {@code _id} */
+    /**
+     * The filter narrowed to one document. The {@code _id} goes next to the other conditions where it can, which also the InMemoryDriver answers from its index;
+     * a filter with an {@code _id} of its own keeps it.
+     */
+    private static Map<String, Object> narrowedToId(Map<String, Object> filter, Object id) {
+        if (filter.containsKey("_id")) {
+            return withCondition(filter, id);
+        }
+
+        Map<String, Object> narrowed = Doc.of("_id", id);
+        narrowed.putAll(filter);
+        return narrowed;
+    }
+
+    /** the filter and a condition on {@code _id} */
     private static Map<String, Object> withCondition(Map<String, Object> filter, Object idCondition) {
         return Doc.of("$and", List.of(filter, Doc.of("_id", idCondition)));
     }

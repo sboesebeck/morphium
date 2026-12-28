@@ -1434,8 +1434,9 @@ public class Query<T> implements Cloneable {
      * The number of documents a query returns, updates or deletes at most; 0 means no limit.
      * <p>
      * For updates and deletes of the direct writer with {@code multiple} set: a limit of 1 without sort and skip is the single write. Otherwise the ids of the
-     * documents are read first, with filter, sort, skip, collation and hint, and each of them is written by its own statement, which keeps the filter. The call is
-     * not atomic as a whole. Without {@code multiple} one document is written whatever the limit is, and a negative limit is refused. With a collation under which
+     * documents are read first, with filter, sort, skip, collation and hint, and each of them is written by its own statement, which keeps the filter. If a
+     * document stopped matching in between, further ids are read, but no more after 10,000 were tried: then fewer than the limit can be written. The call is not
+     * atomic as a whole. Without {@code multiple} one document is written whatever the limit is, and a negative limit is refused. With a collation under which
      * two String ids are equal, a statement can hit the other one of them; still no more than the limit is written. Writes of {@code @WriteBuffer} classes refuse a
      * limit above 1.
      */
