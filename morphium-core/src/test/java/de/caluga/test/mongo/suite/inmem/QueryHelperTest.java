@@ -474,9 +474,11 @@ public class QueryHelperTest extends MorphiumInMemTestBase {
                 "metadata", Doc.of("type", "invoice", "region", "EU"),
                 "amount", 250);
         Map<String, Object> query = Doc.of(
-                "metadata", Doc.of("type", "invoice"),
+                "metadata", Doc.of("type", "invoice", "region", "EU"),
                 "amount", Doc.of("$gt", 100));
         assertTrue(QueryHelper.matchesQuery(query, doc, null));
+        // GH-401: a document literal is equal as a whole only, not a match of some of its fields
+        assertFalse(QueryHelper.matchesQuery(Doc.of("metadata", Doc.of("type", "invoice")), doc, null));
     }
 
     @Test

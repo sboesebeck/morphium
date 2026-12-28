@@ -184,7 +184,8 @@ public class IndexOrderConsistencyTest {
         assertTrue(pairs.stream().anyMatch(p -> p.startsWith("Date(") && p.contains("GregorianCalendar(")), "a date and a calendar are such a pair: " + pairs);
         assertTrue(pairs.stream().anyMatch(p -> p.startsWith("Instant(") && p.contains("Doc(")), "an Instant and its document are such a pair: " + pairs);
         assertTrue(pairs.stream().anyMatch(p -> p.startsWith("Color(RED) / String(RED)")), "an enum and its name are such a pair: " + pairs);
-        assertTrue(pairs.stream().anyMatch(p -> p.startsWith("Doc({a=1}) / Doc({a=1})")), "two documents with a number of two types are such a pair: " + pairs);
+        // GH-401: documents that differ in the type of a number only are one value, at the top level and nested: one hash key
+        assertFalse(pairs.stream().anyMatch(p -> p.startsWith("Doc({a=1}) / Doc({a=1})")), "documents with a number of two types share a bucket: " + pairs);
     }
 
     private static void assertTwoDocumentsLive(Object va, Object vb, String pair) throws Exception {

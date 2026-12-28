@@ -458,23 +458,24 @@ public class CompiledQueryTest {
         // ---------------------------------------------------------------- map-field / array-index query corner
         Map<String, Object> mapFieldQuery = new LinkedHashMap<>();
         mapFieldQuery.put("street", "Main St");
-        cases.add(new Case("map field direct sub-key query, match", Doc.of("addr", mapFieldQuery), Doc.of("addr", Doc.of("street", "Main St", "city", "X")), true));
+        // GH-401: a document as the value of a field is a document literal, equal as a whole only
+        cases.add(new Case("document literal is no subset match", Doc.of("addr", mapFieldQuery), Doc.of("addr", Doc.of("street", "Main St", "city", "X")), false));
         Map<String, Object> mapFieldQueryMismatch = new LinkedHashMap<>();
         mapFieldQueryMismatch.put("street", "Other St");
-        cases.add(new Case("map field direct sub-key query, mismatch falls back to standard (equals-whole-map) -> false",
+        cases.add(new Case("document literal with another value",
                             Doc.of("addr", mapFieldQueryMismatch), Doc.of("addr", Doc.of("street", "Main St", "city", "X")), false));
         Map<String, Object> arrayIndexQuery = new LinkedHashMap<>();
         arrayIndexQuery.put("0", "a");
-        cases.add(new Case("array index query, match", Doc.of("tags", arrayIndexQuery), Doc.of("tags", List.of("a", "b")), true));
+        cases.add(new Case("a document literal is no array position", Doc.of("tags", arrayIndexQuery), Doc.of("tags", List.of("a", "b")), false));
         Map<String, Object> arrayIndexQueryOob = new LinkedHashMap<>();
         arrayIndexQueryOob.put("5", "a");
-        cases.add(new Case("array index query, out of bounds -> false", Doc.of("tags", arrayIndexQueryOob), Doc.of("tags", List.of("a", "b")), false));
+        cases.add(new Case("document literal against an array", Doc.of("tags", arrayIndexQueryOob), Doc.of("tags", List.of("a", "b")), false));
         Map<String, Object> arrayIndexExistsQuery = new LinkedHashMap<>();
         arrayIndexExistsQuery.put("5", Doc.of("$exists", false));
-        cases.add(new Case("array index $exists:false on out-of-bounds index -> true", Doc.of("tags", arrayIndexExistsQuery), Doc.of("tags", List.of("a", "b")), true));
+        cases.add(new Case("document literal with a nested $exists:false", Doc.of("tags", arrayIndexExistsQuery), Doc.of("tags", List.of("a", "b")), false));
         Map<String, Object> arrayIndexExistsQueryTrue = new LinkedHashMap<>();
         arrayIndexExistsQueryTrue.put("0", Doc.of("$exists", true));
-        cases.add(new Case("array index $exists:true on in-bounds index -> true", Doc.of("tags", arrayIndexExistsQueryTrue), Doc.of("tags", List.of("a", "b")), true));
+        cases.add(new Case("document literal with a nested $exists:true", Doc.of("tags", arrayIndexExistsQueryTrue), Doc.of("tags", List.of("a", "b")), false));
 
         // ---------------------------------------------------------------- $where (GraalVM JS is on the test classpath)
         cases.add(new Case("$where script true", Doc.of("$where", "this.a == 1"), Doc.of("a", 1), true));

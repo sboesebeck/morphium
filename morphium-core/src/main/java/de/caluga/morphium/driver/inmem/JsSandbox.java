@@ -1118,7 +1118,7 @@ public final class JsSandbox {
                     checkDeadline();
                     Map<?, ?> em = (Map<?, ?>) item;
                     Object key = em.get("_id");
-                    Object groupKey = QueryHelper.contentKey(key);
+                    Object groupKey = QueryHelper.valueKey(key);
                     grouped.computeIfAbsent(groupKey, k -> new ArrayList<>()).add(em.get("value"));
                     keyByGroup.putIfAbsent(groupKey, key);
                 }

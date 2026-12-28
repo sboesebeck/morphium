@@ -1521,11 +1521,8 @@ public abstract class Expr {
      * {@code byte[]} (BSON binary) is equal by content, not by identity (MOR-137).
      */
     private static boolean valueEquals(Object a, Object b) {
-        if (a instanceof byte[] x && b instanceof byte[] y) {
-            return Arrays.equals(x, y);
-        }
-
-        return Objects.equals(a, b);
+        // numbers by value and documents with the order of their keys, as a query compares them
+        return Objects.equals(QueryHelper.valueKey(a), QueryHelper.valueKey(b));
     }
 
     /**

@@ -273,13 +273,14 @@ public final class IndexKey {
         }
 
         if (v instanceof Map<?, ?> map) {
-            Map<Object, Object> copy = new LinkedHashMap<>();
+            // GH-401: equal only with the same key order, numbers by value at every depth
+            DocumentKey copy = new DocumentKey();
 
             for (Map.Entry<?, ?> e : map.entrySet()) {
-                copy.put(e.getKey(), freeze(e.getValue()));
+                copy.put(String.valueOf(e.getKey()), freeze(normalizeKeyValue(e.getValue())));
             }
 
-            return Collections.unmodifiableMap(copy);
+            return copy;
         }
 
         return v;
