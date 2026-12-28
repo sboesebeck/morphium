@@ -4,22 +4,23 @@ package de.caluga.morphium.driver.wireprotocol;
  */
 
 import java.io.*;
-import java.util.zip.InflaterInputStream;
 
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
-import org.xerial.snappy.Snappy;
 import de.caluga.morphium.driver.MorphiumDriverNetworkException;
 
 @SuppressWarnings("WeakerAccess")
 public abstract class WireProtocolMessage {
+    public static final int HEADER_SIZE = 16;
+    public static final int MAX_MESSAGE_SIZE = 48 * 1024 * 1024;
+
     private int size;
     private int messageId;
     private int responseTo;
     private static Logger log = LoggerFactory.getLogger(WireProtocolMessage.class);
 
     public static WireProtocolMessage parseFromStream(InputStream in) throws java.net.SocketException, java.net.SocketTimeoutException {
-        byte[] inBuffer = new byte[16];
+        byte[] inBuffer = new byte[HEADER_SIZE];
         int numRead;
         // Bytes of the current message consumed so far. A read timeout with 0 bytes consumed
         // leaves the stream aligned at a message boundary and is safe to retry. A timeout after
@@ -32,17 +33,17 @@ public abstract class WireProtocolMessage {
                 return null;
             }
 
-            numRead = in.read(inBuffer, 0, 16);
+            numRead = in.read(inBuffer, 0, HEADER_SIZE);
 
             if (numRead == -1) {
                 return null;
             }
             consumed = numRead;
 
-            while (numRead < 16) {
-                int r = in.read(inBuffer, numRead, 16 - numRead);
+            while (numRead < HEADER_SIZE) {
+                int r = in.read(inBuffer, numRead, HEADER_SIZE - numRead);
                 if (r == -1) {
-                    log.warn("Connection closed while reading header (got {} of 16 bytes)", numRead);
+                    log.warn("Connection closed while reading header (got {} of {} bytes)", numRead, HEADER_SIZE);
                     return null;
                 }
                 numRead += r;
@@ -50,6 +51,11 @@ public abstract class WireProtocolMessage {
             }
 
             int size = WireProtocolMessage.readInt(inBuffer, 0);
+            if (size <= HEADER_SIZE || size > MAX_MESSAGE_SIZE) {
+                log.warn("Invalid message size {} (expected {} to {})", size, HEADER_SIZE + 1, MAX_MESSAGE_SIZE);
+                throw new MorphiumDriverNetworkException("Invalid message size: " + size);
+            }
+
             int offset = 4;
             int messageId = WireProtocolMessage.readInt(inBuffer, offset);
             offset += 4;
@@ -73,29 +79,24 @@ public abstract class WireProtocolMessage {
             message.setSize(size);
             message.setResponseTo(responseTo);
 
-            if (size - 16 <= 0) {
-                log.warn("Invalid message size {} (expected > 16), stream likely corrupted", size);
-                throw new MorphiumDriverNetworkException("Invalid message size: " + size, null);
-            }
-
-            byte buf[] = new byte[size - 16];
-            numRead = in.read(buf, 0, size - 16);
+            byte[] buf = new byte[size - HEADER_SIZE];
+            numRead = in.read(buf, 0, buf.length);
 
             if (numRead == -1) {
-                log.warn("Connection closed while reading message body (expected {} bytes)", size - 16);
+                log.warn("Connection closed while reading message body (expected {} bytes)", buf.length);
                 return null;
             }
-            consumed = 16 + numRead;
+            consumed = HEADER_SIZE + numRead;
 
-            while (numRead < size - 16) {
-                int r = in.read(buf, numRead, size - 16 - numRead);
+            while (numRead < buf.length) {
+                int r = in.read(buf, numRead, buf.length - numRead);
                 if (r == -1) {
                     log.warn("Connection closed while reading message body (got {} of {} bytes)",
-                            numRead, size - 16);
+                            numRead, buf.length);
                     return null;
                 }
                 numRead += r;
-                consumed = 16 + numRead;
+                consumed = HEADER_SIZE + numRead;
             }
 
             try {
@@ -169,7 +170,7 @@ public abstract class WireProtocolMessage {
     public final byte[] bytes() throws IOException {
         byte[] payload = getPayload();
         ByteArrayOutputStream out = new ByteArrayOutputStream();
-        writeInt(payload.length + 16, out);
+        writeInt(payload.length + HEADER_SIZE, out);
         writeInt(messageId, out);
         writeInt(responseTo, out);
         writeInt(getOpCode(), out);

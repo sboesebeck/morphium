@@ -1,20 +1,18 @@
 package de.caluga.morphium.driver.wire;
 
-import de.caluga.morphium.MorphiumConfig.CompressionType;
 import de.caluga.morphium.driver.*;
-import de.caluga.morphium.driver.bson.BsonEncoder;
 import de.caluga.morphium.driver.bson.UUIDRepresentation;
 import de.caluga.morphium.driver.commands.ListCollectionsCommand;
 import de.caluga.morphium.driver.commands.ListDatabasesCommand;
 import de.caluga.morphium.driver.commands.WatchCommand;
 import de.caluga.morphium.driver.mongodb.Maximums;
+import de.caluga.morphium.driver.wireprotocol.WireProtocolMessage;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
 import java.net.MalformedURLException;
 import java.net.URL;
 import java.util.*;
-import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.regex.Pattern;
 
@@ -35,7 +33,7 @@ public abstract class DriverBase implements MorphiumDriver {
     // were a 12*1025*1024 typo, a 16MB message bound and batch size 1000 - and the
     // PooledDriver never adopted the hello values, so the defaults were what stuck)
     private int maxBsonObjectSize = 16 * 1024 * 1024;
-    private int maxMessageSize = 48 * 1024 * 1024;
+    private int maxMessageSize = WireProtocolMessage.MAX_MESSAGE_SIZE;
     private int maxWriteBatchSize = 100000;
     private ReadPreference defaultRP = ReadPreference.primary();
     private boolean replicaSet = false;

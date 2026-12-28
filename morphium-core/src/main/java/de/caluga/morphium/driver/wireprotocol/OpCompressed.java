@@ -3,7 +3,6 @@ package de.caluga.morphium.driver.wireprotocol;
 import java.io.ByteArrayInputStream;
 import java.io.ByteArrayOutputStream;
 import java.io.IOException;
-import java.util.zip.DeflaterInputStream;
 import java.util.zip.DeflaterOutputStream;
 import java.util.zip.InflaterInputStream;
 
@@ -14,6 +13,7 @@ public class OpCompressed extends WireProtocolMessage {
     public final static int COMPRESSOR_SNAPPY = 1;
     public final static int COMPRESSOR_ZLIB = 2;
     public final static int COMPRESSOR_ZSTD = 3;
+    private static final int COMPRESSION_HEADER_SIZE = 9;
     private int originalOpCode;
     private int uncompressedSize;
     private int compressorId;
@@ -21,31 +21,46 @@ public class OpCompressed extends WireProtocolMessage {
 
     @Override
     public void parsePayload(byte[] bytes, int offset) throws IOException {
-        int idx = 0;
-        originalOpCode = readInt(bytes, 0);
-        idx += 4;
-        uncompressedSize = readInt(bytes, idx);
-        idx += 4;
-        compressorId = (byte)bytes[idx];
-        idx++;
-        compressedMessage = new byte[bytes.length - idx];
-        System.arraycopy(bytes, idx, compressedMessage, 0, compressedMessage.length);
+        // Netty can pass a slice of a backing array containing several messages.
+        int payloadSize = getSize() == 0 ? bytes.length - offset : getSize() - HEADER_SIZE;
+        if (offset < 0 || payloadSize <= COMPRESSION_HEADER_SIZE || payloadSize > MAX_MESSAGE_SIZE - HEADER_SIZE
+                || offset > bytes.length - payloadSize) {
+            throw new IOException("Invalid OP_COMPRESSED payload size");
+        }
+
+        originalOpCode = readInt(bytes, offset);
+        if (originalOpCode == getOpCode()) {
+            throw new IOException("Nested OP_COMPRESSED messages are not allowed");
+        }
+        uncompressedSize = readInt(bytes, offset + 4);
+        if (uncompressedSize <= 0 || uncompressedSize > MAX_MESSAGE_SIZE) {
+            throw new IOException("Invalid OP_COMPRESSED uncompressedSize: " + uncompressedSize);
+        }
+
+        compressorId = Byte.toUnsignedInt(bytes[offset + 8]);
+        int start = offset + COMPRESSION_HEADER_SIZE;
+        int length = payloadSize - COMPRESSION_HEADER_SIZE;
 
         if (compressorId == COMPRESSOR_SNAPPY) {
-            compressedMessage = Snappy.uncompress(compressedMessage);
-        } else if (compressorId == COMPRESSOR_ZLIB) {
-            InflaterInputStream in = new InflaterInputStream(new ByteArrayInputStream(compressedMessage));
-            // Pre-size output buffer based on uncompressed size hint
-            ByteArrayOutputStream out = new ByteArrayOutputStream(uncompressedSize > 0 ? uncompressedSize : 8192);
-            byte[] b = new byte[8192];  // Larger buffer for better performance
-            int r;
-
-            while ((r = in.read(b)) != -1) {
-                out.write(b, 0, r);
+            // Snappy carries its own size. Check both the size and block before allocating output.
+            if (Snappy.uncompressedLength(bytes, start, length) != uncompressedSize
+                    || !Snappy.isValidCompressedBuffer(bytes, start, length)) {
+                throw new IOException("Invalid OP_COMPRESSED Snappy block or size");
             }
-
-            in.close();
-            compressedMessage = out.toByteArray();
+            byte[] decoded = new byte[uncompressedSize];
+            if (Snappy.uncompress(bytes, start, length, decoded, 0) != uncompressedSize) {
+                throw new IOException("Unexpected OP_COMPRESSED Snappy output size");
+            }
+            compressedMessage = decoded;
+        } else if (compressorId == COMPRESSOR_ZLIB) {
+            try (var in = new InflaterInputStream(new ByteArrayInputStream(bytes, start, length))) {
+                // Grow with actual output, then probe just one byte for overflow.
+                byte[] decoded = in.readNBytes(uncompressedSize);
+                if (decoded.length != uncompressedSize || in.read() != -1) {
+                    throw new IOException("Unexpected OP_COMPRESSED zlib output size");
+                }
+                compressedMessage = decoded;
+            }
         } else if (compressorId == COMPRESSOR_ZSTD) {
             throw new IllegalArgumentException("ZSTD compression not supported!");
         } else {

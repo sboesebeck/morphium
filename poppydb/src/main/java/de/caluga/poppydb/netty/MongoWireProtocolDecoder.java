@@ -6,10 +6,15 @@ import io.netty.handler.codec.ByteToMessageDecoder;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
+import de.caluga.morphium.driver.Doc;
+import de.caluga.morphium.driver.wireprotocol.OpMsg;
 import de.caluga.morphium.driver.wireprotocol.WireProtocolMessage;
 import de.caluga.morphium.driver.wireprotocol.WireProtocolMessage.OpCode;
 
 import java.util.List;
+
+import static de.caluga.morphium.driver.wireprotocol.WireProtocolMessage.HEADER_SIZE;
+import static de.caluga.morphium.driver.wireprotocol.WireProtocolMessage.MAX_MESSAGE_SIZE;
 
 /**
  * Netty decoder for MongoDB wire protocol messages.
@@ -25,8 +30,6 @@ import java.util.List;
 public class MongoWireProtocolDecoder extends ByteToMessageDecoder {
 
     private static final Logger log = LoggerFactory.getLogger(MongoWireProtocolDecoder.class);
-    private static final int HEADER_SIZE = 16;
-    private static final int MAX_MESSAGE_SIZE = 48 * 1024 * 1024; // 48MB max message
 
     @Override
     protected void decode(ChannelHandlerContext ctx, ByteBuf in, List<Object> out) throws Exception {
@@ -105,14 +108,19 @@ public class MongoWireProtocolDecoder extends ByteToMessageDecoder {
             // But DO answer: silently skipping leaves the client waiting for a reply that
             // never comes (observed as mongosh/mongorestore hanging forever on a document
             // the BSON decoder could not parse).
-            if (code == WireProtocolMessage.OpCode.OP_MSG) {
-                de.caluga.morphium.driver.wireprotocol.OpMsg err = new de.caluga.morphium.driver.wireprotocol.OpMsg();
+            if (code == OpCode.OP_MSG || code == OpCode.OP_COMPRESSED) {
+                OpMsg err = new OpMsg();
                 err.setMessageId(requestId + 1_000_000);
                 err.setResponseTo(requestId);
-                err.setFirstDoc(de.caluga.morphium.driver.Doc.of(
-                        "ok", 0.0, "errmsg", "message could not be parsed: " + e.getMessage(),
-                        "code", 22, "codeName", "InvalidBSON"));
-                ctx.writeAndFlush(err);
+                if (code == OpCode.OP_COMPRESSED) {
+                    err.setFirstDoc(Doc.of("ok", 0.0, "errmsg", "Invalid OP_COMPRESSED message",
+                            "code", 9, "codeName", "FailedToParse"));
+                } else {
+                    err.setFirstDoc(Doc.of("ok", 0.0, "errmsg", "message could not be parsed: " + e.getMessage(),
+                            "code", 22, "codeName", "InvalidBSON"));
+                }
+                // The encoder follows this decoder in PoppyDB's pipeline.
+                ctx.channel().writeAndFlush(err);
             }
         }
     }

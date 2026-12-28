@@ -3,11 +3,18 @@ package de.caluga.poppydb.netty;
 import de.caluga.morphium.driver.Doc;
 import de.caluga.morphium.driver.commands.auth.CreateUserAdminCommand;
 import de.caluga.morphium.driver.inmem.InMemoryDriver;
+import de.caluga.morphium.driver.wireprotocol.OpCompressed;
 import de.caluga.morphium.driver.wireprotocol.OpMsg;
+import de.caluga.morphium.driver.wireprotocol.WireProtocolMessage;
+import io.netty.buffer.ByteBuf;
+import io.netty.buffer.ByteBufInputStream;
+import io.netty.buffer.Unpooled;
 import io.netty.channel.embedded.EmbeddedChannel;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 
 import java.nio.charset.StandardCharsets;
 import java.util.List;
@@ -96,6 +103,45 @@ public class AuthEnforcementTest {
 
     private Map<String, Object> findCmd() {
         return Doc.of("find", "somecoll", "filter", Doc.of(), "$db", "authtestdb");
+    }
+
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    void compressedFramesAreValidatedBeforeAuthentication(boolean direct) throws Exception {
+        EmbeddedChannel ch = new EmbeddedChannel(new MongoWireProtocolDecoder(), new MongoWireProtocolEncoder(), handler(true));
+        try {
+            byte[] body = new OpMsg().setFirstDoc(findCmd()).getPayload();
+            OpCompressed request = new OpCompressed();
+            request.setOriginalOpCode(OpMsg.OP_CODE);
+            request.setCompressedMessage(body);
+            request.setCompressorId(OpCompressed.COMPRESSOR_ZLIB);
+            request.setMessageId(1);
+            request.setUncompressedSize(body.length - 1);
+            ByteBuf frames = direct ? Unpooled.directBuffer() : Unpooled.buffer();
+            frames.writeBytes(request.bytes());
+
+            // Both valid frames must still reach the auth check, even in a shared heap buffer.
+            request.setUncompressedSize(body.length);
+            request.setCompressorId(OpCompressed.COMPRESSOR_SNAPPY);
+            request.setMessageId(2);
+            frames.writeBytes(request.bytes());
+            request.setCompressorId(OpCompressed.COMPRESSOR_ZLIB);
+            request.setMessageId(3);
+            frames.writeBytes(request.bytes());
+            ch.writeInbound(frames);
+
+            for (int id = 1; id <= 3; id++) {
+                ByteBuf reply = ch.readOutbound();
+                assertThat(reply).isNotNull();
+                try (var in = new ByteBufInputStream(reply, true)) {
+                    OpMsg response = (OpMsg) WireProtocolMessage.parseFromStream(in);
+                    assertThat(response.getResponseTo()).isEqualTo(id);
+                    assertThat(response.getFirstDoc().get("code")).isEqualTo(id == 1 ? 9 : 13);
+                }
+            }
+        } finally {
+            ch.finishAndReleaseAll();
+        }
     }
 
     @Test

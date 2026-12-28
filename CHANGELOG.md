@@ -7,6 +7,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Security
+
+#### Bounded wire message decompression
+Morphium and PoppyDB now enforce a 48 MiB limit on incoming wire messages and decompressed payloads.
+Both reject nested compression and zlib or Snappy data whose decoded length differs from the declared size.
 
 ## [6.3.18] - 2026-12-14
 
