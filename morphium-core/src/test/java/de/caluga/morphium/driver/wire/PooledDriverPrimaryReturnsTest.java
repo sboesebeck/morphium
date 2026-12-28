@@ -187,9 +187,8 @@ public class PooledDriverPrimaryReturnsTest {
         drv = new ProbeDriver();
         drv.setHostSeed(server.address());
         drv.setMinConnectionsPerHost(minConnections);
-        // one connection makes a second caller queue. Not with minimum 0: createNewConnection counts
-        // its own pending slot and would never pool a connection for the waiting caller.
-        drv.setMaxConnectionsPerHost(minConnections == 0 ? 2 : 1);
+        // one connection makes a second caller queue
+        drv.setMaxConnectionsPerHost(1);
         drv.setConnectionTimeout(2000);
         drv.setMaxWaitTime(2000);
         drv.setServerSelectionTimeout(selectionTimeoutMs);
@@ -245,6 +244,66 @@ public class PooledDriverPrimaryReturnsTest {
         try (ServerSocket s = new ServerSocket(0)) {
             return "127.0.0.1:" + s.getLocalPort();
         }
+    }
+
+    @Test
+    public void maxOneWithoutMinimumHandsOutTheOneConnection() throws Exception {
+        Backend server = backend(true);
+        drv = new ProbeDriver();
+        drv.setHostSeed(server.address());
+        drv.setMinConnectionsPerHost(0);
+        drv.setMaxConnectionsPerHost(1);
+        drv.setConnectionTimeout(2000);
+        drv.setMaxWaitTime(2000);
+        // short, so that a failure does not churn through the local ports for long
+        drv.setServerSelectionTimeout(1000);
+        drv.setHeartbeatFrequency(200);
+        drv.connect("rs0");
+
+        for (int i = 0; i < 3; i++) {
+            MongoConnection con = drv.getPrimaryConnection(null);
+            assertThat(con.isConnected()).isTrue();
+            drv.releaseConnection(con);
+        }
+
+        // no connection storm: connections are not opened and thrown away again and again
+        assertThat(server.accepted.get()).isLessThanOrEqualTo(10);
+    }
+
+    @Test
+    public void concurrentCallersWithoutMinimumNeverExceedTheMaximum() throws Exception {
+        Backend server = backend(true);
+        connect(server, 200, 20_000, 0);
+        drv.setMaxConnectionsPerHost(3);
+        AtomicInteger inUse = new AtomicInteger();
+        AtomicInteger most = new AtomicInteger();
+        List<FutureTask<Void>> callers = new ArrayList<>();
+
+        for (int i = 0; i < 10; i++) {
+            FutureTask<Void> task = new FutureTask<>(() -> {
+                for (int n = 0; n < 5; n++) {
+                    MongoConnection con = drv.getPrimaryConnection(null);
+                    int used = inUse.incrementAndGet();
+                    Host host = drv.hosts.get(server.address());
+                    most.accumulateAndGet(Math.max(used, host.getBorrowedConnections() + host.getConnectionPool().size()), Math::max);
+                    Thread.sleep(20);
+                    inUse.decrementAndGet();
+                    drv.releaseConnection(con);
+                }
+
+                return null;
+            });
+            callers.add(task);
+            Thread t = new Thread(task, "caller-" + i);
+            t.setDaemon(true);
+            t.start();
+        }
+
+        for (FutureTask<Void> task : callers) {
+            task.get(60, TimeUnit.SECONDS);
+        }
+
+        assertThat(most.get()).isBetween(1, 3);
     }
 
     @Test

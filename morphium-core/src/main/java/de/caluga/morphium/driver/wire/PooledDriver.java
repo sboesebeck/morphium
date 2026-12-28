@@ -1323,8 +1323,9 @@ public class PooledDriver extends DriverBase {
                 // Add to pool if:
                 // 1. There are waiters and we're under max, OR
                 // 2. Pool size is below minimum (use pool.size(), not total, to avoid off-by-one with pending slot)
+                // <= as the total still counts the slot reserved above for this connection (#586)
                 if ((host.getConnectionPool().size() < host.getWaitCounter()
-                        && getTotalConnectionsToHost(hst) < getMaxConnectionsPerHost())
+                        && getTotalConnectionsToHost(hst) <= getMaxConnectionsPerHost())
                         || host.getConnectionPool().size() < getMinConnectionsPerHost()) {
                     var cont = new ConnectionContainer(con);
                     // Use offer() with timeout to prevent lock convoy
