@@ -11,6 +11,7 @@ import de.caluga.morphium.driver.bulk.BulkRequestContext;
 import de.caluga.morphium.driver.bulk.DeleteBulkRequest;
 import de.caluga.morphium.driver.bulk.UpdateBulkRequest;
 import de.caluga.morphium.query.Query;
+import de.caluga.morphium.query.UpdateFieldGuards;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
@@ -102,8 +103,30 @@ public class MorphiumBulkContext<T> {
         }
     }
 
+    /** GH-593: the values as the caller gave them, before anything is added to the bulk */
+    private void guardEncrypted(Query<T> query, String command, Map<String, Object> values, boolean upsert) {
+        var helper = ctx.getMorphium().getARHelper();
+
+        if (upsert) {
+            UpdateFieldGuards.rejectEncryptedUpsertFilter(helper, query.getType(), query.toQueryObject());
+        }
+
+        if (command.equals("$unset") || command.equals("$pop")) {
+            return;
+        }
+
+        for (Map.Entry<String, Object> e : values.entrySet()) {
+            if (command.equals("$rename")) {
+                UpdateFieldGuards.rejectEncryptedRename(helper, query.getType(), e.getKey(), String.valueOf(e.getValue()));
+            } else {
+                UpdateFieldGuards.rejectEncrypted(helper, query.getType(), e.getKey(), command, e.getValue());
+            }
+        }
+    }
+
     private void createUpdateRequest(Query<T> query, String command, Map<String,Object> valuesToSet, boolean upsert, boolean multiple) {
         requireDatabase(query);
+        guardEncrypted(query, command, valuesToSet, upsert);
         @SuppressWarnings("unchecked") Map<String, Object> values = new LinkedHashMap();
         for (Map.Entry<String,Object> e:valuesToSet.entrySet()){
             values.put(ctx.getMorphium().getARHelper().getMongoFieldName(query.getType(),e.getKey(),true), marshalled(command, e.getValue(), ctx.getMorphium().getARHelper().getFieldOrNull(query.getType(), e.getKey())));
@@ -260,6 +283,11 @@ public class MorphiumBulkContext<T> {
 
     public void addCustomUpdateRequest(Query<T> query, Map<String, Object> command, boolean upsert, boolean multiple) {
         requireDatabase(query);
+        if (upsert) {
+            UpdateFieldGuards.rejectEncryptedUpsertFilter(ctx.getMorphium().getARHelper(), query.getType(), query.toQueryObject());
+        }
+
+        UpdateFieldGuards.rejectEncryptedRawUpdate(ctx.getMorphium().getARHelper(), query.getType(), command);
         UpdateBulkRequest up = ctx.addUpdateBulkRequest();
         up.setQuery(Doc.of(query.toQueryObject()));
         up.setUpsert(upsert);

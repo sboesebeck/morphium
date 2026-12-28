@@ -21,6 +21,22 @@ public interface MorphiumObjectMapper {
 
     Map<String, Object> serialize(Object o);
 
+    /** what is stored for the value of a {@code @Reference} field; stores referenced entities that are new, if the annotation says so */
+    default Object marshallReference(java.lang.reflect.Field field, Object value) {
+        throw new UnsupportedOperationException(getClass().getName() + " cannot write a @Reference field");
+    }
+
+    /**
+     * The stored form of the value of an {@code @Encrypted} field, as {@link #serialize(Object)} writes it.
+     *
+     * @param cls       the class that holds the field
+     * @param fieldName the name the field is stored under
+     * @param value     the value, not null
+     */
+    default byte[] encryptField(Class<?> cls, String fieldName, java.lang.reflect.Field field, Object value) {
+        throw new UnsupportedOperationException("This mapper does not encrypt fields");
+    }
+
     <T> T deserialize(Class<? extends T> cls, Map<String, Object> o);
 
     @SuppressWarnings("RedundantThrows")

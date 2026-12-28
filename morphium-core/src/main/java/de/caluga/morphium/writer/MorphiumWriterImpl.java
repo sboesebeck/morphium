@@ -1,5 +1,6 @@
 package de.caluga.morphium.writer;
 
+import de.caluga.morphium.annotations.encryption.Encrypted;
 import de.caluga.morphium.MorphiumException;
 
 import java.lang.reflect.Field;
@@ -1383,6 +1384,46 @@ public class MorphiumWriterImpl implements MorphiumWriter, ShutdownListener {
         }
     }
 
+    static boolean isEncrypted(Field field) {
+        return field != null && field.isAnnotationPresent(Encrypted.class);
+    }
+
+    /**
+     * For an update of single fields: the value of a field that holds embedded documents (alone, in lists or in maps) is mapped like every update value, so that their
+     * {@code @Encrypted} fields are encrypted. A raw Map that sets such a field is refused. Null for every other value, which is written as before.
+     */
+    static Object embeddedValue(Morphium morphium, Class<?> cls, Field field, String name, Object value) {
+        if (field == null || field.isAnnotationPresent(Reference.class)) {
+            return null;
+        }
+
+        UpdateFieldGuards.rejectEncrypted(morphium.getARHelper(), cls, name, "$set", value);
+        return holdsEmbedded(morphium, value) ? morphium.getMapper().marshallUpdateValue(value, field) : null;
+    }
+
+    private static boolean holdsEmbedded(Morphium morphium, Object value) {
+        if (value instanceof Map<?, ?> map) {
+            return map.values().stream().anyMatch(v -> holdsEmbedded(morphium, v));
+        }
+
+        if (value instanceof java.util.Collection<?> c) {
+            return c.stream().anyMatch(v -> holdsEmbedded(morphium, v));
+        }
+
+        if (value instanceof Object[] array) {
+            return Arrays.stream(array).anyMatch(v -> holdsEmbedded(morphium, v));
+        }
+
+        return value != null && morphium.getARHelper().isAnnotationPresentInHierarchy(value.getClass(), Embedded.class);
+    }
+
+    /** an upsert writes the values of its filter into the new document */
+    private void guardUpsert(Query<?> query, boolean upsert) {
+        if (upsert) {
+            UpdateFieldGuards.rejectEncryptedUpsertFilter(morphium.getARHelper(), query.getType(), query.toQueryObject());
+        }
+    }
+
     @SuppressWarnings("CatchMayIgnoreException")
     public <T> Map<String, Object> submitAndBlockIfNecessary(AsyncOperationCallback<T> callback, WriterTask<T> r) {
         // Early termination if morphium is closed
@@ -1456,6 +1497,23 @@ public class MorphiumWriterImpl implements MorphiumWriter, ShutdownListener {
         return null;
     }
 
+    /** calls the callback; what it throws is logged, so that it is not taken for a failure of the write */
+    static <T> void reportSuccess(AsyncOperationCallback<T> callback, AsyncOperationType type, long start, T ent, String[] fields) {
+        try {
+            callback.onOperationSucceeded(type, null, System.currentTimeMillis() - start, null, ent, (Object) fields);
+        } catch (RuntimeException e) {
+            LoggerFactory.getLogger(MorphiumWriterImpl.class).error("Success callback threw an exception", e);
+        }
+    }
+
+    static <T> void reportError(AsyncOperationCallback<T> callback, AsyncOperationType type, long start, Exception error, T ent, String[] fields) {
+        try {
+            callback.onOperationError(type, null, System.currentTimeMillis() - start, error.getMessage(), error, ent, (Object) fields);
+        } catch (RuntimeException e) {
+            LoggerFactory.getLogger(MorphiumWriterImpl.class).error("Error callback threw an exception", e);
+        }
+    }
+
     @Override
     public <T> void updateUsingFields(final T ent, final String collection, AsyncOperationCallback<T> callback, final String... fields) {
         if (ent == null) {
@@ -1470,18 +1528,37 @@ public class MorphiumWriterImpl implements MorphiumWriter, ShutdownListener {
             public void setCallback(AsyncOperationCallback cb) {
                 callback = cb;
             }
-            @SuppressWarnings("CommentedOutCode")
             @Override
             public void run() {
-                Object id = morphium.getARHelper().getId(ent);
+                long start = System.currentTimeMillis();
 
-                if (id == null) {
-                    // new object - update not working
-                    logger.warn("trying to partially update new object - storing it in full!");
-                    store(ent, collection, callback);
+                try {
+                    Object id = morphium.getARHelper().getId(ent);
+
+                    if (id == null) {
+                        // new object - update not working; store() calls the callback itself
+                        logger.warn("trying to partially update new object - storing it in full!");
+                        store(ent, collection, callback);
+                        return;
+                    }
+
+                    write(id);
+                } catch (RuntimeException e) {
+                    if (callback == null) {
+                        throw e;
+                    }
+
+                    reportError(callback, AsyncOperationType.UPDATE, start, e, ent, fields);
                     return;
                 }
 
+                // outside of the try: a callback that throws is not called a second time
+                if (callback != null) {
+                    reportSuccess(callback, AsyncOperationType.UPDATE, start, ent, fields);
+                }
+            }
+
+            private void write(Object id) {
                 morphium.firePreStore(ent, false);
                 morphium.inc(StatisticKeys.WRITES);
                 Entity entityDefinition = morphium.getARHelper().getAnnotationFromHierarchy(ent.getClass(), Entity.class);
@@ -1495,27 +1572,31 @@ public class MorphiumWriterImpl implements MorphiumWriter, ShutdownListener {
                 for (String f : fields) {
                     try {
                         Object value = morphium.getARHelper().getValue(ent, f);
+                        Field field = morphium.getARHelper().getFieldOrNull(ent.getClass(), f);
 
-                        if (value != null) {
-                            Entity en = morphium.getARHelper().getAnnotationFromHierarchy(value.getClass(), Entity.class);
-
-                            if (morphium.getARHelper().isAnnotationPresentInHierarchy(value.getClass(), Entity.class)) {
-                                if (morphium.getARHelper().getField(ent.getClass(), f).getAnnotation(Reference.class) != null) {
-                                    // need to store reference
-                                    value = morphium.getARHelper().getId(ent);
-                                } else {
-                                    value = morphium.getMapper().serialize(value);
-                                }
-                            }
-
-                            //
-                            // if (convertCamelCase) {
-                            // f =
-                            // morphium.getARHelper().convertCamelCase(f);
-                            // }
+                        if (isEncrypted(field) && value != null) {
+                            String stored = morphium.getARHelper().getMongoFieldName(ent.getClass(), f);
+                            update.put(stored, morphium.getMapper().encryptField(morphium.getARHelper().getRealClass(ent.getClass()), stored, field, value));
+                            continue;
                         }
 
-                        update.put(f, morphium.getMapper().marshallEnumsIn(value, morphium.getARHelper().getFieldOrNull(ent.getClass(), f)));
+                        if (field != null && field.isAnnotationPresent(Reference.class)) {
+                            update.put(f, morphium.getMapper().marshallReference(field, value));
+                            continue;
+                        }
+
+                        Object mapped = value == null ? null : embeddedValue(morphium, ent.getClass(), field, f, value);
+
+                        if (mapped != null) {
+                            update.put(f, mapped);
+                            continue;
+                        }
+
+                        if (value != null && morphium.getARHelper().isAnnotationPresentInHierarchy(value.getClass(), Entity.class)) {
+                            value = morphium.getMapper().serialize(value);
+                        }
+
+                        update.put(f, morphium.getMapper().marshallEnumsIn(value, field));
                     } catch (Exception e) {
                         throw MorphiumException.unchecked(e);
                     }
@@ -1527,8 +1608,6 @@ public class MorphiumWriterImpl implements MorphiumWriter, ShutdownListener {
 
                 update = UtilsMap.of("$set", update);
                 WriteConcern wc = morphium.getWriteConcernForClass(type);
-                long start = System.currentTimeMillis();
-
                 try {
                     String collectionName = collection;
 
@@ -1580,29 +1659,12 @@ public class MorphiumWriterImpl implements MorphiumWriter, ShutdownListener {
                         }
                     }
 
-                    long dur = System.currentTimeMillis() - start;
-                    // morphium.fireProfilingWriteEvent(
-                    // ent.getClass(),
-                    // update,
-                    // dur,
-                    // false,
-                    // WriteAccessType.SINGLE_UPDATE);
                     morphium.getCache().clearCacheIfNecessary(morphium.getARHelper().getRealClass(ent.getClass()));
                     morphium.firePostStore(ent, false);
-
-                    if (callback != null) {
-                        callback.onOperationSucceeded(AsyncOperationType.UPDATE, null, System.currentTimeMillis() - start, null, ent, (Object) fields);
-                    }
+                } catch (MorphiumDriverException e) {
+                    throw e;
                 } catch (Exception e) {
-                    if (callback == null) {
-                        if (e instanceof RuntimeException) {
-                            throw (RuntimeException) e;
-                        }
-
-                        throw new MorphiumException(e);
-                    }
-
-                    callback.onOperationError(AsyncOperationType.UPDATE, null, System.currentTimeMillis() - start, e.getMessage(), e, ent, (Object) fields);
+                    throw MorphiumException.unchecked(e);
                 }
             }
         };
@@ -1888,6 +1950,7 @@ public class MorphiumWriterImpl implements MorphiumWriter, ShutdownListener {
      */
     @Override
     public <T> void inc(final T toInc, final String collection, final String field, final Number amount, AsyncOperationCallback<T> callback) {
+        UpdateFieldGuards.rejectEncrypted(morphium.getARHelper(), toInc.getClass(), field, "$inc", amount);
         final LastChangeValues lastChange = LastChangeValues.of(morphium, toInc.getClass());
         WriterTask r = new WriterTask() {
             private AsyncOperationCallback<T> callback;
@@ -2072,6 +2135,8 @@ public class MorphiumWriterImpl implements MorphiumWriter, ShutdownListener {
 
     @Override
     public <T> Map<String, Object> inc(final Query<T> query, final Map<String, Number> fieldsToInc, final boolean upsert, final boolean multiple, AsyncOperationCallback<T> callback) {
+        guardUpsert(query, upsert);
+        fieldsToInc.forEach((k, v) -> UpdateFieldGuards.rejectEncrypted(morphium.getARHelper(), query.getType(), k, "$inc", v));
         final LastChangeValues lastChange = LastChangeValues.of(morphium, query.getType());
         WriterTask r = new WriterTask() {
             private AsyncOperationCallback<T> callback;
@@ -2184,6 +2249,8 @@ public class MorphiumWriterImpl implements MorphiumWriter, ShutdownListener {
 
     @Override
     public <T> Map<String, Object> inc(final Query<T> query, final String field, final Number amount, final boolean upsert, final boolean multiple, AsyncOperationCallback<T> callback) {
+        guardUpsert(query, upsert);
+        UpdateFieldGuards.rejectEncrypted(morphium.getARHelper(), query.getType(), field, "$inc", amount);
         final LastChangeValues lastChange = LastChangeValues.of(morphium, query.getType());
         WriterTask r = new WriterTask() {
             private AsyncOperationCallback<T> callback;
@@ -2450,6 +2517,7 @@ public class MorphiumWriterImpl implements MorphiumWriter, ShutdownListener {
      */
     @Override
     public <T> Map<String, Object> set(final Query<T> query, final Map<String, Object> values, final boolean upsert, final boolean multiple, AsyncOperationCallback<T> callback) {
+        guardUpsert(query, upsert);
         // the values are marshalled on the calling thread: an invalid value is thrown to the caller, and a collection the caller changes after
         // the call is not seen by the (possibly asynchronous) write
         final Map<String, Object> marshalled = new LinkedHashMap<>();
@@ -2787,6 +2855,7 @@ public class MorphiumWriterImpl implements MorphiumWriter, ShutdownListener {
     @Override
     public <T> Map<String, Object> pushPull(final MorphiumStorageListener.UpdateTypes type, final Query<T> query, final String field, final Object value, final boolean upsert, final boolean multiple,
                                             AsyncOperationCallback<T> callback) {
+        guardUpsert(query, upsert);
         // marshalled on the calling thread, see set()
         final java.lang.reflect.Field target = morphium.getARHelper().getFieldOrNull(query.getType(), field);
         UpdateFieldGuards.guardWriterUpdate(morphium.getARHelper(), query.getType(), target, field, type, value);
@@ -2957,6 +3026,7 @@ public class MorphiumWriterImpl implements MorphiumWriter, ShutdownListener {
     @Override
     public <T> Map<String, Object> pushPullAll(final MorphiumStorageListener.UpdateTypes type, final Query<T> query, final String f, final List<?> v, final boolean upsert, final boolean multiple,
             AsyncOperationCallback<T> callback) {
+        guardUpsert(query, upsert);
         if (v == null) {
             throw new IllegalArgumentException("The list of values to " + type.name().toLowerCase() + " must not be null");
         }

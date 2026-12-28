@@ -6,10 +6,20 @@ import de.caluga.morphium.annotations.Reference;
 import de.caluga.morphium.annotations.encryption.Encrypted;
 
 import java.lang.reflect.Field;
+import java.lang.reflect.GenericArrayType;
+import java.lang.reflect.ParameterizedType;
+import java.lang.reflect.Type;
+import java.lang.reflect.TypeVariable;
+import java.lang.reflect.WildcardType;
 import java.util.ArrayList;
 import java.util.Collection;
+import java.util.HashSet;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
+
+import org.bson.types.Binary;
 
 /**
  * The refusals that every update entry point shares (MOR-049): the update document mapper ({@code findOneAndUpdate(Map)}, the update builder) and the writers behind
@@ -20,12 +30,362 @@ public final class UpdateFieldGuards {
     private UpdateFieldGuards() {
     }
 
-    /** @param target the field that {@code fieldName} names, or {@code null} for an unknown or a nested one: nothing is checked then */
-    public static void rejectEncrypted(Class<?> type, Field target, String fieldName, String operator) {
-        if (target != null && target.isAnnotationPresent(Encrypted.class)) {
-            throw new IllegalArgumentException("Field '" + fieldName + "' of " + type.getName() + " is @Encrypted: " + operator
-                                               + " would write a plaintext value that bypasses the encryption and cannot be read back. Store the entity instead.");
+    /**
+     * GH-593: no update writes the plain text of an {@code @Encrypted} field. Refused are a path that names such a field or something inside it (through embedded
+     * documents, lists, arrays, maps and positional segments), and a raw Map (also inside lists and maps) that sets one. Entities and embedded values are fine: the
+     * mapper encrypts their fields. A field declared as {@code Object} (or a {@code Map<String, Object>}) has no known structure and is not looked into.
+     *
+     * @param path  the field name or dotted path as given, Java or stored names
+     * @param value the value as given by the caller, before it is marshalled; {@code $pull}/{@code $pullAll} take a condition, which is not looked at
+     */
+    public static void rejectEncrypted(AnnotationAndReflectionHelper helper, Class<?> type, String path, String operator, Object value) {
+        if (path == null) {
+            return;
         }
+
+        Type target = typeAt(helper, type, path);
+
+        if (target == ENCRYPTED) {
+            throw refusal(type, path, operator);
+        }
+
+        if (!operator.startsWith("$pull")) {
+            String plain = plainPath(helper, target, value, path);
+
+            if (plain != null) {
+                throw refusal(type, plain, operator);
+            }
+        }
+    }
+
+    /** a whole document that is written for {@code type} without the mapper ({@code storeMap}, {@code saveMaps}): an encrypted field must hold the encrypted form (bytes) */
+    public static void rejectEncryptedDocument(AnnotationAndReflectionHelper helper, Class<?> type, Map<?, ?> document, String operation) {
+        String plain = plainPath(helper, type, document, "");
+
+        if (plain != null) {
+            throw refusal(type, plain, operation);
+        }
+    }
+
+    /**
+     * {@code $rename} writes no value, but it can move a plaintext one into an encrypted field: the target may only be encrypted (or hold encrypted fields) if the
+     * source is a field of the same kind.
+     */
+    public static void rejectEncryptedRename(AnnotationAndReflectionHelper helper, Class<?> type, String from, String to) {
+        if (from == null || to == null) {
+            return;
+        }
+
+        Type source = typeAt(helper, type, from);
+        Type target = typeAt(helper, type, to);
+
+        if (target == ENCRYPTED && source != ENCRYPTED || target != ENCRYPTED && holdsEncrypted(helper, target, new HashSet<>()) && !target.equals(source)) {
+            throw refusal(type, to, "$rename");
+        }
+    }
+
+    /** an upsert writes the values that its filter asks for into the new document */
+    public static void rejectEncryptedUpsertFilter(AnnotationAndReflectionHelper helper, Class<?> type, Map<?, ?> filter) {
+        if (filter == null) {
+            return;
+        }
+
+        for (Map.Entry<?, ?> e : filter.entrySet()) {
+            String key = String.valueOf(e.getKey());
+            Object value = e.getValue();
+
+            if (key.equals("$and") || key.equals("$or") && value instanceof List<?> branches && branches.size() == 1) {
+                if (value instanceof List<?> list) {
+                    for (Object branch : list) {
+                        if (branch instanceof Map<?, ?> map) {
+                            rejectEncryptedUpsertFilter(helper, type, map);
+                        }
+                    }
+                }
+            } else if (!key.startsWith("$")) {
+                // of the conditions of a field only equality gets into the document
+                if (value instanceof Map<?, ?> condition && condition.keySet().stream().anyMatch(k -> String.valueOf(k).startsWith("$"))) {
+                    for (String op : List.of("$eq", "$in", "$all")) {
+                        rejectEncrypted(helper, type, condition.get(op), key);
+                    }
+                } else {
+                    rejectEncrypted(helper, type, value, key);
+                }
+            }
+        }
+    }
+
+    private static void rejectEncrypted(AnnotationAndReflectionHelper helper, Class<?> type, Object filterValue, String key) {
+        if (filterValue != null) {
+            rejectEncrypted(helper, type, key, "the filter of an upsert", filterValue);
+        }
+    }
+
+    /**
+     * An update document that is sent as it is (a custom bulk request): the same refusals. Values in the encrypted form (bytes, as {@code serialize()} produces them) are
+     * accepted.
+     */
+    public static void rejectEncryptedRawUpdate(AnnotationAndReflectionHelper helper, Class<?> type, Map<?, ?> update) {
+        for (Map.Entry<?, ?> op : update.entrySet()) {
+            String operator = String.valueOf(op.getKey());
+
+            if (!operator.startsWith("$")) {
+                // a replacement document
+                rejectEncryptedDocument(helper, type, update, "a replacement");
+                return;
+            }
+
+            if (operator.equals("$unset") || operator.equals("$pop") || !(op.getValue() instanceof Map<?, ?> fields)) {
+                continue;
+            }
+
+            for (Map.Entry<?, ?> f : fields.entrySet()) {
+                String path = String.valueOf(f.getKey());
+                Object value = f.getValue();
+
+                if (operator.equals("$rename")) {
+                    rejectEncryptedRename(helper, type, path, String.valueOf(value));
+                } else if (!((operator.equals("$set") || operator.equals("$setOnInsert")) && isEncryptedForm(value))) {
+                    rejectEncrypted(helper, type, path, operator, value);
+                }
+            }
+        }
+    }
+
+    private static boolean isEncryptedForm(Object value) {
+        return value instanceof byte[] || value instanceof Binary;
+    }
+
+    private static IllegalArgumentException refusal(Class<?> type, String path, String operator) {
+        return new IllegalArgumentException("Field '" + path + "' of " + type.getName() + " is @Encrypted: " + operator
+                                            + " would write a plaintext value that bypasses the encryption and cannot be read back. Store the entity instead.");
+    }
+
+    /** marks a path that ends in or runs through an encrypted field */
+    private static final Type ENCRYPTED = new Type() {
+    };
+
+    /** the declared type at a path, {@link #ENCRYPTED}, or null if it is not known */
+    private static Type typeAt(AnnotationAndReflectionHelper helper, Type root, String path) {
+        return typeAt(helper, root, path.split("\\.", -1), 0);
+    }
+
+    private static Type typeAt(AnnotationAndReflectionHelper helper, Type type, String[] segments, int i) {
+        if (i == segments.length || type == null) {
+            return type;
+        }
+
+        Class<?> raw = rawClass(type);
+
+        if (raw == null) {
+            return null;
+        }
+
+        if (Collection.class.isAssignableFrom(raw) || raw.isArray()) {
+            return typeAt(helper, elementType(type), segments, isPositional(segments[i]) ? i + 1 : i);
+        }
+
+        if (Map.class.isAssignableFrom(raw)) {
+            return typeAt(helper, valueType(type), segments, i + 1);
+        }
+
+        Type ret = null;
+
+        // a polymorphic value may be of a subclass, which declares the field
+        for (Class<?> c : withSubtypes(helper, raw)) {
+            Field field = fieldOf(helper, c, segments[i]);
+
+            if (field == null) {
+                continue;
+            }
+
+            if (field.isAnnotationPresent(Encrypted.class)) {
+                return ENCRYPTED;
+            }
+
+            if (field.isAnnotationPresent(Reference.class)) {
+                continue;
+            }
+
+            Type found = typeAt(helper, field.getGenericType(), segments, i + 1);
+
+            if (found == ENCRYPTED) {
+                return ENCRYPTED;
+            }
+
+            ret = ret == null ? found : ret;
+        }
+
+        return ret;
+    }
+
+    /** the path of the first encrypted field that a raw Map in {@code value} sets, null if there is none */
+    private static String plainPath(AnnotationAndReflectionHelper helper, Type type, Object value, String path) {
+        Class<?> raw = type == null ? null : rawClass(type);
+
+        if (raw == null || value == null) {
+            return null;
+        }
+
+        boolean container = Collection.class.isAssignableFrom(raw) || raw.isArray();
+
+        if (value instanceof Collection<?> || value instanceof Object[]) {
+            Collection<?> elements = value instanceof Collection<?> c ? c : java.util.Arrays.asList((Object[]) value);
+            Type element = container ? elementType(type) : type;
+
+            for (Object o : elements) {
+                String found = plainPath(helper, element, o, path);
+
+                if (found != null) {
+                    return found;
+                }
+            }
+
+            return null;
+        }
+
+        if (!(value instanceof Map<?, ?> map)) {
+            return null;
+        }
+
+        if (container) {
+            return plainPath(helper, elementType(type), value, path);
+        }
+
+        for (Map.Entry<?, ?> e : map.entrySet()) {
+            String key = String.valueOf(e.getKey());
+            Object member = e.getValue();
+            Type memberType;
+
+            if (Map.class.isAssignableFrom(raw)) {
+                memberType = valueType(type);
+            } else if (key.startsWith("$")) {
+                memberType = type;
+            } else {
+                memberType = typeAt(helper, type, key);
+            }
+
+            String memberPath = path.isEmpty() ? key : path + "." + key;
+
+            if (memberType == ENCRYPTED) {
+                if (member != null && !isEncryptedForm(member)) {
+                    return memberPath;
+                }
+            } else {
+                String found = plainPath(helper, memberType, member, memberPath);
+
+                if (found != null) {
+                    return found;
+                }
+            }
+        }
+
+        return null;
+    }
+
+    private static boolean holdsEncrypted(AnnotationAndReflectionHelper helper, Type type, Set<Class<?>> seen) {
+        Class<?> raw = type == null ? null : rawClass(type);
+
+        if (raw == null) {
+            return false;
+        }
+
+        if (Collection.class.isAssignableFrom(raw) || raw.isArray()) {
+            return holdsEncrypted(helper, elementType(type), seen);
+        }
+
+        if (Map.class.isAssignableFrom(raw)) {
+            return holdsEncrypted(helper, valueType(type), seen);
+        }
+
+        for (Class<?> c : withSubtypes(helper, raw)) {
+            if (c.getName().startsWith("java.") || c.isPrimitive() || c.isEnum() || !seen.add(c)) {
+                continue;
+            }
+
+            for (Field f : helper.getAllFields(c)) {
+                if (f.isAnnotationPresent(Encrypted.class)
+                        || !java.lang.reflect.Modifier.isStatic(f.getModifiers()) && !f.isAnnotationPresent(Reference.class) && holdsEncrypted(helper, f.getGenericType(), seen)) {
+                    return true;
+                }
+            }
+        }
+
+        return false;
+    }
+
+    private static Set<Class<?>> withSubtypes(AnnotationAndReflectionHelper helper, Class<?> type) {
+        Set<Class<?>> ret = new LinkedHashSet<>();
+
+        if (type == Object.class || type.isPrimitive() || type.isEnum() || type.getName().startsWith("java.")) {
+            return ret;
+        }
+
+        Class<?> real = helper.getRealClass(type);
+        ret.add(real);
+        ret.addAll(helper.getRegisteredSubtypes(real));
+        return ret;
+    }
+
+    /** the field a path segment names: by its Java name, an alias, or the name it is stored under */
+    private static Field fieldOf(AnnotationAndReflectionHelper helper, Class<?> type, String name) {
+        Field field = helper.getFieldOrNull(type, name);
+
+        if (field != null) {
+            return field;
+        }
+
+        for (Field f : helper.getAllFields(type)) {
+            if (helper.resolveStoredFieldName(type, f.getName()).equals(name)) {
+                return f;
+            }
+        }
+
+        return null;
+    }
+
+    private static boolean isPositional(String segment) {
+        return segment.startsWith("$") || !segment.isEmpty() && segment.chars().allMatch(Character::isDigit);
+    }
+
+    private static Class<?> rawClass(Type type) {
+        if (type instanceof Class<?> c) {
+            return c;
+        }
+
+        if (type instanceof ParameterizedType p) {
+            return rawClass(p.getRawType());
+        }
+
+        if (type instanceof WildcardType w) {
+            return rawClass(w.getUpperBounds()[0]);
+        }
+
+        if (type instanceof TypeVariable<?> v) {
+            return rawClass(v.getBounds()[0]);
+        }
+
+        if (type instanceof GenericArrayType) {
+            return Object[].class;
+        }
+
+        return null;
+    }
+
+    private static Type elementType(Type type) {
+        if (type instanceof GenericArrayType a) {
+            return a.getGenericComponentType();
+        }
+
+        if (type instanceof Class<?> c && c.isArray()) {
+            return c.getComponentType();
+        }
+
+        return type instanceof ParameterizedType p ? p.getActualTypeArguments()[0] : Object.class;
+    }
+
+    private static Type valueType(Type type) {
+        return type instanceof ParameterizedType p && p.getActualTypeArguments().length == 2 ? p.getActualTypeArguments()[1] : Object.class;
     }
 
     /** @param target the field that {@code fieldName} names, or {@code null} for an unknown or a nested one: nothing is checked then */
@@ -47,7 +407,7 @@ public final class UpdateFieldGuards {
             case PULL -> "$pull";
             default -> "$set";
         };
-        rejectEncrypted(type, target, fieldName, operator);
+        rejectEncrypted(helper, type, fieldName, operator, value);
 
         if (!operator.equals("$pull")) {
             rejectEntityForReference(helper, type, target, fieldName, operator, value);

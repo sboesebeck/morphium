@@ -209,6 +209,37 @@ public class AnnotationAndReflectionHelper {
         return cls;
     }
 
+    private final Map<Class<?>, List<Class<?>>> subTypesCache = new ConcurrentHashMap<>();
+
+    /**
+     * The known {@code @Entity} and {@code @Embedded} classes that are a subtype of the given class or interface (without the class itself). Empty for
+     * {@code Object}, JDK types, primitives, arrays and enums.
+     */
+    public List<Class<?>> getRegisteredSubtypes(Class<?> type) {
+        if (type == null || type == Object.class || type.isPrimitive() || type.isArray() || type.isEnum() || type.getName().startsWith("java.")) {
+            return List.of();
+        }
+
+        return subTypesCache.computeIfAbsent(type, t -> {
+            List<Class<?>> ret = new ArrayList<>();
+
+            for (String name : new HashSet<>(classNameByType.values())) {
+                try {
+                    // not initialized: only the hierarchy is looked at
+                    Class<?> c = classForName(name, false);
+
+                    if (c != t && t.isAssignableFrom(c)) {
+                        ret.add(c);
+                    }
+                } catch (ClassNotFoundException | LinkageError e) {
+                    logger.debug("Could not load registered class {}", name, e);
+                }
+            }
+
+            return ret;
+        });
+    }
+
     public <T extends Annotation> boolean isAnnotationPresentInHierarchy(final Class<?> aClass, final Class <? extends T > annotationClass) {
         return getAnnotationFromHierarchy(aClass, annotationClass) != null;
     }

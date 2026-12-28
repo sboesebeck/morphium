@@ -1,5 +1,6 @@
 package de.caluga.morphium;
 
+import de.caluga.morphium.async.AsyncOperationType;
 import de.caluga.morphium.MorphiumStorageListener.UpdateTypes;
 import de.caluga.morphium.aggregation.Expr;
 import de.caluga.morphium.async.AsyncOperationCallback;
@@ -279,19 +280,34 @@ public abstract class MorphiumBase {
 
     @SuppressWarnings({"UnusedParameters", "CommentedOutCode"})
     public <T> void updateUsingFields(final T ent, String collection, AsyncOperationCallback<T> callback, final String... fields) {
-        if (ent == null) {
+        if (ent == null || fields.length == 0) {
+            // not doing an update - no change
+            if (callback != null) {
+                callback.onOperationSucceeded(AsyncOperationType.UPDATE, null, 0, null, ent, (Object) fields);
+            }
+
             return;
         }
 
-        if (fields.length == 0) {
-            return; // not doing an update - no change
+        final MorphiumWriter writer;
+        final String[] stored = fields.clone(); // the array belongs to the caller
+
+        try {
+            for (int idx = 0; idx < stored.length; idx++) {
+                stored[idx] = getARHelper().getMongoFieldName(ent.getClass(), stored[idx]);
+            }
+
+            writer = getWriterForClass(ent.getClass());
+        } catch (RuntimeException e) {
+            if (callback == null) {
+                throw e;
+            }
+
+            callback.onOperationError(AsyncOperationType.UPDATE, null, 0, e.getMessage(), e, ent, (Object) fields);
+            return;
         }
 
-        for (int idx = 0; idx < fields.length; idx++) {
-            fields[idx] = getARHelper().getMongoFieldName(ent.getClass(), fields[idx]);
-        }
-
-        getWriterForClass(ent.getClass()).updateUsingFields(ent, collection, null, fields);
+        writer.updateUsingFields(ent, collection, callback, stored);
     }
 
     public <T> void dec(final Map<Enum, Number> fieldsToInc, final Query<T> matching, final boolean upsert, final boolean multiple, AsyncOperationCallback<T> callback) {

@@ -45,8 +45,10 @@ Come from 6.2 or older? Do [6.2 to 6.3](migration-v6_2-to-v6_3.md) first.
 | 34 | A BSON timestamp is read as `MongoTimestamp`, not as `Long` | code casts such a value of a raw document, an `Object` field or an untyped map to `Long` | use `MongoTimestamp.getValue()` |
 | 35 | `ObjectId` fields are stored as BSON ObjectId, 6.x wrote a serialization blob | your entities have fields of the type `org.bson.types.ObjectId` | convert with `SerializedBlobs`, if you query them |
 | 36 | A stored number is read as its value or refused by the `BigInteger` and `java.time` readers | documents of another writer hold plain numbers in `BigInteger` fields, or numbers that do not fit | check those values |
+| 37 | No update writes an `@Encrypted` field in plain text: it is encrypted or refused | you change `@Encrypted` fields with `updateUsingFields()`, or with updates of a path or a raw map | use `updateUsingFields()` or `store()`, and look for values stored in plain text |
 | 38 | The id cache is used for the default collection of a class only | a `@Cache` class has its own `NameProvider`, or you have your own `MorphiumCache` | expect more queries; leave keys with `NO_ID_CACHE_SUFFIX` out of the id cache |
 | 39 | `findOneAndDelete` always goes to the server | you call it on a `@Cache` class and rely on remove callbacks, cascades or cache clear messages | see the item |
+| 41 | `updateUsingFields` calls its callback, and then runs asynchronously | you pass a callback to `updateUsingFields` | do not rely on the write being done, or on an exception, when the call returns |
 
 ## 1. A rejected write raises
 
@@ -1119,6 +1121,27 @@ is turned into the id.
 
 **Do:** if code relied on the hexadecimal reading of a number that another writer stored, store the value as a String.
 
+## 37. `@Encrypted` fields: no update writes plain text (#593)
+
+6.x (and 7.0 previews) wrote the plain text of an `@Encrypted` field with `updateUsingFields()`, with updates of a dotted path into an
+embedded document, and with bulk requests. Now these encrypt or throw an `IllegalArgumentException`:
+
+- encrypted: `updateUsingFields()` (direct and buffered, also of fields that hold embedded documents), and updates with an entity or
+  embedded object as the value.
+- refused: an update of the field or of a path into it (`set("sub.secret", v)`, `inc`, `dec`, `min`, `max`, `push`, `currentDate`, also in
+  bulk requests), a raw `Map` that sets it (`set("sub", Map.of("secret", v))`, `storeMap(Class, ...)`), `$rename` of an unencrypted field to
+  it, and an upsert with such a field in its filter.
+
+Reading: fields of the types `MorphiumId`, enum, `Date`, `Instant`, `LocalDate`, `LocalDateTime`, `LocalTime`, `BigDecimal`, `byte[]`,
+`Short`, `char` and `Map` can be read now, and lists hold elements of the declared type (ids, embedded objects, enums) instead of Strings
+and Maps. A `Date` is written with its milliseconds; what 6.x wrote is read without them (it never stored them).
+
+Without a `keyName`, reading falls back to the key `"."` if there is no key of the class name. A missing key is reported with its name and
+the field.
+
+**Do:** look for values that were written in plain text and encrypt them: [security guide](../security-guide.md), "Find values that were
+written in plain text". Replace updates that are refused now by `updateUsingFields()` or `store()`.
+
 ## 38. The id cache holds the default collection only (#588)
 
 The read cache keeps a second map by class and id, which `findById` asks. It is now used only for the default collection of a class, and only if the class uses the
@@ -1142,6 +1165,14 @@ and no longer happen (they never happened without a cached read):
 `postLoad` is now called for every returned document.
 
 **Do:** if you rely on one of these, read the entity and call `delete(entity)`, which is not atomic, or do the work after `findOneAndDelete` yourself.
+
+## 41. `updateUsingFields` with a callback calls it (#606)
+
+6.x accepted an `AsyncOperationCallback` in `updateUsingFields` and never called it: the write ran on the calling thread and errors were thrown. 7 hands the callback to
+the writer, as `store()` does: the call can return before the document is written, an error goes to `onOperationError` and is not thrown, and `onOperationSucceeded`
+is called once after the write. Calls without a callback (or with `null`) behave as before.
+
+**Do:** where you pass a callback and rely on the write being done, or on the exception, when the call returns, pass `null` or move that code into the callback.
 
 ## What does not change
 
@@ -1186,3 +1217,5 @@ and no longer happen (they never happened without a cached read):
 24. Look for numbers that another writer stored in `BigInteger` fields (item 36).
 25. Search for fields of the type `ObjectId` in entities with data of 6.x (item 35).
 26. Search for `findOneAndDelete` on `@Cache` classes (item 39).
+27. Look for plain text in `@Encrypted` fields (item 37).
+28. Search for `updateUsingFields(` with a callback (item 41), and check documents whose references were written with it: they can hold their own `_id` (#606).
