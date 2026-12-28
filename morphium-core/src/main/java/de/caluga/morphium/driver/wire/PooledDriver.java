@@ -133,7 +133,7 @@ public class PooledDriver extends DriverBase {
     }
 
     /** The borrow did not find the host at all; same message and type hierarchy as before. */
-    private static final class NoSuchHostException extends MorphiumDriverException {
+    public static final class NoSuchHostException extends MorphiumDriverException {
         NoSuchHostException(String host) {
             super("No such host: " + host);
         }

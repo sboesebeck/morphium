@@ -455,6 +455,9 @@ The mapper wrote every `BigDecimal` as a `double`, so precision was gone at writ
 
 ### Fixed
 
+#### The checks at the start stop when there is no server (#587)
+A `Morphium` that is created while its server is not reachable checked the indexes of every entity class against it. With the second chance of #587 each class waited about 6 seconds, minutes with many entities. The check of the indexes, and that of capped collections, ends at the first class that finds no server, with one error in the log.
+
 #### A compressed fire-and-forget write lost its `moreToCome` flag
 With compression the driver cleared all flags of the message, so the server answered a `w: 0` write and the answer stayed unread on the connection.
 

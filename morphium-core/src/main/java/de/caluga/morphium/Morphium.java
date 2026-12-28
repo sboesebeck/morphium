@@ -19,6 +19,7 @@ import de.caluga.morphium.config.CollectionCheckSettings.IndexCheck;
 import de.caluga.morphium.driver.AuthMechanisms;
 import de.caluga.morphium.driver.*;
 import de.caluga.morphium.driver.commands.*;
+import de.caluga.morphium.driver.wire.PooledDriver;
 import de.caluga.morphium.driver.commands.ExplainCommand.ExplainVerbosity;
 import de.caluga.morphium.driver.inmem.InMemoryDriver;
 import de.caluga.morphium.driver.wire.MongoConnection;
@@ -3975,11 +3976,35 @@ public class Morphium extends MorphiumBase implements AutoCloseable {
                         }
                     }
                 } catch (Exception e) {
+                    if (isNoServer(e)) {
+                        log.error("Cannot check capped collections: no primary available", e);
+                        break;
+                    }
+
                     log.error("error", e);
                 }
             }
         }
         return uncappedCollections;
+    }
+
+    /** the driver found no server for an operation, so the next one will wait as long and fail as well (#587) */
+    private static boolean isNoServer(Throwable e) {
+        for (Throwable t = e; t != null; t = t.getCause()) {
+            if (t instanceof PooledDriver.HostRemovedException || t instanceof PooledDriver.NoSuchHostException) {
+                return true;
+            }
+
+            if (t instanceof MorphiumDriverException && t.getMessage() != null) {
+                String m = t.getMessage().toLowerCase(java.util.Locale.ROOT);
+
+                if (m.contains("no primary") || m.contains("not connected yet")) {
+                    return true;
+                }
+            }
+        }
+
+        return false;
     }
 
     @SuppressWarnings("CommentedOutCode")
@@ -4028,21 +4053,11 @@ public class Morphium extends MorphiumBase implements AutoCloseable {
                     // Collection does not exist yet: indices will be created on first write
                     // (depending on IndexCheck/CappedCheck settings). No warning needed here.
                 } catch (Throwable e) {
-                    // Swallow most errors to keep startup lenient, but fail fast if the cluster has no primary.
+                    // Swallow most errors to keep startup lenient, but stop if there is no server to ask.
                     // Otherwise, startup can appear to "hang" for a very long time because each entity check
-                    // waits for server selection timeout before failing (and there can be lots of entities).
-                    Throwable t = e;
-                    while (t != null) {
-                        if (t instanceof de.caluga.morphium.driver.MorphiumDriverException) {
-                            String msg = t.getMessage();
-                            if (msg != null) {
-                                String m = msg.toLowerCase(java.util.Locale.ROOT);
-                                if (m.contains("no primary node") || m.contains("no primary") || m.contains("not connected yet")) {
-                                    throw new MorphiumException("Cannot check indices: no primary available", e);
-                                }
-                            }
-                        }
-                        t = t.getCause();
+                    // waits for the server before failing (and there can be lots of entities).
+                    if (isNoServer(e)) {
+                        throw new MorphiumException("Cannot check indices: no primary available", e);
                     }
 
                     if (e.getMessage() == null || !e.getMessage().contains("Error: 26 - ns does not exist:")) {
