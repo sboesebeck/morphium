@@ -524,18 +524,22 @@ public class InMemoryDriver implements MorphiumDriver, MongoConnection {
     /*
      * Locks of the write paths and the order in which they are taken (#607, this is the one place that says it):
      *
-     *   roleWriteLock -> commitLock -> collection locks (several ones in the order of "db.collection") -> sequenceLock
+     *   roleWriteLock -> commitLock -> dropDatabaseLock -> collection locks (several ones in the order of "db.collection") -> sequenceLock
+     *
+     * Every write lock of a collection holds the read side of dropDatabaseLock, dropDatabase holds its write side: it takes no
+     * collection lock and no write runs beside it, not even one of a collection that is just being created.
      *
      * A change stream event gets its sequence and its history entry under the write lock of its collection, so the
      * sequence is the order of the writes. sequenceLock is a leaf, nothing is locked under it.
      *
-     * deliveryLock (server mode) is only taken by a thread that holds none of the locks above except read locks it
-     * did not take for a write: DeliveringLock counts the held ones and delivers when the last one is released. A
-     * subscriber callback runs under deliveryLock and may take any of them, it may write. Nothing waits for
-     * deliveryLock while holding one of them.
+     * deliveryLock (server mode) is only waited for by a thread that holds none of the locks above, read locks included:
+     * DeliveringLock counts them and delivers when the last one is released. A subscriber callback runs under deliveryLock
+     * and may take any of them, it may write. It must not wait for another thread to write: that one waits for deliveryLock.
+     * Nor should it wait for anything else, every writer of the server waits with it.
      */
     private final java.util.concurrent.locks.Lock roleWriteLock = new DeliveringLock(new ReentrantLock());
     private final ReentrantLock sequenceLock = new ReentrantLock();
+    private final java.util.concurrent.locks.ReentrantReadWriteLock dropDatabaseLock = new java.util.concurrent.locks.ReentrantReadWriteLock();
     private final ReentrantLock deliveryLock = new ReentrantLock();
     /** server mode: events that have a sequence and wait for their delivery, in the order of the sequence */
     private final java.util.concurrent.ConcurrentLinkedQueue<ChangeStreamEventInfo> deliveryQueue = new java.util.concurrent.ConcurrentLinkedQueue<>();
@@ -607,13 +611,82 @@ public class InMemoryDriver implements MorphiumDriver, MongoConnection {
         }
     }
 
+    /** a collection's write lock together with the read side of dropDatabaseLock */
+    private final class GatedLock implements java.util.concurrent.locks.Lock {
+        private final java.util.concurrent.locks.Lock lock;
+
+        private GatedLock(java.util.concurrent.locks.Lock lock) {
+            this.lock = lock;
+        }
+
+        @Override
+        public void lock() {
+            dropDatabaseLock.readLock().lock();
+            lock.lock();
+        }
+
+        @Override
+        public void lockInterruptibly() throws InterruptedException {
+            dropDatabaseLock.readLock().lockInterruptibly();
+
+            try {
+                lock.lockInterruptibly();
+            } catch (InterruptedException e) {
+                dropDatabaseLock.readLock().unlock();
+                throw e;
+            }
+        }
+
+        @Override
+        public boolean tryLock() {
+            if (!dropDatabaseLock.readLock().tryLock()) {
+                return false;
+            }
+
+            if (lock.tryLock()) {
+                return true;
+            }
+
+            dropDatabaseLock.readLock().unlock();
+            return false;
+        }
+
+        @Override
+        public boolean tryLock(long time, java.util.concurrent.TimeUnit unit) throws InterruptedException {
+            long deadline = System.nanoTime() + unit.toNanos(time);
+
+            if (!dropDatabaseLock.readLock().tryLock(time, unit)) {
+                return false;
+            }
+
+            if (lock.tryLock(deadline - System.nanoTime(), java.util.concurrent.TimeUnit.NANOSECONDS)) {
+                return true;
+            }
+
+            dropDatabaseLock.readLock().unlock();
+            return false;
+        }
+
+        @Override
+        public void unlock() {
+            lock.unlock();
+            dropDatabaseLock.readLock().unlock();
+        }
+
+        @Override
+        public java.util.concurrent.locks.Condition newCondition() {
+            return lock.newCondition();
+        }
+    }
+
     private final class CollectionLock implements java.util.concurrent.locks.ReadWriteLock {
         private final java.util.concurrent.locks.ReentrantReadWriteLock lock = new java.util.concurrent.locks.ReentrantReadWriteLock();
-        private final java.util.concurrent.locks.Lock write = new DeliveringLock(lock.writeLock());
+        private final java.util.concurrent.locks.Lock read = new DeliveringLock(lock.readLock());
+        private final java.util.concurrent.locks.Lock write = new DeliveringLock(new GatedLock(lock.writeLock()));
 
         @Override
         public java.util.concurrent.locks.Lock readLock() {
-            return lock.readLock();
+            return read;
         }
 
         @Override
@@ -10577,8 +10650,23 @@ public class InMemoryDriver implements MorphiumDriver, MongoConnection {
 
     /** hands the collected changes to the watchers; the caller still holds the write lock under which it made them */
     private void publish(List<PendingNotification> pending) {
+        RuntimeException failure = null;
+
         for (PendingNotification notification : pending) {
-            notifyWatchers(notification);
+            try {
+                notifyWatchers(notification);
+            } catch (RuntimeException e) {
+                // the other documents are written as well, their events must not get lost
+                log.error("Could not build the change stream event for {} on {}.{}", notification.op, notification.db, notification.collection, e);
+
+                if (failure == null) {
+                    failure = e;
+                }
+            }
+        }
+
+        if (failure != null) {
+            throw failure;
         }
     }
 
@@ -10681,8 +10769,11 @@ public class InMemoryDriver implements MorphiumDriver, MongoConnection {
             throw e;
         } finally {
             // also after a failure of a later document: what was stored before stays stored
-            publish(pendingNotifications);
-            lock.writeLock().unlock();
+            try {
+                publish(pendingNotifications);
+            } finally {
+                lock.writeLock().unlock();
+            }
         }
         return result;
     }
@@ -10941,8 +11032,11 @@ public class InMemoryDriver implements MorphiumDriver, MongoConnection {
         } finally {
             // Also if a later document of a multi update failed: the documents that were changed before stay changed, and their change stream
             // events must not get lost.
-            publish(pendingNotifications);
-            lock.writeLock().unlock();
+            try {
+                publish(pendingNotifications);
+            } finally {
+                lock.writeLock().unlock();
+            }
         }
         return result;
     }
@@ -14711,7 +14805,6 @@ public class InMemoryDriver implements MorphiumDriver, MongoConnection {
             }
         }
 
-        /** Actual delivery - called live (past the barrier), from the replay, and by the flush. */
         /**
          * Server mode: a subscriber that did not take an event must not be given the next one - a secondary would move its
          * position past what it has applied. The stream ends instead.
@@ -14722,6 +14815,7 @@ public class InMemoryDriver implements MorphiumDriver, MongoConnection {
             }
         }
 
+        /** Actual delivery - called live (past the barrier), from the replay, and by the flush. */
         private void deliverDirect(ChangeStreamEventInfo info) {
             if (!active) {
                 return;
@@ -15027,8 +15121,11 @@ public class InMemoryDriver implements MorphiumDriver, MongoConnection {
 
             result = Doc.of("n", deleted, "ok", 1.0);
         } finally {
-            publish(pendingNotifications);
-            lock.writeLock().unlock();
+            try {
+                publish(pendingNotifications);
+            } finally {
+                lock.writeLock().unlock();
+            }
         }
         return result;
     }
@@ -15235,24 +15332,13 @@ public class InMemoryDriver implements MorphiumDriver, MongoConnection {
             throw notInTransaction("dropDatabase");
         }
 
-        // the write locks of the database's collections, in the order every holder of several uses: a write is either before the drop or after it
-        String lockPrefix = db + ".";
-        java.util.SortedSet<String> names = new java.util.TreeSet<>(collectionLocks.keySet());
-        names.removeIf(key -> !key.startsWith(lockPrefix));
-        List<java.util.concurrent.locks.Lock> locked = new ArrayList<>();
+        java.util.concurrent.locks.Lock lock = new DeliveringLock(dropDatabaseLock.writeLock());
+        lock.lock();
 
         try {
-            for (String key : names) {
-                java.util.concurrent.locks.Lock lock = collectionLocks.computeIfAbsent(key, k -> new CollectionLock()).writeLock();
-                lock.lock();
-                locked.add(lock);
-            }
-
             dropDatabaseUnderLocks(db);
         } finally {
-            for (int i = locked.size() - 1; i >= 0; i--) {
-                locked.get(i).unlock();
-            }
+            lock.unlock();
         }
     }
 
@@ -15677,8 +15763,11 @@ public class InMemoryDriver implements MorphiumDriver, MongoConnection {
                 result = before;
             }
         } finally {
-            publish(pendingNotifications);
-            lock.writeLock().unlock();
+            try {
+                publish(pendingNotifications);
+            } finally {
+                lock.writeLock().unlock();
+            }
         }
         return new FindAndModifyUpdateResult(result, updatedExisting, insertedId);
     }
@@ -15718,8 +15807,11 @@ public class InMemoryDriver implements MorphiumDriver, MongoConnection {
             storeInternal(db, col, Collections.singletonList(replacement), null, pendingNotifications);
             result = replacement;
         } finally {
-            publish(pendingNotifications);
-            lock.writeLock().unlock();
+            try {
+                publish(pendingNotifications);
+            } finally {
+                lock.writeLock().unlock();
+            }
         }
         return result;
     }

@@ -465,4 +465,157 @@ public class InMemChangeStreamOrderTest {
         await(() -> other.size() == 2, "both events for the other watch");
         assertEquals(1, failing.size(), "nothing after the event that could not be delivered");
     }
+
+    /** a value whose copy for the change stream event fails */
+    private static final class Uncopyable extends java.util.LinkedHashMap<String, Object> {
+        private volatile boolean armed;
+
+        @Override
+        public java.util.Set<Map.Entry<String, Object>> entrySet() {
+            if (armed && StackWalker.getInstance().walk(frames -> frames.anyMatch(f -> f.getMethodName().equals("buildChangeStreamEvent")))) {
+                throw new IllegalStateException("cannot be copied");
+            }
+
+            return super.entrySet();
+        }
+    }
+
+    @Test
+    public void eventThatCannotBeBuiltLeavesNoLockBehind() throws Exception {
+        Map<String, Write> writes = new java.util.LinkedHashMap<>();
+        writes.put("store", (d, i, t) -> d.store(DB, COLL, List.of(Doc.of("_id", 1, "x", uncopyable(true))), null));
+        writes.put("insert", (d, i, t) -> d.insert(DB, COLL, List.of(Doc.of("_id", 2, "x", uncopyable(true))), null));
+        writes.put("update", (d, i, t) -> d.update(DB, COLL, Doc.of("_id", 1), null, Doc.of("$set", Doc.of("v", 2)), false, false, null, null));
+        writes.put("delete", (d, i, t) -> d.delete(DB, COLL, Doc.of("_id", 1), null, false, null, null));
+        writes.put("findAndModify", (d, i, t) -> d.findAndOneAndUpdate(DB, COLL, Doc.of("_id", 1), Doc.of("$set", Doc.of("v", 3)), null, null));
+        writes.put("findAndReplace", (d, i, t) -> d.findAndOneAndReplace(DB, COLL, Doc.of("_id", 1), Doc.of("x", uncopyable(true)), null, null));
+        List<String> locked = new ArrayList<>();
+
+        for (var write : writes.entrySet()) {
+            InMemoryDriver d = driver(true);
+            WatchCommand cmd = new WatchCommand(d).setDb(DB).setColl(COLL).setMaxTimeMS(500).setPipeline(List.of())
+                    .setFullDocumentBeforeChange(WatchCommand.FullDocumentBeforeChangeEnum.whenAvailable);
+            cmd.setCb(new DriverTailableIterationCallback() {
+                @Override
+                public void incomingData(Map<String, Object> data, long dur) {
+                }
+
+                @Override
+                public boolean isContinued() {
+                    return watching.get();
+                }
+            });
+            d.readSingleAnswer(d.runCommand(cmd));
+            Uncopyable stored = uncopyable(false);
+            d.store(DB, COLL, List.of(Doc.of("_id", 1, "v", 1, "x", stored)), null);
+            stored.armed = true;
+
+            try {
+                write.getValue().write(d, 0, 0);
+            } catch (Exception expected) {
+                // the write fails or not: what counts is the lock
+            }
+
+            ExecutorService other = Executors.newSingleThreadExecutor();
+
+            try {
+                other.submit(() -> d.insert(DB, COLL, List.of(Doc.of("_id", "next")), null)).get(2, TimeUnit.SECONDS);
+            } catch (java.util.concurrent.TimeoutException e) {
+                locked.add(write.getKey());
+            } finally {
+                other.shutdownNow();
+            }
+        }
+
+        assertEquals(List.of(), locked, "writes that left the lock of the collection behind");
+    }
+
+    private static Uncopyable uncopyable(boolean armed) {
+        Uncopyable u = new Uncopyable();
+        u.put("a", 1);
+        u.armed = armed;
+        return u;
+    }
+
+    /** a thread that holds a read lock does not wait for the delivery: the callback may need the write lock */
+    @Test
+    public void noThreadWaitsForTheDeliveryWhileItHoldsAReadLock() throws Exception {
+        InMemoryDriver d = driver(true);
+        d.insert(DB, "a", List.of(Doc.of("_id", 1)), null);
+        CountDownLatch delivering = new CountDownLatch(1);
+        CountDownLatch written = new CountDownLatch(1);
+        watch(d, COLL, null, e -> {
+            if ("first".equals(((Map<?, ?>) e.get("documentKey")).get("_id"))) {
+                delivering.countDown();
+
+                try {
+                    written.await(10, TimeUnit.SECONDS);
+                    d.insert(DB, "a", List.of(Doc.of("_id", 2)), null);
+                } catch (Exception ex) {
+                    throw new RuntimeException(ex);
+                }
+            }
+        });
+        java.lang.reflect.Method getLock = InMemoryDriver.class.getDeclaredMethod("getCollectionLock", String.class, String.class);
+        getLock.setAccessible(true);
+        var read = ((java.util.concurrent.locks.ReadWriteLock) getLock.invoke(d, DB, "a")).readLock();
+        ExecutorService writers = Executors.newFixedThreadPool(2);
+
+        try {
+            writers.submit(() -> d.insert(DB, COLL, List.of(Doc.of("_id", "first")), null));
+            assertTrue(delivering.await(10, TimeUnit.SECONDS));
+            Future<?> second = writers.submit(() -> {
+                read.lock();
+
+                try {
+                    d.insert(DB, COLL, List.of(Doc.of("_id", "second")), null);
+                    written.countDown();
+                } finally {
+                    read.unlock();
+                }
+
+                return null;
+            });
+            second.get(5, TimeUnit.SECONDS);
+            assertEquals(2, d.find(DB, "a", Doc.of(), null, null, 0, 0).size());
+        } finally {
+            written.countDown();
+            writers.shutdownNow();
+        }
+    }
+
+    /** writes into collections that are just being created, while the database is dropped again and again */
+    @Test
+    public void writesAndDropsOfTheDatabase() throws Exception {
+        InMemoryDriver d = driver(true);
+        List<Map<String, Object>> events = watch(d, "1", null, null);
+        race(d, 1500, (drv, i, t) -> {
+            if (t == 0) {
+                drv.drop(DB, null);
+            } else {
+                drv.store(DB, "coll" + i + "_" + t, List.of(Doc.of("_id", i + "_" + t, "v", 1)), null);
+            }
+        });
+        d.insert(DB, COLL, List.of(Doc.of("_id", "sentinel", "v", 1)), null);
+        await(() -> events.stream().anyMatch(e -> e.get("documentKey") instanceof Map<?, ?> k && "sentinel".equals(k.get("_id"))),
+                "the sentinel event");
+        assertDeliveredInOrder(events);
+        java.util.Set<Object> replayed = new java.util.HashSet<>();
+
+        for (Map<String, Object> e : events) {
+            if (((String) e.get("operationType")).startsWith("drop")) {
+                replayed.clear();
+            } else if (e.get("documentKey") instanceof Map<?, ?> key) {
+                replayed.add(key.get("_id"));
+            }
+        }
+
+        java.util.Set<Object> stored = new java.util.HashSet<>();
+
+        for (String coll : d.listCollections(DB, null)) {
+            d.find(DB, coll, Doc.of(), null, null, 0, 0).forEach(doc -> stored.add(doc.get("_id")));
+        }
+
+        assertEquals(stored, replayed);
+    }
 }
