@@ -299,6 +299,7 @@ public class SingleMongoConnectDriver extends DriverBase {
 
     @Override
     public void connect(String replSet) throws MorphiumDriverException {
+        checkAuthSettings();
         //log.info("Connecting");
         int connectToIdx = 0;
         int retries = 0;

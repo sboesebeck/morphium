@@ -1,6 +1,7 @@
 package de.caluga.morphium.driver.wire;
 
 import de.caluga.morphium.MorphiumConfig.CompressionType;
+import de.caluga.morphium.driver.AuthMechanisms;
 import de.caluga.morphium.driver.*;
 import de.caluga.morphium.driver.bson.BsonEncoder;
 import de.caluga.morphium.driver.bson.UUIDRepresentation;
@@ -193,6 +194,11 @@ public abstract class DriverBase implements MorphiumDriver {
     public MorphiumDriver setSleepBetweenErrorRetries(int s) {
         sleepBetweenRetries = s;
         return this;
+    }
+
+    /** Before a socket is opened: a forced SCRAM mechanism needs credentials. */
+    protected void checkAuthSettings() {
+        AuthMechanisms.requireCredentials(getAuthMechanism(), getAuthDb(), getUser(), getPassword());
     }
 
     @Override
@@ -656,7 +662,7 @@ public abstract class DriverBase implements MorphiumDriver {
 
     @Override
     public void setAuthMechanism(String authMechanism) {
-        this.authMechanism = authMechanism;
+        this.authMechanism = AuthMechanisms.normalize(authMechanism);
     }
 
     @Override

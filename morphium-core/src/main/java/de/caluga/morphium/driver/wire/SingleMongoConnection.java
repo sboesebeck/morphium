@@ -1,6 +1,7 @@
 package de.caluga.morphium.driver.wire;
 
 import de.caluga.morphium.Utils;
+import de.caluga.morphium.driver.AuthMechanisms;
 import de.caluga.morphium.driver.*;
 import de.caluga.morphium.driver.commands.HelloCommand;
 import de.caluga.morphium.driver.commands.KillCursorsCommand;
@@ -305,6 +306,13 @@ public class SingleMongoConnection implements MongoConnection {
      * otherwise dead-host detection takes minutes.
      */
     public HelloResult getHelloResult(boolean includeClient, int timeoutMs) throws MorphiumDriverException {
+        // checked before the hello, which already carries the user name
+        String mechanism = AuthMechanisms.normalize(driver.getAuthMechanism());
+
+        if (!authenticated) {
+            AuthMechanisms.requireCredentials(mechanism, authDb, user, password);
+        }
+
         // pass this connection so the client metadata (driver name, appName) can be resolved
         HelloCommand cmd = new HelloCommand(this);
 
@@ -334,12 +342,10 @@ public class SingleMongoConnection implements MongoConnection {
             throw new MorphiumDriverNoReplyException("Hello reply from " + connectedTo + " carried no document");
         }
 
-        String mechanism = driver.getAuthMechanism();
-
         if (authenticated) {
             // Auth state is bound to the socket, not the hello - a heartbeat hello on an
             // already-authenticated pooled connection must not re-run the SASL handshake.
-        } else if ("MONGODB-X509".equalsIgnoreCase(mechanism)) {
+        } else if (AuthMechanisms.MONGODB_X509.equals(mechanism)) {
             // X.509 authentication: client certificate was already presented in the TLS
             // handshake. We now send the authenticate command with the subject DN.
             authenticateX509();
@@ -350,15 +356,27 @@ public class SingleMongoConnection implements MongoConnection {
 
             auth.setUser(user).setDb(authDb).setPassword(password);
 
-            if (hello.getSaslSupportedMechs() == null || hello.getSaslSupportedMechs().isEmpty()) {
-                // Cosmos DB does not return saslSupportedMechs in hello response —
+            var offered = hello.getSaslSupportedMechs();
+
+            if (mechanism != null) {
+                // the configured one, never another (#505). An empty list (unknown user, Cosmos DB)
+                // says nothing about what the server accepts
+                if (offered != null && !offered.isEmpty() && !offered.contains(mechanism)) {
+                    close();
+                    throw new MorphiumDriverException("Error Authenticating: the server does not offer the configured mechanism "
+                                                      + mechanism + ", it offers " + offered);
+                }
+
+                auth.setMechanism(mechanism);
+            } else if (offered == null || offered.isEmpty()) {
+                // Cosmos DB does not return saslSupportedMechs in hello response -
                 // default to SCRAM-SHA-256 which is the standard mechanism.
-                log.warn("No SASL mechanisms offered by server — defaulting to SCRAM-SHA-256");
-                auth.setMechanism("SCRAM-SHA-256");
-            } else if (hello.getSaslSupportedMechs().contains("SCRAM-SHA-256")) {
-                auth.setMechanism("SCRAM-SHA-256");
+                log.warn("No SASL mechanisms offered by server - defaulting to SCRAM-SHA-256");
+                auth.setMechanism(AuthMechanisms.SCRAM_SHA_256);
+            } else if (offered.contains(AuthMechanisms.SCRAM_SHA_256)) {
+                auth.setMechanism(AuthMechanisms.SCRAM_SHA_256);
             } else {
-                auth.setMechanism("SCRAM-SHA-1");
+                auth.setMechanism(AuthMechanisms.SCRAM_SHA_1);
             }
 
             try {

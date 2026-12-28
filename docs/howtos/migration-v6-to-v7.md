@@ -1267,6 +1267,24 @@ otherwise. Writes of `@WriteBuffer` classes keep their own rule (item 32).
 
 **Do:** remove `limit()` where the whole result was meant, and use `multiple` false for "one of them".
 
+## 45. The login mechanism is used as configured (#505)
+
+Up to 6.x only `MONGODB-X509` was looked at. Every other value of `authMechanism` ran SCRAM with the mechanism chosen from the answer of the server, so a wrong value
+worked by accident.
+
+| `authMechanism` | 7.0 |
+|---|---|
+| `null`, empty | SCRAM, chosen from the server's answer (SHA-256 if it offers it or lists nothing), as before |
+| `SCRAM-SHA-1`, `SCRAM-SHA-256` (any case) | exactly this one; an error if the server lists mechanisms without it |
+| the same without login, password or auth database | `IllegalArgumentException` (was: no login at all) |
+| `MONGODB-X509` | as before |
+| anything else | `IllegalArgumentException` before a connection is opened |
+
+`?authMechanism=` in `atlasUrl` was ignored and is read now; a mechanism set in the configuration wins.
+
+**Do:** remove the setting unless you want to force a mechanism, and check connection strings for `authMechanism`. A forced `SCRAM-SHA-256` fails for users that only
+have SHA-1 credentials.
+
 ## What does not change
 
 - Stays deprecated, without effect as before: the heartbeat frequency of `clusterSettings()` and `connectionSettings()` and `replicaSetMonitoringTimeout` (#594). The heartbeat is set with `driverSettings().setHeartbeatFrequency`.
@@ -1316,3 +1334,4 @@ otherwise. Writes of `@WriteBuffer` classes keep their own rule (item 32).
 29. Check the code around `startTransaction()`: rerun on `TransientTransactionError`, handle `UnknownTransactionCommitResult`, no `drop`
     inside a transaction (item 40).
 30. Search for `limit(` on queries that are updated or deleted, also `push`, `pull` and `inc` with a map, which ignored it (item 42).
+33. Search your settings and connection strings for `authMechanism`: a value Morphium does not implement stops the start now (item 45).

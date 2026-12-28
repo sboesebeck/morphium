@@ -20,6 +20,10 @@ Security considerations and best practices for Morphium applications in MongoDB 
   - LDAP authentication
   - Kerberos authentication
 
+The mechanism is chosen from the answer of the server (SCRAM-SHA-256 where it is offered). `cfg.authSettings().setAuthMechanism(...)`, or `authMechanism` in the
+connection string, forces `SCRAM-SHA-1` or `SCRAM-SHA-256`: exactly that one is used, never the other. A forced mechanism needs login, password and auth database.
+Any value other than these two and `MONGODB-X509` is refused before a connection is opened.
+
 **Limited Authorization:**
 - Basic role-based access control (RBAC)
 - No advanced security features like:

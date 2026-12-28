@@ -448,7 +448,9 @@ public class MorphiumConfig {
     /**
      * Authentication mechanism used when connecting to MongoDB.
      * <ul>
-     *   <li>{@code null} / {@code "SCRAM-SHA-256"} – standard username/password (default)</li>
+     *   <li>{@code null} or empty - username/password, chosen from the server's answer (default)</li>
+     *   <li>{@code "SCRAM-SHA-1"} / {@code "SCRAM-SHA-256"} - exactly this mechanism, see
+     *       {@link de.caluga.morphium.config.AuthSettings}</li>
      *   <li>{@code "MONGODB-X509"} – X.509 client-certificate authentication.
      *       Requires {@link #setUseSSL(boolean) useSSL=true} and a keystore containing
      *       the client certificate (configure via {@link #setSslContext(SSLContext)}).</li>

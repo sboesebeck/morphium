@@ -171,6 +171,14 @@ See item 14 of the [migration guide](docs/howtos/migration-v6-to-v7.md).
 
 ### Changed
 
+#### The configured login mechanism is honoured (#505)
+`authMechanism` was only looked at for `MONGODB-X509`: every other value ran SCRAM with a mechanism chosen from the answer of the server, so `SCRAM-SHA-1`, `PLAIN`
+or a typing error all "worked". Now `SCRAM-SHA-1` and `SCRAM-SHA-256` (any case) are used exactly as configured, a server that lists mechanisms without the configured
+one is an error, and a configured SCRAM mechanism without login, password or auth database is refused instead of skipping the login. Any other value
+(`PLAIN`, `GSSAPI`, `MONGODB-AWS`, `MONGODB-OIDC`, ...) is refused with an `IllegalArgumentException` before a connection is opened, also by the InMemoryDriver.
+`null` or an empty string keep the choice from the server's answer. `?authMechanism=` of an `atlasUrl` is read now (a configured mechanism wins). See item 45 of the
+migration guide.
+
 #### A BSON timestamp is read as `MongoTimestamp` (#576, breaking)
 - **Breaking:** the drivers and PoppyDB decode a BSON timestamp (type 0x11) as `MongoTimestamp`, no longer as `Long`. Raw documents, `Object` fields and untyped maps and lists hand it out as such, so `(Long) doc.get("x")` throws a `ClassCastException`. Typed targets keep their type: `long`/`Long` (and the getters of `ChangeStreamEvent`, `HelloResult` and `ReplicaSetStatus`) hold the raw 64 bit value, `Date` and `java.sql.Timestamp` fields get the seconds of the timestamp. `Instant` and `LocalDateTime` fields read one now, too. See the migration guide, item 34.
 - PoppyDB stores a timestamp that arrives over the wire as a timestamp: it sorts after the dates, matches no number and matches `$type: "timestamp"`, as on mongod. Values an older version stored or dumped as `Long` stay `Long`.

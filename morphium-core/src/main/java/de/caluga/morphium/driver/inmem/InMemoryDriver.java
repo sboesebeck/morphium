@@ -17681,7 +17681,8 @@ public class InMemoryDriver implements MorphiumDriver, MongoConnection {
 
     @Override
     public void setAuthMechanism(String mechanism) {
-        // no-op for in-memory driver
+        // there is no login to choose it for, but a wrong value fails here as with the other drivers (#505)
+        de.caluga.morphium.driver.AuthMechanisms.normalize(mechanism);
     }
 
     @Override

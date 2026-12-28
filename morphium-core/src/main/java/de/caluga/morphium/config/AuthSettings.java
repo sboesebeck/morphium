@@ -8,10 +8,13 @@ public class AuthSettings extends Settings {
     private String mongoPassword = null;
 
     /**
-     * Authentication mechanism.
-     * {@code null} / {@code "SCRAM-SHA-256"} – standard username/password auth (default).
-     * {@code "MONGODB-X509"} – X.509 client-certificate auth (no username/password needed;
+     * Authentication mechanism, case does not matter.
+     * {@code null} or empty - username/password auth, the mechanism is chosen from the answer of the server (default).
+     * {@code "SCRAM-SHA-1"} / {@code "SCRAM-SHA-256"} - exactly this mechanism; login, password and auth database
+     *  are required, and a server that does not offer it is an error.
+     * {@code "MONGODB-X509"} - X.509 client-certificate auth (no username/password needed;
      *  requires {@code useSSL=true} and a keystore containing the client certificate).
+     * Any other value is refused when Morphium connects.
      */
     private String authMechanism = null;
 

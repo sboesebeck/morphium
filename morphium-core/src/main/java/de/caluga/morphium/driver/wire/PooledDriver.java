@@ -199,6 +199,8 @@ public class PooledDriver extends DriverBase {
 
     @Override
     public void connect(String replSet) throws MorphiumDriverException {
+        checkAuthSettings();
+
         // creating min connections for each host
         for (String host : getHostSeed()) {
             String normalizedHost = normalizeHostKey(host);

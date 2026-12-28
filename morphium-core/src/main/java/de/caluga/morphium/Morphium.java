@@ -16,6 +16,7 @@ import de.caluga.morphium.cache.MorphiumCacheImpl;
 import de.caluga.morphium.changestream.ChangeStreamEvent;
 import de.caluga.morphium.changestream.ChangeStreamListener;
 import de.caluga.morphium.config.CollectionCheckSettings.IndexCheck;
+import de.caluga.morphium.driver.AuthMechanisms;
 import de.caluga.morphium.driver.*;
 import de.caluga.morphium.driver.commands.*;
 import de.caluga.morphium.driver.commands.ExplainCommand.ExplainVerbosity;
@@ -621,9 +622,17 @@ public class Morphium extends MorphiumBase implements AutoCloseable {
             throw MorphiumException.unchecked(e);
         }
 
-        // Propagate auth mechanism (e.g. MONGODB-X509) to the driver before connecting
-        if (getConfig().getAuthMechanism() != null) {
-            morphiumDriver.setAuthMechanism(getConfig().getAuthMechanism());
+        // Propagate the auth mechanism to the driver before connecting: a value that is not
+        // implemented, or a SCRAM mechanism without credentials, fails here, before anything is sent
+        String authMechanism = AuthMechanisms.normalize(getConfig().getAuthMechanism());
+
+        if (authMechanism != null) {
+            var auth = getConfig().authSettings();
+            boolean encrypted = Boolean.TRUE.equals(getConfig().encryptionSettings().getCredentialsEncrypted());
+            // with encrypted credentials the auth database defaults to admin
+            AuthMechanisms.requireCredentials(authMechanism, encrypted ? "admin" : auth.getMongoAuthDb(), auth.getMongoLogin(),
+                                              auth.getMongoPassword());
+            morphiumDriver.setAuthMechanism(authMechanism);
         }
 
         if (getConfig().authSettings().getMongoLogin() != null && getConfig().authSettings().getMongoPassword() != null) {
@@ -828,9 +837,9 @@ public class Morphium extends MorphiumBase implements AutoCloseable {
      * <p>The SRV record {@code _mongodb._tcp.<hostname>} provides the host:port seed list and the
      * companion TXT record at the bare {@code <hostname>} provides default {@code authSource} /
      * {@code replicaSet} options (applied only when not already configured). TLS is enabled
-     * automatically because Atlas always requires it. {@code authMechanism} and any query
-     * parameters in the URL itself are not parsed here and must be configured separately via
-     * {@link MorphiumConfig#setAuthMechanism} / {@link de.caluga.morphium.config.AuthSettings#setMongoAuthDb}.
+     * automatically because Atlas always requires it. Of the query parameters of the URL only
+     * {@code authMechanism} is read (a configured mechanism wins); everything else must be configured
+     * separately, e.g. via {@link de.caluga.morphium.config.AuthSettings#setMongoAuthDb}.
      *
      * <p>If the atlasUrl is absent, the seed list is already populated, or the
      * URL does not start with {@code mongodb+srv://}, the method returns immediately
@@ -877,6 +886,9 @@ public class Morphium extends MorphiumBase implements AutoCloseable {
         if (hostname == null || hostname.isBlank()) {
             throw new RuntimeException("Could not extract hostname from atlasUrl '" + shownUrl + "'");
         }
+
+        int query = atlasUrl.indexOf('?');
+        applyUriAuthMechanism(getConfig(), parseUriOptions(query < 0 ? null : atlasUrl.substring(query + 1)));
 
         // Atlas always requires TLS
         if (!getConfig().connectionSettings().isUseSSL()) {
@@ -1024,8 +1036,20 @@ public class Morphium extends MorphiumBase implements AutoCloseable {
             cfg.connectionSettings().setUseSSL(true);
         }
 
+        applyUriAuthMechanism(cfg, opts);
+
         // authSource / replicaSet share the seedlist-defaults application (defaults only).
         applyAtlasTxtDefaults(cfg, opts);
+    }
+
+    /** {@code authMechanism} of a connection string; a configured mechanism wins (#505). */
+    private static void applyUriAuthMechanism(MorphiumConfig cfg, Map<String, String> opts) {
+        String fromUri = opts.get("authmechanism");
+        String configured = cfg.authSettings().getAuthMechanism();
+
+        if (fromUri != null && (configured == null || configured.isBlank())) {
+            cfg.authSettings().setAuthMechanism(fromUri);
+        }
     }
 
     /** Parses a {@code k=v&k2=v2} URI query into lowercase-keyed, percent-decoded options. */

@@ -140,7 +140,7 @@ cfg.authSettings()
 |--------|---------|-------------|
 | `setMongoLogin(String)` | null | MongoDB username |
 | `setMongoPassword(String)` | null | MongoDB password |
-| `setAuthMechanism(String)` | null | Auth mechanism: `"MONGODB-X509"` for certificate-based auth (requires SSL) |
+| `setAuthMechanism(String)` | null | `null` or empty: SCRAM, chosen from the server's answer. `"SCRAM-SHA-1"` / `"SCRAM-SHA-256"`: exactly this one (needs login, password, auth database). `"MONGODB-X509"`: certificate-based auth (requires SSL). Anything else is refused (#505) |
 
 ### Example — password authentication
 ```java
