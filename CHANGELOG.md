@@ -418,6 +418,11 @@ The mapper wrote every `BigDecimal` as a `double`, so precision was gone at writ
 
 ### Fixed
 
+#### InMemoryDriver and PoppyDB: `findOneAndDelete` is atomic (#608)
+
+Parallel `findOneAndDelete` calls (also `findAndModify` with `remove: true`) could return the same document to several clients:
+the document was searched and deleted in two steps. Both now happen under one lock, as on MongoDB.
+
 #### Change stream events are numbered and delivered in the order of the writes (#607)
 With parallel writes to one document the events could get their sequence in another order than the writes were applied, because the sequence was taken after the collection lock had been released. A PoppyDB secondary then kept an older state of the document for good, without a log line, and a change stream consumer saw the wrong last state. This concerned every kind of write, and drops, renames and index changes as well. The sequence and the history entry are now assigned under the write lock of the collection. In server mode the events are delivered in that order by one thread at a time, after the locks of the write have been released; a write still returns only when its events are delivered. Also: a watch gets no event from before its registration or its resume token, no write runs beside `dropDatabase`, also not one into a collection that is just being created, and in server mode a subscriber whose callback throws has its stream ended with `ChangeStreamHistoryLost` instead of getting the following events. Tests: `InMemChangeStreamOrderTest`, `ReplicationWriteOrderTest`.
 

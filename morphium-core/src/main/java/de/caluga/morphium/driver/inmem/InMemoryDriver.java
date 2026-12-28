@@ -6389,20 +6389,15 @@ public class InMemoryDriver implements MorphiumDriver, MongoConnection {
         try (JsCommandScope __jsScope = JsCommandScope.open(cmd.getMaxTimeMS() == null ? 0 : cmd.getMaxTimeMS(), serverSideJavascriptEnabled, javascriptTimeoutMs, serverSideJavascriptMaxEmitBytes)) {
         if (cmd.isRemove()) {
             // MOR-196: the query is matched under the collation of the command
-            var list = find(cmd.getDb(), cmd.getColl(), cmd.getQuery(), cmd.getSort(), null, cmd.getCollation(), 0, 1);
+            var deleted = findAndOneAndDelete(cmd.getDb(), cmd.getColl(), cmd.getQuery(), cmd.getSort(), cmd.getCollation());
 
-            if (list.isEmpty()) {
-                // mongod answers {value: null, ok: 1} when a remove findAndModify matches nothing;
-                // previously this called list.get(0) and threw IndexOutOfBoundsException (#398).
+            if (deleted == null) {
+                // mongod answers {value: null, ok: 1} when a remove findAndModify matches nothing (#398)
                 addResult(ret, prepareResult(Doc.of("value", null)));
                 return ret;
             }
 
-            // pinned to the _id of the document found, without the collation: under it this _id could match another document as well
-            var res = delete (cmd.getDb(), cmd.getColl(), Doc.of("_id", list.get(0).get("_id")), null, false, null,
-                              null);
-            Map<String, Object> valueDoc = Doc.of("value", list.get(0), "lastErrorObject", Doc.of("n", 1));
-            addResult(ret, prepareResult(valueDoc));
+            addResult(ret, prepareResult(Doc.of("value", deleted, "lastErrorObject", Doc.of("n", 1))));
         } else {
             var res = findAndModifyUpdate(cmd.getDb(), cmd.getColl(), cmd.getQuery(), cmd.getUpdate(), cmd.getSort(),
                                           cmd.getCollation(), cmd.isUpsert(), cmd.isNewFlag(), cmd.getArrayFilters());
@@ -15654,14 +15649,25 @@ public class InMemoryDriver implements MorphiumDriver, MongoConnection {
 
     public Map<String, Object> findAndOneAndDelete(String db, String col, Map<String, Object> query,
             Map<String, Object> sort, Map<String, Object> collation) throws MorphiumDriverException {
-        // MOR-196: the query is matched under the collation; the delete is pinned to the _id of the document found and
-        // matched binary, under the collation that _id could match another document as well
-        List<Map<String, Object>> r = find(db, col, query, sort, null, collation, 0, 1);
-        if (r.size() == 0) {
-            return null;
+        // find and delete under one write lock: every document is handed to one caller only (#608)
+        java.util.concurrent.locks.ReadWriteLock lock = getCollectionLock(db, col);
+        lock.writeLock().lock();
+
+        try (JsCommandScope __jsScope = JsCommandScope.open(0, serverSideJavascriptEnabled, javascriptTimeoutMs, serverSideJavascriptMaxEmitBytes)) {
+            // MOR-196: the query is matched under the collation; the delete is pinned to the _id of the document found and
+            // matched binary, under the collation that _id could match another document as well
+            List<Map<String, Object>> r = find(db, col, query, sort, null, collation, 0, 1, true);
+
+            if (r.isEmpty()) {
+                return null;
+            }
+
+            Map<String, Object> found = deepClone(r.get(0));
+            delete (db, col, Doc.of("_id", found.get("_id")), null, false, null, null);
+            return found;
+        } finally {
+            lock.writeLock().unlock();
         }
-        delete (db, col, Doc.of("_id", r.get(0).get("_id")), null, false, null, null);
-        return r.get(0);
     }
 
     public Map<String, Object> findAndOneAndUpdate(String db, String col, Map<String, Object> query,
