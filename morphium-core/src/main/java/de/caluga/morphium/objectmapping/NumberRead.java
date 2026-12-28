@@ -1,5 +1,6 @@
 package de.caluga.morphium.objectmapping;
 
+import de.caluga.morphium.driver.bson.MongoTimestamp;
 import org.bson.types.Decimal128;
 
 import java.math.BigDecimal;
@@ -16,6 +17,11 @@ import java.util.concurrent.atomic.AtomicLong;
 public final class NumberRead {
 
     private NumberRead() {
+    }
+
+    /** A stored value as a number: a BSON timestamp stands for its raw 64 bit value, as the decoder returned it before 7.0. */
+    static Number number(Object stored) {
+        return stored instanceof MongoTimestamp ts ? Long.valueOf(ts.getValue()) : (Number) stored;
     }
 
     /** @return the number as an int; {@link IllegalArgumentException} if it is no int */

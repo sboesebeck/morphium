@@ -559,9 +559,7 @@ decoder, the same on a wire driver, and not repaired by the InMemoryDriver:
 - a `Pattern` keeps the flags that have a MongoDB option (`i`, `m`, `s`, `u`, `x`); a
   `Pattern` with another flag is refused.
 
-One difference remains on purpose: a `MongoTimestamp` stays a `MongoTimestamp` in the
-InMemoryDriver, because MongoDB stores, orders and types it as a timestamp. The decoder of
-the wire driver returns a `Long` for it when it reads the document back.
+A `MongoTimestamp` stays a `MongoTimestamp`, as it does when a wire driver reads it back.
 
 **Not covered by this change**: the order of the keys of a sub-document in a comparison
 (MOR-142), a `Decimal128` compared with a double (MOR-143) and a String filter on an

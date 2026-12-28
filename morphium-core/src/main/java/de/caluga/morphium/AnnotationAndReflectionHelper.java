@@ -1,10 +1,12 @@
 package de.caluga.morphium;
 
+import de.caluga.morphium.driver.bson.MongoTimestamp;
 import de.caluga.morphium.annotations.*;
 import de.caluga.morphium.annotations.caching.AsyncWrites;
 import de.caluga.morphium.annotations.caching.WriteBuffer;
 import de.caluga.morphium.annotations.lifecycle.Lifecycle;
 import de.caluga.morphium.driver.MorphiumId;
+import org.bson.types.ObjectId;
 import io.github.classgraph.*;
 import org.slf4j.Logger;
 
@@ -772,7 +774,25 @@ public class AnnotationAndReflectionHelper {
     @SuppressWarnings("CatchMayIgnoreException")
     public static Object convertType(Object value, String fieldName, Class<?> fieldType) {
         //Doing some type conversions... lots of :-(
-        if (value instanceof Number) {
+        if (value instanceof MongoTimestamp ts) {
+            if (fieldType.isInstance(ts)) {
+                return ts;
+            } else if (fieldType.equals(Date.class)) {
+                return new Date(ts.getEpochMillis());
+            } else if (fieldType.equals(java.sql.Timestamp.class)) {
+                return new java.sql.Timestamp(ts.getEpochMillis());
+            } else if (fieldType.equals(Number.class)) {
+                return ts.getValue();
+            }
+
+            // every other target takes the raw 64 bit value, as it did when the decoder returned a Long
+            return convertType(ts.getValue(), fieldName, fieldType);
+        } else if (value instanceof MorphiumId id && fieldType.equals(ObjectId.class)) {
+            // #581: the driver hands out a MorphiumId for a BSON ObjectId
+            return new ObjectId(id.getBytes());
+        } else if (value instanceof ObjectId id && fieldType.equals(MorphiumId.class)) {
+            return new MorphiumId(id.toByteArray());
+        } else if (value instanceof Number) {
             Number n = (Number) value;
 
             if (fieldType.equals(Integer.class) || fieldType.equals(int.class)) {

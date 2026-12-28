@@ -1,14 +1,18 @@
 package de.caluga.morphium.driver.wire;
 
+import de.caluga.morphium.driver.bson.MongoTimestamp;
 import de.caluga.morphium.AnnotationAndReflectionHelper;
 import de.caluga.morphium.driver.Doc;
 import de.caluga.morphium.driver.MorphiumId;
 
 import java.lang.reflect.Field;
 import java.lang.reflect.Modifier;
+import java.util.ArrayList;
 import java.util.Date;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import org.slf4j.LoggerFactory;
 
 public class HelloResult {
@@ -30,6 +34,8 @@ public class HelloResult {
     private String msg;
     //Replicaset only
     private List<String> hosts;
+    //data-bearing members with priority 0: the server lists them here, not in hosts
+    private List<String> passives;
     private String me;
     private String primary;
     private String setName;
@@ -67,6 +73,10 @@ public class HelloResult {
                     // Cosmos DB returns localTime as Long (epoch millis) instead of Date
                     if (value instanceof Long && f.getType().equals(Date.class)) {
                         value = new Date((Long) value);
+                    }
+                    // a BSON timestamp (operationTime) is held as its raw 64 bit value
+                    if (value instanceof MongoTimestamp ts && f.getType().equals(Long.class)) {
+                        value = ts.getValue();
                     }
                     // Cosmos DB may return saslSupportedMechs as a single String instead of List
                     if (value instanceof String && f.getType().equals(List.class)) {
@@ -263,6 +273,34 @@ public class HelloResult {
         return this;
     }
 
+    public List<String> getPassives() {
+        return passives;
+    }
+
+    public HelloResult setPassives(List<String> passives) {
+        this.passives = passives;
+        return this;
+    }
+
+    /**
+     * The data-bearing members the server lists: {@code hosts} plus {@code passives} (priority 0),
+     * without duplicates, empty (never null) if it lists none. Arbiters, hidden members and delayed
+     * members are not part of either list.
+     */
+    public List<String> dataBearingMembers() {
+        Set<String> ret = new LinkedHashSet<>();
+
+        if (hosts != null) {
+            ret.addAll(hosts);
+        }
+
+        if (passives != null) {
+            ret.addAll(passives);
+        }
+
+        return new ArrayList<>(ret);
+    }
+
     public String getMe() {
         return me;
     }
@@ -420,6 +458,7 @@ public class HelloResult {
             ", saslSupportedMechs=" + saslSupportedMechs +
             ", msg='" + msg + '\'' +
             ", hosts=" + hosts +
+            ", passives=" + passives +
             ", me='" + me + '\'' +
             ", primary='" + primary + '\'' +
             ", setName='" + setName + '\'' +

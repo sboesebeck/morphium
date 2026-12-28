@@ -141,8 +141,6 @@ import de.caluga.morphium.driver.wire.AtomicDecimal;
 import de.caluga.morphium.driver.wire.HelloResult;
 import de.caluga.morphium.driver.wire.MongoConnection;
 import de.caluga.morphium.driver.wireprotocol.OpMsg;
-import de.caluga.morphium.objectmapping.MorphiumObjectMapper;
-import de.caluga.morphium.objectmapping.MorphiumTypeMapper;
 import de.caluga.morphium.ObjectMapperImpl;
 import io.github.classgraph.ClassGraph;
 import io.github.classgraph.ClassInfo;
@@ -1357,7 +1355,7 @@ public class InMemoryDriver implements MorphiumDriver, MongoConnection {
     /**
      * Converts a parsed dump-JSON value back into the driver's storage types. The
      * {@code {class_name, value}} marker maps written by {@link #writeDumpJson(Object, Writer)}
-     * (and by the ObjectId type mapper of the {@code dump(Morphium, ...)} path) become
+     * (and by the ObjectId type mapper that {@code dump(Morphium, ...)} of older versions used) become
      * Date/UUID/byte[]/MorphiumId again. Ids are read tolerantly: BOTH marker forms are
      * accepted - {@code org.bson.types.ObjectId} (the form every existing dump contains) and
      * {@code de.caluga.morphium.driver.MorphiumId} - and both restore as {@link MorphiumId},
@@ -1469,27 +1467,9 @@ public class InMemoryDriver implements MorphiumDriver, MongoConnection {
     }
 
     public void dump(Morphium m, String db, OutputStream out) throws IOException {
-        MorphiumObjectMapper mapper = m.getMapper();
-        MorphiumTypeMapper<ObjectId> typeMapper = getObjectIdTypeMapper();
-        mapper.registerCustomMapperFor(ObjectId.class, typeMapper);
-        GZIPOutputStream gzip = new GZIPOutputStream(out);
-        InMemDumpContainer d = new InMemDumpContainer();
-        d.setCreated(System.currentTimeMillis());
-        // Per-collection snapshot under the read locks: the serializer walks every list, which is
-        // no longer safe over the live ArrayList storage (was CopyOnWriteArrayList).
-        d.setData(snapshotDatabase(db));
-        d.setDb(db);
-        // Secondary-index definitions (#340) - null (key absent) when the db has none, so a dump
-        // without indexes keeps exactly the legacy shape.
-        d.setIndexes(snapshotIndexes(db));
-        Map<String, Object> ser = mapper.serialize(d);
-        OutputStreamWriter wr = new OutputStreamWriter(gzip, StandardCharsets.UTF_8);
-        writeDumpMeasured(db, ser, wr);
-        wr.flush();
-        gzip.finish();
-        gzip.flush();
-        out.flush();
-        gzip.close();
+        // #581: the same container as dumpToFile(db, file), written without the mapper of m. The store holds plain documents, and a mapper that the
+        // application registered (for ObjectId, say) must neither change what is in the dump nor be replaced by the dump.
+        writeDump(db, snapshotDatabase(db), out);
     }
 
     /**
@@ -1512,35 +1492,37 @@ public class InMemoryDriver implements MorphiumDriver, MongoConnection {
             return;
         }
 
-        writeDumpAtomically(f, out -> {
-            try (GZIPOutputStream gzip = new GZIPOutputStream(out);
-                OutputStreamWriter wr = new OutputStreamWriter(gzip, StandardCharsets.UTF_8)) {
+        writeDumpAtomically(f, out -> writeDump(db, snapshot, out));
+    }
 
-                // The container is written by hand, in the exact shape the entity mapper produced
-                // (_id = created, db, data, indexes), but WITHOUT the mapper: the store holds
-                // plain documents of wire types, and the mapper rejected any value it had no
-                // mapping for ("Cannot write object to db that is neither entity, embedded nor
-                // serializable" for a timestamp or MinKey) - no dump at all for that database,
-                // every interval, until the document was gone. writeDumpJson knows every wire
-                // type and has a fallback for the rest; the restore (restoreDumpValue) is its
-                // counterpart and never used the mapper either.
-                Map<String, Object> ser = new LinkedHashMap<>();
-                ser.put("_id", System.currentTimeMillis());
-                ser.put("db", db);
-                ser.put("data", snapshot);
-                // Secondary-index definitions (#340) - absent when the db has none, so a dump
-                // without indexes keeps exactly the legacy shape.
-                Map<String, List<Map<String, Object>>> indexes = snapshotIndexes(db);
+    private void writeDump(String db, Map<String, List<Map<String, Object>>> snapshot, OutputStream out) throws IOException {
+        try (GZIPOutputStream gzip = new GZIPOutputStream(out);
+            OutputStreamWriter wr = new OutputStreamWriter(gzip, StandardCharsets.UTF_8)) {
 
-                if (indexes != null) {
-                    ser.put("indexes", indexes);
-                }
+            // The container is written by hand, in the exact shape the entity mapper produced
+            // (_id = created, db, data, indexes), but WITHOUT the mapper: the store holds
+            // plain documents of wire types, and the mapper rejected any value it had no
+            // mapping for ("Cannot write object to db that is neither entity, embedded nor
+            // serializable" for a timestamp or MinKey) - no dump at all for that database,
+            // every interval, until the document was gone. writeDumpJson knows every wire
+            // type and has a fallback for the rest; the restore (restoreDumpValue) is its
+            // counterpart and never used the mapper either.
+            Map<String, Object> ser = new LinkedHashMap<>();
+            ser.put("_id", System.currentTimeMillis());
+            ser.put("db", db);
+            ser.put("data", snapshot);
+            // Secondary-index definitions (#340) - absent when the db has none, so a dump
+            // without indexes keeps exactly the legacy shape.
+            Map<String, List<Map<String, Object>>> indexes = snapshotIndexes(db);
 
-                writeDumpMeasured(db, ser, wr);
-                wr.flush();
-                gzip.finish();
+            if (indexes != null) {
+                ser.put("indexes", indexes);
             }
-        });
+
+            writeDumpMeasured(db, ser, wr);
+            wr.flush();
+            gzip.finish();
+        }
     }
 
     /** The actual serialization of one dump, written into the stream handed to it by
@@ -1958,23 +1940,6 @@ public class InMemoryDriver implements MorphiumDriver, MongoConnection {
      */
     public int restoreAllFromDirectory(File dir) throws IOException, ParseException {
         return restoreAllFromDirectoryResult(dir).getRestored();
-    }
-
-    private MorphiumTypeMapper<ObjectId> getObjectIdTypeMapper() {
-        return new MorphiumTypeMapper<ObjectId>() {
-            @Override
-            public Object marshall(ObjectId o) {
-                Map<String, String> m = new ConcurrentHashMap<>();
-                m.put("value", o.toHexString());
-                m.put("class_name", o.getClass().getName());
-                return m;
-            }
-
-            @Override
-            public ObjectId unmarshall(Object d) {
-                return new ObjectId(((Map <?, ? >) d).get("value").toString());
-            }
-        };
     }
 
     /**

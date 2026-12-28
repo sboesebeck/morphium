@@ -153,6 +153,8 @@ public class ReadCommandStepDownStubServerTest {
     static class Topology {
         volatile String primary;
         volatile List<String> members = List.of();
+        /** members with priority 0: mongod lists them here and not in hosts; left out of hello when empty */
+        volatile List<String> passives = List.of();
     }
 
     /**
@@ -161,6 +163,7 @@ public class ReadCommandStepDownStubServerTest {
      */
     static class StubNode implements AutoCloseable {
         final AtomicInteger reads = new AtomicInteger();
+        final AtomicInteger hellos = new AtomicInteger();
 
         private final Topology topology;
         private final ServerSocket serverSocket;
@@ -264,6 +267,7 @@ public class ReadCommandStepDownStubServerTest {
                                     "firstBatch", List.of(Doc.of("name", "uncached_object", "type", "collection"))));
                         }
                     } else if (doc.containsKey("hello") || doc.containsKey("isMaster") || doc.containsKey("ismaster")) {
+                        hellos.incrementAndGet();
                         boolean primary = isPrimary();
                         answer = Doc.of("ok", (Object) 1.0, "helloOk", true)
                                 .add("isWritablePrimary", primary)
@@ -275,6 +279,12 @@ public class ReadCommandStepDownStubServerTest {
                                 .add("maxMessageSizeBytes", 48000000)
                                 .add("maxWriteBatchSize", 100000)
                                 .add("localTime", new Date());
+                        if (!topology.passives.isEmpty()) {
+                            answer.put("passives", topology.passives);
+                            if (topology.passives.contains(address())) {
+                                answer.put("passive", true);
+                            }
+                        }
                         String advertised = advertiseSelfAsPrimary ? address() : topology.primary;
                         if (advertised != null) {
                             answer.put("primary", advertised);

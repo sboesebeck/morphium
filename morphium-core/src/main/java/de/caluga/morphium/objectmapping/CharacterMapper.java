@@ -1,6 +1,8 @@
 
 package de.caluga.morphium.objectmapping;
 
+import de.caluga.morphium.driver.bson.MongoTimestamp;
+
 public class CharacterMapper implements MorphiumTypeMapper<Character> {
 
     @Override
@@ -20,6 +22,10 @@ public class CharacterMapper implements MorphiumTypeMapper<Character> {
      * @throws IllegalArgumentException if the value is none of these
      */
     public static Character read(Object d) {
+        if (d instanceof MongoTimestamp ts) {
+            d = ts.getValue();
+        }
+
         if (d instanceof Number number) {
             double value = number.doubleValue();
 

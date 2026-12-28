@@ -41,6 +41,7 @@ Come from 6.2 or older? Do [6.2 to 6.3](migration-v6_2-to-v6_3.md) first.
 | 30 | A query with `overrideDB` reads and writes that database in every operation | your code calls `query.overrideDB(...)` | check every caller: deletes and updates that went to the configured database go to the other one now |
 | 31 | The encryption settings are read from properties, JSON and a resolver; class names are resolved | your configuration has entries such as `credentials_encrypted`, `credentials_encryption_key` or `encryption_key_provider_class`, which were ignored so far, or you set `messaging_class` | check these entries: they take effect now, and a wrong class name stops the start |
 | 32 | A buffered write by query with a limit above 1 and `multiple` is refused; the query is read at the call | a `@WriteBuffer` class with `limit()` on a writing query, or a query changed after the call | build a new query per write, drop the limit |
+| 33 | The drivers treat members with priority 0 as members of the set: secondary reads can reach them, and `WAIT_FOR_ALL_SLAVES` counts them | your replica set has a data-bearing member with priority 0 that should serve no reads | hide that member |
 
 ## 1. A rejected write raises
 
@@ -257,7 +258,7 @@ replicate `admin.system.roles`: create custom roles only after the whole replica
      SerializedBlobs.in(morphium, Owner.class).allow(Price.class).apply(); // number of changed documents
      ```
 
-     `allow(...)` names the classes that may be created from a blob in this run, with their superclasses and the types of their fields. Enums and the usual JDK types (strings, numbers, dates, collections) need no entry.
+     `allow(...)` names the classes that may be created from a blob in this run, with their superclasses and the types of their fields. Enums and the usual JDK types (strings, numbers, dates, collections) need no entry, and neither does an `ObjectId` (item 35).
      Every blob is converted before the first write: if one fails, the exception names the document and nothing is written. The documents of the collection are held in memory. A second run finds nothing to do.
   3. Remove `Serializable` if nothing else needs it.
 
@@ -1060,6 +1061,49 @@ collation, array filters and sort are those of the call. `preRemove` is fired at
 The sort of a single `inc` is sent now. MongoDB knows `sort` in an update since 8.0; an older server refuses the statement, as it does for the direct writer, and the
 entry ends in `onOperationError` and `getUnresolvedWrites()`.
 
+## 33. Members with priority 0 are used (#598)
+
+A mongod lists a data-bearing member with priority 0 in `hello.passives`, not in `hello.hosts`. Up to 6.x the drivers read `hosts` only and dropped such a member,
+also out of the seed list. In 7 it is an ordinary secondary: reads with `secondary`, `secondaryPreferred` and `nearest` can reach it, as with the official drivers,
+and `WAIT_FOR_ALL_SLAVES` counts it. It is never the primary. A set of one primary and one such member counts as two members.
+
+**Do:** if a member should serve no reads (a backup or reporting node), hide it (`hidden: true`); the server does not list hidden or delayed members.
+
+## 34. A BSON timestamp is read as `MongoTimestamp` (#576)
+
+Up to 6.x the drivers returned the 64 bit value of a BSON timestamp (type 0x11) as a `Long`, which could not be told from an int64, and PoppyDB stored that `Long`.
+In 7 a timestamp is read as `de.caluga.morphium.driver.bson.MongoTimestamp`: in raw documents (commands, aggregations, change stream documents), in `Object` fields
+and in untyped maps and lists. `(Long) doc.get("x")` throws a `ClassCastException` there.
+
+**Do:** use `((MongoTimestamp) v).getValue()` for the 64 bit value, or `getTime() & 0xFFFFFFFFL` for the seconds (`getTime()` is a signed int).
+
+- Typed `long`/`Long` fields, `long[]`, `List<Long>` and `Map<String, Long>` still hold the raw 64 bit value, and so do the getters of `ChangeStreamEvent`
+  (`getClusterTime()`), `HelloResult` (`getOperationTime()`) and `ReplicaSetStatus`. Storing such a field writes an int64, as before.
+- `Date` and `java.sql.Timestamp` targets get the seconds of the timestamp (up to 6.x they got a meaningless date); `Instant` and `LocalDateTime` can read it now.
+- A custom `MorphiumTypeMapper` of your own gets the `MongoTimestamp` where it got a `Long`.
+
+**PoppyDB:** a timestamp that arrives over the wire is stored as a timestamp. It sorts after the dates, matches no number and matches `$type: "timestamp"`, as on
+mongod. Values that an older version stored or dumped as `Long` stay `Long`. In a rolling upgrade a secondary that still runs the old version stores a `Long`; it can
+need a full resync after it has been upgraded.
+
+## 35. `org.bson.types.ObjectId` fields (#581)
+
+Fields, `@Id`, list and set elements, map values and array elements of the type `ObjectId` are stored as a BSON ObjectId. A `MorphiumTypeMapper` of your own for
+`ObjectId` keeps winning, there is nothing to change.
+
+6.x stored such a value as a Java serialization blob (`{_b64data: ...}`). 7 reads that blob, also while Java serialization is switched off, and writes the value as
+an ObjectId at the next store of the document. Until then a query by the `ObjectId` does not match it.
+
+**Do:**
+- Convert the blobs with `SerializedBlobs.in(morphium, Owner.class).apply()` (item 14), if you query these fields. It handles fields, list elements, map values
+  and embedded documents and needs no `allow(...)` for an `ObjectId`. `SerializedBlobs` refuses a collection with a blob as `_id` and writes nothing.
+- A blob as `_id` is not replaced by `store()`: the `_id` is part of the filter, so a second document with the native `_id` is written. Copy such documents and
+  delete the old ones (raw commands), and update what refers to the old `_id`.
+
+A hex String is not converted: a document that holds a String where the entity declares an `ObjectId` cannot be read, and `f("field").eq(hex)` does not match an
+ObjectId on a server. Pass `new ObjectId(hex)`. One exception: in an update, a hex String given for an `ObjectId` or `MorphiumId` `_id` in `$set` or `$setOnInsert`
+is turned into the id.
+
 ## What does not change
 
 - The storage format, apart from what the update paths write for `java.time` and `BigDecimal` (items 5, 9): enums by **name** (ordinal only as opt-in: `@Enumerated(ORDINAL)` or `enum-type`), `_id`, `class_name`, the names of the stored fields.
@@ -1099,3 +1143,4 @@ entry ends in `onOperationError` and `getUnresolvedWrites()`.
 20. Check entity collection names with `$` (nested `useFQN`), messaging topics with `$`, names over 255 bytes and user/role commands with an invalid `$db` (item 29); on PoppyDB check the startup WARNs for invalid namespaces restored from dumps.
 21. Search for `overrideDB(`: reads, deletes and updates of such a query go to that database now (item 30).
 22. Search for queries with `limit()` that write to `@WriteBuffer` classes, and for queries changed after a buffered write (item 32).
+23. Search for casts to `Long` or `Number` on values of raw documents, `Object` fields and maps that hold a BSON timestamp (item 34).

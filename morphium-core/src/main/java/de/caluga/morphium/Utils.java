@@ -84,6 +84,10 @@ public class Utils {
         } else if ((o instanceof String) || (o instanceof MorphiumId) || (o instanceof ObjectId) || (o instanceof Enum)) {
             writeEscapedJsonString(o.toString(), out);
             return;
+        } else if (o instanceof MongoTimestamp ts) {
+            // MongoDB extended JSON, both halves unsigned
+            out.write("{\"$timestamp\":{\"t\":" + (ts.getValue() >>> 32) + ",\"i\":" + (ts.getValue() & 0xFFFFFFFFL) + "}}");
+            return;
         } else if (!(o instanceof Map)) {
             out.write(o.toString());
             return;

@@ -1,5 +1,6 @@
 package de.caluga.morphium;
 
+import de.caluga.morphium.driver.bson.MongoTimestamp;
 import org.json.simple.parser.JSONParser;
 import de.caluga.morphium.aggregation.Expr;
 import de.caluga.morphium.annotations.*;
@@ -132,6 +133,9 @@ public class ObjectMapperImpl implements MorphiumObjectMapper {
         mongoTypes.add(Byte.class);
         mongoTypes.add(Pattern.class);
         mongoTypes.add(UUID.class);
+        mongoTypes.add(MongoTimestamp.class);
+        // #581: BSON has a type of its own for it; a mapper of the application still wins, see isWireType()
+        mongoTypes.add(ObjectId.class);
         customMappers.put(Character.class, new CharacterMapper());
         customMappers.put(Short.class, new ShortMapper());
         customMappers.put(AtomicBoolean.class, new AtomicBooleanMapper());
@@ -266,6 +270,32 @@ public class ObjectMapperImpl implements MorphiumObjectMapper {
             // not a serialization stream at all: the caller refuses or reads it as it always did
             return false;
         }
+    }
+
+    /**
+     * Whether a value of this class goes to the driver as it is. An {@link ObjectId} does (#581), unless the application registered a mapper for it.
+     */
+    private boolean isWireType(Class<?> cls) {
+        return mongoTypes.contains(cls) && !(cls == ObjectId.class && customMappers.containsKey(cls));
+    }
+
+    /**
+     * #581: 6.x stored an {@link ObjectId} as a Java serialization blob. Such a blob is read, also while Java serialization is switched off.
+     *
+     * @return the ObjectId of the blob, or the value itself if it is no blob of an ObjectId
+     */
+    private static Object fromObjectIdBlob(Object value) {
+        if (!(value instanceof Map<?, ?> map) || map.get("class_name") != null || map.get("className") != null) {
+            return value;
+        }
+
+        Object blob = map.get("_b64data") != null ? map.get("_b64data") : map.get("b64Data");
+
+        if (!(blob instanceof String b64)) {
+            return value;
+        }
+
+        return JavaSerialization.isObjectId(b64) ? JavaSerialization.readObjectId(b64) : value;
     }
 
     /**
@@ -463,7 +493,7 @@ public class ObjectMapperImpl implements MorphiumObjectMapper {
 
         if (element) {
             // serializeIterable/serializeMap leave the types of the wire format alone before they ask for a custom mapper
-            if (!mongoTypes.contains(cls) && customMappers.containsKey(cls)) {
+            if (!isWireType(cls) && customMappers.containsKey(cls)) {
                 // MOR-173: a Short is the number in a container, as store() writes it
                 Object bare = bareInContainer(o);
                 return bare != NOT_BARE ? bare : serialize(o);
@@ -484,7 +514,7 @@ public class ObjectMapperImpl implements MorphiumObjectMapper {
     @SuppressWarnings({"unchecked", "rawtypes"})
     private Object marshallUpdatePullOperand(Object operand, EnumType storage) {
         if (operand != null && !(operand instanceof Map) && !(operand instanceof Collection) && !operand.getClass().isArray() && !annotationHelper.isEntity(operand.getClass())
-                && !mongoTypes.contains(operand.getClass()) && customMappers.containsKey(operand.getClass())) {
+                && !isWireType(operand.getClass()) && customMappers.containsKey(operand.getClass())) {
             MorphiumTypeMapper mapper = customMappers.get(operand.getClass());
             Object flat = mapper.marshall(operand);
 
@@ -536,7 +566,7 @@ public class ObjectMapperImpl implements MorphiumObjectMapper {
             }
         }
 
-        if (operators && sample != null && customMappers.containsKey(sample.getClass()) && !mongoTypes.contains(sample.getClass())
+        if (operators && sample != null && customMappers.containsKey(sample.getClass()) && !isWireType(sample.getClass())
                 && !(customMappers.get(sample.getClass()).marshall(sample) instanceof Map) && bareInContainer(sample) == NOT_BARE) {
             // the elements are stored as {"value": scalar}: the condition has to look into the wrapper
             Map<String, Object> wrapper = new LinkedHashMap<>();
@@ -1135,7 +1165,7 @@ public class ObjectMapperImpl implements MorphiumObjectMapper {
                     lst.add(new ObjectId(((MorphiumId) lo).getBytes()));
                 } else if (lo instanceof Enum) {
                     lst.add(serializeEnum(elementClass, ((Enum) lo), storage));
-                } else if (loClass.isPrimitive() || mongoTypes.contains(loClass)) {
+                } else if (loClass.isPrimitive() || isWireType(loClass)) {
                     lst.add(lo);
                 } else if (loClass.isArray()) {
                     if (loClass.getComponentType().equals(byte.class)) {
@@ -1248,7 +1278,7 @@ public class ObjectMapperImpl implements MorphiumObjectMapper {
                     mval = serializeEnum(elementClass, (Enum) mval, storage);
                 } else if (mval instanceof MorphiumId) {
                     mval = new ObjectId(((MorphiumId) mval).getBytes());
-                } else if (!mvalClass.isPrimitive() && !mongoTypes.contains(mvalClass)) {
+                } else if (!mvalClass.isPrimitive() && !isWireType(mvalClass)) {
                     // MOR-173: a Short is the number, with a declared value type and without
                     Object bare = bareInContainer(mval);
                     mval = bare != NOT_BARE ? bare : serialize(mval);
@@ -1631,6 +1661,10 @@ public class ObjectMapperImpl implements MorphiumObjectMapper {
                     continue;
                 }
 
+                if (fldType.equals(ObjectId.class)) {
+                    valueFromDb = fromObjectIdBlob(valueFromDb);
+                }
+
                 if (fld.isAnnotationPresent(AdditionalData.class)) {
                     //this field should store all data that is not put to fields
                     if (!Map.class.isAssignableFrom(fldType)) {
@@ -1705,6 +1739,11 @@ public class ObjectMapperImpl implements MorphiumObjectMapper {
                         }
                     } catch (Exception e) {
                         log.debug("Not a json string, cannot deserialize further");
+                    }
+
+                    // #581: an ObjectId was encrypted as its hex String in quotes
+                    if (fldType.equals(ObjectId.class) && valueFromDb instanceof String hex) {
+                        valueFromDb = new ObjectId(hex.replace("\"", ""));
                     }
 
                     setNamedField(ret, sink, valueFromDb, f);
@@ -1841,7 +1880,7 @@ public class ObjectMapperImpl implements MorphiumObjectMapper {
                         }
                     }
                 } else if (fld.isAnnotationPresent(Id.class)) {
-                    value = objectMap.get("_id");
+                    value = fldType.equals(ObjectId.class) ? fromObjectIdBlob(objectMap.get("_id")) : objectMap.get("_id");
 
                     if (value != null && !value.getClass().equals(fldType)) {
                         log.debug("read value and field type differ...");
@@ -1862,6 +1901,8 @@ public class ObjectMapperImpl implements MorphiumObjectMapper {
                                 value = value.toString();
                             } else if (fldType.equals(Long.class) || fldType.equals(long.class)) {
                                 value = ((MorphiumId) value).getTime();
+                            } else if (fldType.equals(ObjectId.class)) {
+                                value = new ObjectId(((MorphiumId) value).getBytes());
                             } else {
                                 log.error("cannot convert - ID IS SET TO NULL. Type read from db is " + value.getClass().getName() + " - expected value is " + fldType.getName());
                                 return null;
@@ -1928,7 +1969,7 @@ public class ObjectMapperImpl implements MorphiumObjectMapper {
                         value = deserializeEnumValue(fldType, valueFromDb, f);
                     } else if (superclass != null && superclass.isEnum()) {
                         value = deserializeEnumValue(superclass, valueFromDb, f);
-                    } else if (valueFromDb instanceof ObjectId) {
+                    } else if (valueFromDb instanceof ObjectId && !fldType.equals(ObjectId.class)) {
                         if (fldType.equals(MorphiumId.class)) {
                             if (valueFromDb instanceof ObjectId) {
                                 value = new MorphiumId(((ObjectId) valueFromDb).toHexString());
@@ -1962,20 +2003,26 @@ public class ObjectMapperImpl implements MorphiumObjectMapper {
                 Class<?> fieldType = field.getType();
                 Object idValue = objectMap.get("_id");
 
+                MorphiumTypeMapper idMapper = fieldType.equals(ObjectId.class) ? customMappers.get(ObjectId.class) : null;
+
+                if (fieldType.equals(ObjectId.class)) {
+                    // #581: a mapper of the application reads what it has written, otherwise an id that 6.x wrote as a blob is read
+                    idValue = idMapper == null || idValue == null ? fromObjectIdBlob(idValue) : idMapper.unmarshall(idValue);
+                }
+
                 if (idValue != null) { // Embedded entitiy?
                     Class<?> idValueClass = idValue.getClass();
 
                     if (idValueClass.equals(fieldType) || fieldType.isAssignableFrom(idValueClass)) {
                         field.set(ret, idValue);
+                    } else if (idValue instanceof MongoTimestamp || fieldType.equals(ObjectId.class)) {
+                        // for an ObjectId: converts a MorphiumId and refuses everything else, a hex String too (#581)
+                        field.set(ret, AnnotationAndReflectionHelper.convertType(idValue, "_id", fieldType));
                     } else if (fieldType.equals(String.class) && idValueClass.equals(MorphiumId.class)) {
                         log.warn("ID type missmatch - field is string but got objectId from mongo - converting");
                         field.set(ret, idValue.toString());
                     } else if (fieldType.equals(MorphiumId.class) && idValueClass.equals(ObjectId.class)) {
                         field.set(ret, new MorphiumId(((ObjectId) idValue).toByteArray()));
-                    } else if (fieldType.equals(ObjectId.class) && idValueClass.equals(MorphiumId.class)) {
-                        field.set(ret, new ObjectId(((MorphiumId) idValue).getBytes()));
-                    } else if (fieldType.equals(ObjectId.class) && idValueClass.equals(String.class)) {
-                        field.set(ret, new ObjectId(((ObjectId) idValue).toString()));
                     } else if (fieldType.equals(MorphiumId.class) && idValueClass.equals(String.class)) {
                         // log.warn("ID type missmatch - field is objectId but got string from db - trying conversion");
                         field.set(ret, new MorphiumId((String) idValue));
@@ -2034,7 +2081,7 @@ public class ObjectMapperImpl implements MorphiumObjectMapper {
         }
 
         Field fld = annotationHelper.getField(target.getClass(), field);
-        sink.put(fld.getName(), value != null && !fld.getType().isInstance(value) && !fld.getType().isPrimitive() ? annotationHelper.convertType(value, field, fld.getType()) : value);
+        sink.put(fld.getName(), value != null && !fld.getType().isInstance(value) && (value instanceof MongoTimestamp || !fld.getType().isPrimitive()) ? annotationHelper.convertType(value, field, fld.getType()) : value);
     }
 
     /** the record from the collected component values: the canonical constructor, a missing component is null or the zero of its primitive type */
@@ -2084,6 +2131,12 @@ public class ObjectMapperImpl implements MorphiumObjectMapper {
 
     public Object fillArray(Class<?> componentType, Collection<?> c) {
         Object arr = Array.newInstance(componentType, c.size());
+        Class<?> boxedType = ClassUtils.primitiveToWrapper(componentType);
+
+        // a timestamp is no Number: converted first, or the branches for numbers below would skip it
+        if (c.stream().anyMatch(o -> o instanceof MongoTimestamp)) {
+            c = c.stream().map(o -> o instanceof MongoTimestamp && !boxedType.isInstance(o) ? AnnotationAndReflectionHelper.convertType(o, "", boxedType) : o).toList();
+        }
 
         if (int.class.equals(componentType) || Integer.class.equals(componentType)) {
             int i = 0;
@@ -2339,6 +2392,11 @@ public class ObjectMapperImpl implements MorphiumObjectMapper {
     }
 
     private Object unmarshallInternal(Object val) {
+        // #581: as the driver returns a stored ObjectId: the MorphiumId, which the caller converts to the declared type
+        if (fromObjectIdBlob(val) instanceof ObjectId id) {
+            return new MorphiumId(id.toByteArray());
+        }
+
         if (val instanceof Map) {
             Map<String, Object> mapVal = (Map<String, Object>) val;
             String cn = (String) mapVal.get("class_name");

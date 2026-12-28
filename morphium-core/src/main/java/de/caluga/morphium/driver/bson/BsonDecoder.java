@@ -29,17 +29,6 @@ public class BsonDecoder {
         return ret;
     }
 
-    /**
-     * Decodes a document as the server holds it: like {@link #decodeDocument(byte[])}, but a BSON timestamp (type 0x11) stays a {@link MongoTimestamp}.
-     * {@link #decodeDocument(byte[])} returns its 64 bit value as a {@code Long}, which cannot be told from an int64 any more; the server orders and types the two
-     * differently. The InMemoryDriver, which IS the server for its documents, uses this one for the values of a command (#336).
-     */
-    public static Map<String, Object> decodeDocumentKeepingTimestamps(byte[] in) throws UnsupportedEncodingException {
-        Doc ret = Doc.of();
-        decodeDocumentIn(ret, in, 0, true, UNLIMITED_DEPTH, 0);
-        return ret;
-    }
-
     public static int decodeDocumentIn(Map<String, Object> ret, byte[] in, int startIndex) throws UnsupportedEncodingException {
         return decodeDocumentIn(ret, in, startIndex, UNLIMITED_DEPTH);
     }
@@ -49,10 +38,10 @@ public class BsonDecoder {
      * @throws BsonNestingException if the document is nested deeper
      */
     public static int decodeDocumentIn(Map<String, Object> ret, byte[] in, int startIndex, int maxDepth) throws UnsupportedEncodingException {
-        return decodeDocumentIn(ret, in, startIndex, false, maxDepth, 0);
+        return decodeDocumentIn(ret, in, startIndex, maxDepth, 0);
     }
 
-    private static int decodeDocumentIn(Map<String, Object> ret, byte[] in, int startIndex, boolean keepTimestamps, int maxDepth, int depth)
+    private static int decodeDocumentIn(Map<String, Object> ret, byte[] in, int startIndex, int maxDepth, int depth)
             throws UnsupportedEncodingException {
         // checked on entry, i.e. before this container is read and before any further recursion
         if (depth > maxDepth) {
@@ -101,7 +90,7 @@ public class BsonDecoder {
                 case 0x03:
                     //document
                     Doc doc = Doc.of();
-                    int len = decodeDocumentIn(doc, in, idx, keepTimestamps, maxDepth, depth + 1);
+                    int len = decodeDocumentIn(doc, in, idx, maxDepth, depth + 1);
                     value = doc;
                     idx += len;
                     break;
@@ -109,7 +98,7 @@ public class BsonDecoder {
                 case 0x04:
                     //array
                     doc = Doc.of();
-                    len = decodeDocumentIn(doc, in, idx, keepTimestamps, maxDepth, depth + 1);
+                    len = decodeDocumentIn(doc, in, idx, maxDepth, depth + 1);
                     List<Object> lst = new ArrayList<>();
 
                     for (int i = 0; i < doc.size(); i++) {
@@ -213,7 +202,7 @@ public class BsonDecoder {
                             code = new String(in, idx + 8, strlen - 1, StandardCharsets.UTF_8);
                             Doc scope = Doc.of();
                             // code with scope counts two levels: the wrapper and the scope
-                            int doclen = decodeDocumentIn(scope, in, idx + 8 + strlen, keepTimestamps, maxDepth, depth + 2);
+                            int doclen = decodeDocumentIn(scope, in, idx + 8 + strlen, maxDepth, depth + 2);
                             value = new MongoJSScript(code, scope);
                             idx += doclen + 8 + strlen;
                             break;
@@ -225,16 +214,12 @@ public class BsonDecoder {
                                 break;
 
                             case 0x11:
+                                //timestamp: seconds in the upper half, increment in the lower half
+                                value = new MongoTimestamp(readLong(in, idx));
+                                idx += 8;
+                                break;
 
-                                //timestamp - internal
-                                //                    throw new RuntimeException("Got internaltimestamp");
-                                if (keepTimestamps) {
-                                    value = new MongoTimestamp(readLong(in, idx));
-                                    idx += 8;
-                                    break;
-                                }
-
-                                case 0x12:
+                            case 0x12:
                                         //64 bit long
                                         value = readLong(in, idx);
                                         idx += 8;

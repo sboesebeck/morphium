@@ -2270,7 +2270,7 @@ public class Query<T> implements Cloneable {
                 settings.releaseConnection();
             }
         }
-        List<R> ret = query.stream().map(o->(R) o.get("_id")).collect(Collectors.toList());
+        List<R> ret = query.stream().map(o->(R) toIdType(o.get("_id"))).collect(Collectors.toList());
         long dur = System.currentTimeMillis() - start;
 
         if (useCache) {
