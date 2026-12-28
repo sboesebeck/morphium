@@ -1,5 +1,6 @@
 package de.caluga.morphium.objectmapping;
 
+import de.caluga.morphium.driver.bson.MongoTimestamp;
 import java.math.BigDecimal;
 import java.util.function.BooleanSupplier;
 
@@ -58,6 +59,10 @@ public class BigDecimalMapper implements MorphiumTypeMapper<BigDecimal> {
 
     @Override
     public BigDecimal unmarshall(Object d) {
+        if (d instanceof MongoTimestamp ts) {
+            d = ts.getValue();
+        }
+
         if (d == null) {
             return null;
         }

@@ -1,6 +1,7 @@
 
 package de.caluga.morphium.objectmapping;
 
+import de.caluga.morphium.driver.bson.MongoTimestamp;
 import java.time.LocalDateTime;
 import java.time.ZoneOffset;
 import java.util.Date;
@@ -53,6 +54,9 @@ public class LocalDateTimeMapper implements MorphiumTypeMapper<LocalDateTime>{
     @Override
     public LocalDateTime unmarshall(Object d) {
         if (d == null) return null;
+        if (d instanceof MongoTimestamp ts) {
+            return LocalDateTime.ofEpochSecond(ts.getEpochMillis() / 1000, 0, ZoneOffset.UTC);
+        }
         // BSON Date format: written by Morphia, or Morphium when useBsonDate=true
         if (d instanceof Date) {
             return ((Date) d).toInstant().atZone(ZoneOffset.UTC).toLocalDateTime();

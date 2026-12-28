@@ -1,5 +1,6 @@
 package de.caluga.morphium.aggregation;
 
+import de.caluga.morphium.driver.bson.MongoTimestamp;
 import de.caluga.morphium.AnnotationAndReflectionHelper;
 import de.caluga.morphium.Morphium;
 import de.caluga.morphium.UtilsMap;
@@ -1193,6 +1194,10 @@ public abstract class Expr {
             return (Instant) d;
         }
 
+        if (d instanceof MongoTimestamp) {
+            return Instant.ofEpochMilli(((MongoTimestamp) d).getEpochMillis());
+        }
+
         if (d instanceof Number) {
             return Instant.ofEpochMilli(((Number) d).longValue());
         }
@@ -1841,6 +1846,8 @@ public abstract class Expr {
 
                 if (val instanceof Date) {
                     cal.setTime((Date) val);
+                } else if (val instanceof MongoTimestamp ts) {
+                    cal.setTimeInMillis(ts.getEpochMillis());
                 } else if (val instanceof Number) {
                     cal.setTimeInMillis(((Number) val).longValue());
                 } else {
@@ -1863,6 +1870,8 @@ public abstract class Expr {
 
                 if (val instanceof Date) {
                     cal.setTime((Date) val);
+                } else if (val instanceof MongoTimestamp ts) {
+                    cal.setTimeInMillis(ts.getEpochMillis());
                 } else if (val instanceof Number) {
                     cal.setTimeInMillis(((Number) val).longValue());
                 } else {
@@ -2011,6 +2020,8 @@ public abstract class Expr {
 
                 if (val instanceof Date) {
                     cal.setTime((Date) val);
+                } else if (val instanceof MongoTimestamp ts) {
+                    cal.setTimeInMillis(ts.getEpochMillis());
                 } else if (val instanceof Number) {
                     cal.setTimeInMillis(((Number) val).longValue());
                 } else {
@@ -2033,6 +2044,8 @@ public abstract class Expr {
 
                 if (val instanceof Date) {
                     cal.setTime((Date) val);
+                } else if (val instanceof MongoTimestamp ts) {
+                    cal.setTimeInMillis(ts.getEpochMillis());
                 } else if (val instanceof Number) {
                     cal.setTimeInMillis(((Number) val).longValue());
                 } else {
@@ -2055,6 +2068,8 @@ public abstract class Expr {
 
                 if (val instanceof Date) {
                     cal.setTime((Date) val);
+                } else if (val instanceof MongoTimestamp ts) {
+                    cal.setTimeInMillis(ts.getEpochMillis());
                 } else if (val instanceof Number) {
                     cal.setTimeInMillis(((Number) val).longValue());
                 } else {
@@ -2079,6 +2094,8 @@ public abstract class Expr {
 
                 if (val instanceof Date) {
                     cal.setTime((Date) val);
+                } else if (val instanceof MongoTimestamp ts) {
+                    cal.setTimeInMillis(ts.getEpochMillis());
                 } else if (val instanceof Number) {
                     cal.setTimeInMillis(((Number) val).longValue());
                 } else {
@@ -2103,6 +2120,8 @@ public abstract class Expr {
 
                 if (val instanceof Date) {
                     cal.setTime((Date) val);
+                } else if (val instanceof MongoTimestamp ts) {
+                    cal.setTimeInMillis(ts.getEpochMillis());
                 } else if (val instanceof Number) {
                     cal.setTimeInMillis(((Number) val).longValue());
                 } else {
@@ -2127,6 +2146,8 @@ public abstract class Expr {
 
                 if (val instanceof Date) {
                     cal.setTime((Date) val);
+                } else if (val instanceof MongoTimestamp ts) {
+                    cal.setTimeInMillis(ts.getEpochMillis());
                 } else if (val instanceof Number) {
                     cal.setTimeInMillis(((Number) val).longValue());
                 } else {
@@ -2149,6 +2170,8 @@ public abstract class Expr {
 
                 if (val instanceof Date) {
                     cal.setTime((Date) val);
+                } else if (val instanceof MongoTimestamp ts) {
+                    cal.setTimeInMillis(ts.getEpochMillis());
                 } else if (val instanceof Number) {
                     cal.setTimeInMillis(((Number) val).longValue());
                 } else {
@@ -2171,6 +2194,8 @@ public abstract class Expr {
 
                 if (val instanceof Date) {
                     cal.setTime((Date) val);
+                } else if (val instanceof MongoTimestamp ts) {
+                    cal.setTimeInMillis(ts.getEpochMillis());
                 } else if (val instanceof Number) {
                     cal.setTimeInMillis(((Number) val).longValue());
                 } else {
@@ -2194,6 +2219,8 @@ public abstract class Expr {
 
                 if (val instanceof Date) {
                     cal.setTime((Date) val);
+                } else if (val instanceof MongoTimestamp ts) {
+                    cal.setTimeInMillis(ts.getEpochMillis());
                 } else if (val instanceof Number) {
                     cal.setTimeInMillis(((Number) val).longValue());
                 } else {
@@ -2225,6 +2252,10 @@ public abstract class Expr {
 
         if (val instanceof Date) {
             return (Date) val;
+        }
+
+        if (val instanceof MongoTimestamp) {
+            return new Date(((MongoTimestamp) val).getEpochMillis());
         }
 
         if (val instanceof Number) {
@@ -2629,6 +2660,8 @@ public abstract class Expr {
 
                 if (val instanceof Date) {
                     cal.setTime((Date) val);
+                } else if (val instanceof MongoTimestamp ts) {
+                    cal.setTimeInMillis(ts.getEpochMillis());
                 } else if (val instanceof Number) {
                     cal.setTimeInMillis(((Number) val).longValue());
                 } else {
@@ -2659,6 +2692,8 @@ public abstract class Expr {
 
                 if (val instanceof Date) {
                     cal.setTime((Date) val);
+                } else if (val instanceof MongoTimestamp ts) {
+                    cal.setTimeInMillis(ts.getEpochMillis());
                 } else if (val instanceof Number) {
                     cal.setTimeInMillis(((Number) val).longValue());
                 } else {
@@ -3561,9 +3596,18 @@ public abstract class Expr {
                 }
 
                 //type check???
-                return in; //TODO: migrate data?
+                return convertTimestamp(in, eval(to, context)); //TODO: migrate data?
             }
         };
+    }
+
+    /** $convert does not convert yet; a timestamp to a date is the one case where handing on the input gives the wrong type. */
+    private static Object convertTimestamp(Object in, Object to) {
+        if (in instanceof MongoTimestamp ts && ("date".equals(to) || to instanceof Number n && n.intValue() == 9)) {
+            return new Date(ts.getEpochMillis());
+        }
+
+        return in;
     }
 
     private static Expr convert(Map map) {
@@ -3578,7 +3622,7 @@ public abstract class Expr {
                 }
 
                 //type check???
-                return in; //TODO: migrate data?
+                return convertTimestamp(in, eval((Expr) map.get("to"), context)); //TODO: migrate data?
             }
         };
     }
@@ -3742,6 +3786,10 @@ public abstract class Expr {
 
         if (v instanceof Date) {
             return "date";
+        }
+
+        if (v instanceof MongoTimestamp) {
+            return "timestamp";
         }
 
         if (v instanceof java.util.regex.Pattern) {

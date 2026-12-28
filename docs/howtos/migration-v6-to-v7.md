@@ -1069,6 +1069,23 @@ and `WAIT_FOR_ALL_SLAVES` counts it. It is never the primary. A set of one prima
 
 **Do:** if a member should serve no reads (a backup or reporting node), hide it (`hidden: true`); the server does not list hidden or delayed members.
 
+## 34. A BSON timestamp is read as `MongoTimestamp` (#576)
+
+Up to 6.x the drivers returned the 64 bit value of a BSON timestamp (type 0x11) as a `Long`, which could not be told from an int64, and PoppyDB stored that `Long`.
+In 7 a timestamp is read as `de.caluga.morphium.driver.bson.MongoTimestamp`: in raw documents (commands, aggregations, change stream documents), in `Object` fields
+and in untyped maps and lists. `(Long) doc.get("x")` throws a `ClassCastException` there.
+
+**Do:** use `((MongoTimestamp) v).getValue()` for the 64 bit value, or `getTime() & 0xFFFFFFFFL` for the seconds (`getTime()` is a signed int).
+
+- Typed `long`/`Long` fields, `long[]`, `List<Long>` and `Map<String, Long>` still hold the raw 64 bit value, and so do the getters of `ChangeStreamEvent`
+  (`getClusterTime()`), `HelloResult` (`getOperationTime()`) and `ReplicaSetStatus`. Storing such a field writes an int64, as before.
+- `Date` and `java.sql.Timestamp` targets get the seconds of the timestamp (up to 6.x they got a meaningless date); `Instant` and `LocalDateTime` can read it now.
+- A custom `MorphiumTypeMapper` of your own gets the `MongoTimestamp` where it got a `Long`.
+
+**PoppyDB:** a timestamp that arrives over the wire is stored as a timestamp. It sorts after the dates, matches no number and matches `$type: "timestamp"`, as on
+mongod. Values that an older version stored or dumped as `Long` stay `Long`. In a rolling upgrade a secondary that still runs the old version stores a `Long`; it can
+need a full resync after it has been upgraded.
+
 ## What does not change
 
 - The storage format, apart from what the update paths write for `java.time` and `BigDecimal` (items 5, 9): enums by **name** (ordinal only as opt-in: `@Enumerated(ORDINAL)` or `enum-type`), `_id`, `class_name`, the names of the stored fields.
@@ -1108,3 +1125,4 @@ and `WAIT_FOR_ALL_SLAVES` counts it. It is never the primary. A set of one prima
 20. Check entity collection names with `$` (nested `useFQN`), messaging topics with `$`, names over 255 bytes and user/role commands with an invalid `$db` (item 29); on PoppyDB check the startup WARNs for invalid namespaces restored from dumps.
 21. Search for `overrideDB(`: reads, deletes and updates of such a query go to that database now (item 30).
 22. Search for queries with `limit()` that write to `@WriteBuffer` classes, and for queries changed after a buffered write (item 32).
+23. Search for casts to `Long` or `Number` on values of raw documents, `Object` fields and maps that hold a BSON timestamp (item 34).

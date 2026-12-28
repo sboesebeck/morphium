@@ -662,6 +662,11 @@ the replaced contents are discarded with the data they described, and whatever t
 carries is recreated in their place. Before 6.3.7 the pre-restore index state silently
 survived such a restore and kept answering queries for documents that no longer existed.
 
+A BSON timestamp is stored, dumped and replicated as a timestamp (since 7.0): it sorts after
+the dates and matches no number, as on mongod. Values that an older version stored or dumped as
+a `Long` stay `Long`. During a rolling upgrade a secondary that still runs the old version
+stores a timestamp it replicates as a `Long`; after its upgrade it can need a full resync.
+
 A restored dump (or data replicated from a node of an older version) can hold a database or
 collection whose name mongod would refuse, for example `a b`, `.a` or `a$b`. Such data stays
 stored and readable through the existing-namespace rule: reads, lists, indexes, `drop`,

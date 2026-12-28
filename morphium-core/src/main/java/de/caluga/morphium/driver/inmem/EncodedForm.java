@@ -18,10 +18,6 @@ import java.util.Map;
  * Character, a Short and a Byte an Integer, a Float a Double, a Set and an array a List, a Calendar a Date, an {@code org.bson.types.ObjectId} a MorphiumId, and what the
  * encoder refuses is refused with its exception. The UUID representation is STANDARD.
  *
- * <p>One value keeps more than the decoder of a wire driver returns: a {@link de.caluga.morphium.driver.bson.MongoTimestamp} stays one. A wire driver reads a BSON
- * timestamp back as a Long, but the server holds a timestamp, which it orders after the dates and never matches with a number; this driver is the server for its
- * documents (MixedTypeSortParityTest pins the order).
- *
  * <p>Nothing is changed in place: the answer is a new structure of {@link Doc} and {@link ArrayList}, the keys in the order of the input.
  */
 final class EncodedForm {
@@ -41,10 +37,10 @@ final class EncodedForm {
 
         try {
             if (value instanceof Map<?, ?> document) {
-                return BsonDecoder.decodeDocumentKeepingTimestamps(BsonEncoder.encodeDocument((Map<String, Object>) document, UUIDRepresentation.STANDARD));
+                return BsonDecoder.decodeDocument(BsonEncoder.encodeDocument((Map<String, Object>) document, UUIDRepresentation.STANDARD));
             }
 
-            return BsonDecoder.decodeDocumentKeepingTimestamps(BsonEncoder.encodeDocument(Doc.of("v", value), UUIDRepresentation.STANDARD)).get("v");
+            return BsonDecoder.decodeDocument(BsonEncoder.encodeDocument(Doc.of("v", value), UUIDRepresentation.STANDARD)).get("v");
         } catch (java.io.UnsupportedEncodingException e) {
             throw new IllegalStateException(e);
         }

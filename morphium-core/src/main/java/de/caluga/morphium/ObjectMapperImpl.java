@@ -1,5 +1,6 @@
 package de.caluga.morphium;
 
+import de.caluga.morphium.driver.bson.MongoTimestamp;
 import org.json.simple.parser.JSONParser;
 import de.caluga.morphium.aggregation.Expr;
 import de.caluga.morphium.annotations.*;
@@ -132,6 +133,7 @@ public class ObjectMapperImpl implements MorphiumObjectMapper {
         mongoTypes.add(Byte.class);
         mongoTypes.add(Pattern.class);
         mongoTypes.add(UUID.class);
+        mongoTypes.add(MongoTimestamp.class);
         customMappers.put(Character.class, new CharacterMapper());
         customMappers.put(Short.class, new ShortMapper());
         customMappers.put(AtomicBoolean.class, new AtomicBooleanMapper());
@@ -1967,6 +1969,8 @@ public class ObjectMapperImpl implements MorphiumObjectMapper {
 
                     if (idValueClass.equals(fieldType) || fieldType.isAssignableFrom(idValueClass)) {
                         field.set(ret, idValue);
+                    } else if (idValue instanceof MongoTimestamp) {
+                        field.set(ret, AnnotationAndReflectionHelper.convertType(idValue, "_id", fieldType));
                     } else if (fieldType.equals(String.class) && idValueClass.equals(MorphiumId.class)) {
                         log.warn("ID type missmatch - field is string but got objectId from mongo - converting");
                         field.set(ret, idValue.toString());
@@ -2034,7 +2038,7 @@ public class ObjectMapperImpl implements MorphiumObjectMapper {
         }
 
         Field fld = annotationHelper.getField(target.getClass(), field);
-        sink.put(fld.getName(), value != null && !fld.getType().isInstance(value) && !fld.getType().isPrimitive() ? annotationHelper.convertType(value, field, fld.getType()) : value);
+        sink.put(fld.getName(), value != null && !fld.getType().isInstance(value) && (value instanceof MongoTimestamp || !fld.getType().isPrimitive()) ? annotationHelper.convertType(value, field, fld.getType()) : value);
     }
 
     /** the record from the collected component values: the canonical constructor, a missing component is null or the zero of its primitive type */
@@ -2084,6 +2088,12 @@ public class ObjectMapperImpl implements MorphiumObjectMapper {
 
     public Object fillArray(Class<?> componentType, Collection<?> c) {
         Object arr = Array.newInstance(componentType, c.size());
+        Class<?> boxedType = ClassUtils.primitiveToWrapper(componentType);
+
+        // a timestamp is no Number: converted first, or the branches for numbers below would skip it
+        if (c.stream().anyMatch(o -> o instanceof MongoTimestamp)) {
+            c = c.stream().map(o -> o instanceof MongoTimestamp && !boxedType.isInstance(o) ? AnnotationAndReflectionHelper.convertType(o, "", boxedType) : o).toList();
+        }
 
         if (int.class.equals(componentType) || Integer.class.equals(componentType)) {
             int i = 0;

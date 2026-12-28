@@ -1,5 +1,6 @@
 package de.caluga.morphium.objectmapping;
 
+import de.caluga.morphium.driver.bson.MongoTimestamp;
 import java.io.ByteArrayInputStream;
 import java.io.IOException;
 import java.io.ObjectInputFilter;
@@ -28,6 +29,10 @@ public class ShortMapper implements MorphiumTypeMapper<Short> {
 
     @Override
     public Short unmarshall(Object d) {
+        if (d instanceof MongoTimestamp ts) {
+            d = ts.getValue();
+        }
+
         if (d == null) {
             return null;
         }

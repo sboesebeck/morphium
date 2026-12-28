@@ -1,5 +1,6 @@
 package de.caluga.morphium.driver.wire;
 
+import de.caluga.morphium.driver.bson.MongoTimestamp;
 import de.caluga.morphium.AnnotationAndReflectionHelper;
 import de.caluga.morphium.driver.Doc;
 import de.caluga.morphium.driver.MorphiumId;
@@ -72,6 +73,10 @@ public class HelloResult {
                     // Cosmos DB returns localTime as Long (epoch millis) instead of Date
                     if (value instanceof Long && f.getType().equals(Date.class)) {
                         value = new Date((Long) value);
+                    }
+                    // a BSON timestamp (operationTime) is held as its raw 64 bit value
+                    if (value instanceof MongoTimestamp ts && f.getType().equals(Long.class)) {
+                        value = ts.getValue();
                     }
                     // Cosmos DB may return saslSupportedMechs as a single String instead of List
                     if (value instanceof String && f.getType().equals(List.class)) {

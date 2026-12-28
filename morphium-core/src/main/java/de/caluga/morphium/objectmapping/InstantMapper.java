@@ -1,6 +1,7 @@
 
 package de.caluga.morphium.objectmapping;
 
+import de.caluga.morphium.driver.bson.MongoTimestamp;
 import java.time.Instant;
 import java.util.Date;
 import java.util.Map;
@@ -50,6 +51,9 @@ public class InstantMapper implements MorphiumTypeMapper<Instant> {
     @Override
     public Instant unmarshall(Object d) {
         if (d==null) return null;
+        if (d instanceof MongoTimestamp ts) {
+            return Instant.ofEpochMilli(ts.getEpochMillis());
+        }
         // BSON Date format: written by Morphium when useBsonDate=true
         if (d instanceof Date) {
             return ((Date) d).toInstant();

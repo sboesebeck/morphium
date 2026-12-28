@@ -168,6 +168,14 @@ See item 14 of the [migration guide](docs/howtos/migration-v6-to-v7.md).
 
 ### Changed
 
+#### A BSON timestamp is read as `MongoTimestamp` (#576, breaking)
+- **Breaking:** the drivers and PoppyDB decode a BSON timestamp (type 0x11) as `MongoTimestamp`, no longer as `Long`. Raw documents, `Object` fields and untyped maps and lists hand it out as such, so `(Long) doc.get("x")` throws a `ClassCastException`. Typed targets keep their type: `long`/`Long` (and the getters of `ChangeStreamEvent`, `HelloResult` and `ReplicaSetStatus`) hold the raw 64 bit value, `Date` and `java.sql.Timestamp` fields get the seconds of the timestamp. `Instant` and `LocalDateTime` fields read one now, too. See the migration guide, item 34.
+- PoppyDB stores a timestamp that arrives over the wire as a timestamp: it sorts after the dates, matches no number and matches `$type: "timestamp"`, as on mongod. Values an older version stored or dumped as `Long` stay `Long`.
+- A `MongoTimestamp` can be stored in an entity field, a list, a map and an array, and `MongoTimestamp` is `Comparable`; new `getEpochMillis()`.
+- InMemoryDriver: `$type` and the `bsonType` of `$jsonSchema` know the timestamp, and the date operators (`$toDate`, `$year`, `$dateToString`, ..., `$convert` to date) accept one.
+- `Utils.toJsonString()` writes a timestamp as extended JSON (`{"$timestamp":{"t":...,"i":...}}`); it wrote invalid JSON before.
+- `BsonDecoder#decodeDocumentKeepingTimestamps(byte[])`, never released, is gone: `decodeDocument` does the same.
+
 #### Buffered writer: a limit above 1 with `multiple` is refused (#590, breaking)
 - **Breaking:** `set`, `inc`, `pushPull`, `pushPullAll`, `unset` and `remove` with a query that has a limit above 1 and `multiple` (every `remove` without the flag) throw an `IllegalArgumentException` on the calling thread for a `@WriteBuffer` class; nothing is queued. The buffered writer used to ignore the limit and wrote every match. A limit of 1 is the single write, including the upsert.
 
@@ -216,7 +224,7 @@ The InMemoryDriver kept the Java objects of a raw command: an enum, a `Character
 - A raw insert without `_id` gets a `MorphiumId` (it was an `org.bson.types.ObjectId`), like `store()` and like the id a wire driver reads back.
 - The bulk context of the InMemoryDriver applies `useBsonDateForJavaTime` to the documents, queries and updates of its requests, as the wire bulk does.
 - `MongoCommand#applyJavaTimeAsBsonDate()` no longer swallows the `IllegalArgumentException` for an `Instant` outside of the range of a BSON date; the command was refused one step later before, by the same exception.
-- New: `MongoCommand#transformValues(UnaryOperator)`, `BsonDecoder#decodeDocumentKeepingTimestamps(byte[])` (a BSON timestamp stays a `MongoTimestamp`; the InMemoryDriver uses it, because the server orders a timestamp as a timestamp).
+- New: `MongoCommand#transformValues(UnaryOperator)`.
 - An `_id` of a mapped entity is stored as a `MorphiumId` now (the mapper hands the driver an `ObjectId`, which the round trip turns into what a wire driver reads back). The InMemoryDriver compares ids by their text for every document of a scan, so `MorphiumId#toString()` builds its 24 hex digits without intermediate Strings and the matcher builds the text of the filter value once per query; a find by `_id` over 10000 documents is faster than before the change.
 - `InMemoryWireShapeParityTest` is enabled; the value parity matrix has the same stored shape on both drivers in every row.
 
