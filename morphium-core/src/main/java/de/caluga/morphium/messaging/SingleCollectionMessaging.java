@@ -113,6 +113,9 @@ public class SingleCollectionMessaging extends Thread implements ShutdownListene
     private volatile long lastMainThreadDeathLogMs = 0;
     private static List<SingleCollectionMessaging> allMessagings = new java.util.concurrent.CopyOnWriteArrayList<>();
 
+    // #589: documents that do not map to a Msg are skipped, not fatal
+    private final UnreadableMessages unreadable = new UnreadableMessages();
+
     // answers for messages
     private final Map<MorphiumId, Queue<Msg>> waitingForAnswers = new ConcurrentHashMap<>();
 
@@ -1228,7 +1231,8 @@ public class SingleCollectionMessaging extends Thread implements ShutdownListene
                                     morphium.firePostLoadEvent(msg);
                                 }
                             } catch (Exception e) {
-                                log.warn("Could not deserialize change stream fullDocument for {} - falling back to re-fetch", finalPrEl.getId(), e);
+                                // the re-fetch below reports a document that cannot be read
+                                log.debug("Could not deserialize change stream fullDocument for {} - falling back to re-fetch", finalPrEl.getId(), e);
                                 msg = null;
                             }
 
@@ -1252,7 +1256,7 @@ public class SingleCollectionMessaging extends Thread implements ShutdownListene
                             var q = morphium.createQueryFor(Msg.class)
                                     .setReadPreferenceLevel(ReadPreferenceLevel.PRIMARY).f("_id").eq(finalPrEl.getId());
                             q.setCollectionName(getCollectionName());
-                            msg = q.get();
+                            msg = unreadable.readOne(morphium, getCollectionName(), q);
 
                             if (msg == null) {
                                 traceDecision(finalPrEl.getId(), null, "processing: reread returned null - message gone from collection");
@@ -1570,6 +1574,12 @@ public class SingleCollectionMessaging extends Thread implements ShutdownListene
                 // the change stream stall watchdog.
                 Query<Msg> answersOnly = q.q().f(Msg.Fields.sender).ne(id).f(processedByFieldName).ne(id)
                                           .f(Msg.Fields.inAnswerTo).in(awaitedAnswerIds());
+                List<Object> unreadableAnswers = unreadable.excludedIds(getCollectionName());
+
+                if (!unreadableAnswers.isEmpty()) {
+                    answersOnly.f("_id").nin(unreadableAnswers);
+                }
+
                 // same (priority, timestamp) order as the main branch: with more awaited answers
                 // than window slots, the oldest/most urgent ones go first instead of an
                 // arbitrary selection
@@ -1586,12 +1596,12 @@ public class SingleCollectionMessaging extends Thread implements ShutdownListene
                 // to make it work with SingleMongoConnection!
                 fnd.releaseConnection();
                 fnd = null;
-                return toQueueElements(answerResult);
+                return toQueueElements(getCollectionName(), answerResult);
             }
 
             // Skip messages already being processed locally
             // No need to query lock collection - lockMessage() handles already-locked cases atomically
-            var idsToIgnore = new ArrayList<MorphiumId>();
+            var idsToIgnore = new ArrayList<Object>(unreadable.excludedIds(getCollectionName()));
 
             synchronized (processing) {
                 for (var p : processing) {
@@ -1672,12 +1682,12 @@ public class SingleCollectionMessaging extends Thread implements ShutdownListene
             // to make it work with SingleMongoConnection!
             fnd.releaseConnection();
             fnd = null;
-            List<ProcessingQueueElement> queueElements = toQueueElements(result);
+            List<ProcessingQueueElement> queueElements = toQueueElements(getCollectionName(), result);
 
             // Optimization: Avoid expensive countAll() on every poll
             // If we got exactly windowSize results, there might be more messages
             // If we got fewer, no need to poll again immediately
-            if (queueElements.size() >= ws) {
+            if (result.size() >= ws) {
                 // Got full batch - likely more messages pending
                 requestPoll.incrementAndGet();
             }
@@ -1713,14 +1723,19 @@ public class SingleCollectionMessaging extends Thread implements ShutdownListene
      * changestream outage, so the receiver never delivered again (DriverFailoverProxyTest
      * failure mode).
      */
-    private List<ProcessingQueueElement> toQueueElements(List<Map<String, Object>> result) {
+    private List<ProcessingQueueElement> toQueueElements(String collection, List<Map<String, Object>> result) {
         List<ProcessingQueueElement> queueElements = new ArrayList<>();
 
         for (Map<String, Object> el : result) {
-            el.putIfAbsent("priority", 100);
-            el.putIfAbsent("timestamp", System.currentTimeMillis());
-            queueElements.add(new ProcessingQueueElement(((Number) el.get("priority")).intValue(),
-                              ((Number) el.get("timestamp")).longValue(), (MorphiumId) el.get("_id")));
+            // what the full read refuses is reported there; here it must only not fail the poll for all the others
+            if (!(el.get("_id") instanceof MorphiumId msgId)) {
+                unreadable.report(collection, el.get("_id"), new IllegalArgumentException("The _id of a message is an ObjectId"));
+                continue;
+            }
+
+            int priority = el.get("priority") instanceof Number n ? n.intValue() : 100;
+            long timestamp = el.get("timestamp") instanceof Number n ? n.longValue() : System.currentTimeMillis();
+            queueElements.add(new ProcessingQueueElement(priority, timestamp, msgId));
         }
 
         return queueElements;

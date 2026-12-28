@@ -5,6 +5,7 @@ import java.net.InetAddress;
 import java.net.UnknownHostException;
 import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.Collection;
 import java.util.Date;
 import java.util.HashMap;
 import java.util.LinkedHashMap;
@@ -82,6 +83,8 @@ public class MultiCollectionMessaging implements MorphiumMessaging {
     private static final long BROADCAST_TRACKING_RETENTION_MS = 30 * 60 * 1000;
 
     private final Map<MorphiumId, Queue<Msg>> waitingForAnswers = new ConcurrentHashMap<>();
+    // #589: documents that do not map to a Msg are skipped, not fatal
+    private final UnreadableMessages unreadable = new UnreadableMessages();
     private final Map<MorphiumId, CallbackRequest> waitingForCallbacks = new ConcurrentHashMap<>();
 
     private enum MType {
@@ -275,7 +278,10 @@ public class MultiCollectionMessaging implements MorphiumMessaging {
                 }
                 // All messages coming in here are for me!
                 Map<String, Object> doc = evt.getFullDocument();
-                Msg msg = morphium.getMapper().deserialize(Msg.class, doc);
+                Msg msg = unreadable.map(morphium, dmCollectionName, doc);
+                if (msg == null) {
+                    return true;
+                }
                 if (msg.isAnswer()) {
                     // Answer handling
                     handleAnswer(msg);
@@ -827,14 +833,17 @@ public class MultiCollectionMessaging implements MorphiumMessaging {
 
     @SuppressWarnings("unchecked")
     private void pollAndProcessDms(String name) {
-        var q = morphium.createQueryFor(Msg.class, getDMCollectionName()).f(processedByFieldName + ".0").notExists() // not processed
-                .f(Msg.Fields.topic).nin(getPausedTopics())
-                .f(Msg.Fields.topic).eq(name).f(Msg.Fields.msgId).nin(new ArrayList(processingMessages));
+        String dmCollectionName = getDMCollectionName();
         int window = getWindowSize();
-        q.limit(window + 1);
         int seen = 0;
         boolean more = false;
-        for (Msg m : q.asIterable(window + 1)) {
+        for (Msg m : unreadable.readAll(morphium, dmCollectionName, window + 1, excluded -> {
+            var q = morphium.createQueryFor(Msg.class, dmCollectionName).f(processedByFieldName + ".0").notExists() // not processed
+                    .f(Msg.Fields.topic).nin(getPausedTopics())
+                    .f(Msg.Fields.topic).eq(name).f(Msg.Fields.msgId).nin(with(excluded, processingMessages));
+            q.limit(window + 1);
+            return q;
+        })) {
             if (seen >= window) {
                 more = true;
                 break;
@@ -868,18 +877,18 @@ public class MultiCollectionMessaging implements MorphiumMessaging {
         String dmCollectionName = getDMCollectionName();
         // Query for unprocessed messages in DM collection
         // Exclude messages already being processed or recently completed
-        var q = morphium.createQueryFor(Msg.class, dmCollectionName)
-                .f(processedByFieldName + ".0").notExists() // not processed
-                .f(Msg.Fields.msgId).nin(new ArrayList<>(processingMessages));
-
         int window = getWindowSize();
-        q.limit(window + 1);
-        q.sort(Msg.Fields.priority, Msg.Fields.timestamp);
-
         int seen = 0;
         boolean more = false;
 
-        for (Msg m : q.asIterable(window + 1)) {
+        for (Msg m : unreadable.readAll(morphium, dmCollectionName, window + 1, excluded -> {
+            var q = morphium.createQueryFor(Msg.class, dmCollectionName)
+                    .f(processedByFieldName + ".0").notExists() // not processed
+                    .f(Msg.Fields.msgId).nin(with(excluded, processingMessages));
+            q.limit(window + 1);
+            q.sort(Msg.Fields.priority, Msg.Fields.timestamp);
+            return q;
+        })) {
             if (seen >= window) {
                 more = true;
                 break;
@@ -956,32 +965,38 @@ public class MultiCollectionMessaging implements MorphiumMessaging {
         // Use more efficient query patterns
         List<MorphiumId> processingIds = new ArrayList<>(processingMessages);
 
-        Query<Msg> q1 = morphium.createQueryFor(Msg.class, getCollectionName(msgName));
-        q1.f(Msg.Fields.exclusive).eq(true) // exclusive message
-          .f(processedByFieldName + ".0").notExists() // not processed yet (more efficient than eq(null))
-          .f(Msg.Fields.sender).ne(getSenderId()); // not sent by me
-        if (!processingIds.isEmpty()) {
-            q1.f(Msg.Fields.msgId).nin(processingIds); // not processed by me
-        }
-
-        Query<Msg> q2 = morphium.createQueryFor(Msg.class, getCollectionName(msgName));
-        q2.f(Msg.Fields.exclusive).eq(false) // non-exclusive message
-          .f(processedByFieldName).ne(getSenderId()) // not processed by me
-          .f(Msg.Fields.sender).ne(getSenderId()); // not sent by me
-        if (!processingIds.isEmpty()) {
-            q2.f(Msg.Fields.msgId).nin(processingIds); // not processing already
-        }
-
-        Query<Msg> q = morphium.createQueryFor(Msg.class, getCollectionName(msgName));
-        q.sort(Msg.Fields.priority);
-        q.or(q1, q2);
         int window = getWindowSize();
-        q.limit(window + 1);
         if (!running.get())
             return 0;
         int seen = 0;
         boolean more = false;
-        for (Msg m : q.asIterable(window + 1)) {
+        String collectionName = getCollectionName(msgName);
+        for (Msg m : unreadable.readAll(morphium, collectionName, window + 1, excluded -> {
+            Query<Msg> q1 = morphium.createQueryFor(Msg.class, getCollectionName(msgName));
+            q1.f(Msg.Fields.exclusive).eq(true) // exclusive message
+              .f(processedByFieldName + ".0").notExists() // not processed yet (more efficient than eq(null))
+              .f(Msg.Fields.sender).ne(getSenderId()); // not sent by me
+            if (!processingIds.isEmpty()) {
+                q1.f(Msg.Fields.msgId).nin(processingIds); // not processed by me
+            }
+
+            Query<Msg> q2 = morphium.createQueryFor(Msg.class, getCollectionName(msgName));
+            q2.f(Msg.Fields.exclusive).eq(false) // non-exclusive message
+              .f(processedByFieldName).ne(getSenderId()) // not processed by me
+              .f(Msg.Fields.sender).ne(getSenderId()); // not sent by me
+            if (!processingIds.isEmpty()) {
+                q2.f(Msg.Fields.msgId).nin(processingIds); // not processing already
+            }
+
+            Query<Msg> q = morphium.createQueryFor(Msg.class, getCollectionName(msgName));
+            q.sort(Msg.Fields.priority);
+            q.or(q1, q2);
+            if (!excluded.isEmpty()) {
+                q.f(Msg.Fields.msgId).nin(excluded); // documents that cannot be read
+            }
+            q.limit(window + 1);
+            return q;
+        })) {
             if (seen >= window) {
                 more = true;
                 break;
@@ -1042,7 +1057,7 @@ public class MultiCollectionMessaging implements MorphiumMessaging {
                                          .setReadPreferenceLevel(ReadPreferenceLevel.PRIMARY)
                                          .f("_id").eq(m.getMsgId());
                         freshQuery.setCollectionName(getStorageCollectionNameForMessage(m));
-                        fresh = freshQuery.get();
+                        fresh = unreadable.readOne(morphium, freshQuery.getCollectionName(), freshQuery);
                     } catch (Exception ignored) {
                     }
 
@@ -1157,6 +1172,11 @@ public class MultiCollectionMessaging implements MorphiumMessaging {
                 r.run();
             }
         }
+    }
+
+    private static List<Object> with(List<Object> excluded, Collection<MorphiumId> processing) {
+        excluded.addAll(processing);
+        return excluded;
     }
 
     private void pollAndProcess() {
@@ -1459,7 +1479,10 @@ public class MultiCollectionMessaging implements MorphiumMessaging {
                 return true;
             }
 
-            Msg doc = morphium.getMapper().deserialize(Msg.class, map);
+            Msg doc = unreadable.map(morphium, getCollectionName(n), map);
+            if (doc == null) {
+                return true;
+            }
             if (doc.getSender().equals(getSenderId())) {
                 log.info("CSM: Message from self, skipping. sender={} getSenderId={}", doc.getSender(), getSenderId());
                 return true;
@@ -1525,7 +1548,7 @@ public class MultiCollectionMessaging implements MorphiumMessaging {
                                     .setReadPreferenceLevel(ReadPreferenceLevel.PRIMARY)
                                     .f("_id").eq(doc.getMsgId());
                             q.setCollectionName(getStorageCollectionNameForMessage(doc));
-                            current = q.get();
+                            current = unreadable.readOne(morphium, q.getCollectionName(), q);
                         } catch (Exception ignored) {
                             current = null;
                         }
