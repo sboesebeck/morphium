@@ -59,6 +59,7 @@ mvn test -Dmorphium.driver=inmem
 - ✅ **Database-scoped Sharing**: Optional driver sharing for multiple Morphium instances (opt-in)
 - ✅ **Database-level Watches**: Watch all collections in a database (v6.1.0)
 - ✅ **PoppyDB Integration**: Full change stream support via wire protocol (v6.1.0)
+- **Order**: the sequence of the events is the order of the writes, and events are delivered in that order (#607). A watch gets the events from its registration (or resume token) on
 
 ### Messaging System (v6.1)
 - ✅ **StandardMessaging**: Single-collection messaging with change streams
