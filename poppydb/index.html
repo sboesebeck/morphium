@@ -3183,8 +3183,8 @@ next is rejected - keeps the episode open instead of logging every freed slot.</
 <p><strong>Write Concern Behavior with Partial Replica Sets:</strong></p>
 <p>When using entities with <code>@WriteSafety(level = SafetyLevel.WAIT_FOR_ALL_SLAVES)</code> or explicit write concerns with <code>w &gt; 1</code>, PoppyDB handles the case where not all secondaries are available:</p>
 <ul>
-<li>If no secondaries have connected yet, the server returns a <code>writeConcernError</code> after a brief grace period (100ms) instead of waiting for the full <code>wtimeout</code></li>
-<li>This allows you to store documents on the primary before starting secondary nodes</li>
+<li>In a replica set <strong>without elections</strong> (static primary), if no secondary has reported yet the server returns a <code>writeConcernError</code> after a brief grace period (100ms) instead of waiting for the full <code>wtimeout</code>. This allows you to store documents on the primary before starting secondary nodes</li>
+<li>In a replica set <strong>with elections</strong> there is no such shortcut: a new primary has just been elected by a majority, its secondaries report once they have connected. A wait ends with their reports, at <code>wtimeout</code> (also without one, or with <code>wtimeout: 0</code>: after 10 s) or when the primary steps down</li>
 <li>Once secondaries connect, writes will properly wait for replication acknowledgment</li>
 </ul>
 <p>On MongoDB, <code>WAIT_FOR_ALL_SLAVES</code> also sends <code>j: true</code> (see "Write Safety" in <code>developer-guide.md</code>). PoppyDB
@@ -3205,7 +3205,7 @@ the primary and answered with <code>ok: 1</code>; a concern that could not be me
 </thead>
 <tbody>
 <tr>
-<td><code>wtimeout</code> elapsed, or no secondary has ever reported (after the 100 ms grace)</td>
+<td><code>wtimeout</code> elapsed; without elections also: no secondary has ever reported (after the 100 ms grace)</td>
 <td><code>code: 64</code>, <code>codeName: "WriteConcernFailed"</code>, <code>errInfo: {wtimeout: true}</code></td>
 </tr>
 <tr>

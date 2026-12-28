@@ -1675,6 +1675,17 @@
 </li>
       
         <li class="md-nav__item">
+  <a href="#42-the-limit-of-an-update-or-delete-595" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        42. The limit of an update or delete (#595)
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
   <a href="#what-does-not-change" class="md-nav__link">
     <span class="md-ellipsis">
       
@@ -3258,6 +3269,17 @@
 </li>
       
         <li class="md-nav__item">
+  <a href="#42-the-limit-of-an-update-or-delete-595" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        42. The limit of an update or delete (#595)
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
   <a href="#what-does-not-change" class="md-nav__link">
     <span class="md-ellipsis">
       
@@ -3565,6 +3587,12 @@ Every item names what changed, how to find the code that is affected, and what t
 <td><code>updateUsingFields</code> calls its callback, and then runs asynchronously</td>
 <td>you pass a callback to <code>updateUsingFields</code></td>
 <td>do not rely on the write being done, or on an exception, when the call returns</td>
+</tr>
+<tr>
+<td>42</td>
+<td><code>limit()</code> of an update or delete holds in every method of the direct writer</td>
+<td>you set <code>limit()</code> on a query you update or delete with</td>
+<td>check what the call is meant to change</td>
 </tr>
 </tbody>
 </table>
@@ -5366,8 +5394,54 @@ secondary of an older primary, applies the writes one by one.</p>
 the writer, as <code>store()</code> does: the call can return before the document is written, an error goes to <code>onOperationError</code> and is not thrown, and <code>onOperationSucceeded</code>
 is called once after the write. Calls without a callback (or with <code>null</code>) behave as before.</p>
 <p><strong>Do:</strong> where you pass a callback and rely on the write being done, or on the exception, when the call returns, pass <code>null</code> or move that code into the callback.</p>
+<h2 id="42-the-limit-of-an-update-or-delete-595">42. The limit of an update or delete (#595)<a class="headerlink" href="#42-the-limit-of-an-update-or-delete-595" title="Permanent link">&para;</a></h2>
+<p>Up to 6.x <code>query.limit()</code> meant something different from method to method: <code>inc</code> with a map and <code>push</code>, <code>pull</code> and <code>addToSet</code> ignored it and changed every match;
+<code>set</code>, <code>inc</code> of one field, <code>unset</code>, <code>pushAll</code> and <code>pullAll</code> sent the single update N times, so a document that still matched afterwards was changed N times; <code>set</code>
+and <code>pushAll</code> dropped the upsert; <code>remove</code> with a limit above 1 was refused by MongoDB. In 7 all of them change at most N documents, each of them once:</p>
+<table>
+<thead>
+<tr>
+<th><code>multiple</code></th>
+<th><code>limit</code></th>
+<th>what is written</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>false</td>
+<td>any</td>
+<td>one document</td>
+</tr>
+<tr>
+<td>true</td>
+<td>0</td>
+<td>every match</td>
+</tr>
+<tr>
+<td>true</td>
+<td>1, without sort and skip</td>
+<td>one document, one statement</td>
+</tr>
+<tr>
+<td>true</td>
+<td>above 1, or 1 with sort or skip</td>
+<td>the ids are read first, then one statement per id</td>
+</tr>
+<tr>
+<td>any</td>
+<td>negative</td>
+<td><code>IllegalArgumentException</code></td>
+</tr>
+</tbody>
+</table>
+<p>The third and fourth case honour <code>sort</code> and <code>skip</code>. With a limit above 1 the call reads on the primary before it writes and is not atomic as a whole: each statement
+keeps the filter, so a document that stopped matching is left alone, and further ids are read until the limit is reached or a read finds
+fewer than asked for (without a skip, at most 10 times, and not after 10,000 ids were tried). An upsert happens only if the first read finds nothing. <code>explainRemove</code> explains a delete of one document for a limit of 1 and of every match
+otherwise. Writes of <code>@WriteBuffer</code> classes keep their own rule (item 32).</p>
+<p><strong>Do:</strong> remove <code>limit()</code> where the whole result was meant, and use <code>multiple</code> false for "one of them".</p>
 <h2 id="what-does-not-change">What does not change<a class="headerlink" href="#what-does-not-change" title="Permanent link">&para;</a></h2>
 <ul>
+<li>Stays deprecated, without effect as before: the heartbeat frequency of <code>clusterSettings()</code> and <code>connectionSettings()</code> and <code>replicaSetMonitoringTimeout</code> (#594). The heartbeat is set with <code>driverSettings().setHeartbeatFrequency</code>.</li>
 <li>The storage format, apart from what the update paths write for <code>java.time</code> and <code>BigDecimal</code> (items 5, 9): enums by <strong>name</strong> (ordinal only as opt-in: <code>@Enumerated(ORDINAL)</code> or <code>enum-type</code>), <code>_id</code>, <code>class_name</code>, the names of the stored fields.</li>
 <li><code>store()</code>, queries, the cache, messaging and the drivers behave as in 6.3 apart from the points above. A query that matches nothing still answers <code>null</code>, an empty list or 0 (item 16).</li>
 </ul>
@@ -5411,6 +5485,7 @@ is called once after the write. Calls without a callback (or with <code>null</co
 <li>Search for <code>updateUsingFields(</code> with a callback (item 41), and check documents whose references were written with it: they can hold their own <code>_id</code> (#606).</li>
 <li>Check the code around <code>startTransaction()</code>: rerun on <code>TransientTransactionError</code>, handle <code>UnknownTransactionCommitResult</code>, no <code>drop</code>
     inside a transaction (item 40).</li>
+<li>Search for <code>limit(</code> on queries that are updated or deleted, also <code>push</code>, <code>pull</code> and <code>inc</code> with a map, which ignored it (item 42).</li>
 </ol>
 
 
