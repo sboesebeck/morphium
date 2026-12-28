@@ -1104,6 +1104,15 @@ A hex String is not converted: a document that holds a String where the entity d
 ObjectId on a server. Pass `new ObjectId(hex)`. One exception: in an update, a hex String given for an `ObjectId` or `MorphiumId` `_id` in `$set` or `$setOnInsert`
 is turned into the id.
 
+## 38. The id cache holds the default collection only (#588)
+
+The read cache keeps a second map by class and id, which `findById` asks. It is now used only for the default collection of a class, and only if the class uses the
+`DefaultNameProvider`. `findById` of another collection, or of a class with its own `NameProvider`, is answered by a query and the result cache.
+
+**Do:**
+- A class with its own `NameProvider` costs one query per new `findById` key; before, a document that any query had read was found without one.
+- A `MorphiumCache` of your own: do not copy the result of a key that ends with `MorphiumCache.NO_ID_CACHE_SUFFIX` into the id cache.
+
 ## What does not change
 
 - The storage format, apart from what the update paths write for `java.time` and `BigDecimal` (items 5, 9): enums by **name** (ordinal only as opt-in: `@Enumerated(ORDINAL)` or `enum-type`), `_id`, `class_name`, the names of the stored fields.

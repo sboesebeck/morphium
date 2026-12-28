@@ -43,6 +43,7 @@ import de.caluga.morphium.annotations.Id;
 import de.caluga.morphium.annotations.LastAccess;
 import de.caluga.morphium.annotations.ReadPreferenceLevel;
 import de.caluga.morphium.annotations.caching.Cache;
+import de.caluga.morphium.cache.MorphiumCache;
 import de.caluga.morphium.async.AsyncOperationCallback;
 import de.caluga.morphium.async.AsyncOperationType;
 import de.caluga.morphium.driver.Doc;
@@ -195,6 +196,11 @@ public class Query<T> implements Cloneable {
     private boolean useReadCache(Cache c) {
         return c != null && c.readCache() && morphium.isReadCacheEnabledForThread() && !InMemoryDriver.driverName.equals(morphium.getDriver().getName())
                && !isForeignDatabase();
+    }
+
+    /** marks the key of a result whose objects must not go into the id cache, see {@link Morphium#usesIdCache} */
+    private String forIdCache(String key) {
+        return morphium.usesIdCache(type, getCollectionName()) ? key : key + MorphiumCache.NO_ID_CACHE_SUFFIX;
     }
 
     public void overrideDB(String overrideDB) {
@@ -360,7 +366,7 @@ public class Query<T> implements Cloneable {
         boolean useCache = useReadCache(c);
         String ck = null;
         if (useCache) {
-            ck = morphium.getCache().getCacheKey(this);
+            ck = forIdCache(morphium.getCache().getCacheKey(this));
             morphium.inc(StatisticKeys.READS);
 
             List<T> lst = morphium.getCache().getFromCache(type, ck);
@@ -1054,7 +1060,7 @@ public class Query<T> implements Cloneable {
         Map<String, Object> lst = getFieldListForQuery();
         String ck = null;
         if (useCache) {
-            ck = morphium.getCache().getCacheKey(type, query, sort, lst, getCollectionName(), skip, limit, getCollation() == null ? null : getCollation().toQueryObject());
+            ck = forIdCache(morphium.getCache().getCacheKey(type, query, sort, lst, getCollectionName(), skip, limit, getCollation() == null ? null : getCollation().toQueryObject()));
 
             List<T> cached = morphium.getCache().getFromCache(type, ck);
             if (cached != null) {
@@ -1854,7 +1860,7 @@ public class Query<T> implements Cloneable {
 
         String ck = null;
         if (useCache) {
-            ck = morphium.getCache().getCacheKey(this);
+            ck = forIdCache(morphium.getCache().getCacheKey(this));
             List<T> cached = morphium.getCache().getFromCache(type, ck);
             if (cached != null) {
                 morphium.inc(StatisticKeys.CHITS);
@@ -2148,6 +2154,7 @@ public class Query<T> implements Cloneable {
             // asList() of the same query (MOR-203). The limit of the query object stays as it is, another thread may be using the object.
             ck = morphium.getCache().getCacheKey(type, toQueryObject(), (Map<String, Integer>) (Map<?, ?>) getSort(), getFieldListForQuery(), getCollectionName(), getSkip(), 1,
                     collation == null ? null : collation.toQueryObject());
+            ck = forIdCache(ck);
             morphium.inc(StatisticKeys.READS);
             List<T> lst = morphium.getCache().getFromCache(type, ck);
             if (lst != null) {

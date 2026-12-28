@@ -2266,7 +2266,10 @@ public class Morphium extends MorphiumBase implements AutoCloseable {
         Cache c = getARHelper().getAnnotationFromHierarchy(type, Cache.class); // type.getAnnotation(Cache.class);
         boolean useCache = c != null && c.readCache() && isReadCacheEnabledForThread() && !"InMemDriver".equals(getDriver().getName());
 
-        if (useCache) {
+        if (useCache && !usesIdCache(type, collection)) {
+            // the query below counts the read and uses the result cache, whose key holds the collection
+            useCache = false;
+        } else if (useCache) {
             T cached = getCache().getFromIDCache(type, id);
             if (cached != null) {
                 inc(StatisticKeys.CHITS);
@@ -2274,7 +2277,7 @@ public class Morphium extends MorphiumBase implements AutoCloseable {
             }
 
             inc(StatisticKeys.CMISS);
-        } else {
+        } else if (!(c != null && c.readCache() && isReadCacheEnabledForThread())) {
             inc(StatisticKeys.NO_CACHED_READS);
         }
 
@@ -2285,6 +2288,19 @@ public class Morphium extends MorphiumBase implements AutoCloseable {
         }
 
         return createQueryFor(type).setCollectionName(collection).f(ls.get(0)).eq(id).get();
+    }
+
+    /**
+     * Whether documents of this collection may be read from and put into the id cache, which is keyed by class and id only: the
+     * collection has to be the default one of the class, and the class must use the {@link DefaultNameProvider}, as the default
+     * collection of another name provider can change.
+     *
+     * @param type       the entity class
+     * @param collection the collection, {@code null} for the default one
+     */
+    public boolean usesIdCache(Class<?> type, String collection) {
+        return getNameProviderForClass(type) instanceof DefaultNameProvider
+               && (collection == null || collection.equals(getMapper().getCollectionName(type)));
     }
 
     public <T> List<T> findByField(Class <? extends T > cls, String fld, Object val) {

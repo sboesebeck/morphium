@@ -99,6 +99,10 @@ public class MorphiumCacheJCacheImpl implements MorphiumCache, CacheEntryExpired
             }
         }
         for (T obj : ret) {
+            if (k.endsWith(NO_ID_CACHE_SUFFIX)) {
+                break;
+            }
+
             Object id = anHelper.getId(obj);
             // no id e.g. when read with a projection without _id
             if (id != null && !idCache.containsKey(id)) {

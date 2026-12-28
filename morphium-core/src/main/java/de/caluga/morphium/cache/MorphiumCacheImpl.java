@@ -111,8 +111,16 @@ public class MorphiumCacheImpl implements MorphiumCache {
             // copy from idCache
             Map<Class<?>, Map<Object, Object>> idCacheClone = idCache; // getIdCache();
 
+            boolean fillIdCache = !k.endsWith(NO_ID_CACHE_SUFFIX);
+
             for (T record : ret) {
+                // registers the type for getCachedTypes(), also when its records stay out of the id cache
                 Map<Object, Object> idMap = idCacheClone.computeIfAbsent(type, t -> new ConcurrentHashMap<>());
+
+                if (!fillIdCache) {
+                    break;
+                }
+
                 Object id = annotationHelper.getId(record);
 
                 // e.g. read with a projection without _id
