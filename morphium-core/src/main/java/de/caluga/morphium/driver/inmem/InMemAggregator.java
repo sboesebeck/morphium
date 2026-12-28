@@ -2012,6 +2012,7 @@ public class InMemAggregator<T, R> implements Aggregator<T, R> {
                 break;
 
             case "$merge": {
+                requireNoTransaction("$merge");
                 // { $merge: {
                 //     into: <collection> -or- { db: <db>, coll: <collection> },
                 //     on: <field> -or- [<field>, ...],                          // default: _id
@@ -2634,6 +2635,7 @@ public class InMemAggregator<T, R> implements Aggregator<T, R> {
                 break;
 
             case "$out":
+                requireNoTransaction("$out");
                 ret = stageOut(step.get(stage), data);
                 break;
 
@@ -4013,6 +4015,13 @@ public class InMemAggregator<T, R> implements Aggregator<T, R> {
         }
 
         return new ArrayList<>();
+    }
+
+    /** $out and $merge write around the statement that runs them, as mongod they are refused in a transaction */
+    private void requireNoTransaction(String stage) {
+        if (morphium != null && morphium.getDriver() instanceof InMemoryDriver drv) {
+            drv.requireNoTransaction(stage);
+        }
     }
 
     private void mergeStore(InMemoryDriver drv, String db, String coll, Map<String, Object> doc) throws MorphiumDriverException {

@@ -1143,6 +1143,27 @@ and no longer happen (they never happened without a cached read):
 
 **Do:** if you rely on one of these, read the entity and call `delete(entity)`, which is not atomic, or do the work after `findOneAndDelete` yourself.
 
+## 40. Transactions of the InMemoryDriver (#601)
+
+In 6.x the InMemoryDriver announced a write of a transaction at once, also if the transaction was aborted
+afterwards, and the commit replaced every written collection as a whole, so that writes of others to it since
+the start were lost. In 7.0:
+
+- A change stream sees nothing while a transaction is open, everything in the order of the writes after the
+  commit, and nothing after an abort.
+- The commit applies the written documents one by one. If somebody else wrote one of them, or took a unique key
+  the transaction needs, `commitTransaction()` throws a `MorphiumDriverException` with code 112 (WriteConflict)
+  and the label `TransientTransactionError`; nothing is applied. Run the transaction again. Difference to
+  mongod: there the other writer waits, here it succeeds and the transaction fails, so a much written document
+  can starve transactions.
+- A failed update or store leaves nothing of itself in the transaction.
+- Refused in a transaction with code 263 (OperationNotSupportedInTransaction), the transaction stays usable:
+  `drop` (also of a missing collection), `dropDatabase`, `dropIndexes`, rename, clear, a new index on a
+  collection with documents, inserting into a capped collection, creating a capped collection, user and role
+  commands, `$out` and `$merge`. A test that drops a collection inside a transaction has to drop it outside.
+  `count`, `listCollections` and `listIndexes` are still answered.
+- An index or a collection created in a transaction exists from the commit on.
+
 ## What does not change
 
 - The storage format, apart from what the update paths write for `java.time` and `BigDecimal` (items 5, 9): enums by **name** (ordinal only as opt-in: `@Enumerated(ORDINAL)` or `enum-type`), `_id`, `class_name`, the names of the stored fields.

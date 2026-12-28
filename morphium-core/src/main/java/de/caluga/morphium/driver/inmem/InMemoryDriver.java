@@ -491,6 +491,34 @@ public class InMemoryDriver implements MorphiumDriver, MongoConnection {
     }
 
     private final ThreadLocal<InMemTransactionContext> currentTransaction = new ThreadLocal<>();
+
+    /**
+     * Read side: {@link #startTransaction} while it copies the data. Write side: {@link #commitTransaction}. A transaction so never starts on half a commit.
+     * Taken before any collection lock, no writer outside a transaction takes it.
+     */
+    private final java.util.concurrent.locks.ReadWriteLock commitLock = new java.util.concurrent.locks.ReentrantReadWriteLock();
+
+    /** set on the committing thread while its events are built: they are marked as one commit and counted */
+    private final ThreadLocal<CommitScope> committing = new ThreadLocal<>();
+    private final AtomicLong commitNumber = new AtomicLong();
+
+    private static final class CommitScope {
+        final MorphiumId transactionId;
+        final long txnNumber;
+        final List<ChangeStreamEventInfo> events = new ArrayList<>();
+
+        CommitScope(MorphiumId transactionId, long txnNumber) {
+            this.transactionId = transactionId;
+            this.txnNumber = txnNumber;
+        }
+    }
+
+    /**
+     * What a commit did: the change stream sequence of its last event (0 if it emitted none), the number of events and the id they carry as
+     * {@code lsid.id}.
+     */
+    public record CommitResult(long lastSequence, int eventCount, MorphiumId transactionId) {
+    }
     private final AtomicLong txn = new AtomicLong();
     private final AtomicLong changeStreamSequence = new AtomicLong();
     /**
@@ -3328,6 +3356,7 @@ public class InMemoryDriver implements MorphiumDriver, MongoConnection {
 
     private int createUserInternal(String db, String user, String pwd, List<Object> roles, List<String> mechanisms,
                                    Map<String, Object> customData) {
+        requireNoTransaction("createUser");
         // Fast pre-lock check only for the common "already exists" answer - the authoritative
         // check happens under the write lock below, because two concurrent createUsers must not
         // both act on the same pre-lock snapshot (that was the TOCTOU: both passed this check
@@ -3413,6 +3442,7 @@ public class InMemoryDriver implements MorphiumDriver, MongoConnection {
      * Not modeled: {@code authenticationRestrictions}.
      */
     private int updateUserInternal(Map<String, Object> cmdMap) {
+        requireNoTransaction("updateUser");
         String db = (String) cmdMap.get("$db");
         String user = (String) cmdMap.get("updateUser");
 
@@ -3611,6 +3641,7 @@ public class InMemoryDriver implements MorphiumDriver, MongoConnection {
      * state (the gap the 2026-08-06 review documented for raw deletes).
      */
     private int dropUserInternal(Map<String, Object> cmdMap) {
+        requireNoTransaction("dropUser");
         String db = (String) cmdMap.get("$db");
         Object nameRaw = cmdMap.get("dropUser");
 
@@ -3742,6 +3773,7 @@ public class InMemoryDriver implements MorphiumDriver, MongoConnection {
     }
 
     private int createRoleInternal(Map<String, Object> cmdMap) {
+        requireNoTransaction("createRole");
         String db = cmdMap.get("$db") instanceof String s ? s : "admin";
         Object rawName = cmdMap.get("createRole");
         if (!(rawName instanceof String role) || role.isEmpty()) {
@@ -3800,6 +3832,7 @@ public class InMemoryDriver implements MorphiumDriver, MongoConnection {
     }
 
     private int updateRoleInternal(Map<String, Object> cmdMap) {
+        requireNoTransaction("updateRole");
         String db = cmdMap.get("$db") instanceof String s ? s : "admin";
         Object rawName = cmdMap.get("updateRole");
         if (!(rawName instanceof String role) || role.isEmpty()) {
@@ -3863,6 +3896,7 @@ public class InMemoryDriver implements MorphiumDriver, MongoConnection {
     }
 
     private int dropRoleInternal(Map<String, Object> cmdMap) {
+        requireNoTransaction("dropRole");
         String db = cmdMap.get("$db") instanceof String s ? s : "admin";
         Object rawName = cmdMap.get("dropRole");
         if (!(rawName instanceof String role) || role.isEmpty()) {
@@ -4025,6 +4059,7 @@ public class InMemoryDriver implements MorphiumDriver, MongoConnection {
     }
 
     private int grantRolesToUserInternal(Map<String, Object> cmdMap) {
+        requireNoTransaction("grantRolesToUser");
         String db = cmdMap.get("$db") instanceof String s ? s : "admin";
         Object rawUser = cmdMap.get("grantRolesToUser");
         if (!(rawUser instanceof String user) || user.isEmpty()) {
@@ -4045,6 +4080,7 @@ public class InMemoryDriver implements MorphiumDriver, MongoConnection {
     }
 
     private int revokeRolesFromUserInternal(Map<String, Object> cmdMap) {
+        requireNoTransaction("revokeRolesFromUser");
         String db = cmdMap.get("$db") instanceof String s ? s : "admin";
         Object rawUser = cmdMap.get("revokeRolesFromUser");
         if (!(rawUser instanceof String user) || user.isEmpty()) {
@@ -5663,7 +5699,7 @@ public class InMemoryDriver implements MorphiumDriver, MongoConnection {
         // state, so the transaction remains fully usable afterwards (commit/abort still
         // work, matching MongoDB's own ban on DDL inside multi-document transactions).
         if (isTransactionInProgress()) {
-            throw new MorphiumDriverException("renameCollection not supported inside a transaction");
+            throw notInTransaction("renameCollection");
         }
         String db = cmd.getDb();
         String origin = cmd.getColl();
@@ -6287,7 +6323,7 @@ public class InMemoryDriver implements MorphiumDriver, MongoConnection {
         // state, so the transaction remains fully usable afterwards (commit/abort still
         // work, matching MongoDB's own ban on DDL inside multi-document transactions).
         if (isTransactionInProgress()) {
-            throw new MorphiumDriverException("dropDatabase not supported inside a transaction");
+            throw notInTransaction("dropDatabase");
         }
         log.info("InMemoryDriver: dropDatabase command for db='{}' (databases before: {})",
                  cmd.getDb(), database.keySet());
@@ -6300,6 +6336,7 @@ public class InMemoryDriver implements MorphiumDriver, MongoConnection {
 
     @SuppressWarnings("unchecked")
     private int runCommand(DropIndexesCommand cmd) {
+        requireNoTransaction("dropIndexes");
         int ret = commandNumber.incrementAndGet();
         String db = cmd.getDb();
         String coll = cmd.getColl();
@@ -6672,6 +6709,7 @@ public class InMemoryDriver implements MorphiumDriver, MongoConnection {
         }
 
         if (cmd.getCapped() != null && cmd.getCapped()) {
+            requireNoTransaction("create of a capped collection");
             cappedCollections.putIfAbsent(cmd.getDb(), new ConcurrentHashMap<>());
             cappedCollections.get(cmd.getDb()).putIfAbsent(cmd.getColl(), new HashMap<>());
             cappedCollections.get(cmd.getDb()).get(cmd.getColl()).put("size", cmd.getSize());
@@ -6693,7 +6731,13 @@ public class InMemoryDriver implements MorphiumDriver, MongoConnection {
 
         // concurrent like in getDB(), and one atomic step: a plain put could replace the list that
         // another thread has just created and written to
-        if (database.computeIfAbsent(cmd.getDb(), k -> new ConcurrentHashMap<>())
+        InMemTransactionContext ctx = currentTransaction.get();
+
+        if (ctx != null) {
+            // exists from the commit on
+            getDB(cmd.getDb()).putIfAbsent(cmd.getColl(), new ArrayList<>());
+            ctx.createdCollections().add(new InMemTransactionContext.Namespace(cmd.getDb(), cmd.getColl()));
+        } else if (database.computeIfAbsent(cmd.getDb(), k -> new ConcurrentHashMap<>())
                 .putIfAbsent(cmd.getColl(), new ArrayList<>()) != null) {
             log.warn("Collection already exists...");
         }
@@ -6953,7 +6997,7 @@ public class InMemoryDriver implements MorphiumDriver, MongoConnection {
         // (commit/abort still work, matching MongoDB's own ban on DDL inside
         // multi-document transactions).
         if (isTransactionInProgress()) {
-            throw new MorphiumDriverException("clear not supported inside a transaction");
+            throw notInTransaction("clear");
         }
         // Take the collection WRITE lock around the structural clear, like every other mutation
         // path. Storage is a plain ArrayList now (was CopyOnWriteArrayList): an unlocked clear()
@@ -7850,6 +7894,10 @@ public class InMemoryDriver implements MorphiumDriver, MongoConnection {
      */
     private void ttlEnqueue(String db, String collection, Map<String, Object> doc)
     throws MorphiumDriverException {
+        if (currentTransaction.get() != null) {
+            return; // the documents are private copies, the commit keeps the books for the live ones
+        }
+
         String key = db + "." + collection;
         TtlIndexInfo ttlInfo = collectionsWithTtlIndex.get(key);
         if (ttlInfo == null) {
@@ -7964,6 +8012,10 @@ public class InMemoryDriver implements MorphiumDriver, MongoConnection {
      * list.
      */
     private void cappedOnInsert(String db, String collection, Map<String, Object> doc) {
+        if (currentTransaction.get() != null) {
+            return; // the documents are private copies, the commit keeps the books for the live ones
+        }
+
         if (!isCapped(db, collection)) {
             return;
         }
@@ -7982,6 +8034,10 @@ public class InMemoryDriver implements MorphiumDriver, MongoConnection {
      * from its live document list (eviction, ordinary delete, TTL expiry).
      */
     private void cappedOnRemove(String db, String collection, Map<String, Object> doc) {
+        if (currentTransaction.get() != null) {
+            return; // the documents are private copies, the commit keeps the books for the live ones
+        }
+
         IdentityHashMap<Map<String, Object>, Long> sizes = cappedDocSizesByCollection.get(db + "." + collection);
         if (sizes == null) {
             return;
@@ -8214,22 +8270,22 @@ public class InMemoryDriver implements MorphiumDriver, MongoConnection {
             Map<String, List<Map<String, Object>>> dbClone = new ConcurrentHashMap<>();
             for (Map.Entry<String, List<Map<String, Object>>> collEntry : dbEntry.getValue().entrySet()) {
                 String collName = collEntry.getKey();
-                // Collection storage is a plain ArrayList now (was CopyOnWriteArrayList): take a
-                // shallow copy of the live list under the collection read lock BEFORE deep-copying
-                // its documents, otherwise a concurrent append would corrupt this lock-free walk
-                // with a ConcurrentModificationException. Only startTransaction() calls this, always
-                // with the live `database`, so the entry keys are real db/collection names.
-                java.util.concurrent.locks.ReadWriteLock lock = getCollectionLock(dbName, collName);
-                List<Map<String, Object>> src;
-                lock.readLock().lock();
-                try {
-                    src = new ArrayList<>(collEntry.getValue());
-                } finally {
-                    lock.readLock().unlock();
-                }
-                List<Map<String, Object>> collClone = new ArrayList<>(src.size());
-                for (Map<String, Object> doc : src) {
-                    collClone.add(deepCopyDoc(doc));
+                // Only startTransaction() calls this, always with the live `database`, so the entry keys are real db/collection names.
+                List<Map<String, Object>> collClone;
+                {
+                    java.util.concurrent.locks.ReadWriteLock lock = getCollectionLock(dbName, collName);
+                    lock.readLock().lock();
+
+                    try {
+                        // the documents are changed in place under the write lock: they are copied under this lock, not after it
+                        collClone = new ArrayList<>(collEntry.getValue().size());
+
+                        for (Map<String, Object> doc : collEntry.getValue()) {
+                            collClone.add(copyOrdered(doc));
+                        }
+                    } finally {
+                        lock.readLock().unlock();
+                    }
                 }
                 dbClone.put(collName, collClone);
             }
@@ -8269,8 +8325,16 @@ public class InMemoryDriver implements MorphiumDriver, MongoConnection {
         }
 
         InMemTransactionContext ctx = new InMemTransactionContext();
-        // Use optimized structural cloning instead of slow serialization
-        ctx.setDatabase(deepCloneDatabase(database));
+        commitLock.readLock().lock();
+
+        try {
+            Map<String, Map<String, List<Map<String, Object>>>> snapshot = deepCloneDatabase(database);
+            snapshot.forEach((db, colls) -> colls.keySet().forEach(coll -> ctx.collectionsAtStart().add(db + "." + coll)));
+            ctx.setDatabase(snapshot);
+        } finally {
+            commitLock.readLock().unlock();
+        }
+
         currentTransaction.set(ctx);
         return currentTransaction.get();
     }
@@ -10195,7 +10259,10 @@ public class InMemoryDriver implements MorphiumDriver, MongoConnection {
         lock.writeLock().lock();
         List<Map<String, Object>> writeErrors;
         try {
-            markCollectionTouched(db, collection);
+            if (isTransactionInProgress() && isCapped(db, collection)) {
+                throw notInTransaction("insert into a capped collection");
+            }
+
             int errors = 0;
             // MOR-057: the collection keeps its own copy. A wire driver serialises the document, so a later update (or a change of the caller's map) cannot reach the other side;
             // the stored map used to be the caller's. The field order is kept, $addToSet compares documents with it.
@@ -10385,6 +10452,10 @@ public class InMemoryDriver implements MorphiumDriver, MongoConnection {
                 insertedDocs.add(o);
                 cappedOnInsert(db, collection, o);
                 ttlEnqueue(db, collection, o);
+
+                if (currentTransaction.get() != null) {
+                    logChange(currentTransaction.get(), new PendingNotification(db, collection, "insert", o));
+                }
             }
             objs = insertedDocs;
 
@@ -10402,8 +10473,10 @@ public class InMemoryDriver implements MorphiumDriver, MongoConnection {
         // notifyWatchers -> buildChangeStreamEvent -> deepCopyAndNormalizeDocument
         // deep-copies each document, so events stay stable even when a later update
         // mutates the stored document in place.
-        for (Map<String, Object> o : objs) {
-            notifyWatchers(db, collection, "insert", o);
+        if (!isTransactionInProgress()) {
+            for (Map<String, Object> o : objs) {
+                notifyWatchers(db, collection, "insert", o);
+            }
         }
 
         return writeErrors;
@@ -10455,6 +10528,88 @@ public class InMemoryDriver implements MorphiumDriver, MongoConnection {
         }
     }
 
+    /** every write path reports a changed document here: in a transaction it goes to the log of the commit, else to the watchers */
+    private void queueChange(List<PendingNotification> pending, PendingNotification change) {
+        InMemTransactionContext ctx = currentTransaction.get();
+
+        if (ctx == null) {
+            pending.add(change);
+        } else {
+            logChange(ctx, change);
+        }
+    }
+
+    @SuppressWarnings("unchecked")
+    private void logChange(InMemTransactionContext ctx, PendingNotification change) {
+        boolean delete = "delete".equals(change.op);
+        Map<String, Object> before = delete ? change.doc : change.beforeDocument;
+        Map<String, Object> after = delete ? null : change.doc;
+
+        // a write that changes nothing writes nothing, as on mongod: no conflict at the commit and no event
+        if (before != null && after != null && QueryHelper.contentEquals(before, after)) {
+            return;
+        }
+
+        ctx.log().add(new InMemTransactionContext.Change(change.op, change.db, change.collection,
+                      before == null ? null : copyOrdered(before), after == null ? null : copyOrdered(after),
+                      change.updatedFields == null ? null : copyOrdered(change.updatedFields),
+                      change.removedFields == null ? null : new ArrayList<>(change.removedFields)));
+    }
+
+    /** the position in the log of the current transaction, for {@link #rollbackStatement} */
+    private int statementStart() {
+        InMemTransactionContext ctx = currentTransaction.get();
+        return ctx == null ? 0 : ctx.log().size();
+    }
+
+    /**
+     * A failed statement of a transaction leaves nothing behind: what it changed before it failed is taken back from the transaction's data and from the
+     * log. Does nothing outside a transaction. The caller holds the write lock of the collection.
+     */
+    private void rollbackStatement(String db, String collection, int start) throws MorphiumDriverException {
+        InMemTransactionContext ctx = currentTransaction.get();
+
+        if (ctx == null || ctx.log().size() == start) {
+            return;
+        }
+
+        List<Map<String, Object>> docs = getCollection(db, collection);
+
+        for (int i = ctx.log().size() - 1; i >= start; i--) {
+            InMemTransactionContext.Change change = ctx.log().remove(i);
+
+            if (change.before() == null) {
+                docs.removeIf(d -> QueryHelper.contentEquals(d.get("_id"), change.id()));
+            } else if (change.after() == null) {
+                docs.add(copyOrdered(change.before()));
+            } else {
+                for (Map<String, Object> d : docs) {
+                    if (QueryHelper.contentEquals(d.get("_id"), change.id())) {
+                        d.clear();
+                        d.putAll(copyOrdered(change.before()));
+                        break;
+                    }
+                }
+            }
+        }
+
+        invalidateIndexStore(db, collection);
+    }
+
+    private MorphiumDriverException notInTransaction(String what) {
+        MorphiumDriverException ex = new MorphiumDriverException(what + " not supported inside a transaction");
+        ex.setMongoCode(263);
+        ex.setMongoReason("OperationNotSupportedInTransaction");
+        return ex;
+    }
+
+    /** refuses {@code what} with 263 if this thread has a transaction, which stays usable */
+    void requireNoTransaction(String what) throws MorphiumDriverException {
+        if (isTransactionInProgress()) {
+            throw notInTransaction(what);
+        }
+    }
+
     /** A direct method: the caller supplies the documents in the encoded form, they are stored as they are (see the class comment, #336). */
     public Map<String, Integer> store(String db, String collection, List<Map<String, Object>> objs,
                                       Map<String, Object> wc) throws MorphiumDriverException {
@@ -10463,9 +10618,13 @@ public class InMemoryDriver implements MorphiumDriver, MongoConnection {
         lock.writeLock().lock();
         List<PendingNotification> pendingNotifications = new ArrayList<>();
         Map<String, Integer> result;
+        int statement = statementStart();
+
         try {
-            markCollectionTouched(db, collection);
             result = storeInternal(db, collection, objs, wc, pendingNotifications);
+        } catch (RuntimeException e) {
+            rollbackStatement(db, collection, statement);
+            throw e;
         } finally {
             lock.writeLock().unlock();
         }
@@ -10499,6 +10658,11 @@ public class InMemoryDriver implements MorphiumDriver, MongoConnection {
         // lifecycle contract (a first-touch build must see the pre-mutation document list).
         CollectionIndexStore indexStore = getIndexStore(db, collection);
 
+        if (isTransactionInProgress() && isCapped(db, collection)
+                && objs.stream().anyMatch(o -> o.get("_id") == null || !indexStore.containsId(o.get("_id")))) {
+            throw notInTransaction("insert into a capped collection");
+        }
+
         for (Map<String, Object> o : objs) {
             if (o.get("_id") == null) {
                 o.put("_id", new MorphiumId());
@@ -10510,7 +10674,7 @@ public class InMemoryDriver implements MorphiumDriver, MongoConnection {
                 getCollection(db, collection).add(o);
                 cappedOnInsert(db, collection, o);
                 ttlEnqueue(db, collection, o);
-                pendingNotifications.add(new PendingNotification(db, collection, "insert", o));
+                queueChange(pendingNotifications, new PendingNotification(db, collection, "insert", o));
                 inserted++;
                 continue;
             }
@@ -10526,23 +10690,30 @@ public class InMemoryDriver implements MorphiumDriver, MongoConnection {
                 // Capture reference before removing; the object itself is not mutated,
                 // and deepCopyAndNormalizeDocument in notifyWatchers will copy it
                 Map<String, Object> previous = srch.get(0);
-                getCollection(db, collection).remove(previous);
                 // "o" is a brand new Map instance, not the same live reference as "previous" -
                 // this is a replace-by-_id, not an in-place mutation, so the store must see it
                 // as a remove-then-insert (CollectionIndexStore.onUpdate assumes "after" is the
                 // very same object already referenced by its buckets, which does not hold here).
                 indexStore.onRemove(previous);
-                indexStore.onInsert(o);
+
+                try {
+                    indexStore.onInsert(o);
+                } catch (MorphiumDriverException e) {
+                    indexStore.onInsert(previous); // the document stays as it was
+                    throw e;
+                }
+
+                getCollection(db, collection).remove(previous);
                 cappedOnRemove(db, collection, previous);
                 upd++;
                 // "update", not "replace": the ORM's store() of an existing document goes out on
                 // the wire as {$set: doc} (StoreMongoCommand), which mongod reports as an
                 // operator update WITH updateDescription. Passing null updatedFields makes
                 // buildChangeStreamEvent compute the per-field delta from previous/new (#288).
-                pendingNotifications.add(new PendingNotification(db, collection, "update", o, null, null, previous));
+                queueChange(pendingNotifications, new PendingNotification(db, collection, "update", o, null, null, previous));
             } else {
                 indexStore.onInsert(o);
-                pendingNotifications.add(new PendingNotification(db, collection, "insert", o));
+                queueChange(pendingNotifications, new PendingNotification(db, collection, "insert", o));
                 inserted++;
             }
             getCollection(db, collection).add(o);
@@ -10567,19 +10738,6 @@ public class InMemoryDriver implements MorphiumDriver, MongoConnection {
             currentTransaction.get().getDatabase().putIfAbsent(db, new ConcurrentHashMap<>());
             // noinspection unchecked
             return (Map<String, List<Map<String, Object>>>) currentTransaction.get().getDatabase().get(db);
-        }
-    }
-
-    /**
-     * Records that the current transaction (if any) wrote to the given collection. Only touched
-     * collections are merged back into the live database on commit, so concurrent non-transactional
-     * writes to collections the transaction never touched are not clobbered. No-op outside a
-     * transaction.
-     */
-    private void markCollectionTouched(String db, String collection) {
-        InMemTransactionContext ctx = currentTransaction.get();
-        if (ctx != null) {
-            ctx.getTouchedCollections().add(db + "/" + collection);
         }
     }
 
@@ -10713,10 +10871,21 @@ public class InMemoryDriver implements MorphiumDriver, MongoConnection {
         lock.writeLock().lock();
         List<PendingNotification> pendingNotifications = new ArrayList<>();
         Map<String, Object> result;
+        int statement = statementStart();
         try (JsCommandScope __jsScope = JsCommandScope.open(0, serverSideJavascriptEnabled, javascriptTimeoutMs, serverSideJavascriptMaxEmitBytes)) {
-            markCollectionTouched(db, collection);
-            result = updateInternal(db, collection, query, sort, op, multiple, upsert, collation, wc,
-                                    arrayFilters, query, pendingNotifications);
+            try {
+                result = updateInternal(db, collection, query, sort, op, multiple, upsert, collation, wc,
+                                        arrayFilters, query, pendingNotifications);
+            } catch (RuntimeException e) {
+                rollbackStatement(db, collection, statement);
+                throw e;
+            }
+
+            if (isTransactionInProgress() && result.get("writeErrors") != null) {
+                rollbackStatement(db, collection, statement);
+                result.put("nModified", 0);
+                result.put("modified", 0);
+            }
         } finally {
             lock.writeLock().unlock();
             // Notify watchers AFTER releasing the write lock to prevent deadlocks. Also if a later document of a multi update failed: the
@@ -12110,7 +12279,7 @@ public class InMemoryDriver implements MorphiumDriver, MongoConnection {
                     // entry for a replacement that leaves the document identical, so no event
                     // follows there either. "modified" was filled with exactly that condition above.
                     if (!insert && modified.contains(obj.get("_id"))) {
-                        pendingNotifications.add(new PendingNotification(db, collection, "replace", obj,
+                        queueChange(pendingNotifications, new PendingNotification(db, collection, "replace", obj,
                                                  null, null, original, originalIsExclusiveDeepCopy));
                     }
                     continue;  // Skip to next document, no need to process as update operators
@@ -12776,7 +12945,7 @@ public class InMemoryDriver implements MorphiumDriver, MongoConnection {
                     // when it is a full deepClone (originalIsExclusiveDeepCopy - issue #274).
                     Map<String, Object> updatedMap = computeUpdatedFields(original, obj);
                     List<String> removedList = computeRemovedFields(original, obj);
-                    pendingNotifications.add(new PendingNotification(db, collection, "update", obj, updatedMap,
+                    queueChange(pendingNotifications, new PendingNotification(db, collection, "update", obj, updatedMap,
                                              removedList, original, originalIsExclusiveDeepCopy));
                 }
             }
@@ -12919,6 +13088,12 @@ public class InMemoryDriver implements MorphiumDriver, MongoConnection {
             }
         }
 
+        CommitScope commit = committing.get();
+
+        if (commit != null) {
+            commit.events.add(eventInfo);
+        }
+
         changeStreamHistory.addLast(eventInfo);
         changeStreamHistorySize.incrementAndGet();
         changeStreamHistoryBytes.addAndGet(eventInfo.estimatedBytes);
@@ -12959,6 +13134,12 @@ public class InMemoryDriver implements MorphiumDriver, MongoConnection {
 
         if (!hasSubscribers(db, collection)) {
             log.debug("notifyWatchers: no subscribers for {}.{} op={}", db, collection, op);
+            return;
+        }
+
+        // In server mode delivery is synchronous: a commit delivers after it has released its locks. In client mode this only queues the event, which
+        // keeps the delivery order the one of the sequence.
+        if (commit != null && serverMode) {
             return;
         }
 
@@ -13024,14 +13205,20 @@ public class InMemoryDriver implements MorphiumDriver, MongoConnection {
         event.put("ns", ns);
         long clusterTime = System.currentTimeMillis();
         event.put("clusterTime", clusterTime);
-        event.put("txnNumber", txn.incrementAndGet());
-        event.put("lsid", Doc.of("id", new MorphiumId()));
+        putSessionFields(event);
         Map<String, Object> description = deepCopyAndNormalizeDocument(operationDescription);
         event.put("operationDescription", description);
         if ("rename".equals(op)) {
             event.put("to", description.get("to")); // mongod reports the target here as well
         }
         return new ChangeStreamEventInfo(token, db, collection, Collections.unmodifiableMap(event), clusterTime);
+    }
+
+    /** the events of one commit share lsid and txnNumber, as on mongod */
+    private void putSessionFields(Map<String, Object> event) {
+        CommitScope commit = committing.get();
+        event.put("txnNumber", commit == null ? txn.incrementAndGet() : commit.txnNumber);
+        event.put("lsid", Doc.of("id", commit == null ? new MorphiumId() : commit.transactionId));
     }
 
     @SuppressWarnings("unchecked")
@@ -13088,8 +13275,7 @@ public class InMemoryDriver implements MorphiumDriver, MongoConnection {
         event.put("ns", ns);
         long clusterTime = System.currentTimeMillis();
         event.put("clusterTime", clusterTime);
-        event.put("txnNumber", txn.incrementAndGet());
-        event.put("lsid", Doc.of("id", new MorphiumId()));
+        putSessionFields(event);
 
         if (newDocument != null && !"delete".equals(op)) {
             // fullDocument is the after-image; MongoDB only carries it on insert/replace/update and
@@ -14670,7 +14856,6 @@ public class InMemoryDriver implements MorphiumDriver, MongoConnection {
         List<PendingNotification> pendingNotifications = new ArrayList<>();
         Map<String, Object> result;
         try (JsCommandScope __jsScope = JsCommandScope.open(0, serverSideJavascriptEnabled, javascriptTimeoutMs, serverSideJavascriptMaxEmitBytes)) {
-            markCollectionTouched(db, collection);
             List<Map<String, Object>> toDel = new ArrayList<>(
                             find(db, collection, query, null, UtilsMap.of("_id", 1), collation, 0, multiple ? 0 : 1, true));
 
@@ -14723,7 +14908,7 @@ public class InMemoryDriver implements MorphiumDriver, MongoConnection {
             // released (see below) to avoid blocking concurrent readers/writers for the duration
             // of synchronous change-stream dispatch.
             for (Map<String, Object> doc : deletedDocs) {
-                pendingNotifications.add(new PendingNotification(db, collection, "delete", doc, null, null, doc));
+                queueChange(pendingNotifications, new PendingNotification(db, collection, "delete", doc, null, null, doc));
             }
 
             result = Doc.of("n", deleted, "ok", 1.0);
@@ -14875,9 +15060,9 @@ public class InMemoryDriver implements MorphiumDriver, MongoConnection {
     public void drop(String db, String collection, WriteConcern wc) {
         // Acquire write lock for this collection to block all reads and other writes
         java.util.concurrent.locks.ReadWriteLock lock = getCollectionLock(db, collection);
+        requireNoTransaction("drop");
         lock.writeLock().lock();
         try {
-            markCollectionTouched(db, collection);
             // existingDB, not getDB: dropping a missing collection must not create its database
             Map<String, List<Map<String, Object>>> dbMap = existingDB(db);
             if (dbMap != null) {
@@ -14935,7 +15120,7 @@ public class InMemoryDriver implements MorphiumDriver, MongoConnection {
         // a transaction's snapshot, exactly like the wire-command path guarded above - so it
         // needs the identical guard, checked first, before any mutation.
         if (isTransactionInProgress()) {
-            throw new MorphiumDriverException("dropDatabase not supported inside a transaction");
+            throw notInTransaction("dropDatabase");
         }
         database.remove(db);
 
@@ -15298,7 +15483,6 @@ public class InMemoryDriver implements MorphiumDriver, MongoConnection {
         Object insertedId = null;
         boolean updatedExisting = false;
         try (JsCommandScope __jsScope = JsCommandScope.open(0, serverSideJavascriptEnabled, javascriptTimeoutMs, serverSideJavascriptMaxEmitBytes)) {
-            markCollectionTouched(db, col);
             // Use internal flag to skip lock acquisition in find() and update()
             List<Map<String, Object>> ret = find(db, col, query, sort, null, collation, 0, 1, true);
             if (ret.isEmpty() && !upsert) {
@@ -15390,7 +15574,6 @@ public class InMemoryDriver implements MorphiumDriver, MongoConnection {
         List<PendingNotification> pendingNotifications = new ArrayList<>();
         Map<String, Object> result;
         try (JsCommandScope __jsScope = JsCommandScope.open(0, serverSideJavascriptEnabled, javascriptTimeoutMs, serverSideJavascriptMaxEmitBytes)) {
-            markCollectionTouched(db, col);
             List<Map<String, Object>> ret = find(db, col, query, sort, null, collation, 0, 1, true);
             if (ret.isEmpty()) {
                 return null;
@@ -15723,6 +15906,12 @@ public class InMemoryDriver implements MorphiumDriver, MongoConnection {
             QueryHelper.rejectWhereInContext(options.get("partialFilterExpression"));
         }
         checkIndexPaths(indexDef, options);
+
+        if (isTransactionInProgress()) {
+            createIndexInTransaction(db, collection, indexDef, options);
+            return;
+        }
+
         Map<String, Object> index = new HashMap<>(indexDef);
         index.put("$options", options);
 
@@ -15849,6 +16038,34 @@ public class InMemoryDriver implements MorphiumDriver, MongoConnection {
         }
     }
 
+    /**
+     * As mongod: an index that exists is a no-op, a new one is only possible on a collection without documents. It is built at the commit, the transaction
+     * itself does not see it yet.
+     */
+    private void createIndexInTransaction(String db, String collection, Map<String, Object> indexDef, Map<String, Object> options)
+    throws MorphiumDriverException {
+        for (Map<String, Object> existing : indexesForRead(db, collection)) {
+            Map<String, Object> keys = new LinkedHashMap<>(existing);
+            keys.remove("$options");
+
+            if (keys.equals(indexDef)) {
+                return;
+            }
+        }
+
+        List<Map<String, Object>> docs = existingCollection(db, collection);
+
+        if (docs != null && !docs.isEmpty()) {
+            throw notInTransaction("createIndexes on an existing collection with documents");
+        }
+
+        InMemTransactionContext ctx = currentTransaction.get();
+        getDB(db).putIfAbsent(collection, new ArrayList<>());
+        ctx.createdCollections().add(new InMemTransactionContext.Namespace(db, collection));
+        ctx.pendingIndexes().add(new InMemTransactionContext.PendingIndex(db, collection, new LinkedHashMap<>(indexDef),
+                                 options == null ? new HashMap<>() : new HashMap<>(options)));
+    }
+
     public List<Map<String, Object>> mapReduce(String db, String collection, String mapping, String reducing)
     throws MorphiumDriverException {
         return mapReduceInternal(db, collection, mapping, reducing, null, null, null, null);
@@ -15891,78 +16108,297 @@ public class InMemoryDriver implements MorphiumDriver, MongoConnection {
         }
     }
 
-    @SuppressWarnings("unchecked")
+    /**
+     * Applies what the transaction changed, document by document, and announces it: completely or not at all. Writes of others to other documents
+     * survive. If somebody else wrote a document that the transaction wrote, or took a unique key it needs, nothing is applied and this fails with 112
+     * (WriteConflict) and the label TransientTransactionError. The transaction of this thread is over afterwards, however this ends.
+     */
+    @Override
     public void commitTransaction() {
-        if (currentTransaction.get() == null) {
+        commitTransaction(null);
+    }
+
+    /**
+     * {@link #commitTransaction()} for a server.
+     *
+     * @param precondition runs under the commit lock before anything is checked or applied, or null; if it throws, nothing is applied (PoppyDB: "still
+     *                     primary")
+     */
+    public CommitResult commitTransaction(Runnable precondition) {
+        InMemTransactionContext ctx = currentTransaction.get();
+
+        if (ctx == null) {
             throw new IllegalArgumentException("No transaction in progress");
         }
 
-        InMemTransactionContext ctx = currentTransaction.get();
-        // Merge back ONLY the collections the transaction actually wrote to. Collections the
-        // transaction never touched are left as-is in the live database, so concurrent
-        // non-transactional writes to them (possibly on other threads while the transaction was
-        // open) are preserved instead of being clobbered by the start-of-transaction snapshot.
-        //
-        // Merge granularity is per-collection last-writer-wins: for a touched collection the
-        // transaction's whole version replaces the live one, so a concurrent write to the SAME
-        // collection during the transaction is overwritten by the commit. Full row-level conflict
-        // detection is out of scope here.
-        @SuppressWarnings("unchecked")
-        Map<String, Map<String, List<Map<String, Object>>>> snapshot =
-            (Map<String, Map<String, List<Map<String, Object>>>>) ctx.getDatabase();
+        // from here on every helper works on the live data
+        currentTransaction.remove();
+        CommitScope scope = new CommitScope(ctx.id(), commitNumber.incrementAndGet());
 
-        // Clear the current transaction first so getCollectionLock/index helpers below operate on
-        // the live database rather than routing back into the (about-to-be-discarded) snapshot.
-        currentTransaction.set(null);
+        try {
+            commitLock.writeLock().lock();
 
-        for (String key : ctx.getTouchedCollections()) {
-            int sep = key.indexOf('/');
-            String dbName = key.substring(0, sep);
-            String collName = key.substring(sep + 1);
-            java.util.concurrent.locks.ReadWriteLock lock = getCollectionLock(dbName, collName);
-            lock.writeLock().lock();
             try {
-                Map<String, List<Map<String, Object>>> snapDb = snapshot.get(dbName);
-                if (snapDb == null || !snapDb.containsKey(collName)) {
-                    // Collection was dropped within the transaction: remove it from the live state
-                    // and purge its index structures (mirrors drop()).
-                    if (database.containsKey(dbName)) {
-                        database.get(dbName).remove(collName);
-                    }
-                    if (indicesByDbCollection.containsKey(dbName)) {
-                        indicesByDbCollection.get(dbName).remove(collName);
-                    }
-                    collectionsWithTtlIndex.remove(dbName + "." + collName);
-                    invalidateTtlQueue(dbName, collName);
-                } else {
-                    database.putIfAbsent(dbName, new ConcurrentHashMap<>());
-                    database.get(dbName).put(collName, snapDb.get(collName));
+                if (precondition != null) {
+                    precondition.run();
                 }
+
+                applyUnderCollectionLocks(ctx, scope);
             } finally {
-                // The transaction replaced (or removed) this collection's whole document list, so
-                // any prior incremental maintenance on its persistent index store no longer applies
-                // - invalidate rather than try to diff the pre- and post-commit states. The next
-                // getIndexStore() call rebuilds it in one addIndex-style bulk pass over the
-                // now-committed documents. Transactions are rare, so this full rebuild (same cost
-                // as the store's very first lazy build) is acceptable here even though every other
-                // write path now maintains its store incrementally. The TTL expiry queue gets the
-                // same treatment for the same reason - its entries were built against pre-commit
-                // documents and cannot be assumed valid against whatever the transaction committed.
-                invalidateIndexStore(dbName, collName);
-                invalidateTtlQueue(dbName, collName);
-                lock.writeLock().unlock();
+                commitLock.writeLock().unlock();
+            }
+        } finally {
+            invalidateTransactionIndexStores(ctx);
+        }
+
+        if (serverMode) {
+            for (ChangeStreamEventInfo event : scope.events) {
+                if (hasSubscribers(event.db, event.collection)) {
+                    dispatchEvent(event);
+                }
             }
         }
 
-        // A read-only indexed query can lazily build a collection's persistent index store from
-        // THIS transaction's cloned snapshot (see getIndexStore) without ever writing to that
-        // collection, so it never appears in touchedCollections. That store must still be
-        // invalidated here - it may reference clone instances that must not outlive the
-        // transaction - even though there is no document list to merge back for it.
-        for (String key : ctx.getIndexStoreAccessedCollections()) {
-            if (ctx.getTouchedCollections().contains(key)) {
-                continue; // already invalidated above
+        long last = scope.events.isEmpty() ? 0 : scope.events.get(scope.events.size() - 1).token;
+        return new CommitResult(last, scope.events.size(), ctx.id());
+    }
+
+    /** the state of one document before and after a transaction, null where it does not exist */
+    private static final class DocumentChange {
+        final Map<String, Object> base;
+        Map<String, Object> result;
+        /** the stored document, looked up under the lock */
+        Map<String, Object> live;
+
+        DocumentChange(Map<String, Object> base) {
+            this.base = base;
+        }
+    }
+
+    private MorphiumDriverException writeConflict(String detail) {
+        MorphiumDriverException ex = new MorphiumDriverException("WriteConflict: " + detail + ". Please retry your operation or multi-document transaction.");
+        ex.setMongoCode(112);
+        ex.setMongoReason("WriteConflict");
+        ex.setErrorLabels(List.of("TransientTransactionError"));
+        return ex;
+    }
+
+    private void applyUnderCollectionLocks(InMemTransactionContext ctx, CommitScope scope) throws MorphiumDriverException {
+        // sorted by "db.collection", the order in which renameCollection takes its two locks
+        java.util.SortedMap<String, InMemTransactionContext.Namespace> namespaces = new java.util.TreeMap<>();
+        Map<String, Map<IndexKey, DocumentChange>> changes = new HashMap<>();
+
+        for (InMemTransactionContext.Change change : ctx.log()) {
+            String ns = change.db() + "." + change.collection();
+            namespaces.put(ns, new InMemTransactionContext.Namespace(change.db(), change.collection()));
+            changes.computeIfAbsent(ns, k -> new LinkedHashMap<>())
+            .computeIfAbsent(IndexKey.of(Collections.singletonList(change.id())), k -> new DocumentChange(change.before())).result = change.after();
+        }
+
+        for (InMemTransactionContext.Namespace created : ctx.createdCollections()) {
+            namespaces.put(created.db() + "." + created.collection(), created);
+        }
+
+        List<java.util.concurrent.locks.Lock> locked = new ArrayList<>();
+
+        try {
+            for (InMemTransactionContext.Namespace ns : namespaces.values()) {
+                java.util.concurrent.locks.Lock lock = getCollectionLock(ns.db(), ns.collection()).writeLock();
+                lock.lock();
+                locked.add(lock);
             }
+
+            // first check everything ...
+            for (var e : namespaces.entrySet()) {
+                checkConflicts(ctx, e.getKey(), e.getValue(), changes.getOrDefault(e.getKey(), Map.of()));
+            }
+
+            // ... then apply it: the indexes first, which can still refuse, then the documents, which cannot
+            updateIndexes(namespaces, changes);
+
+            for (var e : changes.entrySet()) {
+                InMemTransactionContext.Namespace ns = namespaces.get(e.getKey());
+                applyDocuments(ns.db(), ns.collection(), e.getValue());
+            }
+
+            committing.set(scope);
+
+            try {
+                for (InMemTransactionContext.Namespace created : ctx.createdCollections()) {
+                    getCollection(created.db(), created.collection());
+                }
+
+                for (InMemTransactionContext.PendingIndex index : ctx.pendingIndexes()) {
+                    createIndex(index.db(), index.collection(), index.keys(), index.options());
+                }
+
+                // built (sequence and history) under the locks: a later writer of the same document gets a later sequence
+                for (InMemTransactionContext.Change change : ctx.log()) {
+                    boolean delete = "delete".equals(change.op());
+                    notifyWatchers(change.db(), change.collection(), change.op(), delete ? change.before() : change.after(), change.updatedFields(),
+                                   change.removedFields(), change.before());
+                }
+            } finally {
+                committing.remove();
+            }
+        } finally {
+            for (int i = locked.size() - 1; i >= 0; i--) {
+                locked.get(i).unlock();
+            }
+        }
+    }
+
+    /** every written document is still as the transaction found it; changes nothing */
+    private void checkConflicts(InMemTransactionContext ctx, String name, InMemTransactionContext.Namespace ns, Map<IndexKey, DocumentChange> changes)
+    throws MorphiumDriverException {
+        boolean exists = existingCollection(ns.db(), ns.collection()) != null;
+
+        if (!exists && ctx.collectionsAtStart().contains(name)) {
+            throw writeConflict("collection " + name + " was dropped");
+        }
+
+        CollectionIndexStore store = exists ? getIndexStore(ns.db(), ns.collection()) : null;
+
+        for (var e : changes.entrySet()) {
+            DocumentChange change = e.getValue();
+            List<Map<String, Object>> found = store == null ? List.of() : store.equalityLookup(CollectionIndexStore.ID_INDEX_NAME, e.getKey());
+            change.live = found.isEmpty() ? null : found.get(0);
+
+            if (change.base == null ? change.live != null : change.live == null || !QueryHelper.contentEquals(change.live, change.base)) {
+                Object id = (change.base != null ? change.base : change.live).get("_id");
+                throw writeConflict("document " + id + " in " + name + " was written by someone else");
+            }
+
+            if (change.base == null && change.result != null && isCapped(ns.db(), ns.collection())) {
+                throw writeConflict("collection " + name + " is capped now");
+            }
+        }
+
+        for (InMemTransactionContext.PendingIndex index : ctx.pendingIndexes()) {
+            if (!name.equals(index.db() + "." + index.collection())) {
+                continue;
+            }
+
+            List<Map<String, Object>> docs = existingCollection(ns.db(), ns.collection());
+
+            if (docs != null && !docs.isEmpty()) {
+                throw writeConflict("collection " + name + " has documents now, the index cannot be created");
+            }
+
+            Map<String, Object> descriptor = new HashMap<>(index.keys());
+            descriptor.put("$options", index.options());
+
+            try {
+                new CollectionIndexStore().addIndex(IndexDefinition.fromIndexMap(descriptor),
+                                                    changes.values().stream().map(c -> c.result).filter(Objects::nonNull).toList());
+            } catch (MorphiumDriverException e) {
+                throw writeConflict(e.getMessage());
+            }
+        }
+    }
+
+    /**
+     * Takes all old states out of the unique indexes before any new one goes in, so a key can move from one document to another. A key somebody else holds
+     * throws; the stores are then dropped and rebuilt from the documents, which have not been touched.
+     */
+    private void updateIndexes(java.util.SortedMap<String, InMemTransactionContext.Namespace> namespaces,
+                               Map<String, Map<IndexKey, DocumentChange>> changes) throws MorphiumDriverException {
+        boolean done = false;
+
+        try {
+            for (var e : changes.entrySet()) {
+                InMemTransactionContext.Namespace ns = namespaces.get(e.getKey());
+
+                // a collection that does not exist yet has no unique index but _id, which the conflict check covered
+                if (existingCollection(ns.db(), ns.collection()) == null) {
+                    continue;
+                }
+
+                CollectionIndexStore store = getIndexStore(ns.db(), ns.collection());
+
+                for (DocumentChange change : e.getValue().values()) {
+                    if (change.live != null) {
+                        store.onRemove(change.live);
+                    }
+                }
+
+                for (DocumentChange change : e.getValue().values()) {
+                    if (change.result != null) {
+                        // the stored document is a copy of its own: the log's one goes into the event
+                        change.result = copyOrdered(change.result);
+                        store.onInsert(change.result);
+                    }
+                }
+            }
+
+            done = true;
+        } catch (MorphiumDriverException e) {
+            throw writeConflict(e.getMessage());
+        } finally {
+            if (!done) {
+                namespaces.values().forEach(ns -> invalidateIndexStore(ns.db(), ns.collection()));
+            }
+        }
+    }
+
+    private void applyDocuments(String db, String collection, Map<IndexKey, DocumentChange> changes) throws MorphiumDriverException {
+        boolean created = existingCollection(db, collection) == null;
+
+        if (created && changes.values().stream().allMatch(c -> c.result == null)) {
+            return;
+        }
+
+        List<Map<String, Object>> docs = getCollection(db, collection);
+        IdentityHashMap<Map<String, Object>, Map<String, Object>> replaced = new IdentityHashMap<>();
+        List<Map<String, Object>> added = new ArrayList<>();
+
+        for (DocumentChange change : changes.values()) {
+            if (change.live != null) {
+                replaced.put(change.live, change.result);
+            } else if (change.result != null) {
+                // for a new collection updateIndexes did nothing: the document is copied here
+                added.add(created ? copyOrdered(change.result) : change.result);
+            }
+        }
+
+        if (!replaced.isEmpty()) {
+            List<Map<String, Object>> next = new ArrayList<>(docs.size() + added.size());
+
+            for (Map<String, Object> doc : docs) {
+                if (!replaced.containsKey(doc)) {
+                    next.add(doc);
+                    continue;
+                }
+
+                Map<String, Object> now = replaced.get(doc);
+                cappedOnRemove(db, collection, doc);
+
+                if (now != null) {
+                    next.add(now);
+                    cappedOnInsert(db, collection, now);
+                }
+            }
+
+            docs.clear();
+            docs.addAll(next);
+        }
+
+        docs.addAll(added);
+
+        if (created) {
+            invalidateIndexStore(db, collection);
+        }
+
+        // the queued expiry times are those of the old states, the next sweep or write rebuilds the queue
+        invalidateTtlQueue(db, collection);
+    }
+
+    /**
+     * A query or write of a transaction may have built the persistent index store of a collection from the transaction's private copies, which must not
+     * outlive it.
+     */
+    private void invalidateTransactionIndexStores(InMemTransactionContext ctx) {
+        for (String key : ctx.getIndexStoreAccessedCollections()) {
             invalidateIndexStoreForKey(key);
         }
     }
@@ -15971,11 +16407,7 @@ public class InMemoryDriver implements MorphiumDriver, MongoConnection {
      * Splits a {@code "db/collection"} key (as recorded in
      * {@link InMemTransactionContext#getIndexStoreAccessedCollections}), takes that collection's
      * write lock, and invalidates its persistent {@link CollectionIndexStore} and TTL expiry
-     * queue. Shared by {@link #commitTransaction}'s and {@link #abortTransaction}'s handling of
-     * index-store-accessed-but-not-written collections. Deliberately NOT used by
-     * {@code commitTransaction}'s {@code touchedCollections} loop above, which runs inside a
-     * lock already held for the document-list merge and needs that additional merge logic
-     * alongside the invalidation - folding it into this helper would change its semantics.
+     * queue. Shared by {@link #commitTransaction} and {@link #abortTransaction}.
      */
     private void invalidateIndexStoreForKey(String key) {
         int sep = key.indexOf('/');
@@ -15992,11 +16424,9 @@ public class InMemoryDriver implements MorphiumDriver, MongoConnection {
     }
 
     /**
-     * Aborts the currently active in-memory transaction, discarding its private document
-     * snapshot. Every collection whose persistent {@link CollectionIndexStore} was actually
-     * built (not merely reused) while this transaction was open - not merely the ones it wrote
-     * to - must have that store invalidated here, mirroring {@link #commitTransaction}'s
-     * equivalent invalidation.
+     * Aborts the currently active in-memory transaction, discarding its private data and its log: nothing is applied and nothing is announced. Every
+     * collection whose persistent {@link CollectionIndexStore} was actually built (not merely reused) while this transaction was open - not merely the ones
+     * it wrote to - must have that store invalidated here, mirroring {@link #commitTransaction}.
      *
      * <p>A store built (lazily, on first {@link #getIndexStore} access) WHILE the transaction was
      * open is built from {@link #getCollection}, which resolves against the transaction's
@@ -16040,17 +16470,18 @@ public class InMemoryDriver implements MorphiumDriver, MongoConnection {
      */
     public void abortTransaction() {
         InMemTransactionContext ctx = currentTransaction.get();
-        currentTransaction.set(null);
-        if (ctx == null) {
-            return;
-        }
-        for (String key : ctx.getIndexStoreAccessedCollections()) {
-            invalidateIndexStoreForKey(key);
+        currentTransaction.remove();
+        if (ctx != null) {
+            invalidateTransactionIndexStores(ctx);
         }
     }
 
     public void setTransactionContext(MorphiumTransactionContext ctx) {
-        currentTransaction.set((InMemTransactionContext) ctx);
+        if (ctx == null) {
+            currentTransaction.remove();
+        } else {
+            currentTransaction.set((InMemTransactionContext) ctx);
+        }
     }
 
     // creates a zipped json stream containing all data.

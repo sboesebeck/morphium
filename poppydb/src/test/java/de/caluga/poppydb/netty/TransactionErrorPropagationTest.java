@@ -1,7 +1,7 @@
 package de.caluga.poppydb.netty;
 
+import de.caluga.morphium.driver.Doc;
 import de.caluga.morphium.driver.MorphiumTransactionContext;
-import de.caluga.morphium.driver.inmem.InMemTransactionContext;
 import de.caluga.morphium.driver.inmem.InMemoryDriver;
 import io.netty.channel.ChannelHandlerContext;
 import io.netty.channel.embedded.EmbeddedChannel;
@@ -10,7 +10,7 @@ import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 
-import java.util.HashMap;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.atomic.AtomicInteger;
@@ -51,20 +51,21 @@ public class TransactionErrorPropagationTest {
     }
 
     @Test
-    public void commitFailureIsReportedToTheClient() {
-        // A touched-collections key without the db/collection separator makes the commit's
-        // merge loop throw - stands in for any internal commit failure.
-        InMemTransactionContext poisoned = new InMemTransactionContext();
-        poisoned.setDatabase(new HashMap<>());
-        poisoned.getTouchedCollections().add("no-separator-key");
-        channel.attr(TX_KEY).set(poisoned);
+    public void commitFailureIsReportedToTheClient() throws Exception {
+        // a write of somebody else to a document of the transaction makes the commit fail
+        drv.insert("db", "c", new ArrayList<>(List.of(Doc.of("_id", 1, "a", 1))), null);
+        MorphiumTransactionContext tx = drv.startTransaction(false);
+        drv.update("db", "c", Doc.of("_id", 1), null, Doc.of("$set", Doc.of("a", 2)), false, false, null, null);
+        drv.setTransactionContext(null);
+        drv.update("db", "c", Doc.of("_id", 1), null, Doc.of("$set", Doc.of("a", 3)), false, false, null, null);
+        channel.attr(TX_KEY).set(tx);
 
         Map<String, Object> answer = handler.handleCommitTransaction(hctx);
 
         assertEquals(0.0, ((Number) answer.get("ok")).doubleValue(),
             "a commit that threw must not be acknowledged with ok:1");
         assertNotNull(answer.get("errmsg"), "the client needs the failure reason");
-        assertNotNull(answer.get("code"), "mongo-shaped errors carry a code");
+        assertEquals(112, answer.get("code"), "mongo-shaped errors carry a code");
     }
 
     @Test

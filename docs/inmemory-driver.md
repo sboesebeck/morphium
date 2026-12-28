@@ -74,9 +74,33 @@ mvn test -Dmorphium.driver=inmem
 - ❌ **Geospatial Indexes**: Limited geospatial support
 
 ### Transactions
-- ✅ **Basic Transactions**: start, commit, abort (single-instance)
+- **Transactions**: start, commit, abort (single instance), see [Transaction semantics](#transaction-semantics)
 - ❌ **Multi-document ACID**: Limited to single instance
 - ✅ **Replica Sets**: Real leader election, initial sync and automatic failover in `PoppyDB` (see [PoppyDB § Replica Set Behavior](poppydb.md#replica-set-behavior)); no replica set simulation within a single `InMemoryDriver` instance.
+
+### Transaction semantics
+
+A transaction belongs to the thread that started it. It reads and writes a private copy of the data taken at the
+start, which never shows half of another commit.
+
+- The commit applies what the transaction changed document by document, completely or not at all. Writes of
+  others to other documents survive.
+- It fails with code 112 (WriteConflict) and the label `TransientTransactionError`, applying nothing, if somebody
+  else wrote a document that the transaction wrote, dropped a collection it wrote to, or holds a unique key it
+  needs. Difference to mongod: there a write from outside waits for the transaction, here it succeeds and the
+  transaction fails at the commit. No data is lost, but a much written document can starve transactions.
+- Change streams see the changes at the commit, in the order of the writes, with a common `lsid` and
+  `txnNumber`. An abort emits nothing. A message sent in a transaction is delivered after the commit, so
+  waiting for its answer inside the transaction times out, as on mongod.
+- A statement that fails leaves nothing behind in the transaction. An `insert` that reports write errors keeps
+  the documents it reports as inserted; mongod would abort the transaction here.
+- Refused with code 263, the transaction stays usable: `drop`, `dropDatabase`, `dropIndexes`, rename, clear, a
+  new index on a collection with documents, inserting into or creating a capped collection, user and role
+  commands, `$out`, `$merge`. `count`, `listCollections` and `listIndexes` are answered (mongod refuses them).
+- A collection or index created in a transaction exists from the commit on; until then a unique index of this
+  kind is not enforced, a duplicate fails the commit.
+- Memory: `startTransaction()` copies every collection of every database, and the log holds up to two copies of
+  each written document until the transaction ends. There is no limit on the size of a transaction.
 
 ## V6.1 Improvements
 

@@ -418,6 +418,10 @@ The mapper wrote every `BigDecimal` as a `double`, so precision was gone at writ
 
 ### Fixed
 
+#### InMemoryDriver: a transaction is applied per document and announced at the commit (#601)
+A change stream got the events of a transaction while it was open, also of one that was aborted afterwards (a PoppyDB secondary kept that data), and the commit replaced every written collection as a whole, so every write of another client to it since the start was lost. A transaction now keeps a log of what it changed. The commit applies it document by document, completely or not at all, and emits the events then, in the order of the writes, with a common `lsid` and `txnNumber`; an abort emits nothing. A commit over a write of somebody else (the same document, a unique key, a dropped collection) fails with 112 `WriteConflict` and `TransientTransactionError`. A transaction no longer starts on half of another commit, and a failed statement leaves nothing in it. `drop`, `dropIndexes`, a new index on a collection with documents, inserts into capped collections, user and role commands, `$out` and `$merge` are refused in a transaction with 263. `InMemoryDriver.commitTransaction(Runnable)` checks a precondition under the commit lock and returns the sequence of the last event. Also fixed: a `store` that violates a unique index no longer removes the document it was to replace. Migration guide item 40, `docs/inmemory-driver.md`. Tests: `InMemTransactionCommitApplyTest`.
+
+
 #### JavaScript code with scope was encoded with a wrong length (#603)
 `BsonEncoder` wrote a `MongoJSScript` with a context (BSON type 0x0f) with a one-byte length that left out the length fields and counted characters instead of UTF-8 bytes. The whole document was unreadable for a server and for `BsonDecoder`. It is written as int32 total length, string, scope document. Tests: `BsonEncoderCodeWithScopeTest`, `JavaScriptWithScopeStoreTest`.
 
