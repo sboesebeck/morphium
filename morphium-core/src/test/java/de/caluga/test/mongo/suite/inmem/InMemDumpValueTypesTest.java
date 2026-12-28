@@ -59,6 +59,20 @@ public class InMemDumpValueTypesTest {
         return restored.get(0);
     }
 
+    /** GH-611: NaN and Infinity were dumped as strings and restored as strings; null elements must stay */
+    @Test
+    public void nullElementsNanAndInfinitySurviveDumpAndRestore() throws Exception {
+        List<Object> list = new ArrayList<>(java.util.Arrays.asList(1, null, Double.NaN, Double.POSITIVE_INFINITY, Double.NEGATIVE_INFINITY, "NaN"));
+        Map<String, Object> back = roundTrip(Doc.of("_id", "nan", "nan", Double.NaN, "inf", Float.NEGATIVE_INFINITY, "list", list,
+                    "array", new double[] {Double.NaN}, "text", "Infinity"));
+
+        assertThat(back.get("nan")).isEqualTo(Double.NaN);
+        assertThat(back.get("inf")).isEqualTo(Double.NEGATIVE_INFINITY);
+        assertThat(back.get("list")).isEqualTo(java.util.Arrays.asList(1L, null, Double.NaN, Double.POSITIVE_INFINITY, Double.NEGATIVE_INFINITY, "NaN"));
+        assertThat(back.get("array")).isEqualTo(List.of(Double.NaN));
+        assertThat(back.get("text")).isEqualTo("Infinity");
+    }
+
     @Test
     public void aRegexValueSurvivesDumpAndRestore() throws Exception {
         Pattern p = Pattern.compile("a*\"b", Pattern.CASE_INSENSITIVE | Pattern.MULTILINE);

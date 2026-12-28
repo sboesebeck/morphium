@@ -472,6 +472,9 @@ a raw map or a driver command was written with `toString()` and is now written w
 #### Query API: `nearSphere(x, y, min, max)` lost the maximum, `polygon(Polygon)` was refused (#401)
 On every driver `nearSphere(x, y, minDistance, maxDistance)` (and `nearSphere(x, y, maxDistance)`) sent only `$minDistance`, so the query was not limited. `polygon(Polygon)` sent the rings of the GeoJSON polygon to `$polygon`, which MongoDB refuses; it sends the points of the one ring now and throws `IllegalArgumentException` for more than one.
 
+#### `@Encrypted` lists lost their null elements, and NaN and Infinity could not be read back (#611)
+`Utils.writeJson` left out a null element of a list or array (`[1, , 3]`), so `[a, null, c]` in an `@Encrypted` field was read as `[a, c]`. It writes `null` now. Values that 6.x stored are read with their null elements too, because the empty place is still in the text; only a list of a single null cannot be told from an empty one and is read as empty. A non-finite number in an `@Encrypted` list, map, array, embedded object or primitive field made the read fail; it is read as the number now, also from values that 6.x stored (the text is unchanged). The dump of the InMemoryDriver and PoppyDB wrote NaN and Infinity as strings and restored strings; it writes a `java.lang.Double` marker now, which older versions cannot read as a number. Markers in index definitions (a `Date` in a partial filter) are restored too. Closes #611.
+
 #### PoppyDB: no write concern is given up after 100 ms directly after a start or failover (#609)
 A new primary had no report of any secondary yet and ended a waiting write, or a commit, after 100 ms although its secondaries were
 about to report. With elections the wait now runs until it is acknowledged, its `wtimeout` (default 10 s) or a step down. A replica set

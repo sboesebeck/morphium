@@ -50,6 +50,15 @@ public class Utils {
         return UtilsMap.of(k, v);
     }
 
+    /** an element of a list or array: a null is written, so that the elements after it keep their place (#611) */
+    private static void writeElement(Object o, Writer out) throws IOException {
+        if (o == null) {
+            out.write("null");
+        } else {
+            writeJson(o, out);
+        }
+    }
+
     @SuppressWarnings({"unchecked", "UnusedDeclaration"})
     public static void writeJson(Object o, Writer out) throws IOException {
         if (o == null) return;
@@ -63,7 +72,7 @@ public class Utils {
                     out.write(", ");
                 }
                 comma = true;
-                writeJson(obj, out);
+                writeElement(obj, out);
             }
             out.write("]");
             return;
@@ -77,7 +86,7 @@ public class Utils {
                     out.write(", ");
                 }
                 comma = true;
-                writeJson(obj, out);
+                writeElement(obj, out);
             }
             out.write("]");
             return;

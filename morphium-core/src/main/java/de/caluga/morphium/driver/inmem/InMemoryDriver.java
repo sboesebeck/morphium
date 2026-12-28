@@ -1403,7 +1403,8 @@ public class InMemoryDriver implements MorphiumDriver, MongoConnection {
                             + (o == null ? "null" : o.getClass().getName()));
                     }
 
-                    Map<String, Object> idx = (Map<String, Object>) o;
+                    // the markers of a partial filter are converted like those of documents (#611)
+                    Map<String, Object> idx = (Map<String, Object>) restoreDumpValue(o, collection + "/" + name);
                     Object keyObj = idx.get("key");
 
                     if (!(keyObj instanceof Map)) {
@@ -1541,6 +1542,9 @@ public class InMemoryDriver implements MorphiumDriver, MongoConnection {
 
                         case "java.util.UUID":
                             return UUID.fromString(v.toString());
+
+                        case "java.lang.Double":
+                            return Double.valueOf(v.toString());
 
                         case "[B":
                             return Base64.getDecoder().decode(v.toString());
@@ -2250,8 +2254,8 @@ public class InMemoryDriver implements MorphiumDriver, MongoConnection {
             double d = ((Number) o).doubleValue();
 
             if (Double.isNaN(d) || Double.isInfinite(d)) {
-                // JSON has no NaN/Infinity token - as a string the dump stays readable
-                Utils.writeEscapedJsonString(String.valueOf(d), out);
+                // JSON has no NaN/Infinity token: a marker like the other types JSON does not know. A plain string restored as a string (#611)
+                out.write("{ \"class_name\" : \"java.lang.Double\", \"value\" : \"" + d + "\" }");
             } else {
                 out.write(o.toString());
             }
