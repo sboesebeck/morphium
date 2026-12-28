@@ -442,6 +442,38 @@ This is particularly useful for testing scenarios where you want to:
 2. Store initial test data
 3. Start secondary nodes and verify data replication
 
+### Transactions
+
+A transaction belongs to the logical session (`lsid`, per authenticated user) and its `txnNumber`, so a pooled client
+may send its statements and the commit over any connection. It works on a copy of the data taken at its start; the
+commit applies it completely or not at all and fails with 112 `WriteConflict` if somebody else wrote one of its
+documents meanwhile.
+
+- Limits: 60 seconds lifetime, 32 open transactions (246 `SnapshotUnavailable`, retryable).
+- Memory: each open transaction holds a copy of all documents of the server (the maps and lists; strings and other
+  values are shared). Expect about 80 bytes per document and embedded document plus 48 per field: a million documents
+  with ten fields take about 560 MB **per open transaction**, on top of the data. A transaction whose copy would not fit
+  below the reject [memory watermark](#memory-watermark) is not started (146 `ExceededMemoryLimit`,
+  `TransientTransactionError`); the size is estimated from a sample before the copy is made.
+- A failed statement aborts the transaction, a refused command (263) does not. Refused: `count`, `listCollections`,
+  `listIndexes`, `drop`, `dropIndexes`, `$out`, `$merge`, change streams, tailable cursors, user and role commands.
+- A closed connection and `endSessions` keep the transaction; `killSessions`, a step down, the lifetime limit and a
+  restart end it.
+- The state is held in memory: a commit of a transaction the node does not know is answered with 251
+  `UnknownTransactionCommitResult`. A finished transaction is remembered for 30 minutes.
+  A node that is not primary answers a commit with 10107 `UnknownTransactionCommitResult` (also for a commit it has
+  applied itself, the new primary may roll it back), or with the recorded abort.
+- The commit waits for its write concern up to its last write, majority if it names none, and again when it is repeated.
+  Not acknowledged: `ok:1` with a `writeConcernError` and the label `UnknownTransactionCommitResult` (64 timeout, 189 step
+  down while waiting). Without `wtimeout` the server waits 10 s; keep `idleTimeout` above the `wtimeout`, an idle connection
+  is closed also while its answer waits. A `writeConcern` on a statement inside the transaction is refused (72).
+- A secondary collects the events of a commit and applies them in one step: a reader of a collection there sees all of it or
+  nothing (reads of two collections are two reads, as on the primary), and after a failover a node has all of a commit or none
+  of it. The events are held in memory until they are complete. A commit with more events than the replay buffer holds
+  replicates while the stream stays up; a secondary that has to resume from before it does a full resync.
+- Rolling upgrade: a secondary or primary without this applies the events one by one, as before. Upgrade all nodes before you
+  rely on it.
+
 ### Index replication
 
 Secondaries replicate **index definitions** as well as documents (since 6.3.0, #258): the initial

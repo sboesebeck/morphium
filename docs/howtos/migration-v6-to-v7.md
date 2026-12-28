@@ -48,6 +48,7 @@ Come from 6.2 or older? Do [6.2 to 6.3](migration-v6_2-to-v6_3.md) first.
 | 37 | No update writes an `@Encrypted` field in plain text: it is encrypted or refused | you change `@Encrypted` fields with `updateUsingFields()`, or with updates of a path or a raw map | use `updateUsingFields()` or `store()`, and look for values stored in plain text |
 | 38 | The id cache is used for the default collection of a class only | a `@Cache` class has its own `NameProvider`, or you have your own `MorphiumCache` | expect more queries; leave keys with `NO_ID_CACHE_SUFFIX` out of the id cache |
 | 39 | `findOneAndDelete` always goes to the server | you call it on a `@Cache` class and rely on remove callbacks, cascades or cache clear messages | see the item |
+| 40 | Transactions are applied by the commit, as a whole, with conflicts and a write concern | you use transactions, on the InMemoryDriver, PoppyDB or (commit errors in the driver) MongoDB | rerun on `TransientTransactionError`, see the item |
 | 41 | `updateUsingFields` calls its callback, and then runs asynchronously | you pass a callback to `updateUsingFields` | do not rely on the write being done, or on an exception, when the call returns |
 
 ## 1. A rejected write raises
@@ -1194,6 +1195,48 @@ and no longer happen (they never happened without a cached read):
 
 **Do:** if you rely on one of these, read the entity and call `delete(entity)`, which is not atomic, or do the work after `findOneAndDelete` yourself.
 
+## 40. Transactions of the InMemoryDriver (#601)
+
+In 6.x the InMemoryDriver announced a write of a transaction at once, also if the transaction was aborted
+afterwards, and the commit replaced every written collection as a whole, so that writes of others to it since
+the start were lost. In 7.0:
+
+- A change stream sees nothing while a transaction is open, everything in the order of the writes after the
+  commit, and nothing after an abort.
+- The commit applies the written documents one by one. If somebody else wrote one of them, or took a unique key
+  the transaction needs, `commitTransaction()` throws a `MorphiumDriverException` with code 112 (WriteConflict)
+  and the label `TransientTransactionError`; nothing is applied. Run the transaction again. Difference to
+  mongod: there the other writer waits, here it succeeds and the transaction fails, so a much written document
+  can starve transactions.
+- A failed update or store leaves nothing of itself in the transaction.
+- Refused in a transaction with code 263 (OperationNotSupportedInTransaction), the transaction stays usable:
+  `drop` (also of a missing collection), `dropDatabase`, `dropIndexes`, rename, clear, a new index on a
+  collection with documents, inserting into a capped collection, creating a capped collection, user and role
+  commands, `$out` and `$merge`. A test that drops a collection inside a transaction has to drop it outside.
+  `count`, `listCollections` and `listIndexes` are still answered.
+- An index or a collection created in a transaction exists from the commit on.
+
+PoppyDB (#602): a transaction belongs to the session, not to the connection. A `commitTransaction` or
+`abortTransaction` for a transaction the server does not know is an error now (251) where 6.x answered `ok`; after a
+restart or a failover the label of such a commit is `UnknownTransactionCommitResult`. A closed connection does not end
+a transaction. A transaction lives at most 60 seconds and at most 32 are open at the same time. `count`,
+`listCollections` and `listIndexes` are refused in a transaction, as on MongoDB (263).
+
+In the driver, error 251 (`NoSuchTransaction`) is a plain `MorphiumDriverException` with its code and error labels, no longer a
+`MorphiumDriverNetworkException`: change a `catch` that relied on that. `commitTransaction` now also throws for a
+`writeConcernError`. A commit whose outcome is unknown (network failure, lost reply) carries the label
+`UnknownTransactionCommitResult`; Morphium does not repeat it on its own. `abortTransaction` no longer throws when the server had
+aborted the transaction already.
+
+The commit waits for its write concern, on PoppyDB too (#599). Morphium sends the driver's `wtimeout` (default 10 s) with it and names
+no `w` unless the driver has one above 1, so the default of the server applies: majority. In 6.x the write concern was removed from the
+commit, and PoppyDB answered at once. With a secondary down or lagging a commit can now fail with a `WriteConcernNotSatisfiedException`
+(`UnknownTransactionCommitResult`) although the primary has the writes. On PoppyDB a `writeConcern` on a statement inside a transaction
+is refused with 72, as on MongoDB.
+
+PoppyDB secondaries apply a commit as a whole (#599). Upgrade all nodes of a replica set before you rely on it: an older secondary, or a
+secondary of an older primary, applies the writes one by one.
+
 ## 41. `updateUsingFields` with a callback calls it (#606)
 
 6.x accepted an `AsyncOperationCallback` in `updateUsingFields` and never called it: the write ran on the calling thread and errors were thrown. 7 hands the callback to
@@ -1247,3 +1290,5 @@ is called once after the write. Calls without a callback (or with `null`) behave
 26. Search for `findOneAndDelete` on `@Cache` classes (item 39).
 27. Look for plain text in `@Encrypted` fields (item 37).
 28. Search for `updateUsingFields(` with a callback (item 41), and check documents whose references were written with it: they can hold their own `_id` (#606).
+29. Check the code around `startTransaction()`: rerun on `TransientTransactionError`, handle `UnknownTransactionCommitResult`, no `drop`
+    inside a transaction (item 40).

@@ -491,37 +491,217 @@ public class InMemoryDriver implements MorphiumDriver, MongoConnection {
     }
 
     private final ThreadLocal<InMemTransactionContext> currentTransaction = new ThreadLocal<>();
+
+    /**
+     * Read side: {@link #startTransaction} while it copies the data. Write side: {@link #commitTransaction}. A transaction so never starts on half a commit.
+     * Taken before any collection lock, no writer outside a transaction takes it.
+     */
+    private final java.util.concurrent.locks.ReadWriteLock commitLock = new CollectionLock();
+
+    /**
+     * The event field that names the commit an event belongs to, {@code {id, index, count}} (#599). Only a replication watch gets it
+     * ({@code poppyReplicationWatch}): a secondary applies the events of a commit as a whole.
+     */
+    public static final String COMMIT_MARKER = "poppyTxn";
+
+    /** set on the committing thread while its events are built: they are published as one block, see {@link #publishCommit} */
+    private final ThreadLocal<CommitScope> committing = new ThreadLocal<>();
+    private final AtomicLong commitNumber = new AtomicLong();
+
+    private static final class CommitScope {
+        final MorphiumId transactionId;
+        final long txnNumber;
+        final List<ChangeStreamEventInfo> events = new ArrayList<>();
+
+        CommitScope(MorphiumId transactionId, long txnNumber) {
+            this.transactionId = transactionId;
+            this.txnNumber = txnNumber;
+        }
+    }
+
+    /**
+     * What a commit did: the change stream sequence of its last event (0 if it emitted none), the number of events and the id they carry as
+     * {@code lsid.id}.
+     */
+    public record CommitResult(long lastSequence, int eventCount, MorphiumId transactionId) {
+    }
     private final AtomicLong txn = new AtomicLong();
     private final AtomicLong changeStreamSequence = new AtomicLong();
-    /**
-     * Serializes admin.system.users writes ACROSS store + change-stream emit (held by
-     * createUserInternal / updateUserInternal only). The file's convention is to call
-     * {@code notifyWatchers} AFTER releasing the collection write lock, because in serverMode
-     * dispatch runs subscriber callbacks synchronously on the calling thread - running them
-     * under a collection lock would block every reader (e.g. SCRAM auth lookups) for the
-     * duration of the callback, and synchronous delivery under locks historically deadlocked
-     * messaging (callbacks trigger further writes). That convention leaves a gap for user
-     * writes, where emit ORDER is load-bearing: PoppyDB secondaries apply the change stream
-     * as _id-keyed upserts, so a store order A then B whose events get sequence tokens B then A
-     * makes secondaries converge on the OLD document. Holding this dedicated mutex across
-     * store+notify closes the gap without violating the convention: during notifyWatchers the
-     * collection write lock is already released, so subscriber callbacks can still freely
-     * read/write admin.system.users through the generic paths (which never touch this mutex).
-     * Deadlock-free: this mutex is always acquired BEFORE the users collection lock and nothing
-     * acquires it while holding any collection lock, so no lock-order cycle exists.
+    /*
+     * Locks of the write paths and the order in which they are taken (#607, this is the one place that says it):
      *
-     * <p>SCOPE (honest limits, 2026-08-06 review): the ordering guarantee holds only among the
-     * user writes that take this mutex - createUser/updateUser/dropUser vs each other. It does
-     * NOT cover (a) RAW deletes on admin.system.users (the generic delete path does not take
-     * this mutex and can still get its token inverted relative to a concurrent create/update -
-     * use dropUser), and (b) cross-namespace inversion: a concurrent write to
-     * any OTHER collection can be assigned a higher token yet complete delivery before a user
-     * event - combined with a resume via max-seen-token (PoppyDB's lastAppliedSequence), a
-     * reconnecting secondary can then skip the user event until the next full resync. Both are
-     * follow-up tickets, not properties this lock provides.
+     *   roleWriteLock -> commitLock -> dropDatabaseLock -> collection locks (several ones in the order of "db.collection") -> sequenceLock
+     *
+     * Every write lock of a collection holds the read side of dropDatabaseLock, dropDatabase holds its write side: it takes no
+     * collection lock and no write runs beside it, not even one of a collection that is just being created.
+     * commitLock is a CollectionLock too, its write side takes the read side of dropDatabaseLock before itself. No thread may write
+     * while it holds a read lock (startTransaction only copies under commitLock): it could close a cycle with a waiting dropDatabase.
+     *
+     * A change stream event gets its sequence and its history entry under the write lock of its collection, so the
+     * sequence is the order of the writes. sequenceLock is a leaf, nothing is locked under it.
+     *
+     * deliveryLock (server mode) is only waited for by a thread that holds none of the locks above, read locks included:
+     * DeliveringLock counts them and delivers when the last one is released. A subscriber callback runs under deliveryLock
+     * and may take any of them, it may write. It must not wait for another thread to write: that one waits for deliveryLock.
+     * Nor should it wait for anything else, every writer of the server waits with it.
      */
-    private final java.util.concurrent.locks.ReentrantLock userWriteEmitLock = new java.util.concurrent.locks.ReentrantLock();
-    private final java.util.concurrent.locks.ReentrantLock roleWriteEmitLock = new java.util.concurrent.locks.ReentrantLock();
+    private final java.util.concurrent.locks.Lock roleWriteLock = new DeliveringLock(new ReentrantLock());
+    private final ReentrantLock sequenceLock = new ReentrantLock();
+    private final java.util.concurrent.locks.ReentrantReadWriteLock dropDatabaseLock = new java.util.concurrent.locks.ReentrantReadWriteLock();
+    private final ReentrantLock deliveryLock = new ReentrantLock();
+    /** server mode: events that have a sequence and wait for their delivery, in the order of the sequence */
+    private final java.util.concurrent.ConcurrentLinkedQueue<ChangeStreamEventInfo> deliveryQueue = new java.util.concurrent.ConcurrentLinkedQueue<>();
+    private volatile long deliveredSequence;
+    /** the sequence of the last event put into deliveryQueue, written under sequenceLock */
+    private volatile long lastQueuedSequence;
+    private final ThreadLocal<Publication> publication = ThreadLocal.withInitial(Publication::new);
+
+    /** what one thread holds and has published */
+    private static final class Publication {
+        int locksHeld;
+        /** the sequence of the last event this thread has to see delivered before its write returns, 0 if none */
+        long queued;
+        boolean delivering;
+    }
+
+    /** a lock of a write path: releasing the last one a thread holds delivers the events published under them */
+    private final class DeliveringLock implements java.util.concurrent.locks.Lock {
+        private final java.util.concurrent.locks.Lock lock;
+
+        private DeliveringLock(java.util.concurrent.locks.Lock lock) {
+            this.lock = lock;
+        }
+
+        @Override
+        public void lock() {
+            lock.lock();
+            publication.get().locksHeld++;
+        }
+
+        @Override
+        public void lockInterruptibly() throws InterruptedException {
+            lock.lockInterruptibly();
+            publication.get().locksHeld++;
+        }
+
+        @Override
+        public boolean tryLock() {
+            boolean locked = lock.tryLock();
+
+            if (locked) {
+                publication.get().locksHeld++;
+            }
+
+            return locked;
+        }
+
+        @Override
+        public boolean tryLock(long time, java.util.concurrent.TimeUnit unit) throws InterruptedException {
+            boolean locked = lock.tryLock(time, unit);
+
+            if (locked) {
+                publication.get().locksHeld++;
+            }
+
+            return locked;
+        }
+
+        @Override
+        public void unlock() {
+            lock.unlock();
+            publication.get().locksHeld--;
+            deliverPending();
+        }
+
+        @Override
+        public java.util.concurrent.locks.Condition newCondition() {
+            return lock.newCondition();
+        }
+    }
+
+    /** a collection's write lock together with the read side of dropDatabaseLock */
+    private final class GatedLock implements java.util.concurrent.locks.Lock {
+        private final java.util.concurrent.locks.Lock lock;
+
+        private GatedLock(java.util.concurrent.locks.Lock lock) {
+            this.lock = lock;
+        }
+
+        @Override
+        public void lock() {
+            dropDatabaseLock.readLock().lock();
+            lock.lock();
+        }
+
+        @Override
+        public void lockInterruptibly() throws InterruptedException {
+            dropDatabaseLock.readLock().lockInterruptibly();
+
+            try {
+                lock.lockInterruptibly();
+            } catch (InterruptedException e) {
+                dropDatabaseLock.readLock().unlock();
+                throw e;
+            }
+        }
+
+        @Override
+        public boolean tryLock() {
+            if (!dropDatabaseLock.readLock().tryLock()) {
+                return false;
+            }
+
+            if (lock.tryLock()) {
+                return true;
+            }
+
+            dropDatabaseLock.readLock().unlock();
+            return false;
+        }
+
+        @Override
+        public boolean tryLock(long time, java.util.concurrent.TimeUnit unit) throws InterruptedException {
+            long deadline = System.nanoTime() + unit.toNanos(time);
+
+            if (!dropDatabaseLock.readLock().tryLock(time, unit)) {
+                return false;
+            }
+
+            if (lock.tryLock(deadline - System.nanoTime(), java.util.concurrent.TimeUnit.NANOSECONDS)) {
+                return true;
+            }
+
+            dropDatabaseLock.readLock().unlock();
+            return false;
+        }
+
+        @Override
+        public void unlock() {
+            lock.unlock();
+            dropDatabaseLock.readLock().unlock();
+        }
+
+        @Override
+        public java.util.concurrent.locks.Condition newCondition() {
+            return lock.newCondition();
+        }
+    }
+
+    private final class CollectionLock implements java.util.concurrent.locks.ReadWriteLock {
+        private final java.util.concurrent.locks.ReentrantReadWriteLock lock = new java.util.concurrent.locks.ReentrantReadWriteLock();
+        private final java.util.concurrent.locks.Lock read = new DeliveringLock(lock.readLock());
+        private final java.util.concurrent.locks.Lock write = new DeliveringLock(new GatedLock(lock.writeLock()));
+
+        @Override
+        public java.util.concurrent.locks.Lock readLock() {
+            return read;
+        }
+
+        @Override
+        public java.util.concurrent.locks.Lock writeLock() {
+            return write;
+        }
+    }
     private final List<String> hostSeed = new CopyOnWriteArrayList<>();
 
     // Change stream infrastructure (per driver instance)
@@ -584,6 +764,8 @@ public class InMemoryDriver implements MorphiumDriver, MongoConnection {
     // re-sync. Cluster-wide (global) because PoppyDB's replication watch is cluster-level; a global
     // check is at worst conservative for a single-namespace change stream.
     private final AtomicLong lastGlobalDropSequence = new AtomicLong(0);
+    // Sequence of the last write whose event could not be built (see eventLost): no resume from before it is complete.
+    private final AtomicLong lastLostSequence = new AtomicLong(0);
     private final Map<String, Map<String, Map<String, Integer>>> cappedCollections = new ConcurrentHashMap<>();
     // size/max
     // Phase B2 Task 4: running byte counter per capped collection, fed by cappedOnInsert/
@@ -2213,9 +2395,13 @@ public class InMemoryDriver implements MorphiumDriver, MongoConnection {
         changeStreamHistoryBytes.set(0);
         changeStreamHistoryEvictedForBudget.set(0);
         changeStreamSequence.set(0);
+        deliveryQueue.clear();
+        deliveredSequence = 0;
+        lastQueuedSequence = 0;
         changeStreamHighestCapacityEvictedToken.set(0);
         lastDropSequence.clear();
         lastGlobalDropSequence.set(0);
+        lastLostSequence.set(0);
         eventQueue.clear();
         cursors.clear();
 
@@ -2341,6 +2527,7 @@ public class InMemoryDriver implements MorphiumDriver, MongoConnection {
                         monitor,
                         cursorIdSequence.incrementAndGet(),
                         settings.getResumeAfter() != null || settings.getStartAfter() != null);
+        subscription.commitMarkers = Boolean.TRUE.equals(settings.getPoppyReplicationWatch());
 
         Long resumeAfterToken = extractResumeToken(settings.getResumeAfter());
         Long startAfterToken = resumeAfterToken == null ? extractResumeToken(settings.getStartAfter()) : null;
@@ -2353,7 +2540,7 @@ public class InMemoryDriver implements MorphiumDriver, MongoConnection {
             subscription.beginReplayStaging();
         }
 
-        registerSubscription(subscription);
+        registerSubscription(subscription, startingToken);
 
         // Signal that registration is complete before waiting for events
         if (registrationLatch != null) {
@@ -3328,6 +3515,7 @@ public class InMemoryDriver implements MorphiumDriver, MongoConnection {
 
     private int createUserInternal(String db, String user, String pwd, List<Object> roles, List<String> mechanisms,
                                    Map<String, Object> customData) {
+        requireNoTransaction("createUser");
         // Fast pre-lock check only for the common "already exists" answer - the authoritative
         // check happens under the write lock below, because two concurrent createUsers must not
         // both act on the same pre-lock snapshot (that was the TOCTOU: both passed this check
@@ -3350,44 +3538,38 @@ public class InMemoryDriver implements MorphiumDriver, MongoConnection {
             if (customData != null) {
                 doc.put("customData", customData);
             }
-            // held across store + notify so stream order equals store order - see userWriteEmitLock
-            userWriteEmitLock.lock();
+            // Resolved INSIDE the lock on purpose: getCollection() CREATES the collection when
+            // it does not exist yet. Fetched before locking, two concurrent user writes each
+            // created their own list, then checked that (empty) list and acted on it - the
+            // last put() won the map, so exactly one document survived while both callers were
+            // told they had succeeded. This is the residual half of the createUser TOCTOU: the
+            // earlier fix closed the "both see no user" window but left the "both create the
+            // collection" one, which opens only on the very first user write of a fresh
+            // instance - exactly what a concurrency test does.
+            List<Map<String, Object>> users = getCollection(USERS_DB, USERS_COLLECTION);
+            java.util.concurrent.locks.ReadWriteLock lock = getCollectionLock(USERS_DB, USERS_COLLECTION);
+            lock.writeLock().lock();
             try {
-                // Resolved INSIDE the lock on purpose: getCollection() CREATES the collection when
-                // it does not exist yet. Fetched before locking, two concurrent user writes each
-                // created their own list, then checked that (empty) list and acted on it - the
-                // last put() won the map, so exactly one document survived while both callers were
-                // told they had succeeded. This is the residual half of the createUser TOCTOU: the
-                // earlier fix closed the "both see no user" window but left the "both create the
-                // collection" one, which opens only on the very first user write of a fresh
-                // instance - exactly what a concurrency test does.
-                List<Map<String, Object>> users = getCollection(USERS_DB, USERS_COLLECTION);
-                java.util.concurrent.locks.ReadWriteLock lock = getCollectionLock(USERS_DB, USERS_COLLECTION);
-                lock.writeLock().lock();
-                try {
-                    for (Map<String, Object> existing : users) {
-                        if (id.equals(existing.get("_id"))) {
-                            // lost the race against a concurrent create since the pre-lock check
-                            return errorResult(51003, "Location51003",
-                                "User \"" + user + "@" + db + "\" already exists");
-                        }
+                for (Map<String, Object> existing : users) {
+                    if (id.equals(existing.get("_id"))) {
+                        // lost the race against a concurrent create since the pre-lock check
+                        return errorResult(51003, "Location51003",
+                            "User \"" + user + "@" + db + "\" already exists");
                     }
-
-                    users.add(doc);
-                    // The user-write paths mutate this list directly, bypassing the generic
-                    // write path that maintains CollectionIndexStore. Without this the store
-                    // for admin.system.users goes permanently stale once anything has built
-                    // it (any generic find/count/insert on that namespace does), so a generic
-                    // insert's duplicate-_id check would not see users created by command,
-                    // and index-backed finds would miss them. Invalidate rather than patch -
-                    // same contract createIndex uses; the next read rebuilds it.
-                    invalidateIndexStore(USERS_DB, USERS_COLLECTION);
-                } finally {
-                    lock.writeLock().unlock();
                 }
+
+                users.add(doc);
+                // The user-write paths mutate this list directly, bypassing the generic
+                // write path that maintains CollectionIndexStore. Without this the store
+                // for admin.system.users goes permanently stale once anything has built
+                // it (any generic find/count/insert on that namespace does), so a generic
+                // insert's duplicate-_id check would not see users created by command,
+                // and index-backed finds would miss them. Invalidate rather than patch -
+                // same contract createIndex uses; the next read rebuilds it.
+                invalidateIndexStore(USERS_DB, USERS_COLLECTION);
                 notifyWatchers(USERS_DB, USERS_COLLECTION, "insert", doc);
             } finally {
-                userWriteEmitLock.unlock();
+                lock.writeLock().unlock();
             }
         } catch (MorphiumDriverException e) {
             return errorResult(1, "InternalError", "could not store user: " + e.getMessage());
@@ -3413,6 +3595,7 @@ public class InMemoryDriver implements MorphiumDriver, MongoConnection {
      * Not modeled: {@code authenticationRestrictions}.
      */
     private int updateUserInternal(Map<String, Object> cmdMap) {
+        requireNoTransaction("updateUser");
         String db = (String) cmdMap.get("$db");
         String user = (String) cmdMap.get("updateUser");
 
@@ -3483,110 +3666,103 @@ public class InMemoryDriver implements MorphiumDriver, MongoConnection {
 
         try {
             Map<String, Object> replacement;
-            // held across store + notify so stream order equals store order - see userWriteEmitLock
-            userWriteEmitLock.lock();
+            // Resolved INSIDE the lock on purpose: getCollection() CREATES the collection when
+            // it does not exist yet. Fetched before locking, two concurrent user writes each
+            // created their own list, then checked that (empty) list and acted on it - the
+            // last put() won the map, so exactly one document survived while both callers were
+            // told they had succeeded. This is the residual half of the createUser TOCTOU: the
+            // earlier fix closed the "both see no user" window but left the "both create the
+            // collection" one, which opens only on the very first user write of a fresh
+            // instance - exactly what a concurrency test does.
+            List<Map<String, Object>> users = getCollection(USERS_DB, USERS_COLLECTION);
+            java.util.concurrent.locks.ReadWriteLock lock = getCollectionLock(USERS_DB, USERS_COLLECTION);
+            lock.writeLock().lock();
             try {
-                // Resolved INSIDE the lock on purpose: getCollection() CREATES the collection when
-                // it does not exist yet. Fetched before locking, two concurrent user writes each
-                // created their own list, then checked that (empty) list and acted on it - the
-                // last put() won the map, so exactly one document survived while both callers were
-                // told they had succeeded. This is the residual half of the createUser TOCTOU: the
-                // earlier fix closed the "both see no user" window but left the "both create the
-                // collection" one, which opens only on the very first user write of a fresh
-                // instance - exactly what a concurrency test does.
-                List<Map<String, Object>> users = getCollection(USERS_DB, USERS_COLLECTION);
-                java.util.concurrent.locks.ReadWriteLock lock = getCollectionLock(USERS_DB, USERS_COLLECTION);
-                lock.writeLock().lock();
-                try {
-                    Map<String, Object> current = null;
-                    for (Map<String, Object> doc : users) {
-                        if (id.equals(doc.get("_id"))) {
-                            current = doc;
-                            break;
-                        }
+                Map<String, Object> current = null;
+                for (Map<String, Object> doc : users) {
+                    if (id.equals(doc.get("_id"))) {
+                        current = doc;
+                        break;
                     }
-
-                    if (current == null) {
-                        // lost the race against a concurrent removal since the pre-lock check
-                        return errorResult(11, "UserNotFound", "User \"" + user + "@" + db + "\" not found");
-                    }
-
-                    if (pwd != null) {
-                        @SuppressWarnings("unchecked")
-                        List<Object> effectiveRoles = roles != null ? roles : (List<Object>) current.get("roles");
-                        // mongod preserves the user's existing mechanism set when the command
-                        // omits "mechanisms" - passing null through to buildUserDocument would
-                        // instead reset to BOTH defaults, silently re-arming SCRAM-SHA-1
-                        // credentials for a user deliberately created SHA-256-only
-                        // (2026-08-06 review finding).
-                        List<String> effectiveMechanisms = mechanisms;
-                        if (effectiveMechanisms == null && current.get("credentials") instanceof Map) {
-                            @SuppressWarnings("unchecked")
-                            Map<String, Object> currentCreds = (Map<String, Object>) current.get("credentials");
-                            effectiveMechanisms = new ArrayList<>(currentCreds.keySet());
-                        }
-                        replacement = de.caluga.morphium.driver.inmem.auth.UserDocuments
-                            .buildUserDocument(db, user, pwd, effectiveRoles, effectiveMechanisms);
-                        // buildUserDocument creates a fresh document - customData would silently
-                        // vanish on every pwd change without this carry-over (mongod preserves it
-                        // when omitted, replaces it wholesale when given)
-                        Object effectiveCustomData = customData != null ? customData : current.get("customData");
-                        if (effectiveCustomData != null) {
-                            replacement.put("customData", effectiveCustomData);
-                        }
-                    } else {
-                        replacement = new LinkedHashMap<>(current);
-                        if (roles != null) {
-                            replacement.put("roles", roles);
-                        }
-                        if (customData != null) {
-                            replacement.put("customData", customData);
-                        }
-                        if (mechanisms != null) {
-                            // mongod: mechanisms without pwd is legal only as a SUBSET of the
-                            // user's existing mechanisms - the stored credentials for the named
-                            // mechanisms are kept verbatim (they can't be re-derived without the
-                            // password), all others are dropped.
-                            @SuppressWarnings("unchecked")
-                            Map<String, Object> currentCreds = current.get("credentials") instanceof Map
-                                ? (Map<String, Object>) current.get("credentials")
-                                : java.util.Map.of();
-                            Map<String, Object> keptCreds = new LinkedHashMap<>();
-                            for (Object m : (List<?>) mechanisms) {
-                                Object cred = currentCreds.get(m);
-                                if (cred == null) {
-                                    return errorResult(2, "BadValue",
-                                        "mechanisms field must be a subset of previously set mechanisms");
-                                }
-                                keptCreds.put((String) m, cred);
-                            }
-                            replacement.put("credentials", keptCreds);
-                        }
-                    }
-
-                    users.removeIf(doc -> id.equals(doc.get("_id")));
-                    users.add(replacement);
-                    // The user-write paths mutate this list directly, bypassing the generic
-                    // write path that maintains CollectionIndexStore. Without this the store
-                    // for admin.system.users goes permanently stale once anything has built
-                    // it (any generic find/count/insert on that namespace does), so a generic
-                    // insert's duplicate-_id check would not see users created by command,
-                    // and index-backed finds would miss them. Invalidate rather than patch -
-                    // same contract createIndex uses; the next read rebuilds it.
-                    //
-                    // AFTER the add, not between remove and add: getIndexStore() is reachable
-                    // with no collection lock held (the explain path and the slow-query
-                    // recorder - see its javadoc), so a rebuild landing in that gap would
-                    // publish a store built from a list the user is momentarily missing from,
-                    // and nothing would invalidate it again.
-                    invalidateIndexStore(USERS_DB, USERS_COLLECTION);
-                } finally {
-                    lock.writeLock().unlock();
                 }
 
+                if (current == null) {
+                    // lost the race against a concurrent removal since the pre-lock check
+                    return errorResult(11, "UserNotFound", "User \"" + user + "@" + db + "\" not found");
+                }
+
+                if (pwd != null) {
+                    @SuppressWarnings("unchecked")
+                    List<Object> effectiveRoles = roles != null ? roles : (List<Object>) current.get("roles");
+                    // mongod preserves the user's existing mechanism set when the command
+                    // omits "mechanisms" - passing null through to buildUserDocument would
+                    // instead reset to BOTH defaults, silently re-arming SCRAM-SHA-1
+                    // credentials for a user deliberately created SHA-256-only
+                    // (2026-08-06 review finding).
+                    List<String> effectiveMechanisms = mechanisms;
+                    if (effectiveMechanisms == null && current.get("credentials") instanceof Map) {
+                        @SuppressWarnings("unchecked")
+                        Map<String, Object> currentCreds = (Map<String, Object>) current.get("credentials");
+                        effectiveMechanisms = new ArrayList<>(currentCreds.keySet());
+                    }
+                    replacement = de.caluga.morphium.driver.inmem.auth.UserDocuments
+                        .buildUserDocument(db, user, pwd, effectiveRoles, effectiveMechanisms);
+                    // buildUserDocument creates a fresh document - customData would silently
+                    // vanish on every pwd change without this carry-over (mongod preserves it
+                    // when omitted, replaces it wholesale when given)
+                    Object effectiveCustomData = customData != null ? customData : current.get("customData");
+                    if (effectiveCustomData != null) {
+                        replacement.put("customData", effectiveCustomData);
+                    }
+                } else {
+                    replacement = new LinkedHashMap<>(current);
+                    if (roles != null) {
+                        replacement.put("roles", roles);
+                    }
+                    if (customData != null) {
+                        replacement.put("customData", customData);
+                    }
+                    if (mechanisms != null) {
+                        // mongod: mechanisms without pwd is legal only as a SUBSET of the
+                        // user's existing mechanisms - the stored credentials for the named
+                        // mechanisms are kept verbatim (they can't be re-derived without the
+                        // password), all others are dropped.
+                        @SuppressWarnings("unchecked")
+                        Map<String, Object> currentCreds = current.get("credentials") instanceof Map
+                            ? (Map<String, Object>) current.get("credentials")
+                            : java.util.Map.of();
+                        Map<String, Object> keptCreds = new LinkedHashMap<>();
+                        for (Object m : (List<?>) mechanisms) {
+                            Object cred = currentCreds.get(m);
+                            if (cred == null) {
+                                return errorResult(2, "BadValue",
+                                    "mechanisms field must be a subset of previously set mechanisms");
+                            }
+                            keptCreds.put((String) m, cred);
+                        }
+                        replacement.put("credentials", keptCreds);
+                    }
+                }
+
+                users.removeIf(doc -> id.equals(doc.get("_id")));
+                users.add(replacement);
+                // The user-write paths mutate this list directly, bypassing the generic
+                // write path that maintains CollectionIndexStore. Without this the store
+                // for admin.system.users goes permanently stale once anything has built
+                // it (any generic find/count/insert on that namespace does), so a generic
+                // insert's duplicate-_id check would not see users created by command,
+                // and index-backed finds would miss them. Invalidate rather than patch -
+                // same contract createIndex uses; the next read rebuilds it.
+                //
+                // AFTER the add, not between remove and add: getIndexStore() is reachable
+                // with no collection lock held (the explain path and the slow-query
+                // recorder - see its javadoc), so a rebuild landing in that gap would
+                // publish a store built from a list the user is momentarily missing from,
+                // and nothing would invalidate it again.
+                invalidateIndexStore(USERS_DB, USERS_COLLECTION);
                 notifyWatchers(USERS_DB, USERS_COLLECTION, "replace", replacement);
             } finally {
-                userWriteEmitLock.unlock();
+                lock.writeLock().unlock();
             }
         } catch (MorphiumDriverException e) {
             return errorResult(1, "InternalError", "could not update user: " + e.getMessage());
@@ -3604,13 +3780,10 @@ public class InMemoryDriver implements MorphiumDriver, MongoConnection {
     /**
      * mongod-compatible {@code dropUser}: removes the user document and emits a delete event on
      * admin.system.users (documentKey-keyed, same shape as the generic delete path - PoppyDB
-     * secondaries replicate the drop by applying exactly that delete). Runs under
-     * {@code userWriteEmitLock} so the delete event gets the same store-order-equals-token-order
-     * guarantee as createUser/updateUser - without it, a drop racing a concurrent create/update
-     * of the same user could invert token order and make secondaries converge on the wrong
-     * state (the gap the 2026-08-06 review documented for raw deletes).
+     * secondaries replicate the drop by applying exactly that delete).
      */
     private int dropUserInternal(Map<String, Object> cmdMap) {
+        requireNoTransaction("dropUser");
         String db = (String) cmdMap.get("$db");
         Object nameRaw = cmdMap.get("dropUser");
 
@@ -3629,45 +3802,39 @@ public class InMemoryDriver implements MorphiumDriver, MongoConnection {
 
         try {
             Map<String, Object> removed = null;
-            // held across store + notify so stream order equals store order - see userWriteEmitLock
-            userWriteEmitLock.lock();
+            // Resolved INSIDE the lock on purpose: getCollection() CREATES the collection when
+            // it does not exist yet. Fetched before locking, two concurrent user writes each
+            // created their own list, then checked that (empty) list and acted on it - the
+            // last put() won the map, so exactly one document survived while both callers were
+            // told they had succeeded. This is the residual half of the createUser TOCTOU: the
+            // earlier fix closed the "both see no user" window but left the "both create the
+            // collection" one, which opens only on the very first user write of a fresh
+            // instance - exactly what a concurrency test does.
+            List<Map<String, Object>> users = getCollection(USERS_DB, USERS_COLLECTION);
+            java.util.concurrent.locks.ReadWriteLock lock = getCollectionLock(USERS_DB, USERS_COLLECTION);
+            lock.writeLock().lock();
             try {
-                // Resolved INSIDE the lock on purpose: getCollection() CREATES the collection when
-                // it does not exist yet. Fetched before locking, two concurrent user writes each
-                // created their own list, then checked that (empty) list and acted on it - the
-                // last put() won the map, so exactly one document survived while both callers were
-                // told they had succeeded. This is the residual half of the createUser TOCTOU: the
-                // earlier fix closed the "both see no user" window but left the "both create the
-                // collection" one, which opens only on the very first user write of a fresh
-                // instance - exactly what a concurrency test does.
-                List<Map<String, Object>> users = getCollection(USERS_DB, USERS_COLLECTION);
-                java.util.concurrent.locks.ReadWriteLock lock = getCollectionLock(USERS_DB, USERS_COLLECTION);
-                lock.writeLock().lock();
-                try {
-                    for (java.util.Iterator<Map<String, Object>> it = users.iterator(); it.hasNext(); ) {
-                        Map<String, Object> doc = it.next();
-                        if (id.equals(doc.get("_id"))) {
-                            removed = doc;
-                            it.remove();
-                            // see createUserInternal: this path bypasses the generic write path
-                            // that maintains CollectionIndexStore, so the store must be dropped
-                            // or an index-backed find would keep returning the dropped user.
-                            invalidateIndexStore(USERS_DB, USERS_COLLECTION);
-                            break;
-                        }
+                for (java.util.Iterator<Map<String, Object>> it = users.iterator(); it.hasNext(); ) {
+                    Map<String, Object> doc = it.next();
+                    if (id.equals(doc.get("_id"))) {
+                        removed = doc;
+                        it.remove();
+                        // see createUserInternal: this path bypasses the generic write path
+                        // that maintains CollectionIndexStore, so the store must be dropped
+                        // or an index-backed find would keep returning the dropped user.
+                        invalidateIndexStore(USERS_DB, USERS_COLLECTION);
+                        break;
                     }
+                }
 
-                    if (removed == null) {
-                        // lost the race against a concurrent drop since the pre-lock check
-                        return errorResult(11, "UserNotFound", "User \"" + user + "@" + db + "\" not found");
-                    }
-                } finally {
-                    lock.writeLock().unlock();
+                if (removed == null) {
+                    // lost the race against a concurrent drop since the pre-lock check
+                    return errorResult(11, "UserNotFound", "User \"" + user + "@" + db + "\" not found");
                 }
                 // same event shape as the generic delete path: op "delete", beforeDocument set
                 notifyWatchers(USERS_DB, USERS_COLLECTION, "delete", removed, null, null, removed);
             } finally {
-                userWriteEmitLock.unlock();
+                lock.writeLock().unlock();
             }
         } catch (MorphiumDriverException e) {
             return errorResult(1, "InternalError", "could not drop user: " + e.getMessage());
@@ -3742,6 +3909,7 @@ public class InMemoryDriver implements MorphiumDriver, MongoConnection {
     }
 
     private int createRoleInternal(Map<String, Object> cmdMap) {
+        requireNoTransaction("createRole");
         String db = cmdMap.get("$db") instanceof String s ? s : "admin";
         Object rawName = cmdMap.get("createRole");
         if (!(rawName instanceof String role) || role.isEmpty()) {
@@ -3760,7 +3928,7 @@ public class InMemoryDriver implements MorphiumDriver, MongoConnection {
         }
         String id = de.caluga.morphium.driver.inmem.auth.RoleDocuments.roleId(db, role);
         try {
-            roleWriteEmitLock.lock();
+            roleWriteLock.lock();
             try {
                 List<Map<String, Object>> roles = getCollection(ROLES_DB, ROLES_COLLECTION);
                 java.util.concurrent.locks.ReadWriteLock lock = getCollectionLock(ROLES_DB, ROLES_COLLECTION);
@@ -3784,12 +3952,12 @@ public class InMemoryDriver implements MorphiumDriver, MongoConnection {
                             .buildRoleDocument(db, role, cmdMap.get("privileges"), cmdMap.get("roles"));
                     roles.add(doc);
                     invalidateIndexStore(ROLES_DB, ROLES_COLLECTION);
+                    notifyWatchers(ROLES_DB, ROLES_COLLECTION, "insert", doc);
                 } finally {
                     lock.writeLock().unlock();
                 }
-                notifyWatchers(ROLES_DB, ROLES_COLLECTION, "insert", doc);
             } finally {
-                roleWriteEmitLock.unlock();
+                roleWriteLock.unlock();
             }
         } catch (MorphiumDriverException e) {
             return errorResult(1, "InternalError", "could not store role: " + e.getMessage());
@@ -3800,6 +3968,7 @@ public class InMemoryDriver implements MorphiumDriver, MongoConnection {
     }
 
     private int updateRoleInternal(Map<String, Object> cmdMap) {
+        requireNoTransaction("updateRole");
         String db = cmdMap.get("$db") instanceof String s ? s : "admin";
         Object rawName = cmdMap.get("updateRole");
         if (!(rawName instanceof String role) || role.isEmpty()) {
@@ -3815,7 +3984,7 @@ public class InMemoryDriver implements MorphiumDriver, MongoConnection {
             return errorResult(31, "RoleNotFound", "Role \"" + role + "@" + db + "\" not found");
         }
         try {
-            roleWriteEmitLock.lock();
+            roleWriteLock.lock();
             try {
                 List<Map<String, Object>> roles = getCollection(ROLES_DB, ROLES_COLLECTION);
                 java.util.concurrent.locks.ReadWriteLock lock = getCollectionLock(ROLES_DB, ROLES_COLLECTION);
@@ -3847,12 +4016,12 @@ public class InMemoryDriver implements MorphiumDriver, MongoConnection {
                             .buildRoleDocument(db, role, privileges, inherited);
                     roles.set(idx, replacement);
                     invalidateIndexStore(ROLES_DB, ROLES_COLLECTION);
+                    notifyWatchers(ROLES_DB, ROLES_COLLECTION, "replace", replacement);
                 } finally {
                     lock.writeLock().unlock();
                 }
-                notifyWatchers(ROLES_DB, ROLES_COLLECTION, "replace", replacement);
             } finally {
-                roleWriteEmitLock.unlock();
+                roleWriteLock.unlock();
             }
         } catch (MorphiumDriverException e) {
             return errorResult(1, "InternalError", "could not update role: " + e.getMessage());
@@ -3863,6 +4032,7 @@ public class InMemoryDriver implements MorphiumDriver, MongoConnection {
     }
 
     private int dropRoleInternal(Map<String, Object> cmdMap) {
+        requireNoTransaction("dropRole");
         String db = cmdMap.get("$db") instanceof String s ? s : "admin";
         Object rawName = cmdMap.get("dropRole");
         if (!(rawName instanceof String role) || role.isEmpty()) {
@@ -3880,7 +4050,7 @@ public class InMemoryDriver implements MorphiumDriver, MongoConnection {
             return errorResult(31, "RoleNotFound", "Role \"" + role + "@" + db + "\" not found");
         }
         try {
-            roleWriteEmitLock.lock();
+            roleWriteLock.lock();
             try {
                 Map<String, Object> removed;
                 List<Map<String, Object>> roles = getCollection(ROLES_DB, ROLES_COLLECTION);
@@ -3900,69 +4070,64 @@ public class InMemoryDriver implements MorphiumDriver, MongoConnection {
                     if (removed == null) {
                         return errorResult(31, "RoleNotFound", "Role \"" + role + "@" + db + "\" not found");
                     }
+                    notifyWatchers(ROLES_DB, ROLES_COLLECTION, "delete", removed, null, null, removed);
                 } finally {
                     roleLock.writeLock().unlock();
                 }
-                notifyWatchers(ROLES_DB, ROLES_COLLECTION, "delete", removed, null, null, removed);
 
                 // remove the role from every user (rights are only taken away, even if the caller
                 // could not otherwise modify that user)
                 Map<String, Object> targetGrant = new LinkedHashMap<>();
                 targetGrant.put("role", role);
                 targetGrant.put("db", db);
-                userWriteEmitLock.lock();
+                List<Map<String, Object>> users = getCollection(USERS_DB, USERS_COLLECTION);
+                java.util.concurrent.locks.ReadWriteLock userLock = getCollectionLock(USERS_DB, USERS_COLLECTION);
+                List<Map<String, Object>> changedUsers = new ArrayList<>();
+                userLock.writeLock().lock();
                 try {
-                    List<Map<String, Object>> users = getCollection(USERS_DB, USERS_COLLECTION);
-                    java.util.concurrent.locks.ReadWriteLock userLock = getCollectionLock(USERS_DB, USERS_COLLECTION);
-                    List<Map<String, Object>> changedUsers = new ArrayList<>();
-                    userLock.writeLock().lock();
-                    try {
-                        for (int i = 0; i < users.size(); i++) {
-                            Map<String, Object> u = users.get(i);
-                            String userDb = u.get("db") instanceof String s ? s : "admin";
-                            Object storedRoles = u.get("roles");
-                            if (!(storedRoles instanceof List<?> list)) {
-                                continue;
-                            }
-                            List<Object> kept = new ArrayList<>();
-                            boolean changed = false;
-                            for (Object entry : list) {
-                                String er = null;
-                                String edb = userDb;
-                                if (entry instanceof String s) {
+                    for (int i = 0; i < users.size(); i++) {
+                        Map<String, Object> u = users.get(i);
+                        String userDb = u.get("db") instanceof String s ? s : "admin";
+                        Object storedRoles = u.get("roles");
+                        if (!(storedRoles instanceof List<?> list)) {
+                            continue;
+                        }
+                        List<Object> kept = new ArrayList<>();
+                        boolean changed = false;
+                        for (Object entry : list) {
+                            String er = null;
+                            String edb = userDb;
+                            if (entry instanceof String s) {
+                                er = s;
+                            } else if (entry instanceof Map<?, ?> map) {
+                                if (map.get("role") instanceof String s) {
                                     er = s;
-                                } else if (entry instanceof Map<?, ?> map) {
-                                    if (map.get("role") instanceof String s) {
-                                        er = s;
-                                    }
-                                    if (map.get("db") instanceof String s) {
-                                        edb = s;
-                                    }
                                 }
-                                if (role.equals(er) && db.equals(edb)) {
-                                    changed = true;
-                                } else {
-                                    kept.add(entry);
+                                if (map.get("db") instanceof String s) {
+                                    edb = s;
                                 }
                             }
-                            if (changed) {
-                                Map<String, Object> replacement = new LinkedHashMap<>(u);
-                                replacement.put("roles", kept);
-                                users.set(i, replacement);
-                                changedUsers.add(replacement);
+                            if (role.equals(er) && db.equals(edb)) {
+                                changed = true;
+                            } else {
+                                kept.add(entry);
                             }
                         }
-                        if (!changedUsers.isEmpty()) {
-                            invalidateIndexStore(USERS_DB, USERS_COLLECTION);
+                        if (changed) {
+                            Map<String, Object> replacement = new LinkedHashMap<>(u);
+                            replacement.put("roles", kept);
+                            users.set(i, replacement);
+                            changedUsers.add(replacement);
                         }
-                    } finally {
-                        userLock.writeLock().unlock();
+                    }
+                    if (!changedUsers.isEmpty()) {
+                        invalidateIndexStore(USERS_DB, USERS_COLLECTION);
                     }
                     for (Map<String, Object> changed : changedUsers) {
                         notifyWatchers(USERS_DB, USERS_COLLECTION, "replace", changed);
                     }
                 } finally {
-                    userWriteEmitLock.unlock();
+                    userLock.writeLock().unlock();
                 }
 
                 // remove the role from every other role's inherited roles
@@ -4007,14 +4172,14 @@ public class InMemoryDriver implements MorphiumDriver, MongoConnection {
                     if (!changedRoles.isEmpty()) {
                         invalidateIndexStore(ROLES_DB, ROLES_COLLECTION);
                     }
+                    for (Map<String, Object> changed : changedRoles) {
+                        notifyWatchers(ROLES_DB, ROLES_COLLECTION, "replace", changed);
+                    }
                 } finally {
                     roleLock.writeLock().unlock();
                 }
-                for (Map<String, Object> changed : changedRoles) {
-                    notifyWatchers(ROLES_DB, ROLES_COLLECTION, "replace", changed);
-                }
             } finally {
-                roleWriteEmitLock.unlock();
+                roleWriteLock.unlock();
             }
         } catch (MorphiumDriverException e) {
             return errorResult(1, "InternalError", "could not drop role: " + e.getMessage());
@@ -4025,6 +4190,7 @@ public class InMemoryDriver implements MorphiumDriver, MongoConnection {
     }
 
     private int grantRolesToUserInternal(Map<String, Object> cmdMap) {
+        requireNoTransaction("grantRolesToUser");
         String db = cmdMap.get("$db") instanceof String s ? s : "admin";
         Object rawUser = cmdMap.get("grantRolesToUser");
         if (!(rawUser instanceof String user) || user.isEmpty()) {
@@ -4045,6 +4211,7 @@ public class InMemoryDriver implements MorphiumDriver, MongoConnection {
     }
 
     private int revokeRolesFromUserInternal(Map<String, Object> cmdMap) {
+        requireNoTransaction("revokeRolesFromUser");
         String db = cmdMap.get("$db") instanceof String s ? s : "admin";
         Object rawUser = cmdMap.get("revokeRolesFromUser");
         if (!(rawUser instanceof String user) || user.isEmpty()) {
@@ -4063,99 +4230,94 @@ public class InMemoryDriver implements MorphiumDriver, MongoConnection {
     private int modifyUserRoles(String user, String db, List<Object> requested, boolean grant) {
         String id = de.caluga.morphium.driver.inmem.auth.UserDocuments.userId(db, user);
         try {
-            userWriteEmitLock.lock();
+            List<Map<String, Object>> users = getCollection(USERS_DB, USERS_COLLECTION);
+            java.util.concurrent.locks.ReadWriteLock lock = getCollectionLock(USERS_DB, USERS_COLLECTION);
+            Map<String, Object> replacement = null;
+            lock.writeLock().lock();
             try {
-                List<Map<String, Object>> users = getCollection(USERS_DB, USERS_COLLECTION);
-                java.util.concurrent.locks.ReadWriteLock lock = getCollectionLock(USERS_DB, USERS_COLLECTION);
-                Map<String, Object> replacement = null;
-                lock.writeLock().lock();
-                try {
-                    int idx = -1;
-                    for (int i = 0; i < users.size(); i++) {
-                        if (id.equals(users.get(i).get("_id"))) {
-                            idx = i;
-                            break;
-                        }
+                int idx = -1;
+                for (int i = 0; i < users.size(); i++) {
+                    if (id.equals(users.get(i).get("_id"))) {
+                        idx = i;
+                        break;
                     }
-                    if (idx < 0) {
-                        return errorResult(11, "UserNotFound", "User \"" + user + "@" + db + "\" not found");
-                    }
-                    Map<String, Object> current = users.get(idx);
-                    List<Object> updated = copyList(current.get("roles"));
-                    for (Object entry : requested) {
-                        String role = null;
-                        String roleDb = db;
-                        if (entry instanceof String s) {
-                            role = s;
-                        } else if (entry instanceof Map<?, ?> map) {
-                            if (map.get("role") instanceof String s) {
-                                role = s;
-                            }
-                            if (map.get("db") instanceof String s && !s.isEmpty()) {
-                                roleDb = s;
-                            }
-                        }
-                        if (role == null || role.isEmpty()) {
-                            return errorResult(2, "BadValue", "roles must contain role documents");
-                        }
-                        if (grant) {
-                            boolean present = false;
-                            for (Object existing : updated) {
-                                String er = null;
-                                String edb = db;
-                                if (existing instanceof String s) {
-                                    er = s;
-                                } else if (existing instanceof Map<?, ?> em) {
-                                    if (em.get("role") instanceof String s) {
-                                        er = s;
-                                    }
-                                    if (em.get("db") instanceof String s && !s.isEmpty()) {
-                                        edb = s;
-                                    }
-                                }
-                                if (role.equals(er) && roleDb.equals(edb)) {
-                                    present = true;
-                                    break;
-                                }
-                            }
-                            if (!present) {
-                                Map<String, Object> grantDoc = new LinkedHashMap<>();
-                                grantDoc.put("role", role);
-                                grantDoc.put("db", roleDb);
-                                updated.add(grantDoc);
-                            }
-                        } else {
-                            List<Object> kept = new ArrayList<>();
-                            for (Object existing : updated) {
-                                String er = null;
-                                String edb = db;
-                                if (existing instanceof String s) {
-                                    er = s;
-                                } else if (existing instanceof Map<?, ?> em) {
-                                    if (em.get("role") instanceof String s) {
-                                        er = s;
-                                    }
-                                    if (em.get("db") instanceof String s && !s.isEmpty()) {
-                                        edb = s;
-                                    }
-                                }
-                                if (!(role.equals(er) && roleDb.equals(edb))) {
-                                    kept.add(existing);
-                                }
-                            }
-                            updated = kept;
-                        }
-                    }
-                    replacement = new LinkedHashMap<>(current);
-                    replacement.put("roles", updated);
-                    users.set(idx, replacement);
-                    invalidateIndexStore(USERS_DB, USERS_COLLECTION);
-                } finally {
-                    lock.writeLock().unlock();
                 }
+                if (idx < 0) {
+                    return errorResult(11, "UserNotFound", "User \"" + user + "@" + db + "\" not found");
+                }
+                Map<String, Object> current = users.get(idx);
+                List<Object> updated = copyList(current.get("roles"));
+                for (Object entry : requested) {
+                    String role = null;
+                    String roleDb = db;
+                    if (entry instanceof String s) {
+                        role = s;
+                    } else if (entry instanceof Map<?, ?> map) {
+                        if (map.get("role") instanceof String s) {
+                            role = s;
+                        }
+                        if (map.get("db") instanceof String s && !s.isEmpty()) {
+                            roleDb = s;
+                        }
+                    }
+                    if (role == null || role.isEmpty()) {
+                        return errorResult(2, "BadValue", "roles must contain role documents");
+                    }
+                    if (grant) {
+                        boolean present = false;
+                        for (Object existing : updated) {
+                            String er = null;
+                            String edb = db;
+                            if (existing instanceof String s) {
+                                er = s;
+                            } else if (existing instanceof Map<?, ?> em) {
+                                if (em.get("role") instanceof String s) {
+                                    er = s;
+                                }
+                                if (em.get("db") instanceof String s && !s.isEmpty()) {
+                                    edb = s;
+                                }
+                            }
+                            if (role.equals(er) && roleDb.equals(edb)) {
+                                present = true;
+                                break;
+                            }
+                        }
+                        if (!present) {
+                            Map<String, Object> grantDoc = new LinkedHashMap<>();
+                            grantDoc.put("role", role);
+                            grantDoc.put("db", roleDb);
+                            updated.add(grantDoc);
+                        }
+                    } else {
+                        List<Object> kept = new ArrayList<>();
+                        for (Object existing : updated) {
+                            String er = null;
+                            String edb = db;
+                            if (existing instanceof String s) {
+                                er = s;
+                            } else if (existing instanceof Map<?, ?> em) {
+                                if (em.get("role") instanceof String s) {
+                                    er = s;
+                                }
+                                if (em.get("db") instanceof String s && !s.isEmpty()) {
+                                    edb = s;
+                                }
+                            }
+                            if (!(role.equals(er) && roleDb.equals(edb))) {
+                                kept.add(existing);
+                            }
+                        }
+                        updated = kept;
+                    }
+                }
+                replacement = new LinkedHashMap<>(current);
+                replacement.put("roles", updated);
+                users.set(idx, replacement);
+                invalidateIndexStore(USERS_DB, USERS_COLLECTION);
                 notifyWatchers(USERS_DB, USERS_COLLECTION, "replace", replacement);
             } finally {
-                userWriteEmitLock.unlock();
+                lock.writeLock().unlock();
             }
         } catch (MorphiumDriverException e) {
             return errorResult(1, "InternalError", "could not modify user roles: " + e.getMessage());
@@ -5556,6 +5718,7 @@ public class InMemoryDriver implements MorphiumDriver, MongoConnection {
                         Boolean.TRUE.equals(cmd.getShowExpandedEvents()),
                         monitor, cursorId,
                         cmd.getResumeAfter() != null || cmd.getStartAfter() != null);
+        subscription.commitMarkers = Boolean.TRUE.equals(cmd.getPoppyReplicationWatch());
 
         // Handle resume tokens if present - parsed BEFORE registration so the #319 ordering
         // barrier can be armed while the subscription is not yet visible to live dispatch.
@@ -5568,7 +5731,7 @@ public class InMemoryDriver implements MorphiumDriver, MongoConnection {
         }
 
         // Register subscription synchronously
-        registerSubscription(subscription);
+        registerSubscription(subscription, startingToken);
         // log.info("Watch registered with cursorId={}", cursorId);
 
         // Start watch loop asynchronously - on the dedicated watch executor, never on exec (#325)
@@ -5663,7 +5826,7 @@ public class InMemoryDriver implements MorphiumDriver, MongoConnection {
         // state, so the transaction remains fully usable afterwards (commit/abort still
         // work, matching MongoDB's own ban on DDL inside multi-document transactions).
         if (isTransactionInProgress()) {
-            throw new MorphiumDriverException("renameCollection not supported inside a transaction");
+            throw notInTransaction("renameCollection");
         }
         String db = cmd.getDb();
         String origin = cmd.getColl();
@@ -5704,6 +5867,13 @@ public class InMemoryDriver implements MorphiumDriver, MongoConnection {
                 }
                 getDB(targetDb).put(target, getDB(db).remove(origin));
                 moveCollectionBookkeepingOnRename(db, origin, targetDb, target);
+                Map<String, Object> description = Doc.of("to", Doc.of("db", targetDb, "coll", target));
+
+                if (dropTarget) {
+                    description.put("dropTarget", true);
+                }
+
+                notifyWatchers(db, origin, "rename", description);
             } finally {
                 invalidateIndexStore(db, origin);
                 invalidateTtlQueue(db, origin);
@@ -5714,13 +5884,6 @@ public class InMemoryDriver implements MorphiumDriver, MongoConnection {
         } finally {
             firstLock.writeLock().unlock();
         }
-        // after the locks, like every other event (see drop)
-        Map<String, Object> description = Doc.of("to", Doc.of("db", targetDb, "coll", target));
-        if (dropTarget) {
-            description.put("dropTarget", true);
-        }
-        notifyWatchers(db, origin, "rename", description);
-
         int ret = commandNumber.incrementAndGet();
         addResult(ret, prepareResult(Doc.of("ok", 1.0, "msg", "renamed " + originNs + " to " + targetNs)));
         return ret;
@@ -6234,20 +6397,15 @@ public class InMemoryDriver implements MorphiumDriver, MongoConnection {
         try (JsCommandScope __jsScope = JsCommandScope.open(cmd.getMaxTimeMS() == null ? 0 : cmd.getMaxTimeMS(), serverSideJavascriptEnabled, javascriptTimeoutMs, serverSideJavascriptMaxEmitBytes)) {
         if (cmd.isRemove()) {
             // MOR-196: the query is matched under the collation of the command
-            var list = find(cmd.getDb(), cmd.getColl(), cmd.getQuery(), cmd.getSort(), null, cmd.getCollation(), 0, 1);
+            var deleted = findAndOneAndDelete(cmd.getDb(), cmd.getColl(), cmd.getQuery(), cmd.getSort(), cmd.getCollation());
 
-            if (list.isEmpty()) {
-                // mongod answers {value: null, ok: 1} when a remove findAndModify matches nothing;
-                // previously this called list.get(0) and threw IndexOutOfBoundsException (#398).
+            if (deleted == null) {
+                // mongod answers {value: null, ok: 1} when a remove findAndModify matches nothing (#398)
                 addResult(ret, prepareResult(Doc.of("value", null)));
                 return ret;
             }
 
-            // pinned to the _id of the document found, without the collation: under it this _id could match another document as well
-            var res = delete (cmd.getDb(), cmd.getColl(), Doc.of("_id", list.get(0).get("_id")), null, false, null,
-                              null);
-            Map<String, Object> valueDoc = Doc.of("value", list.get(0), "lastErrorObject", Doc.of("n", 1));
-            addResult(ret, prepareResult(valueDoc));
+            addResult(ret, prepareResult(Doc.of("value", deleted, "lastErrorObject", Doc.of("n", 1))));
         } else {
             var res = findAndModifyUpdate(cmd.getDb(), cmd.getColl(), cmd.getQuery(), cmd.getUpdate(), cmd.getSort(),
                                           cmd.getCollation(), cmd.isUpsert(), cmd.isNewFlag(), cmd.getArrayFilters());
@@ -6287,7 +6445,7 @@ public class InMemoryDriver implements MorphiumDriver, MongoConnection {
         // state, so the transaction remains fully usable afterwards (commit/abort still
         // work, matching MongoDB's own ban on DDL inside multi-document transactions).
         if (isTransactionInProgress()) {
-            throw new MorphiumDriverException("dropDatabase not supported inside a transaction");
+            throw notInTransaction("dropDatabase");
         }
         log.info("InMemoryDriver: dropDatabase command for db='{}' (databases before: {})",
                  cmd.getDb(), database.keySet());
@@ -6300,6 +6458,7 @@ public class InMemoryDriver implements MorphiumDriver, MongoConnection {
 
     @SuppressWarnings("unchecked")
     private int runCommand(DropIndexesCommand cmd) {
+        requireNoTransaction("dropIndexes");
         int ret = commandNumber.incrementAndGet();
         String db = cmd.getDb();
         String coll = cmd.getColl();
@@ -6339,98 +6498,107 @@ public class InMemoryDriver implements MorphiumDriver, MongoConnection {
             return ret;
         }
 
-        int droppedCount = 0;
-        // what was actually removed - emitted as ONE dropIndexes event below (#386)
-        List<Map<String, Object>> dropped = new ArrayList<>();
+        int droppedCount;
+        // mutation and event under the write lock, so that creating and dropping an index reach a secondary in their order (#607)
+        java.util.concurrent.locks.Lock ddlLock = getCollectionLock(db, coll).writeLock();
+        ddlLock.lock();
 
-        if ("*".equals(indexName)) {
-            // Drop all indexes except _id
-            List<Map<String, Object>> toRemove = new ArrayList<>();
-            for (Map<String, Object> idx : indexesForCollection) {
-                // Index name is stored in $options.name
-                String name = null;
-                Map<String, Object> opts = (Map<String, Object>) idx.get("$options");
-                if (opts != null) {
-                    name = (String) opts.get("name");
-                }
-                if (name == null) {
-                    name = (String) idx.get("name");  // Fallback to top-level
-                }
-                if (!"_id_".equals(name)) {
-                    toRemove.add(idx);
-                }
-            }
-            indexesForCollection.removeAll(toRemove);
-            droppedCount = toRemove.size();
-            for (Map<String, Object> idx : toRemove) {
-                dropped.add(indexEventSpec(idx));
-            }
-            // Structural index change - see createIndex()'s matching invalidateIndexStore call
-            // for why a full invalidate-and-lazily-rebuild (rather than store.removeIndex() calls
-            // here) is the chosen approach; this path pre-dates Task 4 and has never taken the
-            // collection's write lock, so mutating the store's structures directly here would not
-            // be safe against a concurrent reader.
-            invalidateIndexStore(db, coll);
-            // Dropping every non-_id index also removes any TTL index, so stop the driver-level TTL
-            // sweep from running on a now-dropped index (#239).
-            if (collectionsWithTtlIndex.remove(db + "." + coll) != null) {
-                invalidateTtlQueue(db, coll);
-            }
+        try {
+            droppedCount = 0;
+            // what was actually removed - emitted as ONE dropIndexes event below (#386)
+            List<Map<String, Object>> dropped = new ArrayList<>();
 
-            log.info("Dropped {} indexes from {}.{}", droppedCount, db, coll);
-        } else {
-            // Drop specific index by name
-            Map<String, Object> toRemove = null;
-            for (Map<String, Object> idx : indexesForCollection) {
-                // Index name is stored in $options.name
-                String name = null;
-                Map<String, Object> opts = (Map<String, Object>) idx.get("$options");
-                if (opts != null) {
-                    name = (String) opts.get("name");
+            if ("*".equals(indexName)) {
+                // Drop all indexes except _id
+                List<Map<String, Object>> toRemove = new ArrayList<>();
+                for (Map<String, Object> idx : indexesForCollection) {
+                    // Index name is stored in $options.name
+                    String name = null;
+                    Map<String, Object> opts = (Map<String, Object>) idx.get("$options");
+                    if (opts != null) {
+                        name = (String) opts.get("name");
+                    }
+                    if (name == null) {
+                        name = (String) idx.get("name");  // Fallback to top-level
+                    }
+                    if (!"_id_".equals(name)) {
+                        toRemove.add(idx);
+                    }
                 }
-                if (name == null) {
-                    name = (String) idx.get("name");  // Fallback to top-level
+                indexesForCollection.removeAll(toRemove);
+                droppedCount = toRemove.size();
+                for (Map<String, Object> idx : toRemove) {
+                    dropped.add(indexEventSpec(idx));
                 }
-                if (indexName.equals(name)) {
-                    toRemove = idx;
-                    break;
-                }
-            }
-
-            if (toRemove != null) {
-                indexesForCollection.remove(toRemove);
-                droppedCount = 1;
-                dropped.add(indexEventSpec(toRemove));
+                // Structural index change - see createIndex()'s matching invalidateIndexStore call
+                // for why a full invalidate-and-lazily-rebuild (rather than store.removeIndex() calls
+                // here) is the chosen approach; this path pre-dates Task 4 and has never taken the
+                // collection's write lock, so mutating the store's structures directly here would not
+                // be safe against a concurrent reader.
                 invalidateIndexStore(db, coll);
-                // If the dropped index is this collection's TTL index, clear its sweep registration
-                // and expiry queue so the driver stops deleting documents by a now-removed index
-                // (#239). Match by the index's single non-$ field against the registered TTL field.
-                TtlIndexInfo ttl = collectionsWithTtlIndex.get(db + "." + coll);
-                if (ttl != null) {
-                    String droppedField = null;
-                    for (String k : toRemove.keySet()) {
-                        if (!k.startsWith("$")) {
-                            droppedField = k;
-                            break;
+                // Dropping every non-_id index also removes any TTL index, so stop the driver-level TTL
+                // sweep from running on a now-dropped index (#239).
+                if (collectionsWithTtlIndex.remove(db + "." + coll) != null) {
+                    invalidateTtlQueue(db, coll);
+                }
+
+                log.info("Dropped {} indexes from {}.{}", droppedCount, db, coll);
+            } else {
+                // Drop specific index by name
+                Map<String, Object> toRemove = null;
+                for (Map<String, Object> idx : indexesForCollection) {
+                    // Index name is stored in $options.name
+                    String name = null;
+                    Map<String, Object> opts = (Map<String, Object>) idx.get("$options");
+                    if (opts != null) {
+                        name = (String) opts.get("name");
+                    }
+                    if (name == null) {
+                        name = (String) idx.get("name");  // Fallback to top-level
+                    }
+                    if (indexName.equals(name)) {
+                        toRemove = idx;
+                        break;
+                    }
+                }
+
+                if (toRemove != null) {
+                    indexesForCollection.remove(toRemove);
+                    droppedCount = 1;
+                    dropped.add(indexEventSpec(toRemove));
+                    invalidateIndexStore(db, coll);
+                    // If the dropped index is this collection's TTL index, clear its sweep registration
+                    // and expiry queue so the driver stops deleting documents by a now-removed index
+                    // (#239). Match by the index's single non-$ field against the registered TTL field.
+                    TtlIndexInfo ttl = collectionsWithTtlIndex.get(db + "." + coll);
+                    if (ttl != null) {
+                        String droppedField = null;
+                        for (String k : toRemove.keySet()) {
+                            if (!k.startsWith("$")) {
+                                droppedField = k;
+                                break;
+                            }
+                        }
+                        if (ttl.fieldName.equals(droppedField)) {
+                            collectionsWithTtlIndex.remove(db + "." + coll);
+                            invalidateTtlQueue(db, coll);
                         }
                     }
-                    if (ttl.fieldName.equals(droppedField)) {
-                        collectionsWithTtlIndex.remove(db + "." + coll);
-                        invalidateTtlQueue(db, coll);
-                    }
+
+                    log.info("Dropped index {} from {}.{}", indexName, db, coll);
+                } else {
+                    addResult(ret, prepareResult(Doc.of("ok", 0, "errmsg", "index not found: " + indexName)));
+                    return ret;
                 }
-
-                log.info("Dropped index {} from {}.{}", indexName, db, coll);
-            } else {
-                addResult(ret, prepareResult(Doc.of("ok", 0, "errmsg", "index not found: " + indexName)));
-                return ret;
             }
-        }
 
-        // Replicated like the build (#386): a secondary drops the same indexes in order with the
-        // data, instead of waiting for the periodic diff to notice they are gone on the primary.
-        if (!dropped.isEmpty()) {
-            notifyIndexDdl(db, coll, "dropIndexes", dropped);
+            // Replicated like the build (#386): a secondary drops the same indexes in order with the
+            // data, instead of waiting for the periodic diff to notice they are gone on the primary.
+            if (!dropped.isEmpty()) {
+                notifyIndexDdl(db, coll, "dropIndexes", dropped);
+            }
+        } finally {
+            ddlLock.unlock();
         }
 
         addResult(ret, prepareResult(Doc.of("ok", 1.0, "nIndexesWas", indexesForCollection.size() + droppedCount)));
@@ -6672,6 +6840,7 @@ public class InMemoryDriver implements MorphiumDriver, MongoConnection {
         }
 
         if (cmd.getCapped() != null && cmd.getCapped()) {
+            requireNoTransaction("create of a capped collection");
             cappedCollections.putIfAbsent(cmd.getDb(), new ConcurrentHashMap<>());
             cappedCollections.get(cmd.getDb()).putIfAbsent(cmd.getColl(), new HashMap<>());
             cappedCollections.get(cmd.getDb()).get(cmd.getColl()).put("size", cmd.getSize());
@@ -6693,7 +6862,13 @@ public class InMemoryDriver implements MorphiumDriver, MongoConnection {
 
         // concurrent like in getDB(), and one atomic step: a plain put could replace the list that
         // another thread has just created and written to
-        if (database.computeIfAbsent(cmd.getDb(), k -> new ConcurrentHashMap<>())
+        InMemTransactionContext ctx = currentTransaction.get();
+
+        if (ctx != null) {
+            // exists from the commit on
+            getDB(cmd.getDb()).putIfAbsent(cmd.getColl(), new ArrayList<>());
+            ctx.createdCollections().add(new InMemTransactionContext.Namespace(cmd.getDb(), cmd.getColl()));
+        } else if (database.computeIfAbsent(cmd.getDb(), k -> new ConcurrentHashMap<>())
                 .putIfAbsent(cmd.getColl(), new ArrayList<>()) != null) {
             log.warn("Collection already exists...");
         }
@@ -6953,7 +7128,7 @@ public class InMemoryDriver implements MorphiumDriver, MongoConnection {
         // (commit/abort still work, matching MongoDB's own ban on DDL inside
         // multi-document transactions).
         if (isTransactionInProgress()) {
-            throw new MorphiumDriverException("clear not supported inside a transaction");
+            throw notInTransaction("clear");
         }
         // Take the collection WRITE lock around the structural clear, like every other mutation
         // path. Storage is a plain ArrayList now (was CopyOnWriteArrayList): an unlocked clear()
@@ -7850,6 +8025,10 @@ public class InMemoryDriver implements MorphiumDriver, MongoConnection {
      */
     private void ttlEnqueue(String db, String collection, Map<String, Object> doc)
     throws MorphiumDriverException {
+        if (currentTransaction.get() != null) {
+            return; // the documents are private copies, the commit keeps the books for the live ones
+        }
+
         String key = db + "." + collection;
         TtlIndexInfo ttlInfo = collectionsWithTtlIndex.get(key);
         if (ttlInfo == null) {
@@ -7964,6 +8143,10 @@ public class InMemoryDriver implements MorphiumDriver, MongoConnection {
      * list.
      */
     private void cappedOnInsert(String db, String collection, Map<String, Object> doc) {
+        if (currentTransaction.get() != null) {
+            return; // the documents are private copies, the commit keeps the books for the live ones
+        }
+
         if (!isCapped(db, collection)) {
             return;
         }
@@ -7982,6 +8165,10 @@ public class InMemoryDriver implements MorphiumDriver, MongoConnection {
      * from its live document list (eviction, ordinary delete, TTL expiry).
      */
     private void cappedOnRemove(String db, String collection, Map<String, Object> doc) {
+        if (currentTransaction.get() != null) {
+            return; // the documents are private copies, the commit keeps the books for the live ones
+        }
+
         IdentityHashMap<Map<String, Object>, Long> sizes = cappedDocSizesByCollection.get(db + "." + collection);
         if (sizes == null) {
             return;
@@ -8214,22 +8401,22 @@ public class InMemoryDriver implements MorphiumDriver, MongoConnection {
             Map<String, List<Map<String, Object>>> dbClone = new ConcurrentHashMap<>();
             for (Map.Entry<String, List<Map<String, Object>>> collEntry : dbEntry.getValue().entrySet()) {
                 String collName = collEntry.getKey();
-                // Collection storage is a plain ArrayList now (was CopyOnWriteArrayList): take a
-                // shallow copy of the live list under the collection read lock BEFORE deep-copying
-                // its documents, otherwise a concurrent append would corrupt this lock-free walk
-                // with a ConcurrentModificationException. Only startTransaction() calls this, always
-                // with the live `database`, so the entry keys are real db/collection names.
-                java.util.concurrent.locks.ReadWriteLock lock = getCollectionLock(dbName, collName);
-                List<Map<String, Object>> src;
-                lock.readLock().lock();
-                try {
-                    src = new ArrayList<>(collEntry.getValue());
-                } finally {
-                    lock.readLock().unlock();
-                }
-                List<Map<String, Object>> collClone = new ArrayList<>(src.size());
-                for (Map<String, Object> doc : src) {
-                    collClone.add(deepCopyDoc(doc));
+                // Only startTransaction() calls this, always with the live `database`, so the entry keys are real db/collection names.
+                List<Map<String, Object>> collClone;
+                {
+                    java.util.concurrent.locks.ReadWriteLock lock = getCollectionLock(dbName, collName);
+                    lock.readLock().lock();
+
+                    try {
+                        // the documents are changed in place under the write lock: they are copied under this lock, not after it
+                        collClone = new ArrayList<>(collEntry.getValue().size());
+
+                        for (Map<String, Object> doc : collEntry.getValue()) {
+                            collClone.add(copyOrdered(doc));
+                        }
+                    } finally {
+                        lock.readLock().unlock();
+                    }
                 }
                 dbClone.put(collName, collClone);
             }
@@ -8262,15 +8449,128 @@ public class InMemoryDriver implements MorphiumDriver, MongoConnection {
         }
     }
 
+    private static final int SNAPSHOT_SAMPLE = 32;
+    /** the copies admitted since the reading {@link #snapshotReading}, which therefore does not contain them */
+    private long snapshotBytes;
+    private final Object snapshotAdmissionLock = new Object();
+    private HeapAfterGc.Reading snapshotReading;
+
+    /** refuses a transaction whose copy of the data would cross the reject watermark, like the writes are refused above it */
+    private void checkMemoryForSnapshot() throws MorphiumDriverException {
+        if (memoryRejectPercent >= 100 || Boolean.TRUE.equals(memoryGuardBypass.get())) {
+            return;
+        }
+
+        long max = Runtime.getRuntime().maxMemory();
+        long limit = max / 100 * memoryRejectPercent;
+        long bytes = estimateSnapshotBytes();
+
+        synchronized (snapshotAdmissionLock) {
+            HeapAfterGc.Reading reading = HeapAfterGc.latest();
+
+            if (reading != snapshotReading) {
+                snapshotReading = reading;
+                snapshotBytes = 0;
+            }
+
+            long raw = (long) (heapUsedPercent() / 100.0 * max);
+            long live = reading == null ? raw : reading.usedBytes + snapshotBytes;
+
+            // both bounds, as for writes: the live set is at most either of them
+            if (raw + bytes >= limit && live + bytes >= limit) {
+                MorphiumDriverException e = new MorphiumDriverException("a transaction needs a copy of the data (about "
+                        + (bytes >> 20) + " MB), which does not fit below the memory watermark (" + memoryRejectPercent
+                        + "%) - commit or abort open transactions, delete data or raise the heap");
+                e.setMongoCode(146); // ExceededMemoryLimit
+                throw e;
+            }
+
+            snapshotBytes += bytes;
+        }
+    }
+
+    /**
+     * About the heap a copy of the data takes: the maps and lists, the values are shared. A sample of every collection is measured, so
+     * it costs far less than the copy.
+     */
+    private long estimateSnapshotBytes() {
+        long bytes = 0;
+
+        for (var db : database.entrySet()) {
+            for (var coll : db.getValue().entrySet()) {
+                java.util.concurrent.locks.Lock lock = getCollectionLock(db.getKey(), coll.getKey()).readLock();
+                lock.lock();
+
+                try {
+                    List<Map<String, Object>> docs = coll.getValue();
+                    int step = Math.max(1, docs.size() / SNAPSHOT_SAMPLE);
+                    long sampled = 0;
+                    int samples = 0;
+
+                    for (int i = 0; i < docs.size(); i += step) {
+                        sampled += copiedBytes(docs.get(i));
+                        samples++;
+                    }
+
+                    if (samples > 0) {
+                        bytes += sampled / samples * docs.size();
+                    }
+                } finally {
+                    lock.unlock();
+                }
+            }
+        }
+
+        return bytes;
+    }
+
+    /** a LinkedHashMap takes about 80 bytes and 48 for each entry, an ArrayList 40 and 4 */
+    private static long copiedBytes(Object value) {
+        long bytes = 0;
+
+        if (value instanceof Map<?, ?> map) {
+            bytes = 80 + 48L * map.size();
+
+            for (Object v : map.values()) {
+                bytes += copiedBytes(v);
+            }
+        } else if (value instanceof List<?> list) {
+            bytes = 40 + 4L * list.size();
+
+            for (Object v : list) {
+                bytes += copiedBytes(v);
+            }
+        }
+
+        return bytes;
+    }
+
     @Override
     public MorphiumTransactionContext startTransaction(boolean autoCommit) {
         if (currentTransaction.get() != null) {
             throw new IllegalArgumentException("transaction in progress");
         }
 
+        // every transaction is a copy of the data: refuse before making it, not after
+        try {
+            checkMemoryWatermark();
+            checkMemoryForSnapshot();
+        } catch (MorphiumDriverException e) {
+            e.setErrorLabels(List.of("TransientTransactionError"));
+            throw e;
+        }
+
         InMemTransactionContext ctx = new InMemTransactionContext();
-        // Use optimized structural cloning instead of slow serialization
-        ctx.setDatabase(deepCloneDatabase(database));
+        commitLock.readLock().lock();
+
+        try {
+            Map<String, Map<String, List<Map<String, Object>>>> snapshot = deepCloneDatabase(database);
+            snapshot.forEach((db, colls) -> colls.keySet().forEach(coll -> ctx.collectionsAtStart().add(db + "." + coll)));
+            ctx.setDatabase(snapshot);
+        } finally {
+            commitLock.readLock().unlock();
+        }
+
         currentTransaction.set(ctx);
         return currentTransaction.get();
     }
@@ -8643,9 +8943,14 @@ public class InMemoryDriver implements MorphiumDriver, MongoConnection {
         return find(db, collection, query, sort, projection, collation, skip, limit, false);
     }
 
+    /** the write lock of a collection, for a caller outside this class that reads and then writes ($merge) */
+    java.util.concurrent.locks.Lock writeLockOf(String db, String collection) {
+        return getCollectionLock(db, collection).writeLock();
+    }
+
     private java.util.concurrent.locks.ReadWriteLock getCollectionLock(String db, String collection) {
         String key = db + "." + collection;
-        return collectionLocks.computeIfAbsent(key, k -> new java.util.concurrent.locks.ReentrantReadWriteLock());
+        return collectionLocks.computeIfAbsent(key, k -> new CollectionLock());
     }
 
     /**
@@ -10195,7 +10500,10 @@ public class InMemoryDriver implements MorphiumDriver, MongoConnection {
         lock.writeLock().lock();
         List<Map<String, Object>> writeErrors;
         try {
-            markCollectionTouched(db, collection);
+            if (isTransactionInProgress() && isCapped(db, collection)) {
+                throw notInTransaction("insert into a capped collection");
+            }
+
             int errors = 0;
             // MOR-057: the collection keeps its own copy. A wire driver serialises the document, so a later update (or a change of the caller's map) cannot reach the other side;
             // the stored map used to be the caller's. The field order is kept, $addToSet compares documents with it.
@@ -10385,8 +10693,17 @@ public class InMemoryDriver implements MorphiumDriver, MongoConnection {
                 insertedDocs.add(o);
                 cappedOnInsert(db, collection, o);
                 ttlEnqueue(db, collection, o);
+
+                if (currentTransaction.get() != null) {
+                    logChange(currentTransaction.get(), new PendingNotification(db, collection, "insert", o));
+                }
             }
             objs = insertedDocs;
+
+            // under the lock: the sequence of the events is the order of the writes (#607)
+            if (!isTransactionInProgress()) {
+                publish(objs.stream().map(o -> new PendingNotification(db, collection, "insert", o)).collect(java.util.stream.Collectors.toList()));
+            }
 
             // an ordered insert reports its first error only, one of an earlier document comes before the too deep one
             if (!tooDeep.isEmpty() && (!ordered || writeErrors.isEmpty())) {
@@ -10396,14 +10713,6 @@ public class InMemoryDriver implements MorphiumDriver, MongoConnection {
 
         } finally {
             lock.writeLock().unlock();
-        }
-
-        // Notify watchers AFTER releasing the write lock to prevent deadlocks.
-        // notifyWatchers -> buildChangeStreamEvent -> deepCopyAndNormalizeDocument
-        // deep-copies each document, so events stay stable even when a later update
-        // mutates the stored document in place.
-        for (Map<String, Object> o : objs) {
-            notifyWatchers(db, collection, "insert", o);
         }
 
         return writeErrors;
@@ -10455,6 +10764,110 @@ public class InMemoryDriver implements MorphiumDriver, MongoConnection {
         }
     }
 
+    /** hands the collected changes to the watchers; the caller still holds the write lock under which it made them */
+    private void publish(List<PendingNotification> pending) {
+        RuntimeException failure = null;
+
+        for (PendingNotification notification : pending) {
+            try {
+                notifyWatchers(notification);
+            } catch (RuntimeException e) {
+                // the other documents are written as well, their events must not get lost
+                log.error("Could not build the change stream event for {} on {}.{}", notification.op, notification.db, notification.collection, e);
+
+                if (failure == null) {
+                    failure = e;
+                }
+            }
+        }
+
+        if (failure != null) {
+            throw failure;
+        }
+    }
+
+    /** every write path reports a changed document here: in a transaction it goes to the log of the commit, else to the watchers */
+    private void queueChange(List<PendingNotification> pending, PendingNotification change) {
+        InMemTransactionContext ctx = currentTransaction.get();
+
+        if (ctx == null) {
+            pending.add(change);
+        } else {
+            logChange(ctx, change);
+        }
+    }
+
+    @SuppressWarnings("unchecked")
+    private void logChange(InMemTransactionContext ctx, PendingNotification change) {
+        boolean delete = "delete".equals(change.op);
+        Map<String, Object> before = delete ? change.doc : change.beforeDocument;
+        Map<String, Object> after = delete ? null : change.doc;
+
+        // a write that changes nothing writes nothing, as on mongod: no conflict at the commit and no event
+        if (before != null && after != null && QueryHelper.contentEquals(before, after)) {
+            return;
+        }
+
+        ctx.log().add(new InMemTransactionContext.Change(change.op, change.db, change.collection,
+                      before == null ? null : copyOrdered(before), after == null ? null : copyOrdered(after),
+                      change.updatedFields == null ? null : copyOrdered(change.updatedFields),
+                      change.removedFields == null ? null : new ArrayList<>(change.removedFields)));
+    }
+
+    /** the position in the log of the current transaction, for {@link #rollbackStatement} */
+    private int statementStart() {
+        InMemTransactionContext ctx = currentTransaction.get();
+        return ctx == null ? 0 : ctx.log().size();
+    }
+
+    /**
+     * A failed statement of a transaction leaves nothing behind: what it changed before it failed is taken back from the transaction's data and from the
+     * log. Does nothing outside a transaction. The caller holds the write lock of the collection.
+     */
+    private void rollbackStatement(String db, String collection, int start) throws MorphiumDriverException {
+        InMemTransactionContext ctx = currentTransaction.get();
+
+        if (ctx == null || ctx.log().size() == start) {
+            return;
+        }
+
+        List<Map<String, Object>> docs = getCollection(db, collection);
+
+        for (int i = ctx.log().size() - 1; i >= start; i--) {
+            InMemTransactionContext.Change change = ctx.log().remove(i);
+
+            if (change.before() == null) {
+                docs.removeIf(d -> QueryHelper.contentEquals(d.get("_id"), change.id()));
+            } else if (change.after() == null) {
+                docs.add(copyOrdered(change.before()));
+            } else {
+                for (Map<String, Object> d : docs) {
+                    if (QueryHelper.contentEquals(d.get("_id"), change.id())) {
+                        d.clear();
+                        d.putAll(copyOrdered(change.before()));
+                        break;
+                    }
+                }
+            }
+        }
+
+        invalidateIndexStore(db, collection);
+    }
+
+    private MorphiumDriverException notInTransaction(String what) {
+        MorphiumDriverException ex = new MorphiumDriverException(what + " not supported inside a transaction");
+        ex.setMongoCode(263);
+        ex.setMongoReason("OperationNotSupportedInTransaction");
+        return ex;
+    }
+
+    /** refuses {@code what} with 263 if this thread has a transaction, which stays usable */
+    void requireNoTransaction(String what) throws MorphiumDriverException {
+        if (isTransactionInProgress()) {
+            throw notInTransaction(what);
+        }
+    }
+
     /** A direct method: the caller supplies the documents in the encoded form, they are stored as they are (see the class comment, #336). */
     public Map<String, Integer> store(String db, String collection, List<Map<String, Object>> objs,
                                       Map<String, Object> wc) throws MorphiumDriverException {
@@ -10463,15 +10876,20 @@ public class InMemoryDriver implements MorphiumDriver, MongoConnection {
         lock.writeLock().lock();
         List<PendingNotification> pendingNotifications = new ArrayList<>();
         Map<String, Integer> result;
+        int statement = statementStart();
+
         try {
-            markCollectionTouched(db, collection);
             result = storeInternal(db, collection, objs, wc, pendingNotifications);
+        } catch (RuntimeException e) {
+            rollbackStatement(db, collection, statement);
+            throw e;
         } finally {
-            lock.writeLock().unlock();
-        }
-        // Notify watchers AFTER releasing the write lock to prevent deadlocks
-        for (PendingNotification notification : pendingNotifications) {
-            notifyWatchers(notification);
+            // also after a failure of a later document: what was stored before stays stored
+            try {
+                publish(pendingNotifications);
+            } finally {
+                lock.writeLock().unlock();
+            }
         }
         return result;
     }
@@ -10499,6 +10917,11 @@ public class InMemoryDriver implements MorphiumDriver, MongoConnection {
         // lifecycle contract (a first-touch build must see the pre-mutation document list).
         CollectionIndexStore indexStore = getIndexStore(db, collection);
 
+        if (isTransactionInProgress() && isCapped(db, collection)
+                && objs.stream().anyMatch(o -> o.get("_id") == null || !indexStore.containsId(o.get("_id")))) {
+            throw notInTransaction("insert into a capped collection");
+        }
+
         for (Map<String, Object> o : objs) {
             if (o.get("_id") == null) {
                 o.put("_id", new MorphiumId());
@@ -10510,7 +10933,7 @@ public class InMemoryDriver implements MorphiumDriver, MongoConnection {
                 getCollection(db, collection).add(o);
                 cappedOnInsert(db, collection, o);
                 ttlEnqueue(db, collection, o);
-                pendingNotifications.add(new PendingNotification(db, collection, "insert", o));
+                queueChange(pendingNotifications, new PendingNotification(db, collection, "insert", o));
                 inserted++;
                 continue;
             }
@@ -10526,23 +10949,30 @@ public class InMemoryDriver implements MorphiumDriver, MongoConnection {
                 // Capture reference before removing; the object itself is not mutated,
                 // and deepCopyAndNormalizeDocument in notifyWatchers will copy it
                 Map<String, Object> previous = srch.get(0);
-                getCollection(db, collection).remove(previous);
                 // "o" is a brand new Map instance, not the same live reference as "previous" -
                 // this is a replace-by-_id, not an in-place mutation, so the store must see it
                 // as a remove-then-insert (CollectionIndexStore.onUpdate assumes "after" is the
                 // very same object already referenced by its buckets, which does not hold here).
                 indexStore.onRemove(previous);
-                indexStore.onInsert(o);
+
+                try {
+                    indexStore.onInsert(o);
+                } catch (MorphiumDriverException e) {
+                    indexStore.onInsert(previous); // the document stays as it was
+                    throw e;
+                }
+
+                getCollection(db, collection).remove(previous);
                 cappedOnRemove(db, collection, previous);
                 upd++;
                 // "update", not "replace": the ORM's store() of an existing document goes out on
                 // the wire as {$set: doc} (StoreMongoCommand), which mongod reports as an
                 // operator update WITH updateDescription. Passing null updatedFields makes
                 // buildChangeStreamEvent compute the per-field delta from previous/new (#288).
-                pendingNotifications.add(new PendingNotification(db, collection, "update", o, null, null, previous));
+                queueChange(pendingNotifications, new PendingNotification(db, collection, "update", o, null, null, previous));
             } else {
                 indexStore.onInsert(o);
-                pendingNotifications.add(new PendingNotification(db, collection, "insert", o));
+                queueChange(pendingNotifications, new PendingNotification(db, collection, "insert", o));
                 inserted++;
             }
             getCollection(db, collection).add(o);
@@ -10567,19 +10997,6 @@ public class InMemoryDriver implements MorphiumDriver, MongoConnection {
             currentTransaction.get().getDatabase().putIfAbsent(db, new ConcurrentHashMap<>());
             // noinspection unchecked
             return (Map<String, List<Map<String, Object>>>) currentTransaction.get().getDatabase().get(db);
-        }
-    }
-
-    /**
-     * Records that the current transaction (if any) wrote to the given collection. Only touched
-     * collections are merged back into the live database on commit, so concurrent non-transactional
-     * writes to collections the transaction never touched are not clobbered. No-op outside a
-     * transaction.
-     */
-    private void markCollectionTouched(String db, String collection) {
-        InMemTransactionContext ctx = currentTransaction.get();
-        if (ctx != null) {
-            ctx.getTouchedCollections().add(db + "/" + collection);
         }
     }
 
@@ -10713,16 +11130,28 @@ public class InMemoryDriver implements MorphiumDriver, MongoConnection {
         lock.writeLock().lock();
         List<PendingNotification> pendingNotifications = new ArrayList<>();
         Map<String, Object> result;
+        int statement = statementStart();
         try (JsCommandScope __jsScope = JsCommandScope.open(0, serverSideJavascriptEnabled, javascriptTimeoutMs, serverSideJavascriptMaxEmitBytes)) {
-            markCollectionTouched(db, collection);
-            result = updateInternal(db, collection, query, sort, op, multiple, upsert, collation, wc,
-                                    arrayFilters, query, pendingNotifications);
+            try {
+                result = updateInternal(db, collection, query, sort, op, multiple, upsert, collation, wc,
+                                        arrayFilters, query, pendingNotifications);
+            } catch (RuntimeException e) {
+                rollbackStatement(db, collection, statement);
+                throw e;
+            }
+
+            if (isTransactionInProgress() && result.get("writeErrors") != null) {
+                rollbackStatement(db, collection, statement);
+                result.put("nModified", 0);
+                result.put("modified", 0);
+            }
         } finally {
-            lock.writeLock().unlock();
-            // Notify watchers AFTER releasing the write lock to prevent deadlocks. Also if a later document of a multi update failed: the
-            // documents that were changed before stay changed, and their change stream events must not get lost.
-            for (PendingNotification notification : pendingNotifications) {
-                notifyWatchers(notification);
+            // Also if a later document of a multi update failed: the documents that were changed before stay changed, and their change stream
+            // events must not get lost.
+            try {
+                publish(pendingNotifications);
+            } finally {
+                lock.writeLock().unlock();
             }
         }
         return result;
@@ -12110,7 +12539,7 @@ public class InMemoryDriver implements MorphiumDriver, MongoConnection {
                     // entry for a replacement that leaves the document identical, so no event
                     // follows there either. "modified" was filled with exactly that condition above.
                     if (!insert && modified.contains(obj.get("_id"))) {
-                        pendingNotifications.add(new PendingNotification(db, collection, "replace", obj,
+                        queueChange(pendingNotifications, new PendingNotification(db, collection, "replace", obj,
                                                  null, null, original, originalIsExclusiveDeepCopy));
                     }
                     continue;  // Skip to next document, no need to process as update operators
@@ -12776,7 +13205,7 @@ public class InMemoryDriver implements MorphiumDriver, MongoConnection {
                     // when it is a full deepClone (originalIsExclusiveDeepCopy - issue #274).
                     Map<String, Object> updatedMap = computeUpdatedFields(original, obj);
                     List<String> removedList = computeRemovedFields(original, obj);
-                    pendingNotifications.add(new PendingNotification(db, collection, "update", obj, updatedMap,
+                    queueChange(pendingNotifications, new PendingNotification(db, collection, "update", obj, updatedMap,
                                              removedList, original, originalIsExclusiveDeepCopy));
                 }
             }
@@ -12882,52 +13311,147 @@ public class InMemoryDriver implements MorphiumDriver, MongoConnection {
         if (Boolean.TRUE.equals(changeStreamSuppressed.get())) {
             return;
         }
-        // Build and dispatch change stream event synchronously
-        // This method is now called AFTER write locks are released (see
-        // insert/store/update methods)
-        // so there's no risk of deadlock, and synchronous execution ensures proper
-        // event ordering
-        //
-        // Note: "after lock release" means the sequence token below is NOT assigned under
-        // the collection lock, so two racing writers can get tokens in the opposite of
-        // their store order. For createUser/updateUser racing EACH OTHER that inversion is
-        // corrected by userWriteEmitLock (held across store+notify in createUserInternal /
-        // updateUserInternal) because PoppyDB replicates users via this stream in token
-        // order - see the field's javadoc, including its SCOPE paragraph: raw deletes on
-        // admin.system.users and cross-namespace token inversion are NOT covered.
-        // log.debug("notifyWatchers called: db={}, coll={}, op={}, driver instance={}",
-        // db, collection, op, System.identityHashCode(this));
-        ChangeStreamEventInfo eventInfo = buildChangeStreamEvent(db, collection, op, doc, updatedFields, removedFields,
-                                          beforeDocument, beforeDocumentIsExclusiveCopy);
+        // The caller holds the write lock of the collection: the sequence assigned below is the order of the writes (#607). The event
+        // is built (documents copied) first, so that sequenceLock, which all writers share, is only held for the sequence and the history.
+        ChangeStreamEventInfo eventInfo;
+
+        try {
+            eventInfo = buildChangeStreamEvent(db, collection, op, doc, updatedFields, removedFields,
+                                               beforeDocument, beforeDocumentIsExclusiveCopy);
+        } catch (RuntimeException | Error e) {
+            eventLost(db, collection, op, e);
+            throw e;
+        }
 
         if (eventInfo == null) {
             return;
         }
 
-        // Don't add events to history if a drop happened after this write started
-        // but before notifyWatchers ran. The event's token was assigned just above,
-        // so if lastDropSequence >= token, this event belongs to the pre-drop era.
-        if (!"drop".equals(op) && collection != null) {
-            String nsKey = db + "." + collection;
-            Long dropSeq = lastDropSequence.get(nsKey);
-            if (dropSeq != null && eventInfo.token <= dropSeq) {
-                return; // stale event from before the drop
-            }
-            Long dbDropSeq = lastDropSequence.get(db);
-            if (dbDropSeq != null && eventInfo.token <= dbDropSeq) {
-                return;
-            }
+        CommitScope pending = committing.get();
+
+        if (pending != null) {
+            pending.events.add(eventInfo);
+            return;
         }
 
-        changeStreamHistory.addLast(eventInfo);
-        changeStreamHistorySize.incrementAndGet();
-        changeStreamHistoryBytes.addAndGet(eventInfo.estimatedBytes);
+        sequenceLock.lock();
 
+        try {
+            eventInfo.assignSequence(changeStreamSequence.incrementAndGet());
+
+            // an event of a database that was dropped meanwhile is stale
+            if (!"drop".equals(op) && collection != null) {
+                Long dropSeq = lastDropSequence.get(db + "." + collection);
+                Long dbDropSeq = lastDropSequence.get(db);
+
+                if ((dropSeq != null && eventInfo.token <= dropSeq) || (dbDropSeq != null && eventInfo.token <= dbDropSeq)) {
+                    return;
+                }
+            }
+
+            changeStreamHistory.addLast(eventInfo);
+            changeStreamHistorySize.incrementAndGet();
+            changeStreamHistoryBytes.addAndGet(eventInfo.estimatedBytes);
+
+            if (hasSubscribers(db, collection)) {
+                if (serverMode) {
+                    deliveryQueue.add(eventInfo);
+                    lastQueuedSequence = eventInfo.token;
+                    publication.get().queued = eventInfo.token;
+                } else {
+                    // only queues the event, in the order of the sequence
+                    dispatchEvent(eventInfo);
+                }
+            }
+        } finally {
+            sequenceLock.unlock();
+        }
+
+        evictChangeStreamHistory();
+        deliverPending();
+    }
+
+    /**
+     * Publishes the events of one commit, under the collection locks: they get consecutive sequences in one step, so no other event is
+     * between them and {@code getChangeStreamSequence} is never inside the block, and each carries the {@link #COMMIT_MARKER}.
+     */
+    private void publishCommit(CommitScope commit) {
+        int count = commit.events.size();
+
+        if (count == 0) {
+            return;
+        }
+
+        sequenceLock.lock();
+
+        try {
+            long sequence = changeStreamSequence.getAndAdd(count);
+            // decided once for the block: a stream does not start to be served in the middle of it
+            boolean subscribed = commit.events.stream().anyMatch(e -> hasSubscribers(e.db, e.collection));
+
+            for (int i = 0; i < count; i++) {
+                ChangeStreamEventInfo eventInfo = commit.events.get(i);
+                eventInfo.commitMarker = Doc.of("id", commit.transactionId, "index", i, "count", count);
+                eventInfo.assignSequence(++sequence);
+                changeStreamHistory.addLast(eventInfo);
+                changeStreamHistorySize.incrementAndGet();
+                changeStreamHistoryBytes.addAndGet(eventInfo.estimatedBytes);
+
+                if (subscribed) {
+                    if (serverMode) {
+                        deliveryQueue.add(eventInfo);
+                        lastQueuedSequence = eventInfo.token;
+                        publication.get().queued = eventInfo.token;
+                    } else {
+                        dispatchEvent(eventInfo);
+                    }
+                }
+            }
+        } finally {
+            sequenceLock.unlock();
+        }
+
+        evictChangeStreamHistory();
+        deliverPending();
+    }
+
+    /**
+     * The event of an applied write could not be built. Nobody may continue past the gap: the write takes its sequence, every
+     * stream that would have received the event ends there with ChangeStreamHistoryLost, and no resume from before it is
+     * admitted. A replication secondary resyncs.
+     */
+    private void eventLost(String db, String collection, String op, Throwable cause) {
+        sequenceLock.lock();
+
+        try {
+            ChangeStreamEventInfo marker = new ChangeStreamEventInfo(db, collection, Doc.of("operationType", op), System.currentTimeMillis());
+            marker.assignSequence(changeStreamSequence.incrementAndGet());
+            marker.lost = cause;
+            lastLostSequence.set(marker.token);
+
+            // the marker is delivered in its place: the streams get everything before it, then they end
+            if (hasSubscribers(db, collection)) {
+                if (serverMode) {
+                    deliveryQueue.add(marker);
+                    lastQueuedSequence = marker.token;
+                    publication.get().queued = marker.token;
+                } else {
+                    dispatchEvent(marker);
+                }
+            }
+        } finally {
+            sequenceLock.unlock();
+        }
+
+        deliverPending();
+    }
+
+    private void evictChangeStreamHistory() {
         long budget = changeStreamHistoryByteBudget;
 
-        // Evict oldest while either bound is exceeded. The just-appended (= newest) event is
-        // never evicted (size > 1 guard on the byte branch), so an event larger than the whole
-        // budget stays buffered as the only entry instead of looping forever.
+        // Evict oldest while either bound is exceeded. The newest event is never evicted (size > 1
+        // guard on the byte branch), so an event larger than the whole budget stays buffered as the
+        // only entry instead of looping forever.
         while (true) {
             boolean overCount = changeStreamHistorySize.get() > changeStreamHistoryLimit;
             boolean overBytes = budget > 0 && changeStreamHistoryBytes.get() > budget
@@ -12956,14 +13480,60 @@ public class InMemoryDriver implements MorphiumDriver, MongoConnection {
                 }
             }
         }
+    }
 
-        if (!hasSubscribers(db, collection)) {
-            log.debug("notifyWatchers: no subscribers for {}.{} op={}", db, collection, op);
+    /**
+     * Server mode: returns when the events this thread published are delivered, in the order of the sequence. One thread
+     * delivers at a time, and it delivers what has queued up meanwhile as well, for the others, which only wait for it. Does
+     * nothing while the thread holds a lock of a write path, the release of the last one calls this again. A write made by a
+     * subscriber callback is delivered after the current event, by the loop that runs the callback.
+     */
+    private void deliverPending() {
+        Publication p = publication.get();
+
+        if (p.locksHeld > 0 || p.delivering || p.queued == 0) {
             return;
         }
 
-        log.debug("notifyWatchers: Dispatching event for {}.{}, op={}", db, collection, op);
-        dispatchEvent(eventInfo);
+        p.delivering = true;
+
+        try {
+            int waited = 0;
+
+            while (deliveredSequence < p.queued) {
+                if (deliveryLock.tryLock()) {
+                    try {
+                        deliverQueued(p);
+                    } finally {
+                        deliveryLock.unlock();
+                    }
+
+                    break;
+                }
+
+                // no queueing for the lock: with the lock handed from writer to writer each one would deliver only its own event
+                if (++waited < 64) {
+                    Thread.onSpinWait();
+                } else {
+                    java.util.concurrent.locks.LockSupport.parkNanos(20_000);
+                }
+            }
+        } finally {
+            p.delivering = false;
+            p.queued = 0;
+        }
+    }
+
+    private void deliverQueued(Publication p) {
+        long queuedByNow = lastQueuedSequence;
+        ChangeStreamEventInfo next;
+
+        // p.queued grows while this runs if a callback writes
+        while ((next = deliveryQueue.peek()) != null && next.token <= Math.max(queuedByNow, p.queued)) {
+            deliveryQueue.poll();
+            deliver(next);
+            deliveredSequence = next.token;
+        }
     }
 
     /**
@@ -13015,8 +13585,7 @@ public class InMemoryDriver implements MorphiumDriver, MongoConnection {
     private ChangeStreamEventInfo buildExpandedEvent(String db, String collection, String op,
             Map<String, Object> operationDescription) {
         Map<String, Object> event = new LinkedHashMap<>();
-        long token = changeStreamSequence.incrementAndGet();
-        event.put("_id", createResumeToken(token));
+        event.put("_id", createResumeToken(0)); // placeholder, see assignSequence
         event.put("operationType", op);
         Map<String, String> ns = new HashMap<>();
         ns.put("db", db);
@@ -13024,14 +13593,20 @@ public class InMemoryDriver implements MorphiumDriver, MongoConnection {
         event.put("ns", ns);
         long clusterTime = System.currentTimeMillis();
         event.put("clusterTime", clusterTime);
-        event.put("txnNumber", txn.incrementAndGet());
-        event.put("lsid", Doc.of("id", new MorphiumId()));
+        putSessionFields(event);
         Map<String, Object> description = deepCopyAndNormalizeDocument(operationDescription);
         event.put("operationDescription", description);
         if ("rename".equals(op)) {
             event.put("to", description.get("to")); // mongod reports the target here as well
         }
-        return new ChangeStreamEventInfo(token, db, collection, Collections.unmodifiableMap(event), clusterTime);
+        return new ChangeStreamEventInfo(db, collection, event, clusterTime);
+    }
+
+    /** the events of one commit share lsid and txnNumber, as on mongod */
+    private void putSessionFields(Map<String, Object> event) {
+        CommitScope commit = committing.get();
+        event.put("txnNumber", commit == null ? txn.incrementAndGet() : commit.txnNumber);
+        event.put("lsid", Doc.of("id", commit == null ? new MorphiumId() : commit.transactionId));
     }
 
     @SuppressWarnings("unchecked")
@@ -13077,8 +13652,7 @@ public class InMemoryDriver implements MorphiumDriver, MongoConnection {
         }
 
         Map<String, Object> event = new LinkedHashMap<>();
-        long token = changeStreamSequence.incrementAndGet();
-        event.put("_id", createResumeToken(token));
+        event.put("_id", createResumeToken(0)); // placeholder, see assignSequence
         event.put("operationType", op);
         Map<String, String> ns = new HashMap<>();
         ns.put("db", db);
@@ -13088,8 +13662,7 @@ public class InMemoryDriver implements MorphiumDriver, MongoConnection {
         event.put("ns", ns);
         long clusterTime = System.currentTimeMillis();
         event.put("clusterTime", clusterTime);
-        event.put("txnNumber", txn.incrementAndGet());
-        event.put("lsid", Doc.of("id", new MorphiumId()));
+        putSessionFields(event);
 
         if (newDocument != null && !"delete".equals(op)) {
             // fullDocument is the after-image; MongoDB only carries it on insert/replace/update and
@@ -13126,24 +13699,11 @@ public class InMemoryDriver implements MorphiumDriver, MongoConnection {
             event.put("updateDescription", description);
         }
 
-        return new ChangeStreamEventInfo(token, db, collection, Collections.unmodifiableMap(event), clusterTime);
+        return new ChangeStreamEventInfo(db, collection, event, clusterTime);
     }
 
+    /** client mode: hands the event to the dispatcher thread */
     private void dispatchEvent(ChangeStreamEventInfo eventInfo) {
-        // Dispatch events only to this instance's subscribers
-        // log.debug("dispatchEvent: db={}, coll={}, subscribers for db: {}, subscribers
-        // for {}.{}: {}",
-        // eventInfo.db, eventInfo.collection,
-        // changeStreamSubscribers.get(eventInfo.db) != null ?
-        // changeStreamSubscribers.get(eventInfo.db).size()
-        // : 0,
-        // eventInfo.db, eventInfo.collection,
-        // changeStreamSubscribers.get(eventInfo.db + "." + eventInfo.collection) !=
-        // null
-        // ? changeStreamSubscribers.get(eventInfo.db + "." +
-        // eventInfo.collection).size()
-        // : 0);
-
         // Check if executor is shutdown before submitting tasks
         if (eventDispatcher.isShutdown()) {
             log.warn("InMemoryDriver eventDispatcher is shut down, DROPPING change stream event for {}.{} op={}",
@@ -13151,55 +13711,45 @@ public class InMemoryDriver implements MorphiumDriver, MongoConnection {
             return;
         }
 
-        // The actual delivery logic — extracted so it can run inline or async
-        Runnable deliveryTask = () -> {
-            log.trace("Dispatching event: db={}, coll={}, op={}", eventInfo.db, eventInfo.collection, eventInfo.event.get("operationType"));
+        // Synchronous delivery causes deadlocks in messaging: the callback processes messages which trigger further writes,
+        // blocking the original writer thread indefinitely. The single dispatcher thread with its unbounded queue keeps the
+        // writer free AND preserves submission order - mongod guarantees per-cursor ordering, and a pool would reorder under
+        // load (see the eventDispatcher field's javadoc / ChangeStreamEventOrderingTest).
+        try {
+            eventDispatcher.execute(() -> deliver(eventInfo));
+        } catch (java.util.concurrent.RejectedExecutionException e) {
+            log.warn("InMemoryDriver executor REJECTED event dispatch for {}.{} op={} - events will be lost!",
+                     eventInfo.db, eventInfo.collection, eventInfo.event.get("operationType"));
+        }
+    }
 
-            // Deliver to database-level subscribers
-            var dbSubs = changeStreamSubscribers.get(eventInfo.db);
-            deliverToSubscribers(dbSubs, eventInfo);
+    private void deliver(ChangeStreamEventInfo eventInfo) {
+        log.trace("Dispatching event: db={}, coll={}, op={}", eventInfo.db, eventInfo.collection, eventInfo.event.get("operationType"));
 
-            // Deliver to database-level watches registered via PoppyDB (with collection="1")
-            // When aggregate with $changeStream comes through wire protocol, collection is set to "1" for db-level watches
-            var dbAllSubs = changeStreamSubscribers.get(eventInfo.db + ".1");
-            deliverToSubscribers(dbAllSubs, eventInfo);
+        // Deliver to database-level subscribers
+        var dbSubs = changeStreamSubscribers.get(eventInfo.db);
+        deliverToSubscribers(dbSubs, eventInfo);
 
-            // Deliver to collection-level subscribers
-            if (eventInfo.collection != null) {
-                var collSubs = changeStreamSubscribers.get(eventInfo.db + "." + eventInfo.collection);
-                deliverToSubscribers(collSubs, eventInfo);
-            }
+        // Deliver to database-level watches registered via PoppyDB (with collection="1")
+        // When aggregate with $changeStream comes through wire protocol, collection is set to "1" for db-level watches
+        var dbAllSubs = changeStreamSubscribers.get(eventInfo.db + ".1");
+        deliverToSubscribers(dbAllSubs, eventInfo);
 
-            // Deliver to cluster-wide subscribers
-            // These can be registered as "admin" (db only) or "admin.1" (when collection is "1" for all-db watch)
-            if (!"admin".equals(eventInfo.db)) {
-                var adminSubs = changeStreamSubscribers.get("admin");
-                deliverToSubscribers(adminSubs, eventInfo);
+        // Deliver to collection-level subscribers
+        if (eventInfo.collection != null) {
+            var collSubs = changeStreamSubscribers.get(eventInfo.db + "." + eventInfo.collection);
+            deliverToSubscribers(collSubs, eventInfo);
+        }
 
-                // Also check for "admin.1" which is used when watching all databases
-                var adminAllSubs = changeStreamSubscribers.get("admin.1");
-                deliverToSubscribers(adminAllSubs, eventInfo);
-            }
-        };
+        // Deliver to cluster-wide subscribers
+        // These can be registered as "admin" (db only) or "admin.1" (when collection is "1" for all-db watch)
+        if (!"admin".equals(eventInfo.db)) {
+            var adminSubs = changeStreamSubscribers.get("admin");
+            deliverToSubscribers(adminSubs, eventInfo);
 
-        if (serverMode) {
-            // In server mode (PoppyDB), deliver synchronously to maintain event ordering
-            // for replication and to provide backpressure.
-            deliveryTask.run();
-        } else {
-            // In client mode, dispatch async on the single-threaded eventDispatcher.
-            // Synchronous delivery causes deadlocks in messaging: the callback processes
-            // messages which trigger further writes, blocking the original writer thread
-            // indefinitely. The single dispatcher thread with its unbounded queue keeps
-            // the writer free AND preserves submission order — mongod guarantees
-            // per-cursor ordering, and a pool would reorder under load (see the
-            // eventDispatcher field's javadoc / ChangeStreamEventOrderingTest).
-            try {
-                eventDispatcher.execute(deliveryTask);
-            } catch (java.util.concurrent.RejectedExecutionException e) {
-                log.warn("InMemoryDriver executor REJECTED event dispatch for {}.{} op={} — events will be lost!",
-                         eventInfo.db, eventInfo.collection, eventInfo.event.get("operationType"));
-            }
+            // Also check for "admin.1" which is used when watching all databases
+            var adminAllSubs = changeStreamSubscribers.get("admin.1");
+            deliverToSubscribers(adminAllSubs, eventInfo);
         }
     }
 
@@ -13217,7 +13767,16 @@ public class InMemoryDriver implements MorphiumDriver, MongoConnection {
                 continue;
             }
 
-            subscription.deliver(eventInfo);
+            try {
+                subscription.deliver(eventInfo);
+            } catch (RuntimeException | Error e) {
+                log.error("Error delivering a change stream event", e);
+                subscription.deliveryFailed(eventInfo, e);
+
+                if (e instanceof Error error) {
+                    throw error;
+                }
+            }
 
             if (!subscription.isActive()) {
                 unregisterSubscription(subscription);
@@ -13225,7 +13784,7 @@ public class InMemoryDriver implements MorphiumDriver, MongoConnection {
         }
     }
 
-    private void registerSubscription(ChangeStreamSubscription subscription) {
+    private void registerSubscription(ChangeStreamSubscription subscription, Long resumeAfter) {
         // Namespace key: "db" for db-only watch, "db.collection" for collection watch
         // Must match keys used in dispatchEvent for proper event delivery
         String namespaceKey = (subscription.collection == null || subscription.collection.isBlank())
@@ -13242,7 +13801,15 @@ public class InMemoryDriver implements MorphiumDriver, MongoConnection {
         }
 
         log.debug("registerSubscription: namespaceKey={}", namespaceKey);
-        changeStreamSubscribers.computeIfAbsent(namespaceKey, k -> new CopyOnWriteArrayList<>()).add(subscription);
+        sequenceLock.lock();
+
+        try {
+            subscription.resumedAfter = resumeAfter == null ? 0 : resumeAfter;
+            subscription.liveFloor = resumeAfter == null ? changeStreamSequence.get() : resumeAfter;
+            changeStreamSubscribers.computeIfAbsent(namespaceKey, k -> new CopyOnWriteArrayList<>()).add(subscription);
+        } finally {
+            sequenceLock.unlock();
+        }
     }
 
     private void unregisterSubscription(ChangeStreamSubscription subscription) {
@@ -13396,6 +13963,9 @@ public class InMemoryDriver implements MorphiumDriver, MongoConnection {
             // events) were purged from the buffer, so the window is not losslessly replayable —
             // force a re-sync so the consumer actually learns about the drop.
             return false;
+        }
+        if (lastLostSequence.get() > resumeToken) {
+            return false; // an event after this token could not be built
         }
         if (resumeToken == newest) {
             return true;  // fully caught up, nothing to replay
@@ -13590,9 +14160,8 @@ public class InMemoryDriver implements MorphiumDriver, MongoConnection {
         // Track every window token observed in the buffer - matching or not, delivered or
         // skipped. The completeness check below is over the raw token sequence, because a
         // missing token's event is gone and its namespace unknowable (#320). NOT a running
-        // prev+1 check: tokens are assigned outside the collection locks, so two racing
-        // writers can append in inverted order (see notifyWatchers) - a set plus a post-loop
-        // sweep tolerates those legitimate inversions, an in-order check would not.
+        // prev+1 check: a drop leaves a gap in the sequence, a set plus a post-loop sweep
+        // tolerates that, an in-order check would not.
         Set<Long> seenWindowTokens = new HashSet<>();
         long maxSeen = effectiveMinToken;
 
@@ -13605,6 +14174,11 @@ public class InMemoryDriver implements MorphiumDriver, MongoConnection {
                 subscription.failHistoryLost("resume token " + startingToken
                         + " is beyond this driver's newest token " + newestAtStart
                         + " (foreign or reset sequence space)");
+                return;
+            }
+
+            if (lastLostSequence.get() > startingToken) {
+                subscription.failHistoryLost("an event after resume token " + startingToken + " could not be built");
                 return;
             }
 
@@ -13630,6 +14204,7 @@ public class InMemoryDriver implements MorphiumDriver, MongoConnection {
                 }
             }
         } finally {
+            subscription.liveFloor = Math.max(startingToken, maxSeen);
             // #319: release the ordering barrier on EVERY exit path - the staged live events
             // are flushed in token order (or discarded if the stream already died). Live
             // dispatch delivers directly again from here on.
@@ -14039,10 +14614,11 @@ public class InMemoryDriver implements MorphiumDriver, MongoConnection {
     }
 
     private static final class ChangeStreamEventInfo {
-        private final long token;
+        private volatile long token;
         private final String db;
         private final String collection;
         private final Map<String, Object> event;
+        private final Map<String, Object> rawEvent;
         private final long createdAt;
         // Estimated BSON-ish size of the full event map (including fullDocument), measured
         // exactly once at construction - the byte-budget bookkeeping adds/subtracts this at
@@ -14056,14 +14632,24 @@ public class InMemoryDriver implements MorphiumDriver, MongoConnection {
         // account through this flag instead, and the counters follow the deque exactly.
         private final AtomicBoolean removalAccounted = new AtomicBoolean(false);
 
-        private ChangeStreamEventInfo(long token, String db, String collection, Map<String, Object> event,
-                                      long createdAt) {
-            this.token = token;
+        // set on the marker of an event that could not be built, see eventLost
+        private Throwable lost;
+        /** see COMMIT_MARKER, null outside a commit; set under sequenceLock before anybody else can see the event */
+        private Map<String, Object> commitMarker;
+
+        private ChangeStreamEventInfo(String db, String collection, Map<String, Object> event, long createdAt) {
             this.db = db;
             this.collection = collection;
-            this.event = event;
+            this.rawEvent = event;
+            this.event = Collections.unmodifiableMap(event);
             this.createdAt = createdAt;
             this.estimatedBytes = estimateBsonSize(event);
+        }
+
+        /** once, under sequenceLock and before anybody else can see the event */
+        private void assignSequence(long sequence) {
+            token = sequence;
+            rawEvent.put("_id", createResumeToken(sequence));
         }
     }
 
@@ -14176,6 +14762,10 @@ public class InMemoryDriver implements MorphiumDriver, MongoConnection {
         // itself; null for fresh (non-resumed) watches - zero overhead on the hot path.
         private final ArrayDeque<ChangeStreamEventInfo> replayStaging;
         private volatile boolean stagingLive = false;
+        // the last sequence a live event must not have: the one at registration or the resume token (an event before it may still be
+        // on its way), after a replay the last one the replay has seen
+        private volatile long liveFloor;
+        private volatile long resumedAfter;
         // Capacity HAS to stay <= DELIVERED_TOKEN_CAPACITY / 2 for the dedup window to remain
         // provably sufficient: a staged event X is also in the history deque (append precedes
         // dispatch), so the replay iterator may deliver it too. Between the replay's delivery
@@ -14185,6 +14775,17 @@ public class InMemoryDriver implements MorphiumDriver, MongoConnection {
         // at most 2 x this capacity deliveries, which must not push X out of the
         // first-delivery window, or the flush would re-deliver it as a duplicate.
         private static final int REPLAY_STAGING_CAPACITY = DELIVERED_TOKEN_CAPACITY / 2;
+
+        /** this stream is told which events belong to one commit, see COMMIT_MARKER */
+        private volatile boolean commitMarkers;
+
+        private Map<String, Object> withCommitMarker(ChangeStreamEventInfo info, Map<String, Object> event) {
+            if (commitMarkers && info.commitMarker != null) {
+                event.put(COMMIT_MARKER, info.commitMarker);
+            }
+
+            return event;
+        }
 
         @SuppressWarnings("unchecked")
         private ChangeStreamSubscription(String db, String collection, DriverTailableIterationCallback callback,
@@ -14285,7 +14886,9 @@ public class InMemoryDriver implements MorphiumDriver, MongoConnection {
                 batch.sort(Comparator.comparingLong(i -> i.token));
 
                 for (ChangeStreamEventInfo info : batch) {
-                    deliverDirect(info);
+                    if (info.token > resumedAfter) {
+                        deliverDirect(info);
+                    }
 
                     if (!active) {
                         break;
@@ -14420,12 +15023,29 @@ public class InMemoryDriver implements MorphiumDriver, MongoConnection {
                 return;
             }
 
-            deliverDirect(info);
+            if (info.token > liveFloor) {
+                deliverDirect(info);
+            }
+        }
+
+        /**
+         * Server mode: a subscriber that did not take an event must not be given the next one - a secondary would move its
+         * position past what it has applied. The stream ends instead.
+         */
+        private void deliveryFailed(ChangeStreamEventInfo info, Throwable cause) {
+            if (serverMode && active) {
+                failHistoryLost("the event at resume token " + info.token + " could not be delivered: " + cause);
+            }
         }
 
         /** Actual delivery - called live (past the barrier), from the replay, and by the flush. */
         private void deliverDirect(ChangeStreamEventInfo info) {
             if (!active) {
+                return;
+            }
+
+            if (info.lost != null) {
+                failHistoryLost("the event at resume token " + info.token + " could not be built: " + info.lost);
                 return;
             }
 
@@ -14447,11 +15067,11 @@ public class InMemoryDriver implements MorphiumDriver, MongoConnection {
                     // The event is already an immutable snapshot from buildChangeStreamEvent().
                     // No pipeline processing needed on this fast-path, so a shallow copy suffices
                     // (callback only reads, and wire serialization creates its own copy).
-                    callback.incomingData(new HashMap<>(info.event), System.currentTimeMillis() - info.createdAt);
-                    // Signal monitor to wake up watchInternal() thread immediately
-                    monitor.signalAll();
+                    // the watch thread is not woken per event: it only waits for the end, which deactivate() signals
+                    callback.incomingData(withCommitMarker(info, new HashMap<>(info.event)), System.currentTimeMillis() - info.createdAt);
                 } catch (Exception e) {
                     log.error("Error calling change-stream callback", e);
+                    deliveryFailed(info, e);
                 }
                 if (!callback.isContinued()) {
                     deactivate();
@@ -14491,11 +15111,10 @@ public class InMemoryDriver implements MorphiumDriver, MongoConnection {
             }
 
             try {
-                callback.incomingData(processed, System.currentTimeMillis() - info.createdAt);
-                // Signal monitor to wake up watchInternal() thread immediately
-                monitor.signalAll();
+                callback.incomingData(withCommitMarker(info, processed), System.currentTimeMillis() - info.createdAt);
             } catch (Exception e) {
                 log.error("Error calling change-stream callback", e);
+                deliveryFailed(info, e);
             }
 
             if (!callback.isContinued()) {
@@ -14670,7 +15289,6 @@ public class InMemoryDriver implements MorphiumDriver, MongoConnection {
         List<PendingNotification> pendingNotifications = new ArrayList<>();
         Map<String, Object> result;
         try (JsCommandScope __jsScope = JsCommandScope.open(0, serverSideJavascriptEnabled, javascriptTimeoutMs, serverSideJavascriptMaxEmitBytes)) {
-            markCollectionTouched(db, collection);
             List<Map<String, Object>> toDel = new ArrayList<>(
                             find(db, collection, query, null, UtilsMap.of("_id", 1), collation, 0, multiple ? 0 : 1, true));
 
@@ -14723,16 +15341,16 @@ public class InMemoryDriver implements MorphiumDriver, MongoConnection {
             // released (see below) to avoid blocking concurrent readers/writers for the duration
             // of synchronous change-stream dispatch.
             for (Map<String, Object> doc : deletedDocs) {
-                pendingNotifications.add(new PendingNotification(db, collection, "delete", doc, null, null, doc));
+                queueChange(pendingNotifications, new PendingNotification(db, collection, "delete", doc, null, null, doc));
             }
 
             result = Doc.of("n", deleted, "ok", 1.0);
         } finally {
-            lock.writeLock().unlock();
-        }
-        // Notify watchers AFTER releasing the write lock to prevent deadlocks
-        for (PendingNotification notification : pendingNotifications) {
-            notifyWatchers(notification);
+            try {
+                publish(pendingNotifications);
+            } finally {
+                lock.writeLock().unlock();
+            }
         }
         return result;
     }
@@ -14875,9 +15493,9 @@ public class InMemoryDriver implements MorphiumDriver, MongoConnection {
     public void drop(String db, String collection, WriteConcern wc) {
         // Acquire write lock for this collection to block all reads and other writes
         java.util.concurrent.locks.ReadWriteLock lock = getCollectionLock(db, collection);
+        requireNoTransaction("drop");
         lock.writeLock().lock();
         try {
-            markCollectionTouched(db, collection);
             // existingDB, not getDB: dropping a missing collection must not create its database
             Map<String, List<Map<String, Object>>> dbMap = existingDB(db);
             if (dbMap != null) {
@@ -14892,6 +15510,33 @@ public class InMemoryDriver implements MorphiumDriver, MongoConnection {
             collectionsWithTtlIndex.remove(db + "." + collection);
             invalidateTtlQueue(db, collection);
             cappedDrop(db, collection);
+
+            // still under the lock: a write after the drop must get a later sequence than the drop (#607)
+            // Purge history for this collection BEFORE advancing the sequence counter.
+            // This removes all old events first, preventing any stale entries from
+            // surviving the sequence boundary if removeIf misses concurrent additions.
+            changeStreamHistory.removeIf(e -> {
+                if (db.equals(e.db) && collection.equals(e.collection)) {
+                    accountHistoryRemoval(e);
+                    return true;
+                }
+                return false;
+            });
+            // Advance the sequence counter and record it as the drop boundary.
+            // Any events with tokens <= this value are from before the drop.
+            long dropBoundary = changeStreamSequence.addAndGet(100);
+            lastDropSequence.put(db + "." + collection, dropBoundary);
+            lastGlobalDropSequence.accumulateAndGet(dropBoundary, Math::max);
+            notifyWatchers(db, collection, "drop", null);
+            // Second purge: removes the drop notification event itself and any
+            // events added by async dispatchers between the first purge and now.
+            changeStreamHistory.removeIf(e -> {
+                if (db.equals(e.db) && collection.equals(e.collection)) {
+                    accountHistoryRemoval(e);
+                    return true;
+                }
+                return false;
+            });
         } finally {
             // The collection is gone: drop its persistent index store outright rather than
             // leaving a dead entry around forever. The next getIndexStore() call for this
@@ -14899,35 +15544,9 @@ public class InMemoryDriver implements MorphiumDriver, MongoConnection {
             invalidateIndexStore(db, collection);
             lock.writeLock().unlock();
         }
-        // Purge history for this collection BEFORE advancing the sequence counter.
-        // This removes all old events first, preventing any stale entries from
-        // surviving the sequence boundary if removeIf misses concurrent additions.
-        changeStreamHistory.removeIf(e -> {
-            if (db.equals(e.db) && collection.equals(e.collection)) {
-                accountHistoryRemoval(e);
-                return true;
-            }
-            return false;
-        });
-        // Advance the sequence counter and record it as the drop boundary.
-        // Any events with tokens <= this value are from before the drop.
-        long dropBoundary = changeStreamSequence.addAndGet(100);
-        lastDropSequence.put(db + "." + collection, dropBoundary);
-        lastGlobalDropSequence.accumulateAndGet(dropBoundary, Math::max);
-        // Notify watchers AFTER releasing the write lock to prevent deadlocks
-        notifyWatchers(db, collection, "drop", null);
-        // Second purge: removes the drop notification event itself and any
-        // events added by async dispatchers between the first purge and now.
-        changeStreamHistory.removeIf(e -> {
-            if (db.equals(e.db) && collection.equals(e.collection)) {
-                accountHistoryRemoval(e);
-                return true;
-            }
-            return false;
-        });
     }
 
-    public synchronized void drop(String db, WriteConcern wc) {
+    public void drop(String db, WriteConcern wc) {
         // This is a second, independently-reachable public entry point for whole-DB drop -
         // callable directly (not only via DropDatabaseMongoCommand's runCommand dispatch), e.g.
         // CanResumeChangeStreamDropTest calls drv.drop(db, null) directly, and InMemAggregator
@@ -14935,8 +15554,20 @@ public class InMemoryDriver implements MorphiumDriver, MongoConnection {
         // a transaction's snapshot, exactly like the wire-command path guarded above - so it
         // needs the identical guard, checked first, before any mutation.
         if (isTransactionInProgress()) {
-            throw new MorphiumDriverException("dropDatabase not supported inside a transaction");
+            throw notInTransaction("dropDatabase");
         }
+
+        java.util.concurrent.locks.Lock lock = new DeliveringLock(dropDatabaseLock.writeLock());
+        lock.lock();
+
+        try {
+            dropDatabaseUnderLocks(db);
+        } finally {
+            lock.unlock();
+        }
+    }
+
+    private void dropDatabaseUnderLocks(String db) {
         database.remove(db);
 
         if (indicesByDbCollection.containsKey(db)) {
@@ -15191,14 +15822,25 @@ public class InMemoryDriver implements MorphiumDriver, MongoConnection {
 
     public Map<String, Object> findAndOneAndDelete(String db, String col, Map<String, Object> query,
             Map<String, Object> sort, Map<String, Object> collation) throws MorphiumDriverException {
-        // MOR-196: the query is matched under the collation; the delete is pinned to the _id of the document found and
-        // matched binary, under the collation that _id could match another document as well
-        List<Map<String, Object>> r = find(db, col, query, sort, null, collation, 0, 1);
-        if (r.size() == 0) {
-            return null;
+        // find and delete under one write lock: every document is handed to one caller only (#608)
+        java.util.concurrent.locks.ReadWriteLock lock = getCollectionLock(db, col);
+        lock.writeLock().lock();
+
+        try (JsCommandScope __jsScope = JsCommandScope.open(0, serverSideJavascriptEnabled, javascriptTimeoutMs, serverSideJavascriptMaxEmitBytes)) {
+            // MOR-196: the query is matched under the collation; the delete is pinned to the _id of the document found and
+            // matched binary, under the collation that _id could match another document as well
+            List<Map<String, Object>> r = find(db, col, query, sort, null, collation, 0, 1, true);
+
+            if (r.isEmpty()) {
+                return null;
+            }
+
+            Map<String, Object> found = deepClone(r.get(0));
+            delete (db, col, Doc.of("_id", found.get("_id")), null, false, null, null);
+            return found;
+        } finally {
+            lock.writeLock().unlock();
         }
-        delete (db, col, Doc.of("_id", r.get(0).get("_id")), null, false, null, null);
-        return r.get(0);
     }
 
     public Map<String, Object> findAndOneAndUpdate(String db, String col, Map<String, Object> query,
@@ -15298,7 +15940,6 @@ public class InMemoryDriver implements MorphiumDriver, MongoConnection {
         Object insertedId = null;
         boolean updatedExisting = false;
         try (JsCommandScope __jsScope = JsCommandScope.open(0, serverSideJavascriptEnabled, javascriptTimeoutMs, serverSideJavascriptMaxEmitBytes)) {
-            markCollectionTouched(db, col);
             // Use internal flag to skip lock acquisition in find() and update()
             List<Map<String, Object>> ret = find(db, col, query, sort, null, collation, 0, 1, true);
             if (ret.isEmpty() && !upsert) {
@@ -15358,11 +15999,11 @@ public class InMemoryDriver implements MorphiumDriver, MongoConnection {
                 result = before;
             }
         } finally {
-            lock.writeLock().unlock();
-        }
-        // Notify watchers AFTER releasing the write lock
-        for (PendingNotification notification : pendingNotifications) {
-            notifyWatchers(notification);
+            try {
+                publish(pendingNotifications);
+            } finally {
+                lock.writeLock().unlock();
+            }
         }
         return new FindAndModifyUpdateResult(result, updatedExisting, insertedId);
     }
@@ -15390,7 +16031,6 @@ public class InMemoryDriver implements MorphiumDriver, MongoConnection {
         List<PendingNotification> pendingNotifications = new ArrayList<>();
         Map<String, Object> result;
         try (JsCommandScope __jsScope = JsCommandScope.open(0, serverSideJavascriptEnabled, javascriptTimeoutMs, serverSideJavascriptMaxEmitBytes)) {
-            markCollectionTouched(db, col);
             List<Map<String, Object>> ret = find(db, col, query, sort, null, collation, 0, 1, true);
             if (ret.isEmpty()) {
                 return null;
@@ -15403,11 +16043,11 @@ public class InMemoryDriver implements MorphiumDriver, MongoConnection {
             storeInternal(db, col, Collections.singletonList(replacement), null, pendingNotifications);
             result = replacement;
         } finally {
-            lock.writeLock().unlock();
-        }
-        // Notify watchers AFTER releasing the write lock
-        for (PendingNotification notification : pendingNotifications) {
-            notifyWatchers(notification);
+            try {
+                publish(pendingNotifications);
+            } finally {
+                lock.writeLock().unlock();
+            }
         }
         return result;
     }
@@ -15723,6 +16363,12 @@ public class InMemoryDriver implements MorphiumDriver, MongoConnection {
             QueryHelper.rejectWhereInContext(options.get("partialFilterExpression"));
         }
         checkIndexPaths(indexDef, options);
+
+        if (isTransactionInProgress()) {
+            createIndexInTransaction(db, collection, indexDef, options);
+            return;
+        }
+
         Map<String, Object> index = new HashMap<>(indexDef);
         index.put("$options", options);
 
@@ -15742,6 +16388,27 @@ public class InMemoryDriver implements MorphiumDriver, MongoConnection {
             ((Map) index.get("$options")).put("name", name.toString());
         }
 
+        // registration and event under the lock, so that creating and dropping an index reach a secondary in their order (#607). Not for _id:
+        // getCollection() creates it for a new collection, with whatever lock its caller holds, and it has no event
+        java.util.concurrent.locks.Lock ddlLock = indexDef.size() == 1 && indexDef.containsKey("_id") ? null
+                : getCollectionLock(db, collection).writeLock();
+
+        if (ddlLock != null) {
+            ddlLock.lock();
+        }
+
+        try {
+            registerIndex(db, collection, indexDef, options, index);
+        } finally {
+            if (ddlLock != null) {
+                ddlLock.unlock();
+            }
+        }
+    }
+
+    @SuppressWarnings("unchecked")
+    private void registerIndex(String db, String collection, Map<String, Object> indexDef, Map<String, Object> options,
+                               Map<String, Object> index) throws MorphiumDriverException {
         List<Map<String, Object>> indexes = getIndexes(db, collection);
         // looking for keys...
         boolean found = true;
@@ -15832,8 +16499,7 @@ public class InMemoryDriver implements MorphiumDriver, MongoConnection {
         }
 
         // A NEW index is a replicated event (#386) - like mongod's oplog entry for an index
-        // build. Re-creating an existing index is a no-op there too and emits nothing. After
-        // every lock is released, the convention of every other notifyWatchers call. The spec is
+        // build. Re-creating an existing index is a no-op there too and emits nothing. The spec is
         // the wire shape a createIndexes command carries: key plus every option (name, unique,
         // expireAfterSeconds, partialFilterExpression, ...), so a secondary applying the event
         // builds the identical index.
@@ -15847,6 +16513,34 @@ public class InMemoryDriver implements MorphiumDriver, MongoConnection {
             }
             notifyIndexDdl(db, collection, "createIndexes", List.of(spec));
         }
+    }
+
+    /**
+     * As mongod: an index that exists is a no-op, a new one is only possible on a collection without documents. It is built at the commit, the transaction
+     * itself does not see it yet.
+     */
+    private void createIndexInTransaction(String db, String collection, Map<String, Object> indexDef, Map<String, Object> options)
+    throws MorphiumDriverException {
+        for (Map<String, Object> existing : indexesForRead(db, collection)) {
+            Map<String, Object> keys = new LinkedHashMap<>(existing);
+            keys.remove("$options");
+
+            if (keys.equals(indexDef)) {
+                return;
+            }
+        }
+
+        List<Map<String, Object>> docs = existingCollection(db, collection);
+
+        if (docs != null && !docs.isEmpty()) {
+            throw notInTransaction("createIndexes on an existing collection with documents");
+        }
+
+        InMemTransactionContext ctx = currentTransaction.get();
+        getDB(db).putIfAbsent(collection, new ArrayList<>());
+        ctx.createdCollections().add(new InMemTransactionContext.Namespace(db, collection));
+        ctx.pendingIndexes().add(new InMemTransactionContext.PendingIndex(db, collection, new LinkedHashMap<>(indexDef),
+                                 options == null ? new HashMap<>() : new HashMap<>(options)));
     }
 
     public List<Map<String, Object>> mapReduce(String db, String collection, String mapping, String reducing)
@@ -15891,78 +16585,437 @@ public class InMemoryDriver implements MorphiumDriver, MongoConnection {
         }
     }
 
-    @SuppressWarnings("unchecked")
+    /**
+     * Applies what the transaction changed, document by document, and announces it: completely or not at all. Writes of others to other documents
+     * survive. If somebody else wrote a document that the transaction wrote, or took a unique key it needs, nothing is applied and this fails with 112
+     * (WriteConflict) and the label TransientTransactionError. The transaction of this thread is over afterwards, however this ends.
+     */
+    @Override
     public void commitTransaction() {
-        if (currentTransaction.get() == null) {
+        commitTransaction(null);
+    }
+
+    /**
+     * {@link #commitTransaction()} for a server.
+     *
+     * @param precondition runs under the commit lock before anything is checked or applied, or null; if it throws, nothing is applied (PoppyDB: "still
+     *                     primary")
+     */
+    public CommitResult commitTransaction(Runnable precondition) {
+        InMemTransactionContext ctx = currentTransaction.get();
+
+        if (ctx == null) {
             throw new IllegalArgumentException("No transaction in progress");
         }
 
-        InMemTransactionContext ctx = currentTransaction.get();
-        // Merge back ONLY the collections the transaction actually wrote to. Collections the
-        // transaction never touched are left as-is in the live database, so concurrent
-        // non-transactional writes to them (possibly on other threads while the transaction was
-        // open) are preserved instead of being clobbered by the start-of-transaction snapshot.
-        //
-        // Merge granularity is per-collection last-writer-wins: for a touched collection the
-        // transaction's whole version replaces the live one, so a concurrent write to the SAME
-        // collection during the transaction is overwritten by the commit. Full row-level conflict
-        // detection is out of scope here.
-        @SuppressWarnings("unchecked")
-        Map<String, Map<String, List<Map<String, Object>>>> snapshot =
-            (Map<String, Map<String, List<Map<String, Object>>>>) ctx.getDatabase();
+        // from here on every helper works on the live data
+        currentTransaction.remove();
+        CommitScope scope = new CommitScope(ctx.id(), commitNumber.incrementAndGet());
 
-        // Clear the current transaction first so getCollectionLock/index helpers below operate on
-        // the live database rather than routing back into the (about-to-be-discarded) snapshot.
-        currentTransaction.set(null);
+        try {
+            commitLock.writeLock().lock();
 
-        for (String key : ctx.getTouchedCollections()) {
-            int sep = key.indexOf('/');
-            String dbName = key.substring(0, sep);
-            String collName = key.substring(sep + 1);
-            java.util.concurrent.locks.ReadWriteLock lock = getCollectionLock(dbName, collName);
-            lock.writeLock().lock();
             try {
-                Map<String, List<Map<String, Object>>> snapDb = snapshot.get(dbName);
-                if (snapDb == null || !snapDb.containsKey(collName)) {
-                    // Collection was dropped within the transaction: remove it from the live state
-                    // and purge its index structures (mirrors drop()).
-                    if (database.containsKey(dbName)) {
-                        database.get(dbName).remove(collName);
+                if (precondition != null) {
+                    precondition.run();
+                }
+
+                applyUnderCollectionLocks(ctx, scope);
+            } finally {
+                commitLock.writeLock().unlock();
+            }
+        } finally {
+            invalidateTransactionIndexStores(ctx);
+        }
+
+        long last = scope.events.isEmpty() ? 0 : scope.events.get(scope.events.size() - 1).token;
+        return new CommitResult(last, scope.events.size(), ctx.id());
+    }
+
+    /** the state of one document before and after a transaction, null where it does not exist */
+    private static final class DocumentChange {
+        final Map<String, Object> base;
+        Map<String, Object> result;
+        /** the stored document, looked up under the lock */
+        Map<String, Object> live;
+
+        DocumentChange(Map<String, Object> base) {
+            this.base = base;
+        }
+    }
+
+    private MorphiumDriverException writeConflict(String detail) {
+        MorphiumDriverException ex = new MorphiumDriverException("WriteConflict: " + detail + ". Please retry your operation or multi-document transaction.");
+        ex.setMongoCode(112);
+        ex.setMongoReason("WriteConflict");
+        ex.setErrorLabels(List.of("TransientTransactionError"));
+        return ex;
+    }
+
+    private void applyUnderCollectionLocks(InMemTransactionContext ctx, CommitScope scope) throws MorphiumDriverException {
+        // sorted by "db.collection", the order in which renameCollection takes its two locks
+        java.util.SortedMap<String, InMemTransactionContext.Namespace> namespaces = new java.util.TreeMap<>();
+        Map<String, Map<IndexKey, DocumentChange>> changes = new HashMap<>();
+
+        for (InMemTransactionContext.Change change : ctx.log()) {
+            String ns = change.db() + "." + change.collection();
+            namespaces.put(ns, new InMemTransactionContext.Namespace(change.db(), change.collection()));
+            changes.computeIfAbsent(ns, k -> new LinkedHashMap<>())
+            .computeIfAbsent(IndexKey.of(Collections.singletonList(change.id())), k -> new DocumentChange(change.before())).result = change.after();
+        }
+
+        for (InMemTransactionContext.Namespace created : ctx.createdCollections()) {
+            namespaces.put(created.db() + "." + created.collection(), created);
+        }
+
+        List<java.util.concurrent.locks.Lock> locked = new ArrayList<>();
+
+        try {
+            for (InMemTransactionContext.Namespace ns : namespaces.values()) {
+                java.util.concurrent.locks.Lock lock = getCollectionLock(ns.db(), ns.collection()).writeLock();
+                lock.lock();
+                locked.add(lock);
+            }
+
+            // first check everything ...
+            for (var e : namespaces.entrySet()) {
+                checkConflicts(ctx, e.getKey(), e.getValue(), changes.getOrDefault(e.getKey(), Map.of()));
+            }
+
+            // ... then apply it: the indexes first, which can still refuse, then the documents, which cannot
+            updateIndexes(namespaces, changes);
+
+            for (var e : changes.entrySet()) {
+                InMemTransactionContext.Namespace ns = namespaces.get(e.getKey());
+                applyDocuments(ns.db(), ns.collection(), e.getValue());
+            }
+
+            committing.set(scope);
+            boolean published = false;
+
+            try {
+                for (InMemTransactionContext.Namespace created : ctx.createdCollections()) {
+                    getCollection(created.db(), created.collection());
+                }
+
+                for (InMemTransactionContext.PendingIndex index : ctx.pendingIndexes()) {
+                    createIndex(index.db(), index.collection(), index.keys(), index.options());
+                }
+
+                // built (sequence and history) under the locks: a later writer of the same document gets a later sequence
+                for (InMemTransactionContext.Change change : ctx.log()) {
+                    boolean delete = "delete".equals(change.op());
+                    notifyWatchers(change.db(), change.collection(), change.op(), delete ? change.before() : change.after(), change.updatedFields(),
+                                   change.removedFields(), change.before());
+                }
+
+                publishCommit(scope);
+                published = true;
+            } finally {
+                committing.remove();
+
+                if (!published) {
+                    // applied but not announced: no stream may continue past it
+                    InMemTransactionContext.Namespace ns = namespaces.values().iterator().next();
+                    eventLost(ns.db(), ns.collection(), "commit", new IllegalStateException("the events of a commit could not be published"));
+                }
+            }
+        } finally {
+            for (int i = locked.size() - 1; i >= 0; i--) {
+                locked.get(i).unlock();
+            }
+        }
+    }
+
+    /**
+     * Applies a commit of another node, given as its change events (#599): all documents under the write locks of their collections,
+     * taken in the order of {@link #commitTransaction}, without copying the data set, conflict checks or memory watermark. A reader of a
+     * collection sees all of the commit or nothing of it, and it is announced as one commit again. Only the events of documents
+     * (insert, update, replace, delete) count; index DDL has to be applied before.
+     *
+     * @throws MorphiumDriverException a unique index refuses the result (this node differs from the one that committed); nothing is
+     *                                 applied
+     */
+    @SuppressWarnings("unchecked")
+    public void applyReplicatedCommit(List<Map<String, Object>> events) throws MorphiumDriverException {
+        java.util.SortedMap<String, InMemTransactionContext.Namespace> namespaces = new java.util.TreeMap<>();
+        Map<String, Map<IndexKey, DocumentChange>> changes = new HashMap<>();
+        List<Map.Entry<String, IndexKey>> keys = new ArrayList<>(events.size());
+        List<Map<String, Object>> applied = new ArrayList<>(events.size());
+
+        for (Map<String, Object> event : events) {
+            Object op = event.get("operationType");
+            boolean delete = "delete".equals(op);
+
+            if (!delete && !"insert".equals(op) && !"update".equals(op) && !"replace".equals(op)) {
+                continue;
+            }
+
+            Map<String, Object> ns = (Map<String, Object>) event.get("ns");
+            Map<String, Object> documentKey = (Map<String, Object>) event.get("documentKey");
+            Map<String, Object> document = (Map<String, Object>) event.get("fullDocument");
+
+            if (documentKey == null || (!delete && document == null)) {
+                continue;
+            }
+
+            String db = (String) ns.get("db");
+            String collection = (String) ns.get("coll");
+            String name = db + "." + collection;
+            IndexKey key = IndexKey.of(Collections.singletonList(documentKey.get("_id")));
+            namespaces.put(name, new InMemTransactionContext.Namespace(db, collection));
+            changes.computeIfAbsent(name, k -> new LinkedHashMap<>())
+            .computeIfAbsent(key, k -> new DocumentChange(null)).result = delete ? null : document;
+            keys.add(Map.entry(name, key));
+            applied.add(event);
+        }
+
+        if (applied.isEmpty()) {
+            return;
+        }
+
+        Map<?, ?> session = applied.get(0).get("lsid") instanceof Map<?, ?> m ? m : Map.of();
+        CommitScope scope = new CommitScope(session.get("id") instanceof MorphiumId id ? id : new MorphiumId(),
+                                            commitNumber.incrementAndGet());
+        commitLock.writeLock().lock();
+
+        try {
+            List<java.util.concurrent.locks.Lock> locked = new ArrayList<>();
+
+            try {
+                for (InMemTransactionContext.Namespace ns : namespaces.values()) {
+                    java.util.concurrent.locks.Lock lock = getCollectionLock(ns.db(), ns.collection()).writeLock();
+                    lock.lock();
+                    locked.add(lock);
+                }
+
+                // the documents as they are now, for the events
+                Map<String, Map<IndexKey, Map<String, Object>>> before = new HashMap<>();
+
+                for (var e : changes.entrySet()) {
+                    InMemTransactionContext.Namespace ns = namespaces.get(e.getKey());
+                    CollectionIndexStore store = existingCollection(ns.db(), ns.collection()) == null ? null
+                                                 : getIndexStore(ns.db(), ns.collection());
+
+                    for (var c : e.getValue().entrySet()) {
+                        List<Map<String, Object>> found = store == null ? List.of()
+                                                          : store.equalityLookup(CollectionIndexStore.ID_INDEX_NAME, c.getKey());
+                        c.getValue().live = found.isEmpty() ? null : found.get(0);
+                        before.computeIfAbsent(e.getKey(), k -> new HashMap<>()).put(c.getKey(), c.getValue().live);
                     }
-                    if (indicesByDbCollection.containsKey(dbName)) {
-                        indicesByDbCollection.get(dbName).remove(collName);
+                }
+
+                updateIndexes(namespaces, changes);
+
+                for (var e : changes.entrySet()) {
+                    InMemTransactionContext.Namespace ns = namespaces.get(e.getKey());
+                    applyDocuments(ns.db(), ns.collection(), e.getValue());
+                }
+
+                committing.set(scope);
+                boolean published = false;
+
+                try {
+                    for (int i = 0; i < applied.size(); i++) {
+                        announceReplicated(applied.get(i), before.get(keys.get(i).getKey()), keys.get(i).getValue());
                     }
-                    collectionsWithTtlIndex.remove(dbName + "." + collName);
-                    invalidateTtlQueue(dbName, collName);
-                } else {
-                    database.putIfAbsent(dbName, new ConcurrentHashMap<>());
-                    database.get(dbName).put(collName, snapDb.get(collName));
+
+                    publishCommit(scope);
+                    published = true;
+                } finally {
+                    committing.remove();
+
+                    if (!published) {
+                        InMemTransactionContext.Namespace ns = namespaces.values().iterator().next();
+                        eventLost(ns.db(), ns.collection(), "commit", new IllegalStateException("the events of a commit could not be published"));
+                    }
                 }
             } finally {
-                // The transaction replaced (or removed) this collection's whole document list, so
-                // any prior incremental maintenance on its persistent index store no longer applies
-                // - invalidate rather than try to diff the pre- and post-commit states. The next
-                // getIndexStore() call rebuilds it in one addIndex-style bulk pass over the
-                // now-committed documents. Transactions are rare, so this full rebuild (same cost
-                // as the store's very first lazy build) is acceptable here even though every other
-                // write path now maintains its store incrementally. The TTL expiry queue gets the
-                // same treatment for the same reason - its entries were built against pre-commit
-                // documents and cannot be assumed valid against whatever the transaction committed.
-                invalidateIndexStore(dbName, collName);
-                invalidateTtlQueue(dbName, collName);
-                lock.writeLock().unlock();
+                for (int i = locked.size() - 1; i >= 0; i--) {
+                    locked.get(i).unlock();
+                }
+            }
+        } finally {
+            commitLock.writeLock().unlock();
+        }
+    }
+
+    /** one event of a replicated commit; {@code current} follows the documents through the commit */
+    @SuppressWarnings("unchecked")
+    private void announceReplicated(Map<String, Object> event, Map<IndexKey, Map<String, Object>> current, IndexKey key) {
+        Map<String, Object> ns = (Map<String, Object>) event.get("ns");
+        String op = (String) event.get("operationType");
+        Map<String, Object> before = current.get(key);
+        Map<String, Object> after = "delete".equals(op) ? null : (Map<String, Object>) event.get("fullDocument");
+        current.put(key, after);
+
+        if (after == null) {
+            if (before != null) {
+                notifyWatchers((String) ns.get("db"), (String) ns.get("coll"), op, before, null, null, before);
+            }
+
+            return;
+        }
+
+        // applied twice (initial sync, resume): what happened here is what the stream says
+        String local = before == null ? "insert" : "insert".equals(op) ? "replace" : op;
+        Map<String, Object> description = "update".equals(local) && event.get("updateDescription") instanceof Map<?, ?> m
+                ? (Map<String, Object>) m : Map.of();
+        notifyWatchers((String) ns.get("db"), (String) ns.get("coll"), local, after,
+                       (Map<String, Object>) description.get("updatedFields"), (List<String>) description.get("removedFields"), before);
+    }
+
+    /** every written document is still as the transaction found it; changes nothing */
+    private void checkConflicts(InMemTransactionContext ctx, String name, InMemTransactionContext.Namespace ns, Map<IndexKey, DocumentChange> changes)
+    throws MorphiumDriverException {
+        boolean exists = existingCollection(ns.db(), ns.collection()) != null;
+
+        if (!exists && ctx.collectionsAtStart().contains(name)) {
+            throw writeConflict("collection " + name + " was dropped");
+        }
+
+        CollectionIndexStore store = exists ? getIndexStore(ns.db(), ns.collection()) : null;
+
+        for (var e : changes.entrySet()) {
+            DocumentChange change = e.getValue();
+            List<Map<String, Object>> found = store == null ? List.of() : store.equalityLookup(CollectionIndexStore.ID_INDEX_NAME, e.getKey());
+            change.live = found.isEmpty() ? null : found.get(0);
+
+            if (change.base == null ? change.live != null : change.live == null || !QueryHelper.contentEquals(change.live, change.base)) {
+                Object id = (change.base != null ? change.base : change.live).get("_id");
+                throw writeConflict("document " + id + " in " + name + " was written by someone else");
+            }
+
+            if (change.base == null && change.result != null && isCapped(ns.db(), ns.collection())) {
+                throw writeConflict("collection " + name + " is capped now");
             }
         }
 
-        // A read-only indexed query can lazily build a collection's persistent index store from
-        // THIS transaction's cloned snapshot (see getIndexStore) without ever writing to that
-        // collection, so it never appears in touchedCollections. That store must still be
-        // invalidated here - it may reference clone instances that must not outlive the
-        // transaction - even though there is no document list to merge back for it.
-        for (String key : ctx.getIndexStoreAccessedCollections()) {
-            if (ctx.getTouchedCollections().contains(key)) {
-                continue; // already invalidated above
+        for (InMemTransactionContext.PendingIndex index : ctx.pendingIndexes()) {
+            if (!name.equals(index.db() + "." + index.collection())) {
+                continue;
             }
+
+            List<Map<String, Object>> docs = existingCollection(ns.db(), ns.collection());
+
+            if (docs != null && !docs.isEmpty()) {
+                throw writeConflict("collection " + name + " has documents now, the index cannot be created");
+            }
+
+            Map<String, Object> descriptor = new HashMap<>(index.keys());
+            descriptor.put("$options", index.options());
+
+            try {
+                new CollectionIndexStore().addIndex(IndexDefinition.fromIndexMap(descriptor),
+                                                    changes.values().stream().map(c -> c.result).filter(Objects::nonNull).toList());
+            } catch (MorphiumDriverException e) {
+                throw writeConflict(e.getMessage());
+            }
+        }
+    }
+
+    /**
+     * Takes all old states out of the unique indexes before any new one goes in, so a key can move from one document to another. A key somebody else holds
+     * throws; the stores are then dropped and rebuilt from the documents, which have not been touched.
+     */
+    private void updateIndexes(java.util.SortedMap<String, InMemTransactionContext.Namespace> namespaces,
+                               Map<String, Map<IndexKey, DocumentChange>> changes) throws MorphiumDriverException {
+        boolean done = false;
+
+        try {
+            for (var e : changes.entrySet()) {
+                InMemTransactionContext.Namespace ns = namespaces.get(e.getKey());
+
+                // a collection that does not exist yet has no unique index but _id, which the conflict check covered
+                if (existingCollection(ns.db(), ns.collection()) == null) {
+                    continue;
+                }
+
+                CollectionIndexStore store = getIndexStore(ns.db(), ns.collection());
+
+                for (DocumentChange change : e.getValue().values()) {
+                    if (change.live != null) {
+                        store.onRemove(change.live);
+                    }
+                }
+
+                for (DocumentChange change : e.getValue().values()) {
+                    if (change.result != null) {
+                        // the stored document is a copy of its own: the log's one goes into the event
+                        change.result = copyOrdered(change.result);
+                        store.onInsert(change.result);
+                    }
+                }
+            }
+
+            done = true;
+        } catch (MorphiumDriverException e) {
+            throw writeConflict(e.getMessage());
+        } finally {
+            if (!done) {
+                namespaces.values().forEach(ns -> invalidateIndexStore(ns.db(), ns.collection()));
+            }
+        }
+    }
+
+    private void applyDocuments(String db, String collection, Map<IndexKey, DocumentChange> changes) throws MorphiumDriverException {
+        boolean created = existingCollection(db, collection) == null;
+
+        if (created && changes.values().stream().allMatch(c -> c.result == null)) {
+            return;
+        }
+
+        List<Map<String, Object>> docs = getCollection(db, collection);
+        IdentityHashMap<Map<String, Object>, Map<String, Object>> replaced = new IdentityHashMap<>();
+        List<Map<String, Object>> added = new ArrayList<>();
+
+        for (DocumentChange change : changes.values()) {
+            if (change.live != null) {
+                replaced.put(change.live, change.result);
+            } else if (change.result != null) {
+                // for a new collection updateIndexes did nothing: the document is copied here
+                added.add(created ? copyOrdered(change.result) : change.result);
+            }
+        }
+
+        if (!replaced.isEmpty()) {
+            List<Map<String, Object>> next = new ArrayList<>(docs.size() + added.size());
+
+            for (Map<String, Object> doc : docs) {
+                if (!replaced.containsKey(doc)) {
+                    next.add(doc);
+                    continue;
+                }
+
+                Map<String, Object> now = replaced.get(doc);
+                cappedOnRemove(db, collection, doc);
+
+                if (now != null) {
+                    next.add(now);
+                    cappedOnInsert(db, collection, now);
+                }
+            }
+
+            docs.clear();
+            docs.addAll(next);
+        }
+
+        docs.addAll(added);
+
+        if (created) {
+            invalidateIndexStore(db, collection);
+        }
+
+        // the queued expiry times are those of the old states, the next sweep or write rebuilds the queue
+        invalidateTtlQueue(db, collection);
+    }
+
+    /**
+     * A query or write of a transaction may have built the persistent index store of a collection from the transaction's private copies, which must not
+     * outlive it.
+     */
+    private void invalidateTransactionIndexStores(InMemTransactionContext ctx) {
+        for (String key : ctx.getIndexStoreAccessedCollections()) {
             invalidateIndexStoreForKey(key);
         }
     }
@@ -15971,11 +17024,7 @@ public class InMemoryDriver implements MorphiumDriver, MongoConnection {
      * Splits a {@code "db/collection"} key (as recorded in
      * {@link InMemTransactionContext#getIndexStoreAccessedCollections}), takes that collection's
      * write lock, and invalidates its persistent {@link CollectionIndexStore} and TTL expiry
-     * queue. Shared by {@link #commitTransaction}'s and {@link #abortTransaction}'s handling of
-     * index-store-accessed-but-not-written collections. Deliberately NOT used by
-     * {@code commitTransaction}'s {@code touchedCollections} loop above, which runs inside a
-     * lock already held for the document-list merge and needs that additional merge logic
-     * alongside the invalidation - folding it into this helper would change its semantics.
+     * queue. Shared by {@link #commitTransaction} and {@link #abortTransaction}.
      */
     private void invalidateIndexStoreForKey(String key) {
         int sep = key.indexOf('/');
@@ -15992,11 +17041,9 @@ public class InMemoryDriver implements MorphiumDriver, MongoConnection {
     }
 
     /**
-     * Aborts the currently active in-memory transaction, discarding its private document
-     * snapshot. Every collection whose persistent {@link CollectionIndexStore} was actually
-     * built (not merely reused) while this transaction was open - not merely the ones it wrote
-     * to - must have that store invalidated here, mirroring {@link #commitTransaction}'s
-     * equivalent invalidation.
+     * Aborts the currently active in-memory transaction, discarding its private data and its log: nothing is applied and nothing is announced. Every
+     * collection whose persistent {@link CollectionIndexStore} was actually built (not merely reused) while this transaction was open - not merely the ones
+     * it wrote to - must have that store invalidated here, mirroring {@link #commitTransaction}.
      *
      * <p>A store built (lazily, on first {@link #getIndexStore} access) WHILE the transaction was
      * open is built from {@link #getCollection}, which resolves against the transaction's
@@ -16040,17 +17087,18 @@ public class InMemoryDriver implements MorphiumDriver, MongoConnection {
      */
     public void abortTransaction() {
         InMemTransactionContext ctx = currentTransaction.get();
-        currentTransaction.set(null);
-        if (ctx == null) {
-            return;
-        }
-        for (String key : ctx.getIndexStoreAccessedCollections()) {
-            invalidateIndexStoreForKey(key);
+        currentTransaction.remove();
+        if (ctx != null) {
+            invalidateTransactionIndexStores(ctx);
         }
     }
 
     public void setTransactionContext(MorphiumTransactionContext ctx) {
-        currentTransaction.set((InMemTransactionContext) ctx);
+        if (ctx == null) {
+            currentTransaction.remove();
+        } else {
+            currentTransaction.set((InMemTransactionContext) ctx);
+        }
     }
 
     // creates a zipped json stream containing all data.

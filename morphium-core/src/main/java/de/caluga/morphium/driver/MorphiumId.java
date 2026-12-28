@@ -32,6 +32,12 @@ public class MorphiumId implements Comparable<MorphiumId>, Serializable {
         }
     }
 
+    private static final int PID_UNKNOWN = Integer.MIN_VALUE;
+    /**
+     * Kept, as asking the runtime is far more expensive than the rest of an id. Determined with the first id and not in the static
+     * initializer: a native image may run that at build time, and all its instances would share the process id of the build.
+     */
+    private static volatile int processId = PID_UNKNOWN;
     private final short pid;
     private final int counter;
     private final int timestamp;
@@ -43,7 +49,7 @@ public class MorphiumId implements Comparable<MorphiumId>, Serializable {
 
     public MorphiumId(Date date) {
 
-        pid = createPID();
+        pid = processId();
         counter = COUNT.getAndIncrement() & 0x00ffffff;
         machineId = THE_MACHINE_ID;
 
@@ -95,6 +101,17 @@ public class MorphiumId implements Comparable<MorphiumId>, Serializable {
 
             return b;
         }
+    }
+
+    private static short processId() {
+        int known = processId;
+
+        if (known == PID_UNKNOWN) {
+            known = createPID();
+            processId = known;
+        }
+
+        return (short) known;
     }
 
     private static short createPID() {

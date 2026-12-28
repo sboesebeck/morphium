@@ -10,7 +10,6 @@ import org.slf4j.LoggerFactory;
 import de.caluga.morphium.Utils;
 import de.caluga.morphium.driver.Doc;
 import de.caluga.morphium.driver.DriverTailableIterationCallback;
-import de.caluga.morphium.driver.MorphiumTransactionContext;
 import de.caluga.morphium.driver.bson.BsonNestingException;
 import de.caluga.morphium.driver.bson.MongoTimestamp;
 import de.caluga.morphium.driver.MorphiumDriverException;
@@ -33,6 +32,9 @@ import de.caluga.poppydb.messaging.MessagingOptimizer;
 import de.caluga.morphium.driver.wire.HelloResult;
 import de.caluga.morphium.driver.wireprotocol.*;
 
+import java.nio.ByteBuffer;
+import java.util.UUID;
+import java.util.HexFormat;
 import java.util.*;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ConcurrentHashMap;
@@ -56,10 +58,6 @@ public class MongoCommandHandler extends ChannelInboundHandlerAdapter {
     // costs no thread at all.
 
     // Channel attributes for per-connection state
-    private static final AttributeKey<MorphiumTransactionContext> TX_CONTEXT_KEY =
-            AttributeKey.valueOf("txContext");
-    private static final AttributeKey<String> SESSION_ID_KEY =
-            AttributeKey.valueOf("sessionId");
 
     // -- replication flow control: write parking (spec 3.4/3.5) --
     // The user-data write commands a current primary may hold back while the gate is engaged.
@@ -141,6 +139,21 @@ public class MongoCommandHandler extends ChannelInboundHandlerAdapter {
             new java.util.concurrent.atomic.AtomicLong();
     // per-server cursor ownership; the handler gets its own when nothing is injected
     private volatile CursorOwners cursorOwners = new CursorOwners();
+    // the transactions of the server, shared by all connections; the handler gets its own when nothing is injected
+    private volatile TransactionRegistry transactions;
+    // the transaction statement this connection is executing, on its event loop
+    private TransactionStatement statement;
+
+    private static final class TransactionStatement {
+        private final int requestId;
+        private final TransactionRegistry.Session session;
+        private boolean failed;
+
+        private TransactionStatement(int requestId, TransactionRegistry.Session session) {
+            this.requestId = requestId;
+            this.session = session;
+        }
+    }
     // Effective startup options snapshot backing getCmdLineOpts (#511); null on the embedded path.
     private volatile Map<String, Object> cmdLineOpts = null;
 
@@ -148,7 +161,7 @@ public class MongoCommandHandler extends ChannelInboundHandlerAdapter {
             "getcmdlineopts", "buildinfo", "ismaster", "hello",
             "getfreemonitoringstatus", "ping",
             "registermessagingcollection", "unregistermessagingsubscriber", "getmessagingstats",
-            "listdatabases", "endsessions", "startsession", "refreshsessions",
+            "listdatabases", "endsessions", "startsession", "refreshsessions", "killsessions",
             "aborttransaction", "committransaction", "getmore", "killcursors",
             "getlog", "getparameter", "replsetprogress",
             "requestvote", "appendentries", "replsetgetstatus", "replsetstepdown", "replsetfreeze",
@@ -283,6 +296,7 @@ public class MongoCommandHandler extends ChannelInboundHandlerAdapter {
                                int compressorId, Supplier<ReplicationCoordinator> replicationCoordinatorSupplier,
                                ElectionManager electionManager, BooleanSupplier secondarySyncingSupplier) {
         this.driver = driver;
+        this.transactions = new TransactionRegistry(driver);
         this.cursorManager = cursorManager;
         this.findCursorRegistry = findCursorRegistry;
         this.messagingOptimizer = messagingOptimizer;
@@ -1126,6 +1140,11 @@ public class MongoCommandHandler extends ChannelInboundHandlerAdapter {
         String lowerCmd = cmd.toLowerCase(Locale.ROOT);
         boolean sasl = "saslstart".equals(lowerCmd) || "saslcontinue".equals(lowerCmd);
 
+        if (statement == null && isTransactionStatement(doc, lowerCmd)) {
+            runTransactionStatement(ctx, doc, cmd, requestId);
+            return;
+        }
+
         // #551 part B C2: unauthenticated clients only learn level-1 namespace errors, without the
         // existing-namespace lookup (which would reveal stored names).
         if (!sasl && authRequired && authenticatedUser == null) {
@@ -1275,11 +1294,15 @@ public class MongoCommandHandler extends ChannelInboundHandlerAdapter {
                 break;
 
             case "abortTransaction":
-                answer = handleAbortTransaction(ctx);
+                answer = handleAbortTransaction(doc);
                 break;
 
             case "commitTransaction":
-                answer = handleCommitTransaction(ctx);
+                answer = handleCommitTransaction(doc);
+                break;
+
+            case "killSessions":
+                answer = handleKillSessions(doc);
                 break;
 
             case "getMore":
@@ -1361,7 +1384,7 @@ public class MongoCommandHandler extends ChannelInboundHandlerAdapter {
             // Bypasses GenericCommand reflection roundtrip: Map → InMemoryDriver directly.
             case "insert":
                 answer = processInsertDirect(doc);
-                notifyTailableCursorsOnInsert(doc);
+                onceVisible(() -> notifyTailableCursorsOnInsert(doc));
                 break;
             case "find":
                 answer = processFindDirect(ctx, doc, requestId);
@@ -1389,7 +1412,7 @@ public class MongoCommandHandler extends ChannelInboundHandlerAdapter {
                 // inline is what makes the wake immediate; handing it to an executor would add a
                 // scheduling hop to the very latency this exists to remove. Should this ever grow
                 // beyond map lookups, it belongs off the event loop.
-                notifyMessagingCursorsOnLockDelete(doc);
+                onceVisible(() -> notifyMessagingCursorsOnLockDelete(doc));
                 break;
             case "count":
                 answer = processCountDirect(doc);
@@ -1485,11 +1508,15 @@ public class MongoCommandHandler extends ChannelInboundHandlerAdapter {
                 return; // Async response
         }
 
+        if (cmd.equalsIgnoreCase("commitTransaction") && awaitCommit(ctx, doc, answer, requestId)) {
+            return; // response will be sent asynchronously after the replication wait
+        }
+
         // Shared write-concern handling for fast-path writes (insert/update/delete/
         // createIndexes). When w>1 this registers a wait with the replication coordinator
         // (no thread involved) and sends the response itself; otherwise we send it here
         // synchronously.
-        if (WRITE_COMMANDS.contains(cmd.toLowerCase())
+        if (statement == null && changesData(cmd.toLowerCase(), doc)
                 && postWrite(ctx, doc, cmd, answer, requestId, coordinatorAtApply)) {
             return; // response will be sent asynchronously after the replication wait
         }
@@ -2133,7 +2160,7 @@ public class MongoCommandHandler extends ChannelInboundHandlerAdapter {
                 "currentOp", "killOp", "listCommands", "hostInfo", "connectionStatus", "whatsmyuri",
                 "replSetGetStatus", "replSetGetConfig", "replSetStepDown", "replSetFreeze",
                 RestoreStatus.COMMAND, "poppyAcceptPartialRestore",
-                "saslStart", "saslContinue", "logout", "endSessions", "startSession", "refreshSessions",
+                "saslStart", "saslContinue", "logout", "endSessions", "startSession", "refreshSessions", "killSessions",
                 "killCursors", "getMore", "insert", "find", "update", "delete", "count", "distinct",
                 "aggregate", "createIndexes", "bulkWrite", "abortTransaction", "commitTransaction",
                 "registerMessagingCollection", "unregisterMessagingSubscriber", "getMessagingStats",
@@ -2371,7 +2398,7 @@ public class MongoCommandHandler extends ChannelInboundHandlerAdapter {
 
             // Notify tailable cursors about inserted documents
             if (cmd.equalsIgnoreCase("insert")) {
-                notifyTailableCursorsOnInsert(doc);
+                onceVisible(() -> notifyTailableCursorsOnInsert(doc));
                 // Note: messaging cursors are notified via the normal change stream callback chain
                 // The fast-path infrastructure is in place (notifyMessagingCursorsOnInsert) but disabled
                 // to avoid duplicate delivery. Enable when proper coordination is implemented.
@@ -2383,7 +2410,7 @@ public class MongoCommandHandler extends ChannelInboundHandlerAdapter {
             // NOTE: "delete" is normally taken by the direct-dispatch path in dispatchOpMsg,
             // which does the same call itself - this stays for any route that still lands here.
             if (cmd.equalsIgnoreCase("delete")) {
-                notifyMessagingCursorsOnLockDelete(doc);
+                onceVisible(() -> notifyMessagingCursorsOnLockDelete(doc));
             }
 
             // Handle tailable cursors
@@ -2393,7 +2420,7 @@ public class MongoCommandHandler extends ChannelInboundHandlerAdapter {
 
             // Shared write-concern handling (w>1 registers a wait with the replication
             // coordinator, which costs no thread, and sends the response itself).
-            if (WRITE_COMMANDS.contains(cmd.toLowerCase())
+            if (statement == null && changesData(cmd.toLowerCase(), doc)
                     && postWrite(ctx, doc, cmd, answer, requestId, coordinatorAtApply)) {
                 return; // Response will be sent asynchronously
             }
@@ -2499,8 +2526,7 @@ public class MongoCommandHandler extends ChannelInboundHandlerAdapter {
      *   <li>reject client writes on a non-primary — except replication-applied writes, which
      *       carry {@code $fromPrimary} (in practice these bypass this handler entirely and
      *       apply straight to the local driver, so the flag is a defensive guard);</li>
-     *   <li>reject primary-only reads on a non-primary;</li>
-     *   <li>establish the per-channel transaction context for the command.</li>
+     *   <li>reject primary-only reads on a non-primary.</li>
      * </ol>
      * Returns {@link CheckResult#PROCEED} when dispatch may continue, or a rejection carrying
      * the error response the caller must send.
@@ -2570,8 +2596,6 @@ public class MongoCommandHandler extends ChannelInboundHandlerAdapter {
             }
         }
 
-        // (3) Establish transaction context (start or join) for this command.
-        setupTransactionContext(ctx, doc);
         return CheckResult.PROCEED;
     }
 
@@ -2646,6 +2670,75 @@ public class MongoCommandHandler extends ChannelInboundHandlerAdapter {
             ctx.channel().eventLoop().execute(() -> sendResponse(ctx, requestId, answer));
         });
         return true;
+    }
+
+    private static boolean changesData(String lowerCmd, Map<String, Object> doc) {
+        if (WRITE_COMMANDS.contains(lowerCmd) || lowerCmd.equals("collmod")) {
+            return true;
+        }
+
+        return lowerCmd.equals("aggregate") && doc.get("pipeline") instanceof List<?> pipeline && !pipeline.isEmpty()
+                && pipeline.get(pipeline.size() - 1) instanceof Map<?, ?> last
+                && (last.containsKey("$out") || last.containsKey("$merge"));
+    }
+
+    /**
+     * The write concern of a commit (#599), majority if it names none, as on mongod: waits, without blocking a thread, until it is
+     * satisfied up to the last event of the transaction, also for a repeated commit. A wait that fails leaves the answer
+     * {@code ok:1} with a {@code writeConcernError} and the label {@code UnknownTransactionCommitResult}: the writes are applied
+     * here, whether they survive is open.
+     *
+     * @return true if the answer is sent once the wait is over
+     */
+    private boolean awaitCommit(ChannelHandlerContext ctx, Map<String, Object> doc, Map<String, Object> answer, int requestId) {
+        if (!(answer.remove(TransactionRegistry.COMMIT_POINT) instanceof TransactionRegistry.CommitPoint point)) {
+            return false;
+        }
+
+        Map<?, ?> wc = doc.get("writeConcern") instanceof Map<?, ?> m ? m : Map.of();
+
+        if (Boolean.TRUE.equals(wc.get("j"))) {
+            answer.put("writeConcernError", Doc.of("code", 2, "codeName", "BadValue",
+                    "errmsg", "cannot use 'j' option: PoppyDB has no journal (in-memory store with snapshot persistence)"));
+            labelUnknownCommit(answer);
+            return false;
+        }
+
+        if (rsName == null || rsName.isEmpty() || hosts == null || hosts.size() <= 1) {
+            return false;
+        }
+
+        int w = wc.get("w") == null ? hosts.size() / 2 + 1 : getWriteConcernW(doc);
+
+        if (w <= 1) {
+            return false;
+        }
+
+        ReplicationCoordinator coordinator = replicationCoordinator();
+
+        if (coordinator == null || coordinator != point.leadership() || !isCurrentPrimary()) {
+            addWriteConcernOutcome(answer, ReplicationCoordinator.WaitOutcome.STEPPED_DOWN);
+            labelUnknownCommit(answer);
+
+            if (writeConcernWaitStats != null) {
+                writeConcernWaitStats.recordSteppedDown();
+            }
+
+            return false;
+        }
+
+        coordinator.awaitReplication(point.sequence(), w, getWriteConcernTimeout(doc), System.currentTimeMillis(), outcome -> {
+            addWriteConcernOutcome(answer, outcome);
+            labelUnknownCommit(answer);
+            ctx.channel().eventLoop().execute(() -> sendResponse(ctx, requestId, answer));
+        });
+        return true;
+    }
+
+    private static void labelUnknownCommit(Map<String, Object> answer) {
+        if (answer.containsKey("writeConcernError")) {
+            answer.put("errorLabels", List.of(TransactionRegistry.UNKNOWN_RESULT));
+        }
     }
 
     /**
@@ -3391,6 +3484,10 @@ public class MongoCommandHandler extends ChannelInboundHandlerAdapter {
         answer.put("$clusterTime", Doc.of("clusterTime", now));
         answer.put("operationTime", now);
 
+        if (statement != null && statement.requestId == requestId) {
+            judgeTransactionStatement(answer);
+        }
+
         OpMsg reply = new OpMsg();
         reply.setResponseTo(requestId);
         reply.setMessageId(msgId.incrementAndGet());
@@ -3406,76 +3503,212 @@ public class MongoCommandHandler extends ChannelInboundHandlerAdapter {
 
     // Transaction handling
 
-    private void setupTransactionContext(ChannelHandlerContext ctx, Map<String, Object> doc) {
-        String sessionId = extractSessionId(doc);
-        if (sessionId == null) return;
+    TransactionRegistry transactionRegistry() {
+        return transactions;
+    }
 
-        Object startTxn = doc.get("startTransaction");
-        boolean isStartTransaction = Boolean.TRUE.equals(startTxn) ||
-                (startTxn instanceof Number && ((Number) startTxn).intValue() == 1);
+    /** shared by all connections of the server */
+    public MongoCommandHandler setTransactionRegistry(TransactionRegistry registry) {
+        this.transactions = registry;
+        return this;
+    }
 
-        if (isStartTransaction) {
-            log.debug("Starting transaction for session {}", sessionId);
-            MorphiumTransactionContext txCtx = driver.startTransaction(false);
-            ctx.channel().attr(TX_CONTEXT_KEY).set(txCtx);
-            ctx.channel().attr(SESSION_ID_KEY).set(sessionId);
+    /**
+     * A statement of a transaction: {@code autocommit: false} with a session and a transaction number. getMore and killCursors carry the
+     * same fields, they are not statements: a cursor of a transaction holds what it was opened with.
+     */
+    private boolean isTransactionStatement(Map<String, Object> doc, String lowerCmd) {
+        return Boolean.FALSE.equals(doc.get("autocommit")) && doc.get("txnNumber") instanceof Number && extractSessionId(doc) != null
+                && !CONTROL_COMMANDS.contains(lowerCmd) && !(authRequired && authenticatedUser == null);
+    }
+
+    private TransactionRegistry.Key transactionKey(String lsid) {
+        return new TransactionRegistry.Key(lsid, authenticatedUser);
+    }
+
+    private Map<String, Object> notPrimaryForTransaction() {
+        return TransactionRegistry.error(10107, "NotWritablePrimary", "not primary", TransactionRegistry.TRANSIENT);
+    }
+
+    private void runTransactionStatement(ChannelHandlerContext ctx, Map<String, Object> doc, String cmd, int requestId) {
+        TransactionRegistry.Key key = transactionKey(extractSessionId(doc));
+
+        if (!isCurrentPrimary()) {
+            transactions.kill(key::equals);
+            sendResponse(ctx, requestId, notPrimaryForTransaction());
             return;
         }
 
-        // Check if part of existing transaction
-        Object txnNumber = doc.get("txnNumber");
-        Object autocommit = doc.get("autocommit");
-        if (txnNumber != null && Boolean.FALSE.equals(autocommit)) {
-            MorphiumTransactionContext txCtx = ctx.channel().attr(TX_CONTEXT_KEY).get();
-            if (txCtx != null) {
-                driver.setTransactionContext(txCtx);
+        // as on mongod: only the commit has a write concern. Refused before anything happens, the transaction stays
+        if (doc.containsKey("writeConcern")) {
+            sendResponse(ctx, requestId, TransactionRegistry.error(72, "InvalidOptions",
+                    "writeConcern is not allowed within a multi-statement transaction"));
+            return;
+        }
+
+        TransactionRegistry.Session session;
+
+        try {
+            session = transactions.beginStatement(key, ((Number) doc.get("txnNumber")).longValue(), startsTransaction(doc));
+        } catch (TransactionRegistry.Refused refused) {
+            sendResponse(ctx, requestId, refused.answer);
+            return;
+        } catch (Exception e) {
+            log.error("Could not start a transaction", e);
+            sendResponse(ctx, requestId, errorAnswer(e, ""));
+            return;
+        }
+
+        TransactionStatement current = new TransactionStatement(requestId, session);
+        statement = current;
+
+        try {
+            driver.setTransactionContext(session.context);
+            String refused = refusedInTransaction(doc, cmd);
+
+            if (refused != null) {
+                sendResponse(ctx, requestId, TransactionRegistry.error(263, "OperationNotSupportedInTransaction",
+                        refused + " not supported inside a transaction"));
+            } else {
+                dispatchOpMsgNow(ctx, doc, cmd, requestId);
+            }
+        } catch (Exception e) {
+            log.debug("Statement {} of a transaction failed", cmd, e);
+            sendResponse(ctx, requestId, errorAnswer(e, ""));
+        } catch (Error e) {
+            current.failed = true;
+            throw e;
+        } finally {
+            driver.setTransactionContext(null);
+            statement = null;
+            transactions.endStatement(session, current.failed);
+        }
+    }
+
+    private static String refusedInTransaction(Map<String, Object> doc, String cmd) {
+        return switch (cmd) {
+            case "count", "listCollections", "listIndexes" -> cmd;
+            case "aggregate" -> isChangeStreamRegistration(doc) ? "$changeStream" : null;
+            case "find" -> Boolean.TRUE.equals(doc.get("tailable")) ? "a tailable cursor" : null;
+            default -> null;
+        };
+    }
+
+    private static boolean startsTransaction(Map<String, Object> doc) {
+        Object start = doc.get("startTransaction");
+        return Boolean.TRUE.equals(start) || (start instanceof Number n && n.intValue() == 1);
+    }
+
+    /** runs now, or inside a transaction once it is committed */
+    private void onceVisible(Runnable notification) {
+        if (statement == null) {
+            notification.run();
+        } else {
+            statement.session.afterCommit.add(notification);
+        }
+    }
+
+    /** the reply of a transaction statement tells whether the transaction survives it: every error but a refused command aborts */
+    private void judgeTransactionStatement(Map<String, Object> answer) {
+        Object code = answer.get("code");
+        boolean failed = !(answer.get("ok") instanceof Number ok && ok.intValue() == 1) && !isCode(code, 263);
+
+        if (answer.get("writeErrors") instanceof List<?> errors) {
+            for (Object e : errors) {
+                if (e instanceof Map<?, ?> writeError && !isCode(writeError.get("code"), 263)) {
+                    failed = true;
+                    code = writeError.get("code");
+                }
+            }
+        }
+
+        // bulkWrite reports its failed operations in the cursor
+        if (answer.get("nErrors") instanceof Number n && n.intValue() > 0) {
+            failed = true;
+        }
+
+        if (failed) {
+            statement.failed = true;
+
+            if (isCode(code, 112)) {
+                answer.put("errorLabels", List.of(TransactionRegistry.TRANSIENT));
             }
         }
     }
 
-    // package-private: exercised by TransactionErrorPropagationTest
-    Map<String, Object> handleAbortTransaction(ChannelHandlerContext ctx) {
-        MorphiumTransactionContext txCtx = ctx.channel().attr(TX_CONTEXT_KEY).getAndSet(null);
-        if (txCtx != null) {
-            log.debug("Aborting transaction");
-            try {
-                driver.setTransactionContext(txCtx);
-                driver.abortTransaction();
-            } catch (Exception e) {
-                log.error("Error aborting transaction", e);
-                return txnErrorAnswer("abortTransaction", e);
-            }
-        }
-        return Doc.of("ok", 1.0);
+    private static boolean isCode(Object code, int expected) {
+        return code instanceof Number n && n.intValue() == expected;
     }
 
     // package-private: exercised by TransactionErrorPropagationTest
-    Map<String, Object> handleCommitTransaction(ChannelHandlerContext ctx) {
-        MorphiumTransactionContext txCtx = ctx.channel().attr(TX_CONTEXT_KEY).getAndSet(null);
-        if (txCtx != null) {
-            log.debug("Committing transaction");
-            try {
-                driver.setTransactionContext(txCtx);
-                driver.commitTransaction();
-            } catch (Exception e) {
-                log.error("Error committing transaction", e);
-                return txnErrorAnswer("commitTransaction", e);
+    Map<String, Object> handleCommitTransaction(Map<String, Object> doc) {
+        String lsid = extractSessionId(doc);
+
+        if (lsid == null || !(doc.get("txnNumber") instanceof Number txnNumber)) {
+            return TransactionRegistry.error(72, "InvalidOptions", "commitTransaction requires lsid and txnNumber");
+        }
+
+        // a commit does not pass preDispatch
+        if (!isCurrentPrimary()) {
+            return transactions.commitWhileNotPrimary(transactionKey(lsid), txnNumber.longValue());
+        }
+
+        ReplicationCoordinator coordinatorAtApply = replicationCoordinator();
+        return transactions.commit(transactionKey(lsid), txnNumber.longValue(), startsTransaction(doc), () -> {
+            // checked again under the commit lock: a step down can race
+            if (!isCurrentPrimary()) {
+                MorphiumDriverException e = new MorphiumDriverException("not primary");
+                e.setMongoCode(10107);
+                e.setMongoReason("NotWritablePrimary");
+                e.setErrorLabels(List.of(TransactionRegistry.TRANSIENT));
+                throw e;
+            }
+        }, coordinatorAtApply);
+    }
+
+    // package-private: exercised by TransactionErrorPropagationTest
+    Map<String, Object> handleAbortTransaction(Map<String, Object> doc) {
+        String lsid = extractSessionId(doc);
+
+        if (lsid == null || !(doc.get("txnNumber") instanceof Number txnNumber)) {
+            return TransactionRegistry.error(72, "InvalidOptions", "abortTransaction requires lsid and txnNumber");
+        }
+
+        return transactions.abort(transactionKey(lsid), txnNumber.longValue());
+    }
+
+    /** aborts the transactions of the given sessions of this user, of all its sessions for an empty list */
+    private Map<String, Object> handleKillSessions(Map<String, Object> doc) {
+        Set<String> ids = new java.util.HashSet<>();
+
+        if (doc.get("killSessions") instanceof List<?> sessions) {
+            for (Object session : sessions) {
+                if (session instanceof Map<?, ?> m && m.get("id") != null) {
+                    ids.add(sessionKey(m.get("id")));
+                }
             }
         }
+
+        AuthenticatedUser caller = authenticatedUser;
+        transactions.kill(key -> Objects.equals(key.user(), caller) && (ids.isEmpty() || ids.contains(key.lsid())));
         return Doc.of("ok", 1.0);
     }
 
     /**
-     * A commit/abort that threw was previously logged and acknowledged with ok:1 - the client
-     * believed its transaction was committed. The failure is answered mongo-shaped instead;
-     * code 8 (UnknownError) unless the driver attached a specific mongo code.
+     * BSON binary of subtype 3 and 4 arrives as a UUID, every other subtype as a byte array, whose toString() is a different one each
+     * time.
      */
-    private static Map<String, Object> txnErrorAnswer(String cmd, Exception e) {
-        Object code = 8;
-        if (e instanceof MorphiumDriverException mde && mde.getMongoCode() != null) {
-            code = mde.getMongoCode();
+    private static String sessionKey(Object id) {
+        if (id instanceof byte[] bytes) {
+            if (bytes.length == 16) {
+                ByteBuffer buffer = ByteBuffer.wrap(bytes);
+                return new UUID(buffer.getLong(), buffer.getLong()).toString();
+            }
+
+            return HexFormat.of().formatHex(bytes);
         }
-        return Doc.of("ok", 0.0, "errmsg", cmd + " failed: " + e.getMessage(), "code", code);
+
+        return id.toString();
     }
 
     private String extractSessionId(Map<String, Object> doc) {
@@ -3483,7 +3716,7 @@ public class MongoCommandHandler extends ChannelInboundHandlerAdapter {
         if (lsid instanceof Map) {
             Object id = ((Map<?, ?>) lsid).get("id");
             if (id != null) {
-                return id.toString();
+                return sessionKey(id);
             }
         }
         return null;
@@ -3963,8 +4196,7 @@ public class MongoCommandHandler extends ChannelInboundHandlerAdapter {
             }
         }
         channelCursors.clear();
-        // Abort any pending transaction
-        handleAbortTransaction(ctx);
+        // a transaction survives its connection: it belongs to the session (TransactionRegistry)
         super.channelInactive(ctx);
     }
 
@@ -4034,6 +4266,23 @@ public class MongoCommandHandler extends ChannelInboundHandlerAdapter {
         }
 
         if (filter == null) filter = Doc.of();
+
+        if (batchSize > 0 && driver.isTransactionInProgress()) {
+            // the whole result of the snapshot is kept: a later getMore runs outside of the transaction
+            var all = driver.find(db, coll, filter, sort, projection, collation, skip, limit);
+
+            if (all.size() > batchSize) {
+                long cursorId = findCursorRegistry.nextCursorId();
+                findCursorRegistry.put(cursorId, new FindCursorRegistry.FindCursorState(db, coll, filter, sort, projection,
+                        collation, new ArrayList<>(all.subList(batchSize, all.size())), batchSize, skip + all.size(), true, 0));
+                cursorOwners.record(cursorId, authenticatedUser);
+                channelCursors.add(cursorId);
+                return Doc.of("ok", 1.0, "cursor",
+                        Doc.of("firstBatch", new ArrayList<>(all.subList(0, batchSize)), "id", cursorId, "ns", db + "." + coll));
+            }
+
+            return Doc.of("ok", 1.0, "cursor", Doc.of("firstBatch", all, "id", 0L, "ns", db + "." + coll));
+        }
 
         if (batchSize > 0) {
             // Bounded-retention path: fetch only one window (firstBatch + a retained tail of

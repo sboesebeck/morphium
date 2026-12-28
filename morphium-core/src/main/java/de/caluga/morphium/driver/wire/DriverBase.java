@@ -695,6 +695,53 @@ public abstract class DriverBase implements MorphiumDriver {
         return transactionContext.get() != null;
     }
 
+    /**
+     * The write concern a commit is sent with (#599), {@code null} for none. {@code w} is named only if one is configured
+     * ({@link #setDefaultW(int)} above 1): without it the server applies its default (MongoDB: majority). The {@code wtimeout} is
+     * sent so that the server gives up and the client waits for that answer.
+     */
+    Map<String, Object> commitWriteConcern() {
+        Map<String, Object> wc = new LinkedHashMap<>();
+
+        if (getDefaultW() > 1) {
+            wc.put("w", getDefaultW());
+        }
+
+        if (getDefaultJ()) {
+            wc.put("j", true);
+        }
+
+        if (getDefaultWriteTimeout() > 0) {
+            wc.put("wtimeout", getDefaultWriteTimeout());
+        }
+
+        return wc.isEmpty() ? null : wc;
+    }
+
+    /**
+     * A commit without an answer of the server (network failure, lost reply, no connection) may or may not have happened: it carries
+     * the label {@code UnknownTransactionCommitResult}. The driver does not repeat it on its own.
+     */
+    static MorphiumDriverException unknownCommitResult(MorphiumDriverException e) {
+        if (e.getMongoCode() == null) {
+            List<String> labels = new ArrayList<>(e.getErrorLabels() == null ? List.of() : e.getErrorLabels());
+
+            if (!labels.contains("UnknownTransactionCommitResult")) {
+                labels.add("UnknownTransactionCommitResult");
+                e.setErrorLabels(labels);
+            }
+        }
+
+        return e;
+    }
+
+    /** an abort that is answered with 251 has its goal: the server has no such transaction (any more) */
+    static void ignoreAlreadyAborted(MorphiumDriverException e) throws MorphiumDriverException {
+        if (!(e.getMongoCode() instanceof Number code && code.intValue() == 251)) {
+            throw e;
+        }
+    }
+
     protected void clearTransactionContext() {
         transactionContext.remove();
     }

@@ -10,6 +10,16 @@ public class MorphiumTransactionContextImpl implements MorphiumTransactionContex
     private boolean started;
 
     protected Long txnNumber;
+    private String host;
+
+    /** the node the first statement was sent to, {@code null} before that */
+    String getHost() {
+        return host;
+    }
+
+    void setHost(String host) {
+        this.host = host;
+    }
 
     @Override
     public Long getTxnNumber() {

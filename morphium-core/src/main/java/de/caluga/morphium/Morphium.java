@@ -3705,7 +3705,14 @@ public class Morphium extends MorphiumBase implements AutoCloseable {
         // participate in the transaction — buffered writes would bypass it entirely.
         preTransactionWriteBufferState.set(disableWriteBuffer.get());
         disableWriteBufferForThread();
-        getDriver().startTransaction(false);
+
+        try {
+            getDriver().startTransaction(false);
+        } catch (de.caluga.morphium.driver.MorphiumDriverException e) {
+            // no transaction was started (InMemory: the memory watermark)
+            restorePreTransactionWriteBufferState();
+            throw e;
+        }
     }
 
     public MorphiumTransactionContext getTransaction() {

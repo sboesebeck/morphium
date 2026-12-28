@@ -248,6 +248,13 @@ public abstract class WriteMongoCommand<T extends MongoCommand> extends MongoCom
                 if (!retryNetworkErrors && e instanceof MorphiumDriverNetworkException) {
                     throw e;
                 }
+                // the server's verdict on the whole transaction: one command of it cannot be sent again, the refused one may even
+                // have been the one that had to start it
+                if (drv.isTransactionInProgress() && e.getErrorLabels() != null
+                        && e.getErrorLabels().contains("TransientTransactionError")) {
+                    throw e;
+                }
+
                 String errMsg = e.getMessage() == null ? "" : e.getMessage().toLowerCase();
                 if (StepDownErrors.isStepDownError(e)) {
                     // Primary stepped down / is shutting down: the write was rejected, so
@@ -268,13 +275,10 @@ public abstract class WriteMongoCommand<T extends MongoCommand> extends MongoCom
                     }
                     setConnection(drv.getPrimaryConnection(null));
                     continue;
-                } else if (e instanceof MorphiumDriverNetworkException
-                    && e.getMongoCode() instanceof Number mc && mc.intValue() == 251
+                } else if (e.getMongoCode() instanceof Number mc && mc.intValue() == 251
                     && !drv.isTransactionInProgress() && attempts++ < maxAttempts) {
-                    // Error 251 (NoSuchTransaction): connection had a poisoned server-side session.
-                    // The connection was already closed by checkForError/readSingleAnswer.
-                    // Get a fresh connection and retry.
-                    log.warn("Transient transaction error (code 251) — retrying with new connection");
+                    // Error 251 (NoSuchTransaction) outside a transaction: a left-over server-side session on this connection
+                    log.warn("Transient transaction error (code 251) - retrying");
                     try {
                         drv.releaseConnection(getConnection());
                     } catch (Exception ignore) {

@@ -33,6 +33,7 @@ import de.caluga.morphium.driver.retry.RetryPolicy;
 import de.caluga.morphium.driver.MorphiumCursor;
 import de.caluga.morphium.driver.MorphiumDriverException;
 import de.caluga.morphium.driver.MorphiumTransactionContext;
+import de.caluga.morphium.driver.WriteConcernNotSatisfiedException;
 import de.caluga.morphium.driver.ReadPreference;
 import de.caluga.morphium.driver.ReadPreferenceType;
 import de.caluga.morphium.driver.WriteConcern;
@@ -2404,19 +2405,25 @@ public class PooledDriver extends DriverBase {
         }
 
         MorphiumTransactionContext ctx = getTransactionContext();
-        MongoConnection con = getPrimaryConnection(null);
+        MongoConnection con = null;
 
-        boolean committed = false;
         try {
-            var cmd = new CommitTransactionCommand(con).setTxnNumber(ctx.getTxnNumber()).setAutocommit(false)
-            .setLsid(ctx.getLsid());
-            cmd.execute();
-            committed = true;
+            // without a statement the server knows nothing of the transaction
+            if (!ctx.isStarted()) {
+                return;
+            }
+
+            con = transactionConnection(ctx);
+            new CommitTransactionCommand(con).setWriteConcern(commitWriteConcern()).setTxnNumber(ctx.getTxnNumber()).setAutocommit(false).setLsid(ctx.getLsid()).execute();
+            markTransactionCommitted();
+        } catch (WriteConcernNotSatisfiedException e) {
+            // applied on the primary all the same
+            markTransactionCommitted();
+            throw e;
+        } catch (MorphiumDriverException e) {
+            throw unknownCommitResult(e);
         } finally {
             clearTransactionContext();
-            if (committed) {
-                markTransactionCommitted();
-            }
             releaseConnection(con);
         }
     }
@@ -2427,17 +2434,35 @@ public class PooledDriver extends DriverBase {
             throw new IllegalArgumentException("No transaction in progress, cannot abort");
         }
 
-        MongoConnection con = getPrimaryConnection(null);
+        MorphiumTransactionContext ctx = getTransactionContext();
+        MongoConnection con = null;
 
         try {
-            MorphiumTransactionContext ctx = getTransactionContext();
-            var cmd = new AbortTransactionCommand(con).setTxnNumber(ctx.getTxnNumber()).setAutocommit(false)
-            .setLsid(ctx.getLsid());
-            cmd.execute();
+            if (!ctx.isStarted()) {
+                return;
+            }
+
+            con = transactionConnection(ctx);
+            new AbortTransactionCommand(con).setTxnNumber(ctx.getTxnNumber()).setAutocommit(false).setLsid(ctx.getLsid()).execute();
+        } catch (MorphiumDriverException e) {
+            ignoreAlreadyAborted(e);
         } finally {
-            releaseConnection(con);
             clearTransactionContext();
+            releaseConnection(con);
         }
+    }
+
+    /** a connection to the node that ran the statements of the transaction, only that node can end it */
+    private MongoConnection transactionConnection(MorphiumTransactionContext ctx) throws MorphiumDriverException {
+        String host = ctx instanceof MorphiumTransactionContextImpl impl ? impl.getHost() : null;
+
+        if (host == null) {
+            return getPrimaryConnection(null);
+        }
+
+        MongoConnection con = borrowConnection(host);
+        con.setEffectiveReadPreference(ReadPreference.primary());
+        return con;
     }
 
     @Override

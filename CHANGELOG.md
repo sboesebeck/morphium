@@ -421,6 +421,64 @@ The mapper wrote every `BigDecimal` as a `double`, so precision was gone at writ
 
 ### Fixed
 
+#### Driver: end of a transaction (#602)
+- Error 251 (NoSuchTransaction) is no `MorphiumDriverNetworkException` any more and no longer closes the connection; code and
+  `errorLabels` reach the caller as with every server error.
+- `commitTransaction` throws `WriteConcernNotSatisfiedException` (label `UnknownTransactionCommitResult`) when the reply carries a
+  `writeConcernError`.
+- A commit or abort that throws leaves no transaction on the thread.
+- A commit without an answer of the server (network failure, lost reply) carries the label `UnknownTransactionCommitResult`.
+  The driver does not repeat a commit on its own, on no node: the application decides.
+- `abortTransaction` does not throw for 251: the server has aborted the transaction already.
+- A transaction without a statement sends nothing (mongod refused the commit of one with 263).
+- Commit and abort go to the node that ran the statements.
+- A statement refused with `TransientTransactionError` is not sent again inside the transaction.
+
+#### Performance of writes with a watcher (#607)
+The InMemoryDriver woke the thread of every watch for every event although it only waits for the end of the stream, and `MorphiumId`
+asked the runtime for the process id for every new id. Both are gone; on PoppyDB with 32 clients this regains most of what the ordered
+event delivery had cost.
+
+#### Secondaries apply a commit as a whole (#599)
+A PoppyDB secondary applied the writes of a transaction one by one: a reader there could see part of it, and a failover could leave part of
+it behind. The events of a commit are now published as one block, a replication watch is told their number, and the secondary applies them
+in one step under the collection locks before it moves its position. `InMemoryDriver.applyReplicatedCommit` is that step. An old
+secondary ignores the marker, an old primary sends none: there the events are applied one by one, as before.
+
+#### Write concern of a commit (#599)
+The commit of a transaction was answered at once, and Morphium removed its write concern. PoppyDB now waits for it up to the last write
+of the transaction, majority if it names none, also for a repeated commit; a step down ends the wait with 189 and
+`UnknownTransactionCommitResult`. A `writeConcern` on a statement inside a transaction is refused (72). `aggregate` with `$out`/`$merge`
+and `collMod` wait for their write concern like other writes. The driver sends its `wtimeout` with the commit, and `w` only if one above
+1 is configured.
+
+#### PoppyDB: a transaction belongs to the session, not to the connection (#602)
+A pooled client sends the statements and the commit of a transaction over any connection. PoppyDB bound the transaction to the connection,
+so statements ran outside of it, a commit was answered `ok` without having committed anything, and aborted data stayed visible. The
+transaction now belongs to the `lsid` (and its user) and the `txnNumber`. Commit and abort answer as mongod does (251, 225, 256, 117);
+a commit of an unknown transaction, for example after a restart, is `UnknownTransactionCommitResult`. A write error aborts the transaction.
+A closed connection no longer ends it; `killSessions` (new), a step down and the shutdown do. A transaction lives at most 60 seconds, at
+most 32 are open at the same time (246 `SnapshotUnavailable`, retryable). `count`, `listCollections`, `listIndexes`, change streams and
+tailable cursors are refused in a transaction with 263. Every transaction is a
+copy of the data: starting one respects the reject memory watermark (146 `ExceededMemoryLimit`, `TransientTransactionError`), checked with an
+estimate of the copy before it is made; this also holds for transactions of an embedded `InMemoryDriver`. Tests: `TransactionProtocolTest`, `TransactionLimitsTest`, `TransactionPinningTest`.
+
+#### InMemoryDriver and PoppyDB: `findOneAndDelete` and `$merge` are atomic per document (#608)
+
+Parallel `findOneAndDelete` calls (also `findAndModify` with `remove: true`) could return the same document to several clients:
+the document was searched and deleted in two steps. Both now happen under one lock. The same gap let parallel `$merge` runs lose
+updates of `whenMatched`. MongoDB does neither.
+
+#### Change stream events are numbered and delivered in the order of the writes (#607)
+With parallel writes to one document the events could get their sequence in another order than the writes were applied, because the sequence was taken after the collection lock had been released. A PoppyDB secondary then kept an older state of the document for good, without a log line, and a change stream consumer saw the wrong last state. This concerned every kind of write, and drops, renames and index changes as well. The sequence and the history entry are now assigned under the write lock of the collection. In server mode the events are delivered in that order by one thread at a time, after the locks of the write have been released; a write still returns only when its events are delivered. Also: a watch gets no event from before its registration or its resume token, no write runs beside `dropDatabase`, also not one into a collection that is just being created, and in server mode a subscriber whose callback throws has its stream ended with `ChangeStreamHistoryLost` instead of getting the following events. Tests: `InMemChangeStreamOrderTest`, `ReplicationWriteOrderTest`.
+
+If the event of an applied write cannot be built, the streams that would have received it end with `ChangeStreamHistoryLost`, and no
+resume from before it is accepted: a replication secondary resyncs instead of continuing without that write.
+
+#### InMemoryDriver: a transaction is applied per document and announced at the commit (#601)
+A change stream got the events of a transaction while it was open, also of one that was aborted afterwards (a PoppyDB secondary kept that data), and the commit replaced every written collection as a whole, so every write of another client to it since the start was lost. A transaction now keeps a log of what it changed. The commit applies it document by document, completely or not at all, and emits the events then, in the order of the writes, with a common `lsid` and `txnNumber`; an abort emits nothing. A commit over a write of somebody else (the same document, a unique key, a dropped collection) fails with 112 `WriteConflict` and `TransientTransactionError`. A transaction no longer starts on half of another commit, and a failed statement leaves nothing in it. `drop`, `dropIndexes`, a new index on a collection with documents, inserts into capped collections, user and role commands, `$out` and `$merge` are refused in a transaction with 263. `InMemoryDriver.commitTransaction(Runnable)` checks a precondition under the commit lock and returns the sequence of the last event. Also fixed: a `store` that violates a unique index no longer removes the document it was to replace. Migration guide item 40, `docs/inmemory-driver.md`. Tests: `InMemTransactionCommitApplyTest`.
+
+
 #### JavaScript code with scope was encoded with a wrong length (#603)
 `BsonEncoder` wrote a `MongoJSScript` with a context (BSON type 0x0f) with a one-byte length that left out the length fields and counted characters instead of UTF-8 bytes. The whole document was unreadable for a server and for `BsonDecoder`. It is written as int32 total length, string, scope document. Tests: `BsonEncoderCodeWithScopeTest`, `JavaScriptWithScopeStoreTest`.
 
