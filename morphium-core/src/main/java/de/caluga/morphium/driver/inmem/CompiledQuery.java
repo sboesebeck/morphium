@@ -30,7 +30,7 @@ import de.caluga.morphium.driver.MorphiumId;
  * corners). This is enforced by the differential test {@code CompiledQueryTest}.
  *
  * <p>Operators that are rare, exotic, or already effectively free of per-document redundant work
- * (geo predicates, bitwise predicates, $jsonSchema, $text, $where, $comment, and any operator this
+ * ($geoIntersects, $jsonSchema, $text, $where, $comment, and any operator this
  * class does not special-case) are NOT hand-compiled; a leaf node for those delegates straight to
  * {@link QueryHelper#matchesFieldCondition}, which is byte-for-byte the same code the interpreter
  * runs. This keeps the interpreter as the single source of truth for those operators while still
@@ -461,7 +461,8 @@ public final class CompiledQuery {
     private static final Set<String> HAND_COMPILED_OPS = Set.of(
         "$eq", "$ne", "$gt", "$gte", "$lt", "$lte", "$in", "$nin", "$exists",
         "$mod", "$size", "$all", "$type", "$regex", "$regularExpression", "$not", "$elemMatch", "$expr",
-        "$bitsAllClear", "$bitsAllSet", "$bitsAnyClear", "$bitsAnySet"
+        "$bitsAllClear", "$bitsAllSet", "$bitsAnyClear", "$bitsAnySet",
+        "$geoWithin", "$within", "$near", "$nearSphere", "$maxDistance", "$minDistance"
     );
 
     @SuppressWarnings("unchecked")
@@ -597,6 +598,11 @@ public final class CompiledQuery {
     private static Node compileSingleOp(String key, String op, Map<String, Object> commandMap, Ctx ctx) {
         Object operand = commandMap.get(op);
         String[] path = key.contains(".") ? key.split("\\.") : null;
+
+        if (GeoMatching.isGeoOperator(op)) {
+            Predicate<Map<String, Object>> geo = GeoMatching.condition(key, op, operand);
+            return geo::test;
+        }
 
         if ("$type".equals(op)) {
             Set<de.caluga.morphium.MongoType> types = ValueMatching.parseTypes(key, operand);

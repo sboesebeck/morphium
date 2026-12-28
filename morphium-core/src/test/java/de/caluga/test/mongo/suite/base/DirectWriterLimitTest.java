@@ -474,9 +474,6 @@ public class DirectWriterLimitTest extends MultiDriverTestBase {
     @ParameterizedTest
     @MethodSource("getMorphiumInstancesNoSingle")
     public void nearQueryWithALimit(Morphium morphium) throws Exception {
-        assumeFalse(morphium.getDriver().getName().contains("InMem") || morphium.getDriver().isPoppyDB(),
-                "the InMemoryDriver and PoppyDB find no GeoJSON points with $near and do not sort by distance (#401)");
-
         try (morphium) {
             String coll = insertPlaces(morphium);
             Query<Place> near = morphium.createQueryFor(Place.class).setCollectionName(coll);

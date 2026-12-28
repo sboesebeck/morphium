@@ -474,6 +474,11 @@ documents meanwhile.
 - Rolling upgrade: a secondary or primary without this applies the events one by one, as before. Upgrade all nodes before you
   rely on it.
 
+### Geo queries
+
+`$near`, `$nearSphere`, `$geoWithin` and `$geoNear` answer as the InMemoryDriver does (metres, sorted by distance, error 291 without a `2d` or
+`2dsphere` index, errors for what is not supported), see [InMemory Driver: Geo queries](inmemory-driver.md#geo-queries).
+
 ### Index replication
 
 Secondaries replicate **index definitions** as well as documents (since 6.3.0, #258): the initial

@@ -59,7 +59,7 @@ public class QueryHelper {
         // Bitwise
         "$bitsAllClear", "$bitsAllSet", "$bitsAnyClear", "$bitsAnySet",
         // Geospatial
-        "$geoIntersects", "$geoWithin", "$near", "$nearSphere", "$box", "$center",
+        "$geoIntersects", "$geoWithin", "$within", "$near", "$nearSphere", "$box", "$center",
         "$centerSphere", "$geometry", "$maxDistance", "$minDistance", "$polygon",
         // Miscellaneous
         "$comment", "$meta", "$slice", "$natural",
@@ -234,140 +234,6 @@ public class QueryHelper {
 
     public static void rejectWhereInContext(Object value) {
         rejectWhereInContext(value, "$where is not allowed in this context");
-    }
-
-    /**
-     * Flattens a legacy-coordinate value into a list of [x,y] points. Accepts either a single
-     * coordinate pair ({@code [x,y]}) or a list of such pairs. Used by the {@code $geoWithin}
-     * shapes (#242).
-     */
-    @SuppressWarnings("rawtypes")
-    private static List<double[]> extractGeoPoints(Object raw) {
-        List<double[]> points = new ArrayList<>();
-
-        if (!(raw instanceof List)) {
-            return points;
-        }
-
-        List list = (List) raw;
-
-        if (list.size() == 2 && list.get(0) instanceof Number && list.get(1) instanceof Number) {
-            points.add(new double[] {((Number) list.get(0)).doubleValue(), ((Number) list.get(1)).doubleValue()});
-            return points;
-        }
-
-        for (Object o : list) {
-            if (o instanceof List) {
-                List p = (List) o;
-
-                if (p.size() >= 2 && p.get(0) instanceof Number && p.get(1) instanceof Number) {
-                    points.add(new double[] {((Number) p.get(0)).doubleValue(), ((Number) p.get(1)).doubleValue()});
-                }
-            }
-        }
-
-        return points;
-    }
-
-    /**
-     * {@code $geoWithin: {$center: [[x,y], r]}} (planar) and {@code $centerSphere: [[lon,lat], rRad]}
-     * (spherical, radius in radians). Every point of the checked value must lie inside the circle,
-     * mirroring the {@code $box} branch's semantics.
-     */
-    @SuppressWarnings("rawtypes")
-    private static boolean geoWithinCircle(Object checkValue, Object shape, boolean spherical) {
-        if (!(shape instanceof List) || ((List) shape).size() < 2) {
-            return false;
-        }
-
-        List shapeList = (List) shape;
-
-        if (!(shapeList.get(0) instanceof List) || !(shapeList.get(1) instanceof Number)) {
-            return false;
-        }
-
-        List centerList = (List) shapeList.get(0);
-
-        if (centerList.size() < 2 || !(centerList.get(0) instanceof Number) || !(centerList.get(1) instanceof Number)) {
-            return false;
-        }
-
-        double cx = ((Number) centerList.get(0)).doubleValue();
-        double cy = ((Number) centerList.get(1)).doubleValue();
-        double radius = ((Number) shapeList.get(1)).doubleValue();
-        List<double[]> points = extractGeoPoints(checkValue);
-
-        if (points.isEmpty()) {
-            return false;
-        }
-
-        for (double[] p : points) {
-            double distance = spherical ? centralAngleRadians(cx, cy, p[0], p[1])
-                              : Math.hypot(p[0] - cx, p[1] - cy);
-
-            if (distance > radius) {
-                return false;
-            }
-        }
-
-        return true;
-    }
-
-    /**
-     * Great-circle central angle (in radians) between two lon/lat points - the unit
-     * {@code $centerSphere} expresses its radius in.
-     */
-    private static double centralAngleRadians(double lon1, double lat1, double lon2, double lat2) {
-        double phi1 = Math.toRadians(lat1);
-        double phi2 = Math.toRadians(lat2);
-        double dPhi = phi2 - phi1;
-        double dLambda = Math.toRadians(lon2 - lon1);
-        double a = Math.sin(dPhi / 2) * Math.sin(dPhi / 2)
-                   + Math.cos(phi1) * Math.cos(phi2) * Math.sin(dLambda / 2) * Math.sin(dLambda / 2);
-        return 2 * Math.asin(Math.min(1.0, Math.sqrt(a)));
-    }
-
-    /**
-     * {@code $geoWithin: {$polygon: [[x,y], ...]}} - ray-casting point-in-polygon test. Every point of
-     * the checked value must lie inside the polygon.
-     */
-    private static boolean geoWithinPolygon(Object checkValue, Object shape) {
-        List<double[]> polygon = extractGeoPoints(shape);
-
-        if (polygon.size() < 3) {
-            return false;
-        }
-
-        List<double[]> points = extractGeoPoints(checkValue);
-
-        if (points.isEmpty()) {
-            return false;
-        }
-
-        for (double[] p : points) {
-            if (!pointInPolygon(p[0], p[1], polygon)) {
-                return false;
-            }
-        }
-
-        return true;
-    }
-
-    private static boolean pointInPolygon(double x, double y, List<double[]> polygon) {
-        boolean inside = false;
-
-        for (int i = 0, j = polygon.size() - 1; i < polygon.size(); j = i++) {
-            double xi = polygon.get(i)[0];
-            double yi = polygon.get(i)[1];
-            double xj = polygon.get(j)[0];
-            double yj = polygon.get(j)[1];
-
-            if (((yi > y) != (yj > y)) && (x < (xj - xi) * (y - yi) / (yj - yi) + xi)) {
-                inside = !inside;
-            }
-        }
-
-        return inside;
     }
 
     /**
@@ -818,6 +684,10 @@ public class QueryHelper {
                         Object operand = commandMap.get(commandKey);
                         String[] keyPath = keyQuery.contains(".") ? keyQuery.split("\\.") : null;
 
+                        if (GeoMatching.isGeoOperator(commandKey)) {
+                            return GeoMatching.condition(keyQuery, commandKey, operand).test(toCheck);
+                        }
+
                         if ("$size".equals(commandKey)) {
                             return ValueMatching.matchesSize(toCheck, keyQuery, keyQuery.contains(".") ? keyQuery.split("\\.") : null, commandMap.get(commandKey));
                         }
@@ -1223,170 +1093,6 @@ public class QueryHelper {
                                 }
 
                                 return true;
-
-                            case "$nearSphere":
-                            case "$near":
-                                if (!(checkValue instanceof List)) {
-                                    log.warn("No proper coordinates found");
-                                    return false;
-                                }
-
-                                if ((commandMap.get(commandKey) instanceof Map)) {
-                                    Map qmap = ((Map) commandMap.get(commandKey));
-                                    Map geo = (Map) qmap.get("$geometry");
-
-                                    if (geo.containsKey("type")) {
-                                        if (!geo.get("type").equals("Point")) {
-                                            log.warn("$near needs a point as parameter");
-                                            return false;
-                                        }
-
-                                        List<Double> coord = (List<Double>) geo.get("coordinates");
-
-                                        if (coord == null || coord.size() != 2) {
-                                            log.warn("Coordinates for point wrong!");
-                                            return false;
-                                        }
-
-                                        double lat1 = (Double) coord.get(1);
-                                        double lon1 = (Double) coord.get(0);
-                                        double lat2 = ((List<Double>) checkValue).get(1);
-                                        double lon2 = ((List<Double>) checkValue).get(0);
-                                        // The math module contains a function
-                                        // named toRadians which converts from
-                                        // degrees to radians.
-                                        lon1 = Math.toRadians(lon1);
-                                        lon2 = Math.toRadians(lon2);
-                                        lat1 = Math.toRadians(lat1);
-                                        lat2 = Math.toRadians(lat2);
-                                        // Haversine toRadiansent,eol,start
-                                        double dlon = lon2 - lon1;
-                                        double dlat = lat2 - lat1;
-                                        double a = Math.pow(Math.sin(dlat / 2), 2) + Math.cos(lat1) * Math.cos(lat2) * Math.pow(Math.sin(dlon / 2), 2);
-                                        double c = 2 * Math.asin(Math.sqrt(a));
-                                        // Radius of earth
-                                        double r = 6371;
-                                        double distance = c * r;
-
-                                        if (qmap.containsKey("$minDistance") && distance < (Double) qmap.get("$minDistance")) {
-                                            return false;
-                                        }
-
-                                        if (qmap.containsKey("$maxDistance") && distance > (Double) qmap.get("$maxDistance")) {
-                                            return false;
-                                        }
-
-                                        if (!qmap.containsKey("$maxDistance") && !qmap.containsKey("$minDistance")) {
-                                            log.warn("No distance given?");
-                                            return true;
-                                        }
-
-                                        return true;
-                                    }
-
-                                    return false;
-                                } else {
-                                    log.error("Could not parse near query");
-                                    return false;
-                                }
-
-                            case "$geoWithin":
-                                if (!(checkValue instanceof List)) {
-                                    log.warn("No proper coordinates found");
-                                    return false;
-                                }
-
-                                if (!(commandMap.get(commandKey) instanceof Map)) {
-                                    log.warn("No proper geoWithin query for " + keyQuery);
-                                    return false;
-                                }
-
-                                Map<String, Object> geoQuery = (Map<String, Object>) commandMap.get(commandKey);
-                                List coordToCheckWithin = (List) checkValue;
-
-                                if (geoQuery.containsKey("$box")) {
-                                    // coordinates=list of 2 points
-                                    List coords = (List) geoQuery.get("$box");
-
-                                    if (coords.size() > 2) {
-                                        log.error("Box coordinates should be 2 Points!");
-                                    } else if (coords.size() < 2) {
-                                        log.error("No proper box coordinates");
-                                        return false;
-                                    }
-
-                                    // checking on a flat surface!
-                                    var upperLeftX = (Double)((List)(coords.get(0))).get(0);
-                                    var upperLeftY = (Double)((List)(coords.get(0))).get(1);
-                                    var lowerRightX = (Double)((List)(coords.get(1))).get(0);
-                                    var lowerRightY = (Double)((List)(coords.get(1))).get(1);
-
-                                    if (lowerRightX < upperLeftX) {
-                                        var tmp = upperLeftX;
-                                        upperLeftX = lowerRightX;
-                                        lowerRightX = tmp;
-                                    }
-
-                                    if (lowerRightY < upperLeftY) {
-                                        var tmp = upperLeftY;
-                                        upperLeftY = lowerRightY;
-                                        lowerRightY = tmp;
-                                    }
-
-                                    if (coordToCheckWithin.size() == 2 && coordToCheckWithin.get(0) instanceof Double) {
-                                        // single coordinate
-                                        var x = (Double)((List) coordToCheckWithin).get(0);
-                                        var y = (Double)((List) coordToCheckWithin).get(1);
-
-                                        if (x > lowerRightX || x < upperLeftX) {
-                                            return false;
-                                        }
-
-                                        if (y > lowerRightY || y < upperLeftY) {
-                                            return false;
-                                        }
-
-                                        return true;
-                                    }
-
-                                    for (Object o : coordToCheckWithin) {
-                                        for (List<Double> coord : ((List<List<Double >> ) o)) {
-                                            var x = coord.get(0);
-                                            var y = coord.get(1);
-
-                                            if (x > lowerRightX || x < upperLeftX) {
-                                                return false;
-                                            }
-
-                                            if (y > lowerRightY || y < upperLeftY) {
-                                                return false;
-                                            }
-                                        }
-                                    }
-
-                                    return true;
-                                }
-
-                                // #242: $center/$centerSphere/$polygon previously matched no branch here
-                                // and fell through to the method's unconditional "return true", so EVERY
-                                // document silently matched. Like $box above, a multi-point field must
-                                // have all of its points inside the shape.
-                                if (geoQuery.containsKey("$center")) {
-                                    return geoWithinCircle(coordToCheckWithin, geoQuery.get("$center"), false);
-                                }
-
-                                if (geoQuery.containsKey("$centerSphere")) {
-                                    return geoWithinCircle(coordToCheckWithin, geoQuery.get("$centerSphere"), true);
-                                }
-
-                                if (geoQuery.containsKey("$polygon")) {
-                                    return geoWithinPolygon(coordToCheckWithin, geoQuery.get("$polygon"));
-                                }
-
-                                // Unknown/unimplemented shape (e.g. GeoJSON $geometry): fail closed rather
-                                // than matching the whole collection.
-                                log.error("Unsupported $geoWithin shape " + geoQuery.keySet() + " - not matching");
-                                return false;
 
                             case "$options":
                                 break;
@@ -2450,7 +2156,7 @@ public class QueryHelper {
         return Collections.singletonList(value);
     }
 
-    private static List<?> toListView(Object value) {
+    static List<?> toListView(Object value) {
         if (value instanceof List) {
             return (List<?>) value;
         }

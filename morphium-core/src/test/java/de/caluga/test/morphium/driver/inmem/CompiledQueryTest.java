@@ -507,6 +507,23 @@ public class CompiledQueryTest {
         cases.add(new Case("$geoWithin box, inside", Doc.of("pos", Doc.of("$geoWithin", box)), Doc.of("pos", List.of(5.0, 5.0)), true));
         cases.add(new Case("$geoWithin box, outside", Doc.of("pos", Doc.of("$geoWithin", box)), Doc.of("pos", List.of(50.0, 50.0)), false));
 
+        Doc square = Doc.of("type", "Polygon", "coordinates", List.of(List.of(List.of(0, 0), List.of(10, 0), List.of(10, 10), List.of(0, 10),
+                            List.of(0, 0))));
+        Map<String, Object> shapes = Doc.of("$polygon", List.of(List.of(0, 0), List.of(10, 0), List.of(10, 10)), "$center", List.of(List.of(5, 5), 2),
+                                            "$centerSphere", List.of(List.of(5, 5), 0.05), "$geometry", square);
+
+        for (Map.Entry<String, Object> shape : shapes.entrySet()) {
+            Doc within = Doc.of("pos", Doc.of("$geoWithin", Doc.of(shape.getKey(), shape.getValue())));
+            cases.add(new Case("$geoWithin " + shape.getKey() + ", inside", within, Doc.of("pos", List.of(6, 5)), true));
+            cases.add(new Case("$geoWithin " + shape.getKey() + ", one of two inside", within,
+                               Doc.of("pos", List.of(List.of(50, 50), List.of(6, 5))), true));
+            cases.add(new Case("$geoWithin " + shape.getKey() + ", outside", within, Doc.of("pos", List.of(50, 50)), false));
+            cases.add(new Case("$geoWithin " + shape.getKey() + ", missing", within, Doc.of("x", 1), false));
+        }
+
+        cases.add(new Case("$geoWithin box, GeoJSON point", Doc.of("a.pos", Doc.of("$geoWithin", box)),
+                           Doc.of("a", List.of(Doc.of("pos", Doc.of("type", "Point", "coordinates", List.of(5, 5))))), true));
+
         Doc pointGeom = Doc.of("type", "Point", "coordinates", List.of(1.0, 1.0));
         cases.add(new Case("$geoIntersects point==point", Doc.of("pos", Doc.of("$geoIntersects", Doc.of("$geometry", pointGeom))),
                             Doc.of("pos", pointGeom), true));

@@ -9070,6 +9070,14 @@ public class InMemoryDriver implements MorphiumDriver, MongoConnection {
                 QueryHelper.rejectWhereInContext(projection);
             }
 
+            // GH-401: $near is no predicate, it filters and orders the candidates below
+            Map<String, Object> wholeQuery = query;
+            GeoMatching.Near near = GeoMatching.extractNear(query);
+
+            if (near != null) {
+                query = near.rest();
+            }
+
             // A read of a missing collection must not create it (mongod semantics, also C4 of #551B),
             // but its filter is still checked in full: compiling refuses what validateQuery lets pass.
             if (!collectionExistsRaw(db, collection)) {
@@ -9091,7 +9099,7 @@ public class InMemoryDriver implements MorphiumDriver, MongoConnection {
             // occasionally less selective) choice for this eligibility check - matchesQuery below
             // still re-validates every candidate regardless of how it was reached.
             Iterator<Map<String, Object>> indexSortIterator = null;
-            if (sort != null && !sort.isEmpty() && !hasCollation(collation)) {
+            if (near == null && sort != null && !sort.isEmpty() && !hasCollation(collation)) {
                 CollectionIndexStore indexStore = getIndexStore(db, collection);
                 // planningDefinitions(), not definitions() - see getDataFromIndex (#289).
                 Collection<IndexDefinition> defs = indexStore.planningDefinitions();
@@ -9111,6 +9119,12 @@ public class InMemoryDriver implements MorphiumDriver, MongoConnection {
                 fullScans++;
             } else {
                 indexHits++;
+            }
+
+            if (near != null) {
+                // nearest first; an explicit sort below wins, skip and limit count in this order
+                partialHitData = near.order(partialHitData != null ? partialHitData : getCollection(db, collection),
+                                            indexesForRead(db, collection), wholeQuery);
             }
 
             List<Map<String, Object>> ret = new ArrayList<>();
@@ -10212,6 +10226,11 @@ public class InMemoryDriver implements MorphiumDriver, MongoConnection {
         try {
             Map<String, Object> query = leadingMatch == null ? Doc.of() : leadingMatch;
             QueryHelper.validateQuery(query);
+
+            if (GeoMatching.containsNear(query)) {
+                throw GeoMatching.nearInAggregation();
+            }
+
             query = rewriteTextSearch(db, collection, query);
 
             if (!collectionExistsRaw(db, collection)) {
@@ -10255,6 +10274,48 @@ public class InMemoryDriver implements MorphiumDriver, MongoConnection {
             }
 
             return new AggregationInput(documents, stage, source.size());
+        } finally {
+            lock.readLock().unlock();
+        }
+    }
+
+    /**
+     * The {@code $geoNear} stage (GH-401): the documents that match its query and are in its distance range, nearest
+     * first, as copies with the distance in them. Always the first stage, so it reads the stored documents.
+     */
+    AggregationInput geoNear(String db, String collection, Map<String, Object> params, Map<String, Object> collation)
+    throws MorphiumDriverException {
+        GeoMatching.Stage stage = new GeoMatching.Stage(params);
+        java.util.concurrent.locks.ReadWriteLock lock = getCollectionLock(db, collection);
+        lock.readLock().lock();
+
+        try {
+            if (!collectionExistsRaw(db, collection)) {
+                throw updateError(26, "$geoNear needs a collection to run, but " + db + "." + collection + " does not exist");
+            }
+
+            QueryHelper.validateQuery(stage.query);
+            CompiledQuery compiledQuery = CompiledQuery.compile(stage.query, collation);
+            List<Map<String, Object>> matching = new ArrayList<>();
+            List<Map<String, Object>> stored = getCollection(db, collection);
+
+            for (Map<String, Object> o : stored) {
+                if (compiledQuery.matches(o)) {
+                    matching.add(o);
+                }
+            }
+
+            List<Map<String, Object>> documents = stage.run(matching, indexesForRead(db, collection), db + "." + collection, o -> {
+                Map<String, Object> copy = deepCopyDocWithRetry(o);
+
+                if (copy.get("_id") instanceof ObjectId id) {
+                    copy.put("_id", new MorphiumId(id));
+                }
+
+                return copy;
+            });
+            fullScans++;
+            return new AggregationInput(documents, "GEO_NEAR", stored.size());
         } finally {
             lock.readLock().unlock();
         }
@@ -10389,6 +10450,10 @@ public class InMemoryDriver implements MorphiumDriver, MongoConnection {
                 recordSlowQueryIfNeeded(db, collection, query, "COLLSCAN", __size,
                         (System.nanoTime() - __slowQueryStartNanos) / 1_000_000);
                 return __size;
+            }
+
+            if (GeoMatching.hasNear(query)) {
+                return find(db, collection, query, null, null, collation, 0, 0, true).size();
             }
 
             // Same null/empty candidate-selection reasoning as find() - see getDataFromIndex's

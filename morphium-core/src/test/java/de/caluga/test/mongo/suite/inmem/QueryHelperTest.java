@@ -411,15 +411,14 @@ public class QueryHelperTest extends MorphiumInMemTestBase {
         assertFalse(QueryHelper.matchesQuery(query.toQueryObject(), doc, null));
     }
 
+    /** GH-401: $near orders a result and is no predicate; the driver takes it out of the query before matching */
     @Test
-    public void geoNearTests() {
-        GeoSearchTests.Place p = new GeoSearchTests.Place();
-        p.setPosition(Arrays.asList(-73.9667,40.78));
-        var ret=QueryHelper.matchesQuery(Doc.of("position",Doc.of("$near",Doc.of(
-          "$geometry",Doc.of("type","Point","coordinates",Arrays.asList(-73.9966,40.77)),
-          "$minDistance",1.0,"$maxDistance",5.0))),
-          morphium.getMapper().serialize(p), null);
-        assertTrue(ret);
+    public void nearIsNoPredicate() {
+        Map<String, Object> near = Doc.of("position", Doc.of("$near", Doc.of("$geometry",
+                                          Doc.of("type", "Point", "coordinates", Arrays.asList(-73.9966, 40.77)))));
+        var e = assertThrows(RuntimeException.class,
+                             () -> QueryHelper.matchesQuery(near, Doc.of("position", Arrays.asList(-73.9667, 40.78)), null));
+        assertEquals(2, ((Number) ((de.caluga.morphium.driver.MorphiumDriverException) e).getMongoCode()).intValue());
     }
 
     @Test

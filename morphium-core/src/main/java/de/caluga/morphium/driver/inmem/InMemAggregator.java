@@ -1718,6 +1718,11 @@ public class InMemAggregator<T, R> implements Aggregator<T, R> {
                 break;
 
             case "$match":
+                if (GeoMatching.containsNear(step.get(stage))) {
+                    MorphiumDriverException near = GeoMatching.nearInAggregation();
+                    throw mongoCommandError((Integer) near.getMongoCode(), near.getMessage());
+                }
+
                 //noinspection unchecked
                 Map<String, Object> colMap = collationMap();
 
@@ -2589,43 +2594,9 @@ public class InMemAggregator<T, R> implements Aggregator<T, R> {
             }
 
             case "$geoNear":
-                op = step.get(stage);
-                if (op instanceof Map) {
-                    Map<String, Object> geoNearParams = (Map<String, Object>) op;
-                    Object nearPoint = geoNearParams.get("near");
-                    String keyField = (String) geoNearParams.get("key");
-                    String distanceField = (String) geoNearParams.get("distanceField");
-                    Map<String, Object> query = (Map<String, Object>) geoNearParams.get("query");
+                // the first stage is answered by the driver before the pipeline runs
+                throw mongoCommandError(40602, "$geoNear is only valid as the first stage in a pipeline");
 
-                    List<Map<String, Object>> geoResults = new ArrayList<>();
-
-                    for (Map<String, Object> doc : data) {
-                        // Apply query filter if provided
-                        if (query != null && !QueryHelper.matchesQuery(query, doc, null)) {
-                            continue;
-                        }
-
-                        // Calculate distance
-                        Double distance = calculateDistance(doc, nearPoint, keyField);
-                        if (distance != null) {
-                            // Create a copy of the document and add distance field
-                            Map<String, Object> resultDoc = new LinkedHashMap<>(doc);
-                            setNestedValue(resultDoc, distanceField, distance);
-                            geoResults.add(resultDoc);
-                        }
-                    }
-
-                    // Sort by distance (closest first)
-                    geoResults.sort((a, b) -> {
-                        Double distA = getNestedValue(a, distanceField);
-                        Double distB = getNestedValue(b, distanceField);
-                        return Double.compare(distA != null ? distA : Double.MAX_VALUE,
-                                             distB != null ? distB : Double.MAX_VALUE);
-                    });
-
-                    ret = geoResults;
-                }
-                break;
             case "$documents":
                 ret = stageDocuments(step.get(stage));
                 break;
@@ -2742,24 +2713,44 @@ public class InMemAggregator<T, R> implements Aggregator<T, R> {
                 pipeline = encodedFormOf(pipeline, drv);
             }
 
-            Map<String, Object> leadingMatch = null;
+            int first = 0;
 
-            if (!pipeline.isEmpty() && pipeline.get(0).size() == 1
-                    && pipeline.get(0).get("$match") instanceof Map<?, ?> m) {
-                @SuppressWarnings("unchecked")
-                Map<String, Object> match = (Map<String, Object>) m;
-                leadingMatch = match;
-                firstStage = 1;
+            while (first < pipeline.size() && Map.of().equals(pipeline.get(first).get("$match"))) {
+                first++;
             }
 
-            try {
-                InMemoryDriver.AggregationInput input = drv.findAggregationInput(q.getDB(), q.getCollectionName(),
-                        leadingMatch, collationMap());
-                result = input.documents();
-                lastInputStage = input.stage();
-                lastInputDocsExamined = input.docsExamined();
-            } catch (MorphiumDriverException e) {
-                throw new IllegalArgumentException(e.getMessage(), e);
+            if (first < pipeline.size() && pipeline.get(first).get("$geoNear") instanceof Map<?, ?> params) {
+                try {
+                    @SuppressWarnings("unchecked")
+                    InMemoryDriver.AggregationInput input = drv.geoNear(q.getDB(), q.getCollectionName(),
+                            (Map<String, Object>) params, collationMap());
+                    result = input.documents();
+                    lastInputStage = input.stage();
+                    lastInputDocsExamined = input.docsExamined();
+                    firstStage = first + 1;
+                } catch (MorphiumDriverException e) {
+                    throw new IllegalArgumentException(e.getMessage(), e);
+                }
+            } else {
+                Map<String, Object> leadingMatch = null;
+
+                if (!pipeline.isEmpty() && pipeline.get(0).size() == 1
+                        && pipeline.get(0).get("$match") instanceof Map<?, ?> m) {
+                    @SuppressWarnings("unchecked")
+                    Map<String, Object> match = (Map<String, Object>) m;
+                    leadingMatch = match;
+                    firstStage = 1;
+                }
+
+                try {
+                    InMemoryDriver.AggregationInput input = drv.findAggregationInput(q.getDB(), q.getCollectionName(),
+                            leadingMatch, collationMap());
+                    result = input.documents();
+                    lastInputStage = input.stage();
+                    lastInputDocsExamined = input.docsExamined();
+                } catch (MorphiumDriverException e) {
+                    throw new IllegalArgumentException(e.getMessage(), e);
+                }
             }
         } else {
             @SuppressWarnings("unchecked")
@@ -3571,72 +3562,6 @@ public class InMemAggregator<T, R> implements Aggregator<T, R> {
     }
 
     /**
-     * Calculate distance between a document's location field and a target point
-     */
-    private Double calculateDistance(Map<String, Object> doc, Object nearPoint, String keyField) {
-        Object locationValue = doc.get(keyField);
-        if (locationValue == null || nearPoint == null) {
-            return null;
-        }
-
-        try {
-            double[] targetCoords = extractCoordinates(nearPoint);
-            double[] docCoords = extractCoordinates(locationValue);
-
-            if (targetCoords == null || docCoords == null) {
-                return null;
-            }
-
-            // Use Haversine formula for distance calculation (same as in QueryHelper)
-            double lon1 = Math.toRadians(targetCoords[0]);
-            double lat1 = Math.toRadians(targetCoords[1]);
-            double lon2 = Math.toRadians(docCoords[0]);
-            double lat2 = Math.toRadians(docCoords[1]);
-
-            double dlon = lon2 - lon1;
-            double dlat = lat2 - lat1;
-            double a = Math.pow(Math.sin(dlat / 2), 2) + Math.cos(lat1) * Math.cos(lat2) * Math.pow(Math.sin(dlon / 2), 2);
-            double c = 2 * Math.asin(Math.sqrt(a));
-            double r = 6371; // Earth's radius in kilometers
-            return c * r;
-        } catch (Exception e) {
-            log.warn("Error calculating distance: {}", e.getMessage());
-            return null;
-        }
-    }
-
-    /**
-     * Extract coordinates from various point representations
-     */
-    @SuppressWarnings("unchecked")
-    private double[] extractCoordinates(Object point) {
-        if (point instanceof Map) {
-            Map<String, Object> pointMap = (Map<String, Object>) point;
-
-            // Handle GeoJSON Point format: {"type": "Point", "coordinates": [lon, lat]}
-            if ("Point".equals(pointMap.get("type")) && pointMap.containsKey("coordinates")) {
-                List<?> coords = (List<?>) pointMap.get("coordinates");
-                if (coords != null && coords.size() >= 2) {
-                    return new double[]{
-                        ((Number) coords.get(0)).doubleValue(),
-                        ((Number) coords.get(1)).doubleValue()
-                    };
-                }
-            }
-        } else if (point instanceof List) {
-            // Handle array format: [lon, lat]
-            List<?> coords = (List<?>) point;
-            if (coords.size() >= 2) {
-                return new double[]{
-                    ((Number) coords.get(0)).doubleValue(),
-                    ((Number) coords.get(1)).doubleValue()
-                };
-            }
-        }
-        return null;
-    }
-
-    /**
      * Set a nested value in a map using dot notation (e.g., "dist.calculated")
      */
     @SuppressWarnings("unchecked")
@@ -3653,25 +3578,6 @@ public class InMemAggregator<T, R> implements Aggregator<T, R> {
         }
 
         current.put(parts[parts.length - 1], value);
-    }
-
-    /**
-     * Get a nested value from a map using dot notation (e.g., "dist.calculated")
-     */
-    @SuppressWarnings("unchecked")
-    private Double getNestedValue(Map<String, Object> map, String path) {
-        String[] parts = path.split("\\.");
-        Object current = map;
-
-        for (String part : parts) {
-            if (current instanceof Map) {
-                current = ((Map<String, Object>) current).get(part);
-            } else {
-                return null;
-            }
-        }
-
-        return (current instanceof Number) ? ((Number) current).doubleValue() : null;
     }
 
     /**

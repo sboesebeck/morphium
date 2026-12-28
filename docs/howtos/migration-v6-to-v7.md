@@ -1294,6 +1294,10 @@ Filters and expressions that were answered before can give another result or an 
 - `$add`/`$subtract` with a date give a date, not a number; converting a timestamp to a number is an error.
 - A failed `aggregate` command raises instead of answering an empty list.
 
+Geo queries answer as on MongoDB as well: distances of the GeoJSON form and of `$geoNear` are metres (before kilometres), `$near` returns the nearest first
+and raises error 291 without a `2d`/`2dsphere` index. Morphium creates no index with the default `WARN_ON_STARTUP`, so a test with `$near` has to create it
+(`morphium.ensureIndicesFor(Entity.class)`). See [Geo queries](../inmemory-driver.md#geo-queries).
+
 ## What does not change
 
 - Stays deprecated, without effect as before: the heartbeat frequency of `clusterSettings()` and `connectionSettings()` and `replicaSetMonitoringTimeout` (#594). The heartbeat is set with `driverSettings().setHeartbeatFrequency`.
