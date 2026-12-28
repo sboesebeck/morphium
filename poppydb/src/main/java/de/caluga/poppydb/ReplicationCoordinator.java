@@ -49,7 +49,7 @@ public class ReplicationCoordinator {
     /** A secondary counts as live while its last report is younger than this. */
     private static final long SECONDARY_STALE_MS = 30000;
 
-    /** Grace before a wait started with no secondary in sight is given up as NO_SECONDARIES. */
+    /** Without elections: grace before a wait started with no secondary in sight is given up as NO_SECONDARIES. */
     private static final long NO_SECONDARIES_GRACE_MS = 100;
 
     /** At most one summary WARN in this interval while write-concern timeouts continue. */
@@ -100,6 +100,7 @@ public class ReplicationCoordinator {
     // Configuration
     private final int replicaSetSize;
     private final long defaultWriteConcernTimeoutMs;
+    private final boolean giveUpWithoutSecondaries;
 
     // Cumulative counters for serverStatus; shared across coordinator instances when handed in by
     // PoppyDB, so they survive the coordinator replacement on a leadership change.
@@ -139,10 +140,22 @@ public class ReplicationCoordinator {
      */
     public ReplicationCoordinator(int replicaSetSize, long defaultWriteConcernTimeoutMs,
                                   WriteConcernWaitStats waitStats, LongSupplier primarySequence) {
+        this(replicaSetSize, defaultWriteConcernTimeoutMs, waitStats, primarySequence, true);
+    }
+
+    /**
+     * @param giveUpWithoutSecondaries whether a wait that starts before any secondary has reported ends after a short grace as
+     *                                 {@link WaitOutcome#NO_SECONDARIES}. Right for a set without elections only: an elected
+     *                                 primary has just had the votes of a majority, its secondaries are about to report (#609)
+     */
+    public ReplicationCoordinator(int replicaSetSize, long defaultWriteConcernTimeoutMs,
+                                  WriteConcernWaitStats waitStats, LongSupplier primarySequence,
+                                  boolean giveUpWithoutSecondaries) {
         this.replicaSetSize = replicaSetSize;
         this.defaultWriteConcernTimeoutMs = defaultWriteConcernTimeoutMs;
         this.waitStats = waitStats == null ? new WriteConcernWaitStats() : waitStats;
         this.primarySequence = primarySequence == null ? writeSequence::get : primarySequence;
+        this.giveUpWithoutSecondaries = giveUpWithoutSecondaries;
     }
 
     /**
@@ -242,7 +255,7 @@ public class ReplicationCoordinator {
             } else {
                 // Fail fast if no secondaries have ever reported and the timeout is long - this
                 // used to be a 100ms sleep on a pool thread, it is a grace timer now.
-                armGrace = secondaryHeartbeats.isEmpty() && timeout > NO_SECONDARIES_GRACE_MS;
+                armGrace = giveUpWithoutSecondaries && secondaryHeartbeats.isEmpty() && timeout > NO_SECONDARIES_GRACE_MS;
                 register(waiter);
                 registered = true;
             }

@@ -2751,7 +2751,8 @@ public class MongoCommandHandler extends ChannelInboundHandlerAdapter {
             answer.put("writeConcernError", Doc.of(
                 "code", 64,
                 "codeName", "WriteConcernFailed",
-                "errmsg", "waiting for replication timed out",
+                "errmsg", outcome == ReplicationCoordinator.WaitOutcome.NO_SECONDARIES
+                        ? "no secondary has reported to this primary" : "waiting for replication timed out",
                 "errInfo", Doc.of("wtimeout", true)
             ));
         } else if (outcome == ReplicationCoordinator.WaitOutcome.STEPPED_DOWN) {

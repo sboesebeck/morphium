@@ -3287,8 +3287,9 @@ public class PoppyDB {
 
     /** A coordinator for this node's leadership, recording into the node's write-concern counters. */
     private ReplicationCoordinator newReplicationCoordinator() {
+        // only a set without elections gives up a wait early when no secondary has reported (#609)
         return new ReplicationCoordinator(hosts.size(), 10000, writeConcernWaitStats,
-                driver::getChangeStreamSequence);
+                driver::getChangeStreamSequence, !electionEnabled);
     }
 
     /** Test hook: the secondary-side replication manager (null on a node that is currently primary). */

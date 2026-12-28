@@ -101,6 +101,8 @@ public class WriteConcernWaitAnswerTest {
             assertNotNull(wce, outcome + " must be reported");
             assertEquals(64, wce.get("code"));
             assertEquals("WriteConcernFailed", wce.get("codeName"));
+            assertEquals(outcome == ReplicationCoordinator.WaitOutcome.NO_SECONDARIES ? "no secondary has reported to this primary"
+                    : "waiting for replication timed out", wce.get("errmsg"));
         }
     }
 

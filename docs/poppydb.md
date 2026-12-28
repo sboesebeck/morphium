@@ -390,8 +390,8 @@ secondary.start();
 
 When using entities with `@WriteSafety(level = SafetyLevel.WAIT_FOR_ALL_SLAVES)` or explicit write concerns with `w > 1`, PoppyDB handles the case where not all secondaries are available:
 
-- If no secondaries have connected yet, the server returns a `writeConcernError` after a brief grace period (100ms) instead of waiting for the full `wtimeout`
-- This allows you to store documents on the primary before starting secondary nodes
+- In a replica set **without elections** (static primary), if no secondary has reported yet the server returns a `writeConcernError` after a brief grace period (100ms) instead of waiting for the full `wtimeout`. This allows you to store documents on the primary before starting secondary nodes
+- In a replica set **with elections** there is no such shortcut: a new primary has just been elected by a majority, its secondaries report once they have connected. A wait ends with their reports, at `wtimeout` (also without one, or with `wtimeout: 0`: after 10 s) or when the primary steps down
 - Once secondaries connect, writes will properly wait for replication acknowledgment
 
 On MongoDB, `WAIT_FOR_ALL_SLAVES` also sends `j: true` (see "Write Safety" in `developer-guide.md`). PoppyDB
@@ -407,7 +407,7 @@ the primary and answered with `ok: 1`; a concern that could not be met is report
 
 | Situation | `writeConcernError` |
 |---|---|
-| `wtimeout` elapsed, or no secondary has ever reported (after the 100 ms grace) | `code: 64`, `codeName: "WriteConcernFailed"`, `errInfo: {wtimeout: true}` |
+| `wtimeout` elapsed; without elections also: no secondary has ever reported (after the 100 ms grace) | `code: 64`, `codeName: "WriteConcernFailed"`, `errInfo: {wtimeout: true}` |
 | the primary stepped down (or shut down) while the write was waiting | `code: 189`, `codeName: "PrimarySteppedDown"` - answered at once, not at the end of `wtimeout` |
 | the primary changed between applying the write and starting the wait (more than one member) | `code: 189`, `codeName: "PrimarySteppedDown"` - answered at once, counted as `steppedDown` |
 

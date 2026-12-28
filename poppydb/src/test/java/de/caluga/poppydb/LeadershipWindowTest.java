@@ -4,6 +4,7 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNotSame;
 import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import java.net.InetSocketAddress;
 import java.net.Socket;
@@ -150,6 +151,24 @@ public class LeadershipWindowTest {
                 assertNotNull(db.getReplicationCoordinator(), "the new leadership has a coordinator");
                 assertNotSame(first, db.getReplicationCoordinator(), "and it is its own one");
             }
+        }
+    }
+
+    /** #609: nobody has reported to this new primary yet; the write waits for its wtimeout, not for 100 ms */
+    @Test
+    @Timeout(90)
+    public void aNewLeaderWaitsForTheWtimeoutBeforeItGivesUp() throws Exception {
+        startMember();
+        grantVotes.set(true);
+        await(() -> election.isLeader() && db.isPrimary() && db.getPrimaryHost() != null, "the leadership");
+        long startedAtMs = System.currentTimeMillis();
+
+        try (Socket sock = send(2, 1_000)) {
+            Map<String, Object> wce = writeConcernError(sock);
+            assertNotNull(wce, "nobody acknowledged");
+            assertEquals(64, ((Number) wce.get("code")).intValue(), "error: " + wce);
+            long waited = System.currentTimeMillis() - startedAtMs;
+            assertTrue(waited >= 1_000, "given up after " + waited + " ms");
         }
     }
 

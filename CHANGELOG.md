@@ -427,6 +427,11 @@ The mapper wrote every `BigDecimal` as a `double`, so precision was gone at writ
 
 ### Fixed
 
+#### PoppyDB: no write concern is given up after 100 ms directly after a start or failover (#609)
+A new primary had no report of any secondary yet and ended a waiting write, or a commit, after 100 ms although its secondaries were
+about to report. With elections the wait now runs until it is acknowledged, its `wtimeout` (default 10 s) or a step down. A replica set
+without elections keeps the quick answer; its error message now says that no secondary has reported.
+
 #### PooledDriver: a primary read gets the same second chance as a write (#587)
 When the heartbeat evicted the primary (or the only node of a standalone) while a read with read preference `PRIMARY` waited for a connection, the read failed at once. It waits the same short grace as a write now and tries once more. Without a primary such a read waits as long as a write does, at least twice the heartbeat frequency, and reports "No primary node found". Test: `PooledDriverPrimaryReturnsTest`.
 
