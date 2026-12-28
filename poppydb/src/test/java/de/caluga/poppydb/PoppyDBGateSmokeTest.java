@@ -34,10 +34,9 @@ import static org.junit.jupiter.api.Assertions.*;
  *       as a non-blocking stage with retries and flaky detection.</li>
  * </ul>
  *
- * <p>It exists because the pre-existing end-to-end tests ({@code PoppyDBTest} and friends) are
- * {@code @Disabled} for being flaky under parallel runs, so the gate used to run twelve minutes
- * of election and replication logic tests while skipping the question it is actually there to
- * answer.
+ * <p>It exists because the end-to-end tests ({@code PoppyDBTest} and friends) take minutes and
+ * belong in the module suite: the gate used to run twelve minutes of election and replication
+ * logic tests while skipping the question it is actually there to answer.
  */
 public class PoppyDBGateSmokeTest {
 

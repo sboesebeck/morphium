@@ -200,7 +200,8 @@ are now read by the driver: `false` means one attempt, the error goes out at onc
   network error is the driver's job.
 - **A write that takes longer on the server than the client's `connectionSettings.maxWaitTime`** (default 2000 ms) ends the same way: the client times out waiting
   for the reply and throws `MorphiumWriteStateUnknownException`; the server may still execute it. That is not a retry, it is the same unknown state as a lost
-  connection.
+  connection. A write with a write concern `wtimeout` is different: the client waits `maxWaitTime + wtimeout` for its reply, so such a call may block longer than
+  `maxWaitTime`.
 - **PoppyDB replication flow control** parks writes while the slowest secondary lags. Its `replication-flow-control-max-wait` default dropped from `10s` to `1s`
   so a parked write is released and answered **before** the client's default `maxWaitTime` (2000 ms) expires. **Keep `replication-flow-control-max-wait` below
   `maxWaitTime`**; with a value at or above 2000 ms PoppyDB warns at startup and clients with the default configuration see `MorphiumWriteStateUnknownException`.

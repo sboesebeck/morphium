@@ -45,7 +45,7 @@ public class JournalConcernHonestyTest {
         Map<String, Object> answer = Doc.of("ok", 1.0, "n", 1);
         boolean async = handler.postWrite(null,
                 Doc.of("$db", db, "insert", coll, "writeConcern", Doc.of("j", true)),
-                "insert", answer, 1);
+                "insert", answer, 1, null);
 
         assertFalse(async, "j:true must not enter the async replication wait");
         @SuppressWarnings("unchecked")
@@ -59,13 +59,13 @@ public class JournalConcernHonestyTest {
     @Test
     public void journalFalseOrAbsentStaysClean() {
         Map<String, Object> plain = Doc.of("ok", 1.0, "n", 1);
-        handler.postWrite(null, Doc.of("$db", db, "insert", coll), "insert", plain, 1);
+        handler.postWrite(null, Doc.of("$db", db, "insert", coll), "insert", plain, 1, null);
         assertNull(plain.get("writeConcernError"));
 
         Map<String, Object> jFalse = Doc.of("ok", 1.0, "n", 1);
         handler.postWrite(null,
                 Doc.of("$db", db, "insert", coll, "writeConcern", Doc.of("j", false)),
-                "insert", jFalse, 1);
+                "insert", jFalse, 1, null);
         assertNull(jFalse.get("writeConcernError"), "j:false is satisfiable - memory acknowledgment needs no journal");
     }
 }

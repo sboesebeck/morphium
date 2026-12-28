@@ -6,20 +6,20 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 import org.junit.jupiter.api.Test;
 
 /**
- * When a secondary reports its progress to the primary (#529). Progress is always reported; with
- * no progress, a heartbeat report goes out every 5 s so an idle set keeps its secondaries live -
- * but only once the initial sync is complete. Before that the node has applied nothing: counting
- * it as live would switch off the primary's 100 ms "no secondaries" answer and make every
- * w&gt;=2 write during the initial sync wait its full timeout.
+ * When a secondary reports its progress to the primary (#529). Once the initial sync is complete,
+ * progress is always reported; with no progress, a heartbeat report goes out every 5 s so an idle
+ * set keeps its secondaries live. Before that nothing is reported: the node has applied nothing, a
+ * report would acknowledge writes it does not have (#600), switch off the primary's 100 ms "no
+ * secondaries" answer and make every w&gt;=2 write during the initial sync wait its full timeout.
  */
 public class ReplicationProgressHeartbeatTest {
 
     private static final long HEARTBEAT = ReplicationManager.PROGRESS_HEARTBEAT_INTERVAL_MS;
 
     @Test
-    public void progressIsAlwaysReported() {
+    public void progressIsReportedOnceTheInitialSyncIsComplete() {
         assertTrue(ReplicationManager.shouldReportProgress(5, 4, true, 1_000, 1_000));
-        assertTrue(ReplicationManager.shouldReportProgress(5, 4, false, 1_000, 1_000));
+        assertFalse(ReplicationManager.shouldReportProgress(5, 4, false, 1_000, 1_000));
     }
 
     @Test

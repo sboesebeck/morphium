@@ -37,6 +37,11 @@ public class WriteConcernWaitStats {
         }
     }
 
+    /** A write that was refused its confirmation at once, without ever waiting (#597). */
+    public void recordSteppedDown() {
+        steppedDown.incrementAndGet();
+    }
+
     /**
      * The {@code serverStatus.writeConcernWaits} document.
      *

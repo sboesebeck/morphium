@@ -242,7 +242,13 @@ See How‑To: [Aggregation Examples](./howtos/aggregation-examples.md) for more 
 | `MAJORITY`            | `"majority"`                          | MongoDB majority commit, the recommended durable setting     |
 | `WAIT_FOR_ALL_SLAVES` | number of **reachable** members, plus `j: true` | every member the driver can currently talk to, journaled; on a one-member set `"majority"` (see caveats) |
 
-`timeout` is the `wtimeout` in ms (`0` = wait forever), `waitForJournalCommit` sets `j: true`. Against a
+`timeout` is the `wtimeout` in ms, `waitForJournalCommit` sets `j: true`. With `timeout > 0` the client waits
+`maxWaitTime + timeout` for the reply of a write that waits for other members (`w` above 1, `"majority"`, a
+tag, or no `w`). With `0` the server waits without a limit on MongoDB and at most 10 s on PoppyDB, but the
+client gives up after `maxWaitTime` with `MorphiumWriteStateUnknownException`. A host that goes silent without
+closing the connection can therefore hold such a write for `maxWaitTime + timeout`; with
+`SingleMongoConnectDriver` the other callers of its one connection wait as well and give up after
+`5 * maxWaitTime`. Against a
 standalone server everything above `w:1` is downgraded to `w:1`, because the server could never satisfy it.
 `WAIT_FOR_ALL_SLAVES` sends `j: true` on a replica set even when `waitForJournalCommit` is left at `false`
 (see "Caveat: `WAIT_FOR_ALL_SLAVES` waits for the journal" below); no other level does.
@@ -274,7 +280,8 @@ against it (at most one `heartbeatFrequency`, default 1 s, plus the connect time
 with the old `w` and block for their `wtimeout`. A member that was never reachable since the client
 started, or that comes and goes, keeps `w` low. Two consequences to plan for:
 
-- Set a finite `timeout`. With `timeout = 0` a write issued inside the detection window waits forever.
+- Set a finite `timeout`. With `timeout = 0` a write issued inside the detection window keeps waiting on the
+  server, and the client gives up after `maxWaitTime` with `MorphiumWriteStateUnknownException`.
 - Treat a write that ran into `wtimeout` as "durability not confirmed", not as "failed": MongoDB (and
   PoppyDB) apply the write on the primary and report the missed replication as a `writeConcernError` in
   an otherwise successful reply. Morphium raises this as a `WriteConcernNotSatisfiedException` (GitHub #408):

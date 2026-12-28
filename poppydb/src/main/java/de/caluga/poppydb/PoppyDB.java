@@ -1178,6 +1178,8 @@ public class PoppyDB {
             electionManager.setFailedRestoreFiles(failedRestoreFiles);
             electionManager.setOnPartialRestoreAccepted(this::onPartialRestoreAccepted);
             electionManager.setOnLeadershipChange(this::onLeadershipChange);
+            electionManager.setOnLeadershipGained(this::onLeadershipGained);
+            electionManager.setOnLeadershipLost(this::onLeadershipLost);
             electionManager.setOnLeaderDiscovered(this::onLeaderDiscovered);
 
             // Replication progress, so the leader can tell whether a higher-priority peer
@@ -1231,6 +1233,43 @@ public class PoppyDB {
         driver.setReplicaSet(!rsName.isEmpty());
         driver.setReplicaSetName(rsName);
         driver.setHostSeed(hosts);
+    }
+
+    /**
+     * Every leadership has a coordinator of its own, present before the node counts as leader
+     * (#597). Runs under the ElectionManager's state lock: never take the PoppyDB monitor here,
+     * it is held while calling into the ElectionManager.
+     */
+    private void onLeadershipGained() {
+        if (shuttingDown || rsName.isEmpty() || hosts.size() <= 1) {
+            return;
+        }
+
+        ReplicationCoordinator fresh = newReplicationCoordinator();
+        ReplicationCoordinator previous = replicationCoordinatorRef.getAndSet(fresh);
+        log.info("Replication coordinator initialized for {} nodes", hosts.size());
+
+        if (previous != null) {
+            previous.close();
+        }
+
+        // shutdown() may have released the coordinator between the check above and the set
+        if (shuttingDown && replicationCoordinatorRef.compareAndSet(fresh, null)) {
+            fresh.close();
+        }
+    }
+
+    /**
+     * Ends the coordinator of a leadership together with it: the waits on it can never be
+     * acknowledged, not even by the progress reports of a later leadership of this node. Same
+     * locking rule as {@link #onLeadershipGained}.
+     */
+    private void onLeadershipLost() {
+        ReplicationCoordinator coordinator = replicationCoordinatorRef.getAndSet(null);
+
+        if (coordinator != null) {
+            coordinator.close();
+        }
     }
 
     /**
@@ -1327,10 +1366,8 @@ public class PoppyDB {
             awaitingFirstSync = false;
             primaryHost = host + ":" + port;
 
-            // Initialize replication coordinator (only if not already present)
-            if (hosts.size() > 1 && replicationCoordinatorRef.compareAndSet(null, newReplicationCoordinator())) {
-                log.info("Replication coordinator initialized for {} nodes", hosts.size());
-            }
+            // Normally present already (onLeadershipGained)
+            initCoordinatorIfMissing();
 
             // Stop replication from old primary (if any)
             if (replicationManager != null) {
@@ -1366,12 +1403,8 @@ public class PoppyDB {
         } else {
             // Stepping down from leader (primary flag already flipped to false by the caller)
 
-            // Clean up replication coordinator. Closing it releases the write-concern waits that
-            // still reference it - they can never be acknowledged once this node is not primary.
-            ReplicationCoordinator oldCoordinator = replicationCoordinatorRef.getAndSet(null);
-            if (oldCoordinator != null) {
-                oldCoordinator.close();
-            }
+            // The replication coordinator is not touched here: onLeadershipLost released it, and
+            // this body may run late enough to meet the coordinator of a newer leadership.
 
             // Writes parked by replication flow control were never applied; answer them
             // NotWritablePrimary so the client re-resolves the primary and retries there.
@@ -1393,6 +1426,29 @@ public class PoppyDB {
                 }
             }
         }
+    }
+
+    private void initCoordinatorIfMissing() {
+        if (hosts.size() <= 1) {
+            return;
+        }
+
+        ReplicationCoordinator fresh = newReplicationCoordinator();
+
+        if (!replicationCoordinatorRef.compareAndSet(null, fresh)) {
+            return;
+        }
+
+        // A late leader body on a node that has stepped down meanwhile: nothing would remove
+        // this coordinator again. Checked after the set, so a concurrent step down cannot slip
+        // in between.
+        if (electionManager != null && electionManager.isRunning() && !electionManager.isLeader()
+                && replicationCoordinatorRef.compareAndSet(fresh, null)) {
+            fresh.close();
+            return;
+        }
+
+        log.info("Replication coordinator initialized for {} nodes", hosts.size());
     }
 
     /**

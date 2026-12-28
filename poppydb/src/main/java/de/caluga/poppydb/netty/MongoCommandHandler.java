@@ -1202,6 +1202,9 @@ public class MongoCommandHandler extends ChannelInboundHandlerAdapter {
 
         Map<String, Object> answer;
 
+        // the leadership the write is applied under, see postWrite
+        ReplicationCoordinator coordinatorAtApply = replicationCoordinator();
+
         switch (cmd) {
             case "getCmdLineOpts":
                 Map<String, Object> optsSnap = cmdLineOpts;
@@ -1487,7 +1490,7 @@ public class MongoCommandHandler extends ChannelInboundHandlerAdapter {
         // (no thread involved) and sends the response itself; otherwise we send it here
         // synchronously.
         if (WRITE_COMMANDS.contains(cmd.toLowerCase())
-                && postWrite(ctx, doc, cmd, answer, requestId)) {
+                && postWrite(ctx, doc, cmd, answer, requestId, coordinatorAtApply)) {
             return; // response will be sent asynchronously after the replication wait
         }
 
@@ -2283,6 +2286,9 @@ public class MongoCommandHandler extends ChannelInboundHandlerAdapter {
                 }
             }
 
+            // the leadership the write is applied under, see postWrite
+            ReplicationCoordinator coordinatorAtApply = replicationCoordinator();
+
             // Execute command
             int cmdMsgId = driver.runCommand(new GenericCommand(driver).fromMap(doc));
             var result = driver.readSingleAnswer(cmdMsgId);
@@ -2388,7 +2394,7 @@ public class MongoCommandHandler extends ChannelInboundHandlerAdapter {
             // Shared write-concern handling (w>1 registers a wait with the replication
             // coordinator, which costs no thread, and sends the response itself).
             if (WRITE_COMMANDS.contains(cmd.toLowerCase())
-                    && postWrite(ctx, doc, cmd, answer, requestId)) {
+                    && postWrite(ctx, doc, cmd, answer, requestId, coordinatorAtApply)) {
                 return; // Response will be sent asynchronously
             }
 
@@ -2576,12 +2582,17 @@ public class MongoCommandHandler extends ChannelInboundHandlerAdapter {
      * itself once the coordinator reports the outcome, returning {@code true}. Otherwise it
      * returns {@code false} and the caller sends the response synchronously.
      *
-     * <p>The replication coordinator is resolved through {@link #replicationCoordinator()} at
-     * call time so a later switch to a live supplier needs no change here.
+     * <p>In a replica set of more than one member a w &gt; 1 write is never answered as a plain
+     * success without a confirmation (#597): if this node is not primary any more, has no
+     * coordinator, or has another one than {@code coordinatorAtApply}, the leadership the write
+     * was applied under is gone and the answer carries {@code PrimarySteppedDown} at once.
+     *
+     * @param coordinatorAtApply the coordinator resolved before the write was applied
      */
     // package-private: exercised by JournalConcernHonestyTest
     boolean postWrite(ChannelHandlerContext ctx, Map<String, Object> doc, String cmd,
-                              Map<String, Object> answer, int requestId) {
+                              Map<String, Object> answer, int requestId,
+                              ReplicationCoordinator coordinatorAtApply) {
         // PoppyDB has no journal: j:true promises durability that does not exist. Like mongod
         // without journaling, the write is executed but the concern fails honestly (code 2,
         // BadValue). Checked BEFORE the coordinator/primary guards so it also fires standalone,
@@ -2597,12 +2608,28 @@ public class MongoCommandHandler extends ChannelInboundHandlerAdapter {
         }
 
         ReplicationCoordinator coordinator = replicationCoordinator();
-        if (coordinator == null || !isCurrentPrimary()) {
+        boolean canWait = coordinator != null && isCurrentPrimary();
+        boolean replicated = rsName != null && !rsName.isEmpty() && hosts != null && hosts.size() > 1;
+        if (!canWait && !replicated) {
             return false;
         }
 
         int w = getWriteConcernW(doc);
         if (w <= 1) {
+            return false;
+        }
+
+        // nothing was written by a failed command, so there is no concern to fail
+        boolean failed = answer.get("ok") instanceof Number ok && ok.doubleValue() == 0;
+        if (replicated && !failed && (!canWait || coordinator != coordinatorAtApply)) {
+            addWriteConcernOutcome(answer, ReplicationCoordinator.WaitOutcome.STEPPED_DOWN);
+            if (writeConcernWaitStats != null) {
+                writeConcernWaitStats.recordSteppedDown();
+            }
+            return false;
+        }
+
+        if (!canWait) {
             return false;
         }
 

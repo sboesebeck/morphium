@@ -13,7 +13,6 @@ import java.util.Map;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
 
-import org.junit.jupiter.api.Disabled;
 import org.junit.jupiter.api.Tag;
 import org.junit.jupiter.api.Test;
 import org.slf4j.Logger;
@@ -37,7 +36,6 @@ import de.caluga.test.mongo.suite.base.TestUtils;
  * writes to the primary or auto-draining cursors.
  */
 @Tag("server")
-@Disabled("Disabled by default - starts real PoppyDB server(s) and is flaky under parallel test runs. Run manually with -Djunit.jupiter.conditions.deactivate=org.junit.*DisabledCondition (see ci/CLAUDE-testvm.md).")
 public class CommandSemanticsTest {
     private static final Logger log = LoggerFactory.getLogger(CommandSemanticsTest.class);
     private static final AtomicInteger MSG_ID = new AtomicInteger(1);
@@ -83,7 +81,24 @@ public class CommandSemanticsTest {
             }
             return false;
         });
+        // Until its first sync is complete a secondary is RECOVERING and refuses every data command
+        // with 13436, so nothing about a secondary can be tested before that.
+        for (PoppyDB srv : servers) {
+            TestUtils.waitForConditionToBecomeTrue(20000, "node " + srv.getPort() + " neither primary nor synced", () -> {
+                try (Socket probe = connect(srv.getPort())) {
+                    Map<String, Object> hello = command(probe, Doc.of("hello", 1, "$db", "admin"));
+                    return srv.isPrimary() || Boolean.TRUE.equals(hello.get("secondary"));
+                } catch (Exception e) {
+                    return false;
+                }
+            });
+        }
         return servers;
+    }
+
+    /** A direct read on a secondary has to say that it accepts one, otherwise it is refused with 13435. */
+    private static Map<String, Object> secondaryOk() {
+        return Doc.of("mode", "secondaryPreferred");
     }
 
     private void shutdownAll(List<PoppyDB> servers) {
@@ -119,7 +134,7 @@ public class CommandSemanticsTest {
 
                 // The secondary data must be unchanged.
                 Map<String, Object> count = command(sock, Doc.of(
-                        "count", "sem_coll", "query", Doc.of(), "$db", "semtest"));
+                        "count", "sem_coll", "query", Doc.of(), "$db", "semtest", "$readPreference", secondaryOk()));
                 assertEquals(1.0, ok(count), "count must succeed on secondary");
                 assertEquals(0, ((Number) count.get("n")).intValue(),
                         "rejected insert must not have written to the secondary");
@@ -262,7 +277,8 @@ public class CommandSemanticsTest {
                 // document by the time the client received the reply - proving w:2 waited for
                 // the secondary's ack rather than acking as soon as the primary wrote locally.
                 Map<String, Object> secondaryCount = command(secondarySock, Doc.of(
-                        "count", "sem_w2", "query", Doc.of("_id", 1), "$db", "semtest"));
+                        "count", "sem_w2", "query", Doc.of("_id", 1), "$db", "semtest",
+                        "$readPreference", secondaryOk()));
                 assertEquals(1.0, ok(secondaryCount), "count must succeed on secondary");
                 assertEquals(1, ((Number) secondaryCount.get("n")).intValue(),
                         "w:2 ack must mean the secondary already has the document by the time the "
@@ -527,20 +543,6 @@ public class CommandSemanticsTest {
                     .orElseThrow(() -> new AssertionError("no secondary found"));
             log.info("Using secondary on port {}", secondary.getPort());
 
-            // "hello" is a control-plane command (bypasses preDispatch entirely), so it is a safe
-            // probe for the secondary's initial-sync state. Wait until it reports secondary:true
-            // (initial sync complete) - otherwise the RECOVERING check ((0) in preDispatch, added
-            // in ea1baa4b) fires first and rejects with NotPrimaryOrSecondary (13436) instead of
-            // reaching the readPreference check this test targets.
-            TestUtils.waitForConditionToBecomeTrue(20000, "secondary did not finish initial sync", () -> {
-                try (Socket probe = connect(secondary.getPort())) {
-                    Map<String, Object> hello = command(probe, Doc.of("hello", 1, "$db", "admin"));
-                    return Boolean.TRUE.equals(hello.get("secondary"));
-                } catch (Exception e) {
-                    return false;
-                }
-            });
-
             try (Socket sock = connect(secondary.getPort())) {
                 Map<String, Object> reply = command(sock, Doc.of(
                         "find", "sem_rp",
@@ -564,8 +566,9 @@ public class CommandSemanticsTest {
     // Scenario 8 (Phase C hardening, Task 6): "explain" must be read-classified in preDispatch -
     // it is deliberately absent from both CONTROL_COMMANDS (so the primary/read-preference/
     // transaction middleware still runs for it, unlike hello/ping/election traffic) and
-    // WRITE_COMMANDS (so a plain, no-readPreference explain is treated as a read and a secondary
-    // may serve it directly, exactly like find/count) - see MongoCommandHandler.preDispatch. A
+    // WRITE_COMMANDS (so it is treated as a read: a secondary serves it when the read preference
+    // allows that and refuses it with 13435 otherwise, exactly like find/count) - see
+    // MongoCommandHandler.preDispatch. A
     // secondary rejecting this with NotWritablePrimary (10107) would mean explain got
     // misclassified as a write; this proves the opposite.
     //
@@ -580,7 +583,7 @@ public class CommandSemanticsTest {
     // index is still created directly on each node's own driver so this test's actual target -
     // explain's read-classification and wire round trip on a secondary - stays fast and focused.
     @Test
-    public void secondaryServesPlainExplainAsARead() throws Exception {
+    public void secondaryServesExplainAsARead() throws Exception {
         List<PoppyDB> servers = startReplicaSet(TestPorts.next(), TestPorts.next(), TestPorts.next());
         try {
             PoppyDB primary = servers.stream().filter(PoppyDB::isPrimary).findFirst()
@@ -588,15 +591,6 @@ public class CommandSemanticsTest {
             PoppyDB secondary = servers.stream().filter(s -> !s.isPrimary()).findFirst()
                     .orElseThrow(() -> new AssertionError("no secondary found"));
             log.info("Using primary on port {}, secondary on port {}", primary.getPort(), secondary.getPort());
-
-            TestUtils.waitForConditionToBecomeTrue(20000, "secondary did not finish initial sync", () -> {
-                try (Socket probe = connect(secondary.getPort())) {
-                    Map<String, Object> hello = command(probe, Doc.of("hello", 1, "$db", "admin"));
-                    return Boolean.TRUE.equals(hello.get("secondary"));
-                } catch (Exception e) {
-                    return false;
-                }
-            });
 
             Map<String, Object> indexKey = Doc.of("counter", 1);
             Map<String, Object> indexOptions = Doc.of("name", "counter_1");
@@ -613,7 +607,8 @@ public class CommandSemanticsTest {
             // Wait for the seed documents to replicate to the secondary before explaining there.
             TestUtils.waitForConditionToBecomeTrue(20000, "seed documents never replicated to the secondary", () -> {
                 try (Socket sock = connect(secondary.getPort())) {
-                    Map<String, Object> count = command(sock, Doc.of("count", "sem_explain", "query", Doc.of(), "$db", "semtest"));
+                    Map<String, Object> count = command(sock, Doc.of("count", "sem_explain", "query", Doc.of(), "$db", "semtest",
+                            "$readPreference", secondaryOk()));
                     return ok(count) == 1.0 && ((Number) count.get("n")).intValue() == 2;
                 } catch (Exception e) {
                     return false;
@@ -622,15 +617,23 @@ public class CommandSemanticsTest {
 
             Map<String, Object> reply;
             try (Socket sock = connect(secondary.getPort())) {
+                Map<String, Object> refused = command(sock, Doc.of(
+                        "explain", Doc.of("find", "sem_explain", "filter", Doc.of("counter", 42)),
+                        "$db", "semtest"));
+                assertEquals(0.0, ok(refused), "without a read preference explain is a primary read");
+                assertEquals(13435, ((Number) refused.get("code")).intValue(),
+                        "explain must be refused like a read (13435), not like a write (10107)");
+
                 reply = command(sock, Doc.of(
                         "explain", Doc.of(
                                 "find", "sem_explain",
                                 "filter", Doc.of("counter", 42)),
                         "verbosity", "executionStats",
-                        "$db", "semtest"));
+                        "$db", "semtest",
+                        "$readPreference", secondaryOk()));
             }
             log.info("Indexed explain-on-secondary reply: {}", reply);
-            assertEquals(1.0, ok(reply), "a secondary must serve a plain (non-primary-readPreference) explain");
+            assertEquals(1.0, ok(reply), "a secondary must serve an explain that accepts a secondary");
 
             @SuppressWarnings("unchecked")
             Map<String, Object> queryPlanner = (Map<String, Object>) reply.get("queryPlanner");
