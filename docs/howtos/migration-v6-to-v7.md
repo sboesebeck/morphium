@@ -1125,7 +1125,7 @@ the field.
 **Do:** look for values that were written in plain text and encrypt them: [security guide](../security-guide.md), "Find values that were
 written in plain text". Replace updates that are refused now by `updateUsingFields()` or `store()`.
 
-## 40. `updateUsingFields` with a callback calls it (#606)
+## 41. `updateUsingFields` with a callback calls it (#606)
 
 6.x accepted an `AsyncOperationCallback` in `updateUsingFields` and never called it: the write ran on the calling thread and errors were thrown. 7 hands the callback to
 the writer, as `store()` does: the call can return before the document is written, an error goes to `onOperationError` and is not thrown, and `onOperationSucceeded`
