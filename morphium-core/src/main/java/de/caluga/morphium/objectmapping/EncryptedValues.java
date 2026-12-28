@@ -157,18 +157,20 @@ public final class EncryptedValues {
             return text;
         }
 
+        // A field that can hold a String keeps a text that is no JSON. A bare NaN is only taken for a number there, and an empty place in a list for a null, if the
+        // text starts like the writer starts a document or a list ("{ " and " [ ").
+        boolean written = !type.isAssignableFrom(String.class) || text.startsWith("{ ") || text.startsWith(" [ ");
+        String json = written ? fillEmptyPlaces(text) : text;
         Object parsed;
         boolean marked = false;
 
         try {
-            parsed = JsonParser.parse(text);
+            parsed = JsonParser.parse(json);
         } catch (Exception e) {
-            // A field that can hold a String keeps a text that is no JSON. A bare NaN is only taken for a number there if the text starts like the writer
-            // starts a document or a list ("{ " and " [ ").
-            marked = !type.isAssignableFrom(String.class) || text.startsWith("{ ") || text.startsWith(" [ ");
+            marked = written;
 
             try {
-                parsed = JsonParser.parse(repair(text, marked));
+                parsed = JsonParser.parse(repair(json, marked));
             } catch (Exception stillNotJson) {
                 return text;
             }
@@ -188,6 +190,47 @@ public final class EncryptedValues {
         }
 
         return text.length() == 1 ? (Object) text.charAt(0) : text;
+    }
+
+    /**
+     * 6.x wrote nothing for a null element of a list ({@code [ 1, , 3]}), which the parser skips: a place without a value becomes a null again (#611). A list of a
+     * single null cannot be told from an empty one.
+     */
+    private static String fillEmptyPlaces(String text) {
+        StringBuilder out = null;
+        int copied = 0;
+        boolean quoted = false;
+        // the last character outside of strings that is no blank
+        char last = 0;
+
+        for (int i = 0; i < text.length(); i++) {
+            char c = text.charAt(i);
+
+            if (quoted) {
+                if (c == '\\') {
+                    i++;
+                } else if (c == '"') {
+                    quoted = false;
+                }
+
+                continue;
+            }
+
+            if (c == ' ') {
+                continue;
+            }
+
+            if ((c == ',' && (last == ',' || last == '[')) || (c == ']' && last == ',')) {
+                out = out == null ? new StringBuilder(text.length() + 16) : out;
+                out.append(text, copied, i).append("null");
+                copied = i;
+            }
+
+            quoted = c == '"';
+            last = c;
+        }
+
+        return out == null ? text : out.append(text, copied, text.length()).toString();
     }
 
     /** replaces every unquoted Date.toString() by the form this class writes, and, if asked for, every unquoted NaN and Infinity by a marked String */

@@ -1,5 +1,6 @@
 package de.caluga.test.mongo.suite.base;
 
+import de.caluga.morphium.AnnotationAndReflectionHelper;
 import de.caluga.morphium.Morphium;
 import de.caluga.morphium.Utils;
 import de.caluga.morphium.annotations.Embedded;
@@ -8,6 +9,7 @@ import de.caluga.morphium.annotations.Id;
 import de.caluga.morphium.annotations.caching.NoCache;
 import de.caluga.morphium.annotations.encryption.Encrypted;
 import de.caluga.morphium.driver.MorphiumId;
+import de.caluga.morphium.objectmapping.EncryptedValues;
 import org.junit.jupiter.api.Tag;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
@@ -171,5 +173,33 @@ public class EncryptedNullAndNonFiniteTest extends MultiDriverTestBase {
         assertThat(Utils.toJsonString(Arrays.asList(1, null, 3))).isEqualTo(" [ 1, null, 3]");
         assertThat(Utils.toJsonString(new Object[] {null, null})).isEqualTo(" [ null, null]");
         assertThat(Utils.toJsonString(null)).isEmpty();
+    }
+
+    private static Object decode(String field, String text) throws Exception {
+        return EncryptedValues.decode(new AnnotationAndReflectionHelper(true), Holder.class.getField(field), text);
+    }
+
+    /** 6.x left the place of a null element empty: these texts are what its writer produced */
+    @Test
+    public void theEmptyPlacesThat6xWroteAreReadAsNull() throws Exception {
+        assertThat(decode("strings", " [ \"a\", , \"c\"]")).isEqualTo(Arrays.asList("a", null, "c"));
+        assertThat(decode("strings", " [ , \"a\"]")).isEqualTo(Arrays.asList(null, "a"));
+        assertThat(decode("strings", " [ \"a\", ]")).isEqualTo(Arrays.asList("a", null));
+        assertThat(decode("onlyNulls", " [ , , ]")).isEqualTo(Arrays.asList(null, null, null));
+        assertThat(decode("nested", " [  [ 1, ], ,  [ 2]]")).isEqualTo(Arrays.asList(Arrays.asList(1L, null), null, List.of(2L)));
+        assertThat(decode("map", "{ \"k\" :  [ 1, , 3], \"n\" :  null } "))
+            .isEqualTo(new LinkedHashMap<>(Map.of("k", Arrays.asList(1L, null, 3L))) {{ put("n", null); }});
+        assertThat(decode("numbers", " [ NaN, , 1.5]")).isEqualTo(Arrays.asList(Double.NaN, null, 1.5));
+        assertThat(decode("object", " [ 1, , 3]")).isEqualTo(Arrays.asList(1L, null, 3L));
+    }
+
+    @Test
+    public void nothingElseIsTakenForAnEmptyPlace() throws Exception {
+        // a list with one null and an empty one are the same text in 6.x
+        assertThat(decode("strings", " [ ]")).isEqualTo(List.of());
+        assertThat(decode("strings", " [ \"[ , ,]\", \"q\\\", ,]\"]")).isEqualTo(List.of("[ , ,]", "q\", ,]"));
+        assertThat(decode("strings", " [ \"\", \"\"]")).isEqualTo(List.of("", ""));
+        // an Object field: not the form of the writer, so it is read as before
+        assertThat(decode("object", "[1,,3]")).isEqualTo(List.of(1L, 3L));
     }
 }
