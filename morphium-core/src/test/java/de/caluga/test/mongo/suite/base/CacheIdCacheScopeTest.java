@@ -235,7 +235,6 @@ public class CacheIdCacheScopeTest extends MultiDriverTestBase {
     @ValueSource(booleans = {false, true})
     @SuppressWarnings({"unchecked", "rawtypes"})
     public void expiredIdListsAndMarkedResultsAreRemoved(boolean jcache) {
-        Assumptions.assumeFalse(jcache, "JCache idList: see CacheImplParityTest");
         MorphiumCache c = newCache(jcache);
         try {
             c.setHouskeepingIntervalPause(50);

@@ -418,6 +418,9 @@ The mapper wrote every `BigDecimal` as a `double`, so precision was gone at writ
 
 ### Fixed
 
+#### The JCache implementation filled and cleaned the id cache unlike the default cache (#592)
+With `MorphiumCacheJCacheImpl`, `idList()` on a `@Cache` entity threw `IllegalArgumentException`, a read with a projection put incomplete entities into the id cache, a newer read did not replace an id cache entry, and the veto of a `CacheListener` did not stop the fill. In both implementations `removeEntryFromCache` threw when an `idList()` result was cached.
+
 #### `findById` could return the document of another collection from the read cache (#588)
 The id cache is keyed by class and id only. It was filled by reads of any collection and asked by `findById` for any collection, so `findById(type, id, "other")` returned the document of the default collection, and after a read of another collection `findById(type, id)` returned that one. The same happened after a dynamic `NameProvider` changed the default collection. The id cache is now read and filled only for the default collection of a class that uses the `DefaultNameProvider` (`Morphium.usesIdCache`). Also fixed: the default cache never expired cached `idList()` results.
 

@@ -262,7 +262,7 @@ public class CacheHousekeeper extends Thread implements ShutdownListener {
                         CacheEntry expired = cache.get(cls).get(k);
 
                         // an id list holds no objects, and the objects of a marked result were never put into the id cache
-                        if (expired != null && expired.getResult() != null && !k.endsWith("idlist") && !k.endsWith(MorphiumCache.NO_ID_CACHE_SUFFIX)) {
+                        if (expired != null && expired.getResult() != null && !MorphiumCacheImpl.isIdList(k) && !k.endsWith(MorphiumCache.NO_ID_CACHE_SUFFIX)) {
                             //remove objects from id cache
                             for (Object f : (List) expired.getResult()) {
                                 morphiumCache.removeEntryFromIdCache(cls, annotationHelper.getId(f));

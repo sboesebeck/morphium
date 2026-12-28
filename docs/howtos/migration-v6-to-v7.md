@@ -1112,6 +1112,7 @@ The read cache keeps a second map by class and id, which `findById` asks. It is 
 **Do:**
 - A class with its own `NameProvider` costs one query per new `findById` key; before, a document that any query had read was found without one.
 - A `MorphiumCache` of your own: do not copy the result of a key that ends with `MorphiumCache.NO_ID_CACHE_SUFFIX` into the id cache.
+- With `MorphiumCacheJCacheImpl`: a `CacheListener` whose `wouldAddToCache` returns `null` now keeps the result out of the cache, as with the default cache (#592).
 
 ## What does not change
 

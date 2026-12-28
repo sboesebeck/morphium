@@ -107,7 +107,7 @@ public class MorphiumCacheImpl implements MorphiumCache {
             }
         }
 
-        if (!k.endsWith("idlist") && !k.contains("project:")) {
+        if (!isIdList(k) && !k.contains("project:")) {
             // copy from idCache
             Map<Class<?>, Map<Object, Object>> idCacheClone = idCache; // getIdCache();
 
@@ -139,6 +139,11 @@ public class MorphiumCacheImpl implements MorphiumCache {
         cache.computeIfAbsent(type, t -> new ConcurrentHashMap<>()).put(k, e);
         // atomar execution of this operand - no synchronization needed
         // cache = cl;
+    }
+
+    /** whether this is the key of a cached {@code idList()}, whose result holds the ids themselves */
+    static boolean isIdList(String key) {
+        return key.endsWith("idlist");
     }
 
     @Override
@@ -332,7 +337,7 @@ public class MorphiumCacheImpl implements MorphiumCache {
             CacheEntry cached = typeCache.get(key);
             if (cached != null) {
                 for (Object el : (List) cached.getResult()) {
-                    Object lid = annotationHelper.getId(el);
+                    Object lid = isIdList(key) ? el : annotationHelper.getId(el);
 
                     if (lid == null) {
                         logger.error("Null id in CACHE?");
