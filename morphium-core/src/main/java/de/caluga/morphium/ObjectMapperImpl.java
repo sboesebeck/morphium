@@ -725,6 +725,66 @@ public class ObjectMapperImpl implements MorphiumObjectMapper {
         return o;
     }
 
+    @Override
+    public byte[] encryptField(Class<?> cls, String fieldName, Field fld, Object value) {
+        Encrypted enc = fld.getAnnotation(Encrypted.class);
+        // a missing key is reported before the value encryption provider is asked
+        byte[] key = EncryptedValues.encryptionKey(morphium.getEncryptionKeyProvider(), enc, cls, fieldName);
+
+        try {
+            ValueEncryptionProvider provider = enc.provider().getDeclaredConstructor().newInstance();
+            provider.setEncryptionKey(key);
+
+            if (value instanceof String s) {
+                return provider.encrypt(s.getBytes());
+            }
+
+            // a field keeps what it stored: the Short of marshallIfNecessary is the number in a container only (MOR-173)
+            Object plain = bareInContainer(value) != NOT_BARE ? serialize(value) : marshallIfNecessary(value);
+            return provider.encrypt(Utils.toJsonString(EncryptedValues.jsonForm(plain, false)).getBytes());
+        } catch (Exception exc) {
+            throw new RuntimeException("Ecryption failed. Field: " + fieldName + " class: " + cls.getName(), exc);
+        }
+    }
+
+    private Object decryptField(Class<?> cls, String fieldName, Field fld, Object stored) throws ReflectiveOperationException {
+        Encrypted enc = fld.getAnnotation(Encrypted.class);
+        byte[] key = EncryptedValues.decryptionKey(morphium.getEncryptionKeyProvider(), enc, cls, fieldName);
+        ValueEncryptionProvider provider = enc.provider().getDeclaredConstructor().newInstance();
+        provider.setDecryptionKey(key);
+        byte[] encrypted;
+
+        if (stored instanceof byte[] bytes) {
+            encrypted = bytes;
+        } else if (stored instanceof String base64) {
+            encrypted = Base64.getDecoder().decode(base64);
+        } else {
+            throw new RuntimeException("Decryption not possible, value is no byte array or base64 string!");
+        }
+
+        return EncryptedValues.decode(annotationHelper, fld, new String(provider.decrypt(encrypted)));
+    }
+
+    private static Object primitiveElement(Class<?> type, Object value) {
+        if (value instanceof Number n) {
+            if (type == byte.class) {
+                return n.byteValue();
+            } else if (type == short.class) {
+                return n.shortValue();
+            } else if (type == int.class) {
+                return n.intValue();
+            } else if (type == long.class) {
+                return n.longValue();
+            } else if (type == float.class) {
+                return n.floatValue();
+            } else if (type == double.class) {
+                return n.doubleValue();
+            }
+        }
+
+        return type == char.class && value instanceof String s ? s.charAt(0) : value;
+    }
+
     @SuppressWarnings("unchecked")
     @Override
     public Map<String, Object> serialize(Object o) {
@@ -861,26 +921,8 @@ public class ObjectMapperImpl implements MorphiumObjectMapper {
                 if (fld.isAnnotationPresent(Encrypted.class)) {
                     if (value == null) continue;
 
-                    try {
-                        Encrypted enc = fld.getAnnotation(Encrypted.class);
-                        ValueEncryptionProvider encP = enc.provider().getDeclaredConstructor().newInstance();
-                        byte[] encKey = morphium.getEncryptionKeyProvider().getEncryptionKey(enc.keyName());
-                        encP.setEncryptionKey(encKey);
-
-                        if (value instanceof String) {
-                            byte[] encrypted = encP.encrypt(((String) value).getBytes());
-                            dbo.put(fName, encrypted);
-                        } else {
-                            // a field keeps what it stored: the Short of marshallIfNecessary is the number in a container only (MOR-173)
-                            Object plain = bareInContainer(value) != NOT_BARE ? serialize(value) : marshallIfNecessary(value);
-                            byte[] encrypted = encP.encrypt(Utils.toJsonString(plain).getBytes());
-                            dbo.put(fName, encrypted);
-                        }
-
-                        continue;
-                    } catch (Exception exc) {
-                        throw new RuntimeException("Ecryption failed. Field: " + fName + " class: " + cls.getName(), exc);
-                    }
+                    dbo.put(fName, encryptField(cls, fName, fld, value));
+                    continue;
                 }
 
                 AdditionalData ad = fld.getAnnotation(AdditionalData.class);
@@ -910,73 +952,7 @@ public class ObjectMapperImpl implements MorphiumObjectMapper {
                 }
 
                 if (fld.isAnnotationPresent(Reference.class)) {
-                    Reference r = fld.getAnnotation(Reference.class);
-
-                    //reference handling...
-                    //field should point to a certain type - store ObjectID only
-                    if (value == null) {
-                        //no reference to be stored...
-                        v = null;
-                    } else {
-                        if (Collection.class.isAssignableFrom(fld.getType())) {
-                            //list of references....
-                            List<Map<String, Object>> lst = new ArrayList<>();
-
-                            for (Object rec : ((Collection) value)) {
-                                if (rec != null) { //noinspection DuplicatedCode
-                                    Object id = annotationHelper.getId(rec);
-
-                                    if (id == null) {
-                                        id = automaticStore(r, rec);
-                                    }
-
-                                    if (morphium == null) {
-                                        throw new RuntimeException("cannot set dbRef - morphium is not set");
-                                    }
-
-                                    MorphiumReference ref = new MorphiumReference(annotationHelper.getTypeIdForClass(rec.getClass()), id);
-                                    lst.add(serialize(ref));
-                                } else {
-                                    lst.add(null);
-                                }
-                            }
-                            v = lst;
-                        } else if (Map.class.isAssignableFrom(fld.getType())) {
-                            //trying to store references
-                            Map<Object, Map<String, Object>> map = new HashMap<>();
-                            //noinspection DuplicatedCode
-                            ((Map) value).forEach((key, rec) -> {
-                                Object id = annotationHelper.getId(rec);
-
-                                if (id == null) {
-                                    id = automaticStore(r, rec);
-                                }
-                                if (morphium == null) {
-                                    throw new RuntimeException("cannot set dbRef - morphium is not set");
-                                }
-                                MorphiumReference ref = new MorphiumReference(annotationHelper.getTypeIdForClass(rec.getClass()), id);
-                                map.put(key, serialize(ref));
-                            });
-                            v = map;
-                        } else {
-                            if (annotationHelper.getId(value) == null) {
-                                //not stored yet
-                                if (r.automaticStore()) {
-                                    //Attention: this could cause an endless loop!
-                                    if (morphium == null) {
-                                        log.error("Could not store - no Morphium set!");
-                                    } else {
-                                        morphium.storeNoCache(value);
-                                    }
-                                } else {
-                                    throw new IllegalArgumentException("Reference to be stored, that is null!");
-                                }
-                            }
-
-                            //DBRef ref = new DBRef(morphium.getDatabase(), value.getClass().getName(), getId(value));
-                            v = annotationHelper.getId(value);
-                        }
-                    }
+                    v = marshallReference(fld, value);
                 } else {
                     //check, what type field has
                     //Store Entities recursively
@@ -1059,6 +1035,80 @@ public class ObjectMapperImpl implements MorphiumObjectMapper {
                 serializingObjects.remove(); // Clean ThreadLocal to prevent leaks
             }
         }
+    }
+
+    @Override
+    public Object marshallReference(Field fld, Object value) {
+        Reference r = fld.getAnnotation(Reference.class);
+        Object v;
+
+        //reference handling...
+        //field should point to a certain type - store ObjectID only
+        if (value == null) {
+            //no reference to be stored...
+            v = null;
+        } else {
+            if (Collection.class.isAssignableFrom(fld.getType())) {
+                //list of references....
+                List<Map<String, Object>> lst = new ArrayList<>();
+
+                for (Object rec : ((Collection) value)) {
+                    if (rec != null) { //noinspection DuplicatedCode
+                        Object id = annotationHelper.getId(rec);
+
+                        if (id == null) {
+                            id = automaticStore(r, rec);
+                        }
+
+                        if (morphium == null) {
+                            throw new RuntimeException("cannot set dbRef - morphium is not set");
+                        }
+
+                        MorphiumReference ref = new MorphiumReference(annotationHelper.getTypeIdForClass(rec.getClass()), id);
+                        lst.add(serialize(ref));
+                    } else {
+                        lst.add(null);
+                    }
+                }
+                v = lst;
+            } else if (Map.class.isAssignableFrom(fld.getType())) {
+                //trying to store references
+                Map<Object, Map<String, Object>> map = new HashMap<>();
+                //noinspection DuplicatedCode
+                ((Map) value).forEach((key, rec) -> {
+                    Object id = annotationHelper.getId(rec);
+
+                    if (id == null) {
+                        id = automaticStore(r, rec);
+                    }
+                    if (morphium == null) {
+                        throw new RuntimeException("cannot set dbRef - morphium is not set");
+                    }
+                    MorphiumReference ref = new MorphiumReference(annotationHelper.getTypeIdForClass(rec.getClass()), id);
+                    map.put(key, serialize(ref));
+                });
+                v = map;
+            } else {
+                if (annotationHelper.getId(value) == null) {
+                    //not stored yet
+                    if (r.automaticStore()) {
+                        //Attention: this could cause an endless loop!
+                        if (morphium == null) {
+                            log.error("Could not store - no Morphium set!");
+                        } else {
+                            morphium.storeNoCache(value);
+                        }
+                    } else {
+                        throw new IllegalArgumentException("Cannot store reference to unstored entity if automaticStore in @Reference is set to false!");
+                    }
+                }
+
+                //DBRef ref = new DBRef(morphium.getDatabase(), value.getClass().getName(), getId(value));
+                v = annotationHelper.getId(value);
+            }
+        }
+
+        return v;
     }
 
     private Object automaticStore(Reference r, Object rec) {
@@ -1642,6 +1692,36 @@ public class ObjectMapperImpl implements MorphiumObjectMapper {
                     }
                 }
 
+                // an encrypted value is decrypted first; what is in it is then read like the value of any other field
+                if (fld.isAnnotationPresent(Encrypted.class)) {
+                    if (valueFromDb == null) continue;
+
+                    valueFromDb = decryptField(theClass, f, fld, valueFromDb);
+
+                    if (valueFromDb instanceof Map<?, ?> document && !Map.class.isAssignableFrom(fldType)) {
+                        setNamedField(ret, sink, deserialize(fldType, (Map<String, Object>) document), f);
+                        continue;
+                    }
+
+                    if (fldType.isArray() && fldType.getComponentType().isPrimitive() && valueFromDb instanceof List<?> numbers) {
+                        Object array = Array.newInstance(fldType.getComponentType(), numbers.size());
+
+                        for (int i = 0; i < numbers.size(); i++) {
+                            Array.set(array, i, primitiveElement(fldType.getComponentType(), numbers.get(i)));
+                        }
+
+                        setField(ret, sink, fld, array);
+                        continue;
+                    }
+
+                    if (fld.isAnnotationPresent(Reference.class) || fld.isAnnotationPresent(Id.class) || fldType.isAssignableFrom(String.class)) {
+                        setNamedField(ret, sink, valueFromDb, f);
+                        continue;
+                    }
+
+                    if (valueFromDb == null) continue;
+                }
+
                 // a primitive short is read by the mapper of Short, so that a document that 6.x wrote as a serialization blob is read as for the wrapper (MOR-150); other primitives keep their lookup
                 MorphiumTypeMapper fieldMapper = customMappers.get(fldType == short.class ? Short.class : fldType);
 
@@ -1704,49 +1784,6 @@ public class ObjectMapperImpl implements MorphiumObjectMapper {
                     }
 
                     setField(ret, sink, fld, data);
-                    continue;
-                }
-
-                if (fld.isAnnotationPresent(Encrypted.class)) {
-                    if (valueFromDb == null) continue;
-
-                    //encrypted field
-                    Encrypted enc = fld.getAnnotation(Encrypted.class);
-                    Class <? extends ValueEncryptionProvider > encCls = enc.provider();
-                    ValueEncryptionProvider ep = encCls.getDeclaredConstructor().newInstance();
-                    String key = enc.keyName();
-
-                    if (key.equals(".")) {
-                        key = theClass.getName();
-                    }
-
-                    byte[] decKey = morphium.getEncryptionKeyProvider().getDecryptionKey(key);
-                    ep.setDecryptionKey(decKey);
-
-                    if (valueFromDb instanceof byte[]) {
-                        valueFromDb = new String(ep.decrypt((byte[]) valueFromDb));
-                    } else if (valueFromDb instanceof String) {
-                        valueFromDb = new String(ep.decrypt(Base64.getDecoder().decode(valueFromDb.toString())));
-                    } else {
-                        throw new RuntimeException("Decryption not possible, value is no byte array or base64 string!");
-                    }
-
-                    try {
-                        if (((String) valueFromDb).trim().startsWith("{") || ((String) valueFromDb).trim().startsWith("[")) {
-                            valueFromDb = deserialize(fldType, (String) valueFromDb);
-                        } else if (valueFromDb instanceof Map) {
-                            valueFromDb = deserialize(Map.class, (String) valueFromDb).get("value");
-                        }
-                    } catch (Exception e) {
-                        log.debug("Not a json string, cannot deserialize further");
-                    }
-
-                    // #581: an ObjectId was encrypted as its hex String in quotes
-                    if (fldType.equals(ObjectId.class) && valueFromDb instanceof String hex) {
-                        valueFromDb = new ObjectId(hex.replace("\"", ""));
-                    }
-
-                    setNamedField(ret, sink, valueFromDb, f);
                     continue;
                 }
 
@@ -2081,7 +2118,7 @@ public class ObjectMapperImpl implements MorphiumObjectMapper {
         }
 
         Field fld = annotationHelper.getField(target.getClass(), field);
-        sink.put(fld.getName(), value != null && !fld.getType().isInstance(value) && (value instanceof MongoTimestamp || !fld.getType().isPrimitive()) ? annotationHelper.convertType(value, field, fld.getType()) : value);
+        sink.put(fld.getName(), value != null && !fld.getType().isInstance(value) && !(value instanceof Number && NumberRead.isPlainNumber(fld.getType())) && (value instanceof MongoTimestamp || !fld.getType().isPrimitive()) ? annotationHelper.convertType(value, field, fld.getType()) : value);
     }
 
     /** the record from the collected component values: the canonical constructor, a missing component is null or the zero of its primitive type */
@@ -2099,8 +2136,13 @@ public class ObjectMapperImpl implements MorphiumObjectMapper {
                 value = type == boolean.class ? (Object) Boolean.FALSE : type == char.class ? (Object) (char) 0 : (Object) 0;
             }
 
-            if (value instanceof Number num && (type.isPrimitive() || Number.class.isAssignableFrom(type))) {
-                value = convertNumber(num, type);
+            if (value instanceof Number num && NumberRead.isPlainNumber(type)) {
+                try {
+                    value = NumberRead.toField(num, type);
+                } catch (IllegalArgumentException e) {
+                    throw new IllegalArgumentException("Cannot read component '" + components[i].getName() + "' of " + cls.getName() + " from the value " + num + ": "
+                        + e.getMessage(), e);
+                }
             }
 
             args[i] = value;
@@ -2109,24 +2151,6 @@ public class ObjectMapperImpl implements MorphiumObjectMapper {
         Constructor<?> canonical = cls.getDeclaredConstructor(types);
         canonical.setAccessible(true);
         return canonical.newInstance(args);
-    }
-
-    private static Object convertNumber(Number n, Class<?> type) {
-        if (type == int.class || type == Integer.class) {
-            return n.intValue();
-        } else if (type == long.class || type == Long.class) {
-            return n.longValue();
-        } else if (type == double.class || type == Double.class) {
-            return n.doubleValue();
-        } else if (type == float.class || type == Float.class) {
-            return n.floatValue();
-        } else if (type == short.class || type == Short.class) {
-            return n.shortValue();
-        } else if (type == byte.class || type == Byte.class) {
-            return n.byteValue();
-        }
-
-        return n;
     }
 
     public Object fillArray(Class<?> componentType, Collection<?> c) {
@@ -2145,7 +2169,7 @@ public class ObjectMapperImpl implements MorphiumObjectMapper {
                 if (o instanceof Integer) {
                     Array.set(arr, i++, o);
                 } else if (o instanceof Number) {
-                    Array.set(arr, i++, ((Number) o).intValue());
+                    Array.set(arr, i++, NumberRead.toField((Number) o, boxedType));
                 }
             }
         } else if (long.class.equals(componentType) || Long.class.equals(componentType)) {
@@ -2155,7 +2179,7 @@ public class ObjectMapperImpl implements MorphiumObjectMapper {
                 if (o instanceof Long) {
                     Array.set(arr, i++, o);
                 } else if (o instanceof Number) {
-                    Array.set(arr, i++, ((Number) o).longValue());
+                    Array.set(arr, i++, NumberRead.toField((Number) o, boxedType));
                 }
             }
         } else if (float.class.equals(componentType) || Float.class.equals(componentType)) {
@@ -2165,7 +2189,7 @@ public class ObjectMapperImpl implements MorphiumObjectMapper {
                 if (o instanceof Float) {
                     Array.set(arr, i++, o);
                 } else if (o instanceof Number) {
-                    Array.set(arr, i++, ((Number) o).floatValue());
+                    Array.set(arr, i++, NumberRead.toField((Number) o, boxedType));
                 }
             }
         } else if (double.class.equals(componentType) || Double.class.equals(componentType)) {
@@ -2175,7 +2199,7 @@ public class ObjectMapperImpl implements MorphiumObjectMapper {
                 if (o instanceof Double) {
                     Array.set(arr, i++, o);
                 } else if (o instanceof Number) {
-                    Array.set(arr, i++, ((Number) o).doubleValue());
+                    Array.set(arr, i++, NumberRead.toField((Number) o, boxedType));
                 }
             }
         } else if (byte.class.equals(componentType) || Byte.class.equals(componentType)) {
@@ -2185,7 +2209,7 @@ public class ObjectMapperImpl implements MorphiumObjectMapper {
                 if (o instanceof Byte) {
                     Array.set(arr, i++, o);
                 } else if (o instanceof Number) {
-                    Array.set(arr, i++, ((Number) o).byteValue());
+                    Array.set(arr, i++, NumberRead.toField((Number) o, boxedType));
                 }
             }
         } else if (short.class.equals(componentType) || Short.class.equals(componentType)) {
@@ -2195,7 +2219,7 @@ public class ObjectMapperImpl implements MorphiumObjectMapper {
                 if (o instanceof Short) {
                     Array.set(arr, i++, o);
                 } else if (o instanceof Number) {
-                    Array.set(arr, i++, ((Number) o).shortValue());
+                    Array.set(arr, i++, NumberRead.toField((Number) o, boxedType));
                 }
             }
         } else if (boolean.class.equals(componentType) || Boolean.class.equals(componentType)) {
@@ -2359,6 +2383,19 @@ public class ObjectMapperImpl implements MorphiumObjectMapper {
         }
     }
 
+    private static boolean isNumberToConvert(Class<?> elementClass, Object value) {
+        return (value instanceof Number || value instanceof MongoTimestamp) && elementClass != null && !elementClass.isInstance(value) && NumberRead.isPlainNumber(elementClass);
+    }
+
+    /** a number in a container of a plain numeric type; one that does not fit is refused with the position of the element (#589) */
+    private Object readNumberElement(Class<?> elementClass, Object value, String position) {
+        try {
+            return AnnotationAndReflectionHelper.convertType(value, "", elementClass);
+        } catch (IllegalArgumentException e) {
+            throw new ElementReadException(position, ClassUtils.primitiveToWrapper(elementClass), value, e);
+        }
+    }
+
     /**
      * A container element that the custom mapper of its declared type could not read (MOR-134).
      * It is raised where the element is read and collects the position on the way out (the index
@@ -2373,7 +2410,7 @@ public class ObjectMapperImpl implements MorphiumObjectMapper {
 
         ElementReadException(String position, Class<?> elementClass, Object value, Throwable cause) {
             super("Deserialization failed for element " + position + " (element type " + elementClass.getName()
-                + "): custom mapper could not unmarshall value " + value, cause);
+                + "): " + problem(elementClass, value), cause);
             this.position = position;
             this.elementClass = elementClass;
             this.value = value;
@@ -2387,7 +2424,12 @@ public class ObjectMapperImpl implements MorphiumObjectMapper {
         /** The failure as the read of a field reports it. */
         RuntimeException forField(String field, Class<?> owner) {
             return new RuntimeException("Deserialization failed for field '" + field + "' element " + position + " (element type "
-                + elementClass.getName() + ") of " + owner.getName() + ": custom mapper could not unmarshall value " + value, getCause());
+                + elementClass.getName() + ") of " + owner.getName() + ": " + problem(elementClass, value), getCause());
+        }
+
+        private static String problem(Class<?> elementClass, Object value) {
+            // a plain number is refused by the type conversion, everything else by a mapper
+            return (NumberRead.isPlainNumber(elementClass) && elementClass != Short.class ? "cannot read the value " : "custom mapper could not unmarshall value ") + value;
         }
     }
 
@@ -2584,6 +2626,9 @@ public class ObjectMapperImpl implements MorphiumObjectMapper {
                 unmarshalled = deserializeEnumValue(elementClass, unmarshalled, null);
             } else if (readByShortMapper(elementClass, unmarshalled)) {
                 unmarshalled = readShortElement(unmarshalled, "[" + index + "]");
+            } else if (isNumberToConvert(elementClass, unmarshalled)) {
+                // #589: not through the fallback below, which would keep the unconverted value in the container
+                unmarshalled = readNumberElement(elementClass, unmarshalled, "[" + index + "]");
             } else if (unmarshalled != null && elementClass != null && !elementClass.isAssignableFrom(unmarshalled.getClass())) {
                 try {
                     unmarshalled = AnnotationAndReflectionHelper.convertType(unmarshalled, "", elementClass);
@@ -2848,6 +2893,9 @@ public class ObjectMapperImpl implements MorphiumObjectMapper {
                 unmarshalled = deserializeEnumValue(elementClass, unmarshalled, null);
             } else if (readByShortMapper(elementClass, unmarshalled)) {
                 unmarshalled = readShortElement(unmarshalled, "['" + stringKey + "']");
+            } else if (isNumberToConvert(elementClass, unmarshalled)) {
+                // #589: not through the fallback below, which would keep the unconverted value in the container
+                unmarshalled = readNumberElement(elementClass, unmarshalled, "['" + stringKey + "']");
             } else if (unmarshalled != null && elementClass != null && !elementClass.isAssignableFrom(unmarshalled.getClass())) {
                 try {
                     unmarshalled = AnnotationAndReflectionHelper.convertType(unmarshalled, "", elementClass);

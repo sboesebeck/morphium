@@ -209,6 +209,37 @@ public class AnnotationAndReflectionHelper {
         return cls;
     }
 
+    private final Map<Class<?>, List<Class<?>>> subTypesCache = new ConcurrentHashMap<>();
+
+    /**
+     * The known {@code @Entity} and {@code @Embedded} classes that are a subtype of the given class or interface (without the class itself). Empty for
+     * {@code Object}, JDK types, primitives, arrays and enums.
+     */
+    public List<Class<?>> getRegisteredSubtypes(Class<?> type) {
+        if (type == null || type == Object.class || type.isPrimitive() || type.isArray() || type.isEnum() || type.getName().startsWith("java.")) {
+            return List.of();
+        }
+
+        return subTypesCache.computeIfAbsent(type, t -> {
+            List<Class<?>> ret = new ArrayList<>();
+
+            for (String name : new HashSet<>(classNameByType.values())) {
+                try {
+                    // not initialized: only the hierarchy is looked at
+                    Class<?> c = classForName(name, false);
+
+                    if (c != t && t.isAssignableFrom(c)) {
+                        ret.add(c);
+                    }
+                } catch (ClassNotFoundException | LinkageError e) {
+                    logger.debug("Could not load registered class {}", name, e);
+                }
+            }
+
+            return ret;
+        });
+    }
+
     public <T extends Annotation> boolean isAnnotationPresentInHierarchy(final Class<?> aClass, final Class <? extends T > annotationClass) {
         return getAnnotationFromHierarchy(aClass, annotationClass) != null;
     }
@@ -758,7 +789,17 @@ public class AnnotationAndReflectionHelper {
                             logger.debug("Setting of value (" + value.getClass().getSimpleName() + ") failed for field " + field.getName() + "- trying type-conversion");
                         }
 
-                        field.set(o, convertType(value, fld, field.getType()));
+                        try {
+                            field.set(o, convertType(value, fld, field.getType()));
+                        } catch (IllegalArgumentException refused) {
+                            if (!(value instanceof Number || value instanceof MongoTimestamp)) {
+                                throw refused;
+                            }
+
+                            // #589: the caller has to learn which field of which class holds the number
+                            throw new IllegalArgumentException("Cannot read field '" + field.getName() + "' of " + field.getDeclaringClass().getName() + " from the value "
+                                + value + ": " + refused.getMessage(), refused);
+                        }
                     }
 
                     if (logger.isDebugEnabled()) {
@@ -795,18 +836,9 @@ public class AnnotationAndReflectionHelper {
         } else if (value instanceof Number) {
             Number n = (Number) value;
 
-            if (fieldType.equals(Integer.class) || fieldType.equals(int.class)) {
-                return n.intValue();
-            } else if (fieldType.equals(Long.class) || fieldType.equals(long.class)) {
-                return n.longValue();
-            } else if (fieldType.equals(Double.class) || fieldType.equals(double.class)) {
-                return n.doubleValue();
-            } else if (fieldType.equals(Float.class) || fieldType.equals(float.class)) {
-                return n.floatValue();
-            } else if (fieldType.equals(Byte.class) || fieldType.equals(byte.class)) {
-                return n.byteValue();
-            } else if (fieldType.equals(Short.class) || fieldType.equals(short.class)) {
-                return n.shortValue();
+            if (de.caluga.morphium.objectmapping.NumberRead.isPlainNumber(fieldType)) {
+                // #589: a number that does not fit is refused, not truncated or wrapped around
+                return de.caluga.morphium.objectmapping.NumberRead.toField(n, fieldType);
             } else if (fieldType.equals(Character.class) || fieldType.equals(char.class)) {
                 // a character is written as its number (see the update-value walk and store()), so it is read back from the number
                 return de.caluga.morphium.objectmapping.CharacterMapper.read(n);

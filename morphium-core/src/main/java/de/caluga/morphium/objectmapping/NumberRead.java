@@ -36,6 +36,54 @@ public final class NumberRead {
         return toLong(n, "long", Long.MIN_VALUE, Long.MAX_VALUE);
     }
 
+    /** @return true for int, long, short, byte, float and double, primitive or boxed: the targets of {@link #toField(Number, Class)} */
+    public static boolean isPlainNumber(Class<?> type) {
+        return type == int.class || type == Integer.class || type == long.class || type == Long.class || type == double.class || type == Double.class
+            || type == float.class || type == Float.class || type == short.class || type == Short.class || type == byte.class || type == Byte.class;
+    }
+
+    /**
+     * A stored number for a plain numeric field or element (#589). An integral target refuses what does not fit. A {@code double} or {@code float} target rounds as
+     * usual, large integers too (unlike a {@code SingleValueMapper}), and refuses only a finite number that would become an infinity.
+     *
+     * @param type one of the types of {@link #isPlainNumber(Class)}
+     * @return the number boxed as that type; {@link IllegalArgumentException} if it does not fit
+     */
+    public static Object toField(Number n, Class<?> type) {
+        if (type == int.class || type == Integer.class) {
+            return toInt(n);
+        }
+
+        if (type == long.class || type == Long.class) {
+            return toLong(n);
+        }
+
+        if (type == short.class || type == Short.class) {
+            return toShort(n);
+        }
+
+        if (type == byte.class || type == Byte.class) {
+            return toByte(n);
+        }
+
+        boolean single = type == float.class || type == Float.class;
+
+        // Decimal128 cannot convert NaN, the infinities and -0 itself; toDouble does
+        double d = n instanceof Decimal128 ? toDouble(n) : n.doubleValue();
+        float f = single ? (n instanceof Decimal128 ? (float) d : n.floatValue()) : 0;
+        boolean finiteSource = n instanceof BigDecimal || n instanceof BigInteger || Double.isFinite(d);
+
+        if (finiteSource && (single ? Float.isInfinite(f) : Double.isInfinite(d))) {
+            throw refused(n, single ? "float" : "double");
+        }
+
+        if (single) {
+            return f;
+        }
+
+        return d;
+    }
+
     static short toShort(Number n) {
         return (short) toLong(n, "short", Short.MIN_VALUE, Short.MAX_VALUE);
     }

@@ -355,8 +355,46 @@ morphium.getEncryptionKeyProvider().setEncryptionKey("sensitive", key);
 morphium.getEncryptionKeyProvider().setDecryptionKey("sensitive", key);
 ```
 
-Always set `keyName` on `@Encrypted`: with the default, writing and reading look up different key names.
+**Key names:** with a `keyName`, the key of that name is used for writing and reading. Without one, writing uses the key named `"."`;
+reading uses the key named like the class (`com.example.SensitiveData`) if the provider has one, and `"."` otherwise. So one symmetric key
+registered as `"."` for encryption and decryption is enough. Only the presence of a key decides: a key of the class name that is wrong is
+not replaced by `"."`. A missing key is an exception that names the key and the field.
 The field's cipher is chosen by `@Encrypted(provider = ...)` (default `AESEncryptionProvider`).
+
+**Updates:** `store()`, `insert()` and `updateUsingFields()` encrypt, and so do updates whose value is an entity or embedded object
+(`set("sub", sub)`, `push("subs", sub)`): the mapper encrypts its fields. An update that would write plain text is refused with an
+`IllegalArgumentException`: `set`, `push`, `inc` and the like on the field or on a path into it (`sub.secret`, `subs.$.secret`), a raw
+`Map` that sets it, `$rename` of an unencrypted field to it, and an upsert whose filter asks for a value of it. The structure of a field
+declared as `Object` or `Map<String, Object>` is not known, so such paths are not checked. Raw commands (and `storeMaps(collection, ...)`,
+aggregation pipelines) bypass the mapper and are your responsibility.
+
+### Find values that were written in plain text
+
+Before 7.0, `updateUsingFields()` and updates of a dotted path such as `set("sub.secret", value)` wrote the value as it was. An encrypted
+field is stored as binary, so these values are easy to find:
+
+```javascript
+db.sensitive_data.find({secret: {$type: "string"}})
+db.sensitive_data.find({"sub.secret": {$type: "string"}})
+db.sensitive_data.find({number: {$type: ["int", "long", "double", "decimal", "bool", "date"]}})   // fields that are no String
+```
+
+Reading such a document and storing it again does not work: a String is taken for Base64 encoded cipher text. (If your data really holds
+Base64 cipher text written by other tools, leave those values alone.) Read the raw document and write the value through
+`updateUsingFields()`, which encrypts it:
+
+```java
+for (Map<String, Object> raw : morphium.createQueryFor(SensitiveData.class).f("secret").type(MongoType.STRING).asMapList()) {
+    SensitiveData d = new SensitiveData();
+    d.id = new MorphiumId(raw.get("_id").toString());
+    d.secret = (String) raw.get("secret");
+    morphium.updateUsingFields(d, "secret");
+}
+```
+
+For a value inside an embedded document, build the embedded object with **all** its members from the raw document and update the field
+that holds it (`updateUsingFields(d, "sub")`); the same holds for a list or map of embedded documents. Plain text also stays in the oplog
+and in backups made before the repair.
 
 **Encrypted login credentials:** the two keys in `encryptionSettings()` are only used for the MongoDB
 login, not for `@Encrypted` fields. With `setCredentialsEncrypted(true)`, user, password and (if set)
