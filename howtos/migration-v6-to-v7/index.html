@@ -1565,6 +1565,17 @@
 </li>
       
         <li class="md-nav__item">
+  <a href="#32-buffered-writes-by-query-590" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        32. Buffered writes by query (#590)
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
   <a href="#what-does-not-change" class="md-nav__link">
     <span class="md-ellipsis">
       
@@ -3038,6 +3049,17 @@
 </li>
       
         <li class="md-nav__item">
+  <a href="#32-buffered-writes-by-query-590" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        32. Buffered writes by query (#590)
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
   <a href="#what-does-not-change" class="md-nav__link">
     <span class="md-ellipsis">
       
@@ -3285,6 +3307,12 @@ Every item names what changed, how to find the code that is affected, and what t
 <td>The encryption settings are read from properties, JSON and a resolver; class names are resolved</td>
 <td>your configuration has entries such as <code>credentials_encrypted</code>, <code>credentials_encryption_key</code> or <code>encryption_key_provider_class</code>, which were ignored so far, or you set <code>messaging_class</code></td>
 <td>check these entries: they take effect now, and a wrong class name stops the start</td>
+</tr>
+<tr>
+<td>32</td>
+<td>A buffered write by query with a limit above 1 and <code>multiple</code> is refused; the query is read at the call</td>
+<td>a <code>@WriteBuffer</code> class with <code>limit()</code> on a writing query, or a query changed after the call</td>
+<td>build a new query per write, drop the limit</td>
 </tr>
 </tbody>
 </table>
@@ -4938,6 +4966,15 @@ caller of <code>overrideDB</code>: a write that went to the configured database 
 <p><code>messagingSettings().messagingClass</code> is read from a class name as well. A value for <code>sslContext</code>, <code>cache</code>, a writer or <code>defaultReadPreference</code> that is not an instance of that type (only a resolver can return one) is an <code>IllegalArgumentException</code> that names the key.</p>
 <p><strong>What to do:</strong> look at your configuration for these keys. An entry that was ignored so far takes effect, for example <code>credentials_encrypted=true</code> makes Morphium decrypt the login, and a class that does not exist or has the wrong type stops the start.</p>
 <p><code>asProperties()</code> and <code>toJson()</code> contain <code>credentialsEncrypted</code> and the provider class names if they are not the default. They never contain the two keys: set them again after reading such an export back. <code>createCopy()</code> carries them, and so do <code>reconnectToDb(String)</code> and the JMS connection factory, which also keep the <code>SSLContext</code> now. A login that is passed to <code>JMSConnectionFactory.createConnection</code> or <code>createContext</code> is taken as plain text, as before.</p>
+<h2 id="32-buffered-writes-by-query-590">32. Buffered writes by query (#590)<a class="headerlink" href="#32-buffered-writes-by-query-590" title="Permanent link">&para;</a></h2>
+<p><strong>A limit is refused.</strong> A bulk request cannot limit the number of documents. For a class with <code>@WriteBuffer</code> a query with a limit above 1 and <code>multiple</code> (every <code>remove</code>
+without the flag) throws an <code>IllegalArgumentException</code> in <code>set</code>, <code>inc</code>, <code>push</code>, <code>pull</code>, <code>pushAll</code>, <code>addToSet</code>, <code>unset</code> and <code>remove</code>; nothing is queued. Up to 6.x the
+limit was ignored and every match was written. A limit of 1 is the single write.</p>
+<p><strong>The query is read at the call.</strong> Up to 6.x the filter was taken at the flush, so a query that was changed after the call wrote with the changed filter. In 7 the filter,
+collation, array filters and sort are those of the call. <code>preRemove</code> is fired at the call as well, so a veto is thrown to the caller.</p>
+<p><strong>Do:</strong> build a new query for every write, and remove <code>limit()</code> from queries of buffered writes, or write them directly.</p>
+<p>The sort of a single <code>inc</code> is sent now. MongoDB knows <code>sort</code> in an update since 8.0; an older server refuses the statement, as it does for the direct writer, and the
+entry ends in <code>onOperationError</code> and <code>getUnresolvedWrites()</code>.</p>
 <h2 id="what-does-not-change">What does not change<a class="headerlink" href="#what-does-not-change" title="Permanent link">&para;</a></h2>
 <ul>
 <li>The storage format, apart from what the update paths write for <code>java.time</code> and <code>BigDecimal</code> (items 5, 9): enums by <strong>name</strong> (ordinal only as opt-in: <code>@Enumerated(ORDINAL)</code> or <code>enum-type</code>), <code>_id</code>, <code>class_name</code>, the names of the stored fields.</li>
@@ -4974,6 +5011,7 @@ caller of <code>overrideDB</code>: a write that went to the configured database 
 <li>Search <code>$where</code> scripts for bare field names (use <code>this.field</code>), look for code that expects mapReduce JSON objects/strings or treats script errors as false, and start PoppyDB with <code>--server-side-javascript true</code> if its clients need scripts (item 28).</li>
 <li>Check entity collection names with <code>$</code> (nested <code>useFQN</code>), messaging topics with <code>$</code>, names over 255 bytes and user/role commands with an invalid <code>$db</code> (item 29); on PoppyDB check the startup WARNs for invalid namespaces restored from dumps.</li>
 <li>Search for <code>overrideDB(</code>: reads, deletes and updates of such a query go to that database now (item 30).</li>
+<li>Search for queries with <code>limit()</code> that write to <code>@WriteBuffer</code> classes, and for queries changed after a buffered write (item 32).</li>
 </ol>
 
 
