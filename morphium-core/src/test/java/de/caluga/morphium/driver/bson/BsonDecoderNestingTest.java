@@ -87,7 +87,7 @@ public class BsonDecoderNestingTest {
         byte[] bson = nested(1500, MIXED, SCALAR);
 
         assertThat(BsonDecoder.decodeDocument(bson)).containsKey("0");
-        assertThat(BsonDecoder.decodeDocumentKeepingTimestamps(bson)).containsKey("0");
+        assertThat(BsonDecoder.decodeDocument(bson)).containsKey("0");
         assertThat(BsonDecoder.decodeDocumentIn(new LinkedHashMap<>(), bson, 0)).isEqualTo(bson.length);
     }
 

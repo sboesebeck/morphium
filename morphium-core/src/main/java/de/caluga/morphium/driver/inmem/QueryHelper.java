@@ -1,5 +1,6 @@
 package de.caluga.morphium.driver.inmem;
 
+import de.caluga.morphium.driver.bson.MongoTimestamp;
 import de.caluga.morphium.MorphiumException;
 
 import java.lang.reflect.Array;
@@ -3604,6 +3605,10 @@ public class QueryHelper {
 
         if (value instanceof Date) {
             return type.equals(MongoType.DATE);
+        }
+
+        if (value instanceof MongoTimestamp) {
+            return type.equals(MongoType.TIMESTAMP);
         }
 
         if (value instanceof MorphiumId || value instanceof ObjectId) {

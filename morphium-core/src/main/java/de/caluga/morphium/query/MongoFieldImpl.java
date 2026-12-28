@@ -134,11 +134,15 @@ public class MongoFieldImpl<T> implements MongoField<T> {
         if (val != null) {
             Class<?> cls = val.getClass();
             Field field = mapper.getMorphium().getARHelper().getField(query.getType(), fldStr);
-            if (mapper.getMorphium().getARHelper().isAnnotationPresentInHierarchy(cls, Entity.class) || val instanceof MorphiumId) {
+            boolean referencedObjectId = val instanceof ObjectId && field != null && field.isAnnotationPresent(Reference.class);
+
+            if (mapper.getMorphium().getARHelper().isAnnotationPresentInHierarchy(cls, Entity.class) || val instanceof MorphiumId || referencedObjectId) {
                 if (field.isAnnotationPresent(Reference.class)) {
                     Object id;
                     if (val instanceof MorphiumId) {
                         id = new ObjectId(val.toString());
+                    } else if (val instanceof ObjectId) {
+                        id = val;
                     } else if (val instanceof Enum) {
                         id = ((Enum) val).name();
                     } else {

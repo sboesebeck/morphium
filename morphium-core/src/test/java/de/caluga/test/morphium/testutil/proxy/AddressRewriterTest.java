@@ -41,6 +41,19 @@ public class AddressRewriterTest {
     }
 
     @Test
+    void rewritesPassivesToo() {
+        AddressRewriter rw = new AddressRewriter(map());
+        OpMsg hello = new OpMsg();
+        hello.setFirstDoc(Doc.of("ok", 1.0, "setName", "rsTest",
+                "hosts", List.of("backend1:27017", "backend2:27017"),
+                "passives", List.of("backend3:27017")));
+
+        Map<String, Object> doc = ((OpMsg) rw.rewrite(hello)).getFirstDoc();
+
+        assertEquals(List.of("localhost:19003"), doc.get("passives"));
+    }
+
+    @Test
     void leavesNonTopologyRepliesUntouched() {
         AddressRewriter rw = new AddressRewriter(map());
         OpMsg ping = new OpMsg();

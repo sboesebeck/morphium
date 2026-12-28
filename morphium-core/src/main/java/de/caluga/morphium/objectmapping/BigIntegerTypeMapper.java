@@ -3,6 +3,7 @@ package de.caluga.morphium.objectmapping;/**
  */
 
 
+import de.caluga.morphium.driver.bson.MongoTimestamp;
 import java.math.BigInteger;
 import java.util.HashMap;
 import java.util.Map;
@@ -25,6 +26,9 @@ public class BigIntegerTypeMapper implements MorphiumTypeMapper<BigInteger> {
     public BigInteger unmarshall(Object d) {
         if (d == null) {
             return null;
+        }
+        if (d instanceof MongoTimestamp ts) {
+            return BigInteger.valueOf(ts.getValue());
         }
         if (d instanceof Map) {
             return new BigInteger(((Map) d).get("value").toString(), 16);

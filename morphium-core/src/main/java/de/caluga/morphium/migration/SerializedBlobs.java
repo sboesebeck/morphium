@@ -5,6 +5,7 @@ import de.caluga.morphium.annotations.JavaSerialized;
 import de.caluga.morphium.driver.bson.BsonEncoder;
 import de.caluga.morphium.objectmapping.JavaSerialization;
 import de.caluga.morphium.query.Query;
+import org.bson.types.ObjectId;
 
 import java.lang.reflect.Field;
 import java.lang.reflect.ParameterizedType;
@@ -28,7 +29,7 @@ import java.util.TreeMap;
  *
  * Before {@link #apply()} the class needs its new mapping: {@code @Embedded}, or a {@code MorphiumTypeMapper}. It has to stay {@link java.io.Serializable} until the
  * migration has run, and without a fixed {@code serialVersionUID} its fields and methods must not change before. The setting {@code objectSerializationEnabled} is not
- * needed. Only allowed classes are created from a blob, see {@link #allow(Class[])}.
+ * needed. Only allowed classes are created from a blob, see {@link #allow(Class[])}; an {@code ObjectId} needs no entry and becomes a BSON ObjectId (#581).
  * <p>
  * <b>Every blob is read and converted before the first write; if one fails, an {@link IllegalStateException} names the document and nothing is written.</b> Run it while
  * no application instance writes to the collection. It can be repeated, a second run finds nothing to do.
@@ -67,7 +68,8 @@ public final class SerializedBlobs {
 
         for (Map<String, Object> doc : documents()) {
             replace(doc, entity, true, blob -> {
-                found.merge(JavaSerialization.classNameOf(blob), 1L, Long::sum);
+                // an ObjectId is serialized through a proxy class of the bson library: report what the user knows
+                found.merge(JavaSerialization.isObjectId(blob) ? ObjectId.class.getName() : JavaSerialization.classNameOf(blob), 1L, Long::sum);
                 return null;
             }, doc.get("_id"));
         }
@@ -86,7 +88,8 @@ public final class SerializedBlobs {
 
         for (Map<String, Object> doc : documents()) {
             Object id = doc.get("_id");
-            Map<?, ?> converted = (Map<?, ?>) replace(doc, entity, true, blob -> JavaSerialization.read(blob, allowed), id);
+            Map<?, ?> converted = (Map<?, ?>) replace(doc, entity, true, blob -> JavaSerialization.isObjectId(blob) ? JavaSerialization.readObjectId(blob)
+                : JavaSerialization.read(blob, allowed), id);
             Map<String, Object> changes = new LinkedHashMap<>();
 
             for (Map.Entry<String, Object> e : doc.entrySet()) {

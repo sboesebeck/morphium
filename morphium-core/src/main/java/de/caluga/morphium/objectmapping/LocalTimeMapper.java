@@ -56,7 +56,7 @@ public class LocalTimeMapper implements MorphiumTypeMapper<LocalTime>{
             return ((Date) d).toInstant().atZone(ZoneOffset.UTC).toLocalTime();
         }
         // Legacy Morphium format: nano-of-day long
-        return LocalTime.ofNanoOfDay(NumberRead.nanoOfDay((Number) d));
+        return LocalTime.ofNanoOfDay(NumberRead.nanoOfDay(NumberRead.number(d)));
     }
 
 

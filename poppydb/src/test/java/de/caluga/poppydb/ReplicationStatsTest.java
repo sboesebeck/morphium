@@ -260,6 +260,9 @@ public class ReplicationStatsTest {
                 "first buffer-miss must trigger a resync (resyncCount=" + rm.getResyncCount() + ")");
             assertTrue(waitForCount(secondary, 200, 45_000),
                 "secondary must converge after the first resync (got " + count(secondary) + ")");
+            // All documents are there before the resync is complete. Severed in that window, the node repeats the unfinished
+            // sync after the reconnect instead of resuming the stream, and there is no second buffer miss.
+            waitForSecondaryReady(secondary);
 
             List<ILoggingEvent> warnsAfterFirst = warnsSoFar(appender);
             assertFalse(hasCannotKeepUpWarn(warnsAfterFirst),
