@@ -1,6 +1,7 @@
 package de.caluga.morphium.driver.inmem;
 
 import de.caluga.morphium.MongoType;
+import de.caluga.morphium.driver.Doc;
 import de.caluga.morphium.driver.MorphiumDriverException;
 
 import java.math.BigDecimal;
@@ -9,11 +10,15 @@ import java.nio.ByteBuffer;
 import java.text.Collator;
 import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.Collections;
 import java.util.EnumSet;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Set;
 import java.util.UUID;
+import java.util.function.Predicate;
 import java.util.regex.Pattern;
 
 /**
@@ -22,6 +27,9 @@ import java.util.regex.Pattern;
  * operators. Messages and codes as MongoDB 9 answers.
  */
 final class ValueMatching {
+
+    /** the operators that make the operand of $elemMatch a filter on fields */
+    private static final Set<String> LOGICAL = Set.of("$and", "$or", "$nor");
 
     private ValueMatching() {
     }
@@ -41,9 +49,8 @@ final class ValueMatching {
     static boolean traverses(String op, Object operand) {
         return switch (op) {
             case "$eq", "$ne", "$gt", "$gte", "$lt", "$lte" -> operand != null;
-            case "$in", "$nin" -> QueryHelper.isValueList(operand) && !QueryHelper.asValueList(operand).contains(null);
+            case "$in", "$nin" -> QueryHelper.isValueList(operand) && QueryHelper.asValueList(operand).stream().noneMatch(Objects::isNull);
             case "$regex", "$regularExpression" -> true;
-            case "$all" -> operand instanceof List<?> l && !l.isEmpty() && l.stream().noneMatch(v -> v == null || v instanceof Map);
             default -> false;
         };
     }
@@ -88,6 +95,72 @@ final class ValueMatching {
         return lookup.pathExists ? lookup.values : Arrays.asList((Object) null);
     }
 
+    // ---- equality with null ---------------------------------------------------------------------------------------------
+
+    /** true when the condition can be met by a null or a missing field */
+    static boolean asksForNull(String op, Object operand) {
+        return switch (op) {
+            case "$eq", "$ne" -> operand == null;
+            case "$in", "$nin" -> QueryHelper.isValueList(operand) && QueryHelper.asValueList(operand).stream().anyMatch(Objects::isNull);
+            default -> false;
+        };
+    }
+
+    /**
+     * The candidates of a condition that asks for null: a field that is missing in a document on the path is null, and so is
+     * the path below a scalar field. An array without a document on the way contributes nothing, neither does a scalar that
+     * is an element of an array. A numeric segment is a position and also the name of a field in the documents of the array.
+     */
+    static List<Object> nullCandidates(Map<String, Object> doc, String key, String[] path) {
+        if (path == null) {
+            return candidates(doc, key, null);
+        }
+
+        List<Object> ret = new ArrayList<>();
+        collectForNull(doc, path, 0, false, ret);
+        return ret;
+    }
+
+    private static void collectForNull(Object current, String[] path, int position, boolean element, List<Object> into) {
+        if (position == path.length) {
+            // an array addressed by its position is one value, an array in a field is its elements and itself
+            if (current instanceof List<?> list && !element) {
+                into.addAll(list);
+            }
+
+            into.add(current);
+        } else if (current instanceof Map<?, ?> m) {
+            if (m.containsKey(path[position])) {
+                collectForNull(m.get(path[position]), path, position + 1, false, into);
+            } else {
+                into.add(null);
+            }
+        } else if (current instanceof List<?> list) {
+            int index = position(path[position]);
+
+            if (index >= 0 && index < list.size()) {
+                collectForNull(list.get(index), path, position + 1, true, into);
+            }
+
+            for (Object o : list) {
+                if (o instanceof Map) {
+                    collectForNull(o, path, position, true, into);
+                }
+            }
+        } else if (!element) {
+            into.add(null);
+        }
+    }
+
+    /** the array position a path segment stands for, -1 for a name */
+    private static int position(String segment) {
+        if (segment.isEmpty() || !segment.chars().allMatch(Character::isDigit)) {
+            return -1;
+        }
+
+        return segment.length() < 10 ? Integer.parseInt(segment) : Integer.MAX_VALUE;
+    }
+
     static boolean matches(String op, Object operand, Pattern regex, List<Object> candidates, Collator coll) {
         switch (op) {
             case "$eq":
@@ -101,16 +174,6 @@ final class ValueMatching {
 
             case "$nin":
                 return !anyIn(candidates, QueryHelper.asValueList(operand), coll);
-
-            case "$all": {
-                for (Object wanted : (List<?>) operand) {
-                    if (!anyIn(candidates, Arrays.asList((Object) wanted), coll)) {
-                        return false;
-                    }
-                }
-
-                return true;
-            }
 
             case "$regex":
             case "$regularExpression":
@@ -181,6 +244,206 @@ final class ValueMatching {
         }
 
         return false;
+    }
+
+    // ---- $all -----------------------------------------------------------------------------------------------------------
+
+    /**
+     * The conditions that {@code $all} stands for, each to be met on its own: one {@code $eq}, {@code $regex} or
+     * {@code $elemMatch} per element. Empty when nothing can match: no array, an empty array or an empty document in it.
+     */
+    static List<Map<String, Object>> allConditions(Object operand) {
+        if (!(operand instanceof List<?> wanted)) {
+            return List.of();
+        }
+
+        List<Map<String, Object>> conditions = new ArrayList<>(wanted.size());
+
+        for (Object o : wanted) {
+            if (o instanceof Pattern) {
+                conditions.add(Doc.of("$regex", o));
+            } else if (o instanceof Map<?, ?> m && m.isEmpty()) {
+                return List.of();
+            } else if (o instanceof Map<?, ?> m && m.size() == 1 && m.get("$elemMatch") instanceof Map) {
+                conditions.add(Doc.of("$elemMatch", m.get("$elemMatch")));
+            } else {
+                conditions.add(Doc.of("$eq", o));
+            }
+        }
+
+        return conditions;
+    }
+
+    // ---- $size and $elemMatch -------------------------------------------------------------------------------------------
+
+    /**
+     * The values at the end of a path, one per branch through the arrays on the way. An array at the end stays one value:
+     * {@code $size} and {@code $elemMatch} ask each array, not the values collected from all of them.
+     */
+    static List<Object> leaves(Map<String, Object> doc, String key, String[] path) {
+        if (path == null) {
+            return Collections.singletonList(doc.get(key));
+        }
+
+        List<Object> ret = new ArrayList<>(1);
+        collectLeaves(doc, path, 0, ret);
+        return ret;
+    }
+
+    private static void collectLeaves(Object current, String[] path, int position, List<Object> into) {
+        if (position == path.length) {
+            into.add(current);
+        } else if (current instanceof Map<?, ?> m) {
+            if (m.containsKey(path[position])) {
+                collectLeaves(m.get(path[position]), path, position + 1, into);
+            }
+        } else if (current instanceof List<?> list) {
+            int index = position(path[position]);
+
+            if (index >= 0) {
+                if (index < list.size()) {
+                    collectLeaves(list.get(index), path, position + 1, into);
+                }
+            } else {
+                for (Object element : list) {
+                    if (element instanceof Map) {
+                        collectLeaves(element, path, position, into);
+                    }
+                }
+            }
+        }
+    }
+
+    static boolean matchesSize(Map<String, Object> doc, String key, String[] path, Object size) {
+        if (size instanceof Number n) {
+            for (Object leaf : leaves(doc, key, path)) {
+                if (leaf instanceof List<?> list && list.size() == n.doubleValue()) {
+                    return true;
+                }
+            }
+        }
+
+        return false;
+    }
+
+    /** true when an array at the end of the path has an element that meets {@code condition} */
+    static boolean matchesElement(Map<String, Object> doc, String key, String[] path, Predicate<Object> condition) {
+        for (Object leaf : leaves(doc, key, path)) {
+            if (leaf instanceof List<?> list) {
+                for (Object element : list) {
+                    if (condition.test(element)) {
+                        return true;
+                    }
+                }
+            }
+        }
+
+        return false;
+    }
+
+    /**
+     * What {@code $elemMatch} asks of one element. With operators ({@code {$gt: 1}}) the element is the value itself; an
+     * array is not opened once more. With field names (or {@code $and}, {@code $or}, {@code $nor}) the element has to be a
+     * document or an array, whose positions are the field names.
+     */
+    static Predicate<Object> elementCondition(Object spec, Map<String, Object> collation) {
+        if (!(spec instanceof Map)) {
+            return element -> false;
+        }
+
+        @SuppressWarnings("unchecked")
+        Map<String, Object> conditions = (Map<String, Object>) spec;
+        String first = conditions.isEmpty() ? "" : conditions.keySet().iterator().next();
+
+        if (first.startsWith("$") && !LOGICAL.contains(first)) {
+            return valueCondition(conditions, collation);
+        }
+
+        CompiledQuery filter = CompiledQuery.compile(conditions, collation);
+        return element -> {
+            if (element instanceof Map) {
+                @SuppressWarnings("unchecked")
+                Map<String, Object> document = (Map<String, Object>) element;
+                return filter.matches(document);
+            }
+
+            if (element instanceof List<?> list) {
+                Map<String, Object> byPosition = new LinkedHashMap<>();
+
+                for (int i = 0; i < list.size(); i++) {
+                    byPosition.put(Integer.toString(i), list.get(i));
+                }
+
+                return filter.matches(byPosition);
+            }
+
+            return false;
+        };
+    }
+
+    private static Predicate<Object> valueCondition(Map<String, Object> operators, Map<String, Object> collation) {
+        Predicate<Object> all = element -> true;
+
+        for (String op : operators.keySet()) {
+            if (!"$options".equals(op)) {
+                all = all.and(valueOperator(op, operators, collation));
+            }
+        }
+
+        return all;
+    }
+
+    /** one operator on a value that is taken as it is; a value that is no array answers like a field of a document */
+    private static Predicate<Object> valueOperator(String op, Map<String, Object> operators, Map<String, Object> collation) {
+        Object operand = operators.get(op);
+
+        if ("$not".equals(op)) {
+            Map<String, Object> inner = operand instanceof Pattern ? Doc.of("$regex", operand) : asConditions(operand);
+            return valueCondition(inner, collation).negate();
+        }
+
+        if ("$elemMatch".equals(op)) {
+            Predicate<Object> condition = elementCondition(operand, collation);
+            return element -> element instanceof List<?> list && list.stream().anyMatch(condition);
+        }
+
+        if ("$all".equals(op)) {
+            List<Map<String, Object>> conditions = allConditions(operand);
+            Predicate<Object> all = element -> !conditions.isEmpty();
+
+            for (Map<String, Object> condition : conditions) {
+                all = all.and(valueCondition(condition, collation));
+            }
+
+            return all;
+        }
+
+        Map<String, Object> single = Doc.of(op, operand);
+
+        if (op.startsWith("$reg") && operators.containsKey("$options")) {
+            single.put("$options", operators.get("$options"));
+        }
+
+        CompiledQuery asField = CompiledQuery.compile(Doc.of("v", single), collation);
+        Collator coll = QueryHelper.getCollator(collation);
+        return element -> {
+            if (!(element instanceof List<?> list)) {
+                return asField.matches(Collections.singletonMap("v", element));
+            }
+
+            return switch (op) {
+                case "$eq", "$ne", "$in", "$nin", "$gt", "$gte", "$lt", "$lte" -> matches(op, operand, null, Collections.singletonList(element), coll);
+                case "$regex", "$regularExpression", "$mod", "$bitsAllClear", "$bitsAllSet", "$bitsAnyClear", "$bitsAnySet" -> false;
+                case "$type" -> parseTypes("$elemMatch", operand).stream().anyMatch(type -> QueryHelper.matchesType(list, type));
+                // $exists, $size and what knows arrays of its own (a point for $geoWithin)
+                default -> asField.matches(Collections.singletonMap("v", element));
+            };
+        };
+    }
+
+    @SuppressWarnings("unchecked")
+    private static Map<String, Object> asConditions(Object o) {
+        return (Map<String, Object>) o;
     }
 
     // ---- $type ----------------------------------------------------------------------------------------------------------

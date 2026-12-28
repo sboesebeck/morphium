@@ -4,10 +4,10 @@ import java.text.Collator;
 import java.util.ArrayList;
 import java.util.HashSet;
 import java.util.LinkedHashMap;
-import java.util.Collections;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.function.Predicate;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.regex.Pattern;
 
@@ -473,6 +473,10 @@ public final class CompiledQuery {
             return compileStandardFieldCondition(key, Doc.of(key, Doc.of("$regex", value)), ctx);
         }
 
+        if (value == null) {
+            return compileSingleOp(key, "$eq", Doc.of("$eq", null), ctx);
+        }
+
         if (!(value instanceof Map) || !QueryHelper.isOperatorMap((Map<?, ?>) value)) {
             return compileEqLiteral(key, query, ctx);
         }
@@ -597,6 +601,47 @@ public final class CompiledQuery {
         if ("$type".equals(op)) {
             Set<de.caluga.morphium.MongoType> types = ValueMatching.parseTypes(key, operand);
             return doc -> ValueMatching.matchesTypes(doc, key, path, types);
+        }
+
+        // nothing is greater or less than null, and "or equal" leaves equality with null
+        if (operand == null && ("$gt".equals(op) || "$lt".equals(op))) {
+            return doc -> false;
+        }
+
+        if (operand == null && ("$gte".equals(op) || "$lte".equals(op))) {
+            return compileSingleOp(key, "$eq", Doc.of("$eq", null), ctx);
+        }
+
+        if (ValueMatching.asksForNull(op, operand)) {
+            Collator nullCollator = ctx.collChecked;
+            return doc -> ValueMatching.matches(op, operand, null, ValueMatching.nullCandidates(doc, key, path), nullCollator);
+        }
+
+        if ("$size".equals(op)) {
+            return doc -> ValueMatching.matchesSize(doc, key, path, operand);
+        }
+
+        if ("$elemMatch".equals(op)) {
+            Predicate<Object> condition = ValueMatching.elementCondition(operand, ctx.collationMap);
+            return doc -> ValueMatching.matchesElement(doc, key, path, condition);
+        }
+
+        if ("$all".equals(op)) {
+            List<Node> conditions = new ArrayList<>();
+
+            for (Map<String, Object> condition : ValueMatching.allConditions(operand)) {
+                conditions.add(compileSingleOp(key, condition.keySet().iterator().next(), condition, ctx));
+            }
+
+            return doc -> {
+                for (Node condition : conditions) {
+                    if (!condition.test(doc)) {
+                        return false;
+                    }
+                }
+
+                return !conditions.isEmpty();
+            };
         }
 
         if (ValueMatching.isBitsOperator(op)) {
@@ -884,103 +929,6 @@ public final class CompiledQuery {
                         return false;
                     }
                     return QueryHelper.regexMatches(pattern, valtoCheck);
-                };
-            }
-
-            case "$all": {
-                List<?> queryValues = (operand instanceof List) ? (List<?>) operand : null;
-                return doc -> {
-                    if (queryValues == null) {
-                        return false;
-                    }
-                    // $all with an empty array never matches in MongoDB (#251).
-                    if (queryValues.isEmpty()) {
-                        return false;
-                    }
-                    Object checkValue = resolveCheckValue(key, path, doc);
-                    // a value that is no array is its only element, a missing field is null (GH-401)
-                    List<Object> checkList = checkValue instanceof List ? (List<Object>) checkValue : Collections.singletonList(checkValue);
-                    // #342/#344: same canonicalization as the $in/$nin sets above, so $all and $in
-                    // cannot disagree on a stored [2L] or [2.0] probed with the literal 2.
-                    Set<Object> checkSet = new HashSet<>(checkList.size());
-                    for (Object element : checkList) {
-                        checkSet.add(QueryHelper.normalizeNumeric(QueryHelper.normalizeId(element)));
-                    }
-                    for (Object o : queryValues) {
-                        // {$all: [{$elemMatch: {...}}]}: each entry is a sub-query evaluated against
-                        // the array's elements, not a literal value looked up by equality (#251).
-                        if (o instanceof Map && ((Map<?, ?>) o).size() == 1
-                                && ((Map<?, ?>) o).get("$elemMatch") instanceof Map) {
-                            Map<String, Object> criteria = (Map<String, Object>) ((Map<?, ?>) o).get("$elemMatch");
-                            boolean anyMatch = false;
-                            for (Object element : checkList) {
-                                Map<String, Object> asDoc = element instanceof Map
-                                    ? (Map<String, Object>) element : Doc.of("value", element);
-                                if (QueryHelper.matchesQueryInterpreted(criteria, asDoc, null)
-                                        || QueryHelper.matchesQueryInterpreted(Doc.of("value", criteria), asDoc, null)) {
-                                    anyMatch = true;
-                                    break;
-                                }
-                            }
-                            if (!anyMatch) {
-                                return false;
-                            }
-                            continue;
-                        }
-                        if (o instanceof Pattern) {
-                            // MOR-133: a regular expression in $all is a predicate on the elements
-                            if (!QueryHelper.anyRegexMatches(QueryHelper.regexElements(List.of(o)), checkList)) {
-                                return false;
-                            }
-                            continue;
-                        }
-                        if (o instanceof List<?> wanted && QueryHelper.listEquals(checkList, wanted, coll)) {
-                            continue;
-                        }
-                        if (!checkSet.contains(QueryHelper.normalizeNumeric(QueryHelper.normalizeId(o)))
-                                && !(o instanceof List && checkList.stream().anyMatch(e -> QueryHelper.compareValues(e, o, null)))) {
-                            return false;
-                        }
-                    }
-                    return true;
-                };
-            }
-
-            case "$size": {
-                return doc -> {
-                    Object checkValue = resolveCheckValue(key, path, doc);
-                    if (checkValue == null) {
-                        // A missing field is not an empty array - it never matches $size (#251).
-                        return false;
-                    }
-                    if (!(checkValue instanceof List)) {
-                        return false;
-                    }
-                    return operand.equals(((List<?>) checkValue).size());
-                };
-            }
-
-            case "$elemMatch": {
-                if (!(operand instanceof Map)) {
-                    return doc -> false;
-                }
-                Map<String, Object> queryMap = (Map<String, Object>) operand;
-                // The interpreter tries BOTH interpretations with null collation regardless of
-                // the outer collation - preserved exactly.
-                CompiledQuery direct = compile(queryMap, null);
-                CompiledQuery wrapped = compile(Doc.of("value", queryMap), null);
-                return doc -> {
-                    Object checkValue = resolveCheckValue(key, path, doc);
-                    if (checkValue == null || !(checkValue instanceof List)) {
-                        return false;
-                    }
-                    for (Object o : (List<Object>) checkValue) {
-                        Map<String, Object> el = (o instanceof Map) ? (Map<String, Object>) o : Doc.of("value", o);
-                        if (direct.matches(el) || wrapped.matches(el)) {
-                            return true;
-                        }
-                    }
-                    return false;
                 };
             }
 

@@ -519,6 +519,9 @@ pass the stored type.
 `$type`, array operands, dotted paths through arrays and the `$bits*` operators follow MongoDB (#401), including the errors: an unknown `$type` alias or an
 unusable bit mask raises a `MorphiumDriverException` with MongoDB's code instead of answering an empty result.
 
+`$size` and `$elemMatch` ask each array at the end of a dotted path. `$elemMatch` with operators does not open an element that is an array, and
+`$all` is one condition per element. A null condition matches a missing field of a document on the path, not an array without documents.
+
 ## Timestamps and dates
 
 `$currentDate` can store a BSON timestamp, and replies carry `operationTime` and `$clusterTime` as timestamps. Conversions and arithmetic on dates and

@@ -674,6 +674,10 @@ public class QueryHelper {
                         // MOR-133: a regular expression as the value of a field is a predicate, as on mongod
                         return matchesFieldCondition(keyQuery, Doc.of(keyQuery, Doc.of("$regex", query.get(keyQuery))), toCheck, collation);
                     }
+                    if (query.get(keyQuery) == null) {
+                        return matchesFieldCondition(keyQuery, Doc.of(keyQuery, Doc.of("$eq", null)), toCheck, collation);
+                    }
+
                     if (query.get(keyQuery) instanceof Map && isOperatorMap((Map<?, ?>) query.get(keyQuery))) {
                         // probably a query operand
                         @SuppressWarnings("unchecked")
@@ -813,6 +817,40 @@ public class QueryHelper {
 
                         Object operand = commandMap.get(commandKey);
                         String[] keyPath = keyQuery.contains(".") ? keyQuery.split("\\.") : null;
+
+                        if ("$size".equals(commandKey)) {
+                            return ValueMatching.matchesSize(toCheck, keyQuery, keyQuery.contains(".") ? keyQuery.split("\\.") : null, commandMap.get(commandKey));
+                        }
+
+                        if ("$elemMatch".equals(commandKey)) {
+                            return ValueMatching.matchesElement(toCheck, keyQuery, keyQuery.contains(".") ? keyQuery.split("\\.") : null,
+                                                                ValueMatching.elementCondition(commandMap.get(commandKey), collation));
+                        }
+
+                        if ("$all".equals(commandKey)) {
+                            List<Map<String, Object>> conditions = ValueMatching.allConditions(commandMap.get(commandKey));
+
+                            for (Map<String, Object> condition : conditions) {
+                                if (!matchesFieldCondition(keyQuery, Doc.of(keyQuery, condition), toCheck, collation)) {
+                                    return false;
+                                }
+                            }
+
+                            return !conditions.isEmpty();
+                        }
+
+                        // nothing is greater or less than null, and "or equal" leaves equality with null
+                        if (operand == null && ("$gt".equals(commandKey) || "$lt".equals(commandKey))) {
+                            return false;
+                        }
+
+                        if (operand == null && ("$gte".equals(commandKey) || "$lte".equals(commandKey))) {
+                            return matchesFieldCondition(keyQuery, Doc.of(keyQuery, Doc.of("$eq", null)), toCheck, collation);
+                        }
+
+                        if (ValueMatching.asksForNull(commandKey, operand)) {
+                            return ValueMatching.matches(commandKey, operand, null, ValueMatching.nullCandidates(toCheck, keyQuery, keyPath), coll);
+                        }
 
                         if (commandKey.equals("$type")) {
                             return ValueMatching.matchesTypes(toCheck, keyQuery, keyPath, ValueMatching.parseTypes(keyQuery, operand));
@@ -1348,124 +1386,6 @@ public class QueryHelper {
                                 // Unknown/unimplemented shape (e.g. GeoJSON $geometry): fail closed rather
                                 // than matching the whole collection.
                                 log.error("Unsupported $geoWithin shape " + geoQuery.keySet() + " - not matching");
-                                return false;
-
-                            case "$all":
-                                if (!(commandMap.get(commandKey) instanceof List)) {
-                                    log.warn("Syntax: $all: [ v1,v2,v3... ]");
-                                    return false;
-                                }
-
-                                // a value that is no array is its only element, a missing field is null (GH-401)
-                                List toCheckValList = checkValue instanceof List ? (List) checkValue : Collections.singletonList(checkValue);
-                                List queryValues = (List) commandMap.get(commandKey);
-
-                                // $all with an empty array never matches in MongoDB. The old code's loop
-                                // body simply never ran and fell through to "return true" (#251).
-                                if (queryValues.isEmpty()) {
-                                    return false;
-                                }
-
-                                // Optimize: use HashSet for O(1) lookups instead of O(n) List.contains().
-                                // #342/#344: both sides are canonicalized exactly like the $in/$nin sets
-                                // (integral wrappers and exactly-integral Doubles lifted to Long), or
-                                // {$all: [2]} misses a stored [2L] / [2.0] while $in hits it.
-                                Set<Object> checkSet = new HashSet<>(toCheckValList.size());
-                                for (Object element : toCheckValList) {
-                                    checkSet.add(normalizeNumeric(normalizeId(element)));
-                                }
-
-                                for (Object o : queryValues) {
-                                    // {$all: [{$elemMatch: {...}}, ...]}: each entry is a sub-query to be
-                                    // evaluated against the array's elements. The old code looked the
-                                    // literal {$elemMatch:...} map up by equality in checkSet, so this
-                                    // combination never matched anything (#251).
-                                    if (o instanceof Map && ((Map<?, ?>) o).size() == 1
-                                            && ((Map<?, ?>) o).get("$elemMatch") instanceof Map) {
-                                        Map<String, Object> criteria = (Map<String, Object>) ((Map<?, ?>) o).get("$elemMatch");
-                                        boolean anyMatch = false;
-
-                                        for (Object element : toCheckValList) {
-                                            Map<String, Object> asDoc = element instanceof Map
-                                                                        ? (Map<String, Object>) element : Doc.of("value", element);
-
-                                            if (matchesQueryInterpreted(criteria, asDoc, null)
-                                                    || matchesQueryInterpreted(Doc.of("value", criteria), asDoc, null)) {
-                                                anyMatch = true;
-                                                break;
-                                            }
-                                        }
-
-                                        if (!anyMatch) {
-                                            return false;
-                                        }
-
-                                        continue;
-                                    }
-
-                                    if (o instanceof Pattern) {
-                                        // MOR-133: a regular expression in $all is a predicate on the elements
-                                        if (!anyRegexMatches(regexElements(List.of(o)), toCheckValList)) {
-                                            return false;
-                                        }
-
-                                        continue;
-                                    }
-
-                                    if (o instanceof List<?> wanted && listEquals(toCheckValList, wanted, coll)) {
-                                        continue;
-                                    }
-
-                                    if (!checkSet.contains(normalizeNumeric(normalizeId(o)))
-                                            && !(o instanceof List && toCheckValList.stream().anyMatch(e -> compareValues(e, o, null)))) {
-                                        return false;
-                                    }
-                                }
-
-                                return true;
-
-                            case "$size":
-                                if (checkValue == null) {
-                                    // A missing field is not an empty array - MongoDB never matches it
-                                    // against $size (the old code matched it against $size: 0) (#251).
-                                    return false;
-                                }
-
-                                if (!(checkValue instanceof List)) {
-                                    log.warn("Trying $size on non-list value");
-                                    return false;
-                                }
-
-                                return commandMap.get(commandKey).equals(((List) checkValue).size());
-
-                            case "$elemMatch":
-                                if (checkValue == null) {
-                                    return false;
-                                }
-
-                                if (!(checkValue instanceof List)) {
-                                    log.warn("Trying $elemMatch on non-list value");
-                                    return false;
-                                }
-
-                                if (!(commandMap.get(commandKey) instanceof Map)) {
-                                    log.warn("Syntax: $elemMatch { field: QUERYMAP}");
-                                    return false;
-                                }
-
-                                List valList = (List) checkValue;
-                                Map<String, Object> queryMap = (Map<String, Object>) commandMap.get(commandKey);
-
-                                for (Object o : valList) {
-                                    if (!(o instanceof Map)) {
-                                        o = Doc.of("value", o);
-                                    }
-
-                                    if (matchesQueryInterpreted(queryMap, (Map<String, Object>) o, null) || matchesQueryInterpreted(Doc.of("value", queryMap), (Map<String, Object>) o, null)) {
-                                        return true;
-                                    }
-                                }
-
                                 return false;
 
                             case "$options":

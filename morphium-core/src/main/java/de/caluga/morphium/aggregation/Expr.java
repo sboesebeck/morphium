@@ -3822,7 +3822,13 @@ public abstract class Expr {
             @Override
             public Object evaluate(Map<String, Object> context) {
                 Object v = eval(e, context);
-                return isDateOrTimestamp(v) || Boolean.parseBoolean(String.valueOf(v));
+
+                if (v == null || v instanceof Boolean) {
+                    return v;
+                }
+
+                // a number is false for zero only, every other value is true
+                return !(v instanceof Number n && n.doubleValue() == 0);
             }
         };
     }

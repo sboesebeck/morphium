@@ -1288,6 +1288,8 @@ Filters and expressions that were answered before can give another result or an 
 - `$type` with an unknown type, `$bits*` with a negative or fractional mask and `$currentDate` with another specification are errors. A byte mask of
   `$bits*` is read little-endian (the first byte holds bits 0 to 7).
 - A comparison with an array compares the whole array too; a dotted path looks into its arrays.
+- `$size`, `$elemMatch`, `$all` and null conditions on arrays find what MongoDB finds, which is often less than before.
+- `$toBool` of null is null, of a number other than 0 true.
 - `$currentDate: {$type: "timestamp"}` stores a `MongoTimestamp`, the reply of a command has timestamps.
 - `$add`/`$subtract` with a date give a date, not a number; converting a timestamp to a number is an error.
 - A failed `aggregate` command raises instead of answering an empty list.

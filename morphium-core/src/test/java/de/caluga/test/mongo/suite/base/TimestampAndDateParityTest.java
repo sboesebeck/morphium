@@ -21,6 +21,7 @@ import java.util.List;
 import java.util.Map;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertInstanceOf;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 
@@ -80,6 +81,22 @@ public class TimestampAndDateParityTest extends MultiDriverTestBase {
 
     private static List<Object> list(Object... v) {
         return Arrays.asList(v);
+    }
+
+    @ParameterizedTest
+    @MethodSource("getMorphiumInstancesNoSingle")
+    public void toBoolOfNullAndNumbers(Morphium m) throws Exception {
+        try (m) {
+            fill(m);
+            assertNull(eval(m, op("$toBool", null)));
+            assertNull(eval(m, op("$toBool", "$missing")));
+            assertEquals(false, eval(m, op("$toBool", 0)));
+            assertEquals(false, eval(m, op("$toBool", 0.0)));
+            assertEquals(true, eval(m, op("$toBool", 1)));
+            assertEquals(true, eval(m, op("$toBool", -2.5)));
+            assertEquals(true, eval(m, op("$toBool", "false")));
+            assertEquals(false, eval(m, op("$toBool", false)));
+        }
     }
 
     @ParameterizedTest

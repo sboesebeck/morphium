@@ -90,6 +90,111 @@ public class QueryMatchingParityTest extends MultiDriverTestBase {
 
     @ParameterizedTest
     @MethodSource("getMorphiumInstancesNoSingle")
+    public void nullIsAMissingFieldOfADocumentOnThePath(Morphium m) throws Exception {
+        try (m) {
+            for (Map<String, Object> index : Arrays.<Map<String, Object>>asList(null, Doc.of("f.a", 1))) {
+                fill(m, index, list(1), list((Object) null), list(), list(list()), null, MISSING, list(list(Doc.of("a", 1))), list(Doc.of("a", null)),
+                     list(Doc.of("a", 1), Doc.of()), 1, list(1, Doc.of("a", 1)), Doc.of("a", list((Object) null)), Doc.of("a", list()),
+                     list(Doc.of("a", list())), list(Doc.of("a", 1), 2), Doc.of("a", list(1, null)), list(null, Doc.of("a", 1)));
+                check(m, "f", null, 2, 5, 6, 17);
+                check(m, "f.a", null, 5, 6, 8, 9, 10, 12, 16);
+                check(m, "f.a", op("$eq", null), 5, 6, 8, 9, 10, 12, 16);
+                check(m, "f.a", op("$gte", null), 5, 6, 8, 9, 10, 12, 16);
+                check(m, "f.a", op("$in", list(null, 7)), 5, 6, 8, 9, 10, 12, 16);
+                check(m, "f.a", op("$all", list((Object) null)), 5, 6, 8, 9, 10, 12, 16);
+                check(m, "f.a", op("$ne", null), 1, 2, 3, 4, 7, 11, 13, 14, 15, 17);
+                check(m, "f.a", op("$nin", list((Object) null)), 1, 2, 3, 4, 7, 11, 13, 14, 15, 17);
+                check(m, "f.0", null, 2, 5, 6, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17);
+                check(m, "f.0.a", null, 5, 6, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17);
+                check(m, "f.a.b", null, 5, 6, 8, 9, 10, 11, 15, 17);
+                check(m, "f.a.0", null, 5, 6, 8, 9, 10, 11, 12, 15, 17);
+            }
+        }
+    }
+
+    @ParameterizedTest
+    @MethodSource("getMorphiumInstancesNoSingle")
+    public void sizeAndElemMatchLookAtEveryArrayAtTheEndOfAPath(Morphium m) throws Exception {
+        try (m) {
+            for (Map<String, Object> index : Arrays.<Map<String, Object>>asList(null, Doc.of("f.a", 1))) {
+                // 1: two branches, 2: one value and no array, 3: two arrays, 4: a plain array, 5: empty
+                fill(m, index, list(Doc.of("a", "x"), true), list(Doc.of("a", 2.5)), list(Doc.of("a", list(1, 2)), Doc.of("a", list(5))),
+                     Doc.of("a", list(1)), list(), list(Doc.of("a", list())));
+                check(m, "f.a", op("$size", 1), 3, 4);
+                check(m, "f.a", op("$size", 1L), 3, 4);
+                check(m, "f.a", op("$size", 2.0), 3);
+                check(m, "f.a", op("$size", 0), 6);
+                check(m, "f.a", op("$not", op("$size", 1)), 1, 2, 5, 6);
+                check(m, "f.a", op("$elemMatch", op("$eq", 2.5)));
+                check(m, "f.a", op("$elemMatch", op("$eq", 5)), 3);
+                check(m, "f.a", op("$elemMatch", op("$gt", 1)), 3);
+                check(m, "f.a", op("$elemMatch", op("$exists", true)), 3, 4);
+                check(m, "f.a", op("$elemMatch", op("$ne", 1)), 3);
+                check(m, "f.a", op("$not", op("$elemMatch", op("$eq", 1))), 1, 2, 5, 6);
+                check(m, "f.a", op("$all", list(op("$elemMatch", op("$eq", 5)))), 3);
+            }
+        }
+    }
+
+    @ParameterizedTest
+    @MethodSource("getMorphiumInstancesNoSingle")
+    public void elemMatchDoesNotOpenAnElementThatIsAnArray(Morphium m) throws Exception {
+        try (m) {
+            fill(m, null, list(list("foo")), list("foo"), list(list(1)), list(1), list(), list(list()), list((Object) null), list(Doc.of("a", 1)),
+                 list(Doc.of("value", 1)), list(true));
+            check(m, "f", op("$elemMatch", op("$eq", "foo")), 2);
+            check(m, "f", op("$elemMatch", op("$eq", list("foo"))), 1);
+            check(m, "f", op("$elemMatch", op("$ne", "foo")), 1, 3, 4, 6, 7, 8, 9, 10);
+            check(m, "f", op("$elemMatch", op("$ne", list())), 1, 2, 3, 4, 7, 8, 9, 10);
+            check(m, "f", op("$elemMatch", op("$in", list(1, list()))), 4, 6);
+            check(m, "f", op("$elemMatch", op("$nin", list(1, "foo"))), 1, 3, 6, 7, 8, 9, 10);
+            check(m, "f", op("$elemMatch", op("$gt", 0)), 4);
+            check(m, "f", op("$elemMatch", op("$lte", "foo")), 2);
+            check(m, "f", op("$elemMatch", op("$gte", null)), 7);
+            check(m, "f", op("$elemMatch", op("$gt", null)));
+            check(m, "f", op("$gte", null), 7);
+            check(m, "f", op("$lte", null), 7);
+            check(m, "f", op("$gt", null));
+            check(m, "f", op("$lt", null));
+            check(m, "f", op("$elemMatch", op("$regex", "^fo")), 2);
+            check(m, "f", op("$elemMatch", op("$type", "number")), 4);
+            check(m, "f", op("$elemMatch", op("$type", "array")), 1, 3, 6);
+            check(m, "f", op("$elemMatch", op("$exists", true)), 1, 2, 3, 4, 6, 7, 8, 9, 10);
+            check(m, "f", op("$elemMatch", op("$exists", false)));
+            check(m, "f", op("$elemMatch", op("$bitsAllSet", 1)), 4);
+            check(m, "f", op("$elemMatch", op("$size", 1)), 1, 3);
+            check(m, "f", op("$elemMatch", op("$all", list(1))), 4);
+            check(m, "f", op("$elemMatch", op("$not", op("$eq", 1))), 1, 2, 3, 6, 7, 8, 9, 10);
+            check(m, "f", op("$elemMatch", op("$elemMatch", op("$eq", 1))), 3);
+            // a filter on fields: only documents and arrays (by their positions) are asked
+            check(m, "f", op("$elemMatch", Doc.of()), 1, 3, 6, 8, 9);
+            check(m, "f", op("$elemMatch", Doc.of("a", 1)), 8);
+            check(m, "f", op("$elemMatch", Doc.of("value", 1)), 9);
+            check(m, "f", op("$elemMatch", Doc.of("0", 1)), 3);
+            check(m, "f", op("$elemMatch", Doc.of("a", op("$exists", false))), 1, 3, 6, 9);
+            check(m, "f", op("$elemMatch", Doc.of("$or", list(Doc.of("a", 1), Doc.of("0", "foo")))), 1, 8);
+        }
+    }
+
+    @ParameterizedTest
+    @MethodSource("getMorphiumInstancesNoSingle")
+    public void allAsksForEveryElementOnItsOwn(Morphium m) throws Exception {
+        try (m) {
+            fill(m, null, true, list(true), list(list(true)), list(1, 2), list(list(1, 2), 3), MISSING, null, Doc.of("a", 5), list(Doc.of("a", 5)));
+            check(m, "f", op("$all", list(list(true))), 2, 3);
+            check(m, "f", op("$all", list(true)), 1, 2);
+            check(m, "f", op("$all", list(list(1, 2))), 4, 5);
+            check(m, "f", op("$all", list(1, 2)), 4);
+            check(m, "f", op("$all", list((Object) null)), 6, 7);
+            check(m, "f", op("$all", list(Doc.of())));
+            check(m, "f.a", op("$all", list(list(5))));
+            check(m, "f.a", op("$all", list(5)), 8, 9);
+            check(m, "f.a", op("$all", list((Object) null)), 1, 6, 7);
+        }
+    }
+
+    @ParameterizedTest
+    @MethodSource("getMorphiumInstancesNoSingle")
     public void arrayOperandsCompareTheWholeArrayAndThenTheElements(Morphium m) throws Exception {
         try (m) {
             for (Map<String, Object> index : Arrays.<Map<String, Object>>asList(null, Doc.of("f", 1))) {
