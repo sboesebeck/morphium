@@ -95,14 +95,18 @@ public class MorphiumCacheJCacheImpl implements MorphiumCache, CacheEntryExpired
         for (CacheListener cl : cacheListeners) {
             v = cl.wouldAddToCache(k, v, false);
             if (v == null) {
-                log.warn("Not adding null entry to cache - veto by listener");
+                log.info("Not adding to cache - veto by listener " + cl.getClass().getName());
+                return;
             }
         }
-        for (T obj : ret) {
-            Object id = anHelper.getId(obj);
-            // no id e.g. when read with a projection without _id
-            if (id != null && !idCache.containsKey(id)) {
-                idCache.put(id, new CacheEntry<>(obj, id));
+        // the same conditions as in MorphiumCacheImpl: an id list holds no objects, a projected read incomplete ones
+        if (!MorphiumCacheImpl.isIdList(k) && !k.contains("project:") && !k.endsWith(NO_ID_CACHE_SUFFIX)) {
+            for (T obj : ret) {
+                Object id = anHelper.getId(obj);
+                // e.g. read with a projection without _id
+                if (id != null) {
+                    idCache.put(id, new CacheEntry<>(obj, id));
+                }
             }
         }
         resultCache.put(k, v);
@@ -272,7 +276,7 @@ public class MorphiumCacheJCacheImpl implements MorphiumCache, CacheEntryExpired
         Set<String> toRemove = new HashSet<>();
         for (Cache.Entry<String, CacheEntry<?>> entry : (Iterable<Cache.Entry<String, CacheEntry<?>>>) (Iterable<?>) resultCache) {
             for (Object el : (List<?>) entry.getValue().getResult()) {
-                Object lid = anHelper.getId(el);
+                Object lid = MorphiumCacheImpl.isIdList(entry.getKey()) ? el : anHelper.getId(el);
                 for (CacheListener cl : cacheListeners) {
                     if (!(cl.wouldRemoveEntryFromCache(entry.getKey(), entry.getValue(), false))) {
                         log.warn("Veto from listener for ID " + id);

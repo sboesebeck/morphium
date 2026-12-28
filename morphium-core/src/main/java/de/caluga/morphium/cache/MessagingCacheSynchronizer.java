@@ -364,6 +364,9 @@ public class MessagingCacheSynchronizer extends AbstractCacheSynchronizer<Messag
                                             morphium.reread(morphium.getCache().getFromIDCache(cls, id));
 
                                         }
+                                    } else {
+                                        // not in the id cache (e.g. a class with its own name provider), cached results can still hold it
+                                        morphium.getCache().removeEntryFromCache(cls, id);
                                     }
                                 }
                                 answer.setMsg("cache cleared for type: " + m.getValue());

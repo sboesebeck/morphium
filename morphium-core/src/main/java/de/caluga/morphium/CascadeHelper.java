@@ -134,7 +134,7 @@ public class CascadeHelper {
 
         // Load old version from DB
         @SuppressWarnings("unchecked")
-        Object oldEntity = morphium.findById(realEntity.getClass(), entityId);
+        Object oldEntity = ((Morphium) morphium).findByIdUncached(realEntity.getClass(), entityId, null);
         if (oldEntity == null) return; // New entity despite having ID set (e.g. manual ID)
 
         List<OrphanCandidate> candidates = new ArrayList<>();
@@ -180,12 +180,7 @@ public class CascadeHelper {
 
         for (OrphanCandidate oc : orphans) {
             try {
-                Object orphan;
-                if (oc.collection() != null) {
-                    orphan = morphium.findById(oc.type(), oc.id(), oc.collection());
-                } else {
-                    orphan = morphium.findById(oc.type(), oc.id());
-                }
+                Object orphan = ((Morphium) morphium).findByIdUncached(oc.type(), oc.id(), oc.collection());
                 if (orphan != null) {
                     morphium.delete(orphan);
                     if (log.isDebugEnabled()) {
