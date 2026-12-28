@@ -179,6 +179,9 @@ See item 14 of the [migration guide](docs/howtos/migration-v6-to-v7.md).
 - `Utils.toJsonString()` writes a timestamp as extended JSON (`{"$timestamp":{"t":...,"i":...}}`); it wrote invalid JSON before.
 - `BsonDecoder#decodeDocumentKeepingTimestamps(byte[])`, never released, is gone: `decodeDocument` does the same.
 
+#### Direct writer: the limit of a query holds in every update and delete (#595, breaking)
+`query.limit()` was ignored by `inc` with a map and by `push`, `pull` and `addToSet`, applied to the same document several times by `set`, `inc` of one field, `unset`, `pushAll` and `pullAll`, and refused by MongoDB for `remove` above 1. All of them change at most that many documents now, each once. A limit of 1 without sort and skip is the single write; otherwise the ids are read on the primary (filter, sort, skip, collation, hint) and one statement per id is sent, which keeps the filter. Documents that stopped matching are replaced by further matches, the upsert happens only without a match, and the whole call is not atomic. A negative limit throws an `IllegalArgumentException`. See item 42 of the migration guide. Test: `DirectWriterLimitTest` (InMemoryDriver and MongoDB).
+
 #### Buffered writer: a limit above 1 with `multiple` is refused (#590, breaking)
 - **Breaking:** `set`, `inc`, `pushPull`, `pushPullAll`, `unset` and `remove` with a query that has a limit above 1 and `multiple` (every `remove` without the flag) throw an `IllegalArgumentException` on the calling thread for a `@WriteBuffer` class; nothing is queued. The buffered writer used to ignore the limit and wrote every match. A limit of 1 is the single write, including the upsert.
 

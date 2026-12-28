@@ -50,6 +50,7 @@ Come from 6.2 or older? Do [6.2 to 6.3](migration-v6_2-to-v6_3.md) first.
 | 39 | `findOneAndDelete` always goes to the server | you call it on a `@Cache` class and rely on remove callbacks, cascades or cache clear messages | see the item |
 | 40 | Transactions are applied by the commit, as a whole, with conflicts and a write concern | you use transactions, on the InMemoryDriver, PoppyDB or (commit errors in the driver) MongoDB | rerun on `TransientTransactionError`, see the item |
 | 41 | `updateUsingFields` calls its callback, and then runs asynchronously | you pass a callback to `updateUsingFields` | do not rely on the write being done, or on an exception, when the call returns |
+| 42 | `limit()` of an update or delete holds in every method of the direct writer | you set `limit()` on a query you update or delete with | check what the call is meant to change |
 
 ## 1. A rejected write raises
 
@@ -1245,6 +1246,27 @@ is called once after the write. Calls without a callback (or with `null`) behave
 
 **Do:** where you pass a callback and rely on the write being done, or on the exception, when the call returns, pass `null` or move that code into the callback.
 
+## 42. The limit of an update or delete (#595)
+
+Up to 6.x `query.limit()` meant something different from method to method: `inc` with a map and `push`, `pull` and `addToSet` ignored it and changed every match;
+`set`, `inc` of one field, `unset`, `pushAll` and `pullAll` sent the single update N times, so a document that still matched afterwards was changed N times; `set`
+and `pushAll` dropped the upsert; `remove` with a limit above 1 was refused by MongoDB. In 7 all of them change at most N documents, each of them once:
+
+| `multiple` | `limit` | what is written |
+|---|---|---|
+| false | any | one document |
+| true | 0 | every match |
+| true | 1, without sort and skip | one document, one statement |
+| true | above 1, or 1 with sort or skip | the ids are read first, then one statement per id |
+| any | negative | `IllegalArgumentException` |
+
+The third and fourth case honour `sort` and `skip`. With a limit above 1 the call reads on the primary before it writes and is not atomic as a whole: each statement
+keeps the filter, so a document that stopped matching is left alone, and further ids are read (without a skip, at most 10 times) until the limit is reached or
+nothing matches any more. An upsert happens only if the first read finds nothing. `explainRemove` explains a delete of one document for a limit of 1 and of every match
+otherwise. Writes of `@WriteBuffer` classes keep their own rule (item 32).
+
+**Do:** remove `limit()` where the whole result was meant, and use `multiple` false for "one of them".
+
 ## What does not change
 
 - The storage format, apart from what the update paths write for `java.time` and `BigDecimal` (items 5, 9): enums by **name** (ordinal only as opt-in: `@Enumerated(ORDINAL)` or `enum-type`), `_id`, `class_name`, the names of the stored fields.
@@ -1292,3 +1314,4 @@ is called once after the write. Calls without a callback (or with `null`) behave
 28. Search for `updateUsingFields(` with a callback (item 41), and check documents whose references were written with it: they can hold their own `_id` (#606).
 29. Check the code around `startTransaction()`: rerun on `TransientTransactionError`, handle `UnknownTransactionCommitResult`, no `drop`
     inside a transaction (item 40).
+30. Search for `limit(` on queries that are updated or deleted, also `push`, `pull` and `inc` with a map, which ignored it (item 42).
