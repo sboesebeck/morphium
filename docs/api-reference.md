@@ -160,7 +160,7 @@ public Query<T> sort(Map<String, Integer> sort) // Custom sort
 
 // Pagination
 public Query<T> skip(int skip)
-public Query<T> limit(int limit)
+public Query<T> limit(int limit)          // also caps updates and deletes, see the Javadoc of Query.limit
 
 // Projection  
 public Query<T> project(String... fields)

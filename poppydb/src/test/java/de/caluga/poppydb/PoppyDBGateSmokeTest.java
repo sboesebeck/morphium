@@ -146,11 +146,9 @@ public class PoppyDBGateSmokeTest {
         PoppyDB primary = servers.stream().filter(PoppyDB::isPrimary).findFirst().orElseThrow();
         log.info("Primary is {}", primary.getPort());
 
-        // UncachedObject asks for WAIT_FOR_ALL_SLAVES (w=3). PoppyDB answers a w>1 write with
-        // WriteConcernFailed after a 100 ms grace when no secondary has reported yet (the
-        // documented "no secondaries yet" fast path), and since #408 Morphium raises that
-        // writeConcernError. Wait for both secondaries to finish their initial sync and report
-        // to the new primary before the first write, so this gate does not race the election.
+        // UncachedObject asks for WAIT_FOR_ALL_SLAVES (w=3): the write waits until both secondaries
+        // have reported (#609). Wait for their initial sync first, so that the time of this gate is
+        // not spent inside the wtimeout of the first write.
         List<PoppyDB> secondaries = servers.stream().filter(s -> !s.isPrimary()).toList();
         assertEquals(2, secondaries.size(), "a three-node set must have two secondaries");
         TestUtils.waitForConditionToBecomeTrue(30000, "the secondaries never finished their initial sync",

@@ -65,9 +65,17 @@ public class ClusterSettings extends Settings {
     public boolean hostSeedIsSet() {
         return hostSeed != null && !hostSeed.isEmpty();
     }
+    /**
+     * @deprecated since 7.0: the value has no effect. There is no replica set monitoring timeout; how often the hosts are checked is set with {@code driverSettings().setHeartbeatFrequency(int)}. It is not removed, so that existing code and configurations keep working.
+     */
+    @Deprecated(since = "7.0", forRemoval = false)
     public int getReplicaSetMonitoringTimeout() {
         return replicaSetMonitoringTimeout;
     }
+    /**
+     * @deprecated since 7.0: the value has no effect. There is no replica set monitoring timeout; how often the hosts are checked is set with {@code driverSettings().setHeartbeatFrequency(int)}. It is not removed, so that existing code and configurations keep working.
+     */
+    @Deprecated(since = "7.0", forRemoval = false)
     public ClusterSettings setReplicaSetMonitoringTimeout(int replicaSetMonitoringTimeout) {
         this.replicaSetMonitoringTimeout = replicaSetMonitoringTimeout;
         return this;
@@ -132,10 +140,18 @@ public class ClusterSettings extends Settings {
         return this;
     }
 
+    /**
+     * @deprecated since 7.0: the value has no effect. The driver only reads {@code driverSettings().setHeartbeatFrequency(int)}; use that. It is not removed, so that existing code and configurations keep working.
+     */
+    @Deprecated(since = "7.0", forRemoval = false)
     public int getHeartbeatFrequency() {
         return heartbeatFrequency;
     }
 
+    /**
+     * @deprecated since 7.0: the value has no effect. The driver only reads {@code driverSettings().setHeartbeatFrequency(int)}; use that. It is not removed, so that existing code and configurations keep working.
+     */
+    @Deprecated(since = "7.0", forRemoval = false)
     public ClusterSettings setHeartbeatFrequency(int heartbeatFrequency) {
         this.heartbeatFrequency = heartbeatFrequency;
         return this;

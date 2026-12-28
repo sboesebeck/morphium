@@ -10094,6 +10094,16 @@ public class InMemoryDriver implements MorphiumDriver, MongoConnection {
         // Morphium mapper, so they already share the same casing. A previous camelCase->snake_case
         // rewrite of the first path segment broke any field whose stored name is not snake_case
         // (e.g. upper-case field names), turning the query key into a non-existent path.
+
+        // an _id equality next to $and/$or is a condition of its own that every match meets: its index lookup is enough
+        if (query.containsKey("_id") && (query.containsKey("$and") || query.containsKey("$or"))) {
+            List<Map<String, Object>> byId = getDataFromIndex(db, collection, Doc.of("_id", query.get("_id")), collation, true);
+
+            if (byId != null) {
+                return byId;
+            }
+        }
+
         if (query.containsKey("$and")) {
             // and complex query handling ?!?!?
             List<Map<String, Object>> m = (List<Map<String, Object>>) query.get("$and");
@@ -15280,6 +15290,26 @@ public class InMemoryDriver implements MorphiumDriver, MongoConnection {
         }
     }
 
+    /** removes exactly these instances; removeAll() would compare them with every document field by field */
+    private static void removeByIdentity(List<Map<String, Object>> data, List<Map<String, Object>> docs) {
+        if (docs.size() == 1) {
+            Map<String, Object> doc = docs.get(0);
+
+            for (int i = 0; i < data.size(); i++) {
+                if (data.get(i) == doc) {
+                    data.remove(i);
+                    return;
+                }
+            }
+
+            return;
+        }
+
+        Set<Map<String, Object>> gone = Collections.newSetFromMap(new IdentityHashMap<>());
+        gone.addAll(docs);
+        data.removeIf(gone::contains);
+    }
+
     public Map<String, Object> delete (String db, String collection, Map<String, Object> query, Map<String, Object> sort,
                                        boolean multiple, Map<String, Object> collation, WriteConcern wc)
     throws MorphiumDriverException {
@@ -15328,7 +15358,7 @@ public class InMemoryDriver implements MorphiumDriver, MongoConnection {
             // Remove all found documents in one operation
             int deleted = deletedDocs.size();
             if (deleted > 0) {
-                collectionData.removeAll(deletedDocs);
+                removeByIdentity(collectionData, deletedDocs);
                 // Incremental index maintenance (Phase B1, Task 4) - replaces the old
                 // indexDataByDBCollection bucket cleanup.
                 for (Map<String, Object> doc : deletedDocs) {

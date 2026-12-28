@@ -179,6 +179,9 @@ See item 14 of the [migration guide](docs/howtos/migration-v6-to-v7.md).
 - `Utils.toJsonString()` writes a timestamp as extended JSON (`{"$timestamp":{"t":...,"i":...}}`); it wrote invalid JSON before.
 - `BsonDecoder#decodeDocumentKeepingTimestamps(byte[])`, never released, is gone: `decodeDocument` does the same.
 
+#### Direct writer: the limit of a query holds in every update and delete (#595, breaking)
+`query.limit()` was ignored by `inc` with a map and by `push`, `pull` and `addToSet`, applied to the same document several times by `set`, `inc` of one field, `unset`, `pushAll` and `pullAll`, and refused by MongoDB for `remove` above 1. All of them change at most that many documents now, each once. A limit of 1 without sort and skip is the single write; otherwise the ids are read on the primary (filter, sort, skip, collation, hint) and one statement per id is sent, which keeps the filter. Documents that stopped matching are replaced by further matches (not after 10,000 tried ids), the upsert happens only without a match, and the whole call is not atomic. A negative limit throws an `IllegalArgumentException`. See item 42 of the migration guide. The InMemoryDriver answers an `_id` equality next to `$and` or `$or` from its index and no longer compares every document of the collection when it removes one. Test: `DirectWriterLimitTest` (InMemoryDriver and MongoDB).
+
 #### Buffered writer: a limit above 1 with `multiple` is refused (#590, breaking)
 - **Breaking:** `set`, `inc`, `pushPull`, `pushPullAll`, `unset` and `remove` with a query that has a limit above 1 and `multiple` (every `remove` without the flag) throw an `IllegalArgumentException` on the calling thread for a `@WriteBuffer` class; nothing is queued. The buffered writer used to ignore the limit and wrote every match. A limit of 1 is the single write, including the upsert.
 
@@ -386,6 +389,9 @@ of a bulk run (and again at the end of the flush), so a success callback of a bu
 
 ### Deprecated
 
+#### Heartbeat frequency of the cluster and connection settings, `replicaSetMonitoringTimeout` (#594)
+`clusterSettings().setHeartbeatFrequency`, `connectionSettings().setHeartbeatFrequency`, `clusterSettings().setReplicaSetMonitoringTimeout` and their getters are `@Deprecated(since = "7.0", forRemoval = false)`: nothing evaluates the values. Use `driverSettings().setHeartbeatFrequency`. Behaviour and properties are unchanged, so existing configurations keep working.
+
 #### `uuidRepresentation` has no effect and is deprecated (#582, #577)
 `driverSettings().setUuidRepresentation` / `getUuidRepresentation`, `MorphiumConfig.setUuidRepresentation` and the pair on `DriverBase` are `@Deprecated(since = "7.0", forRemoval = false)`. The setting was never passed to the encoder: a `UUID` is written as binary subtype 4, also in embedded documents and lists, and subtype 3 is read as Java legacy. The Javadoc that said the value must be set was wrong. Morphium logs one warning per instance for a configured value other than `STANDARD`; existing configurations start as before. The option of the same name in a connection URI is not evaluated either. Tests: `UuidRepresentationTest`, `UuidStoredFormTest` (MongoDB 8).
 
@@ -420,6 +426,17 @@ The switch that restored the silent behaviour of rejected writes was introduced 
 The mapper wrote every `BigDecimal` as a `double`, so precision was gone at write time: `12.34` came back as `12.339999999999999857891452847979962825775146484375` (of 200 random two-decimal values, 191 changed). A precision loss nobody asked for is a defect, not the contract of 7.0 (MOR-140). With `ObjectMappingSettings.useBsonDecimal128(true)` the mapper now writes the exact BSON decimal128 that the raw encoder already supported; the default is `false` in 7.x so existing installations keep the write form they store today, and it flips to `true` in the next major (the switch then becomes the escape hatch). The read path accepts both whatever the flag says: a `BigDecimal` and a decoded `Decimal128` come back unchanged (NaN/Infinity has no `BigDecimal` counterpart and fails the field read with a named reason), and the doubles already on disk keep reading. Values decimal128 cannot hold (huge exponent, more than 34 digits) fall back to the double with a warning instead of failing the write. `BigDecimalRoundtripTest` pins the behaviour: the exact roundtrip, scale-insensitive equality (2.0 and 2.00 are the same number), a mixed collection of old double rows and new decimal128 rows, the out-of-range fallback and the NaN/Infinity read failure.
 
 ### Fixed
+
+#### PoppyDB: no write concern is given up after 100 ms directly after a start or failover (#609)
+A new primary had no report of any secondary yet and ended a waiting write, or a commit, after 100 ms although its secondaries were
+about to report. With elections the wait now runs until it is acknowledged, its `wtimeout` (default 10 s) or a step down. A replica set
+without elections keeps the quick answer; its error message now says that no secondary has reported.
+
+#### PooledDriver: a primary read gets the same second chance as a write (#587)
+When the heartbeat evicted the primary (or the only node of a standalone) while a read with read preference `PRIMARY` waited for a connection, the read failed at once. It waits the same short grace as a write now and tries once more. Without a primary such a read waits as long as a write does, at least twice the heartbeat frequency, and reports "No primary node found". Test: `PooledDriverPrimaryReturnsTest`.
+
+#### PooledDriver: `maxConnections` 1 with `minConnections` 0 gets a connection (#586)
+A new connection was counted twice against the maximum, so a waiting caller never got the last slot of the pool: with a maximum of 1 and no minimum every operation failed, and against a healthy server the driver kept opening and closing connections until the caller gave up. Test: `PooledDriverPrimaryReturnsTest`.
 
 #### Driver: end of a transaction (#602)
 - Error 251 (NoSuchTransaction) is no `MorphiumDriverNetworkException` any more and no longer closes the connection; code and

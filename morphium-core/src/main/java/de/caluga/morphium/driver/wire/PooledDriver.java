@@ -1323,8 +1323,9 @@ public class PooledDriver extends DriverBase {
                 // Add to pool if:
                 // 1. There are waiters and we're under max, OR
                 // 2. Pool size is below minimum (use pool.size(), not total, to avoid off-by-one with pending slot)
+                // <= as the total still counts the slot reserved above for this connection (#586)
                 if ((host.getConnectionPool().size() < host.getWaitCounter()
-                        && getTotalConnectionsToHost(hst) < getMaxConnectionsPerHost())
+                        && getTotalConnectionsToHost(hst) <= getMaxConnectionsPerHost())
                         || host.getConnectionPool().size() < getMinConnectionsPerHost()) {
                     var cont = new ConnectionContainer(con);
                     // Use offer() with timeout to prevent lock convoy
@@ -1569,39 +1570,16 @@ public class PooledDriver extends DriverBase {
     private MongoConnection selectReadConnection(ReadPreference rp) {
         try {
             if (!isReplicaSet()) {
-                // standalone — no ReadPreference / transaction routing needed
-                if (primaryNode == null) {
-                    return borrowConnection(getHostSeed().get(0));
-                }
-
-                return borrowConnection(primaryNode);
+                // standalone - no ReadPreference / transaction routing needed.
+                // As a write: the same second chance if the host is evicted while we wait (#587)
+                return selectPrimaryConnection(null);
             }
 
             ReadPreferenceType type = rp.getType();
 
             switch (type) {
                 case PRIMARY:
-                    long start = System.currentTimeMillis();
-                    long timeout = getServerSelectionTimeout();
-
-                    if (timeout <= 0) {
-                        timeout = 1000;
-                    }
-
-                    while (primaryNode == null) {
-                        if (System.currentTimeMillis() - start > timeout) {
-                            throw new MorphiumDriverException("No primary node defined - not connected yet?");
-                        }
-
-                        try {
-                            Thread.sleep(100);
-                        } catch (InterruptedException e) {
-                            Thread.currentThread().interrupt();
-                            throw new RuntimeException("Interrupted while waiting for primary connection", e);
-                        }
-                    }
-
-                    return borrowConnection(primaryNode);
+                    return selectPrimaryConnection(null);
 
                 case NEAREST:
 

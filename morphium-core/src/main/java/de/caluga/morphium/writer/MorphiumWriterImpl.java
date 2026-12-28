@@ -63,6 +63,7 @@ import de.caluga.morphium.driver.commands.CreateCommand;
 import de.caluga.morphium.driver.commands.CreateIndexesCommand;
 import de.caluga.morphium.driver.commands.DeleteMongoCommand;
 import de.caluga.morphium.driver.commands.DropMongoCommand;
+import de.caluga.morphium.driver.commands.FindCommand;
 import de.caluga.morphium.driver.commands.ExplainCommand.ExplainVerbosity;
 import de.caluga.morphium.driver.commands.InsertMongoCommand;
 import de.caluga.morphium.driver.commands.ListCollectionsCommand;
@@ -88,6 +89,10 @@ import de.caluga.morphium.query.UpdateFieldGuards;
 public class MorphiumWriterImpl implements MorphiumWriter, ShutdownListener {
     private static final Logger logger = LoggerFactory.getLogger(MorphiumWriterImpl.class);
     private Morphium morphium;
+    /** how often a write with a limit reads further ids, if documents stopped matching between the read and the write */
+    private static final int MAX_ID_ROUNDS = 10;
+    /** no further ids are read beyond this: the $nin of the tried ones would grow towards the BSON limit and fail a write that was done */
+    private static final int MAX_TRIED_IDS = 10_000;
     private int maximumRetries = 10;
     private int pause = 250;
 
@@ -1730,7 +1735,8 @@ public class MorphiumWriterImpl implements MorphiumWriter, ShutdownListener {
             WriteConcern wc = morphium.getWriteConcernForClass(q.getType());
             con = morphium.getDriver().getPrimaryConnection(wc);
             String collectionName = q.getCollectionName();
-            var limit = q.getLimit();
+            checkLimit(q);
+            var limit = q.getLimit() == 1 ? 1 : 0;
             settings = new DeleteMongoCommand(con).setRaiseOnWriteErrors(false).setColl(collectionName).setDb(q.getDB())
             .setDeletes(Arrays.asList(Doc.of("q", q.toQueryObject(), "limit", limit).addIfNotNull("collation", q.getCollation() == null ? null : q.getCollation().toQueryObject())));
             return settings.explain(verbosity);
@@ -1755,6 +1761,7 @@ public class MorphiumWriterImpl implements MorphiumWriter, ShutdownListener {
 
     @Override
     public <T> Map<String, Object> remove(final Query<T> q, boolean multiple, AsyncOperationCallback<T> callback) {
+        checkLimit(q);
         WriterTask r = new WriterTask() {
             private AsyncOperationCallback<T> callback;
             private Map<String, Object> ret = new HashMap<>();
@@ -1775,24 +1782,39 @@ public class MorphiumWriterImpl implements MorphiumWriter, ShutdownListener {
                 DeleteMongoCommand settings = null;
 
                 try {
-                    con = morphium.getDriver().getPrimaryConnection(wc);
                     String collectionName = q.getCollectionName();
-                    var limit = multiple ? 0 : 1;
+                    MorphiumDriverException rejection; // MOR-065
 
-                    if (q.getLimit() > 0 && multiple) {
-                        limit = q.getLimit();
+                    if (writesByIds(q, multiple)) {
+                        rejection = writeByIds(q, collectionName, q.toQueryObject(), null, wc, ret, (c, filters, upsert) -> {
+                            DeleteMongoCommand cmd = new DeleteMongoCommand(c).setRaiseOnWriteErrors(false).setColl(collectionName).setDb(q.getDB())
+                            .setDeletes(filters.stream().map(f -> deleteStatement(q, f, 1)).collect(Collectors.toList()));
+
+                            if (wc != null) {
+                                cmd.setWriteConcern(wc.asMap());
+                            }
+
+                            try {
+                                return cmd.execute();
+                            } finally {
+                                cmd.releaseConnection();
+                            }
+                        });
+                    } else {
+                        con = morphium.getDriver().getPrimaryConnection(wc);
+                        var limit = multiple && q.getLimit() == 0 ? 0 : 1;
+                        settings = new DeleteMongoCommand(con).setRaiseOnWriteErrors(false).setColl(collectionName).setDb(q.getDB())
+                        .setDeletes(Arrays.asList(deleteStatement(q, q.toQueryObject(), limit)));
+
+                        if (wc != null) {
+                            settings.setWriteConcern(wc.asMap());
+                        }
+
+                        ret = settings.execute();
+                        settings.releaseConnection();
+                        rejection = rejectionOf(q, collectionName, ret);
                     }
 
-                    settings = new DeleteMongoCommand(con).setRaiseOnWriteErrors(false).setColl(collectionName).setDb(q.getDB())
-                    .setDeletes(Arrays.asList(Doc.of("q", q.toQueryObject(), "limit", limit).addIfNotNull("collation", q.getCollation() == null ? null : q.getCollation().toQueryObject())));
-
-                    if (wc != null) {
-                        settings.setWriteConcern(wc.asMap());
-                    }
-
-                    ret = settings.execute();
-                    settings.releaseConnection();
-                    MorphiumDriverException rejection = rejectionOf(q, collectionName, ret); // MOR-065
                     long dur = System.currentTimeMillis() - start;
                     // morphium.fireProfilingWriteEvent(
                     // q.getType(),
@@ -1831,6 +1853,10 @@ public class MorphiumWriterImpl implements MorphiumWriter, ShutdownListener {
             }
         };
         return submitAndBlockIfNecessary(callback, r);
+    }
+
+    private static Doc deleteStatement(Query<?> query, Map<String, Object> filter, int limit) {
+        return Doc.of("q", filter, "limit", limit).addIfNotNull("collation", query.getCollation() == null ? null : query.getCollation().toQueryObject());
     }
 
     @Override
@@ -2125,6 +2151,165 @@ public class MorphiumWriterImpl implements MorphiumWriter, ShutdownListener {
         return WriteReplyErrors.rejectionOf(getDbName(), coll, reply);
     }
 
+    private static void checkLimit(Query<?> query) {
+        if (query.getLimit() < 0) {
+            throw new IllegalArgumentException("The limit of an update or delete must not be negative, got " + query.getLimit());
+        }
+    }
+
+    /**
+     * Whether a write with a limit has to read the ids first: a single statement can change one document or all of them, so a limit above 1, and a limit of 1
+     * where sort or skip choose the document, need one statement per id.
+     */
+    private static boolean writesByIds(Query<?> query, boolean multiple) {
+        if (!multiple || query.getLimit() <= 0) {
+            return false;
+        }
+
+        return query.getLimit() > 1 || query.getSkip() > 0 || (query.getSort() != null && !query.getSort().isEmpty());
+    }
+
+    /** sends one statement per filter, each of them changing at most one document, on the given connection, and releases the connection */
+    @FunctionalInterface
+    private interface SingleWrites {
+        Map<String, Object> send(MongoConnection con, List<Map<String, Object>> filters, boolean upsert) throws MorphiumDriverException;
+    }
+
+    /**
+     * Writes at most {@code query.getLimit()} documents: reads their ids on the primary and sends one statement per id. The statement keeps the filter, so a
+     * document that stopped matching in the meantime is left alone; then further ids are read until the limit is reached or a read finds fewer than asked for.
+     *
+     * @param upsertFilter the filter of the upsert that is sent if the first read finds nothing, null without upsert
+     * @param ret          receives the sum of the replies
+     * @return the rejection to throw, or null
+     */
+    private MorphiumDriverException writeByIds(Query<?> query, String coll, Map<String, Object> filter, Map<String, Object> upsertFilter, WriteConcern wc,
+            Map<String, Object> ret, SingleWrites writes) throws MorphiumDriverException {
+        int missing = query.getLimit();
+        int batchSize = morphium.getConfig().getCursorBatchSize();
+        List<Object> tried = new ArrayList<>();
+
+        for (int round = 0; round < MAX_ID_ROUNDS && missing > 0; round++) {
+            int asked = missing;
+            List<Object> ids = readIds(query, coll, filter, tried, asked, wc);
+
+            if (ids.isEmpty()) {
+                if (round == 0 && upsertFilter != null) {
+                    return sendSingleWrites(query, coll, List.of(upsertFilter), true, wc, ret, writes);
+                }
+
+                break;
+            }
+
+            tried.addAll(ids);
+
+            for (int i = 0; i < ids.size(); i += batchSize) {
+                List<Map<String, Object>> filters = new ArrayList<>();
+
+                for (Object id : ids.subList(i, Math.min(ids.size(), i + batchSize))) {
+                    filters.add(narrowedToId(filter, id));
+                }
+
+                Map<String, Object> reply = new HashMap<>();
+                MorphiumDriverException rejection = sendSingleWrites(query, coll, filters, false, wc, reply, writes);
+                sumUp(reply, ret);
+                ret.put("ok", 1.0); // a failed batch throws, so the replies are not to be added up here
+
+                // the rest of an ordered batch was not sent after a write error, rejected or not
+                if (rejection != null || reply.containsKey("writeErrors")) {
+                    return rejection;
+                }
+
+                missing -= reply.get("n") instanceof Number n ? n.intValue() : 0;
+            }
+
+            // fewer than asked for: there is nothing more. With a skip, the next read would not start where this one ended
+            if (ids.size() < asked || query.getSkip() > 0 || tried.size() > MAX_TRIED_IDS) {
+                break;
+            }
+        }
+
+        if (ret.isEmpty()) {
+            ret.put("n", 0);
+            ret.put("ok", 1.0);
+        }
+
+        return null;
+    }
+
+    private MorphiumDriverException sendSingleWrites(Query<?> query, String coll, List<Map<String, Object>> filters, boolean upsert, WriteConcern wc,
+            Map<String, Object> ret, SingleWrites writes) throws MorphiumDriverException {
+        Map<String, Object> reply = writes.send(morphium.getDriver().getPrimaryConnection(wc), filters, upsert);
+        sumUp(reply, ret);
+
+        if (CommandStatus.of(reply).isFailure()) {
+            throw new MorphiumDriverException("Error: " + reply.get("code") + " - " + reply.get("errmsg"));
+        }
+
+        return rejectionOf(query, coll, reply);
+    }
+
+    private SingleWrites singleUpdates(Query<?> query, String coll, Map<String, Object> update, WriteConcern wc) {
+        return (con, filters, upsert) -> {
+            UpdateMongoCommand cmd = new UpdateMongoCommand(con).setRaiseOnWriteErrors(false).setDb(query.getDB()).setColl(coll)
+            .setWriteConcern(wc != null ? wc.asMap() : null);
+
+            for (Map<String, Object> filter : filters) {
+                cmd.addUpdate(Doc.of(filter), Doc.of(update), null, upsert, false, query.getCollation(), query.getArrayFilters(), null);
+            }
+
+            try {
+                return cmd.execute();
+            } finally {
+                cmd.releaseConnection();
+            }
+        };
+    }
+
+    private List<Object> readIds(Query<?> query, String coll, Map<String, Object> filter, List<Object> tried, int limit, WriteConcern wc) throws MorphiumDriverException {
+        Map<String, Object> search = tried.isEmpty() ? filter : withCondition(filter, Doc.of("$nin", tried));
+        MongoConnection con = morphium.getDriver().getPrimaryConnection(wc);
+        FindCommand find = null;
+
+        try {
+            find = new FindCommand(con).setDb(query.getDB()).setColl(coll).setFilter(search).setSort(query.getSort()).setHint(query.getHint())
+            .setProjection(Doc.of("_id", 1)).setSkip(query.getSkip()).setLimit(limit);
+
+            if (query.getCollation() != null) {
+                find.setCollation(Doc.of(query.getCollation().toQueryObject()));
+            }
+
+            return find.execute().stream().map(d -> d.get("_id")).collect(Collectors.toList());
+        } finally {
+            if (find != null) {
+                find.releaseConnection();
+            } else {
+                morphium.getDriver().releaseConnection(con);
+            }
+        }
+    }
+
+    /**
+     * The filter narrowed to one document. The {@code _id} goes to the top level, where the InMemoryDriver answers it from its index; a filter with an {@code _id}
+     * of its own is kept as a whole next to it.
+     */
+    private static Map<String, Object> narrowedToId(Map<String, Object> filter, Object id) {
+        Map<String, Object> narrowed = Doc.of("_id", id);
+
+        if (filter.containsKey("_id")) {
+            narrowed.put("$and", List.of(filter));
+        } else {
+            narrowed.putAll(filter);
+        }
+
+        return narrowed;
+    }
+
+    /** the filter and a condition on {@code _id} */
+    private static Map<String, Object> withCondition(Map<String, Object> filter, Object idCondition) {
+        return Doc.of("$and", List.of(filter, Doc.of("_id", idCondition)));
+    }
+
     /**
      * The stored name of a field for an update: a single name is resolved as before, a dotted path is resolved segment by segment through the embedded documents
      * ({@link de.caluga.morphium.AnnotationAndReflectionHelper#resolveFieldPath(Class, String)}; stored names, positional and unknown segments stay as they are).
@@ -2135,6 +2320,7 @@ public class MorphiumWriterImpl implements MorphiumWriter, ShutdownListener {
 
     @Override
     public <T> Map<String, Object> inc(final Query<T> query, final Map<String, Number> fieldsToInc, final boolean upsert, final boolean multiple, AsyncOperationCallback<T> callback) {
+        checkLimit(query);
         guardUpsert(query, upsert);
         fieldsToInc.forEach((k, v) -> UpdateFieldGuards.rejectEncrypted(morphium.getARHelper(), query.getType(), k, "$inc", v));
         final LastChangeValues lastChange = LastChangeValues.of(morphium, query.getType());
@@ -2152,10 +2338,6 @@ public class MorphiumWriterImpl implements MorphiumWriter, ShutdownListener {
             @SuppressWarnings("CommentedOutCode")
             @Override
             public void run() {
-                if (query.getLimit() > 1 && multiple) {
-                    LoggerFactory.getLogger(MorphiumWriterImpl.class).error("Limit for inc not supported - ignoring");
-                }
-
                 Class <? extends T > cls = query.getType();
                 morphium.firePreUpdateEvent(morphium.getARHelper().getRealClass(cls), MorphiumStorageListener.UpdateTypes.INC);
                 String coll = query.getCollectionName();
@@ -2187,25 +2369,32 @@ public class MorphiumWriterImpl implements MorphiumWriter, ShutdownListener {
                     // coll, callback);
                     // }
                     WriteConcern wc = morphium.getWriteConcernForClass(cls);
-                    con = morphium.getDriver().getPrimaryConnection(wc);
-                    settings = new UpdateMongoCommand(con).setRaiseOnWriteErrors(false)
-                    .setDb(query.getDB())
-                    .setColl(coll)
-                    .setWriteConcern(wc != null ? wc.asMap() : null);
-                    settings.addUpdate(
-                                    Doc.of(qobj),
-                                    Doc.of(update),
-                                    null,
-                                    upsert,
-                                    multiple,
-                                    query.getCollation(),
-                                    query.getArrayFilters(),
-                                    null,
-                                    (!multiple && query.getSort() != null) ? Doc.of(query.getSort()) : null
-                    );
-                    ret = settings.execute();
-                    settings.releaseConnection();
-                    MorphiumDriverException rejection = rejectionOf(query, coll, ret);
+                    MorphiumDriverException rejection;
+
+                    if (writesByIds(query, multiple)) {
+                        rejection = writeByIds(query, coll, query.toQueryObject(), upsert ? qobj : null, wc, ret, singleUpdates(query, coll, update, wc));
+                    } else {
+                        con = morphium.getDriver().getPrimaryConnection(wc);
+                        settings = new UpdateMongoCommand(con).setRaiseOnWriteErrors(false)
+                        .setDb(query.getDB())
+                        .setColl(coll)
+                        .setWriteConcern(wc != null ? wc.asMap() : null);
+                        settings.addUpdate(
+                                        Doc.of(qobj),
+                                        Doc.of(update),
+                                        null,
+                                        upsert,
+                                        multiple && query.getLimit() == 0,
+                                        query.getCollation(),
+                                        query.getArrayFilters(),
+                                        null,
+                                        (!multiple && query.getSort() != null) ? Doc.of(query.getSort()) : null
+                        );
+                        ret = settings.execute();
+                        settings.releaseConnection();
+                        rejection = rejectionOf(query, coll, ret);
+                    }
+
                     long dur = System.currentTimeMillis() - start;
                     // morphium.fireProfilingWriteEvent(
                     // cls,
@@ -2249,6 +2438,7 @@ public class MorphiumWriterImpl implements MorphiumWriter, ShutdownListener {
 
     @Override
     public <T> Map<String, Object> inc(final Query<T> query, final String field, final Number amount, final boolean upsert, final boolean multiple, AsyncOperationCallback<T> callback) {
+        checkLimit(query);
         guardUpsert(query, upsert);
         UpdateFieldGuards.rejectEncrypted(morphium.getARHelper(), query.getType(), field, "$inc", amount);
         final LastChangeValues lastChange = LastChangeValues.of(morphium, query.getType());
@@ -2286,7 +2476,7 @@ public class MorphiumWriterImpl implements MorphiumWriter, ShutdownListener {
                         checkIndexAndCaps(cls, coll, callback);
                     }
 
-                    if (query.getSort() != null && (multiple || query.getLimit() > 0)) {
+                    if (query.getSort() != null && multiple && query.getLimit() == 0) {
                         logger.warn("Sorting is only supported for single-document updates; ignoring sort");
                     }
 
@@ -2300,53 +2490,32 @@ public class MorphiumWriterImpl implements MorphiumWriter, ShutdownListener {
                     // }
                     lastChange.applyTo(update);
                     WriteConcern wc = morphium.getWriteConcernForClass(cls);
-                    settings = null;
-                    con = morphium.getDriver().getPrimaryConnection(wc);
-                    settings = new UpdateMongoCommand(con).setRaiseOnWriteErrors(false)
-                    .setDb(query.getDB())
-                    .setColl(coll)
-                    .setWriteConcern(wc != null ? wc.asMap() : null);
+                    MorphiumDriverException rejection;
 
-                    MorphiumDriverException rejection = null;
-
-                    if (query.getLimit() > 0 && multiple) {
-                        for (int i = 0; i < query.getLimit(); i++) {
-                            settings.addUpdate(Doc.of(qobj), Doc.of(update), null, upsert, false, query.getCollation(), query.getArrayFilters(), null);
-
-                            // settings.releaseConnection();
-                            if (settings.getUpdates().size() >= morphium.getConfig().getCursorBatchSize()) {
-                                var result = settings.execute();
-                                sumUp(result, ret);
-                                settings.getUpdates().clear();
-                                rejection = rejectionOf(query, coll, result);
-
-                                if (rejection != null) {
-                                    break;
-                                }
-                            }
-                        }
+                    if (writesByIds(query, multiple)) {
+                        rejection = writeByIds(query, coll, query.toQueryObject(), upsert ? qobj : null, wc, ret, singleUpdates(query, coll, update, wc));
                     } else {
+                        con = morphium.getDriver().getPrimaryConnection(wc);
+                        settings = new UpdateMongoCommand(con).setRaiseOnWriteErrors(false)
+                        .setDb(query.getDB())
+                        .setColl(coll)
+                        .setWriteConcern(wc != null ? wc.asMap() : null);
                         settings.addUpdate(
                                         Doc.of(qobj),
                                         Doc.of(update),
                                         null,
                                         upsert,
-                                        multiple,
+                                        multiple && query.getLimit() == 0,
                                         query.getCollation(),
                                         query.getArrayFilters(),
                                         null,
                                         (!multiple && query.getSort() != null) ? Doc.of(query.getSort()) : null
                         );
-                        // settings.releaseConnection();
-                    }
-
-                    if (rejection == null && settings != null && settings.getUpdates().size() != 0) {
                         var result = settings.execute();
                         sumUp(result, ret);
                         rejection = rejectionOf(query, coll, result);
+                        settings.releaseConnection();
                     }
-
-                    settings.releaseConnection();
 
                     if (CommandStatus.of(ret).isFailure()) {
                         throw new MorphiumDriverException("Error: " + ret.get("code") + " - " + ret.get("errmsg"));
@@ -2517,6 +2686,7 @@ public class MorphiumWriterImpl implements MorphiumWriter, ShutdownListener {
      */
     @Override
     public <T> Map<String, Object> set(final Query<T> query, final Map<String, Object> values, final boolean upsert, final boolean multiple, AsyncOperationCallback<T> callback) {
+        checkLimit(query);
         guardUpsert(query, upsert);
         // the values are marshalled on the calling thread: an invalid value is thrown to the caller, and a collection the caller changes after
         // the call is not seen by the (possibly asynchronous) write
@@ -2571,37 +2741,20 @@ public class MorphiumWriterImpl implements MorphiumWriter, ShutdownListener {
                     // morphium.ensureIndicesFor((Class<T>) cls,
                     // coll, callback);
                     // }
-                    con = morphium.getDriver().getPrimaryConnection(wc);
-                    settings = new UpdateMongoCommand(con).setRaiseOnWriteErrors(false).setDb(query.getDB()).setColl(coll).setWriteConcern(wc != null ? wc.asMap() : null);
+                    MorphiumDriverException rejection;
 
-                    MorphiumDriverException rejection = null;
-
-                    if (multiple && query.getLimit() > 0) {
-                        for (int i = 0; i < query.getLimit(); i++) {
-                            settings.addUpdate(Doc.of(qobj), Doc.of(update), null, false, false, query.getCollation(), query.getArrayFilters(), null);
-
-                            if (settings.getUpdates().size() >= morphium.getConfig().getCursorBatchSize()) {
-                                var daa = settings.execute();
-                                sumUp(daa, ret);
-                                settings.getUpdates().clear(); // the statements of a sent batch must not be sent again
-                                rejection = rejectionOf(query, coll, daa);
-
-                                if (rejection != null) {
-                                    break;
-                                }
-                            }
-                        }
+                    if (writesByIds(query, multiple)) {
+                        rejection = writeByIds(query, coll, qobj, upsert ? qobj : null, wc, ret, singleUpdates(query, coll, update, wc));
                     } else {
-                        settings.addUpdate(Doc.of(qobj), Doc.of(update), null, upsert, multiple, query.getCollation(), query.getArrayFilters(), null);
-                    }
-
-                    if (rejection == null && settings.getUpdates().size() != 0) {
+                        con = morphium.getDriver().getPrimaryConnection(wc);
+                        settings = new UpdateMongoCommand(con).setRaiseOnWriteErrors(false).setDb(query.getDB()).setColl(coll).setWriteConcern(wc != null ? wc.asMap() : null);
+                        settings.addUpdate(Doc.of(qobj), Doc.of(update), null, upsert, multiple && query.getLimit() == 0, query.getCollation(), query.getArrayFilters(), null);
                         Map<String, Object> daa = settings.execute();
                         sumUp(daa, ret);
                         rejection = rejectionOf(query, coll, daa);
+                        settings.releaseConnection();
                     }
 
-                    settings.releaseConnection();
                     morphium.inc(StatisticKeys.WRITES);
                     morphium.getCache().clearCacheIfNecessary(cls);
                     morphium.firePostUpdateEvent(morphium.getARHelper().getRealClass(cls), MorphiumStorageListener.UpdateTypes.SET);
@@ -2647,6 +2800,7 @@ public class MorphiumWriterImpl implements MorphiumWriter, ShutdownListener {
 
     @Override
     public <T> Map<String, Object> unset(final Query<T> query, AsyncOperationCallback<T> callback, final boolean multiple, final String ... fields) {
+        checkLimit(query);
         final LastChangeValues lastChange = LastChangeValues.of(morphium, query.getType());
         WriterTask r = new WriterTask() {
             private AsyncOperationCallback<T> callback;
@@ -2677,48 +2831,31 @@ public class MorphiumWriterImpl implements MorphiumWriter, ShutdownListener {
                 long start = System.currentTimeMillis();
                 MongoConnection con = null;
 
-                if (query.getSort() != null) {
+                if (query.getSort() != null && !writesByIds(query, multiple)) {
                     logger.warn("Sort not supported when updating");
                 }
 
                 UpdateMongoCommand settings = null;
 
                 try {
-                    con = morphium.getDriver().getPrimaryConnection(wc);
-                    settings = new UpdateMongoCommand(con).setRaiseOnWriteErrors(false).setDb(query.getDB()).setColl(coll);
+                    MorphiumDriverException rejection;
 
-                    if (wc != null) {
-                        settings.setWriteConcern(wc.asMap());
-                    }
-
-                    MorphiumDriverException rejection = null;
-
-                    if (multiple && query.getLimit() > 0) {
-                        for (int i = 0; i < query.getLimit(); i++) {
-                            settings.addUpdate(Doc.of(qobj), Doc.of(update), null, false, false, query.getCollation(), query.getArrayFilters(), null);
-
-                            if (settings.getUpdates().size() >= morphium.getConfig().getCursorBatchSize()) {
-                                var r = settings.execute();
-                                sumUp(r, ret);
-                                settings.getUpdates().clear();
-                                rejection = rejectionOf(query, coll, r);
-
-                                if (rejection != null) {
-                                    break;
-                                }
-                            }
-                        }
+                    if (writesByIds(query, multiple)) {
+                        rejection = writeByIds(query, coll, qobj, null, wc, ret, singleUpdates(query, coll, update, wc));
                     } else {
-                        settings.addUpdate(Doc.of(qobj), Doc.of(update), null, false, multiple, query.getCollation(), query.getArrayFilters(), null);
-                    }
+                        con = morphium.getDriver().getPrimaryConnection(wc);
+                        settings = new UpdateMongoCommand(con).setRaiseOnWriteErrors(false).setDb(query.getDB()).setColl(coll);
 
-                    if (rejection == null && settings.getUpdates().size() != 0) {
+                        if (wc != null) {
+                            settings.setWriteConcern(wc.asMap());
+                        }
+
+                        settings.addUpdate(Doc.of(qobj), Doc.of(update), null, false, multiple && query.getLimit() == 0, query.getCollation(), query.getArrayFilters(), null);
                         var r = settings.execute();
                         sumUp(r, ret);
                         rejection = rejectionOf(query, coll, r);
                     }
 
-                    settings.releaseConnection();
                     // long dur = System.currentTimeMillis() - start;
                     morphium.getCache().clearCacheIfNecessary(cls);
                     morphium.firePostUpdateEvent(morphium.getARHelper().getRealClass(cls), MorphiumStorageListener.UpdateTypes.SET);
@@ -2855,6 +2992,7 @@ public class MorphiumWriterImpl implements MorphiumWriter, ShutdownListener {
     @Override
     public <T> Map<String, Object> pushPull(final MorphiumStorageListener.UpdateTypes type, final Query<T> query, final String field, final Object value, final boolean upsert, final boolean multiple,
                                             AsyncOperationCallback<T> callback) {
+        checkLimit(query);
         guardUpsert(query, upsert);
         // marshalled on the calling thread, see set()
         final java.lang.reflect.Field target = morphium.getARHelper().getFieldOrNull(query.getType(), field);
@@ -2908,11 +3046,7 @@ public class MorphiumWriterImpl implements MorphiumWriter, ShutdownListener {
                 long start = System.currentTimeMillis();
 
                 try {
-                    if (query.getLimit() != 0) {
-                        LoggerFactory.getLogger(MorphiumWriterImpl.class).warn("Limit on push/pull queries not useful!");
-                    }
-
-                    ret = pushIt(query.getDB(), type, upsert, multiple, cls, coll, qobj, update, query.getCollation(), query.getArrayFilters(), query.isRaiseOnWriteErrors(), lastChange);
+                    ret = pushIt(query, type, upsert, multiple, cls, coll, qobj, update, lastChange);
 
                     if (CommandStatus.of(ret).isFailure()) {
                         throw new RuntimeException("Error: " + ret.get("code") + " - " + ret.get("errmsg"));
@@ -2962,8 +3096,9 @@ public class MorphiumWriterImpl implements MorphiumWriter, ShutdownListener {
     }
 
     @SuppressWarnings("CommentedOutCode")
-    private Map<String, Object> pushIt(String db, MorphiumStorageListener.UpdateTypes type, boolean upsert, boolean multiple, Class<?> cls, String coll, Map<String, Object> qobj, Map<String, Object> update, Collation collation,
-                                       List<Map<String, Object>> arrayFilters, boolean raise, LastChangeValues lastChange) {
+    private Map<String, Object> pushIt(Query<?> query, MorphiumStorageListener.UpdateTypes type, boolean upsert, boolean multiple, Class<?> cls, String coll, Map<String, Object> qobj,
+                                       Map<String, Object> update, LastChangeValues lastChange) {
+        String db = query.getDB();
         // the pre event is fired by pushPull, once
         Entity en = morphium.getARHelper().getAnnotationFromHierarchy(cls, Entity.class);
 
@@ -2985,13 +3120,17 @@ public class MorphiumWriterImpl implements MorphiumWriter, ShutdownListener {
                 checkIndexAndCaps(cls, coll, null);
             }
 
-            con = morphium.getDriver().getPrimaryConnection(wc);
-            settings = new UpdateMongoCommand(con).setRaiseOnWriteErrors(false).setColl(coll).setDb(db).setWriteConcern(wc != null ? wc.asMap() : null);
-            settings.addUpdate(Doc.of(qobj), Doc.of(update), null, upsert, multiple, collation, arrayFilters, null);
-            var r = settings.execute();
-            settings.releaseConnection();
-            sumUp(r, result);
-            rejection = raise ? WriteReplyErrors.rejectionOf(db, coll, r) : null;
+            if (writesByIds(query, multiple)) {
+                rejection = writeByIds(query, coll, query.toQueryObject(), upsert ? qobj : null, wc, result, singleUpdates(query, coll, update, wc));
+            } else {
+                con = morphium.getDriver().getPrimaryConnection(wc);
+                settings = new UpdateMongoCommand(con).setRaiseOnWriteErrors(false).setColl(coll).setDb(db).setWriteConcern(wc != null ? wc.asMap() : null);
+                settings.addUpdate(Doc.of(qobj), Doc.of(update), null, upsert, multiple && query.getLimit() == 0, query.getCollation(), query.getArrayFilters(), null);
+                var r = settings.execute();
+                settings.releaseConnection();
+                sumUp(r, result);
+                rejection = rejectionOf(query, coll, r);
+            }
 
             if (CommandStatus.of(result).isFailure()) {
                 throw new MorphiumDriverException("Error: " + result.get("code") + " - " + result.get("errmsg"));
@@ -3026,6 +3165,7 @@ public class MorphiumWriterImpl implements MorphiumWriter, ShutdownListener {
     @Override
     public <T> Map<String, Object> pushPullAll(final MorphiumStorageListener.UpdateTypes type, final Query<T> query, final String f, final List<?> v, final boolean upsert, final boolean multiple,
             AsyncOperationCallback<T> callback) {
+        checkLimit(query);
         guardUpsert(query, upsert);
         if (v == null) {
             throw new IllegalArgumentException("The list of values to " + type.name().toLowerCase() + " must not be null");
@@ -3071,7 +3211,7 @@ public class MorphiumWriterImpl implements MorphiumWriter, ShutdownListener {
                         qobj = morphium.simplifyQueryObject(qobj);
                     }
 
-                    if (query.getSort() != null) {
+                    if (query.getSort() != null && !writesByIds(query, multiple)) {
                         logger.warn("Sort is not supported for updates!!!");
                     }
 
@@ -3109,39 +3249,22 @@ public class MorphiumWriterImpl implements MorphiumWriter, ShutdownListener {
                             checkIndexAndCaps(cls, coll, callback);
                         }
 
-                        con = morphium.getDriver().getPrimaryConnection(wc);
-                        settings = new UpdateMongoCommand(con).setRaiseOnWriteErrors(false).setColl(coll).setDb(query.getDB());
-
-                        if (wc != null) {
-                            settings.setWriteConcern(wc.asMap());
-                        }
-
-                        if (multiple && query.getLimit() > 0) {
-                            for (int i = 0; i < query.getLimit(); i++) {
-                                settings.addUpdate(Doc.of(qobj), Doc.of(update), null, false, false, query.getCollation(), query.getArrayFilters(), null);
-
-                                if (settings.getUpdates().size() >= morphium.getConfig().getCursorBatchSize()) {
-                                    var r = settings.execute();
-                                    sumUp(r, ret);
-                                    settings.getUpdates().clear();
-                                    rejection = rejectionOf(query, coll, r);
-
-                                    if (rejection != null) {
-                                        break;
-                                    }
-                                }
-                            }
+                        if (writesByIds(query, multiple)) {
+                            rejection = writeByIds(query, coll, query.toQueryObject(), upsert ? qobj : null, wc, ret, singleUpdates(query, coll, update, wc));
                         } else {
-                            settings.addUpdate(Doc.of(qobj), Doc.of(update), null, upsert, multiple, query.getCollation(), query.getArrayFilters(), null);
-                        }
+                            con = morphium.getDriver().getPrimaryConnection(wc);
+                            settings = new UpdateMongoCommand(con).setRaiseOnWriteErrors(false).setColl(coll).setDb(query.getDB());
 
-                        if (rejection == null && settings != null && settings.getUpdates() != null && settings.getUpdates().size() != 0) {
+                            if (wc != null) {
+                                settings.setWriteConcern(wc.asMap());
+                            }
+
+                            settings.addUpdate(Doc.of(qobj), Doc.of(update), null, upsert, multiple && query.getLimit() == 0, query.getCollation(), query.getArrayFilters(), null);
                             var r = settings.execute();
                             sumUp(r, ret);
                             rejection = rejectionOf(query, coll, r);
+                            settings.releaseConnection();
                         }
-
-                        settings.releaseConnection();
 
                         if (CommandStatus.of(ret).isFailure()) {
                             throw new MorphiumDriverException("Error: " + ret.get("code") + " - " + ret.get("errmsg"));

@@ -214,6 +214,32 @@ public class ReplicationCoordinatorAwaitTest {
         assertEquals(1L, coordinator.getWaitStats().get("noSecondaries"));
     }
 
+    /** #609: an elected primary has just been voted for, that nobody has reported yet means nothing */
+    @Test
+    @Timeout(20)
+    public void anElectedPrimaryWaitsForTheFirstReport() throws Exception {
+        coordinator = new ReplicationCoordinator(3, TIMEOUT_MS, null, null, false);
+        Recorder recorder = register(1, 2, 5_000, System.currentTimeMillis());
+
+        Thread.sleep(500);
+        assertFalse(recorder.isDone(), "given up before the first report: " + recorder.outcomes);
+        coordinator.reportProgress("s1", 1);
+
+        assertEquals(WaitOutcome.ACKNOWLEDGED, recorder.await(3_000));
+    }
+
+    @Test
+    @Timeout(20)
+    public void anElectedPrimaryGivesUpAtTheWtimeout() throws Exception {
+        coordinator = new ReplicationCoordinator(3, TIMEOUT_MS, null, null, false);
+        long startedAtMs = System.currentTimeMillis();
+        Recorder recorder = register(1, 2, 300, startedAtMs);
+
+        assertEquals(WaitOutcome.TIMEOUT, recorder.await(3_000));
+        assertTrue(System.currentTimeMillis() - startedAtMs >= 300, "gave up before the wtimeout");
+        assertEquals(1L, coordinator.getWaitStats().get("timedOut"));
+    }
+
     // ---- step-down ----
 
     @Test
