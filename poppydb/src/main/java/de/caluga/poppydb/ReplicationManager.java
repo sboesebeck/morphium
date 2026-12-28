@@ -1282,27 +1282,30 @@ public class ReplicationManager {
     }
 
     /**
-     * Whether a progress report is due: on progress, as before, and - when there is none - a
-     * heartbeat at least every {@link #PROGRESS_HEARTBEAT_INTERVAL_MS}. The primary only refreshes
-     * a secondary's heartbeat on a report and counts it as live for write concerns for 30s, so on
-     * an idle set "nothing changed, nothing to report" made every secondary read as dead after
-     * half a minute. The heartbeat starts only once the initial sync is complete: a node that has
-     * applied nothing must not count as live - its report would also switch off the primary's
-     * fast "no secondaries" answer and make every w&gt;=2 write wait for its full timeout.
+     * Whether a progress report is due: on progress, and - when there is none - a heartbeat at
+     * least every {@link #PROGRESS_HEARTBEAT_INTERVAL_MS}. The primary only refreshes a secondary's
+     * heartbeat on a report and counts it as live for write concerns for 30s, so on an idle set
+     * "nothing changed, nothing to report" made every secondary read as dead after half a minute.
+     *
+     * <p>Nothing is reported before the initial sync is complete. The sequence is only a resume
+     * point until then, taken over from the primary at watch registration: reporting it
+     * acknowledged writes this node had not copied yet (#600). It would also switch off the
+     * primary's fast "no secondaries" answer and make every w&gt;=2 write wait for its full timeout.
      */
     static boolean shouldReportProgress(long currentSeq, long lastReported, boolean initialSyncComplete,
                                         long nowMs, long lastAttemptAtMs) {
-        if (currentSeq > lastReported) {
-            return true;
+        if (!initialSyncComplete) {
+            return false;
         }
-        return initialSyncComplete && nowMs - lastAttemptAtMs >= PROGRESS_HEARTBEAT_INTERVAL_MS;
+        return currentSeq > lastReported || nowMs - lastAttemptAtMs >= PROGRESS_HEARTBEAT_INTERVAL_MS;
     }
 
     /**
      * Report current replication progress to the primary.
      * Uses synchronous communication to ensure acknowledgment is received.
      */
-    private void reportProgressToPrimary() {
+    // package-private: called directly by ProgressReportDuringInitialSyncTest
+    void reportProgressToPrimary() {
         if (!connected.get() || primaryMorphium == null || myAddress == null
                 || progressReportsHeldForTest.get()) {
             return;
