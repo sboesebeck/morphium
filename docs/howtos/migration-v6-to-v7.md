@@ -1285,6 +1285,34 @@ worked by accident.
 **Do:** remove the setting unless you want to force a mechanism, and check connection strings for `authMechanism`. A forced `SCRAM-SHA-256` fails for users that only
 have SHA-1 credentials.
 
+## 46. The JMS adapter is removed (#573)
+
+`de.caluga.morphium.messaging.jms` (`JMSConnectionFactory`, `Context`, `Producer`, `Consumer`, the message classes) is gone, and `morphium-core` no longer brings
+`javax.jms:javax.jms-api`. The adapter was experimental and did not work as JMS: the receiver could not read the body of a text, map, bytes or object message, and queue
+and topic were swapped (a queue message went to every consumer, a topic message to one).
+
+**Do:** use `MorphiumMessaging` directly. A queue is an exclusive message (one listener gets it), a topic is a normal message (every messaging instance with a
+listener for the topic gets it):
+
+```java
+MorphiumMessaging receiver = morphium.createMessaging();
+receiver.start();
+receiver.addListenerForTopic("orders", (messaging, msg) -> {
+    process(msg.getValue());
+    return null; // or an answer
+});
+
+MorphiumMessaging sender = morphium.createMessaging();
+sender.start();
+// queue: exactly one of the listening instances
+sender.sendMessage(new Msg("orders", "new order", "4711").setExclusive(true));
+// topic: every listening instance
+sender.sendMessage(new Msg("orders", "new order", "4711"));
+```
+
+`sendAndAwaitFirstAnswer` replaces a send that waits for an acknowledgement. An application that used the `javax.jms` API which came with Morphium declares that
+dependency itself.
+
 ## What does not change
 
 - Stays deprecated, without effect as before: the heartbeat frequency of `clusterSettings()` and `connectionSettings()` and `replicaSetMonitoringTimeout` (#594). The heartbeat is set with `driverSettings().setHeartbeatFrequency`.
@@ -1335,3 +1363,4 @@ have SHA-1 credentials.
     inside a transaction (item 40).
 30. Search for `limit(` on queries that are updated or deleted, also `push`, `pull` and `inc` with a map, which ignored it (item 42).
 33. Search your settings and connection strings for `authMechanism`: a value Morphium does not implement stops the start now (item 45).
+34. Search for `de.caluga.morphium.messaging.jms` and for `javax.jms`: the adapter and the API dependency are gone (item 46).

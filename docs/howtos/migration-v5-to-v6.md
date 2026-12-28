@@ -349,7 +349,7 @@ deadlocks under load); those paths run on platform threads today. Async operatio
 ## JMS Support
 
 - The JMS classes provided are experimental/incomplete and should not be relied upon for full JMS compatibility
-- May be completed in upcoming versions
+- Morphium 7.0 removes the JMS adapter, see item 46 of the [migration guide v6 to v7](migration-v6-to-v7.md)
 
 ## Getting Help
 

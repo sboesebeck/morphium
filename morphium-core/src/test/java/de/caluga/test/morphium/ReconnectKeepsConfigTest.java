@@ -5,19 +5,17 @@ import de.caluga.morphium.MorphiumConfig;
 import de.caluga.morphium.driver.inmem.InMemoryDriver;
 import de.caluga.morphium.encryption.AESEncryptionProvider;
 import de.caluga.morphium.encryption.DefaultEncryptionKeyProvider;
-import de.caluga.morphium.messaging.jms.JMSConnectionFactory;
 import org.junit.jupiter.api.Tag;
 import org.junit.jupiter.api.Test;
 
 import javax.net.ssl.SSLContext;
-import java.lang.reflect.Field;
 import java.nio.charset.StandardCharsets;
 import java.util.Base64;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
 /**
- * GitHub #577: {@code reconnectToDb} and the JMS connection factory keep the settings that are not part of an export.
+ * GitHub #577: {@code reconnectToDb} keeps the settings that are not part of an export.
  */
 @Tag("core")
 public class ReconnectKeepsConfigTest {
@@ -87,27 +85,4 @@ public class ReconnectKeepsConfigTest {
         }
     }
 
-    private static Morphium morphiumOf(Object jmsObject) throws Exception {
-        Field f = jmsObject.getClass().getDeclaredField("morphium");
-        f.setAccessible(true);
-        return (Morphium) f.get(jmsObject);
-    }
-
-    @Test
-    public void jmsConnectionsKeepTheSettingsAndTakeTheLoginAsPlainText() throws Exception {
-        try (Morphium m = new Morphium(inMemoryWithEncryptedLogin())) {
-            JMSConnectionFactory factory = new JMSConnectionFactory(m);
-
-            for (Object jms : new Object[] {factory.createConnection("user", "secret"), factory.createContext("user", "secret"),
-                                            factory.createContext("user", "secret", 1)}) {
-                try (Morphium other = morphiumOf(jms)) {
-                    assertKept(other.getConfig());
-                    assertThat(other.getConfig().authSettings().getMongoLogin()).isEqualTo("user");
-                    assertThat(other.getConfig().encryptionSettings().getCredentialsEncrypted()).isFalse();
-                }
-            }
-
-            assertThat(m.getConfig().encryptionSettings().getCredentialsEncrypted()).isTrue();
-        }
-    }
 }

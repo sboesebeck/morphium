@@ -222,9 +222,6 @@ A PoppyDB server no longer runs `$where`, `mapReduce` and `$function` of its cli
 #### logback is no longer a transitive dependency of morphium-core (#553, breaking)
 `morphium-core` declares `logback-core` and `logback-classic` in `test` scope now, so an application using Morphium no longer inherits a logging backend; it has to add any SLF4J 2 provider itself (without one SLF4J prints "No SLF4J providers were found" once and logs nothing). `poppydb` keeps logback in compile scope because its server uses logback directly. See item 27 of the migration guide.
 
-#### JMS: `setDeliveryDelay` rejects a delay it cannot honour (#540)
-Behaviour change: `JMSProducer.setDeliveryDelay` of the JMS adapter silently ignored its argument, so a delayed message was delivered immediately. A non-zero value now throws `javax.jms.JMSRuntimeException`: a positive one because delivery delay is not supported yet (#536), a negative one because it must not be negative. `0` is accepted as before. Tests: `JMSDeliveryDelayTest`.
-
 #### `MorphiumConfig.toString()` masks secrets, `toJson()` is the export (#552, breaking)
 - **Breaking:** `toString()` shows `mongo_password` as `***` and redacts `atlas_url` as described under Security (userinfo, unclean authority or ambiguous URI; not the query options). Code that fed the result of `toString()` back into `createFromJson()` would now connect with the password `***`: use the new `toJson()`, which returns what `toString()` returned before and contains the secrets in clear text. `asProperties()` is unchanged.
 - The new annotation `@Secret` (package `de.caluga.morphium.config`) marks the settings that are masked.
@@ -410,6 +407,11 @@ It stays in 7.0 on purpose (it throws for an unknown name, the settings method d
 The switch that restores the stored form of the InMemoryDriver of 6.x (property `driverSettings.inMemoryStoresEncodedForm`, default `true`; `false` keeps the Java objects of a raw command and the narrower check of unencodable values). It is a migration aid for test suites that relied on the old behaviour and is deprecated with `forRemoval = true` from its first release: it exists for the 7.x line and is removed in 8.0. There is no replacement; make the tests expect what MongoDB stores. Instances that share an InMemoryDriver must use the same value.
 
 ### Removed
+
+#### The experimental JMS adapter (#573)
+- **Breaking:** the package `de.caluga.morphium.messaging.jms` is gone, and `morphium-core` no longer depends on `javax.jms:javax.jms-api`. The adapter was experimental
+  and did not work as JMS: the receiver could not read the body of a typed message, queue and topic were swapped, and several settings were dropped silently. This also
+  replaces the fix of #540 (delivery delay was refused). Use `MorphiumMessaging`; see item 46 of the migration guide.
 
 #### `SslHelper.createTrustAllSslContext()` (#554, breaking)
 The public method that returned an `SSLContext` accepting every certificate is gone from `morphium-core`. It was not deprecated in any 6.x release. Code that calls it does not compile any more: import the server certificate or its CA into a truststore and use `SslHelper.createClientSslContext(truststorePath, password)`; a test that really needs to skip validation writes its own trust manager into its test sources. `setSslInvalidHostNameAllowed` is unchanged. See item 26 of the [migration guide](docs/howtos/migration-v6-to-v7.md).

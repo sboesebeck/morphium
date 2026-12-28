@@ -19,8 +19,8 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 /**
  * The answer-timeout path carries failure diagnostics now (which stage failed: request
- * delivery/processing, answer send, or answer delivery) - see the recurring BasicJMSTests
- * flaky. This locks the contract: on timeout the diagnostics run WITHOUT masking the
+ * delivery/processing, answer send, or answer delivery) - see the recurring
+ * answer-timeout flaky. This locks the contract: on timeout the diagnostics run WITHOUT masking the
  * MessageTimeoutException, for both messaging implementations.
  */
 @Tag("core")
