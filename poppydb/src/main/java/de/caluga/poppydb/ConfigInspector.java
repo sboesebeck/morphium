@@ -293,6 +293,7 @@ class ConfigInspector {
         appendKey(sb, opts, "ssl-keystore", opts.sslKeystore);
         appendSecret(sb, opts, "ssl-keystore-password", opts.sslKeystorePassword);
         appendKey(sb, opts, "auth", String.valueOf(opts.auth));
+        appendKey(sb, opts, "enable-map-reduce", String.valueOf(opts.mapReduceEnabled));
         appendKey(sb, opts, "root-user", opts.rootUser);
         appendSecret(sb, opts, "root-password", opts.rootPassword);
         appendKey(sb, opts, "users-file", opts.usersFile);

@@ -418,6 +418,13 @@ public class PoppyDBCLI {
                     idx += 1;
                     break;
 
+                case "--enable-map-reduce":
+                case "--no-map-reduce":
+                    opts.mapReduceEnabled = "--enable-map-reduce".equals(effectiveArgs[idx]);
+                    opts.sources.put("enable-map-reduce", src);
+                    idx += 1;
+                    break;
+
                 case "--auth":
                     opts.auth = true;
                     opts.sources.put("auth", src);
@@ -562,6 +569,10 @@ public class PoppyDBCLI {
 
         var srv = new PoppyDB(opts.port, opts.bind, opts.maxConnections, opts.socketTimeoutSec, compressorId);
         srv.setCmdLineOpts(opts.cmdLineOpts());
+        if (opts.mapReduceEnabled) {
+            log.warn("JavaScript mapReduce enabled. Only allow trusted clients to connect.");
+            srv.getDriver().setMapReduceEnabled(true);
+        }
         srv.setMemoryWatermarks(opts.memoryWarnPct, opts.memoryRejectPct);
         srv.setMaxBsonObjectSize(opts.maxBsonSizeBytes);
 
@@ -847,6 +858,8 @@ public class PoppyDBCLI {
         System.out.println("  --no-ssl                   : Force SSL/TLS off, overriding a config file's ssl=true");
         System.out.println("  --sslKeystore <path>       : Path to JKS or PKCS12 keystore file");
         System.out.println("  --sslKeystorePassword <pw> : Password for the keystore");
+        System.out.println("  --enable-map-reduce        : Allow JavaScript mapReduce for trusted clients (off by default)");
+        System.out.println("  --no-map-reduce            : Disable mapReduce even if enabled in the config file");
         System.out.println("  --auth                     : Require SCRAM authentication (SCRAM-SHA-1/-256).");
         System.out.println("                               Unauthenticated connections may only run the");
         System.out.println("                               handshake/SASL/ping commands.");

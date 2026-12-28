@@ -31,6 +31,7 @@ class ServerOptions {
     String sslKeystore = null;
     String sslKeystorePassword = null;
     boolean auth = false;
+    boolean mapReduceEnabled = false;
     String rootUser = null;
     String rootPassword = null;
     String usersFile = null;
@@ -96,8 +97,8 @@ class ServerOptions {
     /**
      * The effective startup options as a mongod-style {@code getCmdLineOpts} answer: {@code argv}
      * (the values one could pass to a fresh start) and {@code parsed} (kebab-case keys -> typed
-     * values). Secrets (root-password, ssl-keystore-password) are never included, and the two bare
-     * boolean flags (ssl, auth) appear in argv only when enabled. Backs the {@code getCmdLineOpts}
+     * values). Secrets (root-password, ssl-keystore-password) are never included, and bare
+     * boolean flags appear in argv only when enabled. Backs the {@code getCmdLineOpts}
      * wire command (#511).
      */
     public Map<String, Object> cmdLineOpts() {
@@ -125,6 +126,7 @@ class ServerOptions {
         append(parsed, argv, "rs-priorities", "--rs-priorities", rsPriorities);
         append(parsed, argv, "ssl", "--ssl", ssl);
         append(parsed, argv, "auth", "--auth", auth);
+        append(parsed, argv, "enable-map-reduce", "--enable-map-reduce", mapReduceEnabled);
         append(parsed, argv, "ssl-keystore", "--sslKeystore", sslKeystore);
         append(parsed, argv, "users-file", "--users-file", usersFile);
         append(parsed, argv, "dump-dir", "--dump-dir", dumpDir);
@@ -141,13 +143,13 @@ class ServerOptions {
 
     private static void append(Map<String, Object> parsed, List<String> argv,
                                String kebab, String flag, Object value) {
+        boolean bareFlag = "ssl".equals(kebab) || "auth".equals(kebab) || "enable-map-reduce".equals(kebab);
         if (value == null || value instanceof String s && s.isEmpty() && !kebab.equals("bind")
-                || "ssl".equals(kebab) && Boolean.FALSE.equals(value)
-                || "auth".equals(kebab) && Boolean.FALSE.equals(value)) {
+                || bareFlag && Boolean.FALSE.equals(value)) {
             return; // null / empty / disabled bare-flag keys omitted
         }
         parsed.put(kebab, value);
-        if ("ssl".equals(kebab) || "auth".equals(kebab)) {
+        if (bareFlag) {
             argv.add(flag); // bare boolean flag when enabled
         } else {
             argv.add(flag + " " + value);

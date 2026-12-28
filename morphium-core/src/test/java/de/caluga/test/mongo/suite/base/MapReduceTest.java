@@ -12,6 +12,7 @@ import org.junit.jupiter.params.provider.MethodSource;
 import java.util.List;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
@@ -25,6 +26,15 @@ public class MapReduceTest extends MultiDriverTestBase {
     public void doSimpleMRTest(Morphium m) throws Exception {
         try (m) {
 
+            if (m.getDriver() instanceof InMemoryDriver driver) {
+                driver.setMapReduceEnabled(true);
+            } else if (m.getDriver().isPoppyDB()) {
+                // A default PoppyDB instance rejects mapReduce. The opt-in path is covered by MapReduceWireTest.
+                var error = assertThrows(MorphiumDriverException.class,
+                        () -> m.mapReduce(UncachedObject.class, "function() {}", "function(k, v) { return 1; }"));
+                assertEquals(115, error.getMongoCode());
+                return;
+            }
             m.dropCollection(UncachedObject.class);
             TestUtils.waitForConditionToBecomeTrue(1000, "Deletion of collection failed", ()-> {
                 try {

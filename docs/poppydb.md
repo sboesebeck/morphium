@@ -246,6 +246,8 @@ case/separator-insensitive) — flags without one are CLI-only (there is nothing
 | `--no-ssl` | | Force SSL/TLS off, overriding a config file's `ssl=true`. | |
 | `--sslKeystore <path>` | `ssl-keystore` | Path to JKS or PKCS12 keystore file containing server certificate. | |
 | `--sslKeystorePassword <pw>` | `ssl-keystore-password` | Password for the keystore. `ssl-keystore-password-file` (config-file only) reads it from a separate file instead. | |
+| `--enable-map-reduce` | `enable-map-reduce` | Allow [JavaScript mapReduce](inmemory-driver.md#mapreduce-support) for trusted clients. Every client allowed to issue commands can submit scripts. | disabled |
+| `--no-map-reduce` | | Override `enable-map-reduce=true` in the configuration file. | |
 | `--auth` | `auth` | Require SCRAM authentication (SCRAM-SHA-1 / SCRAM-SHA-256). Unauthenticated connections may only run the handshake/SASL/ping commands. | disabled |
 | `--no-auth` | | Force auth off, overriding a config file's `auth=true`. | |
 | `--rootUser <name>` | `root-user` | Initial admin user, created at startup if absent. Required for a fresh `--auth` server — there is no localhost exception. | |

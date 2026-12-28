@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Security
+
+PoppyDB and the embedded InMemoryDriver now disable JavaScript `mapReduce` by default.
+For trusted workloads, opt in with `--enable-map-reduce` or `InMemoryDriver.setMapReduceEnabled(true)`.
+Each job runs in a separate JVM with restricted GraalJS host access and resource limits.
+See the [migration example and limits](docs/inmemory-driver.md#mapreduce-support).
 
 ## [6.3.18] - 2026-12-14
 

@@ -45,7 +45,7 @@ mvn test -Dmorphium.driver=inmem
 ### Aggregation Pipeline
 - ✅ **Basic Stages**: $match, $group, $sort, $limit, $skip, $project
 - ✅ **Group Operators**: $sum, $avg, $min, $max, $first, $last, $push, $addToSet
-- ✅ **MapReduce**: Full JavaScript-based MapReduce with GraalJS engine
+- [JavaScript MapReduce](#mapreduce-support) with GraalJS is disabled by default
 - ✅ **Advanced Stages**: $lookup, $unwind, $facet, $graphLookup, $bucket, $mergeObjects
 
 ### Change Streams (v6.1+)
@@ -171,7 +171,26 @@ MorphiumMessaging msg2 = m2.createMessaging();
 
 ## MapReduce Support
 
-The InMemory driver includes full MapReduce support using JavaScript (GraalJS engine).
+The embedded driver and PoppyDB reject `mapReduce` by default with error 115
+(`CommandNotSupported`). Use aggregation pipelines where possible. Enable JavaScript
+only when you trust every client that can submit commands. The setting applies to
+the entire driver, including any Morphium instances that share it.
+
+For embedded use, call `setMapReduceEnabled(true)` on the driver as shown below.
+For PoppyDB, start the server with `--enable-map-reduce` or set
+`enable-map-reduce=true` in its configuration file. Use `--no-map-reduce` to
+override the file. Clients cannot opt in through a command.
+
+Each job starts a separate JVM from `java.home` using the application's Java class path.
+It must be able to load Morphium and GraalJS. If startup fails, the command fails.
+The [GraalJS constrained policy](https://www.graalvm.org/jdk25/security-guide/sandboxing/#constrained-policy)
+restricts trusted scripts. Host classes, file and network access, and guest standard
+streams are unavailable. This mode is intended for trusted clients only.
+
+Each driver admits one job at a time. The worker has a 128 MiB Java heap, 16 MiB
+of direct buffers, a 15-second deadline and a budget of one million statements
+across all stages. Each function is limited to 65,536 Java characters. The inline
+JSON result is limited to 1 MiB. A failed stage or an exceeded limit fails the whole job.
 
 ### Basic MapReduce Example
 
@@ -181,6 +200,10 @@ cfg.driverSettings().setDriverName("InMemDriver");
 cfg.connectionSettings().setDatabase("testdb");
 
 try (Morphium morphium = new Morphium(cfg)) {
+    InMemoryDriver driver = (InMemoryDriver) morphium.getDriver();
+    driver.setMapReduceEnabled(true);
+    String collection = morphium.getMapper().getCollectionName(MyEntity.class);
+
     // Insert sample data
     for (int i = 0; i < 100; i++) {
         MyEntity entity = new MyEntity();
@@ -204,10 +227,8 @@ try (Morphium morphium = new Morphium(cfg)) {
         """;
 
     // Execute MapReduce
-    List<Map<String, Object>> results = morphium.mapReduce(
-        MyEntity.class,
-        mapFunction,
-        reduceFunction
+    List<Map<String, Object>> results = driver.mapReduce(
+        morphium.getDatabase(), collection, mapFunction, reduceFunction
     );
 
     // Process results
@@ -220,15 +241,12 @@ try (Morphium morphium = new Morphium(cfg)) {
 
 ### MapReduce with Query Filter
 
-```java
-// Only process documents matching a query
-Map<String, Object> query = Doc.of("category", Doc.of("$gte", 2));
+The following variants use the driver and collection from the example above.
 
-List<Map<String, Object>> results = morphium.mapReduce(
-    MyEntity.class,
-    mapFunction,
-    reduceFunction,
-    query
+```java
+Doc query = Doc.of("category", Doc.of("$gte", 2));
+List<Map<String, Object>> results = driver.mapReduce(
+    morphium.getDatabase(), collection, mapFunction, reduceFunction, query
 );
 ```
 
@@ -245,13 +263,10 @@ String finalizeFunction = """
     }
     """;
 
-List<Map<String, Object>> results = morphium.mapReduceWithFinalize(
-    MyEntity.class,
-    mapFunction,
-    reduceFunction,
-    query,
-    finalizeFunction
-);
+List<Map<String, Object>> results = new MapReduceCommand(driver)
+    .setDb(morphium.getDatabase()).setColl(collection)
+    .setMap(mapFunction).setReduce(reduceFunction)
+    .setQuery(query).setFinalize(finalizeFunction).execute();
 ```
 
 ### Word Count Example
@@ -273,10 +288,8 @@ String reduceFunction = """
     }
     """;
 
-List<Map<String, Object>> wordCounts = morphium.mapReduce(
-    Document.class,
-    mapFunction,
-    reduceFunction
+List<Map<String, Object>> wordCounts = driver.mapReduce(
+    morphium.getDatabase(), "documents", mapFunction, reduceFunction
 );
 
 // Results: [{_id: "hello", value: 5}, {_id: "world", value: 3}, ...]
@@ -284,22 +297,10 @@ List<Map<String, Object>> wordCounts = morphium.mapReduce(
 
 ### JavaScript Engine Details
 
-- **Engine**: GraalJS (modern JavaScript engine)
-- **Compatibility**: Supports ES6+ JavaScript features (arrow functions, destructuring, etc.)
-- **Functions Available**:
-  - `emit(key, value)` - Emit key-value pairs from map function
-  - Standard JavaScript built-ins (Array methods, Math, Date, String, JSON, etc.)
-  - ES6 features: `forEach`, `map`, `reduce`, `filter`, arrow functions, template literals
-
-### Performance Considerations
-
-MapReduce in InMemory driver is:
-- ✅ **Fast**: All in-memory, no disk I/O
-- ✅ **Single-threaded**: Simpler, predictable execution
-- ⚠️ **Memory-bound**: Large datasets may consume significant RAM
-- ⚠️ **No distribution**: Cannot scale across multiple nodes
-
-For large-scale MapReduce, consider using real MongoDB with sharding.
+Pass a single function expression for each stage. The map function receives the
+document as `this` and can call `emit(key, value)`. Keys may be strings, booleans or numbers.
+The reducer receives the key and an array of values. The optional finalizer receives
+the key and the reduced value. `ObjectId()` generates a 24-character hexadecimal string.
 
 ## Text Search (v6.1)
 

@@ -341,7 +341,7 @@ Prevents lost updates in concurrent environments without requiring pessimistic d
 - **Significantly faster test cycles** in pure in-memory mode
 - **~93% MongoDB feature coverage** including advanced operations
 - **Full aggregation pipeline** with `$lookup`, `$graphLookup`, `$bucket`, `$mergeObjects`
-- **MapReduce support** with JavaScript engine integration
+- **[MapReduce](docs/inmemory-driver.md#mapreduce-support)** with GraalJS, disabled by default
 - **Array operators** including `$pop`, `$push`, `$pull`, `$addToSet`
 - **Change streams & transactions** available for integration testing
 - **Drop-in replacement** for most development and testing scenarios

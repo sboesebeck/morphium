@@ -3176,10 +3176,9 @@ public class Morphium extends MorphiumBase implements AutoCloseable {
     public <T> List<T> mapReduce(Class <? extends T > type, String map, String reduce) throws MorphiumDriverException {
         MongoConnection readConnection = morphiumDriver.getReadConnection(getReadPreferenceForClass(type));
 
+        MapReduceCommand mr = new MapReduceCommand(readConnection).setDb(getDatabase()).setColl(getMapper().getCollectionName(type)).setMap(map).setReduce(reduce);
         try {
-            MapReduceCommand mr = new MapReduceCommand(readConnection).setDb(getDatabase()).setColl(getMapper().getCollectionName(type)).setMap(map).setReduce(reduce);
             List<Map<String, Object >> result = mr.execute();
-            mr.releaseConnection();
             List<T> ret = new ArrayList<>();
 
             for (Map<String, Object> o : result) {
@@ -3187,6 +3186,7 @@ public class Morphium extends MorphiumBase implements AutoCloseable {
             }
             return ret;
         } finally {
+            mr.releaseConnection();
         }
     }
 

@@ -781,6 +781,23 @@ public class MongoCommandHandler extends ChannelInboundHandlerAdapter {
             case "distinct":
                 answer = processDistinctDirect(doc);
                 break;
+            case "mapReduce":
+                if (!driver.isMapReduceEnabled()) {
+                    answer = Doc.of("ok", 0.0, "code", 115, "codeName", "CommandNotSupported",
+                            "errmsg", "mapReduce is disabled on this server");
+                    break;
+                }
+                // A worker startup or timeout must not stall the Netty event loop.
+                var transaction = driver.getTransactionContext();
+                Thread.startVirtualThread(() -> {
+                    driver.setTransactionContext(transaction);
+                    try {
+                        processDefaultCommandAsync(ctx, doc, cmd, requestId);
+                    } finally {
+                        driver.setTransactionContext(null);
+                    }
+                });
+                return;
             case "aggregate":
                 // mongosh's db.currentOp() is {aggregate: 1, pipeline: [{$currentOp: {}}, ...]} -
                 // answered here from the live op registry, never by the in-memory aggregator

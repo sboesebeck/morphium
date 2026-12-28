@@ -36,6 +36,7 @@ public class ConfigPrintTest {
         assertThat(out).contains("compressor=none");
         assertThat(out).contains("ssl=false");
         assertThat(out).contains("auth=false");
+        assertThat(out).contains("enable-map-reduce=false");
         assertThat(out).contains("max-connections=500");
         assertThat(out).contains("socket-timeout=300");
         assertThat(out).contains("dump-interval=0");
@@ -73,7 +74,7 @@ public class ConfigPrintTest {
             "--port", "27018", "--bind", "0.0.0.0", "--compressor", "zlib",
             "--rs-name", "myrs", "--rs-seed", "a:1,b:2", "--rs-priorities", "100,50",
             "--max-connections", "77", "--dump-dir", "/tmp/poppy-dumps", "--dump-interval", "120",
-            "--users-file", "/etc/poppydb/users.json", "--ssl", "--auth"
+            "--users-file", "/etc/poppydb/users.json", "--ssl", "--auth", "--enable-map-reduce"
         }, 0);
         String rendered = ConfigInspector.render(original, null);
 
@@ -98,6 +99,8 @@ public class ConfigPrintTest {
         assertThat(reloaded.usersFile).isEqualTo(original.usersFile);
         assertThat(reloaded.ssl).isEqualTo(original.ssl);
         assertThat(reloaded.auth).isEqualTo(original.auth);
+        assertThat(reloaded.mapReduceEnabled).isTrue();
+        assertThat(reloaded.sourceOf("enable-map-reduce")).isEqualTo(ServerOptions.Source.CONFIG_FILE);
 
         // Printing the reloaded options again must produce the same key=value lines
         // (annotations/comments may differ - everything came from the config file now).
