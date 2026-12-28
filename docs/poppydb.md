@@ -900,6 +900,10 @@ real MongoDB would.
 A String never equals an `ObjectId`, as on MongoDB (#604). Clients that queried an `ObjectId` field with its hex String, which PoppyDB 6.x answered, find
 nothing now.
 
+### Query matching
+
+`$type`, comparisons with arrays, regular expressions on dotted paths and `$bits*` answer as MongoDB does, and refuse with MongoDB's error codes (#401).
+
 ### Server-side JavaScript
 
 **Off by default since 7.0.** PoppyDB does not run scripts of its clients unless you ask for it:

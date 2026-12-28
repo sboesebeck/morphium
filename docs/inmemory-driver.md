@@ -514,6 +514,11 @@ A String never equals an `ObjectId`/`MorphiumId`, as on MongoDB (#604): `{_id: "
 these digits. `ObjectId` and `MorphiumId` are one BSON type and equal. The mapper converts the String for `@Id` and `@Reference` fields; a raw query has to
 pass the stored type.
 
+## Matching of arrays, types and bits
+
+`$type`, array operands, dotted paths through arrays and the `$bits*` operators follow MongoDB (#401), including the errors: an unknown `$type` alias or an
+unusable bit mask raises a `MorphiumDriverException` with MongoDB's code instead of answering an empty result.
+
 ## Limitations
 
 ### Not Supported

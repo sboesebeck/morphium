@@ -62,6 +62,56 @@ public class CompiledQueryTest {
         return tests;
     }
 
+    /** GH-401/GH-604: arrays as operands, arrays on a path, $type, $bits and the two id types: both evaluators answer the same */
+    @TestFactory
+    List<DynamicTest> arrayTypeBitsAndIdMatrix() {
+        String hex = "5f0000000000000000000001";
+        List<Object> operands = Arrays.asList(List.of(1, 2), List.of(), List.of(List.of(1, 2)), 1, "foo", null, hex, new MorphiumId(hex), new org.bson.types.ObjectId(hex));
+        List<Map<String, Object>> conditions = new ArrayList<>();
+
+        for (Object operand : operands) {
+            conditions.add(Doc.of("$eq", operand));
+            conditions.add(Doc.of("$ne", operand));
+            conditions.add(Doc.of("$in", Arrays.asList(operand, "zz")));
+            conditions.add(Doc.of("$nin", Arrays.asList(operand, "zz")));
+            conditions.add(Doc.of("$all", Arrays.asList(operand)));
+
+            if (operand != null) {
+                conditions.add(Doc.of("$gt", operand));
+                conditions.add(Doc.of("$lte", operand));
+            }
+        }
+
+        conditions.add(Doc.of("$regex", "^foo"));
+        conditions.add(Doc.of("$not", Pattern.compile("^foo")));
+        conditions.add(Doc.of("$type", "number"));
+        conditions.add(Doc.of("$type", List.of("array", "string")));
+        conditions.add(Doc.of("$bitsAllSet", 5));
+        conditions.add(Doc.of("$bitsAnyClear", List.of(1, 200)));
+        List<Object> values = Arrays.asList(1, 5L, 2.5, "foo", hex, new MorphiumId(hex), null, List.of(), List.of(1, 2), List.of(List.of(1, 2), 3),
+                List.of("x", "foo"), List.of(List.of("foo")), List.of(Doc.of("a", "foo"), Doc.of("a", "bar")), List.of(Doc.of("a", List.of(1, 2))),
+                Doc.of("a", List.of(1, 2)), List.of(List.of(Doc.of("a", "foo"))), Doc.of("a", "foo"), new byte[] {5});
+        List<DynamicTest> tests = new ArrayList<>();
+
+        for (String key : List.of("f", "f.a", "f.0", "f.0.a")) {
+            for (Map<String, Object> condition : conditions) {
+                Map<String, Object> query = Doc.of(key, condition);
+                tests.add(DynamicTest.dynamicTest(key + " " + condition, () -> {
+                    CompiledQuery compiled = CompiledQuery.compile(query, null);
+
+                    for (Object value : values) {
+                        Map<String, Object> doc = Doc.of("f", value);
+                        assertEquals(QueryHelper.matchesQueryInterpreted(query, doc, null), compiled.matches(doc), () -> query + " on " + doc);
+                    }
+
+                    assertEquals(QueryHelper.matchesQueryInterpreted(query, Doc.of(), null), compiled.matches(Doc.of()), () -> query + " on the empty document");
+                }));
+            }
+        }
+
+        return tests;
+    }
+
     private record Refusal(String description, Map<String, Object> query, int code, String message) {
     }
 

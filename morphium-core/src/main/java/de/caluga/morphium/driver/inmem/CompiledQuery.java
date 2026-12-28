@@ -460,7 +460,8 @@ public final class CompiledQuery {
     // ------------------------------------------------------------------
     private static final Set<String> HAND_COMPILED_OPS = Set.of(
         "$eq", "$ne", "$gt", "$gte", "$lt", "$lte", "$in", "$nin", "$exists",
-        "$mod", "$size", "$all", "$type", "$regex", "$regularExpression", "$not", "$elemMatch", "$expr"
+        "$mod", "$size", "$all", "$type", "$regex", "$regularExpression", "$not", "$elemMatch", "$expr",
+        "$bitsAllClear", "$bitsAllSet", "$bitsAnyClear", "$bitsAnySet"
     );
 
     @SuppressWarnings("unchecked")
@@ -572,8 +573,10 @@ public final class CompiledQuery {
                     checkValue = lst;
                 }
             }
-            // else: neither Map nor List - checkValue is left unchanged for remaining path
-            // segments, matching the interpreter (a quirk, not "fixed" here).
+            else {
+                // below a value that is no document and no array there is nothing
+                checkValue = null;
+            }
         }
 
         return checkValue;
@@ -586,8 +589,38 @@ public final class CompiledQuery {
         return resolveOperatorCheckValue(path, doc);
     }
 
-    @SuppressWarnings("unchecked")
+    /** GH-401: $type, $bits, array operands and arrays on a dotted path, see {@link ValueMatching} */
     private static Node compileSingleOp(String key, String op, Map<String, Object> commandMap, Ctx ctx) {
+        Object operand = commandMap.get(op);
+        String[] path = key.contains(".") ? key.split("\\.") : null;
+
+        if ("$type".equals(op)) {
+            Set<de.caluga.morphium.MongoType> types = ValueMatching.parseTypes(key, operand);
+            return doc -> ValueMatching.matchesTypes(doc, key, path, types);
+        }
+
+        if (ValueMatching.isBitsOperator(op)) {
+            int[] positions = ValueMatching.parseBitPositions(key, op, operand);
+            return doc -> ValueMatching.matchesBits(doc, key, path, op, positions);
+        }
+
+        boolean arrayOperand = ValueMatching.hasArrayOperand(op, operand);
+        boolean traverses = path != null && ValueMatching.traverses(op, operand);
+        Node plain = compilePlainOp(key, op, commandMap, ctx);
+
+        if (!arrayOperand && !traverses) {
+            return plain;
+        }
+
+        Pattern regex = op.startsWith("$reg") ? QueryHelper.buildRegexPattern(commandMap, QueryHelper.regexOptionFlags(commandMap)) : null;
+        Collator coll = ctx.collChecked;
+        return doc -> arrayOperand || ValueMatching.crossesArray(doc, path)
+               ? ValueMatching.matches(op, operand, regex, ValueMatching.candidates(doc, key, path), coll)
+               : plain.test(doc);
+    }
+
+    @SuppressWarnings("unchecked")
+    private static Node compilePlainOp(String key, String op, Map<String, Object> commandMap, Ctx ctx) {
         Object operand = commandMap.get(op);
         String[] path = key.contains(".") ? key.split("\\.") : null;
         Collator coll = ctx.collChecked;
@@ -854,45 +887,6 @@ public final class CompiledQuery {
                 };
             }
 
-            case "$type": {
-                // MongoDB also accepts an array of types ("match if the field is any of these"),
-                // which previously fell into the null-type branch and never matched (#251).
-                List<de.caluga.morphium.MongoType> types = new ArrayList<>();
-                if (operand instanceof List) {
-                    for (Object t : (List<?>) operand) {
-                        if (t instanceof Number) {
-                            types.add(de.caluga.morphium.MongoType.findByValue(((Number) t).intValue()));
-                        } else if (t instanceof String) {
-                            types.add(de.caluga.morphium.MongoType.findByTxt((String) t));
-                        }
-                    }
-                } else if (operand instanceof Number) {
-                    types.add(de.caluga.morphium.MongoType.findByValue(((Number) operand).intValue()));
-                } else if (operand instanceof String) {
-                    types.add(de.caluga.morphium.MongoType.findByTxt((String) operand));
-                }
-                return doc -> {
-                    if (types.isEmpty()) {
-                        return false;
-                    }
-                    Object checkValue = resolveCheckValue(key, path, doc);
-                    List<Object> elements = new ArrayList<>();
-                    if (checkValue instanceof List) {
-                        elements.addAll((List<Object>) checkValue);
-                    } else {
-                        elements.add(checkValue);
-                    }
-                    for (Object o : elements) {
-                        for (de.caluga.morphium.MongoType t : types) {
-                            if (t != null && QueryHelper.matchesType(o, t)) {
-                                return true;
-                            }
-                        }
-                    }
-                    return false;
-                };
-            }
-
             case "$all": {
                 List<?> queryValues = (operand instanceof List) ? (List<?>) operand : null;
                 return doc -> {
@@ -940,7 +934,11 @@ public final class CompiledQuery {
                             }
                             continue;
                         }
-                        if (!checkSet.contains(QueryHelper.normalizeNumeric(QueryHelper.normalizeId(o)))) {
+                        if (o instanceof List<?> wanted && QueryHelper.listEquals(checkList, wanted, coll)) {
+                            continue;
+                        }
+                        if (!checkSet.contains(QueryHelper.normalizeNumeric(QueryHelper.normalizeId(o)))
+                                && !(o instanceof List && checkList.stream().anyMatch(e -> QueryHelper.compareValues(e, o, null)))) {
                             return false;
                         }
                     }
@@ -1045,19 +1043,8 @@ public final class CompiledQuery {
                     }
                     return false;
                 }
+                // the candidates hold the elements of an array at the end of the path already
                 for (Object candidate : lookup.values) {
-                    if (candidate instanceof List) {
-                        if (expected instanceof List
-                                && QueryHelper.listEquals((List<?>) candidate, (List<?>) expected, coll)) {
-                            return true;
-                        }
-                        for (Object element : (List<Object>) candidate) {
-                            if (QueryHelper.compareValues(element, expected, coll)) {
-                                return true;
-                            }
-                        }
-                        continue;
-                    }
                     if (QueryHelper.compareValues(candidate, expected, coll)) {
                         return true;
                     }

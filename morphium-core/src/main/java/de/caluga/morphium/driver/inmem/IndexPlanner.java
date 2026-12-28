@@ -133,7 +133,7 @@ public final class IndexPlanner {
                 break;
             }
             Object v = query.get(field);
-            if (v instanceof Map || v instanceof java.util.regex.Pattern) {
+            if (v instanceof Map || v instanceof java.util.regex.Pattern || v instanceof List) {
                 // Operator expression (or a nested-document equality value - not distinguished,
                 // both are conservatively treated as "can't extend the equality prefix here").
                 // MOR-133: a Pattern is a predicate, not a key.
@@ -187,6 +187,10 @@ public final class IndexPlanner {
         if (!(e.getKey() instanceof String key) || !RANGE_OPS.contains(key)) {
             return null;
         }
+        if (e.getValue() instanceof List) {
+            // GH-401: compared as a whole, which no multikey index holds
+            return null;
+        }
         return new RangeOp(key, e.getValue());
     }
 
@@ -199,7 +203,7 @@ public final class IndexPlanner {
             return null;
         }
         for (Object element : list) {
-            if (element instanceof java.util.regex.Pattern) {
+            if (element instanceof java.util.regex.Pattern || element instanceof List) {
                 // MOR-133: a predicate, no point lookup
                 return null;
             }

@@ -1,0 +1,398 @@
+package de.caluga.morphium.driver.inmem;
+
+import de.caluga.morphium.MongoType;
+import de.caluga.morphium.driver.MorphiumDriverException;
+
+import java.math.BigDecimal;
+import java.math.BigInteger;
+import java.nio.ByteBuffer;
+import java.text.Collator;
+import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.EnumSet;
+import java.util.List;
+import java.util.Map;
+import java.util.Set;
+import java.util.UUID;
+import java.util.regex.Pattern;
+
+/**
+ * GH-401: the operators that look at more than one value of a field, shared by {@link QueryHelper} and {@link CompiledQuery}:
+ * array operands (the whole array first, then the elements), arrays on a dotted path, {@code $type} and the {@code $bits}
+ * operators. Messages and codes as MongoDB 9 answers.
+ */
+final class ValueMatching {
+
+    private ValueMatching() {
+    }
+
+    // ---- which conditions are evaluated against all candidates ----------------------------------------------------------
+
+    /** true when {@code operand} of {@code op} holds an array, so that arrays have to be compared as a whole */
+    static boolean hasArrayOperand(String op, Object operand) {
+        return switch (op) {
+            case "$eq", "$ne", "$gt", "$gte", "$lt", "$lte" -> operand instanceof List;
+            case "$in", "$nin" -> QueryHelper.isValueList(operand) && QueryHelper.asValueList(operand).stream().anyMatch(v -> v instanceof List);
+            default -> false;
+        };
+    }
+
+    /** the operators that a dotted path through an array answers from the candidates */
+    static boolean traverses(String op, Object operand) {
+        return switch (op) {
+            case "$eq", "$ne", "$gt", "$gte", "$lt", "$lte" -> operand != null;
+            case "$in", "$nin" -> QueryHelper.isValueList(operand) && !QueryHelper.asValueList(operand).contains(null);
+            case "$regex", "$regularExpression" -> true;
+            case "$all" -> operand instanceof List<?> l && !l.isEmpty() && l.stream().noneMatch(v -> v == null || v instanceof Map);
+            default -> false;
+        };
+    }
+
+    /** true when a part of the path before its last segment is an array */
+    static boolean crossesArray(Map<String, Object> doc, String[] path) {
+        Object current = doc;
+
+        for (int i = 0; i < path.length - 1; i++) {
+            if (!(current instanceof Map<?, ?> m)) {
+                return false;
+            }
+
+            current = m.get(path[i]);
+
+            if (current instanceof List) {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    /**
+     * The values a condition on {@code key} is asked for: the value and, of an array, its elements, along every array of a
+     * dotted path. A missing field is one null.
+     */
+    static List<Object> candidates(Map<String, Object> doc, String key, String[] path) {
+        if (path == null) {
+            Object value = doc.get(key);
+
+            if (value instanceof List<?> list) {
+                List<Object> ret = new ArrayList<>(list);
+                ret.add(value);
+                return ret;
+            }
+
+            return Arrays.asList(value);
+        }
+
+        QueryHelper.LookupResult lookup = QueryHelper.resolveValuesForPath(doc, path, 0);
+        return lookup.pathExists ? lookup.values : Arrays.asList((Object) null);
+    }
+
+    static boolean matches(String op, Object operand, Pattern regex, List<Object> candidates, Collator coll) {
+        switch (op) {
+            case "$eq":
+                return anyEquals(candidates, operand, coll);
+
+            case "$ne":
+                return !anyEquals(candidates, operand, coll);
+
+            case "$in":
+                return anyIn(candidates, QueryHelper.asValueList(operand), coll);
+
+            case "$nin":
+                return !anyIn(candidates, QueryHelper.asValueList(operand), coll);
+
+            case "$all": {
+                for (Object wanted : (List<?>) operand) {
+                    if (!anyIn(candidates, Arrays.asList((Object) wanted), coll)) {
+                        return false;
+                    }
+                }
+
+                return true;
+            }
+
+            case "$regex":
+            case "$regularExpression":
+                return regex != null && anyMatches(candidates, regex);
+
+            case "$gt":
+            case "$gte":
+            case "$lt":
+            case "$lte": {
+                boolean greater = op.startsWith("$gt");
+                boolean orEqual = op.endsWith("e");
+
+                for (Object c : candidates) {
+                    if (operand instanceof List) {
+                        // an array is compared with arrays only (type bracketing)
+                        if (c instanceof List) {
+                            int order = BsonOrder.compare(c, operand);
+
+                            if (greater ? order > 0 || orEqual && order == 0 : order < 0 || orEqual && order == 0) {
+                                return true;
+                            }
+                        }
+                    } else if (c != null && !(c instanceof List)
+                               && (greater ? QueryHelper.compareGreaterThan(c, operand, orEqual ? 0 : 1, coll)
+                                   : QueryHelper.compareLessThan(c, operand, orEqual ? 0 : -1, coll))) {
+                        return true;
+                    }
+                }
+
+                return false;
+            }
+
+            default:
+                throw new IllegalStateException("unreachable: " + op);
+        }
+    }
+
+    private static boolean anyEquals(List<Object> candidates, Object operand, Collator coll) {
+        for (Object c : candidates) {
+            if (QueryHelper.compareValues(c, operand, coll)) {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    private static boolean anyIn(List<Object> candidates, List<?> wanted, Collator coll) {
+        for (Object w : wanted) {
+            if (w instanceof Pattern) {
+                if (anyMatches(candidates, QueryHelper.regexElements(List.of(w)).get(0))) {
+                    return true;
+                }
+            } else if (anyEquals(candidates, w, coll)) {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    /** the elements of an array are candidates of their own; an array never matches a regular expression */
+    private static boolean anyMatches(List<Object> candidates, Pattern pattern) {
+        for (Object c : candidates) {
+            if (c != null && !(c instanceof List) && pattern.matcher(c.toString()).find()) {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    // ---- $type ----------------------------------------------------------------------------------------------------------
+
+    static Set<MongoType> parseTypes(String field, Object spec) {
+        List<?> specs = spec instanceof List<?> l ? l : Arrays.asList(spec);
+
+        if (specs.isEmpty()) {
+            throw refused(9, field + " must match at least one type");
+        }
+
+        Set<MongoType> types = EnumSet.noneOf(MongoType.class);
+
+        for (Object t : specs) {
+            if (t instanceof Number n) {
+                double d = n.doubleValue();
+                int code = (int) d;
+
+                if (d != code || !(code == -1 || code == 127 || code >= 1 && code <= 19)) {
+                    throw refused(2, "Invalid numerical type code: " + n + (d == 0 ? ". Instead use {$exists:false}." : ""));
+                }
+
+                types.add(MongoType.findByValue(code));
+            } else if (t instanceof String s) {
+                if ("number".equals(s)) {
+                    types.addAll(EnumSet.of(MongoType.DOUBLE, MongoType.INTEGER, MongoType.LONG, MongoType.DECIMAL));
+                } else if (MongoType.findByTxt(s) != null) {
+                    types.add(MongoType.findByTxt(s));
+                } else {
+                    throw refused(2, "Unknown type name alias: " + s);
+                }
+            } else {
+                throw refused(14, "type must be represented as a number or a string");
+            }
+        }
+
+        return types;
+    }
+
+    /** $type: the value or an element of an array; "array" is the array itself. A missing field has no type. */
+    static boolean matchesTypes(Map<String, Object> doc, String key, String[] path, Set<MongoType> types) {
+        if (path == null ? !doc.containsKey(key) : !QueryHelper.resolveValuesForPath(doc, path, 0).pathExists) {
+            return false;
+        }
+
+        for (Object c : candidates(doc, key, path)) {
+            for (MongoType t : types) {
+                if (QueryHelper.matchesType(c, t)) {
+                    return true;
+                }
+            }
+        }
+
+        return false;
+    }
+
+    // ---- $bits ----------------------------------------------------------------------------------------------------------
+
+    static boolean isBitsOperator(String op) {
+        return op.startsWith("$bits");
+    }
+
+    /** the bit positions a mask asks for */
+    static int[] parseBitPositions(String field, String op, Object mask) {
+        if (mask instanceof Number n) {
+            BigDecimal value = decimalOf(n);
+
+            if (value == null || value.stripTrailingZeros().scale() > 0 || value.compareTo(BigDecimal.valueOf(Long.MAX_VALUE)) > 0) {
+                throw refused(9, "Expected an integer: " + op + ": " + n);
+            }
+
+            if (value.signum() < 0) {
+                throw refused(9, "Expected a non-negative number in: " + op + ": " + n);
+            }
+
+            long bits = value.longValueExact();
+            return java.util.stream.IntStream.range(0, 63).filter(i -> (bits >>> i & 1) != 0).toArray();
+        }
+
+        if (mask instanceof List<?> list) {
+            int[] positions = new int[list.size()];
+
+            for (int i = 0; i < positions.length; i++) {
+                if (!(list.get(i) instanceof Number n)) {
+                    throw refused(2, "Failed to parse bit position. Expected a number in: " + i + ": " + list.get(i));
+                }
+
+                BigDecimal value = decimalOf(n);
+
+                if (value == null || value.stripTrailingZeros().scale() > 0 || value.abs().compareTo(BigDecimal.valueOf(Integer.MAX_VALUE)) > 0) {
+                    throw refused(2, "Failed to parse bit position. Expected an integer: " + i + ": " + n);
+                }
+
+                if (value.signum() < 0) {
+                    throw refused(2, "Failed to parse bit position. Expected a non-negative number in: " + i + ": " + n);
+                }
+
+                positions[i] = value.intValueExact();
+            }
+
+            return positions;
+        }
+
+        byte[] bytes = bytesOf(mask);
+
+        if (bytes != null) {
+            return java.util.stream.IntStream.range(0, bytes.length * 8).filter(i -> (bytes[i / 8] >> (i % 8) & 1) != 0).toArray();
+        }
+
+        throw refused(2, field + " takes an Array, a number, or a BinData but received: " + op + ": " + mask);
+    }
+
+    /** $bitsAllSet and its siblings: the value or an element of an array; only binaries and whole numbers that fit a long take part */
+    static boolean matchesBits(Map<String, Object> doc, String key, String[] path, String op, int[] positions) {
+        for (Object c : candidates(doc, key, path)) {
+            byte[] bytes = bytesOf(c);
+            Long number = bytes == null && c instanceof Number n ? wholeLong(n) : null;
+
+            if (bytes == null && number == null) {
+                continue;
+            }
+
+            int set = 0;
+
+            for (int p : positions) {
+                boolean bit = bytes != null ? p / 8 < bytes.length && (bytes[p / 8] >> (p % 8) & 1) != 0
+                              // positions above 63 follow the sign
+                              : p >= 63 ? number < 0 : (number >> p & 1) != 0;
+
+                if (bit) {
+                    set++;
+                }
+            }
+
+            boolean result = switch (op) {
+                case "$bitsAllSet" -> set == positions.length;
+                case "$bitsAllClear" -> set == 0;
+                case "$bitsAnySet" -> set > 0;
+                default -> set < positions.length;
+            };
+
+            if (result) {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    private static byte[] bytesOf(Object o) {
+        if (o instanceof byte[] b) {
+            return b;
+        }
+
+        if (o instanceof org.bson.types.Binary b) {
+            return b.getData();
+        }
+
+        if (o instanceof UUID u) {
+            return ByteBuffer.allocate(16).putLong(u.getMostSignificantBits()).putLong(u.getLeastSignificantBits()).array();
+        }
+
+        return null;
+    }
+
+    private static Long wholeLong(Number n) {
+        if (n instanceof Integer || n instanceof Long || n instanceof Short || n instanceof Byte) {
+            return n.longValue();
+        }
+
+        BigDecimal value = decimalOf(n);
+
+        if (value == null) {
+            return null;
+        }
+
+        try {
+            return value.longValueExact();
+        } catch (ArithmeticException notWholeOrTooLarge) {
+            return null;
+        }
+    }
+
+    /** null for NaN and the infinities */
+    private static BigDecimal decimalOf(Number n) {
+        if (n instanceof BigDecimal bd) {
+            return bd;
+        }
+
+        if (n instanceof BigInteger bi) {
+            return new BigDecimal(bi);
+        }
+
+        if (n instanceof org.bson.types.Decimal128 d) {
+            try {
+                return d.bigDecimalValue();
+            } catch (ArithmeticException e) {
+                return null;
+            }
+        }
+
+        if (n instanceof Double || n instanceof Float) {
+            double d = n.doubleValue();
+            return Double.isFinite(d) ? new BigDecimal(d) : null;
+        }
+
+        return BigDecimal.valueOf(n.longValue());
+    }
+
+    private static MorphiumDriverException refused(int code, String message) {
+        MorphiumDriverException ex = new MorphiumDriverException(message);
+        ex.setMongoCode(code);
+        return ex;
+    }
+}

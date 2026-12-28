@@ -768,6 +768,9 @@ public class QueryHelper {
 
                                                 checkValue = lst;
                                             }
+                                        } else {
+                                            // below a value that is no document and no array there is nothing
+                                            checkValue = null;
                                         }
                                     }
                                 }
@@ -798,11 +801,32 @@ public class QueryHelper {
 
                                             checkValue = lst;
                                         }
+                                    } else {
+                                        // below a value that is no document and no array there is nothing
+                                        checkValue = null;
                                     }
                                 }
                             }
                         } else {
                             checkValue = toCheck.get(keyQuery);
+                        }
+
+                        Object operand = commandMap.get(commandKey);
+                        String[] keyPath = keyQuery.contains(".") ? keyQuery.split("\\.") : null;
+
+                        if (commandKey.equals("$type")) {
+                            return ValueMatching.matchesTypes(toCheck, keyQuery, keyPath, ValueMatching.parseTypes(keyQuery, operand));
+                        }
+
+                        if (ValueMatching.isBitsOperator(commandKey)) {
+                            return ValueMatching.matchesBits(toCheck, keyQuery, keyPath, commandKey,
+                                                             ValueMatching.parseBitPositions(keyQuery, commandKey, operand));
+                        }
+
+                        if (ValueMatching.hasArrayOperand(commandKey, operand)
+                                || keyPath != null && ValueMatching.traverses(commandKey, operand) && ValueMatching.crossesArray(toCheck, keyPath)) {
+                            Pattern regex = commandKey.startsWith("$reg") ? buildRegexPattern(commandMap, regexOptionFlags(commandMap)) : null;
+                            return ValueMatching.matches(commandKey, operand, regex, ValueMatching.candidates(toCheck, keyQuery, keyPath), coll);
                         }
 
                         switch (commandKey) {
@@ -1148,49 +1172,6 @@ public class QueryHelper {
                                     return regexMatches(regexPattern, valtoCheck);
                                 }
 
-                            case "$type":
-                                Object typeSpec = commandMap.get(commandKey);
-                                List<MongoType> types = new ArrayList<>();
-
-                                if (typeSpec instanceof List) {
-                                    // MongoDB's array form: match if the field is ANY of the listed
-                                    // types. This previously fell into the else-branch below and always
-                                    // returned false (#251).
-                                    for (Object t : (List) typeSpec) {
-                                        if (t instanceof Number) {
-                                            types.add(MongoType.findByValue(((Number) t).intValue()));
-                                        } else if (t instanceof String) {
-                                            types.add(MongoType.findByTxt((String) t));
-                                        }
-                                    }
-                                } else if (typeSpec instanceof Number) {
-                                    types.add(MongoType.findByValue(((Number) typeSpec).intValue()));
-                                } else if (typeSpec instanceof String) {
-                                    types.add(MongoType.findByTxt((String) typeSpec));
-                                } else {
-                                    log.error("Type specification needs to be an int, a string or an array of those - not "
-                                              + (typeSpec == null ? "null" : typeSpec.getClass().getName()));
-                                    return false;
-                                }
-
-                                List elements = new ArrayList();
-
-                                if (checkValue instanceof List) {
-                                    elements = (List) checkValue;
-                                } else {
-                                    elements.add(checkValue);
-                                }
-
-                                for (Object o : elements) {
-                                    for (MongoType t : types) {
-                                        if (t != null && matchesType(o, t)) {
-                                            return true;
-                                        }
-                                    }
-                                }
-
-                                return false;
-
                             case "$jsonSchema":
                                 // $jsonSchema is only valid as a top-level predicate in MongoDB
                                 // ({ $jsonSchema: <schema> }). In field position mongod rejects the
@@ -1431,7 +1412,12 @@ public class QueryHelper {
                                         continue;
                                     }
 
-                                    if (!checkSet.contains(normalizeNumeric(normalizeId(o)))) {
+                                    if (o instanceof List<?> wanted && listEquals(toCheckValList, wanted, coll)) {
+                                        continue;
+                                    }
+
+                                    if (!checkSet.contains(normalizeNumeric(normalizeId(o)))
+                                            && !(o instanceof List && toCheckValList.stream().anyMatch(e -> compareValues(e, o, null)))) {
                                         return false;
                                     }
                                 }
@@ -1481,62 +1467,6 @@ public class QueryHelper {
                                 }
 
                                 return false;
-
-                            case "$bitsAnySet":
-                            case "$bitsAllClear":
-                            case "$bitsAllSet":
-                            case "$bitsAnyClear":
-                                if (checkValue == null) {
-                                    return false;
-                                }
-
-                                long value = 0;
-
-                                if (commandMap.get(commandKey) instanceof Integer) {
-                                    value = ((Integer) commandMap.get(commandKey)).longValue();
-                                } else if (commandMap.get(commandKey) instanceof Long) {
-                                    value = ((Long) commandMap.get(commandKey));
-                                } else if (commandMap.get(commandKey) instanceof List) {
-                                    for (Object o : ((List) commandMap.get(commandKey))) {
-                                        if (o instanceof Number) {
-                                            value = value | 1L << ((Number) o).intValue();
-                                        }
-                                    }
-                                } else if (commandMap.get(commandKey) instanceof byte[]) {
-                                    var b = (byte[]) commandMap.get(commandKey);
-                                    // long
-                                    var bits = 0;
-
-                                    // Walk from the least significant (last) byte down to index 0. The
-                                    // old loop counted UP from b.length-1, so a multi-byte mask threw
-                                    // an ArrayIndexOutOfBoundsException and a single-byte mask never
-                                    // entered the loop at all, silently decoding to 0 (#251).
-                                    // The & 0xFF keeps a high-bit byte from sign-extending.
-                                    for (int idx = b.length - 1; idx >= 0; idx--) {
-                                        value = value | ((b[idx] & 0xFFL) << bits);
-                                        bits += 8;
-                                    }
-                                }
-
-                                long chkVal = 0;
-
-                                if (checkValue instanceof Integer) {
-                                    chkVal = ((Integer) checkValue).longValue();
-                                } else if (checkValue instanceof Long) {
-                                    chkVal = ((Long) checkValue);
-                                } else if (checkValue instanceof Byte) {
-                                    chkVal = ((Byte) checkValue).byteValue();
-                                }
-
-                                if (commandKey.equals("$bitsAnySet")) {
-                                    return (value & chkVal) != 0;
-                                } else if (commandKey.equals("$bitsAllSet")) {
-                                    return (value & chkVal) == value;
-                                } else if (commandKey.equals("$bitsAnyClear")) {
-                                    return (value & chkVal) < value;
-                                } else {                                                                                         // if (k.equals("$bitsAllClear")
-                                    return (value & chkVal) == 0;
-                                }
 
                             case "$options":
                                 break;
@@ -1590,20 +1520,8 @@ public class QueryHelper {
                                 coll = getCollator(collation);
                             }
 
+                            // the candidates hold the elements of an array at the end of the path already
                             for (Object candidate : lookup.values) {
-                                if (candidate instanceof List) {
-                                    if (expected instanceof List && listEquals((List<?>) candidate, (List<?>) expected, coll)) {
-                                        return true;
-                                    }
-
-                                    for (Object element : (List) candidate) {
-                                        if (compareValues(element, expected, coll)) {
-                                            return true;
-                                        }
-                                    }
-                                    continue;
-                                }
-
                                 if (compareValues(candidate, expected, coll)) {
                                     return true;
                                 }
@@ -2752,6 +2670,12 @@ public class QueryHelper {
                     return result;
                 }
 
+                if (position == path.length - 1 && list.get(index) instanceof List<?> addressed) {
+                    result.pathExists = true;
+                    result.values.add(addressed);
+                    return result;
+                }
+
                 LookupResult sub = resolveValuesForPath(list.get(index), path, position + 1);
                 result.pathExists = sub.pathExists;
                 result.values.addAll(sub.values);
@@ -2761,6 +2685,10 @@ public class QueryHelper {
             boolean anyExists = false;
 
             for (Object element : list) {
+                if (element instanceof List) {
+                    continue;
+                }
+
                 LookupResult sub = resolveValuesForPath(element, path, position);
 
                 if (sub.pathExists) {
@@ -3214,11 +3142,17 @@ public class QueryHelper {
 
     /** content equality for byte arrays, equality/numeric equality for scalars (MOR-137/143) */
     static boolean valueEquals(Object a, Object b) {
+        if (a == null || b == null) {
+            return a == b;
+        }
         if (a instanceof byte[] x && b instanceof byte[] y) {
             return Arrays.equals(x, y);
         }
         if (a.equals(b) || numericEquals(a, b)) {
             return true;
+        }
+        if (a instanceof List<?> x && b instanceof List<?> y) {
+            return listEquals(x, y, null);
         }
         // an ObjectId and a MorphiumId of the same bytes are one BSON value
         return (a instanceof ObjectId && b instanceof MorphiumId || a instanceof MorphiumId && b instanceof ObjectId)
@@ -3235,6 +3169,10 @@ public class QueryHelper {
 
         if (normalizedLeft instanceof byte[] x && normalizedRight instanceof byte[] y) {
             return Arrays.equals(x, y);
+        }
+
+        if (normalizedLeft instanceof List<?> x && normalizedRight instanceof List<?> y) {
+            return listEquals(x, y, coll);
         }
 
         if (normalizedLeft instanceof String && normalizedRight instanceof String && coll != null) {
@@ -3525,7 +3463,7 @@ public class QueryHelper {
 
         if (value instanceof List) {
             for (Object element : (List<?>) value) {
-                if (element != null && pattern.matcher(element.toString()).find()) {
+                if (element != null && !(element instanceof List) && pattern.matcher(element.toString()).find()) {
                     return true;
                 }
             }
