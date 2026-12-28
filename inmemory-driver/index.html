@@ -3961,9 +3961,7 @@ decoder, the same on a wire driver, and not repaired by the InMemoryDriver:</p>
 <li>a <code>Pattern</code> keeps the flags that have a MongoDB option (<code>i</code>, <code>m</code>, <code>s</code>, <code>u</code>, <code>x</code>); a
   <code>Pattern</code> with another flag is refused.</li>
 </ul>
-<p>One difference remains on purpose: a <code>MongoTimestamp</code> stays a <code>MongoTimestamp</code> in the
-InMemoryDriver, because MongoDB stores, orders and types it as a timestamp. The decoder of
-the wire driver returns a <code>Long</code> for it when it reads the document back.</p>
+<p>A <code>MongoTimestamp</code> stays a <code>MongoTimestamp</code>, as it does when a wire driver reads it back.</p>
 <p><strong>Not covered by this change</strong>: the order of the keys of a sub-document in a comparison
 (MOR-142), a <code>Decimal128</code> compared with a double (MOR-143) and a String filter on an
 <code>ObjectId</code> (MOR-144) still differ from MongoDB. A value that a read returns can be the stored

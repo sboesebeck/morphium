@@ -1576,6 +1576,39 @@
 </li>
       
         <li class="md-nav__item">
+  <a href="#33-members-with-priority-0-are-used-598" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        33. Members with priority 0 are used (#598)
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#34-a-bson-timestamp-is-read-as-mongotimestamp-576" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        34. A BSON timestamp is read as MongoTimestamp (#576)
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#35-orgbsontypesobjectid-fields-581" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        35. org.bson.types.ObjectId fields (#581)
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
   <a href="#what-does-not-change" class="md-nav__link">
     <span class="md-ellipsis">
       
@@ -3060,6 +3093,39 @@
 </li>
       
         <li class="md-nav__item">
+  <a href="#33-members-with-priority-0-are-used-598" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        33. Members with priority 0 are used (#598)
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#34-a-bson-timestamp-is-read-as-mongotimestamp-576" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        34. A BSON timestamp is read as MongoTimestamp (#576)
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#35-orgbsontypesobjectid-fields-581" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        35. org.bson.types.ObjectId fields (#581)
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
   <a href="#what-does-not-change" class="md-nav__link">
     <span class="md-ellipsis">
       
@@ -3314,6 +3380,12 @@ Every item names what changed, how to find the code that is affected, and what t
 <td>a <code>@WriteBuffer</code> class with <code>limit()</code> on a writing query, or a query changed after the call</td>
 <td>build a new query per write, drop the limit</td>
 </tr>
+<tr>
+<td>33</td>
+<td>The drivers treat members with priority 0 as members of the set: secondary reads can reach them, and <code>WAIT_FOR_ALL_SLAVES</code> counts them</td>
+<td>your replica set has a data-bearing member with priority 0 that should serve no reads</td>
+<td>hide that member</td>
+</tr>
 </tbody>
 </table>
 <h2 id="1-a-rejected-write-raises">1. A rejected write raises<a class="headerlink" href="#1-a-rejected-write-raises" title="Permanent link">&para;</a></h2>
@@ -3517,7 +3589,7 @@ replicate <code>admin.system.roles</code>: create custom roles only after the wh
 <div class="language-java highlight"><pre><span></span><code><span id="__span-2-1"><a id="__codelineno-2-1" name="__codelineno-2-1" href="#__codelineno-2-1"></a><span class="n">SerializedBlobs</span><span class="p">.</span><span class="na">in</span><span class="p">(</span><span class="n">morphium</span><span class="p">,</span><span class="w"> </span><span class="n">Owner</span><span class="p">.</span><span class="na">class</span><span class="p">).</span><span class="na">report</span><span class="p">();</span><span class="w">                   </span><span class="c1">// {com.example.Price=1200, java.util.HashSet=3}, writes nothing</span>
 </span><span id="__span-2-2"><a id="__codelineno-2-2" name="__codelineno-2-2" href="#__codelineno-2-2"></a><span class="n">SerializedBlobs</span><span class="p">.</span><span class="na">in</span><span class="p">(</span><span class="n">morphium</span><span class="p">,</span><span class="w"> </span><span class="n">Owner</span><span class="p">.</span><span class="na">class</span><span class="p">).</span><span class="na">allow</span><span class="p">(</span><span class="n">Price</span><span class="p">.</span><span class="na">class</span><span class="p">).</span><span class="na">apply</span><span class="p">();</span><span class="w"> </span><span class="c1">// number of changed documents</span>
 </span></code></pre></div>
-<p><code>allow(...)</code> names the classes that may be created from a blob in this run, with their superclasses and the types of their fields. Enums and the usual JDK types (strings, numbers, dates, collections) need no entry.
+<p><code>allow(...)</code> names the classes that may be created from a blob in this run, with their superclasses and the types of their fields. Enums and the usual JDK types (strings, numbers, dates, collections) need no entry, and neither does an <code>ObjectId</code> (item 35).
  Every blob is converted before the first write: if one fails, the exception names the document and nothing is written. The documents of the collection are held in memory. A second run finds nothing to do.
   3. Remove <code>Serializable</code> if nothing else needs it.</p>
 </li>
@@ -4976,6 +5048,38 @@ collation, array filters and sort are those of the call. <code>preRemove</code> 
 <p><strong>Do:</strong> build a new query for every write, and remove <code>limit()</code> from queries of buffered writes, or write them directly.</p>
 <p>The sort of a single <code>inc</code> is sent now. MongoDB knows <code>sort</code> in an update since 8.0; an older server refuses the statement, as it does for the direct writer, and the
 entry ends in <code>onOperationError</code> and <code>getUnresolvedWrites()</code>.</p>
+<h2 id="33-members-with-priority-0-are-used-598">33. Members with priority 0 are used (#598)<a class="headerlink" href="#33-members-with-priority-0-are-used-598" title="Permanent link">&para;</a></h2>
+<p>A mongod lists a data-bearing member with priority 0 in <code>hello.passives</code>, not in <code>hello.hosts</code>. Up to 6.x the drivers read <code>hosts</code> only and dropped such a member,
+also out of the seed list. In 7 it is an ordinary secondary: reads with <code>secondary</code>, <code>secondaryPreferred</code> and <code>nearest</code> can reach it, as with the official drivers,
+and <code>WAIT_FOR_ALL_SLAVES</code> counts it. It is never the primary. A set of one primary and one such member counts as two members.</p>
+<p><strong>Do:</strong> if a member should serve no reads (a backup or reporting node), hide it (<code>hidden: true</code>); the server does not list hidden or delayed members.</p>
+<h2 id="34-a-bson-timestamp-is-read-as-mongotimestamp-576">34. A BSON timestamp is read as <code>MongoTimestamp</code> (#576)<a class="headerlink" href="#34-a-bson-timestamp-is-read-as-mongotimestamp-576" title="Permanent link">&para;</a></h2>
+<p>Up to 6.x the drivers returned the 64 bit value of a BSON timestamp (type 0x11) as a <code>Long</code>, which could not be told from an int64, and PoppyDB stored that <code>Long</code>.
+In 7 a timestamp is read as <code>de.caluga.morphium.driver.bson.MongoTimestamp</code>: in raw documents (commands, aggregations, change stream documents), in <code>Object</code> fields
+and in untyped maps and lists. <code>(Long) doc.get("x")</code> throws a <code>ClassCastException</code> there.</p>
+<p><strong>Do:</strong> use <code>((MongoTimestamp) v).getValue()</code> for the 64 bit value, or <code>getTime() &amp; 0xFFFFFFFFL</code> for the seconds (<code>getTime()</code> is a signed int).</p>
+<ul>
+<li>Typed <code>long</code>/<code>Long</code> fields, <code>long[]</code>, <code>List&lt;Long&gt;</code> and <code>Map&lt;String, Long&gt;</code> still hold the raw 64 bit value, and so do the getters of <code>ChangeStreamEvent</code>
+  (<code>getClusterTime()</code>), <code>HelloResult</code> (<code>getOperationTime()</code>) and <code>ReplicaSetStatus</code>. Storing such a field writes an int64, as before.</li>
+<li><code>Date</code> and <code>java.sql.Timestamp</code> targets get the seconds of the timestamp (up to 6.x they got a meaningless date); <code>Instant</code> and <code>LocalDateTime</code> can read it now.</li>
+<li>A custom <code>MorphiumTypeMapper</code> of your own gets the <code>MongoTimestamp</code> where it got a <code>Long</code>.</li>
+</ul>
+<p><strong>PoppyDB:</strong> a timestamp that arrives over the wire is stored as a timestamp. It sorts after the dates, matches no number and matches <code>$type: "timestamp"</code>, as on
+mongod. Values that an older version stored or dumped as <code>Long</code> stay <code>Long</code>. In a rolling upgrade a secondary that still runs the old version stores a <code>Long</code>; it can
+need a full resync after it has been upgraded.</p>
+<h2 id="35-orgbsontypesobjectid-fields-581">35. <code>org.bson.types.ObjectId</code> fields (#581)<a class="headerlink" href="#35-orgbsontypesobjectid-fields-581" title="Permanent link">&para;</a></h2>
+<p>Fields, <code>@Id</code>, list and set elements, map values and array elements of the type <code>ObjectId</code> are stored as a BSON ObjectId. A <code>MorphiumTypeMapper</code> of your own for
+<code>ObjectId</code> keeps winning, there is nothing to change.</p>
+<p>6.x stored such a value as a Java serialization blob (<code>{_b64data: ...}</code>). 7 reads that blob, also while Java serialization is switched off, and writes the value as
+an ObjectId at the next store of the document. Until then a query by the <code>ObjectId</code> does not match it.</p>
+<p><strong>Do:</strong>
+- Convert the blobs with <code>SerializedBlobs.in(morphium, Owner.class).apply()</code> (item 14), if you query these fields. It handles fields, list elements, map values
+  and embedded documents and needs no <code>allow(...)</code> for an <code>ObjectId</code>. <code>SerializedBlobs</code> refuses a collection with a blob as <code>_id</code> and writes nothing.
+- A blob as <code>_id</code> is not replaced by <code>store()</code>: the <code>_id</code> is part of the filter, so a second document with the native <code>_id</code> is written. Copy such documents and
+  delete the old ones (raw commands), and update what refers to the old <code>_id</code>.</p>
+<p>A hex String is not converted: a document that holds a String where the entity declares an <code>ObjectId</code> cannot be read, and <code>f("field").eq(hex)</code> does not match an
+ObjectId on a server. Pass <code>new ObjectId(hex)</code>. One exception: in an update, a hex String given for an <code>ObjectId</code> or <code>MorphiumId</code> <code>_id</code> in <code>$set</code> or <code>$setOnInsert</code>
+is turned into the id.</p>
 <h2 id="what-does-not-change">What does not change<a class="headerlink" href="#what-does-not-change" title="Permanent link">&para;</a></h2>
 <ul>
 <li>The storage format, apart from what the update paths write for <code>java.time</code> and <code>BigDecimal</code> (items 5, 9): enums by <strong>name</strong> (ordinal only as opt-in: <code>@Enumerated(ORDINAL)</code> or <code>enum-type</code>), <code>_id</code>, <code>class_name</code>, the names of the stored fields.</li>
@@ -5013,6 +5117,7 @@ entry ends in <code>onOperationError</code> and <code>getUnresolvedWrites()</cod
 <li>Check entity collection names with <code>$</code> (nested <code>useFQN</code>), messaging topics with <code>$</code>, names over 255 bytes and user/role commands with an invalid <code>$db</code> (item 29); on PoppyDB check the startup WARNs for invalid namespaces restored from dumps.</li>
 <li>Search for <code>overrideDB(</code>: reads, deletes and updates of such a query go to that database now (item 30).</li>
 <li>Search for queries with <code>limit()</code> that write to <code>@WriteBuffer</code> classes, and for queries changed after a buffered write (item 32).</li>
+<li>Search for casts to <code>Long</code> or <code>Number</code> on values of raw documents, <code>Object</code> fields and maps that hold a BSON timestamp (item 34).</li>
 </ol>
 
 

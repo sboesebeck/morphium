@@ -3520,6 +3520,10 @@ start) makes the dump the source of truth: index definitions, TTL and capped boo
 the replaced contents are discarded with the data they described, and whatever the dump
 carries is recreated in their place. Before 6.3.7 the pre-restore index state silently
 survived such a restore and kept answering queries for documents that no longer existed.</p>
+<p>A BSON timestamp is stored, dumped and replicated as a timestamp (since 7.0): it sorts after
+the dates and matches no number, as on mongod. Values that an older version stored or dumped as
+a <code>Long</code> stay <code>Long</code>. During a rolling upgrade a secondary that still runs the old version
+stores a timestamp it replicates as a <code>Long</code>; after its upgrade it can need a full resync.</p>
 <p>A restored dump (or data replicated from a node of an older version) can hold a database or
 collection whose name mongod would refuse, for example <code>a b</code>, <code>.a</code> or <code>a$b</code>. Such data stays
 stored and readable through the existing-namespace rule: reads, lists, indexes, <code>drop</code>,
