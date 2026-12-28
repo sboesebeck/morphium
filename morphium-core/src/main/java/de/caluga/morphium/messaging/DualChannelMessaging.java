@@ -136,6 +136,9 @@ public class DualChannelMessaging extends Thread implements ShutdownListener, Mo
     private volatile long lastMainThreadDeathLogMs = 0;
     private static List<DualChannelMessaging> allMessagings = new java.util.concurrent.CopyOnWriteArrayList<>();
 
+    // #589: documents that do not map to a Msg are skipped, not fatal
+    private final UnreadableMessages unreadable = new UnreadableMessages();
+
     // answers for messages
     private final Map<MorphiumId, Queue<Msg>> waitingForAnswers = new ConcurrentHashMap<>();
 
@@ -1116,7 +1119,7 @@ public class DualChannelMessaging extends Thread implements ShutdownListener, Mo
                 return running;
             }
 
-            Msg msg = morphium.getMapper().deserialize(Msg.class, doc);
+            Msg msg = unreadable.map(morphium, getDMCollectionName(), doc);
 
             if (msg == null || msg.getMsgId() == null) {
                 return running;
@@ -1259,7 +1262,7 @@ public class DualChannelMessaging extends Thread implements ShutdownListener, Mo
             var q = morphium.createQueryFor(Msg.class)
                     .setReadPreferenceLevel(ReadPreferenceLevel.PRIMARY).f("_id").eq(prEl.getId());
             q.setCollectionName(getDMCollectionName());
-            Msg msg = q.get();
+            Msg msg = unreadable.readOne(morphium, getDMCollectionName(), q);
 
             if (msg == null) {
                 return;
@@ -1538,32 +1541,38 @@ public class DualChannelMessaging extends Thread implements ShutdownListener, Mo
                 idsToIgnore.addAll(dmIdsInProgress);
             }
 
-            Query<Msg> q = morphium.createQueryFor(Msg.class, getDMCollectionName());
-            q.f(processedByFieldName + ".0").notExists();
+            List<Msg> result = unreadable.readAll(morphium, getDMCollectionName(), windowSize, excluded -> {
+                Query<Msg> q = morphium.createQueryFor(Msg.class, getDMCollectionName());
+                q.f(processedByFieldName + ".0").notExists();
 
-            if (!idsToIgnore.isEmpty()) {
-                q.f("_id").nin(idsToIgnore);
-            }
+                List<Object> ignore = new ArrayList<>(excluded);
+                ignore.addAll(idsToIgnore);
 
-            // Same relevance filter as the main lane's poll (see getMessagesForProcessing()):
-            // a DM for a topic without a registered listener is skipped in processDmElement()
-            // WITHOUT a processed_by mark and would otherwise permanently occupy a slot of the
-            // sorted limit(windowSize) window, starving deliverable DMs. It stays pending in the
-            // DM collection instead; addListenerForTopic() bumps requestDmPoll, so a listener
-            // registered later still receives it.
-            Set<String> watchedTopics = new HashSet<>(listenerByName.keySet());
-            watchedTopics.add(statusInfoListenerName);
-            q.or(q.q().f(Msg.Fields.topic).in(watchedTopics),
-                 // V5-legacy senders store the topic only in "name"
-                 q.q().f("name").in(watchedTopics),
-                 // Answers target waiters/callbacks, not topic listeners - but only the ones this
-                 // instance actually awaits. An answer nobody awaits is dropped without a
-                 // processed_by mark and would otherwise be re-fetched every tick until TTL (#348).
-                 q.q().f(Msg.Fields.inAnswerTo).in(awaitedAnswerIds()));
+                if (!ignore.isEmpty()) {
+                    q.f("_id").nin(ignore);
+                }
 
-            q.setLimit(windowSize);
-            q.sort(Msg.Fields.priority, Msg.Fields.timestamp);
-            List<Msg> result = q.asList();
+                // Same relevance filter as the main lane's poll (see getMessagesForProcessing()):
+                // a DM for a topic without a registered listener is skipped in processDmElement()
+                // WITHOUT a processed_by mark and would otherwise permanently occupy a slot of the
+                // sorted limit(windowSize) window, starving deliverable DMs. It stays pending in the
+                // DM collection instead; addListenerForTopic() bumps requestDmPoll, so a listener
+                // registered later still receives it.
+                Set<String> watchedTopics = new HashSet<>(listenerByName.keySet());
+                watchedTopics.add(statusInfoListenerName);
+                q.or(q.q().f(Msg.Fields.topic).in(watchedTopics),
+                     // V5-legacy senders store the topic only in "name"
+                     q.q().f("name").in(watchedTopics),
+                     // Answers target waiters/callbacks, not topic listeners - but only the ones this
+                     // instance actually awaits. An answer nobody awaits is dropped without a
+                     // processed_by mark and would otherwise be re-fetched every tick until TTL (#348).
+                     q.q().f(Msg.Fields.inAnswerTo).in(awaitedAnswerIds()));
+
+                q.setLimit(windowSize);
+                q.sort(Msg.Fields.priority, Msg.Fields.timestamp);
+
+                return q;
+            });
 
             if (result.isEmpty()) {
                 return false;
@@ -1891,7 +1900,7 @@ public class DualChannelMessaging extends Thread implements ShutdownListener, Mo
                         var q = morphium.createQueryFor(Msg.class)
                                 .setReadPreferenceLevel(ReadPreferenceLevel.PRIMARY).f("_id").eq(finalPrEl.getId());
                         q.setCollectionName(getCollectionName());
-                        msg = q.get();
+                        msg = unreadable.readOne(morphium, getCollectionName(), q);
 
                         if (msg == null) {
                             traceDecision(finalPrEl.getId(), null, "processing: reread returned null - message gone from collection");
@@ -2204,6 +2213,12 @@ public class DualChannelMessaging extends Thread implements ShutdownListener, Mo
                 // every poll with a ClassCastException once a result arrived.
                 Query<Msg> answersOnly = q.q().f(Msg.Fields.sender).ne(id).f(processedByFieldName).ne(id)
                                           .f(Msg.Fields.inAnswerTo).in(awaitedAnswerIds());
+                List<Object> unreadableAnswers = unreadable.excludedIds(getCollectionName());
+
+                if (!unreadableAnswers.isEmpty()) {
+                    answersOnly.f("_id").nin(unreadableAnswers);
+                }
+
                 // same (priority, timestamp) order as the main branch: with more awaited answers
                 // than window slots, the oldest/most urgent ones go first instead of an
                 // arbitrary selection
@@ -2220,12 +2235,12 @@ public class DualChannelMessaging extends Thread implements ShutdownListener, Mo
                 // to make it work with SingleMongoConnection!
                 fnd.releaseConnection();
                 fnd = null;
-                return toQueueElements(answerResult);
+                return toQueueElements(getCollectionName(), answerResult);
             }
 
             // Skip messages already being processed locally
             // No need to query lock collection - lockMessage() handles already-locked cases atomically
-            var idsToIgnore = new ArrayList<MorphiumId>();
+            var idsToIgnore = new ArrayList<Object>(unreadable.excludedIds(getCollectionName()));
 
             synchronized (processing) {
                 for (var p : processing) {
@@ -2299,12 +2314,12 @@ public class DualChannelMessaging extends Thread implements ShutdownListener, Mo
             // to make it work with SingleMongoConnection!
             fnd.releaseConnection();
             fnd = null;
-            List<ProcessingQueueElement> queueElements = toQueueElements(result);
+            List<ProcessingQueueElement> queueElements = toQueueElements(getCollectionName(), result);
 
             // Optimization: Avoid expensive countAll() on every poll
             // If we got exactly windowSize results, there might be more messages
             // If we got fewer, no need to poll again immediately
-            if (queueElements.size() >= ws) {
+            if (result.size() >= ws) {
                 // Got full batch - likely more messages pending
                 requestPoll.incrementAndGet();
             }
@@ -2337,14 +2352,19 @@ public class DualChannelMessaging extends Thread implements ShutdownListener, Mo
      * there): a hard (Integer) cast dies on int64 fields and kills every poll, which is the
      * backlog-recovery path after a failover.
      */
-    private List<ProcessingQueueElement> toQueueElements(List<Map<String, Object>> result) {
+    private List<ProcessingQueueElement> toQueueElements(String collection, List<Map<String, Object>> result) {
         List<ProcessingQueueElement> queueElements = new ArrayList<>();
 
         for (Map<String, Object> el : result) {
-            el.putIfAbsent("priority", 100);
-            el.putIfAbsent("timestamp", System.currentTimeMillis());
-            queueElements.add(new ProcessingQueueElement(((Number) el.get("priority")).intValue(),
-                    ((Number) el.get("timestamp")).longValue(), (MorphiumId) el.get("_id")));
+            // what the full read refuses is reported there; here it must only not fail the poll for all the others
+            if (!(el.get("_id") instanceof MorphiumId msgId)) {
+                unreadable.report(collection, el.get("_id"), new IllegalArgumentException("The _id of a message is an ObjectId"));
+                continue;
+            }
+
+            int priority = el.get("priority") instanceof Number n ? n.intValue() : 100;
+            long timestamp = el.get("timestamp") instanceof Number n ? n.longValue() : System.currentTimeMillis();
+            queueElements.add(new ProcessingQueueElement(priority, timestamp, msgId));
         }
 
         return queueElements;

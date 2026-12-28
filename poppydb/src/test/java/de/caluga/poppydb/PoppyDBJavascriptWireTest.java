@@ -54,9 +54,16 @@ public class PoppyDBJavascriptWireTest {
         return -1;
     }
 
+    /**
+     * The first script of a JVM loads the JavaScript engine, which took 800 to 1000 ms on a loaded host and is not part of maxTimeMS. With the driver's default
+     * of one second the client gave up before the answer came.
+     */
+    private static final int MAX_WAIT_MS = 20_000;
+
     private void connect(int port) throws Exception {
         PooledDriver carrier = new PooledDriver();
         carrier.setConnectionTimeout(3000);
+        carrier.setMaxWaitTime(MAX_WAIT_MS);
         connection = new SingleMongoConnection();
         connection.connect(carrier, "127.0.0.1", port);
     }
@@ -201,6 +208,7 @@ public class PoppyDBJavascriptWireTest {
     private SingleMongoConnection secondConnection(int port) throws Exception {
         PooledDriver carrier = new PooledDriver();
         carrier.setConnectionTimeout(3000);
+        carrier.setMaxWaitTime(MAX_WAIT_MS);
         SingleMongoConnection c = new SingleMongoConnection();
         c.connect(carrier, "127.0.0.1", port);
         return c;
@@ -284,6 +292,8 @@ public class PoppyDBJavascriptWireTest {
         server.start();
         connect(port);
         seed();
+        // load the engine first: the elapsed times below are those of the abort
+        new FindCommand(connection).setDb("jswiredb").setColl("jswire").setFilter(Doc.of("$where", "this.a == 1")).execute();
         Map<String, Object> w = Doc.of("$where", "while(true){}");
         List<java.util.function.Function<SingleMongoConnection, Object>> cmds = List.of(
                 c -> {
