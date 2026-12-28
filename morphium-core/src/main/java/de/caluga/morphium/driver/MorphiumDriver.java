@@ -441,6 +441,6 @@ public interface MorphiumDriver extends Closeable {
         THREADS_WAITING_FOR_CONNECTION,
     }
     enum CompressionType {
-        NONE, ZLIB, SNAPPY,
+        NONE, ZLIB, SNAPPY, ZSTD,
     }
 }

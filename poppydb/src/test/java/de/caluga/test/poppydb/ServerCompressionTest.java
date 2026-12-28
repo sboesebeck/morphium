@@ -334,7 +334,8 @@ public class ServerCompressionTest {
             drv.setMaxConnections(5);
             drv.setHeartbeatFrequency(500);
             drv.setMaxWaitTime(5000);
-            // No compression on client to get clean hello
+            // the server lists what both sides support, so the client has to offer it
+            drv.setCompression(CompressionType.SNAPPY.getCode());
 
             drv.connect();
 

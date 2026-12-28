@@ -9,6 +9,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+#### zstd wire compression (GitHub #503)
+`CompressionType.ZSTD` and `--compressor zstd` work (the latter failed on every reply before). The library `com.github.luben:zstd-jni` is an optional dependency of
+morphium and a dependency of PoppyDB.
+
+
 #### One retry mechanism: failures are classified by phase, a lost write reply is an unknown state (#293)
 The driver had two hand-grown retry mechanisms: `NetworkCallHelper` (sleeping a fixed second, retrying every `MorphiumDriverNetworkException`, used by every read and admin call) and the loop in `WriteMongoCommand` (which re-sent a write whose reply was lost, so an `inc` could count twice). One `ErrorClassifier` maps every failure to a category by the phase the connection saw it in (`FailurePhase`, tagged by `SingleMongoConnection`: CONNECT, SENDING, AWAITING_REPLY, POST_REPLY): a rejection before the command ran (step-down codes, 112, 215, heap-watermark 146, 251 outside a transaction) is `REJECTED_TRANSIENT`; a failure while connecting or sending is `NETWORK_SEND_FAILED`; a failure while awaiting the reply is `REPLY_LOST`; 251/112 inside a transaction and the `TransientTransactionError` label are `TRANSIENT_TXN`; everything else is `FATAL`. The network codes 6, 7, 89, 9001 and 262 are classified by phase, never by code alone; at `POST_REPLY` (the server answered with such a code) they are `FATAL`. `RetryExecutor` with `RetryPolicy` (exponential backoff with jitter) replaces `NetworkCallHelper` at all read and admin call sites; the write loop keeps its reply-semantics retries (146, 215, 112, step-down) and takes its budget and the `retryWrites` gate from `RetryPolicy.forWrites`, so `retryWrites=false` really means one attempt. `retryReads`/`retryWrites` now work and default to `true`. A write whose reply is lost raises `MorphiumWriteStateUnknownException` instead of being blindly re-sent (decision 5; phase 2 makes the retry safe with `(lsid, txnNumber)`); a send failure or a connection failure still retries, and a 251 outside a transaction retries on a fresh connection for reads too (inside a transaction it goes to the transaction layer). The single-connection wrapper no longer retries a reply read on the same dead connection, which had turned a lost reply into "Connection closed". Tests: `ErrorClassifierTest`, `RetryExecutorTest`, `WriteCommandStepDownRetryTest`, `ReadCommandStepDownRetryTest`, `InsertRetryDuplicateKeyTest`, `PooledDriverDroppedConnectionTest`, `SingleMongoConnectDriverLostReplyTest`.
 
@@ -124,6 +129,11 @@ An empty builder (it would replace the document), `setOnInsert` without `upsert(
 
 ### Security
 
+#### A small message could make the driver allocate gigabytes (GitHub #503)
+The driver allocated the body of a message by the size in its header, and unpacked compressed messages without a limit. The body is now allocated as it arrives (refused
+above 512 MB), and a compressed message has to unpack to exactly the size it declares, at most 48 MB, on the driver as on PoppyDB.
+
+
 #### Encrypted fields are encrypted on every write path (#593)
 `updateUsingFields()` (direct, buffered, async) encrypts the field as `store()` does (one method of the mapper, `encryptField`), and maps embedded documents so that their encrypted fields are encrypted. Updates that would write a plaintext value are refused with an `IllegalArgumentException` before anything is sent: dotted and positional paths into embedded documents, lists and maps, raw Maps that set an encrypted field, `inc`/`dec`/`min`/`max`/`mul`/`currentDate`, `$rename` of an unencrypted field to an encrypted one, upserts with an encrypted field in the filter, the same in bulk requests, and `storeMap`/`saveMaps` for a class. Reading: without a `keyName` the key `"."` is used when there is none of the class name; a missing key is reported with key name and field; fields of the types `MorphiumId`, enum, `Date`, `java.time`, `BigDecimal`, `byte[]`, `Short`, `char` and `Map` can be read, list elements have their declared type, and a String starting with `[` or `{` stays a String. A `Date` keeps its milliseconds. Data written by 6.3 stays readable. See item 37 of the migration guide and "Find values that were written in plain text" in the security guide. Tests: `EncryptedWritePathsTest`, `EncryptedFieldTypesTest`.
 
@@ -170,6 +180,12 @@ See item 14 of the [migration guide](docs/howtos/migration-v6-to-v7.md).
 `MorphiumConfig.createFromJson()` logged every key with its value at INFO, the password included; the line is at DEBUG now and masks the secrets. A JSON syntax error no longer quotes the text it stopped at and carries no cause (the parser's message can contain a password). The messages about `atlasUrl` (unknown scheme, parse error, missing host, bad port, bad percent escape, failed SRV lookup) show the URI redacted: the userinfo is replaced with `***`; without an `@`, an authority that is not a clean list of hosts with numeric ports is replaced as a whole (`mongodb://user:password` shows as `mongodb://***`); a URI where the end of the userinfo is ambiguous (not percent encoded, or an `@` after the first `/`, `?` or `#`) is shown as `***` altogether. **Not redacted:** secrets in the query options of a URI. Tests: `MorphiumConfigSecretsTest`, `AtlasUrlRedactionTest`.
 
 ### Changed
+
+#### Wire compression is negotiated (GitHub #503, MOR-215)
+The driver offers only the configured compressor and compresses only if the server accepts it; before, it offered `snappy` and `zlib` whatever was configured and sent
+compressed messages a server with that compressor disabled could not read. PoppyDB answers with what it shares with the client and compresses a reply only to a
+compressed request. See the migration guide, item 50.
+
 
 #### The configured login mechanism is honoured (#505)
 `authMechanism` was only looked at for `MONGODB-X509`: every other value ran SCRAM with a mechanism chosen from the answer of the server, so `SCRAM-SHA-1`, `PLAIN`
@@ -436,6 +452,10 @@ The switch that restored the silent behaviour of rejected writes was introduced 
 The mapper wrote every `BigDecimal` as a `double`, so precision was gone at write time: `12.34` came back as `12.339999999999999857891452847979962825775146484375` (of 200 random two-decimal values, 191 changed). A precision loss nobody asked for is a defect, not the contract of 7.0 (MOR-140). With `ObjectMappingSettings.useBsonDecimal128(true)` the mapper now writes the exact BSON decimal128 that the raw encoder already supported; the default is `false` in 7.x so existing installations keep the write form they store today, and it flips to `true` in the next major (the switch then becomes the escape hatch). The read path accepts both whatever the flag says: a `BigDecimal` and a decoded `Decimal128` come back unchanged (NaN/Infinity has no `BigDecimal` counterpart and fails the field read with a named reason), and the doubles already on disk keep reading. Values decimal128 cannot hold (huge exponent, more than 34 digits) fall back to the double with a warning instead of failing the write. `BigDecimalRoundtripTest` pins the behaviour: the exact roundtrip, scale-insensitive equality (2.0 and 2.00 are the same number), a mixed collection of old double rows and new decimal128 rows, the out-of-range fallback and the NaN/Infinity read failure.
 
 ### Fixed
+
+#### A compressed fire-and-forget write lost its `moreToCome` flag
+With compression the driver cleared all flags of the message, so the server answered a `w: 0` write and the answer stayed unread on the connection.
+
 
 #### Test: `AggregationCountTest` reads its count from the primary (MOR-182)
 The test inserted 1000 documents with `WAIT_FOR_ALL_SLAVES` and counted them with `NEAREST`. A majority read from a secondary directly after an acknowledged write may not

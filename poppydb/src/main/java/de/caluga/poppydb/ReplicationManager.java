@@ -38,6 +38,7 @@ public class ReplicationManager {
 
     private static final Logger log = LoggerFactory.getLogger(ReplicationManager.class);
 
+    private volatile MorphiumConfig.CompressionType compression = MorphiumConfig.CompressionType.NONE;
     private final InMemoryDriver localDriver;
     private final String primaryHost;
     private final int primaryPort;
@@ -1531,6 +1532,15 @@ public class ReplicationManager {
                 eventsApplied.get(), lastAppliedSequence.get());
     }
 
+    /** The compressor of this node (an OP_COMPRESSED compressor id), used for the connections to the primary as well. */
+    void setCompressor(int compressorId) {
+        for (MorphiumConfig.CompressionType type : MorphiumConfig.CompressionType.values()) {
+            if (type.getCode() == compressorId) {
+                compression = type;
+            }
+        }
+    }
+
     private void connectToPrimary() throws Exception {
         log.info("Connecting to primary at {}:{}", primaryHost, primaryPort);
 
@@ -1543,6 +1553,8 @@ public class ReplicationManager {
             config.connectionSettings().setMinConnections(2);
             config.connectionSettings().setConnectionTimeout(10000);  // 10s connection timeout
             config.driverSettings().setReadTimeout(60000);  // 60s read timeout for long-running watch
+            // the primary compresses replies only for a client that compresses itself (#503)
+            config.driverSettings().setCompressionType(compression);
             config.connectionSettings().setMaxWaitTime(5000);  // 5s max wait for connection from pool
             config.driverSettings().setRetryReads(true);  // Retry on transient failures
             config.driverSettings().setRetryWrites(true);

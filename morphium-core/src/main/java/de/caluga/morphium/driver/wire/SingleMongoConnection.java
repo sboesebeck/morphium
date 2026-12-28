@@ -1,5 +1,6 @@
 package de.caluga.morphium.driver.wire;
 
+import de.caluga.morphium.driver.wireprotocol.Compressors;
 import de.caluga.morphium.Utils;
 import de.caluga.morphium.driver.AuthMechanisms;
 import de.caluga.morphium.driver.*;
@@ -128,6 +129,12 @@ public class SingleMongoConnection implements MongoConnection {
      */
     private volatile boolean authenticated = false;
 
+    /** the compressor this socket may use: the configured one if the server's hello lists it, else none (#503) */
+    private volatile int compressor = OpCompressed.COMPRESSOR_NOOP;
+
+    /** "host:port compressor" already reported as not accepted, so that a pool does not report it for every connection */
+    private static final java.util.Set<String> REPORTED_NOT_ACCEPTED = java.util.concurrent.ConcurrentHashMap.newKeySet();
+
     /**
      * Subject DN extracted from the client certificate after TLS handshake.
      * Populated automatically when {@link DriverBase#isUseSSL()} is {@code true}
@@ -155,6 +162,7 @@ public class SingleMongoConnection implements MongoConnection {
         driver = drv;
         // fresh socket, fresh auth state - the handshake below authenticates it (if configured)
         authenticated = false;
+        compressor = OpCompressed.COMPRESSOR_NOOP;
 
         try {
             //            log.info("Connecting to " + host + ":" + port);
@@ -342,6 +350,8 @@ public class SingleMongoConnection implements MongoConnection {
             throw new MorphiumDriverNoReplyException("Hello reply from " + connectedTo + " carried no document");
         }
 
+        negotiateCompression(hello);
+
         if (authenticated) {
             // Auth state is bound to the socket, not the hello - a heartbeat hello on an
             // already-authenticated pooled connection must not re-run the SASL handshake.
@@ -388,6 +398,18 @@ public class SingleMongoConnection implements MongoConnection {
         }
 
         return hello;
+    }
+
+    private void negotiateCompression(HelloResult hello) {
+        int wanted = driver.getCompression();
+        String name = Compressors.name(wanted);
+        boolean accepted = name != null && hello.getCompression() != null && hello.getCompression().contains(name);
+        compressor = accepted ? wanted : OpCompressed.COMPRESSOR_NOOP;
+
+        if (name != null && !accepted && REPORTED_NOT_ACCEPTED.add(connectedTo + ":" + connectedToPort + " " + name)) {
+            log.warn("{}:{} does not accept the configured compressor {} (it offers {}), messages are sent uncompressed", connectedTo, connectedToPort, name,
+                     hello.getCompression());
+        }
     }
 
     @Override
@@ -747,23 +769,27 @@ public class SingleMongoConnection implements MongoConnection {
 
             stats.get(MSG_SENT).incrementAndGet();
 
-            if (driver.getCompression() != OpCompressed.COMPRESSOR_NOOP) {
+            byte[] data = null;
+
+            if (compressor != OpCompressed.COMPRESSOR_NOOP && q.getFirstDoc() != null && !q.getFirstDoc().isEmpty()
+                    && Compressors.mayBeCompressed(q.getFirstDoc().keySet().iterator().next())) {
+                // #504: the OP_MSG checksum must not survive the OP_COMPRESSED wrap (the compressedMessage excludes the header a
+                // header-covering crc32c covers, and the receiver would have nothing to verify against). The other flags stay.
+                q.setFlags(q.getFlags() & ~OpMsg.CHECKSUM_PRESENT);
+                data = q.getPayload();
+            }
+
+            // a message above what the receiver unpacks goes as it is
+            if (data != null && data.length <= Compressors.MAX_UNCOMPRESSED_SIZE) {
                 var opc = new OpCompressed();
                 opc.setOriginalOpCode(OpMsg.OP_CODE);
-                opc.setCompressorId(driver.getCompression());
-                // #504: the OP_MSG checksum must not survive the OP_COMPRESSED wrap (the
-                // compressedMessage excludes the header a header-covering crc32c covers, and
-                // the receiver would have nothing to verify against). Clearing the flags
-                // drops it together with the other bits - they were 0 here anyway.
-                q.setFlags(0);
-                byte[] data = q.getPayload();
+                opc.setCompressorId(compressor);
                 opc.setCompressedMessage(data);
                 opc.setSize(data.length + 4);
                 // per spec the OP_COMPRESSED header carries the requestID of the original
                 // message - a fresh id would make the server reply to an id nobody waits for
                 opc.setMessageId(q.getMessageId());
                 opc.setUncompressedSize(data.length);
-                // log.info(Utils.getHex(opc.bytes()));
                 out.write(opc.bytes());
             } else {
                 out.write(q.bytes());

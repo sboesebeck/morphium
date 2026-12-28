@@ -246,7 +246,7 @@ case/separator-insensitive) — flags without one are CLI-only (there is nothing
 | `--server-side-javascript <true\|false>` | `server-side-javascript` | Enable server-side JavaScript (`$where`, `$function`, `mapReduce`). Off by default since 7.0; needed only when clients use these. See [Server-side JavaScript](#server-side-javascript). | `false` |
 | `--javascript-timeout-ms <n>` | `javascript-timeout-ms` | Per-command JavaScript time limit in milliseconds (0 = no limit). See [Server-side JavaScript](#server-side-javascript). | `60000` |
 | `--javascript-max-emit-bytes <n>` | `javascript-max-emit-bytes` | Total byte budget for all `emit()` data collected by one `mapReduce` run (0 = unlimited). Exceeding it fails with code 139. See [Server-side JavaScript](#server-side-javascript). | `268435456` (256 MB) |
-| `-c`, `--compressor <type>` | `compressor` | Compressor to use for the wire protocol. Can be `none`, `snappy`, `zstd`, or `zlib`. | `none` |
+| `-c`, `--compressor <type>` | `compressor` | The compressor PoppyDB agrees to: `none`, `snappy`, `zstd`, or `zlib`. See [Wire compression](#wire-compression). | `none` |
 | `--rs-name <name>` | `rs-name` | Name of the replica set. | |
 | `--rs-seed <hosts>` | `rs-seed` | Comma-separated list of hosts to seed the replica set. The first host in the list will have the highest priority. | |
 | `--rs-priorities <list>` | `rs-priorities` | Comma-separated list of election priorities (0-100) matching seed order. | all `50` |
@@ -1385,6 +1385,25 @@ PoppyDB server = new PoppyDB(
 
 // Default constructor (port 17017, localhost, 100/10 threads)
 PoppyDB server = new PoppyDB();
+```
+
+### Wire compression
+
+`--compressor` names the one compressor PoppyDB agrees to:
+
+- The `hello` answer lists it if the client offered it; with `none` it lists nothing.
+- A reply is compressed only if the request came compressed with that compressor (never the replies to `hello`, the authentication commands, `createUser`,
+  `updateUser`), and only up to 48 MB; larger replies go as they are.
+- PoppyDB **reads** every compressor it knows (snappy, zlib, zstd) whatever the setting, because Morphium 6.x clients compress without asking. A compressed message
+  has to unpack to exactly the size it declares, at most 48 MB.
+- The members of a replica set compress their replication traffic with their own setting.
+
+```bash
+java -jar poppydb-cli.jar --compressor zstd
+```
+
+```python
+client = MongoClient('mongodb://localhost:17017/?compressors=zstd')
 ```
 
 ## Connecting Clients

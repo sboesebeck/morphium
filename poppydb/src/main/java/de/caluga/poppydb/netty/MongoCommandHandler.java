@@ -404,6 +404,11 @@ public class MongoCommandHandler extends ChannelInboundHandlerAdapter {
             }
 
             log.debug("Unwrapped OpCompressed (compressor={}) -> {}", compressed.getCompressorId(), inner.getClass().getSimpleName());
+
+            if (inner instanceof OpMsg request) {
+                compressReply(ctx, compressed.getCompressorId(), request);
+            }
+
             // outside of the try: a failing command is answered like an uncompressed one
             processMessage(ctx, inner);
             return;
@@ -432,6 +437,23 @@ public class MongoCommandHandler extends ChannelInboundHandlerAdapter {
             log.warn("Unsupported message type: {}", msg.getClass().getSimpleName());
             sendError(ctx, msg.getMessageId(), "Unsupported operation");
         }
+    }
+
+    /**
+     * The reply to a request that came compressed is compressed the same way, if that is the compressor this server offers: the client
+     * can read what it wrote. Not the replies to the handshake and to commands with credentials (#503).
+     */
+    private void compressReply(ChannelHandlerContext ctx, int requestCompressor, OpMsg request) {
+        Map<String, Object> doc = request.getFirstDoc();
+
+        if (requestCompressor != compressorId || (request.getFlags() & OpMsg.MORE_TO_COME) != 0 || doc == null || doc.isEmpty()
+                || !Compressors.mayBeCompressed(doc.keySet().iterator().next())) {
+            return;
+        }
+
+        var attribute = ctx.channel().attr(MongoWireProtocolEncoder.COMPRESSED_REPLIES);
+        attribute.setIfAbsent(new java.util.concurrent.ConcurrentHashMap<>());
+        attribute.get().put(request.getMessageId(), requestCompressor);
     }
 
     /** A message inside OP_COMPRESSED that was not parsed: the same answers as for an uncompressed one. */
@@ -477,7 +499,7 @@ public class MongoCommandHandler extends ChannelInboundHandlerAdapter {
             reply.setResponseTo(requestId);
             reply.setNumReturned(1);
 
-            Map<String, Object> response = helloAnswer();
+            Map<String, Object> response = helloAnswer(doc.get("compression"));
             reply.setDocuments(Arrays.asList(response));
 
             ctx.writeAndFlush(reply);
@@ -1242,7 +1264,7 @@ public class MongoCommandHandler extends ChannelInboundHandlerAdapter {
             case "isMaster":
             case "hello":
                 log.debug("OpMsg->hello/ismaster");
-                answer = helloAnswer();
+                answer = helloAnswer(doc.get("compression"));
                 break;
 
             case "getFreeMonitoringStatus":
@@ -3322,6 +3344,11 @@ public class MongoCommandHandler extends ChannelInboundHandlerAdapter {
      */
     // package-private: exercised by HelloCapabilitiesTest
     Map<String, Object> helloAnswer() {
+        return helloAnswer(null);
+    }
+
+    /** @param offered the compression list of the hello, the answer lists what of it this server offers (#503) */
+    private Map<String, Object> helloAnswer(Object offered) {
         Map<String, Object> answer = getHelloResult().toMsg();
         answer.put("poppyDB", true);
         answer.put("morphiumServer", true);
@@ -3341,6 +3368,12 @@ public class MongoCommandHandler extends ChannelInboundHandlerAdapter {
         );
         capabilities.put("textSearch", "simplified");
         answer.put("poppyCapabilities", capabilities);
+        String compressor = Compressors.name(compressorId);
+
+        if (compressor != null && offered instanceof java.util.Collection<?> list && list.contains(compressor)) {
+            answer.put("compression", new ArrayList<>(List.of(compressor)));
+        }
+
         return answer;
     }
 
@@ -3409,17 +3442,6 @@ public class MongoCommandHandler extends ChannelInboundHandlerAdapter {
         }
         res.setLogicalSessionTimeoutMinutes(30);
         res.setMsg("PoppyDB V" + InMemoryDriver.REPORTED_SERVER_VERSION + " (Netty)");
-
-        // Advertise supported compression algorithms
-        List<String> compressionAlgorithms = new ArrayList<>();
-        if (compressorId == OpCompressed.COMPRESSOR_SNAPPY) {
-            compressionAlgorithms.add("snappy");
-        } else if (compressorId == OpCompressed.COMPRESSOR_ZLIB) {
-            compressionAlgorithms.add("zlib");
-        }
-        if (!compressionAlgorithms.isEmpty()) {
-            res.setCompression(compressionAlgorithms);
-        }
 
         return res;
     }

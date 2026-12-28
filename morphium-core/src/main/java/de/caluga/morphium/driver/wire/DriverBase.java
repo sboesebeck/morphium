@@ -1,5 +1,6 @@
 package de.caluga.morphium.driver.wire;
 
+import de.caluga.morphium.driver.wireprotocol.Compressors;
 import de.caluga.morphium.MorphiumConfig.CompressionType;
 import de.caluga.morphium.driver.AuthMechanisms;
 import de.caluga.morphium.driver.*;
@@ -112,7 +113,7 @@ public abstract class DriverBase implements MorphiumDriver {
     @Override
     public MorphiumDriver setCompression(int type) {
         log.debug("Setting compression to {}", type);
-        this.compressionType = type;
+        setCompressionType(type);
         return this;
     }
 
@@ -913,6 +914,8 @@ public abstract class DriverBase implements MorphiumDriver {
     }
 
     public void setCompressionType(int compressionType) {
+        // a missing library shows here, not at the first message
+        Compressors.requireAvailable(compressionType);
         this.compressionType = compressionType;
     }
 

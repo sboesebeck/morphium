@@ -1,13 +1,7 @@
 package de.caluga.morphium.driver.wireprotocol;
 
-import java.io.ByteArrayInputStream;
 import java.io.ByteArrayOutputStream;
 import java.io.IOException;
-import java.util.zip.DeflaterInputStream;
-import java.util.zip.DeflaterOutputStream;
-import java.util.zip.InflaterInputStream;
-
-import org.xerial.snappy.Snappy;
 
 public class OpCompressed extends WireProtocolMessage {
     public final static int COMPRESSOR_NOOP = 0;
@@ -18,7 +12,7 @@ public class OpCompressed extends WireProtocolMessage {
     private int uncompressedSize;
     private int compressorId;
     private byte[] compressedMessage;
-    private int maxUncompressedSize = Integer.MAX_VALUE - 8;
+    private int maxUncompressedSize = Compressors.MAX_UNCOMPRESSED_SIZE;
 
     @Override
     public void parsePayload(byte[] bytes, int offset) throws IOException {
@@ -37,34 +31,11 @@ public class OpCompressed extends WireProtocolMessage {
             throw tooLarge(uncompressedSize);
         }
 
-        if (compressorId == COMPRESSOR_SNAPPY) {
-            int snappySize = Snappy.uncompressedLength(compressedMessage);
-
-            if (snappySize < 0 || snappySize > maxUncompressedSize) {
-                throw tooLarge(snappySize);
-            }
-
-            compressedMessage = Snappy.uncompress(compressedMessage);
-        } else if (compressorId == COMPRESSOR_ZLIB) {
-            try (InflaterInputStream in = new InflaterInputStream(new ByteArrayInputStream(compressedMessage))) {
-                // readNBytes grows with the data that really arrives
-                byte[] inflated = in.readNBytes(maxUncompressedSize);
-
-                if (in.read() != -1) {
-                    throw tooLarge(maxUncompressedSize + 1L);
-                }
-
-                compressedMessage = inflated;
-            }
-        } else if (compressorId == COMPRESSOR_ZSTD) {
-            throw new IllegalArgumentException("ZSTD compression not supported!");
-        } else {
-            throw new IllegalArgumentException("unsupported compression id: " + compressorId);
-        }
+        compressedMessage = Compressors.decompress(compressorId, compressedMessage, uncompressedSize);
     }
 
     /**
-     * Upper bound for the uncompressed message, for a server that reads messages of peers it does not trust yet. Has to be set before
+     * Upper bound for the uncompressed message, {@link Compressors#MAX_UNCOMPRESSED_SIZE} unless set. Has to be set before
      * {@link #parsePayload(byte[], int)}.
      */
     public void setMaxUncompressedSize(int maxUncompressedSize) {
@@ -82,20 +53,7 @@ public class OpCompressed extends WireProtocolMessage {
         writeInt(uncompressedSize, out);
         out.write((byte)compressorId);
 
-        if (compressorId == COMPRESSOR_SNAPPY) {
-            out.write(Snappy.compress(compressedMessage));
-        } else if (compressorId == COMPRESSOR_NOOP) {
-            out.write(compressedMessage);
-        } else if (compressorId == COMPRESSOR_ZLIB) {
-            DeflaterOutputStream zlibOut = new DeflaterOutputStream(out);
-            zlibOut.write(compressedMessage);
-            zlibOut.flush();
-            zlibOut.close();
-        } else if (compressorId == COMPRESSOR_ZSTD) {
-            throw new IllegalArgumentException("ZSTD compression not supported!");
-        } else {
-            throw new IllegalArgumentException("unsupported compression id: " + compressorId);
-        }
+        out.write(Compressors.compress(compressorId, compressedMessage));
 
         out.flush();
         return out.toByteArray();

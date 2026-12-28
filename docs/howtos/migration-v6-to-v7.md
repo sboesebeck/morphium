@@ -54,6 +54,7 @@ Come from 6.2 or older? Do [6.2 to 6.3](migration-v6_2-to-v6_3.md) first.
 | 45 | The login mechanism is used as configured, an unknown one is refused | you set `authMechanism`, also in an `atlasUrl` | remove it, or make sure the server and the user support it |
 | 46 | The JMS adapter and the `javax.jms` dependency are gone | you use `de.caluga.morphium.messaging.jms`, or `javax.jms` through Morphium | use `MorphiumMessaging`; declare the JMS API yourself |
 | 49 | An enum in a raw map is written with its `name()` | you put enums that override `toString()` into maps or driver commands | change the stored strings, or put the string you want into the map |
+| 50 | Wire compression is negotiated; `zstd` works | you set a compression type on the client, or `--compressor` on PoppyDB | configure the client too if replies should be compressed; add `zstd-jni` for zstd |
 
 ## 1. A rejected write raises
 
@@ -1324,6 +1325,23 @@ were always written with `name()`. 7.0 writes `name()` in both places. A constan
 This changes what is stored only for enums that override `toString()`. Documents written by 6.x keep the `toString()` value: update them if you filter or sort by it, or
 put the string itself into the map (`value.toString()`) to keep writing the old form.
 
+## 50. Wire compression is negotiated (GitHub #503)
+
+| | up to 6.x | 7.0 |
+|---|---|---|
+| compressors in the client's `hello` | always `snappy`, `zlib` | the configured one, nothing with `NONE` |
+| client compresses | whenever configured | only if the server's answer lists the compressor; else plain, with one warning per host |
+| PoppyDB compresses replies | all of them, to every client, when `--compressor` was set | only to requests that came compressed with that compressor |
+| compressors | snappy, zlib | snappy, zlib, zstd (`CompressionType.ZSTD`); `--compressor zstd` failed on every reply before |
+| what a compressed message may unpack to | client: no limit | 48 MB, and exactly the declared size |
+
+`ZSTD` needs `com.github.luben:zstd-jni` in the application; morphium declares it optional, PoppyDB brings it. PoppyDB still reads compressed messages whatever
+`--compressor` says, so 6.x clients keep working.
+
+**Do:** with PoppyDB, set the compression type on the clients too if you set `--compressor` to save bandwidth: a client that does not compress gets plain replies now.
+With MongoDB, a compressor its `net.compression.compressors` does not list is not used any more (6.x sent messages the server could not read). If you switch over an
+`enum CompressionType` value in your code, add `ZSTD`.
+
 ## What does not change
 
 - Stays deprecated, without effect as before: the heartbeat frequency of `clusterSettings()` and `connectionSettings()` and `replicaSetMonitoringTimeout` (#594). The heartbeat is set with `driverSettings().setHeartbeatFrequency`.
@@ -1376,3 +1394,4 @@ put the string itself into the map (`value.toString()`) to keep writing the old 
 33. Search your settings and connection strings for `authMechanism`: a value Morphium does not implement stops the start now (item 45).
 34. Search for `de.caluga.morphium.messaging.jms` and for `javax.jms`: the adapter and the API dependency are gone (item 46).
 37. Search for enums that override `toString()` and are put into maps or driver commands without the mapper (item 49).
+38. If you use `--compressor` on PoppyDB, set the same compression type on the clients that should get compressed replies; with zstd add `com.github.luben:zstd-jni` (item 50).

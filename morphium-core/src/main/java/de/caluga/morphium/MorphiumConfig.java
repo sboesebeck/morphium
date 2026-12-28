@@ -776,7 +776,9 @@ public class MorphiumConfig {
     }
 
     public enum CompressionType {
-        NONE(0), ZLIB(2), SNAPPY(1); //ZSTD(3) - not supported
+        NONE(0), ZLIB(2), SNAPPY(1),
+        /** needs the optional dependency com.github.luben:zstd-jni */
+        ZSTD(3);
         CompressionType(int c) {
             this.code = c;
         }
