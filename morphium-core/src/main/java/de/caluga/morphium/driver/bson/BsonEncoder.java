@@ -350,19 +350,14 @@ public class BsonEncoder {
             ///with w/ scope 0xf, otherwise 0xd
             MongoJSScript s = (MongoJSScript) v;
             if (s.getContext() != null) {
-                //                try {
                 writeByte(0x0f);
-                //                    long sz = n.getBytes("UTF-8").length + 1 + 4 + b.length; //size+stringlength+1 (ending 0)+document length
                 cString(n);
-                int l = s.getJs().length() + 4; //String length
-                byte[] b = BsonEncoder.encodeDocument(s.getContext());
-                l = l + b.length;
-                writeByte(l);
+                // code_w_s (#603): int32 total length including itself, string, scope document
+                int codeLength = s.getJs().getBytes(java.nio.charset.StandardCharsets.UTF_8).length + 1;
+                byte[] scope = BsonEncoder.encodeDocument(s.getContext(), uuidRepresentation);
+                writeInt(4 + 4 + codeLength + scope.length);
                 string(s.getJs());
-                writeBytes(b);
-                //                } catch (IOException e) {
-                //                }
-
+                writeBytes(scope);
             } else {
                 writeByte(0x0d);
                 cString(n);

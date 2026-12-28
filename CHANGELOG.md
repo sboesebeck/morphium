@@ -418,6 +418,9 @@ The mapper wrote every `BigDecimal` as a `double`, so precision was gone at writ
 
 ### Fixed
 
+#### JavaScript code with scope was encoded with a wrong length (#603)
+`BsonEncoder` wrote a `MongoJSScript` with a context (BSON type 0x0f) with a one-byte length that left out the length fields and counted characters instead of UTF-8 bytes. The whole document was unreadable for a server and for `BsonDecoder`. It is written as int32 total length, string, scope document. Tests: `BsonEncoderCodeWithScopeTest`, `JavaScriptWithScopeStoreTest`.
+
 #### Stored numbers are read as their value or refused (#589)
 `BigIntegerTypeMapper` read a number that another client had stored as hexadecimal digits: 31 came back as 49, without a hint, and 31.0 raised a `NumberFormatException`. A number is now read as its value (a fraction, NaN and an infinity are refused); a String and the `{type, value}` document are still hexadecimal. `SingleValueMapper` wrapped or truncated a number that did not fit the component and could not read a record with a `short`, `byte`, `float` or `char` component; it converts them and refuses what does not fit. A `double` or `float` component rounds a decimal number as usual and refuses an integer it cannot hold exactly. `CharacterMapper` read 1.5 as the character 1, `InstantMapper` and `LocalDateTimeMapper` dropped the fraction of their stored members, `ByteMapper` raised a `ClassCastException` for the Integer that the decoder delivers. Plain numeric fields are unchanged. Migration guide, item 36. Tests: `MapperNumberBoundsTest`.
 
