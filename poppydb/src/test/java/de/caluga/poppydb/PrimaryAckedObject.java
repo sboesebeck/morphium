@@ -11,6 +11,9 @@ import de.caluga.morphium.driver.MorphiumId;
  * Test data for writes that must be answered while the secondary is cut off. Only the primary
  * acknowledges them ({@code w:1}). {@code UncachedObject} asks for {@code WAIT_FOR_ALL_SLAVES}: such
  * a write rightly waits for the paused secondary and can not succeed in a partition test.
+ *
+ * <p>Also for writes directly after the start of a cluster: until the first secondary has reported, the
+ * primary gives up such a write after 100 ms, and under load a secondary takes longer to connect.
  */
 @Entity
 @NoCache

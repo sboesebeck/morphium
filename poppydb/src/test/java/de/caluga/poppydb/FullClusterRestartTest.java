@@ -24,7 +24,6 @@ import de.caluga.morphium.Morphium;
 import de.caluga.morphium.MorphiumConfig;
 import de.caluga.morphium.driver.Doc;
 import de.caluga.morphium.driver.commands.CreateIndexesCommand;
-import de.caluga.test.mongo.suite.data.UncachedObject;
 
 /**
  * E2E regression test for the ACC outage after the #340 rollout: a FULL cluster restart (all
@@ -159,9 +158,9 @@ public class FullClusterRestartTest {
         cfg.connectionSettings().setDatabase(DB);
         cfg.connectionSettings().setMaxConnections(10);
         try (Morphium m = new Morphium(cfg)) {
-            List<UncachedObject> batch = new ArrayList<>();
+            List<PrimaryAckedObject> batch = new ArrayList<>();
             for (int i = 0; i < DOCS; i++) {
-                batch.add(new UncachedObject("pre-" + i, i));
+                batch.add(new PrimaryAckedObject("pre-" + i, i));
             }
             m.storeList(batch, COLL);
 

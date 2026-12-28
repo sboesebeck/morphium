@@ -23,7 +23,6 @@ import de.caluga.morphium.driver.Doc;
 import de.caluga.morphium.driver.commands.CreateIndexesCommand;
 import de.caluga.poppydb.election.ElectionConfig;
 import de.caluga.poppydb.election.ElectionManager;
-import de.caluga.test.mongo.suite.data.UncachedObject;
 
 /**
  * E2E regression test for #386: an index created on the primary shortly before a leader change
@@ -179,9 +178,9 @@ public class IndexSurvivesLeaderChangeTest {
         cfg.connectionSettings().setDatabase(DB);
         cfg.connectionSettings().setMaxConnections(10);
         try (Morphium m = new Morphium(cfg)) {
-            List<UncachedObject> batch = new ArrayList<>();
+            List<PrimaryAckedObject> batch = new ArrayList<>();
             for (int i = 0; i < DOCS; i++) {
-                batch.add(new UncachedObject("pre-" + i, i));
+                batch.add(new PrimaryAckedObject("pre-" + i, i));
             }
             m.storeList(batch, COLL);
 
@@ -195,7 +194,7 @@ public class IndexSurvivesLeaderChangeTest {
                 cmd.releaseConnection();
             }
 
-            m.store(new UncachedObject("marker", DOCS), COLL);
+            m.store(new PrimaryAckedObject("marker", DOCS), COLL);
         }
 
         // The marker was written after the index. Once it is on every follower, the stream has
