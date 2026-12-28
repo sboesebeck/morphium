@@ -1313,6 +1313,9 @@ readable. The differences:
 - A message about broken JSON names the position and does not quote the text.
 - Objects and arrays may be nested 1000 deep, a dump or a text that is deeper is refused.
 - A dump with a whole number beyond a long (a large `BigInteger`) could not be restored; it is restored now.
+- `Utils.toJsonString` and `Utils.writeJson` write `null` for a null element of a list or array, where they left the place empty (#611).
+- A dump holds NaN and Infinity as `{"class_name": "java.lang.Double", "value": "NaN"}`, not as a string. A 6.x process that is rolled back onto
+  such a dump reads this as a document, and an entity with a `double` field there cannot be read.
 
 **Do:** replace `catch (ParseException e)` with `catch (JsonParseException e)`; if your own code uses `org.json.simple`, add
 `com.googlecode.json-simple:json-simple:1.1.1` to your application.

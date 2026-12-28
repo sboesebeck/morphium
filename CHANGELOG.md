@@ -433,6 +433,9 @@ The mapper wrote every `BigDecimal` as a `double`, so precision was gone at writ
 
 ### Fixed
 
+#### `@Encrypted` lists lost their null elements, and NaN and Infinity could not be read back (#611)
+`Utils.writeJson` left out a null element of a list or array (`[1, , 3]`), so `[a, null, c]` in an `@Encrypted` field was read as `[a, c]`. It writes `null` now. Values stored before are read as before, without the null elements; store them again from the source. A non-finite number in an `@Encrypted` list, map, array, embedded object or primitive field made the read fail; it is read as the number now, also from values that 6.x stored (the text is unchanged). The dump of the InMemoryDriver and PoppyDB wrote NaN and Infinity as strings and restored strings; it writes a `java.lang.Double` marker now, which older versions cannot read as a number. Markers in index definitions (a `Date` in a partial filter) are restored too. Closes #611.
+
 #### PoppyDB: no write concern is given up after 100 ms directly after a start or failover (#609)
 A new primary had no report of any secondary yet and ended a waiting write, or a commit, after 100 ms although its secondaries were
 about to report. With elections the wait now runs until it is acknowledged, its `wtimeout` (default 10 s) or a step down. A replica set

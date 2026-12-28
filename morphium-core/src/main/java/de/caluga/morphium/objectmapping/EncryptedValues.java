@@ -33,6 +33,10 @@ import de.caluga.morphium.json.JsonParser;
  */
 public final class EncryptedValues {
     private static final String DATE = "$date";
+    /** what the JSON writer writes bare for a double or float that is not finite */
+    private static final String[] NON_FINITE = {"NaN", "Infinity", "-Infinity"};
+    /** marks such a value between the repair of the text and {@link #revive}: it starts with a NUL, and only repaired texts are searched for it */
+    private static final char MARK = 0;
     private static final Pattern OLD_DATE = Pattern.compile(
                     "(?:Mon|Tue|Wed|Thu|Fri|Sat|Sun) (?:Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec) \\d{2} \\d{2}:\\d{2}:\\d{2} [^ ,}\\]]+ \\d{4,}");
 
@@ -154,18 +158,23 @@ public final class EncryptedValues {
         }
 
         Object parsed;
+        boolean marked = false;
 
         try {
             parsed = JsonParser.parse(text);
         } catch (Exception e) {
+            // A field that can hold a String keeps a text that is no JSON. A bare NaN is only taken for a number there if the text starts like the writer
+            // starts a document or a list ("{ " and " [ ").
+            marked = !type.isAssignableFrom(String.class) || text.startsWith("{ ") || text.startsWith(" [ ");
+
             try {
-                parsed = JsonParser.parse(quoteOldDates(text));
+                parsed = JsonParser.parse(repair(text, marked));
             } catch (Exception stillNotJson) {
                 return text;
             }
         }
 
-        return retype(helper, revive(parsed), field.getGenericType());
+        return retype(helper, revive(parsed, marked), field.getGenericType());
     }
 
     /** a char is stored as {@code {"value": code}}; anything else that is not one character is left as it is */
@@ -181,8 +190,8 @@ public final class EncryptedValues {
         return text.length() == 1 ? (Object) text.charAt(0) : text;
     }
 
-    /** replaces every unquoted Date.toString() by the form this class writes */
-    private static String quoteOldDates(String text) {
+    /** replaces every unquoted Date.toString() by the form this class writes, and, if asked for, every unquoted NaN and Infinity by a marked String */
+    private static String repair(String text, boolean nonFinite) {
         StringBuilder out = new StringBuilder();
         Matcher m = OLD_DATE.matcher(text);
         boolean quoted = false;
@@ -201,6 +210,11 @@ public final class EncryptedValues {
                 quoted = c != '"';
             } else if (c == '"') {
                 quoted = true;
+            } else if (nonFinite && nonFiniteAt(text, i) != null) {
+                String token = nonFiniteAt(text, i);
+                out.append("\"\\u0000").append(token).append('"');
+                i += token.length();
+                continue;
             } else if (m.region(i, text.length()).lookingAt()) {
                 Date date = oldDate(m.group());
 
@@ -218,6 +232,16 @@ public final class EncryptedValues {
         return out.toString();
     }
 
+    private static String nonFiniteAt(String text, int at) {
+        for (String token : NON_FINITE) {
+            if (text.startsWith(token, at)) {
+                return token;
+            }
+        }
+
+        return null;
+    }
+
     private static Date oldDate(String text) {
         try {
             return new SimpleDateFormat("EEE MMM dd HH:mm:ss zzz yyyy", Locale.US).parse(text);
@@ -227,15 +251,19 @@ public final class EncryptedValues {
     }
 
     @SuppressWarnings("unchecked")
-    private static Object revive(Object value) {
+    private static Object revive(Object value, boolean marked) {
+        if (marked && value instanceof String s && !s.isEmpty() && s.charAt(0) == MARK) {
+            return Double.valueOf(s.substring(1));
+        }
+
         if (value instanceof Map<?, ?> map) {
             if (map.size() == 1 && map.get(DATE) instanceof Number millis) {
                 return new Date(millis.longValue());
             }
 
-            ((Map<Object, Object>) map).replaceAll((k, v) -> revive(v));
+            ((Map<Object, Object>) map).replaceAll((k, v) -> revive(v, marked));
         } else if (value instanceof List<?> list) {
-            ((List<Object>) list).replaceAll(EncryptedValues::revive);
+            ((List<Object>) list).replaceAll(v -> revive(v, marked));
         }
 
         return value;

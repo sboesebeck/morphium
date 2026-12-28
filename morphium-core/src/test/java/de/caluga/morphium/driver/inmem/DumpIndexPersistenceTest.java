@@ -87,6 +87,29 @@ public class DumpIndexPersistenceTest {
         }
     }
 
+    /** GH-611: values that JSON does not know are restored in index definitions too, not only in documents. */
+    @Test
+    public void valuesInAPartialFilterSurviveDumpRestore(@TempDir Path tmp) throws Exception {
+        Date since = new Date(1700000000000L);
+        InMemoryDriver src = quiescentDriver();
+        InMemoryDriver dst = quiescentDriver();
+        try {
+            new InsertMongoCommand(src).setDb(DB).setColl(COLL).setDocuments(List.of(Doc.of("counter", 1))).execute();
+            src.createIndex(DB, COLL, Doc.of("counter", 1), Doc.of("name", "partial",
+                    "partialFilterExpression", Doc.of("counter", Doc.of("$lt", Double.POSITIVE_INFINITY), "at", Doc.of("$gt", since))));
+            File f = new File(tmp.toFile(), DB + ".morphium.gz");
+            src.dumpToFile(DB, f);
+            dst.restoreFromFile(f);
+
+            String restored = String.valueOf(dst.getIndexes(DB, COLL));
+            org.junit.jupiter.api.Assertions.assertTrue(restored.contains("$lt=Infinity") && restored.contains("$gt=" + since)
+                    && !restored.contains("class_name"), restored);
+        } finally {
+            src.close();
+            dst.close();
+        }
+    }
+
     /**
      * The core #340 repro: index definitions must survive a dump/restore across a process
      * boundary (modelled by a second, completely fresh driver).
