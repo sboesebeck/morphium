@@ -2290,16 +2290,18 @@ public class MorphiumWriterImpl implements MorphiumWriter, ShutdownListener {
     }
 
     /**
-     * The filter narrowed to one document. The {@code _id} goes next to the other conditions where it can, which also the InMemoryDriver answers from its index;
-     * a filter with an {@code _id} of its own keeps it.
+     * The filter narrowed to one document. The {@code _id} goes to the top level, where the InMemoryDriver answers it from its index; a filter with an {@code _id}
+     * of its own is kept as a whole next to it.
      */
     private static Map<String, Object> narrowedToId(Map<String, Object> filter, Object id) {
+        Map<String, Object> narrowed = Doc.of("_id", id);
+
         if (filter.containsKey("_id")) {
-            return withCondition(filter, id);
+            narrowed.put("$and", List.of(filter));
+        } else {
+            narrowed.putAll(filter);
         }
 
-        Map<String, Object> narrowed = Doc.of("_id", id);
-        narrowed.putAll(filter);
         return narrowed;
     }
 

@@ -299,6 +299,20 @@ public class DirectWriterLimitTest extends MultiDriverTestBase {
         }
     }
 
+    /** the statements keep a condition of the filter on {@code _id} */
+    @ParameterizedTest
+    @MethodSource("getMorphiumInstancesNoSingle")
+    public void filterWithItsOwnIdCondition(Morphium morphium) throws Exception {
+        try (morphium) {
+            String coll = insert(morphium, 5);
+            query(morphium, coll).f("_id").in(List.of("2", "3", "4")).limit(2).inc("counter", 1, false, true);
+            assertEquals(2, matching(morphium, coll, i -> i.counter == 1 && !i.id.equals("1") && !i.id.equals("5")));
+            query(morphium, coll).f("_id").gt("2").limit(2).remove();
+            assertEquals(3, all(morphium, coll).size());
+            assertEquals(2, matching(morphium, coll, i -> i.id.compareTo("2") <= 0));
+        }
+    }
+
     @ParameterizedTest
     @MethodSource("getMorphiumInstancesNoSingle")
     public void positionalOperatorKeepsWorking(Morphium morphium) throws Exception {

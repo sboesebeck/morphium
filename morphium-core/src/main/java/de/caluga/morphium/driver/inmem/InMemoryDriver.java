@@ -10094,10 +10094,14 @@ public class InMemoryDriver implements MorphiumDriver, MongoConnection {
         // Morphium mapper, so they already share the same casing. A previous camelCase->snake_case
         // rewrite of the first path segment broke any field whose stored name is not snake_case
         // (e.g. upper-case field names), turning the query key into a non-existent path.
-        List<Map<String, Object>> byId = candidatesById(db, collection, query, collation);
 
-        if (byId != null) {
-            return byId;
+        // an _id equality next to $and/$or is a condition of its own that every match meets: its index lookup is enough
+        if (query.containsKey("_id") && (query.containsKey("$and") || query.containsKey("$or"))) {
+            List<Map<String, Object>> byId = getDataFromIndex(db, collection, Doc.of("_id", query.get("_id")), collation, true);
+
+            if (byId != null) {
+                return byId;
+            }
         }
 
         if (query.containsKey("$and")) {
@@ -10250,37 +10254,6 @@ public class InMemoryDriver implements MorphiumDriver, MongoConnection {
      * (see {@link IndexPlanner}'s class Javadoc), so an empty prefilter can only mean the true
      * result is also empty - scanning the rest of the collection could never find more.
      */
-    /**
-     * The candidates for an {@code _id} equality that stands next to {@code $and}/{@code $or}, or is a member of the {@code $and}: every match has to meet it, so its
-     * index lookup is enough. Null if there is no such condition or the index cannot answer it.
-     */
-    private List<Map<String, Object>> candidatesById(String db, String collection, Map<String, Object> query, Map<String, Object> collation)
-    throws MorphiumDriverException {
-        List<Object> conditions = new ArrayList<>();
-
-        if (query.containsKey("_id") && (query.containsKey("$and") || query.containsKey("$or"))) {
-            conditions.add(query.get("_id"));
-        }
-
-        if (query.get("$and") instanceof List<?> members) {
-            for (Object member : members) {
-                if (member instanceof Map<?, ?> map && map.containsKey("_id")) {
-                    conditions.add(map.get("_id"));
-                }
-            }
-        }
-
-        for (Object condition : conditions) {
-            List<Map<String, Object>> candidates = getDataFromIndex(db, collection, Doc.of("_id", condition), collation, true);
-
-            if (candidates != null) {
-                return candidates;
-            }
-        }
-
-        return null;
-    }
-
     private List<Map<String, Object>> getDataFromIndex(String db, String collection, Map<String, Object> query,
             Map<String, Object> collation, boolean allowIdOnlyLookup) throws MorphiumDriverException {
         CollectionIndexStore store = getIndexStore(db, collection);
