@@ -21,7 +21,6 @@ import de.caluga.morphium.Morphium;
 import de.caluga.morphium.MorphiumConfig;
 import de.caluga.morphium.driver.Doc;
 import de.caluga.poppydb.election.ElectionConfig;
-import de.caluga.test.mongo.suite.data.UncachedObject;
 
 /**
  * E2E regression test for the empty-node-restart cluster-wide data-loss bug
@@ -172,9 +171,9 @@ public class EmptyNodeRestartWipeTest {
     }
 
     private void writeDocs(Morphium writer, int count, String prefix) {
-        List<UncachedObject> batch = new ArrayList<>(count);
+        List<PrimaryAckedObject> batch = new ArrayList<>(count);
         for (int i = 0; i < count; i++) {
-            batch.add(new UncachedObject(prefix + "-" + i, i));
+            batch.add(new PrimaryAckedObject(prefix + "-" + i, i));
         }
         writer.storeList(batch, COLL);
     }
