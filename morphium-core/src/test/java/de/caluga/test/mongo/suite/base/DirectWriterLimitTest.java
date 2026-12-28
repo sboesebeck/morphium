@@ -473,33 +473,54 @@ public class DirectWriterLimitTest extends MultiDriverTestBase {
 
     @ParameterizedTest
     @MethodSource("getMorphiumInstancesNoSingle")
-    public void nearAndTextQueriesWithALimit(Morphium morphium) throws Exception {
-        assumeFalse(morphium.getDriver().getName().contains("InMem"), "geo and text behaviour is checked against mongod");
+    public void nearQueryWithALimit(Morphium morphium) throws Exception {
+        assumeFalse(morphium.getDriver().getName().contains("InMem") || morphium.getDriver().isPoppyDB(),
+                "the InMemoryDriver and PoppyDB find no GeoJSON points with $near and do not sort by distance (#401)");
 
         try (morphium) {
-            String coll = collection();
-            morphium.ensureIndicesFor(Place.class, coll);
-
-            for (int i = 1; i <= 4; i++) {
-                Place p = new Place();
-                p.id = String.valueOf(i);
-                p.note = "coffee " + i;
-                p.status = "open";
-                p.loc = Doc.of("type", "Point", "coordinates", List.of(10.0, 50.0 + i / 1000.0));
-                morphium.insert(p, coll, null);
-            }
-
+            String coll = insertPlaces(morphium);
             Query<Place> near = morphium.createQueryFor(Place.class).setCollectionName(coll);
             near.rawQuery(Doc.of("loc", Doc.of("$near", Doc.of("$geometry", Doc.of("type", "Point", "coordinates", List.of(10.0, 50.0))))));
             near.limit(2).set("status", "near", false, true);
+
+            assertEquals(List.of("1", "2"), places(morphium, coll).stream().filter(p -> "near".equals(p.status)).map(p -> p.id).toList());
+        }
+    }
+
+    @ParameterizedTest
+    @MethodSource("getMorphiumInstancesNoSingle")
+    public void textQueryWithALimit(Morphium morphium) throws Exception {
+        assumeFalse(morphium.getDriver().getName().contains("InMem"), "text behaviour is checked against a server");
+
+        try (morphium) {
+            String coll = insertPlaces(morphium);
             Query<Place> text = morphium.createQueryFor(Place.class).setCollectionName(coll);
             text.rawQuery(Doc.of("$text", Doc.of("$search", "coffee")));
             text.limit(3).set("note", "tea", false, true);
 
-            List<Place> docs = morphium.createQueryFor(Place.class).setCollectionName(coll).sort("_id").asList();
-            assertEquals(List.of("1", "2"), docs.stream().filter(p -> "near".equals(p.status)).map(p -> p.id).toList());
-            assertEquals(3, docs.stream().filter(p -> "tea".equals(p.note)).count());
+            assertEquals(3, places(morphium, coll).stream().filter(p -> "tea".equals(p.note)).count());
         }
+    }
+
+    /** four places, the one with the id 1 is the nearest to 10/50 */
+    private String insertPlaces(Morphium morphium) throws Exception {
+        String coll = collection();
+        morphium.ensureIndicesFor(Place.class, coll);
+
+        for (int i = 1; i <= 4; i++) {
+            Place p = new Place();
+            p.id = String.valueOf(i);
+            p.note = "coffee " + i;
+            p.status = "open";
+            p.loc = Doc.of("type", "Point", "coordinates", List.of(10.0, 50.0 + i / 1000.0));
+            morphium.insert(p, coll, null);
+        }
+
+        return coll;
+    }
+
+    private List<Place> places(Morphium morphium, String coll) {
+        return morphium.createQueryFor(Place.class).setCollectionName(coll).sort("_id").asList();
     }
 
     @ParameterizedTest
