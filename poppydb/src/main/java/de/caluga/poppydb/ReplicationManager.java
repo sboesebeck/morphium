@@ -1130,7 +1130,10 @@ public class ReplicationManager {
             eventsApplied.addAndGet(documents.size());
             lastEventTime.set(System.currentTimeMillis());
         } catch (Exception e) {
-            log.error("Error applying a commit of {} events as a whole, applying them one by one: {}", documents.size(), e.getMessage(), e);
+            // not the message at ERROR: a duplicate key error quotes the values of the document
+            log.error("Error applying a commit of {} events as a whole, applying them one by one: {} (code {})", documents.size(),
+                      e.getClass().getName(), e instanceof MorphiumDriverException m ? m.getMongoCode() : null);
+            log.debug("Error applying a commit as a whole", e);
 
             for (Map<String, Object> event : documents) {
                 complete &= applyChangeEvent(withoutResumeToken(event), true);

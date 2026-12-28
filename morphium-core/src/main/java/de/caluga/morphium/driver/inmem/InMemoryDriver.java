@@ -14776,7 +14776,6 @@ public class InMemoryDriver implements MorphiumDriver, MongoConnection {
         // first-delivery window, or the flush would re-deliver it as a duplicate.
         private static final int REPLAY_STAGING_CAPACITY = DELIVERED_TOKEN_CAPACITY / 2;
 
-        @SuppressWarnings("unchecked")
         /** this stream is told which events belong to one commit, see COMMIT_MARKER */
         private volatile boolean commitMarkers;
 
@@ -14788,6 +14787,7 @@ public class InMemoryDriver implements MorphiumDriver, MongoConnection {
             return event;
         }
 
+        @SuppressWarnings("unchecked")
         private ChangeStreamSubscription(String db, String collection, DriverTailableIterationCallback callback,
                                          List<Map<String, Object>> pipeline,
                                          WatchCommand.FullDocumentEnum fullDocumentMode,
