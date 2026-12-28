@@ -389,6 +389,9 @@ of a bulk run (and again at the end of the flush), so a success callback of a bu
 
 ### Deprecated
 
+#### Heartbeat frequency of the cluster and connection settings, `replicaSetMonitoringTimeout` (#594)
+`clusterSettings().setHeartbeatFrequency`, `connectionSettings().setHeartbeatFrequency`, `clusterSettings().setReplicaSetMonitoringTimeout` and their getters are `@Deprecated(since = "7.0", forRemoval = false)`: nothing evaluates the values. Use `driverSettings().setHeartbeatFrequency`. Behaviour and properties are unchanged, so existing configurations keep working.
+
 #### `uuidRepresentation` has no effect and is deprecated (#582, #577)
 `driverSettings().setUuidRepresentation` / `getUuidRepresentation`, `MorphiumConfig.setUuidRepresentation` and the pair on `DriverBase` are `@Deprecated(since = "7.0", forRemoval = false)`. The setting was never passed to the encoder: a `UUID` is written as binary subtype 4, also in embedded documents and lists, and subtype 3 is read as Java legacy. The Javadoc that said the value must be set was wrong. Morphium logs one warning per instance for a configured value other than `STANDARD`; existing configurations start as before. The option of the same name in a connection URI is not evaluated either. Tests: `UuidRepresentationTest`, `UuidStoredFormTest` (MongoDB 8).
 

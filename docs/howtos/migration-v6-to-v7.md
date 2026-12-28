@@ -1269,6 +1269,7 @@ otherwise. Writes of `@WriteBuffer` classes keep their own rule (item 32).
 
 ## What does not change
 
+- Stays deprecated, without effect as before: the heartbeat frequency of `clusterSettings()` and `connectionSettings()` and `replicaSetMonitoringTimeout` (#594). The heartbeat is set with `driverSettings().setHeartbeatFrequency`.
 - The storage format, apart from what the update paths write for `java.time` and `BigDecimal` (items 5, 9): enums by **name** (ordinal only as opt-in: `@Enumerated(ORDINAL)` or `enum-type`), `_id`, `class_name`, the names of the stored fields.
 - `store()`, queries, the cache, messaging and the drivers behave as in 6.3 apart from the points above. A query that matches nothing still answers `null`, an empty list or 0 (item 16).
 
