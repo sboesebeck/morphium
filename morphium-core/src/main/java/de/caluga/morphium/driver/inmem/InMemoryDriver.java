@@ -498,7 +498,13 @@ public class InMemoryDriver implements MorphiumDriver, MongoConnection {
      */
     private final java.util.concurrent.locks.ReadWriteLock commitLock = new CollectionLock();
 
-    /** set on the committing thread while its events are built: they are marked as one commit and counted */
+    /**
+     * The event field that names the commit an event belongs to, {@code {id, index, count}} (#599). Only a replication watch gets it
+     * ({@code poppyReplicationWatch}): a secondary applies the events of a commit as a whole.
+     */
+    public static final String COMMIT_MARKER = "poppyTxn";
+
+    /** set on the committing thread while its events are built: they are published as one block, see {@link #publishCommit} */
     private final ThreadLocal<CommitScope> committing = new ThreadLocal<>();
     private final AtomicLong commitNumber = new AtomicLong();
 
@@ -2521,6 +2527,7 @@ public class InMemoryDriver implements MorphiumDriver, MongoConnection {
                         monitor,
                         cursorIdSequence.incrementAndGet(),
                         settings.getResumeAfter() != null || settings.getStartAfter() != null);
+        subscription.commitMarkers = Boolean.TRUE.equals(settings.getPoppyReplicationWatch());
 
         Long resumeAfterToken = extractResumeToken(settings.getResumeAfter());
         Long startAfterToken = resumeAfterToken == null ? extractResumeToken(settings.getStartAfter()) : null;
@@ -5711,6 +5718,7 @@ public class InMemoryDriver implements MorphiumDriver, MongoConnection {
                         Boolean.TRUE.equals(cmd.getShowExpandedEvents()),
                         monitor, cursorId,
                         cmd.getResumeAfter() != null || cmd.getStartAfter() != null);
+        subscription.commitMarkers = Boolean.TRUE.equals(cmd.getPoppyReplicationWatch());
 
         // Handle resume tokens if present - parsed BEFORE registration so the #319 ordering
         // barrier can be armed while the subscription is not yet visible to live dispatch.
@@ -13319,6 +13327,13 @@ public class InMemoryDriver implements MorphiumDriver, MongoConnection {
             return;
         }
 
+        CommitScope pending = committing.get();
+
+        if (pending != null) {
+            pending.events.add(eventInfo);
+            return;
+        }
+
         sequenceLock.lock();
 
         try {
@@ -13334,12 +13349,6 @@ public class InMemoryDriver implements MorphiumDriver, MongoConnection {
                 }
             }
 
-            CommitScope commit = committing.get();
-
-            if (commit != null) {
-                commit.events.add(eventInfo);
-            }
-
             changeStreamHistory.addLast(eventInfo);
             changeStreamHistorySize.incrementAndGet();
             changeStreamHistoryBytes.addAndGet(eventInfo.estimatedBytes);
@@ -13352,6 +13361,50 @@ public class InMemoryDriver implements MorphiumDriver, MongoConnection {
                 } else {
                     // only queues the event, in the order of the sequence
                     dispatchEvent(eventInfo);
+                }
+            }
+        } finally {
+            sequenceLock.unlock();
+        }
+
+        evictChangeStreamHistory();
+        deliverPending();
+    }
+
+    /**
+     * Publishes the events of one commit, under the collection locks: they get consecutive sequences in one step, so no other event is
+     * between them and {@code getChangeStreamSequence} is never inside the block, and each carries the {@link #COMMIT_MARKER}.
+     */
+    private void publishCommit(CommitScope commit) {
+        int count = commit.events.size();
+
+        if (count == 0) {
+            return;
+        }
+
+        sequenceLock.lock();
+
+        try {
+            long sequence = changeStreamSequence.getAndAdd(count);
+            // decided once for the block: a stream does not start to be served in the middle of it
+            boolean subscribed = commit.events.stream().anyMatch(e -> hasSubscribers(e.db, e.collection));
+
+            for (int i = 0; i < count; i++) {
+                ChangeStreamEventInfo eventInfo = commit.events.get(i);
+                eventInfo.commitMarker = Doc.of("id", commit.transactionId, "index", i, "count", count);
+                eventInfo.assignSequence(++sequence);
+                changeStreamHistory.addLast(eventInfo);
+                changeStreamHistorySize.incrementAndGet();
+                changeStreamHistoryBytes.addAndGet(eventInfo.estimatedBytes);
+
+                if (subscribed) {
+                    if (serverMode) {
+                        deliveryQueue.add(eventInfo);
+                        lastQueuedSequence = eventInfo.token;
+                        publication.get().queued = eventInfo.token;
+                    } else {
+                        dispatchEvent(eventInfo);
+                    }
                 }
             }
         } finally {
@@ -14581,6 +14634,8 @@ public class InMemoryDriver implements MorphiumDriver, MongoConnection {
 
         // set on the marker of an event that could not be built, see eventLost
         private Throwable lost;
+        /** see COMMIT_MARKER, null outside a commit; set under sequenceLock before anybody else can see the event */
+        private Map<String, Object> commitMarker;
 
         private ChangeStreamEventInfo(String db, String collection, Map<String, Object> event, long createdAt) {
             this.db = db;
@@ -14722,6 +14777,17 @@ public class InMemoryDriver implements MorphiumDriver, MongoConnection {
         private static final int REPLAY_STAGING_CAPACITY = DELIVERED_TOKEN_CAPACITY / 2;
 
         @SuppressWarnings("unchecked")
+        /** this stream is told which events belong to one commit, see COMMIT_MARKER */
+        private volatile boolean commitMarkers;
+
+        private Map<String, Object> withCommitMarker(ChangeStreamEventInfo info, Map<String, Object> event) {
+            if (commitMarkers && info.commitMarker != null) {
+                event.put(COMMIT_MARKER, info.commitMarker);
+            }
+
+            return event;
+        }
+
         private ChangeStreamSubscription(String db, String collection, DriverTailableIterationCallback callback,
                                          List<Map<String, Object>> pipeline,
                                          WatchCommand.FullDocumentEnum fullDocumentMode,
@@ -15001,7 +15067,7 @@ public class InMemoryDriver implements MorphiumDriver, MongoConnection {
                     // The event is already an immutable snapshot from buildChangeStreamEvent().
                     // No pipeline processing needed on this fast-path, so a shallow copy suffices
                     // (callback only reads, and wire serialization creates its own copy).
-                    callback.incomingData(new HashMap<>(info.event), System.currentTimeMillis() - info.createdAt);
+                    callback.incomingData(withCommitMarker(info, new HashMap<>(info.event)), System.currentTimeMillis() - info.createdAt);
                     // Signal monitor to wake up watchInternal() thread immediately
                     monitor.signalAll();
                 } catch (Exception e) {
@@ -15046,7 +15112,7 @@ public class InMemoryDriver implements MorphiumDriver, MongoConnection {
             }
 
             try {
-                callback.incomingData(processed, System.currentTimeMillis() - info.createdAt);
+                callback.incomingData(withCommitMarker(info, processed), System.currentTimeMillis() - info.createdAt);
                 // Signal monitor to wake up watchInternal() thread immediately
                 monitor.signalAll();
             } catch (Exception e) {
@@ -16628,6 +16694,7 @@ public class InMemoryDriver implements MorphiumDriver, MongoConnection {
             }
 
             committing.set(scope);
+            boolean published = false;
 
             try {
                 for (InMemTransactionContext.Namespace created : ctx.createdCollections()) {
@@ -16644,14 +16711,161 @@ public class InMemoryDriver implements MorphiumDriver, MongoConnection {
                     notifyWatchers(change.db(), change.collection(), change.op(), delete ? change.before() : change.after(), change.updatedFields(),
                                    change.removedFields(), change.before());
                 }
+
+                publishCommit(scope);
+                published = true;
             } finally {
                 committing.remove();
+
+                if (!published) {
+                    // applied but not announced: no stream may continue past it
+                    InMemTransactionContext.Namespace ns = namespaces.values().iterator().next();
+                    eventLost(ns.db(), ns.collection(), "commit", new IllegalStateException("the events of a commit could not be published"));
+                }
             }
         } finally {
             for (int i = locked.size() - 1; i >= 0; i--) {
                 locked.get(i).unlock();
             }
         }
+    }
+
+    /**
+     * Applies a commit of another node, given as its change events (#599): all documents under the write locks of their collections,
+     * taken in the order of {@link #commitTransaction}, without copying the data set, conflict checks or memory watermark. A reader of a
+     * collection sees all of the commit or nothing of it, and it is announced as one commit again. Only the events of documents
+     * (insert, update, replace, delete) count; index DDL has to be applied before.
+     *
+     * @throws MorphiumDriverException a unique index refuses the result (this node differs from the one that committed); nothing is
+     *                                 applied
+     */
+    @SuppressWarnings("unchecked")
+    public void applyReplicatedCommit(List<Map<String, Object>> events) throws MorphiumDriverException {
+        java.util.SortedMap<String, InMemTransactionContext.Namespace> namespaces = new java.util.TreeMap<>();
+        Map<String, Map<IndexKey, DocumentChange>> changes = new HashMap<>();
+        List<Map.Entry<String, IndexKey>> keys = new ArrayList<>(events.size());
+        List<Map<String, Object>> applied = new ArrayList<>(events.size());
+
+        for (Map<String, Object> event : events) {
+            Object op = event.get("operationType");
+            boolean delete = "delete".equals(op);
+
+            if (!delete && !"insert".equals(op) && !"update".equals(op) && !"replace".equals(op)) {
+                continue;
+            }
+
+            Map<String, Object> ns = (Map<String, Object>) event.get("ns");
+            Map<String, Object> documentKey = (Map<String, Object>) event.get("documentKey");
+            Map<String, Object> document = (Map<String, Object>) event.get("fullDocument");
+
+            if (documentKey == null || (!delete && document == null)) {
+                continue;
+            }
+
+            String db = (String) ns.get("db");
+            String collection = (String) ns.get("coll");
+            String name = db + "." + collection;
+            IndexKey key = IndexKey.of(Collections.singletonList(documentKey.get("_id")));
+            namespaces.put(name, new InMemTransactionContext.Namespace(db, collection));
+            changes.computeIfAbsent(name, k -> new LinkedHashMap<>())
+            .computeIfAbsent(key, k -> new DocumentChange(null)).result = delete ? null : document;
+            keys.add(Map.entry(name, key));
+            applied.add(event);
+        }
+
+        if (applied.isEmpty()) {
+            return;
+        }
+
+        Map<?, ?> session = applied.get(0).get("lsid") instanceof Map<?, ?> m ? m : Map.of();
+        CommitScope scope = new CommitScope(session.get("id") instanceof MorphiumId id ? id : new MorphiumId(),
+                                            commitNumber.incrementAndGet());
+        commitLock.writeLock().lock();
+
+        try {
+            List<java.util.concurrent.locks.Lock> locked = new ArrayList<>();
+
+            try {
+                for (InMemTransactionContext.Namespace ns : namespaces.values()) {
+                    java.util.concurrent.locks.Lock lock = getCollectionLock(ns.db(), ns.collection()).writeLock();
+                    lock.lock();
+                    locked.add(lock);
+                }
+
+                // the documents as they are now, for the events
+                Map<String, Map<IndexKey, Map<String, Object>>> before = new HashMap<>();
+
+                for (var e : changes.entrySet()) {
+                    InMemTransactionContext.Namespace ns = namespaces.get(e.getKey());
+                    CollectionIndexStore store = existingCollection(ns.db(), ns.collection()) == null ? null
+                                                 : getIndexStore(ns.db(), ns.collection());
+
+                    for (var c : e.getValue().entrySet()) {
+                        List<Map<String, Object>> found = store == null ? List.of()
+                                                          : store.equalityLookup(CollectionIndexStore.ID_INDEX_NAME, c.getKey());
+                        c.getValue().live = found.isEmpty() ? null : found.get(0);
+                        before.computeIfAbsent(e.getKey(), k -> new HashMap<>()).put(c.getKey(), c.getValue().live);
+                    }
+                }
+
+                updateIndexes(namespaces, changes);
+
+                for (var e : changes.entrySet()) {
+                    InMemTransactionContext.Namespace ns = namespaces.get(e.getKey());
+                    applyDocuments(ns.db(), ns.collection(), e.getValue());
+                }
+
+                committing.set(scope);
+                boolean published = false;
+
+                try {
+                    for (int i = 0; i < applied.size(); i++) {
+                        announceReplicated(applied.get(i), before.get(keys.get(i).getKey()), keys.get(i).getValue());
+                    }
+
+                    publishCommit(scope);
+                    published = true;
+                } finally {
+                    committing.remove();
+
+                    if (!published) {
+                        InMemTransactionContext.Namespace ns = namespaces.values().iterator().next();
+                        eventLost(ns.db(), ns.collection(), "commit", new IllegalStateException("the events of a commit could not be published"));
+                    }
+                }
+            } finally {
+                for (int i = locked.size() - 1; i >= 0; i--) {
+                    locked.get(i).unlock();
+                }
+            }
+        } finally {
+            commitLock.writeLock().unlock();
+        }
+    }
+
+    /** one event of a replicated commit; {@code current} follows the documents through the commit */
+    @SuppressWarnings("unchecked")
+    private void announceReplicated(Map<String, Object> event, Map<IndexKey, Map<String, Object>> current, IndexKey key) {
+        Map<String, Object> ns = (Map<String, Object>) event.get("ns");
+        String op = (String) event.get("operationType");
+        Map<String, Object> before = current.get(key);
+        Map<String, Object> after = "delete".equals(op) ? null : (Map<String, Object>) event.get("fullDocument");
+        current.put(key, after);
+
+        if (after == null) {
+            if (before != null) {
+                notifyWatchers((String) ns.get("db"), (String) ns.get("coll"), op, before, null, null, before);
+            }
+
+            return;
+        }
+
+        // applied twice (initial sync, resume): what happened here is what the stream says
+        String local = before == null ? "insert" : "insert".equals(op) ? "replace" : op;
+        Map<String, Object> description = "update".equals(local) && event.get("updateDescription") instanceof Map<?, ?> m
+                ? (Map<String, Object>) m : Map.of();
+        notifyWatchers((String) ns.get("db"), (String) ns.get("coll"), local, after,
+                       (Map<String, Object>) description.get("updatedFields"), (List<String>) description.get("removedFields"), before);
     }
 
     /** every written document is still as the transaction found it; changes nothing */

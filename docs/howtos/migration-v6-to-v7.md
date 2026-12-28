@@ -1183,6 +1183,9 @@ commit, and PoppyDB answered at once. With a secondary down or lagging a commit 
 (`UnknownTransactionCommitResult`) although the primary has the writes. On PoppyDB a `writeConcern` on a statement inside a transaction
 is refused with 72, as on MongoDB.
 
+PoppyDB secondaries apply a commit as a whole (#599). Upgrade all nodes of a replica set before you rely on it: an older secondary, or a
+secondary of an older primary, applies the writes one by one.
+
 ## What does not change
 
 - The storage format, apart from what the update paths write for `java.time` and `BigDecimal` (items 5, 9): enums by **name** (ordinal only as opt-in: `@Enumerated(ORDINAL)` or `enum-type`), `_id`, `class_name`, the names of the stored fields.

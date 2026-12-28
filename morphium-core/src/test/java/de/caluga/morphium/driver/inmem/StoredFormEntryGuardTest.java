@@ -44,6 +44,8 @@ public class StoredFormEntryGuardTest {
 
     /** stores and compares what it is given: the caller supplies the encoded form */
     private static final Set<String> CALLER_SUPPLIES_ENCODED_FORM = Set.of(
+        // change events of another node: their documents are stored there already
+        "InMemoryDriver.applyReplicatedCommit(List)",
         "InMemoryDriver.count(String, String, Map, Collation, ReadPreference)",
         "InMemoryDriver.countWithCollation(String, String, Map, Map, ReadPreference)",
         "InMemoryDriver.createIndex(String, String, Map, Map)",

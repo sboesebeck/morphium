@@ -1081,6 +1081,8 @@ public class ReplicationManager {
             if (isInsert) {
                 run.add(event);
                 runCollectionKey = collKey;
+            } else if (CommitAssembler.OPERATION_TYPE.equals(operationType)) {
+                applyCommit(event);
             } else {
                 applyChangeEvent(event);
             }
@@ -1090,6 +1092,62 @@ public class ReplicationManager {
         if (!run.isEmpty()) {
             applyBulkInserts(runCollectionKey, run);
         }
+    }
+
+    /**
+     * Applies the events of one commit of the primary as a whole (#599). The applied position moves past the commit only when all of it
+     * is applied. If the local data refuses the result (this node differs already), the events are applied one by one, as before.
+     */
+    @SuppressWarnings("unchecked")
+    private void applyCommit(Map<String, Object> commit) {
+        try {
+            assertStillCurrentApplier("commit of a transaction");
+        } catch (MorphiumDriverException e) {
+            log.warn("Superseded ReplicationManager stops applying: {}", e.getMessage());
+            throw new IllegalStateException(e);
+        }
+
+        List<Map<String, Object>> documents = new ArrayList<>();
+        boolean complete = true;
+
+        for (Map<String, Object> event : (List<Map<String, Object>>) commit.get("events")) {
+            Map<String, Object> ns = (Map<String, Object>) event.get("ns");
+
+            if (ns == null || !isReplicated((String) ns.get("db"), (String) ns.get("coll"))) {
+                continue;
+            }
+
+            if ("createIndexes".equals(event.get("operationType"))) {
+                // index DDL comes first in a commit; without its token it does not move the applied position
+                complete &= applyChangeEvent(withoutResumeToken(event), false);
+            } else {
+                documents.add(event);
+            }
+        }
+
+        try {
+            localDriver.applyReplicatedCommit(documents);
+            eventsApplied.addAndGet(documents.size());
+            lastEventTime.set(System.currentTimeMillis());
+        } catch (Exception e) {
+            log.error("Error applying a commit of {} events as a whole, applying them one by one: {}", documents.size(), e.getMessage(), e);
+
+            for (Map<String, Object> event : documents) {
+                complete &= applyChangeEvent(withoutResumeToken(event), true);
+            }
+        }
+
+        long sequence = extractSequenceFromEvent(commit);
+
+        if (complete && sequence > 0) {
+            lastAppliedSequence.updateAndGet(current -> Math.max(current, sequence));
+        }
+    }
+
+    private static Map<String, Object> withoutResumeToken(Map<String, Object> event) {
+        Map<String, Object> copy = new HashMap<>(event);
+        copy.remove("_id");
+        return copy;
     }
 
     /**
@@ -2795,6 +2853,9 @@ public class ReplicationManager {
             // the primary whether that cursor still exists - the one liveness signal a reader
             // parked in byte-budget backpressure cannot make stale.
             activeWatchCommand = watchCmd;
+            // #599: the events of a commit are applied together. Local to this session, like the resume point below
+            final boolean resuming = initialSyncComplete.get() && lastAppliedSequence.get() > 0;
+            final CommitAssembler commits = new CommitAssembler(!resuming);
             cmd = watchCmd
                 .setCb(new DriverTailableIterationCallback() {
                     @Override
@@ -2809,7 +2870,13 @@ public class ReplicationManager {
                         // when the queue is at its count capacity or over its byte budget,
                         // rather than dropping events or growing without bound.
                         try {
-                            enqueueReplicationEvent(data, sessionEpoch);
+                            Map<String, Object> event = commits.accept(data);
+
+                            if (event == null) {
+                                return;
+                            }
+
+                            enqueueReplicationEvent(event, sessionEpoch);
                             // Apply it now instead of waiting out the flush tick. Without this the
                             // batch processor only ran on its fixed BATCH_FLUSH_INTERVAL_MS
                             // schedule, so a single write that a write concern waits on paid the
@@ -2821,6 +2888,10 @@ public class ReplicationManager {
                         } catch (InterruptedException e) {
                             Thread.currentThread().interrupt();
                             log.warn("Interrupted while enqueuing replication event; dropping event");
+                        } catch (CommitAssembler.IncompleteCommitException e) {
+                            log.error("Replication of a transaction failed, resyncing: {}", e.getMessage());
+                            triggerResync(lastAppliedSequence.get());
+                            retireWatchSession.set(true);
                         }
                     }
 

@@ -431,6 +431,12 @@ The mapper wrote every `BigDecimal` as a `double`, so precision was gone at writ
 - Commit and abort go to the node that ran the statements.
 - A statement refused with `TransientTransactionError` is not sent again inside the transaction.
 
+#### Secondaries apply a commit as a whole (#599)
+A PoppyDB secondary applied the writes of a transaction one by one: a reader there could see part of it, and a failover could leave part of
+it behind. The events of a commit are now published as one block, a replication watch is told their number, and the secondary applies them
+in one step under the collection locks before it moves its position. `InMemoryDriver.applyReplicatedCommit` is that step. An old
+secondary ignores the marker, an old primary sends none: there the events are applied one by one, as before.
+
 #### Write concern of a commit (#599)
 The commit of a transaction was answered at once, and Morphium removed its write concern. PoppyDB now waits for it up to the last write
 of the transaction, majority if it names none, also for a repeated commit; a step down ends the wait with 189 and

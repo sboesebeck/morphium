@@ -467,7 +467,12 @@ documents meanwhile.
   Not acknowledged: `ok:1` with a `writeConcernError` and the label `UnknownTransactionCommitResult` (64 timeout, 189 step
   down while waiting). Without `wtimeout` the server waits 10 s; keep `idleTimeout` above the `wtimeout`, an idle connection
   is closed also while its answer waits. A `writeConcern` on a statement inside the transaction is refused (72).
-- Not there yet: a secondary applies the writes of a commit one by one, so a reader there can see part of it (#599).
+- A secondary collects the events of a commit and applies them in one step: a reader of a collection there sees all of it or
+  nothing (reads of two collections are two reads, as on the primary), and after a failover a node has all of a commit or none
+  of it. The events are held in memory until they are complete. A commit with more events than the replay buffer holds
+  replicates while the stream stays up; a secondary that has to resume from before it does a full resync.
+- Rolling upgrade: a secondary or primary without this applies the events one by one, as before. Upgrade all nodes before you
+  rely on it.
 
 ### Index replication
 

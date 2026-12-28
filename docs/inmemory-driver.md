@@ -91,7 +91,7 @@ start, which never shows half of another commit.
   needs. Difference to mongod: there a write from outside waits for the transaction, here it succeeds and the
   transaction fails at the commit. No data is lost, but a much written document can starve transactions.
 - Change streams see the changes at the commit, in the order of the writes, with a common `lsid` and
-  `txnNumber`. An abort emits nothing. A message sent in a transaction is delivered after the commit, so
+  `txnNumber` and are published as one block (consecutive resume tokens). An abort emits nothing. A message sent in a transaction is delivered after the commit, so
   waiting for its answer inside the transaction times out, as on mongod.
 - A statement that fails leaves nothing behind in the transaction. An `insert` that reports write errors keeps
   the documents it reports as inserted; mongod would abort the transaction here.
