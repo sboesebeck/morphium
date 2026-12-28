@@ -695,6 +695,30 @@ public abstract class DriverBase implements MorphiumDriver {
         return transactionContext.get() != null;
     }
 
+    /**
+     * A commit without an answer of the server (network failure, lost reply, no connection) may or may not have happened: it carries
+     * the label {@code UnknownTransactionCommitResult}. The driver does not repeat it on its own.
+     */
+    static MorphiumDriverException unknownCommitResult(MorphiumDriverException e) {
+        if (e.getMongoCode() == null) {
+            List<String> labels = new ArrayList<>(e.getErrorLabels() == null ? List.of() : e.getErrorLabels());
+
+            if (!labels.contains("UnknownTransactionCommitResult")) {
+                labels.add("UnknownTransactionCommitResult");
+                e.setErrorLabels(labels);
+            }
+        }
+
+        return e;
+    }
+
+    /** an abort that is answered with 251 has its goal: the server has no such transaction (any more) */
+    static void ignoreAlreadyAborted(MorphiumDriverException e) throws MorphiumDriverException {
+        if (!(e.getMongoCode() instanceof Number code && code.intValue() == 251)) {
+            throw e;
+        }
+    }
+
     protected void clearTransactionContext() {
         transactionContext.remove();
     }

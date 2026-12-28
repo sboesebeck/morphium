@@ -424,6 +424,9 @@ The mapper wrote every `BigDecimal` as a `double`, so precision was gone at writ
 - `commitTransaction` throws `WriteConcernNotSatisfiedException` (label `UnknownTransactionCommitResult`) when the reply carries a
   `writeConcernError`.
 - A commit or abort that throws leaves no transaction on the thread.
+- A commit without an answer of the server (network failure, lost reply) carries the label `UnknownTransactionCommitResult`.
+  The driver does not repeat a commit on its own, on no node: the application decides.
+- `abortTransaction` does not throw for 251: the server has aborted the transaction already.
 - A transaction without a statement sends nothing (mongod refused the commit of one with 263).
 - Commit and abort go to the node that ran the statements.
 - A statement refused with `TransientTransactionError` is not sent again inside the transaction.

@@ -1172,7 +1172,9 @@ a transaction. A transaction lives at most 60 seconds and at most 32 are open at
 
 In the driver, error 251 (`NoSuchTransaction`) is a plain `MorphiumDriverException` with its code and error labels, no longer a
 `MorphiumDriverNetworkException`: change a `catch` that relied on that. `commitTransaction` now also throws for a
-`writeConcernError`.
+`writeConcernError`. A commit whose outcome is unknown (network failure, lost reply) carries the label
+`UnknownTransactionCommitResult`; Morphium does not repeat it on its own. `abortTransaction` no longer throws when the server had
+aborted the transaction already.
 
 ## What does not change
 

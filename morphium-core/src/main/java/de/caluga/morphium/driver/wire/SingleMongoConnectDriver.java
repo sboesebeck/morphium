@@ -815,6 +815,17 @@ public class SingleMongoConnectDriver extends DriverBase {
         return connection != null && connection.isConnected();
     }
 
+    /** the one connection, lost ones are {@code null} until the heartbeat has made a new one */
+    private MongoConnection currentConnection() throws MorphiumDriverException {
+        MongoConnection con = connection;
+
+        if (con == null) {
+            throw new MorphiumDriverNetworkException("no connection to the server");
+        }
+
+        return con;
+    }
+
     @Override
     public void commitTransaction() throws MorphiumDriverException {
         if (getTransactionContext() == null) {
@@ -829,12 +840,14 @@ public class SingleMongoConnectDriver extends DriverBase {
                 return;
             }
 
-            new CommitTransactionCommand(connection).setTxnNumber(ctx.getTxnNumber()).setAutocommit(false).setLsid(ctx.getLsid()).execute();
+            new CommitTransactionCommand(currentConnection()).setTxnNumber(ctx.getTxnNumber()).setAutocommit(false).setLsid(ctx.getLsid()).execute();
             markTransactionCommitted();
         } catch (de.caluga.morphium.driver.WriteConcernNotSatisfiedException e) {
             // applied on the primary all the same
             markTransactionCommitted();
             throw e;
+        } catch (MorphiumDriverException e) {
+            throw unknownCommitResult(e);
         } finally {
             clearTransactionContext();
         }
@@ -850,8 +863,10 @@ public class SingleMongoConnectDriver extends DriverBase {
 
         try {
             if (ctx.isStarted()) {
-                new AbortTransactionCommand(connection).setTxnNumber(ctx.getTxnNumber()).setAutocommit(false).setLsid(ctx.getLsid()).execute();
+                new AbortTransactionCommand(currentConnection()).setTxnNumber(ctx.getTxnNumber()).setAutocommit(false).setLsid(ctx.getLsid()).execute();
             }
+        } catch (MorphiumDriverException e) {
+            ignoreAlreadyAborted(e);
         } finally {
             clearTransactionContext();
         }

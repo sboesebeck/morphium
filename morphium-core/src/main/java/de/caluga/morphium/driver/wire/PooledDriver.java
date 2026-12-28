@@ -2420,6 +2420,8 @@ public class PooledDriver extends DriverBase {
             // applied on the primary all the same
             markTransactionCommitted();
             throw e;
+        } catch (MorphiumDriverException e) {
+            throw unknownCommitResult(e);
         } finally {
             clearTransactionContext();
             releaseConnection(con);
@@ -2442,6 +2444,8 @@ public class PooledDriver extends DriverBase {
 
             con = transactionConnection(ctx);
             new AbortTransactionCommand(con).setTxnNumber(ctx.getTxnNumber()).setAutocommit(false).setLsid(ctx.getLsid()).execute();
+        } catch (MorphiumDriverException e) {
+            ignoreAlreadyAborted(e);
         } finally {
             clearTransactionContext();
             releaseConnection(con);

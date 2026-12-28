@@ -167,8 +167,8 @@ public class TransactionClientTest {
                 assertTrue(con.isConnected(), "the connection is fine");
             } finally {
                 d.releaseConnection(con);
-                // ends the transaction of this thread; the server has none to abort
-                assertThrows(MorphiumDriverException.class, d::abortTransaction);
+                // ends the transaction of this thread
+                d.abortTransaction();
             }
         }
     }
@@ -179,10 +179,31 @@ public class TransactionClientTest {
             startUnknownTransaction(d);
             assertEquals(251, code(assertThrows(MorphiumDriverException.class, d::commitTransaction)));
             assertFalse(d.isTransactionInProgress(), d.getClass().getSimpleName() + " commit");
+            // the server has aborted it already (or never had it): that is what an abort wants
             startUnknownTransaction(d);
-            assertEquals(251, code(assertThrows(MorphiumDriverException.class, d::abortTransaction)));
+            assertDoesNotThrow(d::abortTransaction, d.getClass().getSimpleName() + " abort");
             assertFalse(d.isTransactionInProgress(), d.getClass().getSimpleName() + " abort");
         }
+    }
+
+    @Test
+    public void aCommitWithoutAnAnswerHasAnUnknownResult() throws Exception {
+        assumeTrue(server != null, "shuts its own server down");
+        for (MorphiumDriver d : drivers) {
+            d.startTransaction(false);
+            insert(d, "unanswered" + System.nanoTime());
+        }
+
+        server.shutdown();
+
+        for (MorphiumDriver d : drivers) {
+            MorphiumDriverException e = assertThrows(MorphiumDriverException.class, d::commitTransaction);
+            assertTrue(e.getErrorLabels() != null && e.getErrorLabels().contains("UnknownTransactionCommitResult"),
+                    d.getClass().getSimpleName() + ": " + e + " " + e.getErrorLabels());
+            assertFalse(d.isTransactionInProgress());
+        }
+
+        server = null;
     }
 
     @Test
