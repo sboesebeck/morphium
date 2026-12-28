@@ -39,8 +39,8 @@ public class JavaScriptWithScopeStoreTest extends MultiDriverTestBase {
             }
 
             FindCommand find = new FindCommand(m.getDriver().getPrimaryConnection(null)).setDb(m.getDatabase()).setColl(COLLECTION)
-                // the server is asked for the stored type; the $type matcher of the InMemoryDriver does not know 15
-                .setFilter(m.getDriver() instanceof InMemoryDriver ? Doc.of("_id", "js") : Doc.of("f", Doc.of("$type", 15)));
+                // the server is asked for the stored type; the $type matcher of the InMemoryDriver, which PoppyDB uses too, does not know 15 (#604)
+                .setFilter(m.getDriver() instanceof InMemoryDriver || m.getDriver().isPoppyDB() ? Doc.of("_id", "js") : Doc.of("f", Doc.of("$type", 15)));
 
             try {
                 List<Map<String, Object>> found = find.execute();
