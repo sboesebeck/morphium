@@ -35,6 +35,7 @@ cfg.messagingSettings().setUseChangeStream(true);
 ## Object Mapping
 - Use annotations on POJOs: `@Entity`, `@Embedded`, `@Id`, `@Reference(lazyLoading=true)`, `@Cache`, `@Index`
 - Field‑level encryption: `@Encrypted` (requires an encryption provider/key)
+- Ids and fields can be `MorphiumId` or `org.bson.types.ObjectId`; both are stored as a BSON ObjectId (also in lists, sets, arrays and maps). A hex String is not converted to an `ObjectId`.
 
 _hint_: All times and timeout settings are in milliseconds throughout whole Morphium
 

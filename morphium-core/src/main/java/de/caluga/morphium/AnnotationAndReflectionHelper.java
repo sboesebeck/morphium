@@ -6,6 +6,7 @@ import de.caluga.morphium.annotations.caching.AsyncWrites;
 import de.caluga.morphium.annotations.caching.WriteBuffer;
 import de.caluga.morphium.annotations.lifecycle.Lifecycle;
 import de.caluga.morphium.driver.MorphiumId;
+import org.bson.types.ObjectId;
 import io.github.classgraph.*;
 import org.slf4j.Logger;
 
@@ -786,6 +787,11 @@ public class AnnotationAndReflectionHelper {
 
             // every other target takes the raw 64 bit value, as it did when the decoder returned a Long
             return convertType(ts.getValue(), fieldName, fieldType);
+        } else if (value instanceof MorphiumId id && fieldType.equals(ObjectId.class)) {
+            // #581: the driver hands out a MorphiumId for a BSON ObjectId
+            return new ObjectId(id.getBytes());
+        } else if (value instanceof ObjectId id && fieldType.equals(MorphiumId.class)) {
+            return new MorphiumId(id.toByteArray());
         } else if (value instanceof Number) {
             Number n = (Number) value;
 

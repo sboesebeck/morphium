@@ -1086,6 +1086,23 @@ and in untyped maps and lists. `(Long) doc.get("x")` throws a `ClassCastExceptio
 mongod. Values that an older version stored or dumped as `Long` stay `Long`. In a rolling upgrade a secondary that still runs the old version stores a `Long`; it can
 need a full resync after it has been upgraded.
 
+## 35. `org.bson.types.ObjectId` fields (#581)
+
+Fields, `@Id`, list and set elements, map values and array elements of the type `ObjectId` are stored as a BSON ObjectId. A `MorphiumTypeMapper` of your own for
+`ObjectId` keeps winning, there is nothing to change.
+
+6.x stored such a value as a Java serialization blob (`{_b64data: ...}`). 7 reads that blob, also while Java serialization is switched off, and writes the value as
+an ObjectId at the next store of the document. Until then a query by the `ObjectId` does not match it.
+
+**Do:**
+- Store the documents once (read and `store()`), if you query these fields.
+- A blob as `_id` is not replaced by `store()`: the `_id` is part of the filter, so a second document with the native `_id` is written. Copy such documents and
+  delete the old ones (raw commands), and update what refers to the old `_id`.
+
+A hex String is not converted: a document that holds a String where the entity declares an `ObjectId` cannot be read, and `f("field").eq(hex)` does not match an
+ObjectId on a server. Pass `new ObjectId(hex)`. One exception: in an update, a hex String given for an `ObjectId` or `MorphiumId` `_id` in `$set` or `$setOnInsert`
+is turned into the id.
+
 ## What does not change
 
 - The storage format, apart from what the update paths write for `java.time` and `BigDecimal` (items 5, 9): enums by **name** (ordinal only as opt-in: `@Enumerated(ORDINAL)` or `enum-type`), `_id`, `class_name`, the names of the stored fields.
