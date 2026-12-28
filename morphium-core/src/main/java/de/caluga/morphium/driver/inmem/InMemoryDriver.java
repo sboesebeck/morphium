@@ -528,6 +528,8 @@ public class InMemoryDriver implements MorphiumDriver, MongoConnection {
      *
      * Every write lock of a collection holds the read side of dropDatabaseLock, dropDatabase holds its write side: it takes no
      * collection lock and no write runs beside it, not even one of a collection that is just being created.
+     * commitLock is a CollectionLock too, its write side takes the read side of dropDatabaseLock before itself. No thread may write
+     * while it holds a read lock (startTransaction only copies under commitLock): it could close a cycle with a waiting dropDatabase.
      *
      * A change stream event gets its sequence and its history entry under the write lock of its collection, so the
      * sequence is the order of the writes. sequenceLock is a leaf, nothing is locked under it.
