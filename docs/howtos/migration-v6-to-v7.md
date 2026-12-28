@@ -44,7 +44,7 @@ Come from 6.2 or older? Do [6.2 to 6.3](migration-v6_2-to-v6_3.md) first.
 | 33 | The drivers treat members with priority 0 as members of the set: secondary reads can reach them, and `WAIT_FOR_ALL_SLAVES` counts them | your replica set has a data-bearing member with priority 0 that should serve no reads | hide that member |
 | 34 | A BSON timestamp is read as `MongoTimestamp`, not as `Long` | code casts such a value of a raw document, an `Object` field or an untyped map to `Long` | use `MongoTimestamp.getValue()` |
 | 35 | `ObjectId` fields are stored as BSON ObjectId, 6.x wrote a serialization blob | your entities have fields of the type `org.bson.types.ObjectId` | convert with `SerializedBlobs`, if you query them |
-| 36 | A stored number is read as its value or refused by the `BigInteger` and `java.time` readers | documents of another writer hold plain numbers in `BigInteger` fields, or numbers that do not fit | check those values |
+| 36 | A stored number that does not fit raises when it is read | documents hold a fraction, NaN or a too large number where an entity declares `int`, `long`, `short`, `byte` (or a container or record of them), or a plain number in a `BigInteger` field | find and correct them before the upgrade |
 | 38 | The id cache is used for the default collection of a class only | a `@Cache` class has its own `NameProvider`, or you have your own `MorphiumCache` | expect more queries; leave keys with `NO_ID_CACHE_SUFFIX` out of the id cache |
 | 39 | `findOneAndDelete` always goes to the server | you call it on a `@Cache` class and rely on remove callbacks, cascades or cache clear messages | see the item |
 
@@ -1114,10 +1114,38 @@ is turned into the id.
 - `BigInteger`: 6.x read a plain number as hexadecimal digits (a stored 31 came back as 49) and failed on a double. It is read as its value now; a fraction, NaN
   and an infinity are refused. A String and the `{type, value}` document that Morphium writes are still hexadecimal.
 - `Instant`, `LocalDateTime` in the form `{seconds, nanos}` / `{sec, n}`: a member with a fraction, or out of range, is refused.
-- Plain `byte`, `short`, `int`, `long`, `float` and `double` fields behave as before.
+- `int`, `long`, `short` and `byte`, primitive or boxed, as field, record component, array or collection element and map value: 6.x truncated a fraction (1.5
+  was read as 1), wrapped a number out of range (3000000000 in an `int` was -1294967296, 300 in a `byte` 44) and read NaN as 0. All of these raise now. A whole
+  number of another type is still converted (`1.0` is 1). A BSON timestamp in such a field counts with its raw 64 bit value (item 34), so it does not fit an `int`.
+- `float` and `double` round as before, large integers too. A finite number that would become an infinity is refused.
+- `Date`, `Boolean` and `String` fields convert a stored number as before (`Date` drops a fraction, `Boolean` is true for a number whose `int` value is 1).
 - The `SingleValueMapper`, new in 7, refuses a number that does not fit its component.
 
-**Do:** if code relied on the hexadecimal reading of a number that another writer stored, store the value as a String.
+**What an application sees:** a plain field raises an `IllegalArgumentException` ("Cannot read field 'count' of com.example.Order from the value 1.5: The
+number 1.5 is no int"), a record component the same ("Cannot read component ..."), a container element a `RuntimeException` that names field and position; the
+cause is an `IllegalArgumentException` in every case. The read that hits the document fails as a whole: **one such document makes `asList()`, an iteration or an
+aggregation over it fail**, not only the read of that document.
+
+**Do:** look for such values before the upgrade. MongoDB (mongosh), for a field `count`; replace the bounds for the other types (`byte` -128 to 127, `short`
+-32768 to 32767, `long` `Long("-9223372036854775808")` to `Long("9223372036854775807")`):
+
+```javascript
+const bad = v => ({$cond: [{$isNumber: v},
+    {$or: [{$lt: [v, -2147483648]}, {$gt: [v, 2147483647]}, {$ne: [v, {$trunc: v}]}]},
+    false]});
+
+db.orders.find({$expr: bad("$count")})
+
+// a list, set or array field "counts" (the field is an array or missing)
+db.orders.find({$expr: {$anyElementTrue: [{$map: {input: {$ifNull: ["$counts", []]}, as: "v", in: bad("$$v")}}]}})
+
+// a float field: finite values beyond its range
+db.orders.find({$and: [{price: {$type: "number"}}, {price: {$nin: [Infinity, -Infinity]}},
+    {$or: [{price: {$gt: 3.4028235e38}}, {price: {$lt: -3.4028235e38}}]}]})
+```
+
+For a field inside an embedded document use its path (`"$inner.count"`). If code relied on the hexadecimal reading of a number that another writer stored in a
+`BigInteger` field, store the value as a String.
 
 ## 38. The id cache holds the default collection only (#588)
 
@@ -1183,6 +1211,6 @@ and no longer happen (they never happened without a cached read):
 21. Search for `overrideDB(`: reads, deletes and updates of such a query go to that database now (item 30).
 22. Search for queries with `limit()` that write to `@WriteBuffer` classes, and for queries changed after a buffered write (item 32).
 23. Search for casts to `Long` or `Number` on values of raw documents, `Object` fields and maps that hold a BSON timestamp (item 34).
-24. Look for numbers that another writer stored in `BigInteger` fields (item 36).
+24. Run the queries of item 36 for numeric fields, and look for numbers that another writer stored in `BigInteger` fields.
 25. Search for fields of the type `ObjectId` in entities with data of 6.x (item 35).
 26. Search for `findOneAndDelete` on `@Cache` classes (item 39).

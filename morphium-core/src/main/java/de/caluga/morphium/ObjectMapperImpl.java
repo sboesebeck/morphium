@@ -2081,7 +2081,7 @@ public class ObjectMapperImpl implements MorphiumObjectMapper {
         }
 
         Field fld = annotationHelper.getField(target.getClass(), field);
-        sink.put(fld.getName(), value != null && !fld.getType().isInstance(value) && (value instanceof MongoTimestamp || !fld.getType().isPrimitive()) ? annotationHelper.convertType(value, field, fld.getType()) : value);
+        sink.put(fld.getName(), value != null && !fld.getType().isInstance(value) && !(value instanceof Number && NumberRead.isPlainNumber(fld.getType())) && (value instanceof MongoTimestamp || !fld.getType().isPrimitive()) ? annotationHelper.convertType(value, field, fld.getType()) : value);
     }
 
     /** the record from the collected component values: the canonical constructor, a missing component is null or the zero of its primitive type */
@@ -2099,8 +2099,13 @@ public class ObjectMapperImpl implements MorphiumObjectMapper {
                 value = type == boolean.class ? (Object) Boolean.FALSE : type == char.class ? (Object) (char) 0 : (Object) 0;
             }
 
-            if (value instanceof Number num && (type.isPrimitive() || Number.class.isAssignableFrom(type))) {
-                value = convertNumber(num, type);
+            if (value instanceof Number num && NumberRead.isPlainNumber(type)) {
+                try {
+                    value = NumberRead.toField(num, type);
+                } catch (IllegalArgumentException e) {
+                    throw new IllegalArgumentException("Cannot read component '" + components[i].getName() + "' of " + cls.getName() + " from the value " + num + ": "
+                        + e.getMessage(), e);
+                }
             }
 
             args[i] = value;
@@ -2109,24 +2114,6 @@ public class ObjectMapperImpl implements MorphiumObjectMapper {
         Constructor<?> canonical = cls.getDeclaredConstructor(types);
         canonical.setAccessible(true);
         return canonical.newInstance(args);
-    }
-
-    private static Object convertNumber(Number n, Class<?> type) {
-        if (type == int.class || type == Integer.class) {
-            return n.intValue();
-        } else if (type == long.class || type == Long.class) {
-            return n.longValue();
-        } else if (type == double.class || type == Double.class) {
-            return n.doubleValue();
-        } else if (type == float.class || type == Float.class) {
-            return n.floatValue();
-        } else if (type == short.class || type == Short.class) {
-            return n.shortValue();
-        } else if (type == byte.class || type == Byte.class) {
-            return n.byteValue();
-        }
-
-        return n;
     }
 
     public Object fillArray(Class<?> componentType, Collection<?> c) {
@@ -2145,7 +2132,7 @@ public class ObjectMapperImpl implements MorphiumObjectMapper {
                 if (o instanceof Integer) {
                     Array.set(arr, i++, o);
                 } else if (o instanceof Number) {
-                    Array.set(arr, i++, ((Number) o).intValue());
+                    Array.set(arr, i++, NumberRead.toField((Number) o, boxedType));
                 }
             }
         } else if (long.class.equals(componentType) || Long.class.equals(componentType)) {
@@ -2155,7 +2142,7 @@ public class ObjectMapperImpl implements MorphiumObjectMapper {
                 if (o instanceof Long) {
                     Array.set(arr, i++, o);
                 } else if (o instanceof Number) {
-                    Array.set(arr, i++, ((Number) o).longValue());
+                    Array.set(arr, i++, NumberRead.toField((Number) o, boxedType));
                 }
             }
         } else if (float.class.equals(componentType) || Float.class.equals(componentType)) {
@@ -2165,7 +2152,7 @@ public class ObjectMapperImpl implements MorphiumObjectMapper {
                 if (o instanceof Float) {
                     Array.set(arr, i++, o);
                 } else if (o instanceof Number) {
-                    Array.set(arr, i++, ((Number) o).floatValue());
+                    Array.set(arr, i++, NumberRead.toField((Number) o, boxedType));
                 }
             }
         } else if (double.class.equals(componentType) || Double.class.equals(componentType)) {
@@ -2175,7 +2162,7 @@ public class ObjectMapperImpl implements MorphiumObjectMapper {
                 if (o instanceof Double) {
                     Array.set(arr, i++, o);
                 } else if (o instanceof Number) {
-                    Array.set(arr, i++, ((Number) o).doubleValue());
+                    Array.set(arr, i++, NumberRead.toField((Number) o, boxedType));
                 }
             }
         } else if (byte.class.equals(componentType) || Byte.class.equals(componentType)) {
@@ -2185,7 +2172,7 @@ public class ObjectMapperImpl implements MorphiumObjectMapper {
                 if (o instanceof Byte) {
                     Array.set(arr, i++, o);
                 } else if (o instanceof Number) {
-                    Array.set(arr, i++, ((Number) o).byteValue());
+                    Array.set(arr, i++, NumberRead.toField((Number) o, boxedType));
                 }
             }
         } else if (short.class.equals(componentType) || Short.class.equals(componentType)) {
@@ -2195,7 +2182,7 @@ public class ObjectMapperImpl implements MorphiumObjectMapper {
                 if (o instanceof Short) {
                     Array.set(arr, i++, o);
                 } else if (o instanceof Number) {
-                    Array.set(arr, i++, ((Number) o).shortValue());
+                    Array.set(arr, i++, NumberRead.toField((Number) o, boxedType));
                 }
             }
         } else if (boolean.class.equals(componentType) || Boolean.class.equals(componentType)) {
@@ -2359,6 +2346,19 @@ public class ObjectMapperImpl implements MorphiumObjectMapper {
         }
     }
 
+    private static boolean isNumberToConvert(Class<?> elementClass, Object value) {
+        return (value instanceof Number || value instanceof MongoTimestamp) && elementClass != null && !elementClass.isInstance(value) && NumberRead.isPlainNumber(elementClass);
+    }
+
+    /** a number in a container of a plain numeric type; one that does not fit is refused with the position of the element (#589) */
+    private Object readNumberElement(Class<?> elementClass, Object value, String position) {
+        try {
+            return AnnotationAndReflectionHelper.convertType(value, "", elementClass);
+        } catch (IllegalArgumentException e) {
+            throw new ElementReadException(position, ClassUtils.primitiveToWrapper(elementClass), value, e);
+        }
+    }
+
     /**
      * A container element that the custom mapper of its declared type could not read (MOR-134).
      * It is raised where the element is read and collects the position on the way out (the index
@@ -2373,7 +2373,7 @@ public class ObjectMapperImpl implements MorphiumObjectMapper {
 
         ElementReadException(String position, Class<?> elementClass, Object value, Throwable cause) {
             super("Deserialization failed for element " + position + " (element type " + elementClass.getName()
-                + "): custom mapper could not unmarshall value " + value, cause);
+                + "): " + problem(elementClass, value), cause);
             this.position = position;
             this.elementClass = elementClass;
             this.value = value;
@@ -2387,7 +2387,12 @@ public class ObjectMapperImpl implements MorphiumObjectMapper {
         /** The failure as the read of a field reports it. */
         RuntimeException forField(String field, Class<?> owner) {
             return new RuntimeException("Deserialization failed for field '" + field + "' element " + position + " (element type "
-                + elementClass.getName() + ") of " + owner.getName() + ": custom mapper could not unmarshall value " + value, getCause());
+                + elementClass.getName() + ") of " + owner.getName() + ": " + problem(elementClass, value), getCause());
+        }
+
+        private static String problem(Class<?> elementClass, Object value) {
+            // a plain number is refused by the type conversion, everything else by a mapper
+            return (NumberRead.isPlainNumber(elementClass) && elementClass != Short.class ? "cannot read the value " : "custom mapper could not unmarshall value ") + value;
         }
     }
 
@@ -2584,6 +2589,9 @@ public class ObjectMapperImpl implements MorphiumObjectMapper {
                 unmarshalled = deserializeEnumValue(elementClass, unmarshalled, null);
             } else if (readByShortMapper(elementClass, unmarshalled)) {
                 unmarshalled = readShortElement(unmarshalled, "[" + index + "]");
+            } else if (isNumberToConvert(elementClass, unmarshalled)) {
+                // #589: not through the fallback below, which would keep the unconverted value in the container
+                unmarshalled = readNumberElement(elementClass, unmarshalled, "[" + index + "]");
             } else if (unmarshalled != null && elementClass != null && !elementClass.isAssignableFrom(unmarshalled.getClass())) {
                 try {
                     unmarshalled = AnnotationAndReflectionHelper.convertType(unmarshalled, "", elementClass);
@@ -2848,6 +2856,9 @@ public class ObjectMapperImpl implements MorphiumObjectMapper {
                 unmarshalled = deserializeEnumValue(elementClass, unmarshalled, null);
             } else if (readByShortMapper(elementClass, unmarshalled)) {
                 unmarshalled = readShortElement(unmarshalled, "['" + stringKey + "']");
+            } else if (isNumberToConvert(elementClass, unmarshalled)) {
+                // #589: not through the fallback below, which would keep the unconverted value in the container
+                unmarshalled = readNumberElement(elementClass, unmarshalled, "['" + stringKey + "']");
             } else if (unmarshalled != null && elementClass != null && !elementClass.isAssignableFrom(unmarshalled.getClass())) {
                 try {
                     unmarshalled = AnnotationAndReflectionHelper.convertType(unmarshalled, "", elementClass);
