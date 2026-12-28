@@ -271,9 +271,12 @@ On a replica set that is *configured* with a single data-bearing member the deri
 the server acknowledges before the majority commit point moves; the entity's own majority read concern
 (the `@Entity` default) could then miss a write it just made. Morphium therefore sends `"majority"` there,
 which on a one-member set is that same member, journaled. This is keyed on the configured set size
-(`MorphiumDriver.getReplicaSetSize()`, the `hosts` list of the server's hello), not on the reachable count:
+(`MorphiumDriver.getReplicaSetSize()`, the `hosts` and `passives` lists of the server's hello), not on the reachable count:
 a larger set reduced to one reachable member keeps the numeric `w`, because a server-side majority can not
 be satisfied there and would only run into `wtimeout`.
+
+A member with priority 0 counts like any other secondary (the server lists it in `passives`); delayed and
+hidden members are not listed by the server and are therefore neither counted nor read from.
 
 The price is a **detection window**. Between the moment a member goes away and the first failed heartbeat
 against it (at most one `heartbeatFrequency`, default 1 s, plus the connect timeout), writes are still sent

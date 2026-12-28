@@ -127,8 +127,11 @@ public interface MorphiumDriver extends Closeable {
      * included - as opposed to {@link #getNumReachableHosts()}, which counts only the members the
      * driver can currently talk to.
      * <p>
-     * Drivers that see the server's hello report the {@code hosts} list from it (arbiters are not
-     * part of it). {@code @WriteSafety(level = WAIT_FOR_ALL_SLAVES)} uses this to tell a genuine
+     * Drivers that see the server's hello report the data-bearing members it lists: {@code hosts}
+     * plus {@code passives}, the members with priority 0. Arbiters, hidden members and delayed
+     * members are in neither list. ({@code SingleMongoConnectDriver} answers with the size of its
+     * seed list, which it keeps in step with these two lists.)
+     * {@code @WriteSafety(level = WAIT_FOR_ALL_SLAVES)} uses this to tell a genuine
      * one-member set (where "all copies" is one node and a plain {@code w:1} is acknowledged before
      * the majority commit point moves, so the entity's own majority reads miss the write) from a
      * larger set that is temporarily reduced to one reachable member (where a server-side majority

@@ -41,6 +41,7 @@ Come from 6.2 or older? Do [6.2 to 6.3](migration-v6_2-to-v6_3.md) first.
 | 30 | A query with `overrideDB` reads and writes that database in every operation | your code calls `query.overrideDB(...)` | check every caller: deletes and updates that went to the configured database go to the other one now |
 | 31 | The encryption settings are read from properties, JSON and a resolver; class names are resolved | your configuration has entries such as `credentials_encrypted`, `credentials_encryption_key` or `encryption_key_provider_class`, which were ignored so far, or you set `messaging_class` | check these entries: they take effect now, and a wrong class name stops the start |
 | 32 | A buffered write by query with a limit above 1 and `multiple` is refused; the query is read at the call | a `@WriteBuffer` class with `limit()` on a writing query, or a query changed after the call | build a new query per write, drop the limit |
+| 33 | The drivers treat members with priority 0 as members of the set: secondary reads can reach them, and `WAIT_FOR_ALL_SLAVES` counts them | your replica set has a data-bearing member with priority 0 that should serve no reads | hide that member |
 
 ## 1. A rejected write raises
 
@@ -1059,6 +1060,14 @@ collation, array filters and sort are those of the call. `preRemove` is fired at
 
 The sort of a single `inc` is sent now. MongoDB knows `sort` in an update since 8.0; an older server refuses the statement, as it does for the direct writer, and the
 entry ends in `onOperationError` and `getUnresolvedWrites()`.
+
+## 33. Members with priority 0 are used (#598)
+
+A mongod lists a data-bearing member with priority 0 in `hello.passives`, not in `hello.hosts`. Up to 6.x the drivers read `hosts` only and dropped such a member,
+also out of the seed list. In 7 it is an ordinary secondary: reads with `secondary`, `secondaryPreferred` and `nearest` can reach it, as with the official drivers,
+and `WAIT_FOR_ALL_SLAVES` counts it. It is never the primary. A set of one primary and one such member counts as two members.
+
+**Do:** if a member should serve no reads (a backup or reporting node), hide it (`hidden: true`); the server does not list hidden or delayed members.
 
 ## What does not change
 

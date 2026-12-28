@@ -357,19 +357,19 @@ public class SingleMongoConnectDriver extends DriverBase {
                 }
 
                 //checking hosts
-                if (hello.getHosts() != null) {
-                    for (String s : hello.getHosts()) {
-                        if (!getHostSeed().contains(s)) {
-                            addToHostSeed(s);
-                            log.info("Adding {}", s);
-                        }
+                List<String> members = hello.dataBearingMembers();
+
+                for (String s : members) {
+                    if (!getHostSeed().contains(s)) {
+                        addToHostSeed(s);
+                        log.info("Adding {}", s);
                     }
                 }
 
                 // a standalone server answers hello without a list of hosts: there is no replica set to compare the host seed with (MOR-068)
-                if (hello.getHosts() != null) {
+                if (!members.isEmpty()) {
                     for (String hst : new ArrayList<String>(getHostSeed())) {
-                        if (!hst.equals(hello.getPrimary()) && !hello.getHosts().contains(hst)) {
+                        if (!hst.equals(hello.getPrimary()) && !members.contains(hst)) {
                             log.debug("Host {} from hostseed is not part of replicaset anymore", hst);
                             removeFromHostSeed(hst);
                         }

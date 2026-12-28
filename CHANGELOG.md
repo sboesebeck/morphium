@@ -410,6 +410,9 @@ The mapper wrote every `BigDecimal` as a `double`, so precision was gone at writ
 
 ### Fixed
 
+#### The drivers ignored members with priority 0 (#598)
+mongod reports data-bearing members with priority 0 in `hello.passives`, not in `hello.hosts`, and the drivers read `hosts` only: `PooledDriver` and `SingleMongoConnectDriver` did not add such a member, dropped it from the host seed on the word of the primary (with a warning that it is not part of the replica set anymore), sent no reads to it and did not count it for `WAIT_FOR_ALL_SLAVES`. Both now go by `hosts` and `passives`. Secondary reads can reach priority 0 members from now on, as with the official drivers; hide a member that should serve none (migration guide, item 33). Delayed and hidden members are in neither list and are handled as before. `HelloResult` has the new property `passives`. Tests: `PassiveMemberStubServerTest`.
+
 #### PoppyDB: a write concern was silently skipped around a change of the primary (#597)
 A new primary answered `isWritablePrimary` before its replication coordinator existed, so a `w > 1` write in that window was answered as a plain success without waiting for any secondary. The same happened when the node stepped down between applying the write and starting the wait. Every leadership now has a coordinator of its own, present before the node counts as leader and closed when the leadership ends, so a wait of an earlier leadership can no longer be acknowledged by progress reported in a later one. A `w > 1` write in a set of more than one member that can no longer be confirmed is answered at once with `writeConcernError` 189 (`PrimarySteppedDown`); `ok` stays 1, the write was applied.
 

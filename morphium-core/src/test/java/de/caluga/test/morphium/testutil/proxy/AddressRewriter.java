@@ -39,14 +39,19 @@ public class AddressRewriter implements ResponseRewriter {
         if (doc.get("primary") instanceof String primary) {
             doc.put("primary", map(primary));
         }
-        if (doc.get("hosts") instanceof List<?> hosts) {
-            List<String> rewritten = new ArrayList<>(hosts.size());
-            for (Object h : hosts) {
-                rewritten.add(map(String.valueOf(h)));
-            }
-            doc.put("hosts", rewritten);
-        }
+        rewriteList(doc, "hosts");
+        rewriteList(doc, "passives");
         return msg;
+    }
+
+    private void rewriteList(Map<String, Object> doc, String key) {
+        if (doc.get(key) instanceof List<?> addresses) {
+            List<String> rewritten = new ArrayList<>(addresses.size());
+            for (Object a : addresses) {
+                rewritten.add(map(String.valueOf(a)));
+            }
+            doc.put(key, rewritten);
+        }
     }
 
     private String map(String backendAddress) {

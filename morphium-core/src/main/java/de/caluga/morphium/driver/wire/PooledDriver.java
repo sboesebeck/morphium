@@ -479,10 +479,12 @@ public class PooledDriver extends DriverBase {
         // IMPORTANT: Add hosts from hello BEFORE checking for primary node.
         // Otherwise, when connecting to a secondary first, the advertised primary
         // won't be in the hosts map and we can't set primaryNode from it.
-        if (hello.getHosts() != null && !hello.getHosts().isEmpty()) {
-            lastHostsFromHello = hello.getHosts();
+        List<String> members = hello.dataBearingMembers();
 
-            for (String hst : hello.getHosts()) {
+        if (!members.isEmpty()) {
+            lastHostsFromHello = members;
+
+            for (String hst : members) {
                 String resolved = normalizeHostKey(resolveAlias(hst));
                 if (!hosts.containsKey(resolved)) {
                     hosts.put(resolved, new Host(getHost(resolved), getPortFromHost(resolved)));
@@ -548,15 +550,14 @@ public class PooledDriver extends DriverBase {
         // their (possibly partial or transitional) host lists is how one unlucky client eroded
         // its entire topology and went silent. Additions above stay accepted from every hello;
         // removals require the primary's word.
-        if (Boolean.TRUE.equals(hello.getWritablePrimary())
-                && hello.getHosts() != null && !hello.getHosts().isEmpty()) {
+        if (Boolean.TRUE.equals(hello.getWritablePrimary()) && !members.isEmpty()) {
 
             // Do NOT remove existing host seed entries here.
             // Users might provide a seed list using different (but resolvable) hostnames than those
             // advertised by the replica set configuration. Removing seeds can make the driver lose
             // the only reachable addresses and lead to "No primary node found".
 
-            // Build a set of resolved hostnames from hello.getHosts() for comparison
+            // Build a set of resolved hostnames from the listed members for comparison
             // This handles the case where the server reports names like "macbook:27017" but
             // we connected as "localhost:27017" - both should be considered the same host.
             // #330: MUST use the exact same normalization as the add path above
@@ -565,7 +566,7 @@ public class PooledDriver extends DriverBase {
             // different case (SERV-MSG1 vs serv-msg1) remove the very host it had just
             // added, eroding hosts map AND seed to empty within a few hellos.
             java.util.Set<String> resolvedHelloHosts = new java.util.HashSet<>();
-            for (String h : hello.getHosts()) {
+            for (String h : members) {
                 resolvedHelloHosts.add(normalizeHostKey(resolveAlias(h)));
             }
 
@@ -2581,10 +2582,11 @@ public class PooledDriver extends DriverBase {
     }
 
     /**
-     * The configured data-bearing membership as the server last advertised it in hello
-     * ({@code hosts}, arbiters excluded) - dead members included, which is exactly the
-     * difference to {@link #getNumReachableHosts()}. Falls back to the seed size before the
-     * first hello has been seen.
+     * The data-bearing membership as the server last advertised it in hello ({@code hosts} and
+     * {@code passives}, the members with priority 0; arbiters, hidden and delayed members
+     * excluded) - dead members included, which is exactly the difference to
+     * {@link #getNumReachableHosts()}. Falls back to the seed size before the first hello has
+     * been seen.
      */
     @Override
     public int getReplicaSetSize() {
