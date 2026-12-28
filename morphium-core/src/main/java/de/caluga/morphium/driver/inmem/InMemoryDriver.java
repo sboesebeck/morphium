@@ -8830,6 +8830,11 @@ public class InMemoryDriver implements MorphiumDriver, MongoConnection {
         return find(db, collection, query, sort, projection, collation, skip, limit, false);
     }
 
+    /** the write lock of a collection, for a caller outside this class that reads and then writes ($merge) */
+    java.util.concurrent.locks.Lock writeLockOf(String db, String collection) {
+        return getCollectionLock(db, collection).writeLock();
+    }
+
     private java.util.concurrent.locks.ReadWriteLock getCollectionLock(String db, String collection) {
         String key = db + "." + collection;
         return collectionLocks.computeIfAbsent(key, k -> new CollectionLock());

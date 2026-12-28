@@ -2116,62 +2116,70 @@ public class InMemAggregator<T, R> implements Aggregator<T, R> {
                         onQuery.put(onField, v);
                     }
 
-                    List<Map<String, Object>> matches = mergeDriver.find(mergeDb, mergeColl, onQuery, null, null, 0, 0);
+                    // read and write of one document under one lock: parallel $merge runs and writers lose nothing (#608)
+                    var targetLock = mergeDriver.writeLockOf(mergeDb, mergeColl);
+                    targetLock.lock();
 
-                    if (matches.isEmpty()) {
-                        if ("discard".equals(whenNotMatched)) {
+                    try {
+                        List<Map<String, Object>> matches = mergeDriver.find(mergeDb, mergeColl, onQuery, null, null, 0, 0);
+
+                        if (matches.isEmpty()) {
+                            if ("discard".equals(whenNotMatched)) {
+                                continue;
+                            }
+
+                            if ("fail".equals(whenNotMatched)) {
+                                throw mongoCommandError(13113,
+                                    "$merge found no matching document in " + mergeDb + "." + mergeColl
+                                    + " and whenNotMatched is 'fail'");
+                            }
+
+                            mergeStore(mergeDriver, mergeDb, mergeColl, new HashMap<>(doc));
                             continue;
                         }
 
-                        if ("fail".equals(whenNotMatched)) {
-                            throw mongoCommandError(13113,
-                                "$merge found no matching document in " + mergeDb + "." + mergeColl
-                                + " and whenNotMatched is 'fail'");
+                        if (matches.size() > 1) {
+                            // MongoDB requires the `on` fields to identify at most one document (enforced
+                            // there by a unique index); refuse rather than picking one arbitrarily.
+                            throw mongoCommandError(51268,
+                                "$merge 'on' fields " + onFields + " matched " + matches.size()
+                                + " documents in " + mergeDb + "." + mergeColl + " - they must be unique");
                         }
 
-                        mergeStore(mergeDriver, mergeDb, mergeColl, new HashMap<>(doc));
-                        continue;
+                        Map<String, Object> existing = matches.get(0);
+
+                        if (matchedPipeline != null) {
+                            Map<String, Object> vars = bindMergeLetVariables(letSpec, doc);
+                            Map<String, Object> piped = applyMergeWhenMatchedPipeline(matchedPipeline, existing, vars);
+                            piped.put("_id", existing.get("_id"));
+                            mergeStore(mergeDriver, mergeDb, mergeColl, piped);
+                            continue;
+                        }
+
+                        if ("keepExisting".equals(whenMatched)) {
+                            continue;
+                        }
+
+                        if ("fail".equals(whenMatched)) {
+                            throw mongoCommandError(13114,
+                                "$merge matched an existing document in " + mergeDb + "." + mergeColl
+                                + " and whenMatched is 'fail'");
+                        }
+
+                        // Both replace and merge keep the TARGET's _id; store() is a replace-by-_id, so
+                        // "merge" has to build the union itself (incoming fields win over existing ones -
+                        // the old scaffold had this precedence inverted).
+                        // "merge" starts from the existing document (target-only fields survive),
+                        // "replace" starts empty (they do not); the incoming fields are layered on top
+                        // either way.
+                        Map<String, Object> toStore = "merge".equals(whenMatched)
+                                                      ? new HashMap<>(existing) : new HashMap<>();
+                        toStore.putAll(doc);
+                        toStore.put("_id", existing.get("_id"));
+                        mergeStore(mergeDriver, mergeDb, mergeColl, toStore);
+                    } finally {
+                        targetLock.unlock();
                     }
-
-                    if (matches.size() > 1) {
-                        // MongoDB requires the `on` fields to identify at most one document (enforced
-                        // there by a unique index); refuse rather than picking one arbitrarily.
-                        throw mongoCommandError(51268,
-                            "$merge 'on' fields " + onFields + " matched " + matches.size()
-                            + " documents in " + mergeDb + "." + mergeColl + " - they must be unique");
-                    }
-
-                    Map<String, Object> existing = matches.get(0);
-
-                    if (matchedPipeline != null) {
-                        Map<String, Object> vars = bindMergeLetVariables(letSpec, doc);
-                        Map<String, Object> piped = applyMergeWhenMatchedPipeline(matchedPipeline, existing, vars);
-                        piped.put("_id", existing.get("_id"));
-                        mergeStore(mergeDriver, mergeDb, mergeColl, piped);
-                        continue;
-                    }
-
-                    if ("keepExisting".equals(whenMatched)) {
-                        continue;
-                    }
-
-                    if ("fail".equals(whenMatched)) {
-                        throw mongoCommandError(13114,
-                            "$merge matched an existing document in " + mergeDb + "." + mergeColl
-                            + " and whenMatched is 'fail'");
-                    }
-
-                    // Both replace and merge keep the TARGET's _id; store() is a replace-by-_id, so
-                    // "merge" has to build the union itself (incoming fields win over existing ones -
-                    // the old scaffold had this precedence inverted).
-                    // "merge" starts from the existing document (target-only fields survive),
-                    // "replace" starts empty (they do not); the incoming fields are layered on top
-                    // either way.
-                    Map<String, Object> toStore = "merge".equals(whenMatched)
-                                                  ? new HashMap<>(existing) : new HashMap<>();
-                    toStore.putAll(doc);
-                    toStore.put("_id", existing.get("_id"));
-                    mergeStore(mergeDriver, mergeDb, mergeColl, toStore);
                 }
 
                 ret = new ArrayList<>();
