@@ -409,6 +409,7 @@ the primary and answered with `ok: 1`; a concern that could not be met is report
 |---|---|
 | `wtimeout` elapsed, or no secondary has ever reported (after the 100 ms grace) | `code: 64`, `codeName: "WriteConcernFailed"`, `errInfo: {wtimeout: true}` |
 | the primary stepped down (or shut down) while the write was waiting | `code: 189`, `codeName: "PrimarySteppedDown"` - answered at once, not at the end of `wtimeout` |
+| the primary changed between applying the write and starting the wait (more than one member) | `code: 189`, `codeName: "PrimarySteppedDown"` - answered at once, counted as `steppedDown` |
 
 `PrimarySteppedDown` is deliberately a write-concern error and not a top-level not-primary error:
 the write was applied on the old primary, and a driver re-sends a write on a top-level

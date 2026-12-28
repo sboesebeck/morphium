@@ -410,6 +410,9 @@ The mapper wrote every `BigDecimal` as a `double`, so precision was gone at writ
 
 ### Fixed
 
+#### PoppyDB: a write concern was silently skipped around a change of the primary (#597)
+A new primary answered `isWritablePrimary` before its replication coordinator existed, so a `w > 1` write in that window was answered as a plain success without waiting for any secondary. The same happened when the node stepped down between applying the write and starting the wait. Every leadership now has a coordinator of its own, present before the node counts as leader and closed when the leadership ends, so a wait of an earlier leadership can no longer be acknowledged by progress reported in a later one. A `w > 1` write in a set of more than one member that can no longer be confirmed is answered at once with `writeConcernError` 189 (`PrimarySteppedDown`); `ok` stays 1, the write was applied.
+
 #### `Query.tail()` ends its cursor cleanly (#591)
 After a callback had ended the tailing with a `MorphiumAccessVetoException`, `tail()` still sent a `getMore`, and the connection went back to the pool with an unread reply. It now sends nothing more, kills the cursor and returns. The cursor is also killed when the callback or the mapping of a document throws something else, and a cursor id 0 ends the tailing without a `getMore`.
 

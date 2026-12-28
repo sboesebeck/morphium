@@ -177,6 +177,8 @@ public class ElectionManager {
 
     // Callbacks for integration with PoppyDB
     private Consumer<Boolean> onLeadershipChange;  // Called with true when becoming leader, false when stepping down
+    private Runnable onLeadershipGained;  // Called under stateLock, before isLeader() becomes true (#597)
+    private Runnable onLeadershipLost;    // Called under stateLock, after isLeader() became false (#597)
     private Consumer<String> onLeaderDiscovered;   // Called when a new leader is discovered
     private BiConsumer<String, VoteRequest> sendVoteRequest;  // Send vote request to peer
     private BiConsumer<String, AppendEntriesRequest> sendAppendEntries;  // Send heartbeat to peer
@@ -318,6 +320,10 @@ public class ElectionManager {
             boolean wasLeader = (previousState == ElectionState.LEADER);
 
             state = ElectionState.FOLLOWER;
+
+            if (wasLeader) {
+                runLeadershipHook(onLeadershipLost, "lost");
+            }
 
             // #312: a demoted leader's lastHeartbeatTime is stale (it SENT heartbeats instead
             // of receiving them), so without this refresh its priority hold (see
@@ -541,6 +547,12 @@ public class ElectionManager {
 
         stateLock.lock();
         try {
+            // A PreVote round opened just before this node won an election must not start a
+            // candidacy: the only way out of LEADER is becomeFollower() (#597).
+            if (state == ElectionState.LEADER) {
+                return;
+            }
+
             // Increment term and vote for self
             String previousVotedFor = votedFor;
             long newTerm = currentTerm.incrementAndGet();
@@ -597,6 +609,7 @@ public class ElectionManager {
                 return;
             }
 
+            runLeadershipHook(onLeadershipGained, "gained");
             state = ElectionState.LEADER;
             currentLeader = myAddress;
             electionInProgress = false;
@@ -641,6 +654,21 @@ public class ElectionManager {
         // Notify leadership change outside the lock
         if (onLeadershipChange != null) {
             dispatchCallback(() -> onLeadershipChange.accept(true), "leadership change (elected)");
+        }
+    }
+
+    /**
+     * Runs a leadership hook on the calling thread, under stateLock. Nothing it throws may
+     * break the election.
+     */
+    private void runLeadershipHook(Runnable hook, String what) {
+        if (hook == null) {
+            return;
+        }
+        try {
+            hook.run();
+        } catch (Throwable t) {
+            log.error("{} leadership {} hook failed", myAddress, what, t);
         }
     }
 
@@ -2154,6 +2182,19 @@ public class ElectionManager {
 
     public void setOnLeadershipChange(Consumer<Boolean> callback) {
         this.onLeadershipChange = callback;
+    }
+
+    /**
+     * Synchronous counterparts of {@link #setOnLeadershipChange}: they run under the state lock,
+     * so what they set up is in place exactly as long as {@link #isLeader()} is true. They must be
+     * cheap and must not take a lock that is held while calling into this manager.
+     */
+    public void setOnLeadershipGained(Runnable hook) {
+        this.onLeadershipGained = hook;
+    }
+
+    public void setOnLeadershipLost(Runnable hook) {
+        this.onLeadershipLost = hook;
     }
 
     public void setOnLeaderDiscovered(Consumer<String> callback) {

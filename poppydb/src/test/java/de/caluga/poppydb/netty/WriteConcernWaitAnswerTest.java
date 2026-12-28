@@ -119,7 +119,7 @@ public class WriteConcernWaitAnswerTest {
 
         boolean async = handler.postWrite(ctx(),
                 Doc.of("$db", "wc_test", "insert", "docs", "writeConcern", Doc.of("w", 2, "wtimeout", 60_000)),
-                "insert", Doc.of("ok", 1.0, "n", 1), 41);
+                "insert", Doc.of("ok", 1.0, "n", 1), 41, coordinator);
         assertTrue(async, "a w>1 write on a current primary with a coordinator must be answered asynchronously");
         assertNull(ch.readOutbound(), "the write is not acknowledged yet");
 
@@ -137,7 +137,7 @@ public class WriteConcernWaitAnswerTest {
 
         boolean async = handler.postWrite(ctx(),
                 Doc.of("$db", "wc_test", "insert", "docs", "writeConcern", Doc.of("w", 3, "wtimeout", 60_000)),
-                "insert", Doc.of("ok", 1.0, "n", 1), 43);
+                "insert", Doc.of("ok", 1.0, "n", 1), 43, coordinator);
         assertTrue(async);
         assertNull(ch.readOutbound(), "the write is waiting for its concern");
 
