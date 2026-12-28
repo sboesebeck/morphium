@@ -1179,6 +1179,17 @@
 </li>
         
           <li class="md-nav__item">
+  <a href="#transactions" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Transactions
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
   <a href="#index-replication" class="md-nav__link">
     <span class="md-ellipsis">
       
@@ -2595,6 +2606,17 @@
 </li>
         
           <li class="md-nav__item">
+  <a href="#transactions" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Transactions
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
   <a href="#index-replication" class="md-nav__link">
     <span class="md-ellipsis">
       
@@ -2815,8 +2837,8 @@ file and the command line merged, with the usual precedence (command line &gt; c
 defaults) - and exits. Every key carries a comment naming where its value came from, secrets
 are redacted (<code># root-password=***</code>). The output is itself a valid configuration file, so it
 doubles as a starting template:</p>
-<div class="language-text highlight"><pre><span></span><code>java -jar poppydb.jar --no-config --print-config &gt; poppydb.conf.template
-</code></pre></div>
+<div class="language-text highlight"><pre><span></span><code><span id="__span-46-1"><a id="__codelineno-46-1" name="__codelineno-46-1" href="#__codelineno-46-1"></a>java -jar poppydb.jar --no-config --print-config &gt; poppydb.conf.template
+</span></code></pre></div>
 <p><code>--check-config</code> validates the effective configuration without starting the server and exits
 with code 0 (OK) or 1 (errors) - like <code>nginx -t</code>. Beyond syntax and semantic cross-checks
 (value ranges, <code>root-user</code>/<code>root-password</code> pairing, <code>rs-priorities</code> count matching <code>rs-seed</code>,
@@ -2826,8 +2848,8 @@ checked for usability, and — if <code>users-file</code> is set — the file is
 fully parsed/validated exactly like at real startup (see
 <a href="#bootstrapping-users-users-file">Bootstrapping users</a>), so a broken users file is caught before
 it can abort a real deployment. Warnings (e.g. <code>ssl</code> without a keystore) do not affect the exit code:</p>
-<div class="language-text highlight"><pre><span></span><code>java -jar poppydb.jar --cfg /etc/poppydb/config --check-config
-</code></pre></div>
+<div class="language-text highlight"><pre><span></span><code><span id="__span-47-1"><a id="__codelineno-47-1" name="__codelineno-47-1" href="#__codelineno-47-1"></a>java -jar poppydb.jar --cfg /etc/poppydb/config --check-config
+</span></code></pre></div>
 <p>Both flags combine with <code>--cfg</code>/<code>-f</code>, <code>--no-config</code> and any other option, but not with each other:
 <code>--print-config --check-config</code> exits immediately with an error.</p>
 <h3 id="command-line-arguments">Command Line Arguments<a class="headerlink" href="#command-line-arguments" title="Permanent link">&para;</a></h3>
@@ -3072,8 +3094,7 @@ case/separator-insensitive) — flags without one are CLI-only (there is nothing
 </ol>
 <p><strong>Log-recency voting, PreVote and candidacy restraint.</strong> Elections compare the candidates'
 replication position per Raft: a node that is behind loses the vote against a more caught-up
-peer, and the denial is logged (<code>denied vote to &lt;peer&gt; (candidate log behind: candidateIndex=0
-&lt; myIndex=422831)</code>). <code>ReplicationManager</code> reports its position to the election layer whenever
+peer, and the denial is logged (<code>denied vote to &lt;peer&gt; (candidate log behind: candidateIndex=0 &lt; myIndex=422831)</code>). <code>ReplicationManager</code> reports its position to the election layer whenever
 it can have changed - including right after the initial sync seeds it - so a freshly synced
 node does not report 0 and lock itself out.</p>
 <p>Two mechanisms build on that:</p>
@@ -3239,6 +3260,37 @@ waits are acknowledged again. A step-down logs one INFO with the number of waits
 1. Start a primary node
 2. Store initial test data
 3. Start secondary nodes and verify data replication</p>
+<h3 id="transactions">Transactions<a class="headerlink" href="#transactions" title="Permanent link">&para;</a></h3>
+<p>A transaction belongs to the logical session (<code>lsid</code>, per authenticated user) and its <code>txnNumber</code>, so a pooled client
+may send its statements and the commit over any connection. It works on a copy of the data taken at its start; the
+commit applies it completely or not at all and fails with 112 <code>WriteConflict</code> if somebody else wrote one of its
+documents meanwhile.</p>
+<ul>
+<li>Limits: 60 seconds lifetime, 32 open transactions (246 <code>SnapshotUnavailable</code>, retryable).</li>
+<li>Memory: each open transaction holds a copy of all documents of the server (the maps and lists; strings and other
+  values are shared). Expect about 80 bytes per document and embedded document plus 48 per field: a million documents
+  with ten fields take about 560 MB <strong>per open transaction</strong>, on top of the data. A transaction whose copy would not fit
+  below the reject <a href="#memory-watermark">memory watermark</a> is not started (146 <code>ExceededMemoryLimit</code>,
+  <code>TransientTransactionError</code>); the size is estimated from a sample before the copy is made.</li>
+<li>A failed statement aborts the transaction, a refused command (263) does not. Refused: <code>count</code>, <code>listCollections</code>,
+  <code>listIndexes</code>, <code>drop</code>, <code>dropIndexes</code>, <code>$out</code>, <code>$merge</code>, change streams, tailable cursors, user and role commands.</li>
+<li>A closed connection and <code>endSessions</code> keep the transaction; <code>killSessions</code>, a step down, the lifetime limit and a
+  restart end it.</li>
+<li>The state is held in memory: a commit of a transaction the node does not know is answered with 251
+  <code>UnknownTransactionCommitResult</code>. A finished transaction is remembered for 30 minutes.
+  A node that is not primary answers a commit with 10107 <code>UnknownTransactionCommitResult</code> (also for a commit it has
+  applied itself, the new primary may roll it back), or with the recorded abort.</li>
+<li>The commit waits for its write concern up to its last write, majority if it names none, and again when it is repeated.
+  Not acknowledged: <code>ok:1</code> with a <code>writeConcernError</code> and the label <code>UnknownTransactionCommitResult</code> (64 timeout, 189 step
+  down while waiting). Without <code>wtimeout</code> the server waits 10 s; keep <code>idleTimeout</code> above the <code>wtimeout</code>, an idle connection
+  is closed also while its answer waits. A <code>writeConcern</code> on a statement inside the transaction is refused (72).</li>
+<li>A secondary collects the events of a commit and applies them in one step: a reader of a collection there sees all of it or
+  nothing (reads of two collections are two reads, as on the primary), and after a failover a node has all of a commit or none
+  of it. The events are held in memory until they are complete. A commit with more events than the replay buffer holds
+  replicates while the stream stays up; a secondary that has to resume from before it does a full resync.</li>
+<li>Rolling upgrade: a secondary or primary without this applies the events one by one, as before. Upgrade all nodes before you
+  rely on it.</li>
+</ul>
 <h3 id="index-replication">Index replication<a class="headerlink" href="#index-replication" title="Permanent link">&para;</a></h3>
 <p>Secondaries replicate <strong>index definitions</strong> as well as documents (since 6.3.0, #258): the initial
 sync copies the primary's <code>listIndexes</code> output after the data snapshot, and from then on
@@ -3484,15 +3536,13 @@ single broken file can no longer abort the rest, and the log always ends with a 
 <code>INFO</code> when everything came back, an unmissable <code>WARN</code> naming the failed files and the
 restored/total counts when it did not. A partially restored node keeps running, so that
 warning is the only thing telling you it did:</p>
-<div class="language-text highlight"><pre><span></span><code>PARTIAL RESTORE on startup: only 6 of 8 databases restored ... Continuing startup WITHOUT
-the failed databases!
-</code></pre></div>
-<p>Such a node holds back candidacy (logged as <code>holding back candidacy ... failed dump files:
-[...]</code>, once a minute) until an initial sync from a primary has given it a complete copy. If
+<div class="language-text highlight"><pre><span></span><code><span id="__span-48-1"><a id="__codelineno-48-1" name="__codelineno-48-1" href="#__codelineno-48-1"></a>PARTIAL RESTORE on startup: only 6 of 8 databases restored ... Continuing startup WITHOUT
+</span><span id="__span-48-2"><a id="__codelineno-48-2" name="__codelineno-48-2" href="#__codelineno-48-2"></a>the failed databases!
+</span></code></pre></div>
+<p>Such a node holds back candidacy (logged as <code>holding back candidacy ... failed dump files: [...]</code>, once a minute) until an initial sync from a primary has given it a complete copy. If
 the <strong>same</strong> file failed on every node - a dump-format bug, a dump written by a newer version -
 there is no primary to sync from and nobody holds a better copy, so the nodes exchange their
-restore finding and the highest-priority one lifts its guard by itself (#391, <code>LIFTING the
-partial-restore candidacy guard</code> on WARN); the others then sync from it. A peer with a
+restore finding and the highest-priority one lifts its guard by itself (#391, <code>LIFTING the partial-restore candidacy guard</code> on WARN); the others then sync from it. A peer with a
 complete copy, one that lost different files, or one that does not answer keeps every guard
 in place. To pick a node by hand - a mixed-version set during a rolling upgrade, or a peer
 that is down - run <code>db.adminCommand({poppyAcceptPartialRestore: 1})</code> on it.</p>
@@ -3671,8 +3721,7 @@ how much garbage the old generation can hold before G1 marks it.</p>
 real 8.0.26 server, the behaviour is:</p>
 <ul>
 <li><strong>Inserts/stores</strong> of a document over the limit fail with <code>BSONObjectTooLarge</code> (code
-  10334) and mongod's message shape (<code>BSONObj size: N (0x..) is invalid. Size must be
-  between 0 and 16793600(16MB) First element: ...</code>). In practice, well-behaved drivers
+  10334) and mongod's message shape (<code>BSONObj size: N (0x..) is invalid. Size must be between 0 and 16793600(16MB) First element: ...</code>). In practice, well-behaved drivers
   already refuse to <em>send</em> such documents, because the limit is advertised as
   <code>maxBsonObjectSize</code> in the <code>hello</code> handshake — which PoppyDB now answers with the
   <em>configured</em> value instead of a hardcoded one.</li>
@@ -3891,8 +3940,7 @@ database). <code>AnyDatabase</code> roles, the cluster roles and <code>root</cod
   roles and <code>--authorization false</code>. <code>getLog: "startupWarnings"</code> returns the same list.</li>
 </ul>
 <h3 id="custom-roles">Custom roles<a class="headerlink" href="#custom-roles" title="Permanent link">&para;</a></h3>
-<p>Custom roles live in <code>admin.system.roles</code> in mongod's shape (<code>{_id: "&lt;db&gt;.&lt;role&gt;", role, db,
-privileges: [{resource, actions}], roles: [{role, db}]}</code>). A role on a database other than <code>admin</code>
+<p>Custom roles live in <code>admin.system.roles</code> in mongod's shape (<code>{_id: "&lt;db&gt;.&lt;role&gt;", role, db, privileges: [{resource, actions}], roles: [{role, db}]}</code>). A role on a database other than <code>admin</code>
 may only name resources and inherited roles on its own database, and built-in role names are
 reserved. Role documents are validated like user documents: database and role names follow the
 user database rules (no <code>.</code>, space, <code>/</code>, <code>\</code>, <code>$</code>), the <code>_id</code> is unique, unknown fields or a
@@ -4142,8 +4190,7 @@ across a failback to a node that still has an older copy on disk.</p>
 <p><strong>Version gate — protects against rollback after a failback:</strong> an unversioned file always
 applies in full on every leadership change. A versioned file only applies if the file's
 <code>version</code> is <strong>greater than</strong> the last version this cluster actually applied — that applied
-state is itself a small document, <code>admin.system.version { _id: "poppydb.usersFile",
-appliedVersion: N }</code>, and it replicates exactly like the users themselves (same collection-scope
+state is itself a small document, <code>admin.system.version { _id: "poppydb.usersFile", appliedVersion: N }</code>, and it replicates exactly like the users themselves (same collection-scope
 rule as <code>admin.system.users</code>). Concretely: node A applies version 3 and becomes primary; a
 network partition later promotes node B, which still has version 2 of the file on local disk —
 B's apply is skipped (<code>appliedVersion 3 &gt;= file version 2</code>, logged at INFO) instead of rolling
@@ -4867,8 +4914,7 @@ that JVM is affected. Neither is undone by <code>PoppyDB.shutdown()</code>.</p>
 <li>✅ <strong>Authentication</strong> - Real SCRAM-SHA-1/SHA-256, opt-in via <code>--auth</code> (since v6.3.0) - see
   <a href="#authentication-auth">Authentication</a></li>
 <li>✅ <strong>Authorization</strong> - built-in and custom roles are enforced with <code>--auth</code> (default
-  <code>--authorization true</code>; see <a href="#authorization">Authorization</a>); the switch <code>--authorization
-  false</code> restores the 6.x behaviour until 7.1.</li>
+  <code>--authorization true</code>; see <a href="#authorization">Authorization</a>); the switch <code>--authorization false</code> restores the 6.x behaviour until 7.1.</li>
 </ul>
 <h2 id="when-not-to-use">When NOT to Use<a class="headerlink" href="#when-not-to-use" title="Permanent link">&para;</a></h2>
 <p><strong>Avoid for:</strong>

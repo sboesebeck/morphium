@@ -966,6 +966,17 @@
   
 </li>
         
+          <li class="md-nav__item">
+  <a href="#transaction-semantics" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Transaction semantics
+      
+    </span>
+  </a>
+  
+</li>
+        
       </ul>
     </nav>
   
@@ -2937,6 +2948,17 @@
   
 </li>
         
+          <li class="md-nav__item">
+  <a href="#transaction-semantics" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Transaction semantics
+      
+    </span>
+  </a>
+  
+</li>
+        
       </ul>
     </nav>
   
@@ -3450,6 +3472,7 @@
 <li>✅ <strong>Database-scoped Sharing</strong>: Optional driver sharing for multiple Morphium instances (opt-in)</li>
 <li>✅ <strong>Database-level Watches</strong>: Watch all collections in a database (v6.1.0)</li>
 <li>✅ <strong>PoppyDB Integration</strong>: Full change stream support via wire protocol (v6.1.0)</li>
+<li><strong>Order</strong>: the sequence of the events is the order of the writes, and events are delivered in that order (#607). A watch gets the events from its registration (or resume token) on</li>
 </ul>
 <h3 id="messaging-system-v61">Messaging System (v6.1)<a class="headerlink" href="#messaging-system-v61" title="Permanent link">&para;</a></h3>
 <ul>
@@ -3468,9 +3491,32 @@
 </ul>
 <h3 id="transactions">Transactions<a class="headerlink" href="#transactions" title="Permanent link">&para;</a></h3>
 <ul>
-<li>✅ <strong>Basic Transactions</strong>: start, commit, abort (single-instance)</li>
+<li><strong>Transactions</strong>: start, commit, abort (single instance), see <a href="#transaction-semantics">Transaction semantics</a></li>
 <li>❌ <strong>Multi-document ACID</strong>: Limited to single instance</li>
 <li>✅ <strong>Replica Sets</strong>: Real leader election, initial sync and automatic failover in <code>PoppyDB</code> (see <a href="../poppydb/#replica-set-behavior">PoppyDB § Replica Set Behavior</a>); no replica set simulation within a single <code>InMemoryDriver</code> instance.</li>
+</ul>
+<h3 id="transaction-semantics">Transaction semantics<a class="headerlink" href="#transaction-semantics" title="Permanent link">&para;</a></h3>
+<p>A transaction belongs to the thread that started it. It reads and writes a private copy of the data taken at the
+start, which never shows half of another commit.</p>
+<ul>
+<li>The commit applies what the transaction changed document by document, completely or not at all. Writes of
+  others to other documents survive.</li>
+<li>It fails with code 112 (WriteConflict) and the label <code>TransientTransactionError</code>, applying nothing, if somebody
+  else wrote a document that the transaction wrote, dropped a collection it wrote to, or holds a unique key it
+  needs. Difference to mongod: there a write from outside waits for the transaction, here it succeeds and the
+  transaction fails at the commit. No data is lost, but a much written document can starve transactions.</li>
+<li>Change streams see the changes at the commit, in the order of the writes, with a common <code>lsid</code> and
+  <code>txnNumber</code> and are published as one block (consecutive resume tokens). An abort emits nothing. A message sent in a transaction is delivered after the commit, so
+  waiting for its answer inside the transaction times out, as on mongod.</li>
+<li>A statement that fails leaves nothing behind in the transaction. An <code>insert</code> that reports write errors keeps
+  the documents it reports as inserted; mongod would abort the transaction here.</li>
+<li>Refused with code 263, the transaction stays usable: <code>drop</code>, <code>dropDatabase</code>, <code>dropIndexes</code>, rename, clear, a
+  new index on a collection with documents, inserting into or creating a capped collection, user and role
+  commands, <code>$out</code>, <code>$merge</code>. <code>count</code>, <code>listCollections</code> and <code>listIndexes</code> are answered (mongod refuses them).</li>
+<li>A collection or index created in a transaction exists from the commit on; until then a unique index of this
+  kind is not enforced, a duplicate fails the commit.</li>
+<li>Memory: <code>startTransaction()</code> copies every collection of every database, and the log holds up to two copies of
+  each written document until the transaction ends. There is no limit on the size of a transaction.</li>
 </ul>
 <h2 id="v61-improvements">V6.1 Improvements<a class="headerlink" href="#v61-improvements" title="Permanent link">&para;</a></h2>
 <p>Morphium 6.1 introduced the features that make PoppyDB a true <strong>drop-in replacement</strong> for MongoDB:</p>

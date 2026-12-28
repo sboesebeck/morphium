@@ -1653,6 +1653,17 @@
 </li>
       
         <li class="md-nav__item">
+  <a href="#40-transactions-of-the-inmemorydriver-601" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        40. Transactions of the InMemoryDriver (#601)
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
   <a href="#41-updateusingfields-with-a-callback-calls-it-606" class="md-nav__link">
     <span class="md-ellipsis">
       
@@ -3225,6 +3236,17 @@
 </li>
       
         <li class="md-nav__item">
+  <a href="#40-transactions-of-the-inmemorydriver-601" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        40. Transactions of the InMemoryDriver (#601)
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
   <a href="#41-updateusingfields-with-a-callback-calls-it-606" class="md-nav__link">
     <span class="md-ellipsis">
       
@@ -3531,6 +3553,12 @@ Every item names what changed, how to find the code that is affected, and what t
 <td><code>findOneAndDelete</code> always goes to the server</td>
 <td>you call it on a <code>@Cache</code> class and rely on remove callbacks, cascades or cache clear messages</td>
 <td>see the item</td>
+</tr>
+<tr>
+<td>40</td>
+<td>Transactions are applied by the commit, as a whole, with conflicts and a write concern</td>
+<td>you use transactions, on the InMemoryDriver, PoppyDB or (commit errors in the driver) MongoDB</td>
+<td>rerun on <code>TransientTransactionError</code>, see the item</td>
 </tr>
 <tr>
 <td>41</td>
@@ -4010,8 +4038,7 @@ and <code>SingleCollectionMessaging.MessageTimeoutException</code>/<code>SystemS
 </span></code></pre></div>
 <p><strong>Vetoes are unchecked.</strong> <code>CacheSyncVetoException</code> extends <code>MorphiumException</code> like <code>MorphiumAccessVetoException</code>; it was a checked <code>Exception</code>. The <code>throws</code> clauses of
 <code>CacheSyncListener.preClear(Class)</code> and <code>MessagingCacheSyncListener.preSendClearMsg(Class, Msg)</code> (and of <code>MessagingCacheSynchronizer.firePreSendEvent</code>,
-<code>AbstractCacheSynchronizer.firePreClearEvent</code>) are gone. A listener that declares <code>throws CacheSyncVetoException</code> still compiles, and so does a <code>catch
-(CacheSyncVetoException e)</code>. What does not compile any more: a <code>catch (CacheSyncVetoException e)</code> that stands <strong>behind</strong> a <code>catch (RuntimeException e)</code> of the same <code>try</code>
+<code>AbstractCacheSynchronizer.firePreClearEvent</code>) are gone. A listener that declares <code>throws CacheSyncVetoException</code> still compiles, and so does a <code>catch (CacheSyncVetoException e)</code>. What does not compile any more: a <code>catch (CacheSyncVetoException e)</code> that stands <strong>behind</strong> a <code>catch (RuntimeException e)</code> of the same <code>try</code>
 ("exception has already been caught"). And a <code>catch (RuntimeException e)</code> around your own call of a listener now catches the veto, too.</p>
 <p><strong>Unsupported operations</strong> raise <code>UnsupportedOperationException</code> instead of a bare <code>RuntimeException</code>: <code>Statistics.put/putAll/remove</code>, <code>loadAll</code>, <code>invoke</code> and <code>invokeAll</code> of
 the JCache <code>CacheImpl</code>, <code>$accumulator</code> in a <code>$group</code> on the InMemoryDriver, <code>SaslAuthCommand.executeAsync()</code>.</p>
@@ -4915,12 +4942,10 @@ and the entity was read through the mapper afterwards:</p>
   it (the last three steps are part of the test). <code>Query.set</code> refuses a plaintext for an encrypted field (item 4). Treat the value as disclosed to everyone who could read the
   collection.</li>
 <li><code>LocalDate</code>, <code>BigDecimal</code> as <code>{value: ...}</code>: <code>db.coll.updateMany({"local_date.value": {$exists: true}}, [{$set: {local_date: "$local_date.value"}}])</code>.</li>
-<li><code>List&lt;MorphiumId&gt;</code>: <code>db.coll.updateMany({"id_list.morphium id": {$exists: true}}, [{$set: {id_list: {$map: {input: "$id_list", as: "e", in: {$toObjectId: {$getField:
-  {field: "morphium id", input: "$$e"}}}}}}}])</code>, or in Java: read the entity, replace each map by <code>new MorphiumId((String) map.get("morphium id"))</code>, <code>store()</code>.</li>
+<li><code>List&lt;MorphiumId&gt;</code>: <code>db.coll.updateMany({"id_list.morphium id": {$exists: true}}, [{$set: {id_list: {$map: {input: "$id_list", as: "e", in: {$toObjectId: {$getField: {field: "morphium id", input: "$$e"}}}}}}}])</code>, or in Java: read the entity, replace each map by <code>new MorphiumId((String) map.get("morphium id"))</code>, <code>store()</code>.</li>
 <li>a single reference stored as a document: <code>db.coll.updateMany({ref: {$type: "object"}}, [{$set: {ref: "$ref._id"}}])</code>. The read does not fail here, but the field is null, so
   a <code>store()</code> of the entity as it was read would write null over the reference.</li>
-<li>a reference list stored as documents: <code>db.coll.updateMany({"ref_list._id": {$exists: true}}, [{$set: {ref_list: {$map: {input: "$ref_list", as: "r", in:
-  {referenced_class_name: {$literal: "com.example.Target"}, collection_name: null, lazy: false, refid: "$$r._id"}}}}}])</code> with the class name of the referenced entity. This is
+<li>a reference list stored as documents: <code>db.coll.updateMany({"ref_list._id": {$exists: true}}, [{$set: {ref_list: {$map: {input: "$ref_list", as: "r", in: {referenced_class_name: {$literal: "com.example.Target"}, collection_name: null, lazy: false, refid: "$$r._id"}}}}}])</code> with the class name of the referenced entity. This is
   the form <code>store()</code> wrote in the test for a list of references without <code>lazyLoading</code>; if yours differ (compare with a document that was only inserted), <code>$unset</code> the list
   instead, read the entity, set the references and <code>store()</code> it.</li>
 <li><code>@ReadOnly</code>: <code>store()</code> never writes such a field, so storing the entity again does <strong>not</strong> restore it. Write the right value in the database:
@@ -5009,8 +5034,7 @@ stored or stored in part.</p>
 <li><code>storeList(list, collection)</code>, <code>saveList(list, collection)</code>, and both with a <code>null</code> callback;</li>
 <li><code>store(o, collection)</code> when <code>o</code> is a <code>List</code> or another <code>Collection</code>, and <code>store(o, collection, null)</code>, <code>save(o, collection, null)</code> for such an <code>o</code>.</li>
 </ul>
-<p>Not affected, they threw in 6.3 already: <code>store(list)</code>, <code>storeList(list)</code>, <code>saveList(list)</code>, <code>saveList(list, callback)</code>, <code>storeList(list, collection,
-continueOnError)</code>, and <code>store(list, collection, callback)</code> with a <code>List</code> and a callback of its element type (the compiler binds it to another method,
+<p>Not affected, they threw in 6.3 already: <code>store(list)</code>, <code>storeList(list)</code>, <code>saveList(list)</code>, <code>saveList(list, callback)</code>, <code>storeList(list, collection, continueOnError)</code>, and <code>store(list, collection, callback)</code> with a <code>List</code> and a callback of its element type (the compiler binds it to another method,
 see item 24).</p>
 <p><strong>In 7</strong> the exception of the writer reaches the caller unchanged, with the type a single <code>store()</code> throws: <code>VersionMismatchException</code>,
 <code>MorphiumDriverException</code>, or what a post store listener throws (item 22). A list with entities of several classes is written class by class, in the order in
@@ -5300,6 +5324,43 @@ and no longer happen (they never happened without a cached read):</p>
 </ul>
 <p><code>postLoad</code> is now called for every returned document.</p>
 <p><strong>Do:</strong> if you rely on one of these, read the entity and call <code>delete(entity)</code>, which is not atomic, or do the work after <code>findOneAndDelete</code> yourself.</p>
+<h2 id="40-transactions-of-the-inmemorydriver-601">40. Transactions of the InMemoryDriver (#601)<a class="headerlink" href="#40-transactions-of-the-inmemorydriver-601" title="Permanent link">&para;</a></h2>
+<p>In 6.x the InMemoryDriver announced a write of a transaction at once, also if the transaction was aborted
+afterwards, and the commit replaced every written collection as a whole, so that writes of others to it since
+the start were lost. In 7.0:</p>
+<ul>
+<li>A change stream sees nothing while a transaction is open, everything in the order of the writes after the
+  commit, and nothing after an abort.</li>
+<li>The commit applies the written documents one by one. If somebody else wrote one of them, or took a unique key
+  the transaction needs, <code>commitTransaction()</code> throws a <code>MorphiumDriverException</code> with code 112 (WriteConflict)
+  and the label <code>TransientTransactionError</code>; nothing is applied. Run the transaction again. Difference to
+  mongod: there the other writer waits, here it succeeds and the transaction fails, so a much written document
+  can starve transactions.</li>
+<li>A failed update or store leaves nothing of itself in the transaction.</li>
+<li>Refused in a transaction with code 263 (OperationNotSupportedInTransaction), the transaction stays usable:
+  <code>drop</code> (also of a missing collection), <code>dropDatabase</code>, <code>dropIndexes</code>, rename, clear, a new index on a
+  collection with documents, inserting into a capped collection, creating a capped collection, user and role
+  commands, <code>$out</code> and <code>$merge</code>. A test that drops a collection inside a transaction has to drop it outside.
+  <code>count</code>, <code>listCollections</code> and <code>listIndexes</code> are still answered.</li>
+<li>An index or a collection created in a transaction exists from the commit on.</li>
+</ul>
+<p>PoppyDB (#602): a transaction belongs to the session, not to the connection. A <code>commitTransaction</code> or
+<code>abortTransaction</code> for a transaction the server does not know is an error now (251) where 6.x answered <code>ok</code>; after a
+restart or a failover the label of such a commit is <code>UnknownTransactionCommitResult</code>. A closed connection does not end
+a transaction. A transaction lives at most 60 seconds and at most 32 are open at the same time. <code>count</code>,
+<code>listCollections</code> and <code>listIndexes</code> are refused in a transaction, as on MongoDB (263).</p>
+<p>In the driver, error 251 (<code>NoSuchTransaction</code>) is a plain <code>MorphiumDriverException</code> with its code and error labels, no longer a
+<code>MorphiumDriverNetworkException</code>: change a <code>catch</code> that relied on that. <code>commitTransaction</code> now also throws for a
+<code>writeConcernError</code>. A commit whose outcome is unknown (network failure, lost reply) carries the label
+<code>UnknownTransactionCommitResult</code>; Morphium does not repeat it on its own. <code>abortTransaction</code> no longer throws when the server had
+aborted the transaction already.</p>
+<p>The commit waits for its write concern, on PoppyDB too (#599). Morphium sends the driver's <code>wtimeout</code> (default 10 s) with it and names
+no <code>w</code> unless the driver has one above 1, so the default of the server applies: majority. In 6.x the write concern was removed from the
+commit, and PoppyDB answered at once. With a secondary down or lagging a commit can now fail with a <code>WriteConcernNotSatisfiedException</code>
+(<code>UnknownTransactionCommitResult</code>) although the primary has the writes. On PoppyDB a <code>writeConcern</code> on a statement inside a transaction
+is refused with 72, as on MongoDB.</p>
+<p>PoppyDB secondaries apply a commit as a whole (#599). Upgrade all nodes of a replica set before you rely on it: an older secondary, or a
+secondary of an older primary, applies the writes one by one.</p>
 <h2 id="41-updateusingfields-with-a-callback-calls-it-606">41. <code>updateUsingFields</code> with a callback calls it (#606)<a class="headerlink" href="#41-updateusingfields-with-a-callback-calls-it-606" title="Permanent link">&para;</a></h2>
 <p>6.x accepted an <code>AsyncOperationCallback</code> in <code>updateUsingFields</code> and never called it: the write ran on the calling thread and errors were thrown. 7 hands the callback to
 the writer, as <code>store()</code> does: the call can return before the document is written, an error goes to <code>onOperationError</code> and is not thrown, and <code>onOperationSucceeded</code>
@@ -5348,6 +5409,8 @@ is called once after the write. Calls without a callback (or with <code>null</co
 <li>Search for <code>findOneAndDelete</code> on <code>@Cache</code> classes (item 39).</li>
 <li>Look for plain text in <code>@Encrypted</code> fields (item 37).</li>
 <li>Search for <code>updateUsingFields(</code> with a callback (item 41), and check documents whose references were written with it: they can hold their own <code>_id</code> (#606).</li>
+<li>Check the code around <code>startTransaction()</code>: rerun on <code>TransientTransactionError</code>, handle <code>UnknownTransactionCommitResult</code>, no <code>drop</code>
+    inside a transaction (item 40).</li>
 </ol>
 
 

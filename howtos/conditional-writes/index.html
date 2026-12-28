@@ -2547,8 +2547,7 @@ With <code>upsert()</code> a guard that does not hold makes the write try an ins
 </span></code></pre></div>
 <p>If an OPEN case exists, the filter matches and the caller joins it (<code>UPDATED</code>). If none exists, the upsert inserts (<code>INSERTED</code>). If two callers see none at the same moment, the second insert hits the unique
 index and comes back as <code>DUPLICATE_KEY</code>: <strong>repeat once</strong>, the case of the winner exists now and the filter matches it. Treating <code>DUPLICATE_KEY</code> as a failure (an empty result, an exception) loses a request
-although the guarantee "never two OPEN cases" held. A partial index cannot be declared with <code>@Index</code> (its options string has no nested filter): create it with <code>Morphium.ensureIndex(type, collection, key,
-Map.of("unique", true, "partialFilterExpression", Map.of("state", "OPEN")))</code>.</p>
+although the guarantee "never two OPEN cases" held. A partial index cannot be declared with <code>@Index</code> (its options string has no nested filter): create it with <code>Morphium.ensureIndex(type, collection, key, Map.of("unique", true, "partialFilterExpression", Map.of("state", "OPEN")))</code>.</p>
 <h2 id="which-class-to-use">Which class to use<a class="headerlink" href="#which-class-to-use" title="Permanent link">&para;</a></h2>
 <ul>
 <li>The builder (<code>modify()</code> and <code>UpdateOutcome</code>) is the primitive; everything above is written with it. Start there.</li>

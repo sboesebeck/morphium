@@ -2807,8 +2807,7 @@ validation for <code>morphium.*</code> keys.</p>
 annotated class's package and sub-packages; pass explicit packages via <code>value()</code>/
 <code>basePackages()</code> to scan elsewhere.</p>
 <p>Repository interfaces extend either <code>jakarta.data.repository.CrudRepository&lt;T, K&gt;</code>
-(the plain Jakarta Data interface) or <code>de.caluga.morphium.data.MorphiumRepository&lt;T,
-K&gt;</code>, which adds Morphium-specific escape hatches with no Jakarta Data equivalent:</p>
+(the plain Jakarta Data interface) or <code>de.caluga.morphium.data.MorphiumRepository&lt;T, K&gt;</code>, which adds Morphium-specific escape hatches with no Jakarta Data equivalent:</p>
 <div class="language-java highlight"><pre><span></span><code><span id="__span-3-1"><a id="__codelineno-3-1" name="__codelineno-3-1" href="#__codelineno-3-1"></a><span class="c1">// Distinct values for a field</span>
 </span><span id="__span-3-2"><a id="__codelineno-3-2" name="__codelineno-3-2" href="#__codelineno-3-2"></a><span class="n">List</span><span class="o">&lt;</span><span class="n">Object</span><span class="o">&gt;</span><span class="w"> </span><span class="n">categories</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="n">products</span><span class="p">.</span><span class="na">distinct</span><span class="p">(</span><span class="s">"category"</span><span class="p">);</span>
 </span><span id="__span-3-3"><a id="__codelineno-3-3" name="__codelineno-3-3" href="#__codelineno-3-3"></a>
@@ -2882,8 +2881,7 @@ original exception unchanged) if the method throws.</p>
 </span></code></pre></div>
 <p>Disable it with <code>management.health.morphium.enabled=false</code>, or override it entirely
 by defining your own <code>@Bean(name = "morphiumHealthIndicator") HealthIndicator</code> — the
-auto-configured bean backs off via <code>@ConditionalOnMissingBean(name =
-"morphiumHealthIndicator")</code>.</p>
+auto-configured bean backs off via <code>@ConditionalOnMissingBean(name = "morphiumHealthIndicator")</code>.</p>
 <h2 id="testing-without-a-mongodb-instance">Testing without a MongoDB instance<a class="headerlink" href="#testing-without-a-mongodb-instance" title="Permanent link">&para;</a></h2>
 <div class="language-properties highlight"><pre><span></span><code><span id="__span-6-1"><a id="__codelineno-6-1" name="__codelineno-6-1" href="#__codelineno-6-1"></a><span class="c1"># src/test/resources/application-test.properties</span>
 </span><span id="__span-6-2"><a id="__codelineno-6-2" name="__codelineno-6-2" href="#__codelineno-6-2"></a><span class="na">morphium.database</span><span class="o">=</span><span class="s">test</span>

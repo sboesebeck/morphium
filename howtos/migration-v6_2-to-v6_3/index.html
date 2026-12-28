@@ -2984,8 +2984,7 @@ now leaves <code>deleteAt</code> unset when no TTL was chosen, so the send path 
 an explicit TTL on every answer to work around sporadic answer timeouts, you can drop that.</p>
 <h3 id="client-side-wire-compression-snappyzlib-works">Client-side wire compression (snappy/zlib) works<a class="headerlink" href="#client-side-wire-compression-snappyzlib-works" title="Permanent link">&para;</a></h3>
 <p><code>SingleMongoConnection.sendQuery()</code> gave the <code>OP_COMPRESSED</code> envelope a <em>fresh</em> request id while
-the reply matcher waited for the inner message's id, so every reply triggered <code>connection out of
-sync</code>, killed the connection and eventually removed the host from the pool (<code>No such host</code>).
+the reply matcher waited for the inner message's id, so every reply triggered <code>connection out of sync</code>, killed the connection and eventually removed the host from the pool (<code>No such host</code>).
 Client-side compression is usable now against both MongoDB and PoppyDB; server-side-only
 compression was never affected. <strong>What to change:</strong> if you disabled client-side compression as a
 workaround, you can turn it back on.</p>
