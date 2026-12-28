@@ -4,13 +4,12 @@ As of 2026-10-15. Generated from `docs/tasks/ledger.yaml` with `python3 scripts/
 
 Sources: [reproduction](../research/reproduction-results.md), [jakarta-data](../research/jakarta-data-1.1.md), [other-clients](../research/other-clients.md)
 
-Status: open 67, blocked 2, done 152
+Status: open 65, blocked 2, done 154
 
 ## Overview
 
 | ID | Status | Prio | Type | Title | Effort | Ticket | Depends on |
 |---|---|---|---|---|---|---|---|
-| MOR-152 | open | 2 | defect | BsonDecoder returns a BSON timestamp as a Long, so PoppyDB stores and sorts it as a number | M | GitHub #576 |  |
 | MOR-155 | open | 2 | defect | InMemoryDriver: commands that answer differently from mongod (createIndexes, distinct, $literal, aggregation $match) | M | GitHub #584 |  |
 | MOR-157 | open | 2 | defect | Failures that are still swallowed: aggregate with a callback, complexQueryOne, messaging reread, two mappers | M |  |  |
 | MOR-161 | open | 2 | implementation | InMemoryDriver: a find by _id is a collection scan, and a one-sided range with sort and limit collects the whole index tail | M |  |  |
@@ -69,7 +68,6 @@ Status: open 67, blocked 2, done 152
 | MOR-206 | open | 3 | defect | Read cache: asMapList() entries live under Map.class and are never cleared by clearCachefor(entity) | S |  |  |
 | MOR-208 | open | 3 | defect | CacheHousekeeper: one cached asMapList() result aborts the whole expiry pass | S |  | MOR-206 |
 | MOR-209 | open | 3 | defect | ObjectMapperImpl: getElementClass/getKeyClass return the reflection class for a wildcard type | M |  |  |
-| MOR-210 | open | 3 | defect | An entity field of the type org.bson.types.ObjectId cannot be stored or read | M | GitHub #581 |  |
 | MOR-211 | open | 3 | clarification | Write concern gaps left open by MOR-202: transactions, WAIT_FOR_SLAVE, an arbiter in the seed list, mongod on the in-memory storage engine | M |  |  |
 | MOR-214 | open | 3 | defect | Dump files of databases whose names differ only by case or Unicode normalization overwrite each other | M |  |  |
 | MOR-215 | open | 3 | defect | Wire compression: hello advertises snappy and zlib whatever is configured, and the driver compresses without looking at what the server accepted | M |  |  |
@@ -166,6 +164,7 @@ Status: open 67, blocked 2, done 152
 | MOR-140 | done | 2 | clarification | Decide: is a BigDecimal stored as a double the contract of 7.0, or a defect (blocks MOR-122) | S |  |  |
 | MOR-141 | done | 2 | clarification | Decide: may the InMemoryDriver change what it stores inside 7.x (blocks MOR-127) | S |  |  |
 | MOR-151 | done | 2 | defect | InMemoryDriver: a sort over a sub-document and a number raises a ClassCastException | S |  |  |
+| MOR-152 | done | 2 | defect | BsonDecoder returns a BSON timestamp as a Long, so PoppyDB stores and sorts it as a number | M | GitHub #576 |  |
 | MOR-159 | done | 2 | defect | Settings: equals answers true early, encryptionSettings are not read from properties or JSON, documentation names a method that does not exist | M | GitHub #577 |  |
 | MOR-160 | done | 2 | defect | Mappers: a cast to Long fails for an int32 | M | GitHub #578 |  |
 | MOR-173 | done | 2 | defect | A Short in a List or in a Map<String, Object> is stored as {value: 7}, and the form 6.x wrote is refused on read | M |  |  |
@@ -231,6 +230,7 @@ Status: open 67, blocked 2, done 152
 | MOR-189 | done | 3 | defect | Buffered writer: set and updateUsingFields do not set @LastChange, the direct writer does | S | GitHub #583 |  |
 | MOR-204 | done | 3 | defect | Read cache: the cache key loses value types, eq("1") and eq(1) share an entry | S | GitHub #579 |  |
 | MOR-205 | done | 3 | defect | Read cache: overrideDB is not part of the cache key, and Query.getFindCmd() ignores it | S | GitHub #580 |  |
+| MOR-210 | done | 3 | defect | An entity field of the type org.bson.types.ObjectId cannot be stored or read | M | GitHub #581 |  |
 
 ## Details
 
@@ -2767,9 +2767,11 @@ Commits: 19e692002, 9dc066488, a37a65723
 
 ### MOR-152 BsonDecoder returns a BSON timestamp as a Long, so PoppyDB stores and sorts it as a number
 
-Status **open**, priority 2, type defect, effort M
+Status **done**, priority 2, type defect, effort M
 
 BsonDecoder (case 0x11 falls through to the int64 case) hands a BSON timestamp back as a Long. A client cannot tell it from an int64, and the PoppyDB server, which decodes the wire with the same decoder, stores a Long: on PoppyDB a timestamp sorts among the numbers and matches a number, on mongod it sorts after the dates and matches no number. MOR-127 added BsonDecoder.decodeDocumentKeepingTimestamps for the InMemoryDriver; the PoppyDB server path does not use it. MixedTypeSortParityTest pins the PoppyDB order with a branch that names this task. Changing what a client reads is a breaking change and needs a decision. Decided on 2026-12-27: a client reads a BSON timestamp as MongoTimestamp.
+
+Evidence: BsonDecoder returns MongoTimestamp for type 0x11 everywhere; typed long fields and the getters of ChangeStreamEvent and HelloResult keep the raw value (migration guide item 34). MongoTimestampParityTest gives the same results on InMemoryDriver, MongoDB 9.0.4 and PoppyDB, the PoppyDB branch in MixedTypeSortParityTest is gone, MongoTimestampReplicationTest covers replication and dump. Full run on 3dccacf82 on 2026-12-28: InMem 543, MongoDB 404 and 404, PoppyDB 400 and 400 classes, extension modules 139, 0 failures, 0 flaky; PoppyDB module 1096 tests, 0 failures, 2 skipped on 06999c73c (one test corrected: ReplicationStatsTest).
 
 Acceptance:
 
@@ -2780,6 +2782,8 @@ Acceptance:
 Source: morphium-core/src/main/java/de/caluga/morphium/driver/bson/BsonDecoder.java, morphium-core/src/test/java/de/caluga/test/mongo/suite/base/MixedTypeSortParityTest.java
 
 Ticket: GitHub #576
+
+Commits: d51ce240a
 
 ### MOR-153 PoppyDB: malformed wire messages get no answer, and the InvalidBSON answer may never reach the client
 
@@ -3648,9 +3652,11 @@ Source: morphium-core/src/main/java/de/caluga/morphium/ObjectMapperImpl.java
 
 ### MOR-210 An entity field of the type org.bson.types.ObjectId cannot be stored or read
 
-Status **open**, priority 3, type defect, effort M
+Status **done**, priority 3, type defect, effort M
 
 Split off from MOR-160 after its spec review; read from the source, not run. store() of an entity with an ObjectId field, a List<ObjectId> or a Map<String, ObjectId> fails with IllegalArgumentException "Object is no entity: ObjectId". Reading a document written by another client throws in AnnotationAndReflectionHelper.convertType for a plain field and sets an @Id ObjectId to null with a log line ("cannot convert - ID IS SET TO NULL"), because the decoder and the InMemoryDriver always return a MorphiumId. The conversions in ObjectMapperImpl for an ObjectId id field are dead code, one of them casts a String to ObjectId. Queries with an ObjectId or MorphiumId value already match on both drivers. To decide first: a hex String is deliberately NOT converted for an ObjectId field (MOR-132, pinned by ConvertIdValueTest and by QueryExecutorIdStringTest in morphium-jakarta-data); supporting the field type must either keep that or change both pins. Also open: InMemoryDriver.dump() registers a type mapper for ObjectId on the mapper of the application and never removes it. Decided on 2026-12-27: a hex String is still not converted for an ObjectId field; the two pins stay.
+
+Evidence: ObjectId fields, ids, list, set and array elements and map values are stored as BSON ObjectId and read by the declared type (ObjectIdFieldTest on InMemoryDriver, MongoDB and PoppyDB). A hex String is not converted, the two pins are unchanged. Data written by the released 6.3.13 is read and migrated by SerializedBlobs. dump() registers no mapper any more. Full run on 3dccacf82 on 2026-12-28: InMem 543, MongoDB 404 and 404, PoppyDB 400 and 400 classes, extension modules 139, 0 failures, 0 flaky; PoppyDB module 1096 tests, 0 failures, 2 skipped on 06999c73c (one test corrected: ReplicationStatsTest).
 
 Acceptance:
 
@@ -3660,6 +3666,8 @@ Acceptance:
 Source: morphium-core/src/main/java/de/caluga/morphium/ObjectMapperImpl.java, morphium-core/src/main/java/de/caluga/morphium/AnnotationAndReflectionHelper.java
 
 Ticket: GitHub #581
+
+Commits: badfcbca2, 68e80e5d3
 
 ### MOR-211 Write concern gaps left open by MOR-202: transactions, WAIT_FOR_SLAVE, an arbiter in the seed list, mongod on the in-memory storage engine
 

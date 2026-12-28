@@ -2886,7 +2886,7 @@ tasks:
 - id: MOR-152
   title: 'BsonDecoder returns a BSON timestamp as a Long, so PoppyDB stores and sorts it as a number'
   type: defect
-  status: open
+  status: done
   priority: 2
   effort: M
   description: 'BsonDecoder (case 0x11 falls through to the int64 case) hands a BSON timestamp back as a Long. A client cannot tell it from an int64, and the PoppyDB server, which decodes the wire with the same decoder, stores a Long: on PoppyDB a timestamp sorts among the numbers and matches a number, on mongod it sorts after the dates and matches no number. MOR-127 added BsonDecoder.decodeDocumentKeepingTimestamps for the InMemoryDriver; the PoppyDB server path does not use it. MixedTypeSortParityTest pins the PoppyDB order with a branch that names this task. Changing what a client reads is a breaking change and needs a decision. Decided on 2026-12-27: a client reads a BSON timestamp as MongoTimestamp.'
@@ -2898,6 +2898,9 @@ tasks:
   - morphium-core/src/main/java/de/caluga/morphium/driver/bson/BsonDecoder.java
   - morphium-core/src/test/java/de/caluga/test/mongo/suite/base/MixedTypeSortParityTest.java
   ticket: 'GitHub #576'
+  evidence: 'BsonDecoder returns MongoTimestamp for type 0x11 everywhere; typed long fields and the getters of ChangeStreamEvent and HelloResult keep the raw value (migration guide item 34). MongoTimestampParityTest gives the same results on InMemoryDriver, MongoDB 9.0.4 and PoppyDB, the PoppyDB branch in MixedTypeSortParityTest is gone, MongoTimestampReplicationTest covers replication and dump. Full run on 3dccacf82 on 2026-12-28: InMem 543, MongoDB 404 and 404, PoppyDB 400 and 400 classes, extension modules 139, 0 failures, 0 flaky; PoppyDB module 1096 tests, 0 failures, 2 skipped on 06999c73c (one test corrected: ReplicationStatsTest).'
+  commits:
+  - d51ce240a
 - id: MOR-153
   title: 'PoppyDB: malformed wire messages get no answer, and the InvalidBSON answer may never reach the client'
   type: defect
@@ -3739,7 +3742,7 @@ tasks:
 - id: MOR-210
   title: 'An entity field of the type org.bson.types.ObjectId cannot be stored or read'
   type: defect
-  status: open
+  status: done
   priority: 3
   effort: M
   description: 'Split off from MOR-160 after its spec review; read from the source, not run. store() of an entity with an ObjectId field, a List<ObjectId> or a Map<String, ObjectId> fails with IllegalArgumentException "Object is no entity: ObjectId". Reading a document written by another client throws in AnnotationAndReflectionHelper.convertType for a plain field and sets an @Id ObjectId to null with a log line ("cannot convert - ID IS SET TO NULL"), because the decoder and the InMemoryDriver always return a MorphiumId. The conversions in ObjectMapperImpl for an ObjectId id field are dead code, one of them casts a String to ObjectId. Queries with an ObjectId or MorphiumId value already match on both drivers. To decide first: a hex String is deliberately NOT converted for an ObjectId field (MOR-132, pinned by ConvertIdValueTest and by QueryExecutorIdStringTest in morphium-jakarta-data); supporting the field type must either keep that or change both pins. Also open: InMemoryDriver.dump() registers a type mapper for ObjectId on the mapper of the application and never removes it. Decided on 2026-12-27: a hex String is still not converted for an ObjectId field; the two pins stay.'
@@ -3750,6 +3753,10 @@ tasks:
   - morphium-core/src/main/java/de/caluga/morphium/ObjectMapperImpl.java
   - morphium-core/src/main/java/de/caluga/morphium/AnnotationAndReflectionHelper.java
   ticket: 'GitHub #581'
+  evidence: 'ObjectId fields, ids, list, set and array elements and map values are stored as BSON ObjectId and read by the declared type (ObjectIdFieldTest on InMemoryDriver, MongoDB and PoppyDB). A hex String is not converted, the two pins are unchanged. Data written by the released 6.3.13 is read and migrated by SerializedBlobs. dump() registers no mapper any more. Full run on 3dccacf82 on 2026-12-28: InMem 543, MongoDB 404 and 404, PoppyDB 400 and 400 classes, extension modules 139, 0 failures, 0 flaky; PoppyDB module 1096 tests, 0 failures, 2 skipped on 06999c73c (one test corrected: ReplicationStatsTest).'
+  commits:
+  - badfcbca2
+  - 68e80e5d3
 - id: MOR-211
   title: 'Write concern gaps left open by MOR-202: transactions, WAIT_FOR_SLAVE, an arbiter in the seed list, mongod on the in-memory storage engine'
   type: clarification
