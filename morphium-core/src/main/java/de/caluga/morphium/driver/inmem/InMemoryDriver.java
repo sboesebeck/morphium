@@ -2634,6 +2634,19 @@ public class InMemoryDriver implements MorphiumDriver, MongoConnection {
         return null;
     }
 
+    /** the reply of an aggregation that failed: a caller that reads documents gets the error instead of an empty result (GH-401) */
+    private static final class FailedAggregation extends LinkedHashMap<String, Object> {
+        private static final long serialVersionUID = 1L;
+    }
+
+    private static void raiseFailedAggregation(Map<String, Object> reply) throws MorphiumDriverException {
+        if (reply instanceof FailedAggregation) {
+            MorphiumDriverException ex = new MorphiumDriverException(String.valueOf(reply.get("errmsg")));
+            ex.setMongoCode(reply.get("code"));
+            throw ex;
+        }
+    }
+
     @Override
     @SuppressWarnings("unchecked")
     public List<Map<String, Object>> readAnswerFor(int queryId) throws MorphiumDriverException {
@@ -2646,6 +2659,8 @@ public class InMemoryDriver implements MorphiumDriver, MongoConnection {
         if (data == null) {
             return List.of();
         }
+
+        raiseFailedAggregation(data);
 
         if (data.containsKey("results")) {
             return ((List<Map<String, Object>>) data.get("results"));
@@ -2675,6 +2690,8 @@ public class InMemoryDriver implements MorphiumDriver, MongoConnection {
         if (data == null) {
             return new SingleBatchCursor(List.of());
         }
+
+        raiseFailedAggregation(data);
 
         if (data.containsKey("cursor")) {
             Map<String, Object> cursorDoc = (Map<String, Object>) data.get("cursor");
@@ -7235,7 +7252,9 @@ public class InMemoryDriver implements MorphiumDriver, MongoConnection {
                 cause = cause.getCause();
             }
             Throwable display = cause instanceof MorphiumDriverException ? cause : e;
-            Doc errDoc = Doc.of("ok", 0.0, "errmsg", "aggregate failed: " + display.getMessage());
+            Map<String, Object> errDoc = new FailedAggregation();
+            errDoc.put("ok", 0.0);
+            errDoc.put("errmsg", "aggregate failed: " + display.getMessage());
 
             if (display instanceof MorphiumDriverException mde && mde.getMongoCode() != null) {
                 errDoc.put("code", mde.getMongoCode());
@@ -7401,6 +7420,8 @@ public class InMemoryDriver implements MorphiumDriver, MongoConnection {
         return activeQueryCursors.containsKey(cursorId) || iterationCursors.containsKey(cursorId);
     }
 
+    private final AtomicLong lastTimestamp = new AtomicLong();
+
     private Map<String, Object> prepareResult() {
         return prepareResult(Doc.of());
     }
@@ -7410,9 +7431,11 @@ public class InMemoryDriver implements MorphiumDriver, MongoConnection {
             result.put("ok", 1.0);
         }
 
-        result.put("$clusterTime", Doc.of("clusterTime", System.currentTimeMillis(), "signature",
+        // BSON timestamps, as a server answers; the change events of this driver keep epoch millis (ChangeStreamEvent.getClusterTime)
+        MongoTimestamp now = nextTimestamp();
+        result.put("$clusterTime", Doc.of("clusterTime", now, "signature",
                                           Doc.of("hash", new byte[20], "keyId", 0)));
-        result.put("operationTime", System.currentTimeMillis());
+        result.put("operationTime", now);
         return result;
     }
 
@@ -12101,6 +12124,33 @@ public class InMemoryDriver implements MorphiumDriver, MongoConnection {
         return value.getClass().getSimpleName();
     }
 
+    /** GH-401: {@code true}, {@code false}, {@code {$type: "date"}} or {@code {$type: "timestamp"}}, codes and messages as mongod */
+    private static void validateCurrentDate(Object value) {
+        if (value instanceof Boolean) {
+            return;
+        }
+
+        if (!(value instanceof Map<?, ?> spec)) {
+            throw updateError(2, bsonTypeName(value) + " is not valid type for $currentDate. Please use a boolean ('true') or a $type expression ({$type: 'timestamp/date'}).");
+        }
+
+        for (Object key : spec.keySet()) {
+            if (!"$type".equals(key)) {
+                throw updateError(2, "Unrecognized $currentDate option: " + key);
+            }
+        }
+
+        if (!"date".equals(spec.get("$type")) && !"timestamp".equals(spec.get("$type"))) {
+            throw updateError(2, "The '$type' string field is required to be 'date' or 'timestamp': {$currentDate: {field : {$type: 'date'}}}");
+        }
+    }
+
+    /** the seconds of now and an increment, each one larger than the one before */
+    private MongoTimestamp nextTimestamp() {
+        long now = (System.currentTimeMillis() / 1000L) << 32 | 1L;
+        return new MongoTimestamp(lastTimestamp.accumulateAndGet(now, (last, candidate) -> Math.max(last + 1, candidate)));
+    }
+
     /**
      * The checks that mongod makes while it parses an update document, before it reads or changes a document - so also when nothing matches:
      * unknown operators and operators mixed with fields (9, a field in front of an operator is a replacement with an operator in it, 52), a
@@ -12159,6 +12209,10 @@ public class InMemoryDriver implements MorphiumDriver, MongoConnection {
                         throw updateError(2, "unknown top level operator: " + bad
                                           + ". If you have a field name that starts with a '$' symbol, consider using $getField or $setField.");
                     }
+                }
+
+                if (operator.equals("$currentDate")) {
+                    validateCurrentDate(value);
                 }
 
                 if (operator.equals("$pop") && !(value instanceof Number n && n.doubleValue() == Math.rint(n.doubleValue()) && Math.abs(n.doubleValue()) == 1)) {
@@ -12633,15 +12687,12 @@ public class InMemoryDriver implements MorphiumDriver, MongoConnection {
 
                             case "$currentDate":
 
-                                // $currentDate: { <field1>: <typeSpecification1>, ... }
-                                // Previously only cmd.keySet().toArray()[0] was written, so every field
-                                // beyond the first was silently dropped (#249). Note: {$type:"timestamp"}
-                                // is accepted but stored as a java.util.Date - the in-memory driver has no
-                                // distinct BSON Timestamp representation. writePathValue (not setByPath) so
-                                // concrete numeric paths from positional resolution descend into arrays.
+                                // $currentDate: { <field1>: <typeSpecification1>, ... }, checked by validateUpdate
+                                // writePathValue (not setByPath) so concrete numeric paths from positional resolution descend into arrays.
                                 for (Map.Entry<String, Object> entry : cmd.entrySet()) {
                                     requireViablePath(obj, entry.getKey());
-                                    writePathValue(obj, entry.getKey(), new Date());
+                                    boolean timestamp = entry.getValue() instanceof Map<?, ?> spec && "timestamp".equals(spec.get("$type"));
+                                    writePathValue(obj, entry.getKey(), timestamp ? nextTimestamp() : new Date());
                                     modified.add(obj.get("_id"));
                                 }
 

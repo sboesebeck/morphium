@@ -5,6 +5,7 @@ import de.caluga.morphium.AnnotationAndReflectionHelper;
 import de.caluga.morphium.Morphium;
 import de.caluga.morphium.UtilsMap;
 import de.caluga.morphium.ObjectMapperImpl;
+import de.caluga.morphium.driver.MorphiumDriverException;
 import de.caluga.morphium.driver.MorphiumId;
 import de.caluga.morphium.driver.bson.BsonEncoder;
 import de.caluga.morphium.driver.inmem.BsonOrder;
@@ -203,11 +204,10 @@ public abstract class Expr {
 
             for (Method m : Expr.class.getDeclaredMethods()) {
                 if (Modifier.isStatic(m.getModifiers())) {
-                    if (k.equals("toString")) {
-                        k = "toStr";
-                    }
+                    // the builder of $toString is called toStr; the key of the document stays
+                    String builder = k.equals("toString") ? "toStr" : k;
 
-                    if (m.getName().equals(k) || m.getName().equals(k + "Expr")) {
+                    if (m.getName().equals(builder) || m.getName().equals(builder + "Expr")) {
                         // log.info("Got method for op: " + k + "  method: " + m.getName());
                         try {
                             Object p = ((Map) o).get("$" + k);
@@ -406,10 +406,19 @@ public abstract class Expr {
         return new OpExpr("add", Arrays.asList(expr)) {
             @Override
             public Object evaluate(Map<String, Object> context) {
-                Number sum = 0;
+                List<Object> values = new ArrayList<>(expr.length);
 
                 for (Expr f : expr) {
-                    Object v = eval(f, context);
+                    values.add(eval(f, context));
+                }
+
+                if (values.stream().anyMatch(Expr::isDateOrTimestamp)) {
+                    return addToDate(values);
+                }
+
+                Number sum = 0;
+
+                for (Object v : values) {
 
                     if (v instanceof Number) {
                         sum = sum.doubleValue() + ((Number) v).doubleValue();
@@ -421,6 +430,128 @@ public abstract class Expr {
                 return sum;
             }
         };
+    }
+
+    // ---- dates and timestamps (GH-401) ------------------------------------------------------------------------------------
+
+    private static final DateTimeFormatter DATE_TO_STRING = DateTimeFormatter.ofPattern("yyyy-MM-dd'T'HH:mm:ss.SSS'Z'").withZone(ZoneOffset.UTC);
+
+    private static boolean isDateOrTimestamp(Object v) {
+        return v instanceof Date || v instanceof MongoTimestamp;
+    }
+
+    private static MorphiumDriverException expressionError(int code, String message) {
+        MorphiumDriverException ex = new MorphiumDriverException(message);
+        ex.setMongoCode(code);
+        return ex;
+    }
+
+    private static long roundToMillis(Number n) {
+        return BigDecimal.valueOf(n.doubleValue()).setScale(0, RoundingMode.HALF_UP).longValue();
+    }
+
+    /** $add with a date: one date and numbers give a date, null gives null */
+    private static Object addToDate(List<Object> values) {
+        Date date = null;
+        double sum = 0;
+
+        for (Object v : values) {
+            if (v == null) {
+                return null;
+            }
+
+            if (v instanceof Date d) {
+                if (date != null) {
+                    throw expressionError(16612, "only one date allowed in an $add expression");
+                }
+
+                date = d;
+            } else if (v instanceof Number n) {
+                sum += n.doubleValue();
+            } else {
+                throw expressionError(14, "$add only supports numeric or date types, not " + bsonTypeName(v));
+            }
+        }
+
+        // a timestamp without a date ends in the loop, so there is a date here
+        return new Date(date.getTime() + roundToMillis(sum));
+    }
+
+    private static Object subtractDate(Object a, Object b) {
+        if (a instanceof Date x && b instanceof Date y) {
+            return x.getTime() - y.getTime();
+        }
+
+        if (a instanceof Date x && b instanceof Number n) {
+            return new Date(x.getTime() - roundToMillis(n));
+        }
+
+        throw expressionError(14, "can't $subtract " + bsonTypeName(b) + " from " + (a instanceof Date ? "Date" : bsonTypeName(a)));
+    }
+
+    /** the conversion of a date or a timestamp to the type with the given $convert alias */
+    private static Object convertDateOrTimestamp(Object in, String target) {
+        Long millis = in instanceof Date d ? d.getTime() : null;
+
+        switch (target) {
+            case "string":
+                if (in instanceof MongoTimestamp ts) {
+                    return "Timestamp(" + (ts.getTime() & 0xFFFFFFFFL) + ", " + (ts.getInc() & 0xFFFFFFFFL) + ")";
+                }
+
+                return DATE_TO_STRING.format(Instant.ofEpochMilli(millis));
+
+            case "bool":
+                return true;
+
+            case "date":
+                return new Date(millis != null ? millis : ((MongoTimestamp) in).getEpochMillis());
+
+            case "long":
+                if (millis != null) {
+                    return millis;
+                }
+
+                break;
+
+            case "double":
+                if (millis != null) {
+                    return millis.doubleValue();
+                }
+
+                break;
+
+            case "decimal":
+                if (millis != null) {
+                    return BigDecimal.valueOf(millis);
+                }
+
+                break;
+
+            default:
+                break;
+        }
+
+        throw expressionError(241, "Unsupported conversion from " + bsonTypeName(in) + " to " + target + " in $convert with no onError value");
+    }
+
+    /** the alias of a $convert target given as alias or as type number; null for what is not known here */
+    private static String convertTarget(Object to) {
+        if (to instanceof Number n) {
+            return switch (n.intValue()) {
+                case 1 -> "double";
+                case 2 -> "string";
+                case 7 -> "objectId";
+                case 8 -> "bool";
+                case 9 -> "date";
+                case 16 -> "int";
+                case 18 -> "long";
+                case 19 -> "decimal";
+                default -> null;
+            };
+        }
+
+        return to instanceof String s && List.of("double", "string", "objectId", "bool", "date", "int", "long", "decimal").contains(s) ? s : null;
     }
 
     public static Expr doubleExpr(double d) {
@@ -551,7 +682,21 @@ public abstract class Expr {
         return new OpExpr("multiply", Arrays.asList(e1, e2)) {
             @Override
             public Object evaluate(Map<String, Object> context) {
-                return ((Number) eval(e1, context)).doubleValue() * ((Number) eval(e2, context)).doubleValue();
+                Object a = eval(e1, context);
+                Object b = eval(e2, context);
+
+                // mongod looks at the operands one after the other: null ends the expression, a date or timestamp is refused
+                for (Object v : Arrays.asList(a, b)) {
+                    if (v == null) {
+                        return null;
+                    }
+
+                    if (isDateOrTimestamp(v)) {
+                        throw expressionError(14, "$multiply only supports numeric types, not " + bsonTypeName(v));
+                    }
+                }
+
+                return ((Number) a).doubleValue() * ((Number) b).doubleValue();
             }
         };
     }
@@ -619,7 +764,18 @@ public abstract class Expr {
         return new OpExpr("substract", Arrays.asList(e1, e2)) {
             @Override
             public Object evaluate(Map<String, Object> context) {
-                return ((Number) eval(e1, context)).doubleValue() - ((Number) eval(e2, context)).doubleValue();
+                Object a = eval(e1, context);
+                Object b = eval(e2, context);
+
+                if (a == null || b == null) {
+                    return null;
+                }
+
+                if (isDateOrTimestamp(a) || isDateOrTimestamp(b)) {
+                    return subtractDate(a, b);
+                }
+
+                return ((Number) a).doubleValue() - ((Number) b).doubleValue();
             }
         };
     }
@@ -3338,7 +3494,13 @@ public abstract class Expr {
         return new OpExprNoList("toString", e) {
             @Override
             public Object evaluate(Map<String, Object> context) {
-                return (eval(e, context) != null) ? eval(e, context).toString() : null;
+                Object v = eval(e, context);
+
+                if (isDateOrTimestamp(v)) {
+                    return convertDateOrTimestamp(v, "string");
+                }
+
+                return v != null ? v.toString() : null;
             }
         };
     }
@@ -3595,19 +3757,29 @@ public abstract class Expr {
                     return eval(onNull, context);
                 }
 
-                //type check???
-                return convertTimestamp(in, eval(to, context)); //TODO: migrate data?
+                return convertValue(in, eval(to, context), onError, context);
             }
         };
     }
 
-    /** $convert does not convert yet; a timestamp to a date is the one case where handing on the input gives the wrong type. */
-    private static Object convertTimestamp(Object in, Object to) {
-        if (in instanceof MongoTimestamp ts && ("date".equals(to) || to instanceof Number n && n.intValue() == 9)) {
-            return new Date(ts.getEpochMillis());
+    /** $convert converts dates and timestamps; any other value is handed on as it is */
+    private static Object convertValue(Object in, Object to, Expr onError, Map<String, Object> context) {
+        String target = convertTarget(to);
+
+        if (!isDateOrTimestamp(in) || target == null) {
+            return in;
         }
 
-        return in;
+        try {
+            return convertDateOrTimestamp(in, target);
+        } catch (MorphiumDriverException ex) {
+            // a builder call without onError hands in null or a null literal
+            if (onError == null || onError.toQueryObject() == null) {
+                throw ex;
+            }
+
+            return onError.evaluate(context);
+        }
     }
 
     private static Expr convert(Map map) {
@@ -3621,8 +3793,7 @@ public abstract class Expr {
                     return eval((Expr) map.get("onNull"), context);
                 }
 
-                //type check???
-                return convertTimestamp(in, eval((Expr) map.get("to"), context)); //TODO: migrate data?
+                return convertValue(in, eval((Expr) map.get("to"), context), (Expr) map.get("onError"), context);
             }
         };
     }
@@ -3650,7 +3821,8 @@ public abstract class Expr {
         return new OpExprNoList("toBool", e) {
             @Override
             public Object evaluate(Map<String, Object> context) {
-                return Boolean.valueOf(eval(e, context).toString());
+                Object v = eval(e, context);
+                return isDateOrTimestamp(v) || Boolean.parseBoolean(String.valueOf(v));
             }
         };
     }
@@ -3659,7 +3831,13 @@ public abstract class Expr {
         return new OpExprNoList("toDecimal", e) {
             @Override
             public Object evaluate(Map<String, Object> context) {
-                return (Double.valueOf(eval(e, context).toString()));
+                Object v = eval(e, context);
+
+                if (v == null) {
+                    return null;
+                }
+
+                return isDateOrTimestamp(v) ? convertDateOrTimestamp(v, "decimal") : Double.valueOf(v.toString());
             }
         };
     }
@@ -3670,6 +3848,14 @@ public abstract class Expr {
             public Object evaluate(Map<String, Object> context) {
                 //LoggerFactory.getLogger(Expr.class).error("not implemented yet,sorry");
                 var res = eval(e, context);
+
+                if (res == null) {
+                    return null;
+                }
+
+                if (isDateOrTimestamp(res)) {
+                    return convertDateOrTimestamp(res, "double");
+                }
 
                 if (res instanceof Number) {
                     return ((Number) res).doubleValue();
@@ -3689,6 +3875,14 @@ public abstract class Expr {
             public Object evaluate(Map<String, Object> context) {
                 var res = eval(e, context);
 
+                if (res == null) {
+                    return null;
+                }
+
+                if (isDateOrTimestamp(res)) {
+                    return convertDateOrTimestamp(res, "int");
+                }
+
                 if (res instanceof Number) {
                     return ((Number) res).intValue();
                 }
@@ -3706,6 +3900,14 @@ public abstract class Expr {
             @Override
             public Object evaluate(Map<String, Object> context) {
                 var res = eval(e, context);
+
+                if (res == null) {
+                    return null;
+                }
+
+                if (isDateOrTimestamp(res)) {
+                    return convertDateOrTimestamp(res, "long");
+                }
 
                 if (res instanceof Number) {
                     return ((Number) res).longValue();

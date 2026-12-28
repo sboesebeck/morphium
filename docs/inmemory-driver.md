@@ -519,6 +519,12 @@ pass the stored type.
 `$type`, array operands, dotted paths through arrays and the `$bits*` operators follow MongoDB (#401), including the errors: an unknown `$type` alias or an
 unusable bit mask raises a `MorphiumDriverException` with MongoDB's code instead of answering an empty result.
 
+## Timestamps and dates
+
+`$currentDate` can store a BSON timestamp, and replies carry `operationTime` and `$clusterTime` as timestamps. Conversions and arithmetic on dates and
+timestamps in aggregation expressions answer and refuse as on MongoDB (#401). `$convert` converts dates and timestamps only, other values are handed on as
+they are. Change events keep `clusterTime` as epoch milliseconds.
+
 ## Limitations
 
 ### Not Supported

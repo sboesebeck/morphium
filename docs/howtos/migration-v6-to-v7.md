@@ -52,6 +52,7 @@ Come from 6.2 or older? Do [6.2 to 6.3](migration-v6_2-to-v6_3.md) first.
 | 41 | `updateUsingFields` calls its callback, and then runs asynchronously | you pass a callback to `updateUsingFields` | do not rely on the write being done, or on an exception, when the call returns |
 | 42 | `limit()` of an update or delete holds in every method of the direct writer | you set `limit()` on a query you update or delete with | check what the call is meant to change |
 | 43 | InMemoryDriver and PoppyDB: a hex String no longer equals an `ObjectId`/`MorphiumId` | a raw query, an `Object` field or a `List<MorphiumId>` is queried with the String of an id, or the other way round | pass the id type that is stored |
+| 44 | InMemoryDriver and PoppyDB answer and refuse more like MongoDB | tests rely on `$type`, `$bits*`, array operands, `$currentDate` with a timestamp, date arithmetic, or on a failed `aggregate` command answering nothing | expect what MongoDB answers |
 
 ## 1. A rejected write raises
 
@@ -1280,6 +1281,17 @@ fields of the type `Object`, and `List<MorphiumId>` fields that are queried with
 
 **Do:** pass `new MorphiumId(hex)` (or the String, if a String is what is stored). Data written with both types has to be made uniform.
 
+## 44. Operators of the InMemoryDriver and PoppyDB (#401)
+
+Filters and expressions that were answered before can give another result or an error now, the same as on MongoDB:
+
+- `$type` with an unknown type, `$bits*` with a negative or fractional mask and `$currentDate` with another specification are errors. A byte mask of
+  `$bits*` is read little-endian (the first byte holds bits 0 to 7).
+- A comparison with an array compares the whole array too; a dotted path looks into its arrays.
+- `$currentDate: {$type: "timestamp"}` stores a `MongoTimestamp`, the reply of a command has timestamps.
+- `$add`/`$subtract` with a date give a date, not a number; converting a timestamp to a number is an error.
+- A failed `aggregate` command raises instead of answering an empty list.
+
 ## What does not change
 
 - Stays deprecated, without effect as before: the heartbeat frequency of `clusterSettings()` and `connectionSettings()` and `replicaSetMonitoringTimeout` (#594). The heartbeat is set with `driverSettings().setHeartbeatFrequency`.
@@ -1330,3 +1342,4 @@ fields of the type `Object`, and `List<MorphiumId>` fields that are queried with
     inside a transaction (item 40).
 30. Search for `limit(` on queries that are updated or deleted, also `push`, `pull` and `inc` with a map, which ignored it (item 42).
 31. Search for queries that pass the hex String of an id where an `ObjectId`/`MorphiumId` is stored, or the reverse (item 43).
+32. Run the tests on the InMemoryDriver and check the ones that use the operators of item 44.

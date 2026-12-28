@@ -902,7 +902,8 @@ nothing now.
 
 ### Query matching
 
-`$type`, comparisons with arrays, regular expressions on dotted paths and `$bits*` answer as MongoDB does, and refuse with MongoDB's error codes (#401).
+`$type`, comparisons with arrays, regular expressions on dotted paths and `$bits*` answer as MongoDB does, and refuse with MongoDB's error codes (#401). `$currentDate` with `{$type: "timestamp"}` stores a BSON timestamp, and conversions and
+arithmetic on dates and timestamps in aggregations follow MongoDB, too.
 
 ### Server-side JavaScript
 
