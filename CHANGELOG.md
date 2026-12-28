@@ -437,6 +437,13 @@ The mapper wrote every `BigDecimal` as a `double`, so precision was gone at writ
 
 ### Fixed
 
+#### BsonEncoder: what one value told about its class, and enums in raw maps (MOR-162)
+`BsonEncoder.requireEncodable`, which the InMemoryDriver asks before a command changes anything, remembered per class whether a value can be encoded. For `BigDecimal` and
+`MongoJSScript` the value decides: after one `BigDecimal` with more than 34 digits every `BigDecimal` was refused (and the other way round, too precise ones passed). An enum in
+a raw map or a driver command was written with `toString()` and is now written with `name()` like an entity field; a constant with a body threw `Unhandled Data type`
+(see the migration guide, item 49).
+
+
 #### PoppyDB: no write concern is given up after 100 ms directly after a start or failover (#609)
 A new primary had no report of any secondary yet and ended a waiting write, or a commit, after 100 ms although its secondaries were
 about to report. With elections the wait now runs until it is acknowledged, its `wtimeout` (default 10 s) or a step down. A replica set

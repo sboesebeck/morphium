@@ -53,6 +53,7 @@ Come from 6.2 or older? Do [6.2 to 6.3](migration-v6_2-to-v6_3.md) first.
 | 42 | `limit()` of an update or delete holds in every method of the direct writer | you set `limit()` on a query you update or delete with | check what the call is meant to change |
 | 45 | The login mechanism is used as configured, an unknown one is refused | you set `authMechanism`, also in an `atlasUrl` | remove it, or make sure the server and the user support it |
 | 46 | The JMS adapter and the `javax.jms` dependency are gone | you use `de.caluga.morphium.messaging.jms`, or `javax.jms` through Morphium | use `MorphiumMessaging`; declare the JMS API yourself |
+| 49 | An enum in a raw map is written with its `name()` | you put enums that override `toString()` into maps or driver commands | change the stored strings, or put the string you want into the map |
 
 ## 1. A rejected write raises
 
@@ -1315,6 +1316,14 @@ sender.sendMessage(new Msg("orders", "new order", "4711"));
 `sendAndAwaitFirstAnswer` replaces a send that waits for an acknowledgement. An application that used the `javax.jms` API which came with Morphium declares that
 dependency itself.
 
+## 49. An enum in a raw map is written with its name (MOR-162)
+
+An enum that reaches the BSON encoder as it is (a value in a `Map`, in a document of a driver command, or in a list there) was written with `toString()`; entity fields
+were always written with `name()`. 7.0 writes `name()` in both places. A constant with a body (`A { ... }`) was refused with `Unhandled Data type` and is written now.
+
+This changes what is stored only for enums that override `toString()`. Documents written by 6.x keep the `toString()` value: update them if you filter or sort by it, or
+put the string itself into the map (`value.toString()`) to keep writing the old form.
+
 ## What does not change
 
 - Stays deprecated, without effect as before: the heartbeat frequency of `clusterSettings()` and `connectionSettings()` and `replicaSetMonitoringTimeout` (#594). The heartbeat is set with `driverSettings().setHeartbeatFrequency`.
@@ -1366,3 +1375,4 @@ dependency itself.
 30. Search for `limit(` on queries that are updated or deleted, also `push`, `pull` and `inc` with a map, which ignored it (item 42).
 33. Search your settings and connection strings for `authMechanism`: a value Morphium does not implement stops the start now (item 45).
 34. Search for `de.caluga.morphium.messaging.jms` and for `javax.jms`: the adapter and the API dependency are gone (item 46).
+37. Search for enums that override `toString()` and are put into maps or driver commands without the mapper (item 49).

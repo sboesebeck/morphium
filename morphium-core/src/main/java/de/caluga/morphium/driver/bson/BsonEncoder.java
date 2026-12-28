@@ -66,12 +66,13 @@ public class BsonEncoder {
         }
     }
 
-    /** the leaf classes that were found encodable (true) or not (false); the answer depends on the class only */
+    /** the leaf classes that were found encodable (true) or not (false); only for classes where the answer depends on the class alone */
     private static final java.util.concurrent.ConcurrentHashMap<Class<?>, Boolean> ENCODABLE_LEAF_CLASSES = new java.util.concurrent.ConcurrentHashMap<>();
 
     /**
      * Throws the exception that {@link #encodeDocument(Map)} throws for a value it cannot encode ({@code RuntimeException "Unhandled Data type: <class>"}), without producing the
-     * bytes of the whole document: Maps and Collections are walked, and for every other kind of value the encoder itself is asked once per class and the answer is remembered.
+     * bytes of the whole document: Maps and Collections are walked, and for every other kind of value the encoder itself is asked once per class and the answer is remembered
+     * (not for a {@code BigDecimal} or a {@link MongoJSScript}, where the value decides).
      * The InMemoryDriver uses it to refuse a command before it changes anything, as a wire driver does when it encodes the command.
      */
     public static void requireEncodable(Map<String, Object> doc) {
@@ -113,8 +114,8 @@ public class BsonEncoder {
 
         Class<?> type = v.getClass();
 
-        if (type.isArray() && !(v instanceof byte[])) {
-            // the elements decide, so the answer is not remembered for the array class; the encoder's own exception is the answer
+        if ((type.isArray() && !(v instanceof byte[])) || v instanceof java.math.BigDecimal || v instanceof MongoJSScript) {
+            // the value decides (the elements, the number of digits, the scope), so the answer is not remembered for the class; the encoder's own exception is the answer
             new BsonEncoder().encodeObject("f", v);
             return;
         }
@@ -415,10 +416,11 @@ public class BsonEncoder {
             writeByte(2);
             cString(n);
             string(((Collation.Alternate) v).getMongoText());
-        } else if (v.getClass().isEnum()) {
+        } else if (v instanceof Enum<?> e) {
+            // the name, as the mapper writes it; instanceof, because a constant with a body has a class of its own that is no enum class
             writeByte(2);
             cString(n);
-            string(v.toString());
+            string(e.name());
         } else if (v instanceof java.time.LocalDateTime ldt) {
             // Matches LocalDateTimeMapper format: {sec: epochSecond, n: nano}
             writeByte(3);
