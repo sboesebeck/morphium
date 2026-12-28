@@ -1114,6 +1114,20 @@ The read cache keeps a second map by class and id, which `findById` asks. It is 
 - A `MorphiumCache` of your own: do not copy the result of a key that ends with `MorphiumCache.NO_ID_CACHE_SUFFIX` into the id cache.
 - With `MorphiumCacheJCacheImpl`: a `CacheListener` whose `wouldAddToCache` returns `null` now keeps the result out of the cache, as with the default cache (#592).
 
+## 39. `findOneAndDelete` does not use the read cache (#605)
+
+It always sends `findAndModify`. Up to 6.x a cached read of the same filter made it call `delete(entity)` instead, so for a `@Cache` entity these depended on the cache state
+and no longer happen (they never happened without a cached read):
+
+- `@PreRemove`, `@PostRemove` and the remove events of a `MorphiumStorageListener`, and so a veto from them;
+- the cache clear messages of `MessagingCacheSynchronizer`, which is such a listener: other nodes keep their cached results;
+- cascade deletes (`@Reference(cascadeDelete = true)`);
+- the cache of the own instance is cleared according to `clearOnWrite`; before, it was always cleared.
+
+`postLoad` is now called for every returned document.
+
+**Do:** if you rely on one of these, read the entity and call `delete(entity)`, which is not atomic, or do the work after `findOneAndDelete` yourself.
+
 ## What does not change
 
 - The storage format, apart from what the update paths write for `java.time` and `BigDecimal` (items 5, 9): enums by **name** (ordinal only as opt-in: `@Enumerated(ORDINAL)` or `enum-type`), `_id`, `class_name`, the names of the stored fields.

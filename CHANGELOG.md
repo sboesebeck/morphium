@@ -418,6 +418,9 @@ The mapper wrote every `BigDecimal` as a `double`, so precision was gone at writ
 
 ### Fixed
 
+#### `findOneAndDelete` was answered from the read cache (#605)
+On a `@Cache` entity with a cached read of the same filter no `findAndModify` was sent: the cached document was deleted by id. Two clients could both get the same document, a query on another collection deleted from the default collection, and a cached empty result hid a new document. `findOneAndDelete` now always goes to the server and neither reads nor fills the read cache. For the same reason `@CreationTime(checkForNew = true)` (which could make an existing document look new, so that `store` failed with a duplicate key) and orphan removal (which compared with the cached instance and then removed nothing) now read from the server.
+
 #### The JCache implementation filled and cleaned the id cache unlike the default cache (#592)
 With `MorphiumCacheJCacheImpl`, `idList()` on a `@Cache` entity threw `IllegalArgumentException`, a read with a projection put incomplete entities into the id cache, a newer read did not replace an id cache entry, and the veto of a `CacheListener` did not stop the fill. In both implementations `removeEntryFromCache` threw when an `idList()` result was cached.
 

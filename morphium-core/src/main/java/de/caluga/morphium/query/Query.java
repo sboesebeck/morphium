@@ -359,33 +359,14 @@ public class Query<T> implements Cloneable {
     /**
      * Atomically deletes the first document that matches and returns it; {@code null} when none matches. A command that fails raises the
      * {@link de.caluga.morphium.driver.MorphiumDriverException} (MOR-129).
+     * <p>
+     * The command always goes to the server: the read cache is neither asked nor filled, and it is cleared after a delete. The returned entity gets
+     * {@code postLoad}; {@code preRemove}, {@code postRemove} and cascade deletes are not applied, as this is not {@code Morphium.delete(Object)}.
      */
     @SuppressWarnings("ConstantConditions")
     public T findOneAndDelete() {
-        Cache c = getARHelper().getAnnotationFromHierarchy(type, Cache.class); // type.getAnnotation(Cache.class);
-        boolean useCache = useReadCache(c);
-        String ck = null;
-        if (useCache) {
-            ck = forIdCache(morphium.getCache().getCacheKey(this));
-            morphium.inc(StatisticKeys.READS);
-
-            List<T> lst = morphium.getCache().getFromCache(type, ck);
-
-            if (lst != null) {
-                morphium.inc(StatisticKeys.CHITS);
-
-                if (lst.isEmpty()) {
-                    return null;
-                } else {
-                    morphium.delete(lst.get(0));
-                    return lst.get(0);
-                }
-            }
-
-            morphium.inc(StatisticKeys.CMISS);
-        } else {
-            morphium.inc(StatisticKeys.NO_CACHED_READS);
-        }
+        // a modifying operation is never answered from the read cache (#605, like findOneAndUpdate, #214)
+        morphium.inc(StatisticKeys.NO_CACHED_READS);
 
         Map<String, Object> ret = null;
         MongoConnection con = null;
@@ -419,12 +400,6 @@ public class Query<T> implements Cloneable {
         }
 
         if (ret == null) {
-            List<T> lst = new ArrayList<>(0);
-
-            if (useCache) {
-                morphium.getCache().addToCache(ck, type, lst);
-            }
-
             return null;
         }
 

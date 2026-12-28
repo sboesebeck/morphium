@@ -2302,6 +2302,25 @@ public class Morphium extends MorphiumBase implements AutoCloseable {
                && (collection == null || collection.equals(getMapper().getCollectionName(type)));
     }
 
+    /**
+     * {@link #findById(Class, Object, String)} without the read cache, for a read that decides what is written or deleted (#605): a cached
+     * answer may be outdated, or even the very instance that is being stored.
+     */
+    <T> T findByIdUncached(Class<? extends T> type, Object id, String collection) {
+        Boolean previous = enableReadCache.get();
+        enableReadCache.set(false);
+
+        try {
+            return findById(type, id, collection);
+        } finally {
+            if (previous == null) {
+                enableReadCache.remove();
+            } else {
+                enableReadCache.set(previous);
+            }
+        }
+    }
+
     public <T> List<T> findByField(Class <? extends T > cls, String fld, Object val) {
         Query<T> q = createQueryFor(cls);
         q = q.f(fld).eq(val);
@@ -2340,7 +2359,7 @@ public class Morphium extends MorphiumBase implements AutoCloseable {
                 aNew = true;
             } else {
                 if (checkForNew) {
-                    reread = findById(type, id);
+                    reread = findByIdUncached(type, id, null);
                     aNew = reread == null;
 
                     if (!aNew) {
