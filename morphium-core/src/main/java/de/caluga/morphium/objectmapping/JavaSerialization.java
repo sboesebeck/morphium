@@ -1,6 +1,7 @@
 package de.caluga.morphium.objectmapping;
 
 import de.caluga.morphium.annotations.JavaSerialized;
+import org.bson.types.ObjectId;
 
 import java.io.ByteArrayInputStream;
 import java.io.ByteArrayOutputStream;
@@ -38,7 +39,60 @@ public final class JavaSerialization {
         "java.util.HashMap", "java.util.LinkedHashMap", "java.util.TreeMap", "java.util.EnumMap", "java.util.Map$Entry",
         "java.util.Collections$EmptyList", "java.util.Collections$EmptySet", "java.util.Collections$EmptyMap");
 
+    /** The class that the bson library serializes in place of an {@link ObjectId}. */
+    private static final String OBJECT_ID_PROXY = "org.bson.types.ObjectId$SerializationProxy";
+
+    /**
+     * #581: lets the blob of an {@link ObjectId} through and nothing else: the proxy class of the bson library, its byte array of 12 bytes and the ObjectId it
+     * resolves to. The limits come first, so that nothing that exceeds them is created; an array of another primitive type is refused too, a class pattern alone
+     * would leave it undecided.
+     */
+    private static final ObjectInputFilter ONLY_OBJECT_ID = info -> {
+        if (info.arrayLength() > 12 || info.depth() > 2 || info.references() > 8 || info.streamBytes() > 256) {
+            return ObjectInputFilter.Status.REJECTED;
+        }
+
+        Class<?> cls = info.serialClass();
+
+        if (cls == null) {
+            return ObjectInputFilter.Status.UNDECIDED;
+        }
+
+        // the filter is asked about the ObjectId once more when the proxy has been resolved
+        return cls == byte[].class || cls == ObjectId.class || cls.getName().equals(OBJECT_ID_PROXY) ? ObjectInputFilter.Status.ALLOWED : ObjectInputFilter.Status.REJECTED;
+    };
+
     private JavaSerialization() {
+    }
+
+    /** Whether the blob is the Java serialization of an {@link ObjectId}. Looks at the first class descriptor only: no class is loaded and no object is created. */
+    public static boolean isObjectId(String b64) {
+        try {
+            return OBJECT_ID_PROXY.equals(classNameOf(b64));
+        } catch (Exception e) {
+            // not a serialization stream at all
+            return false;
+        }
+    }
+
+    /**
+     * #581: reads the blob 6.x wrote for an {@link ObjectId}. The filter is as narrow as that blob: nothing else comes out of it.
+     *
+     * @throws IllegalArgumentException if the blob is not the one of an ObjectId
+     */
+    public static ObjectId readObjectId(String b64) {
+        try (ObjectInputStream in = new ObjectInputStream(new ByteArrayInputStream(Base64.getMimeDecoder().decode(b64)))) {
+            // a jdk.serialFilter of the JVM stays in force
+            in.setObjectInputFilter(ObjectInputFilter.merge(ONLY_OBJECT_ID, in.getObjectInputFilter()));
+
+            if (in.readObject() instanceof ObjectId id) {
+                return id;
+            }
+
+            throw new IllegalArgumentException("The blob is no ObjectId");
+        } catch (IOException | ClassNotFoundException e) {
+            throw new IllegalArgumentException("An ObjectId cannot be read from the stored value: " + e.getMessage(), e);
+        }
     }
 
     /**

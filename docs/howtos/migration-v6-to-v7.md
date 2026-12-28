@@ -258,7 +258,7 @@ replicate `admin.system.roles`: create custom roles only after the whole replica
      SerializedBlobs.in(morphium, Owner.class).allow(Price.class).apply(); // number of changed documents
      ```
 
-     `allow(...)` names the classes that may be created from a blob in this run, with their superclasses and the types of their fields. Enums and the usual JDK types (strings, numbers, dates, collections) need no entry.
+     `allow(...)` names the classes that may be created from a blob in this run, with their superclasses and the types of their fields. Enums and the usual JDK types (strings, numbers, dates, collections) need no entry, and neither does an `ObjectId` (item 35).
      Every blob is converted before the first write: if one fails, the exception names the document and nothing is written. The documents of the collection are held in memory. A second run finds nothing to do.
   3. Remove `Serializable` if nothing else needs it.
 
@@ -1095,7 +1095,8 @@ Fields, `@Id`, list and set elements, map values and array elements of the type 
 an ObjectId at the next store of the document. Until then a query by the `ObjectId` does not match it.
 
 **Do:**
-- Store the documents once (read and `store()`), if you query these fields.
+- Convert the blobs with `SerializedBlobs.in(morphium, Owner.class).apply()` (item 14), if you query these fields. It handles fields, list elements, map values
+  and embedded documents and needs no `allow(...)` for an `ObjectId`. `SerializedBlobs` refuses a collection with a blob as `_id` and writes nothing.
 - A blob as `_id` is not replaced by `store()`: the `_id` is part of the filter, so a second document with the native `_id` is written. Copy such documents and
   delete the old ones (raw commands), and update what refers to the old `_id`.
 
