@@ -10,7 +10,8 @@ public class ByteMapper implements MorphiumTypeMapper<Byte>{
     @Override
     public Byte unmarshall(Object d) {
         if (d==null) return null;
-        return (Byte) d;
+        // the decoder delivers an Integer for the int32 that is stored (#589)
+        return NumberRead.toByte(NumberRead.number(d));
     }
 
 
