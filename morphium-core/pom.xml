@@ -80,18 +80,18 @@
       <groupId>org.openjdk.jol</groupId>
       <artifactId>jol-core</artifactId>
     </dependency>
-    <dependency>
-      <groupId>org.graalvm.js</groupId>
-      <artifactId>js-scriptengine</artifactId>
-    </dependency>
+    <!-- GraalJS is only needed for server-side JavaScript ($where, $function, mapReduce) on the
+         InMemoryDriver. Optional: an application that uses one of them declares both itself. -->
     <dependency>
       <groupId>org.graalvm.polyglot</groupId>
       <artifactId>polyglot</artifactId>
+      <optional>true</optional>
     </dependency>
     <dependency>
       <groupId>org.graalvm.polyglot</groupId>
       <artifactId>js</artifactId>
       <type>pom</type>
+      <optional>true</optional>
     </dependency>
     <dependency>
       <groupId>org.junit.jupiter</groupId>
@@ -131,9 +131,11 @@
       <groupId>com.ongres.scram</groupId>
       <artifactId>scram-client</artifactId>
     </dependency>
+    <!-- the reference of JsonParserDifferentialTest, not needed to run -->
     <dependency>
       <groupId>com.googlecode.json-simple</groupId>
       <artifactId>json-simple</artifactId>
+      <scope>test</scope>
     </dependency>
     <dependency>
       <groupId>javax.validation</groupId>

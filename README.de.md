@@ -294,6 +294,22 @@ Morphium verwendet SLF4J. Ab 7.0 bringt es kein Logging-Backend mehr mit (6.x zo
 </dependency>
 ```
 
+Serverseitiges JavaScript (`$where`, `$function`, mapReduce) auf dem InMemoryDriver braucht GraalJS, das ab 7.0 optional ist:
+
+```xml
+<dependency>
+  <groupId>org.graalvm.polyglot</groupId>
+  <artifactId>polyglot</artifactId>
+  <version>25.0.1</version>
+</dependency>
+<dependency>
+  <groupId>org.graalvm.polyglot</groupId>
+  <artifactId>js</artifactId>
+  <version>25.0.1</version>
+  <type>pom</type>
+</dependency>
+```
+
 ### Einfaches Beispiel - Object Mapping
 
 ```java

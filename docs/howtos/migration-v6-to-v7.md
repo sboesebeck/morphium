@@ -55,6 +55,8 @@ Come from 6.2 or older? Do [6.2 to 6.3](migration-v6_2-to-v6_3.md) first.
 | 44 | InMemoryDriver and PoppyDB answer and refuse more like MongoDB | tests rely on `$type`, `$bits*`, array operands, `$currentDate` with a timestamp, date arithmetic, or on a failed `aggregate` command answering nothing | expect what MongoDB answers |
 | 45 | The login mechanism is used as configured, an unknown one is refused | you set `authMechanism`, also in an `atlasUrl` | remove it, or make sure the server and the user support it |
 | 46 | The JMS adapter and the `javax.jms` dependency are gone | you use `de.caluga.morphium.messaging.jms`, or `javax.jms` through Morphium | use `MorphiumMessaging`; declare the JMS API yourself |
+| 47 | GraalJS is an optional dependency of morphium-core, `js-scriptengine` is gone | you run `$where`, `$function` or mapReduce on the InMemoryDriver, or use `javax.script` "js" or `org.graalvm` classes that came with Morphium | declare `org.graalvm.polyglot:polyglot` and `org.graalvm.polyglot:js` (and `org.graalvm.js:js-scriptengine` for `javax.script`) |
+| 48 | json-simple is replaced by `de.caluga.morphium.json.JsonParser`; `JsonParseException` instead of `ParseException`; parse errors no longer quote the text | your code catches or declares `org.json.simple.parser.ParseException`, uses `org.json.simple` classes that came with Morphium, or reads them from a parsed result | catch `JsonParseException`, declare json-simple yourself if your own code needs it |
 | 49 | An enum in a raw map is written with its `name()` | you put enums that override `toString()` into maps or driver commands | change the stored strings, or put the string you want into the map |
 | 50 | Wire compression is negotiated; `zstd` works | you set a compression type on the client, or `--compressor` on PoppyDB | configure the client too if replies should be compressed; add `zstd-jni` for zstd |
 
@@ -1349,6 +1351,54 @@ sender.sendMessage(new Msg("orders", "new order", "4711"));
 `sendAndAwaitFirstAnswer` replaces a send that waits for an acknowledgement. An application that used the `javax.jms` API which came with Morphium declares that
 dependency itself.
 
+## 47. GraalJS is optional
+
+`morphium-core` declares `org.graalvm.polyglot:polyglot` and `org.graalvm.polyglot:js` as optional, so an
+application no longer gets GraalJS and Truffle (about 65 MB of jars) with Morphium. Everything except JavaScript
+works without them. `$where`, `$function` and mapReduce on the InMemoryDriver fail with `JavaScript is not
+available: add org.graalvm.polyglot:js (GraalJS) to the classpath` (code 6108304 for `$where`, 31264 otherwise).
+Against MongoDB nothing changes: the server runs the scripts. PoppyDB depends on GraalJS itself.
+
+**Do:** if you need one of these operations on the InMemoryDriver (often only in tests, then in `test` scope), add:
+
+```xml
+<dependency>
+  <groupId>org.graalvm.polyglot</groupId>
+  <artifactId>polyglot</artifactId>
+  <version>25.0.1</version>
+</dependency>
+<dependency>
+  <groupId>org.graalvm.polyglot</groupId>
+  <artifactId>js</artifactId>
+  <version>25.0.1</version>
+  <type>pom</type>
+</dependency>
+```
+
+`org.graalvm.js:js-scriptengine` (the `javax.script` engine "js") is not a dependency of Morphium any more. If your
+own code asked a `ScriptEngineManager` for "js" and relied on getting it through Morphium, declare that artifact
+yourself; without it `getEngineByExtension("js")` returns `null`.
+
+## 48. json-simple is replaced
+
+Morphium reads JSON (dumps of the InMemoryDriver, `@Encrypted` documents and lists, `createFromJson`, `deserialize(cls, json)`,
+`matchesJsonSchema`, schema definitions of `@Entity`, the PoppyDB users file) with its own parser and no longer depends on
+`com.googlecode.json-simple`. What is accepted and what it is read as does not change, so dumps and encrypted values written by 6.x stay
+readable. The differences:
+
+- `org.json.simple.parser.ParseException` is gone from the signatures of `MorphiumConfig.createFromJson`,
+  `MorphiumObjectMapper.deserialize(cls, String)` and `InMemoryDriver.restore`, `restoreFromFile` and `restoreAllFromDirectory`. They name
+  `de.caluga.morphium.json.JsonParseException` now, which is unchecked (a `MorphiumException`). `Query.matchesJsonSchema` throws it
+  as it is.
+- Parsed objects and arrays are not `org.json.simple.JSONObject` and `JSONArray` any more. They are `Map` and `List` as before, their
+  keys keep the order of the text, and `toString()` is JSON.
+- A message about broken JSON names the position and does not quote the text.
+- Objects and arrays may be nested 1000 deep, a dump or a text that is deeper is refused.
+- A dump with a whole number beyond a long (a large `BigInteger`) could not be restored; it is restored now.
+
+**Do:** replace `catch (ParseException e)` with `catch (JsonParseException e)`; if your own code uses `org.json.simple`, add
+`com.googlecode.json-simple:json-simple:1.1.1` to your application.
+
 ## 49. An enum in a raw map is written with its name (MOR-162)
 
 An enum that reaches the BSON encoder as it is (a value in a `Map`, in a document of a driver command, or in a list there) was written with `toString()`; entity fields
@@ -1427,5 +1477,8 @@ With MongoDB, a compressor its `net.compression.compressors` does not list is no
 32. Run the tests on the InMemoryDriver and check the ones that use the operators of item 44.
 33. Search your settings and connection strings for `authMechanism`: a value Morphium does not implement stops the start now (item 45).
 34. Search for `de.caluga.morphium.messaging.jms` and for `javax.jms`: the adapter and the API dependency are gone (item 46).
+35. Search for `$where`, `where(`, `Expr.function`, `mapReduce` and `getEngineBy` and add the GraalJS dependencies where the
+    InMemoryDriver or your own code runs JavaScript (item 47).
+36. Search for `org.json.simple` in your code and replace the `ParseException` catch blocks (item 48).
 37. Search for enums that override `toString()` and are put into maps or driver commands without the mapper (item 49).
 38. If you use `--compressor` on PoppyDB, set the same compression type on the clients that should get compressed replies; with zstd add `com.github.luben:zstd-jni` (item 50).

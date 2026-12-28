@@ -229,6 +229,22 @@ Morphium calls SLF4J. From 7.0 on it brings no logging backend (6.x pulled in Lo
 </dependency>
 ```
 
+Server-side JavaScript (`$where`, `$function`, mapReduce) on the InMemoryDriver needs GraalJS, which is optional from 7.0 on:
+
+```xml
+<dependency>
+  <groupId>org.graalvm.polyglot</groupId>
+  <artifactId>polyglot</artifactId>
+  <version>25.0.1</version>
+</dependency>
+<dependency>
+  <groupId>org.graalvm.polyglot</groupId>
+  <artifactId>js</artifactId>
+  <version>25.0.1</version>
+  <type>pom</type>
+</dependency>
+```
+
 ### Object mapping example
 
 ```java

@@ -21,6 +21,7 @@ import java.util.zip.GZIPOutputStream;
 
 import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -143,13 +144,10 @@ public class DumpStreamingRestoreTest {
     }
 
     /**
-     * The parse-error message used to quote the text around the failure out of the full dump
-     * String. With the dump never in memory as a whole, the last characters the parser consumed
-     * have to carry that job - losing the position and the context entirely would undo #306's
-     * hardest-won diagnostic.
+     * A broken dump reports where it is broken. The text around the position is not quoted any more (#553): a dump holds the documents of the users.
      */
     @Test
-    public void aBrokenDumpStillReportsPositionAndSurroundingText(@TempDir Path tmp) throws Exception {
+    public void aBrokenDumpReportsThePositionWithoutItsContent(@TempDir Path tmp) throws Exception {
         String json = "{ \"_id\" : 1723891234567, \"db\" : \"broken\", \"data\" : "
                 + "{ \"coll\" : [ { \"_id\" : \"doc1\", \"marker_text_here\" : ]] } ] } }";
         File f = new File(tmp.toFile(), "broken.morphium.gz");
@@ -161,10 +159,10 @@ public class DumpStreamingRestoreTest {
 
         InMemoryDriver target = new InMemoryDriver();
         RuntimeException ex = assertThrows(RuntimeException.class, () -> target.restoreFromFile(f));
-        assertTrue(ex.getMessage().contains("invalid JSON at position"),
+        assertTrue(ex.getMessage().contains("at position " + json.indexOf("]]")),
                 "the parse position must stay in the message: " + ex.getMessage());
-        assertTrue(ex.getMessage().contains("marker_text_here"),
-                "the text leading up to the error must stay in the message: " + ex.getMessage());
+        assertFalse(ex.getMessage().contains("marker_text_here"),
+                "the content of the dump must not be in the message: " + ex.getMessage());
     }
 
 }

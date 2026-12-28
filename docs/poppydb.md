@@ -977,8 +977,8 @@ need one. A context that was interrupted or ran out of memory is discarded.
 With server-side JavaScript switched off, `$where` fails with code 6108304 ("no
 globalScriptEngine in $where parsing") and `mapReduce`/`$function` with code 31264 ("Cannot run
 server-side javascript without the javascript engine enabled"), matching mongod started with
-`--noscripting`. Without GraalJS on the class path the same coded 31264 error says the
-dependency is missing instead of silently answering false/null.
+`--noscripting`. PoppyDB depends on GraalJS and its CLI jar contains it. If you exclude it, the
+same codes come with a message that says the dependency is missing.
 
 The sandbox captures the JavaScript intrinsics it uses once at context creation and uses
 null-prototype property descriptors, so a script that overrides `Array.prototype.push`,

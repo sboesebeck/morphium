@@ -28,7 +28,7 @@ import org.bson.types.ObjectId;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
-import org.json.simple.parser.JSONParser;
+import de.caluga.morphium.json.JsonParser;
 
 import de.caluga.morphium.Collation;
 import de.caluga.morphium.FailedStore;
@@ -1210,10 +1210,8 @@ public class MorphiumWriterImpl implements MorphiumWriter, ShutdownListener {
             // (morphium.getARHelper().getIdField(c).getType().equals(MorphiumId.class)));
 
             if (!e.schemaDef().equals("")) {
-                var jsonParser = new JSONParser();
-
                 try {
-                    Map<String, Object> def = (Map<String, Object>) jsonParser.parse(e.schemaDef());
+                    Map<String, Object> def = (Map<String, Object>) JsonParser.parse(e.schemaDef());
                     cmd.setValidator(def);
                     cmd.setValidationLevel(e.validationLevel().name());
                     cmd.setValidationAction(e.validationAction().name());

@@ -237,13 +237,6 @@ public class InMemAggregationTests extends MorphiumInMemTestBase {
 
     @Test
     public void inMemAggregationFunctionTest() throws Exception {
-        // Check JavaScript engine availability (same pattern as WhereTest)
-        javax.script.ScriptEngineManager mgr = new javax.script.ScriptEngineManager();
-        if (mgr.getEngineByExtension("js") == null) {
-            log.error("No javascript engine available - inMem $function not running...");
-            return;
-        }
-
         // Create test data
         for (int i = 1; i <= 5; i++) {
             UncachedObject u = new UncachedObject("test" + i, i);

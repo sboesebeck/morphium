@@ -24,7 +24,7 @@ import java.util.stream.StreamSupport;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
-import org.json.simple.parser.JSONParser;
+import de.caluga.morphium.json.JsonParser;
 
 import de.caluga.morphium.AnnotationAndReflectionHelper;
 import de.caluga.morphium.Collation;
@@ -1751,9 +1751,8 @@ public class Query<T> implements Cloneable {
 
     public Query<T> matchesJsonSchema(String schemaDef) throws RuntimeException {
         try {
-            var jsonParser = new JSONParser();
             @SuppressWarnings("unchecked")
-            Map<String, Object> map = (Map<String, Object>) jsonParser.parse(schemaDef);
+            Map<String, Object> map = (Map<String, Object>) JsonParser.parse(schemaDef);
             return matchesJsonSchema(map);
         } catch (Exception e) {
             throw MorphiumException.unchecked(e);
