@@ -171,6 +171,9 @@ See item 14 of the [migration guide](docs/howtos/migration-v6-to-v7.md).
 
 ### Changed
 
+#### json-simple is replaced by an own JSON parser (#553, breaking)
+- **Breaking:** `com.googlecode.json-simple` is no longer a dependency. `de.caluga.morphium.json.JsonParser` accepts and reads the same texts as json-simple 1.1.1 (a differential test compares both), so dumps and `@Encrypted` values of 6.x stay readable. `org.json.simple.parser.ParseException` in public signatures is replaced by the unchecked `JsonParseException`, parsed containers are not `JSONObject`/`JSONArray` any more. Messages about broken JSON name the position and no longer quote the text, nesting is limited to 1000 levels, and a dump with a whole number beyond a long is restored instead of failing. Restoring a 95 MB dump takes about 0.7 s instead of 1.9 s and allocates half as much. See the migration guide, item 48.
+
 #### GraalJS is an optional dependency of morphium-core (#553, breaking)
 - **Breaking:** `org.graalvm.polyglot:polyglot` and `org.graalvm.polyglot:js` are `optional` in `morphium-core`; an application that runs `$where`, `$function` or mapReduce on the InMemoryDriver declares them itself. Without them these operations fail with `JavaScript is not available: add org.graalvm.polyglot:js (GraalJS) to the classpath`, everything else works. `org.graalvm.js:js-scriptengine` is removed. PoppyDB declares what it needs, its CLI jar is unchanged. The jars an application gets with Morphium shrink from 76 MB to 11 MB. See the migration guide, item 47.
 

@@ -3,7 +3,7 @@ package de.caluga.morphium.objectmapping;
 import de.caluga.morphium.AnnotationAndReflectionHelper;
 import de.caluga.morphium.Morphium;
 import de.caluga.morphium.NameProvider;
-import org.json.simple.parser.ParseException;
+import de.caluga.morphium.json.JsonParseException;
 
 import java.io.IOException;
 import java.util.Map;
@@ -40,7 +40,7 @@ public interface MorphiumObjectMapper {
     <T> T deserialize(Class<? extends T> cls, Map<String, Object> o);
 
     @SuppressWarnings("RedundantThrows")
-    <T> T deserialize(Class<? extends T> cls, String json) throws ParseException, IOException;
+    <T> T deserialize(Class<? extends T> cls, String json) throws JsonParseException, IOException;
 
     /**
      * get current name provider for class

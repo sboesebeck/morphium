@@ -19,11 +19,11 @@ import java.util.UUID;
 import java.util.Objects;
 
 import de.caluga.morphium.config.*;
-import org.json.simple.parser.ParseException;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
-import org.json.simple.parser.JSONParser;
+import de.caluga.morphium.json.JsonParseException;
+import de.caluga.morphium.json.JsonParser;
 
 import de.caluga.morphium.annotations.AdditionalData;
 import de.caluga.morphium.annotations.Embedded;
@@ -323,16 +323,15 @@ public class MorphiumConfig {
 
     @SuppressWarnings("CastCanBeRemovedNarrowingVariableType")
     public static MorphiumConfig createFromJson(String json)
-    throws NoSuchFieldException, ClassNotFoundException, IllegalAccessException, InstantiationException, ParseException, NoSuchMethodException, InvocationTargetException {
-        JSONParser jsonParser = new JSONParser();
+    throws NoSuchFieldException, ClassNotFoundException, IllegalAccessException, InstantiationException, JsonParseException, NoSuchMethodException, InvocationTargetException {
         Map<String, Object> obj;
 
         try {
             @SuppressWarnings("unchecked")
-            Map<String, Object> parsed = (Map<String, Object>) jsonParser.parse(json);
+            Map<String, Object> parsed = (Map<String, Object>) JsonParser.parse(json);
             obj = parsed;
-        } catch (org.json.simple.parser.ParseException e) {
-            // neither the message nor a cause: the parser quotes the token it stopped at, which can be a password
+        } catch (JsonParseException e) {
+            // position only: the configuration holds passwords
             throw new RuntimeException("Could not parse the configuration JSON: syntax error at position " + e.getPosition());
         } catch (Exception e) {
             throw new RuntimeException("Could not parse the configuration JSON: " + e.getClass().getSimpleName());

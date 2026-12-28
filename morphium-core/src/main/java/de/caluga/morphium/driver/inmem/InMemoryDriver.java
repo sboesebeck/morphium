@@ -62,9 +62,8 @@ import java.util.zip.GZIPOutputStream;
 import javax.net.ssl.SSLContext;
 
 import org.bson.types.ObjectId;
-import org.json.simple.parser.ContainerFactory;
-import org.json.simple.parser.JSONParser;
-import org.json.simple.parser.ParseException;
+import de.caluga.morphium.json.JsonParseException;
+import de.caluga.morphium.json.JsonParser;
 import org.openjdk.jol.vm.VM;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -1175,7 +1174,7 @@ public class InMemoryDriver implements MorphiumDriver, MongoConnection {
         indexStoreByCollection.keySet().removeIf(key -> key.startsWith(dbPrefix));
     }
 
-    public void restore(InputStream in) throws IOException, ParseException {
+    public void restore(InputStream in) throws IOException, JsonParseException {
         restoreInternal(in);
     }
 
@@ -1193,69 +1192,33 @@ public class InMemoryDriver implements MorphiumDriver, MongoConnection {
      * the stream has been partly consumed - it cannot be decoded again without reopening.
      */
     @SuppressWarnings("unchecked")
-    private Map<String, Object> parseDump(InputStream in, CharsetDecoder dec) throws IOException, ParseException {
+    private Map<String, Object> parseDump(InputStream in, CharsetDecoder dec) throws IOException, JsonParseException {
         try (GZIPInputStream gzin = new GZIPInputStream(in);
-            ChunkedTailReader rd = new ChunkedTailReader(new InputStreamReader(gzin, dec), dumpRestoreChunkChars)) {
+            ChunkingReader rd = new ChunkingReader(new InputStreamReader(gzin, dec), dumpRestoreChunkChars)) {
             try {
-                return (Map<String, Object>) new JSONParser().parse(rd, DUMP_CONTAINERS);
-            } catch (ParseException e) {
-                // No full-text context any more - the dump is never in memory as a whole, so this
-                // is the tail of what was READ, not of what was parsed. json-simple's lexer reads
-                // ahead by up to its own buffer (capped here by dumpRestoreChunkChars), so the tail
-                // can sit some way PAST the reported position. It is a neighbourhood, not a
-                // pinpoint; the position is the precise part.
-                String tail = rd.tail();
-                throw new RuntimeException("Dump restore failed: invalid JSON at position " + e.getPosition()
-                    + " (" + e + ")"
-                    + (tail.isEmpty() ? "" : " - context before the error: ..."
-                       + tail.replaceAll("[\\r\\n\\t]", " ")), e);
+                return (Map<String, Object>) JsonParser.parseDump(rd);
+            } catch (JsonParseException e) {
+                // position only: a dump holds the documents of the users
+                throw new RuntimeException("Dump restore failed: invalid JSON: " + e.getMessage(), e);
             }
         }
     }
 
     /**
-     * Hands the parser at most {@code chunk} characters per read and remembers the last few it
-     * delivered. The cap is what makes the streaming provable in a test; the tail is what is left
-     * of the old parse-error context once the dump is no longer held as one String.
-     *
-     * <p>The tail is what the READER handed over, which the lexer may not have consumed yet - it
-     * reads ahead. Close to the error, not at it.
+     * Hands the parser at most {@code chunk} characters per read: that makes the streaming provable in a test.
      */
-    private static final class ChunkedTailReader extends Reader {
-        private static final int TAIL_CHARS = 120;
+    private static final class ChunkingReader extends Reader {
         private final Reader delegate;
         private final int chunk;
-        private final char[] tail = new char[TAIL_CHARS];
-        private int tailLen;
-        private int tailPos;
 
-        ChunkedTailReader(Reader delegate, int chunk) {
+        ChunkingReader(Reader delegate, int chunk) {
             this.delegate = delegate;
             this.chunk = Math.max(1, chunk);
         }
 
         @Override
         public int read(char[] cbuf, int off, int len) throws IOException {
-            int read = delegate.read(cbuf, off, Math.min(len, chunk));
-
-            for (int i = 0; i < read; i++) {
-                tail[tailPos] = cbuf[off + i];
-                tailPos = (tailPos + 1) % TAIL_CHARS;
-                tailLen = Math.min(tailLen + 1, TAIL_CHARS);
-            }
-
-            return read;
-        }
-
-        /** The last characters handed to the parser, oldest first. */
-        String tail() {
-            StringBuilder sb = new StringBuilder(tailLen);
-
-            for (int i = 0; i < tailLen; i++) {
-                sb.append(tail[(tailPos - tailLen + i + TAIL_CHARS) % TAIL_CHARS]);
-            }
-
-            return sb.toString();
+            return delegate.read(cbuf, off, Math.min(len, chunk));
         }
 
         @Override
@@ -1274,7 +1237,7 @@ public class InMemoryDriver implements MorphiumDriver, MongoConnection {
      *         cleanly. Data restore is NOT affected by entries here: a broken index spec never
      *         aborts the restore of the documents or of the remaining indexes.
      */
-    List<String> restoreInternal(InputStream in) throws IOException, ParseException {
+    List<String> restoreInternal(InputStream in) throws IOException, JsonParseException {
         return restoreInternal(in, null);
     }
 
@@ -1294,7 +1257,7 @@ public class InMemoryDriver implements MorphiumDriver, MongoConnection {
      *               once the failed UTF-8 decode has consumed part of it.
      */
     private List<String> restoreInternal(InputStream in, Callable<InputStream> reopen)
-        throws IOException, ParseException {
+        throws IOException, JsonParseException {
         return restoreRoot(parseDumpRoot(in, reopen));
     }
 
@@ -1303,7 +1266,7 @@ public class InMemoryDriver implements MorphiumDriver, MongoConnection {
      * ISO-8859-1 fallback (see {@link #restoreInternal(InputStream, Callable)}).
      */
     private Map<String, Object> parseDumpRoot(InputStream in, Callable<InputStream> reopen)
-        throws IOException, ParseException {
+        throws IOException, JsonParseException {
         // The dump is parsed as PLAIN JSON and converted back at the dump boundary
         // (restoreDumpValue) - deliberately NOT through the entity-aware ObjectMapperImpl.
         // The store holds plain document maps; the previous restore resolved every document
@@ -1336,7 +1299,7 @@ public class InMemoryDriver implements MorphiumDriver, MongoConnection {
 
             try {
                 root = parseDump(reopen.call(), StandardCharsets.ISO_8859_1.newDecoder());
-            } catch (IOException | ParseException | RuntimeException retry) {
+            } catch (IOException | RuntimeException retry) {
                 throw retry;
             } catch (Exception retry) {
                 throw new RuntimeException("Dump restore failed: could not reopen the dump for the "
@@ -1596,7 +1559,7 @@ public class InMemoryDriver implements MorphiumDriver, MongoConnection {
             // the same time. On a 1.07M document dump that drove heap occupancy to 11.99GB of 12
             // for 7.21GB of actual data - it survived on one lucky Full GC. setValue() on an entry
             // is not a structural modification, so iterating while replacing is safe, and the
-            // parser is handed LinkedHashMap/ArrayList (see DUMP_CONTAINERS) so the types the store
+            // parser builds LinkedHashMap/ArrayList for a dump (JsonParser.parseDump) so the types the store
             // ends up holding are the same ones it held before.
             for (Map.Entry<String, Object> e : m.entrySet()) {
                 e.setValue(restoreDumpValue(e.getValue(), path + "." + e.getKey()));
@@ -1619,24 +1582,7 @@ public class InMemoryDriver implements MorphiumDriver, MongoConnection {
         return val;
     }
 
-    /**
-     * Makes the JSON parser build the same container types the store uses (#366). json-simple's
-     * own JSONObject is a HashMap, which loses field order - and since a restored document is now
-     * the parsed map itself rather than a copy, that order would be the store's.
-     */
-    private static final ContainerFactory DUMP_CONTAINERS = new ContainerFactory() {
-        @Override
-        public Map createObjectContainer() {
-            return new LinkedHashMap<String, Object>();
-        }
-
-        @Override
-        public List creatArrayContainer() { // json-simple's own spelling
-            return new ArrayList<>();
-        }
-    };
-
-    public void restoreFromFile(File f) throws IOException, ParseException {
+    public void restoreFromFile(File f) throws IOException, JsonParseException {
         // Pass the reopen alongside the stream: a legacy dump (#306) is only recognisable after a
         // failed UTF-8 decode has already consumed part of it, and the retry needs the file again.
         restoreInternal(new FileInputStream(f), () -> new FileInputStream(f));
@@ -2120,7 +2066,7 @@ public class InMemoryDriver implements MorphiumDriver, MongoConnection {
      * @return Number of databases restored - callers that need to detect a PARTIAL restore
      *         should use {@link #restoreAllFromDirectoryResult(File)} instead
      */
-    public int restoreAllFromDirectory(File dir) throws IOException, ParseException {
+    public int restoreAllFromDirectory(File dir) throws IOException, JsonParseException {
         return restoreAllFromDirectoryResult(dir).getRestored();
     }
 

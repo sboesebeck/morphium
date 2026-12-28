@@ -1,7 +1,7 @@
 package de.caluga.morphium;
 
+import de.caluga.morphium.json.JsonParser;
 import de.caluga.morphium.driver.bson.MongoTimestamp;
-import org.json.simple.parser.JSONParser;
 import de.caluga.morphium.aggregation.Expr;
 import de.caluga.morphium.annotations.*;
 import de.caluga.morphium.annotations.encryption.Encrypted;
@@ -103,7 +103,6 @@ public class ObjectMapperImpl implements MorphiumObjectMapper {
     private static final Object NO_NOARG_CONSTRUCTOR = new Object();
 
     private final Map < Class<?>, NameProvider > nameProviders;
-    private final JSONParser jsonParser = new JSONParser();
 
     private final ArrayList < Class<?>> mongoTypes;
     private volatile AnnotationAndReflectionHelper annotationHelper = new AnnotationAndReflectionHelper(true);
@@ -1521,27 +1520,16 @@ public class ObjectMapperImpl implements MorphiumObjectMapper {
     public <T> T deserialize(Class <? extends T > cls, String jsonString) throws RuntimeException {
         try {
             if (jsonString.startsWith("{")) {
-                Map<String, Object> obj = (Map<String, Object>) jsonParser.parse(jsonString);
+                Map<String, Object> obj = (Map<String, Object>) JsonParser.parse(jsonString);
                 return deserialize(cls, obj);
             } else {
-                return (T) jsonParser.parse(jsonString);
+                return (T) JsonParser.parse(jsonString);
             }
         } catch (Exception e) {
             // The cause must be part of the message: many callers only log getMessage(), and a
             // bare "Parsing failed" hides what actually went wrong (#306 cost a day that way).
             StringBuilder msg = new StringBuilder("Parsing failed for ").append(cls.getName())
             .append(" (json length ").append(jsonString.length()).append("): ").append(e);
-
-            if (e instanceof org.json.simple.parser.ParseException) {
-                int pos = ((org.json.simple.parser.ParseException) e).getPosition();
-                int from = Math.max(0, pos - 40);
-                int to = Math.min(jsonString.length(), pos + 40);
-
-                if (from < to) {
-                    msg.append(" - context around position ").append(pos).append(": ...")
-                    .append(jsonString.substring(from, to).replaceAll("[\\r\\n\\t]", " ")).append("...");
-                }
-            }
 
             throw new RuntimeException(msg.toString(), e);
         }

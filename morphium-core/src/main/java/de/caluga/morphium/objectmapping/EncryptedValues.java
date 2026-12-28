@@ -18,13 +18,13 @@ import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
 import org.bson.types.ObjectId;
-import org.json.simple.parser.JSONParser;
 
 import de.caluga.morphium.AnnotationAndReflectionHelper;
 import de.caluga.morphium.MorphiumException;
 import de.caluga.morphium.annotations.encryption.Encrypted;
 import de.caluga.morphium.driver.MorphiumId;
 import de.caluga.morphium.encryption.EncryptionKeyProvider;
+import de.caluga.morphium.json.JsonParser;
 
 /**
  * The plain form of an {@code @Encrypted} field. A String is encrypted as it is, every other value as the JSON text of its stored form. JSON does not know a Date, so a
@@ -156,10 +156,10 @@ public final class EncryptedValues {
         Object parsed;
 
         try {
-            parsed = new JSONParser().parse(text);
+            parsed = JsonParser.parse(text);
         } catch (Exception e) {
             try {
-                parsed = new JSONParser().parse(quoteOldDates(text));
+                parsed = JsonParser.parse(quoteOldDates(text));
             } catch (Exception stillNotJson) {
                 return text;
             }
@@ -171,7 +171,7 @@ public final class EncryptedValues {
     /** a char is stored as {@code {"value": code}}; anything else that is not one character is left as it is */
     private static Object character(String text) {
         try {
-            if (new JSONParser().parse(text) instanceof Map<?, ?> map && map.get("value") instanceof Number code) {
+            if (JsonParser.parse(text) instanceof Map<?, ?> map && map.get("value") instanceof Number code) {
                 return (char) code.intValue();
             }
         } catch (Exception e) {

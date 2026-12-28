@@ -52,6 +52,7 @@ Come from 6.2 or older? Do [6.2 to 6.3](migration-v6_2-to-v6_3.md) first.
 | 41 | `updateUsingFields` calls its callback, and then runs asynchronously | you pass a callback to `updateUsingFields` | do not rely on the write being done, or on an exception, when the call returns |
 | 42 | `limit()` of an update or delete holds in every method of the direct writer | you set `limit()` on a query you update or delete with | check what the call is meant to change |
 | 47 | GraalJS is an optional dependency of morphium-core, `js-scriptengine` is gone | you run `$where`, `$function` or mapReduce on the InMemoryDriver, or use `javax.script` "js" or `org.graalvm` classes that came with Morphium | declare `org.graalvm.polyglot:polyglot` and `org.graalvm.polyglot:js` (and `org.graalvm.js:js-scriptengine` for `javax.script`) |
+| 48 | json-simple is replaced by `de.caluga.morphium.json.JsonParser`; `JsonParseException` instead of `ParseException`; parse errors no longer quote the text | your code catches or declares `org.json.simple.parser.ParseException`, uses `org.json.simple` classes that came with Morphium, or reads them from a parsed result | catch `JsonParseException`, declare json-simple yourself if your own code needs it |
 
 ## 1. A rejected write raises
 
@@ -1296,6 +1297,26 @@ Against MongoDB nothing changes: the server runs the scripts. PoppyDB depends on
 own code asked a `ScriptEngineManager` for "js" and relied on getting it through Morphium, declare that artifact
 yourself; without it `getEngineByExtension("js")` returns `null`.
 
+## 48. json-simple is replaced
+
+Morphium reads JSON (dumps of the InMemoryDriver, `@Encrypted` documents and lists, `createFromJson`, `deserialize(cls, json)`,
+`matchesJsonSchema`, schema definitions of `@Entity`, the PoppyDB users file) with its own parser and no longer depends on
+`com.googlecode.json-simple`. What is accepted and what it is read as does not change, so dumps and encrypted values written by 6.x stay
+readable. The differences:
+
+- `org.json.simple.parser.ParseException` is gone from the signatures of `MorphiumConfig.createFromJson`,
+  `MorphiumObjectMapper.deserialize(cls, String)` and `InMemoryDriver.restore`, `restoreFromFile` and `restoreAllFromDirectory`. They name
+  `de.caluga.morphium.json.JsonParseException` now, which is unchecked (a `MorphiumException`). `Query.matchesJsonSchema` throws it
+  as it is.
+- Parsed objects and arrays are not `org.json.simple.JSONObject` and `JSONArray` any more. They are `Map` and `List` as before, their
+  keys keep the order of the text, and `toString()` is JSON.
+- A message about broken JSON names the position and does not quote the text.
+- Objects and arrays may be nested 1000 deep, a dump or a text that is deeper is refused.
+- A dump with a whole number beyond a long (a large `BigInteger`) could not be restored; it is restored now.
+
+**Do:** replace `catch (ParseException e)` with `catch (JsonParseException e)`; if your own code uses `org.json.simple`, add
+`com.googlecode.json-simple:json-simple:1.1.1` to your application.
+
 ## What does not change
 
 - Stays deprecated, without effect as before: the heartbeat frequency of `clusterSettings()` and `connectionSettings()` and `replicaSetMonitoringTimeout` (#594). The heartbeat is set with `driverSettings().setHeartbeatFrequency`.
@@ -1347,3 +1368,4 @@ yourself; without it `getEngineByExtension("js")` returns `null`.
 30. Search for `limit(` on queries that are updated or deleted, also `push`, `pull` and `inc` with a map, which ignored it (item 42).
 35. Search for `$where`, `where(`, `Expr.function`, `mapReduce` and `getEngineBy` and add the GraalJS dependencies where the
     InMemoryDriver or your own code runs JavaScript (item 47).
+36. Search for `org.json.simple` in your code and replace the `ParseException` catch blocks (item 48).

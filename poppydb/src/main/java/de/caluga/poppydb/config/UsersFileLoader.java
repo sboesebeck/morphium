@@ -1,8 +1,8 @@
 package de.caluga.poppydb.config;
 
+import de.caluga.morphium.json.JsonParseException;
+import de.caluga.morphium.json.JsonParser;
 import de.caluga.poppydb.auth.BuiltInRole;
-import org.json.simple.parser.JSONParser;
-import org.json.simple.parser.ParseException;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
@@ -97,16 +97,13 @@ public final class UsersFileLoader {
 
         Object parsed;
         try {
-            parsed = new JSONParser().parse(content);
-        } catch (ParseException e) {
-            // Never interpolate e/e.toString()/e.getMessage() and never attach e as cause: for
-            // UNEXPECTED_TOKEN, json-simple's ParseException.toString() (and thus any
-            // stack-trace/"Caused by" logging of this exception) renders the offending token's
-            // VALUE verbatim, which can be a raw secret scalar trailing a malformed users file.
-            // Only safe, structured fields (position/error type) go into the message.
-            throw new ConfigException(String.format(
-                    "Failed to parse users file %s as JSON: malformed JSON at position %d (error type %d)",
-                    path, e.getPosition(), e.getErrorType()));
+            parsed = JsonParser.parse(content);
+        } catch (JsonParseException e) {
+            // position only, never the content: it holds passwords
+            throw new ConfigException(String.format("Failed to parse users file %s as JSON: malformed JSON at position %d",
+                    path, e.getPosition()));
+        } catch (NumberFormatException e) {
+            throw new ConfigException("Failed to parse users file " + path + " as JSON: " + e.getMessage());
         }
 
         return parseTopLevel(path, parsed, warnings);
