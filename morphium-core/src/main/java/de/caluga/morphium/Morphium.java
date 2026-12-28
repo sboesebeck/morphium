@@ -2264,12 +2264,11 @@ public class Morphium extends MorphiumBase implements AutoCloseable {
     public <T> T findById(Class <? extends T > type, Object id, String collection) {
         inc(StatisticKeys.READS);
         Cache c = getARHelper().getAnnotationFromHierarchy(type, Cache.class); // type.getAnnotation(Cache.class);
-        boolean useCache = c != null && c.readCache() && isReadCacheEnabledForThread() && !"InMemDriver".equals(getDriver().getName());
+        boolean readCacheUsable = c != null && c.readCache() && isReadCacheEnabledForThread() && !"InMemDriver".equals(getDriver().getName());
+        // without it the query below reads through the result cache, whose key holds the collection, and counts the hit or miss
+        boolean idCacheUsable = readCacheUsable && usesIdCache(type, collection);
 
-        if (useCache && !usesIdCache(type, collection)) {
-            // the query below counts the read and uses the result cache, whose key holds the collection
-            useCache = false;
-        } else if (useCache) {
+        if (idCacheUsable) {
             T cached = getCache().getFromIDCache(type, id);
             if (cached != null) {
                 inc(StatisticKeys.CHITS);
@@ -2277,7 +2276,7 @@ public class Morphium extends MorphiumBase implements AutoCloseable {
             }
 
             inc(StatisticKeys.CMISS);
-        } else if (!(c != null && c.readCache() && isReadCacheEnabledForThread())) {
+        } else if (!readCacheUsable) {
             inc(StatisticKeys.NO_CACHED_READS);
         }
 

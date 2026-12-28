@@ -216,6 +216,17 @@ public class CacheIdCacheScopeTest extends MultiDriverTestBase {
     }
 
     @ParameterizedTest
+    @MethodSource("getMorphiumInstanceForOfflineTests")
+    public void findByIdWithoutReadCacheIsCountedAsNotCached(Morphium m) {
+        try (m) {
+            m.resetStatistics();
+            m.findById(ScopedItem.class, "missing");
+            // findById and the query it sends count one each
+            assertEquals(2.0, m.getStatistics().get("NO_CACHED_READS"), 0.001);
+        }
+    }
+
+    @ParameterizedTest
     @ValueSource(booleans = {false, true})
     public void markedResultsStayOutOfTheIdCacheButTheTypeIsKnown(boolean jcache) {
         MorphiumCache c = newCache(jcache);
