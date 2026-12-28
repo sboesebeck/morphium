@@ -59,17 +59,26 @@ public class SingleMongoConnection implements MongoConnection {
 
     private AtomicInteger msgId = new AtomicInteger(1000);
 
-    // requestId -> command name of sent requests whose reply has not been read yet. A
+    // requestId -> what is remembered of sent requests whose reply has not been read yet. A
     // connection with a pending reply is POISONED for reuse: the next borrower would read
     // its predecessor's answer ("out of sync: expected reply to X, got reply to Y" - the
     // wire-desync family). PooledDriver.releaseConnection closes such connections instead
     // of pooling them, and the out-of-sync detection uses this map to NAME the command
     // that abandoned its reply. Tracked on send (unless fire-and-forget/moreToCome),
     // cleared on every successfully read message and on close.
-    private final Map<Integer, String> pendingReplies = new ConcurrentHashMap<>();
+    private final Map<Integer, PendingReply> pendingReplies = new ConcurrentHashMap<>();
     // command name of the request the most recently read reply answered (null if unknown) -
     // names the abandoning command when readReplyFor detects an out-of-sync stream
     private volatile String lastReadReplyOrigin;
+
+    // extraWaitMs: how much longer than usual the server may take to answer (#596).
+    // toString is the command name, it shows up in pendingReplySummary().
+    private record PendingReply(String command, long extraWaitMs) {
+        @Override
+        public String toString() {
+            return command;
+        }
+    }
 
     // #383: pacing for the in-place restart of a change stream whose cursor came back
     // exhausted (id 0). A stream that dies right after every (re)registration - PoppyDB ends a
@@ -545,7 +554,8 @@ public class SingleMongoConnection implements MongoConnection {
                 stats.get(REPLY_RECEIVED).incrementAndGet();
                 // central un-track for every read path (readReplyFor, watch loops, ...);
                 // remember the origin for the out-of-sync diagnostics in readReplyFor
-                lastReadReplyOrigin = pendingReplies.remove(msg.getResponseTo());
+                PendingReply answered = pendingReplies.remove(msg.getResponseTo());
+                lastReadReplyOrigin = answered == null ? null : answered.command();
                 return msg;
             } catch (SocketTimeoutException ste) {
                 // #293: we are waiting for a reply - tagged below by the callers that turn the
@@ -737,7 +747,8 @@ public class SingleMongoConnection implements MongoConnection {
             if ((q.getFlags() & OpMsg.MORE_TO_COME) == 0) {
                 Map<String, Object> doc = q.getFirstDoc();
                 pendingReplies.put(q.getMessageId(),
-                                   doc == null || doc.isEmpty() ? "?" : doc.keySet().iterator().next());
+                                   new PendingReply(doc == null || doc.isEmpty() ? "?" : doc.keySet().iterator().next(),
+                                                    writeConcernWaitMs(doc)));
             }
         } catch (MorphiumDriverException e) {
             close();
@@ -792,7 +803,7 @@ public class SingleMongoConnection implements MongoConnection {
      * Anything else pending means a caller abandoned a reply it should have read.
      */
     public boolean pendingRepliesAreOnlyGetMore() {
-        return !pendingReplies.isEmpty() && pendingReplies.values().stream().allMatch("getMore"::equals);
+        return !pendingReplies.isEmpty() && pendingReplies.values().stream().allMatch(p -> "getMore".equals(p.command()));
     }
 
     public synchronized OpMsg sendAndWaitForReply(OpMsg q) throws MorphiumDriverException {
@@ -846,9 +857,44 @@ public class SingleMongoConnection implements MongoConnection {
         return reply;
     }
 
+    /**
+     * How long the server may hold back the reply to this command because of its write concern:
+     * {@code wtimeout}, or 0 when the server does not wait for other members (w as a number up to 1).
+     * A missing w counts as waiting, the server then applies its default, usually majority.
+     */
+    private static long writeConcernWaitMs(Map<String, Object> command) {
+        if (command == null || !(command.get("writeConcern") instanceof Map<?, ?> wc)
+                || !(wc.get("wtimeout") instanceof Number wtimeout) || wtimeout.longValue() <= 0) {
+            return 0;
+        }
+
+        if (wc.get("w") instanceof Number w && w.intValue() <= 1) {
+            return 0;
+        }
+
+        return wtimeout.longValue();
+    }
+
+    /**
+     * Read timeout for the reply to a sent request: {@code maxWaitTime}, plus the {@code wtimeout} the
+     * server may spend on the request's write concern (#596). A maxWaitTime without limit stays so.
+     * Has to be asked before the reply is read, reading it forgets the request. package-private for testing.
+     */
+    int replyTimeoutFor(int requestId) {
+        int maxWait = driver.getMaxWaitTime();
+        PendingReply pending = pendingReplies.get(requestId);
+
+        if (maxWait <= 0 || pending == null) {
+            return maxWait;
+        }
+
+        // capped before adding, a huge wtimeout must not overflow
+        return (int) Math.min(Integer.MAX_VALUE, maxWait + Math.min(pending.extraWaitMs(), Integer.MAX_VALUE));
+    }
+
     @Override
     public Map<String, Object> readSingleAnswer(int id) throws MorphiumDriverException {
-        OpMsg reply = readReplyFor(id, driver.getMaxWaitTime());
+        OpMsg reply = readReplyFor(id, replyTimeoutFor(id));
 
         if (reply.hasCursor()) {
             return getSingleDocAndKillCursor(reply);

@@ -410,6 +410,9 @@ The mapper wrote every `BigDecimal` as a `double`, so precision was gone at writ
 
 ### Fixed
 
+#### A `wtimeout` longer than `maxWaitTime` takes effect (#596)
+The driver waited `maxWaitTime` (default 2000 ms) for every reply. A write whose write concern could take longer on the server was abandoned before the server answered: the caller got `MorphiumWriteStateUnknownException` (a bulk context: `MorphiumDriverNoReplyException`) and the connection was closed, instead of `WriteConcernNotSatisfiedException`. For a write sent with `wtimeout > 0` and a `w` that is not a number up to 1, `SingleMongoConnection` now waits `maxWaitTime + wtimeout`. Unchanged: `wtimeout` 0 or missing, `maxWaitTime` 0 (no limit), writes in a transaction (no write concern is sent) and calls with an explicit timeout. A consequence: a host that goes silent without closing the connection can hold such a write for `maxWaitTime + wtimeout`; with `SingleMongoConnectDriver` the other callers of its one connection wait as well and give up after `5 * maxWaitTime`. Tests: `WriteConcernReplyDeadlineTest`, `WriteConcernTimeoutClientWaitTest` (PoppyDB).
+
 #### `Query.tail()` ends its cursor cleanly (#591)
 After a callback had ended the tailing with a `MorphiumAccessVetoException`, `tail()` still sent a `getMore`, and the connection went back to the pool with an unread reply. It now sends nothing more, kills the cursor and returns. The cursor is also killed when the callback or the mapping of a document throws something else, and a cursor id 0 ends the tailing without a `getMore`.
 

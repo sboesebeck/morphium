@@ -95,8 +95,9 @@ connect timeout), `w` is still the full member count and cannot be satisfied.
   `Still cannot connect to host` from the `PooledDriver` heartbeat.
 - `heartbeatFrequency` (`clusterSettings().setHeartbeatFrequency(ms)`) bounds the window; a lower value
   shortens it at the cost of more hello traffic.
-- `timeout = 0` on the annotation means "wait forever": writes inside the window never return. Use a
-  finite `wtimeout`.
+- `timeout = 0` on the annotation means the server waits without a limit (PoppyDB: 10 s): the client gives up
+  after `maxWaitTime` with `MorphiumWriteStateUnknownException`. Use a finite `timeout`; the client then waits
+  `maxWaitTime + timeout` and gets the server's answer.
 - If you cannot afford the window, switch the entity to `SafetyLevel.MAJORITY`, which the server
   evaluates against the real configuration and which tolerates a minority of members being down.
 
