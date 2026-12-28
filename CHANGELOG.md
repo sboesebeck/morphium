@@ -431,6 +431,11 @@ The mapper wrote every `BigDecimal` as a `double`, so precision was gone at writ
 - Commit and abort go to the node that ran the statements.
 - A statement refused with `TransientTransactionError` is not sent again inside the transaction.
 
+#### Performance of writes with a watcher (#607)
+The InMemoryDriver woke the thread of every watch for every event although it only waits for the end of the stream, and `MorphiumId`
+asked the runtime for the process id for every new id. Both are gone; on PoppyDB with 32 clients this regains most of what the ordered
+event delivery had cost.
+
 #### Secondaries apply a commit as a whole (#599)
 A PoppyDB secondary applied the writes of a transaction one by one: a reader there could see part of it, and a failover could leave part of
 it behind. The events of a commit are now published as one block, a replication watch is told their number, and the secondary applies them

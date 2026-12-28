@@ -15067,9 +15067,8 @@ public class InMemoryDriver implements MorphiumDriver, MongoConnection {
                     // The event is already an immutable snapshot from buildChangeStreamEvent().
                     // No pipeline processing needed on this fast-path, so a shallow copy suffices
                     // (callback only reads, and wire serialization creates its own copy).
+                    // the watch thread is not woken per event: it only waits for the end, which deactivate() signals
                     callback.incomingData(withCommitMarker(info, new HashMap<>(info.event)), System.currentTimeMillis() - info.createdAt);
-                    // Signal monitor to wake up watchInternal() thread immediately
-                    monitor.signalAll();
                 } catch (Exception e) {
                     log.error("Error calling change-stream callback", e);
                     deliveryFailed(info, e);
@@ -15113,8 +15112,6 @@ public class InMemoryDriver implements MorphiumDriver, MongoConnection {
 
             try {
                 callback.incomingData(withCommitMarker(info, processed), System.currentTimeMillis() - info.createdAt);
-                // Signal monitor to wake up watchInternal() thread immediately
-                monitor.signalAll();
             } catch (Exception e) {
                 log.error("Error calling change-stream callback", e);
                 deliveryFailed(info, e);

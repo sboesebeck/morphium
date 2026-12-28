@@ -27,11 +27,14 @@ public class MorphiumId implements Comparable<MorphiumId>, Serializable {
     static {
         try {
             THE_MACHINE_ID = createMachineId();
+            PID = createPID();
         } catch (Exception e) {
             throw new RuntimeException(e);
         }
     }
 
+    /** asking the runtime for its name is far more expensive than the rest of an id */
+    private static final short PID;
     private final short pid;
     private final int counter;
     private final int timestamp;
@@ -43,7 +46,7 @@ public class MorphiumId implements Comparable<MorphiumId>, Serializable {
 
     public MorphiumId(Date date) {
 
-        pid = createPID();
+        pid = PID;
         counter = COUNT.getAndIncrement() & 0x00ffffff;
         machineId = THE_MACHINE_ID;
 
