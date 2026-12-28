@@ -2264,9 +2264,11 @@ public class Morphium extends MorphiumBase implements AutoCloseable {
     public <T> T findById(Class <? extends T > type, Object id, String collection) {
         inc(StatisticKeys.READS);
         Cache c = getARHelper().getAnnotationFromHierarchy(type, Cache.class); // type.getAnnotation(Cache.class);
-        boolean useCache = c != null && c.readCache() && isReadCacheEnabledForThread() && !"InMemDriver".equals(getDriver().getName());
+        boolean readCacheUsable = c != null && c.readCache() && isReadCacheEnabledForThread() && !"InMemDriver".equals(getDriver().getName());
+        // without it the query below reads through the result cache, whose key holds the collection, and counts the hit or miss
+        boolean idCacheUsable = readCacheUsable && usesIdCache(type, collection);
 
-        if (useCache) {
+        if (idCacheUsable) {
             T cached = getCache().getFromIDCache(type, id);
             if (cached != null) {
                 inc(StatisticKeys.CHITS);
@@ -2274,7 +2276,7 @@ public class Morphium extends MorphiumBase implements AutoCloseable {
             }
 
             inc(StatisticKeys.CMISS);
-        } else {
+        } else if (!readCacheUsable) {
             inc(StatisticKeys.NO_CACHED_READS);
         }
 
@@ -2285,6 +2287,38 @@ public class Morphium extends MorphiumBase implements AutoCloseable {
         }
 
         return createQueryFor(type).setCollectionName(collection).f(ls.get(0)).eq(id).get();
+    }
+
+    /**
+     * Whether documents of this collection may be read from and put into the id cache, which is keyed by class and id only: the
+     * collection has to be the default one of the class, and the class must use the {@link DefaultNameProvider}, as the default
+     * collection of another name provider can change.
+     *
+     * @param type       the entity class
+     * @param collection the collection, {@code null} for the default one
+     */
+    public boolean usesIdCache(Class<?> type, String collection) {
+        return getNameProviderForClass(type) instanceof DefaultNameProvider
+               && (collection == null || collection.equals(getMapper().getCollectionName(type)));
+    }
+
+    /**
+     * {@link #findById(Class, Object, String)} without the read cache, for a read that decides what is written or deleted (#605): a cached
+     * answer may be outdated, or even the very instance that is being stored.
+     */
+    <T> T findByIdUncached(Class<? extends T> type, Object id, String collection) {
+        Boolean previous = enableReadCache.get();
+        enableReadCache.set(false);
+
+        try {
+            return findById(type, id, collection);
+        } finally {
+            if (previous == null) {
+                enableReadCache.remove();
+            } else {
+                enableReadCache.set(previous);
+            }
+        }
     }
 
     public <T> List<T> findByField(Class <? extends T > cls, String fld, Object val) {
@@ -2325,7 +2359,7 @@ public class Morphium extends MorphiumBase implements AutoCloseable {
                 aNew = true;
             } else {
                 if (checkForNew) {
-                    reread = findById(type, id);
+                    reread = findByIdUncached(type, id, null);
                     aNew = reread == null;
 
                     if (!aNew) {

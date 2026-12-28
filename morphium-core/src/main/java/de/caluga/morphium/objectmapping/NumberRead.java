@@ -10,8 +10,10 @@ import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicLong;
 
 /**
- * Reads a stored number into an integral target (#578). A server can hold an int32, an int64, a double or a decimal128 where Morphium wrote an int64, because mongosh, another
+ * Reads a stored number into a numeric target (#578, #589). A server can hold an int32, an int64, a double or a decimal128 where Morphium wrote an int64, because mongosh, another
  * driver or a raw update wrote it. A number that does not fit (a fraction, NaN, an infinity, out of range) is refused like {@link ShortMapper} does it: no truncation, no wrap.
+ * A {@code double} or {@code float} target rounds a decimal number as usual, but refuses an integer (int32, int64, {@link BigInteger}) that it cannot hold exactly, and a
+ * finite number beyond its range.
  * A value that is no number is not this class's business, the caller's cast raises the {@link ClassCastException}.
  */
 public final class NumberRead {
@@ -34,6 +36,94 @@ public final class NumberRead {
         return toLong(n, "long", Long.MIN_VALUE, Long.MAX_VALUE);
     }
 
+    static short toShort(Number n) {
+        return (short) toLong(n, "short", Short.MIN_VALUE, Short.MAX_VALUE);
+    }
+
+    static byte toByte(Number n) {
+        return (byte) toLong(n, "byte", Byte.MIN_VALUE, Byte.MAX_VALUE);
+    }
+
+    /** @return the number as a {@link BigInteger} of the same value; {@link IllegalArgumentException} for a fraction, NaN or an infinity */
+    static BigInteger toBigInteger(Number n) {
+        if (n instanceof BigInteger big) {
+            return big;
+        }
+
+        if (isIntegral(n)) {
+            return BigInteger.valueOf(n.longValue());
+        }
+
+        try {
+            if (n instanceof BigDecimal big) {
+                return big.toBigIntegerExact();
+            }
+
+            if (n instanceof Decimal128 decimal) {
+                if (decimal.isNaN() || decimal.isInfinite()) {
+                    throw refused(n, "integer");
+                }
+
+                return finite(decimal).toBigIntegerExact();
+            }
+
+            double d = n.doubleValue();
+
+            if (!Double.isFinite(d)) {
+                throw refused(n, "integer");
+            }
+
+            return new BigDecimal(d).toBigIntegerExact();
+        } catch (ArithmeticException e) {
+            throw refused(n, "integer");
+        }
+    }
+
+    static double toDouble(Number n) {
+        if (isIntegral(n) || n instanceof BigInteger) {
+            double d = n.doubleValue();
+            requireExact(n, d, "double");
+            return d;
+        }
+
+        if (n instanceof Decimal128 decimal) {
+            if (decimal.isNaN()) {
+                return Double.NaN;
+            }
+
+            if (decimal.isInfinite()) {
+                return decimal.isNegative() ? Double.NEGATIVE_INFINITY : Double.POSITIVE_INFINITY;
+            }
+
+            BigDecimal value = finite(decimal);
+            // the only finite value with a sign that a BigDecimal loses is the negative zero
+            return value.signum() == 0 && decimal.isNegative() ? -0.0 : inRange(n, value.doubleValue(), "double");
+        }
+
+        return n instanceof BigDecimal ? inRange(n, n.doubleValue(), "double") : n.doubleValue();
+    }
+
+    static float toFloat(Number n) {
+        if (isIntegral(n) || n instanceof BigInteger) {
+            float f = n.floatValue();
+            requireExact(n, f, "float");
+            return f;
+        }
+
+        double d = toDouble(n);
+        float f = (float) d;
+
+        if (Float.isInfinite(f) && Double.isFinite(d)) {
+            throw refused(n, "float");
+        }
+
+        return f;
+    }
+
+    static char toChar(Number n) {
+        return (char) toLong(n, "char", Character.MIN_VALUE, Character.MAX_VALUE);
+    }
+
     static long epochDay(Number n) {
         return toLong(n, "epoch day", ChronoField.EPOCH_DAY.range().getMinimum(), ChronoField.EPOCH_DAY.range().getMaximum());
     }
@@ -49,7 +139,7 @@ public final class NumberRead {
     private static long toLong(Number n, String type, long min, long max) {
         long value;
 
-        if (n instanceof Long || n instanceof Integer || n instanceof Short || n instanceof Byte || n instanceof AtomicLong || n instanceof AtomicInteger) {
+        if (isIntegral(n)) {
             value = n.longValue();
         } else {
             try {
@@ -86,16 +176,38 @@ public final class NumberRead {
             throw new ArithmeticException("no finite number");
         }
 
-        BigDecimal value;
+        return finite(decimal).longValueExact();
+    }
 
+    private static BigDecimal finite(Decimal128 decimal) {
         try {
-            value = decimal.bigDecimalValue();
+            return decimal.bigDecimalValue();
         } catch (ArithmeticException e) {
             // of the finite values only the negative zero is refused, and that is the number zero
-            return 0;
+            return BigDecimal.ZERO;
+        }
+    }
+
+    private static boolean isIntegral(Number n) {
+        return n instanceof Long || n instanceof Integer || n instanceof Short || n instanceof Byte || n instanceof AtomicLong || n instanceof AtomicInteger;
+    }
+
+    /** an integer must arrive in a floating point target as it is */
+    private static void requireExact(Number integer, double converted, String type) {
+        BigInteger value = integer instanceof BigInteger big ? big : BigInteger.valueOf(integer.longValue());
+
+        if (!Double.isFinite(converted) || new BigDecimal(converted).compareTo(new BigDecimal(value)) != 0) {
+            throw refused(integer, type);
+        }
+    }
+
+    /** a finite decimal number beyond the range of the target would become an infinity */
+    private static double inRange(Number source, double converted, String type) {
+        if (Double.isInfinite(converted)) {
+            throw refused(source, type);
         }
 
-        return value.longValueExact();
+        return converted;
     }
 
     private static IllegalArgumentException refused(Number n, String type) {

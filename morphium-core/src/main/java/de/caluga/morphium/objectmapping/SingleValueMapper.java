@@ -1,5 +1,7 @@
 package de.caluga.morphium.objectmapping;
 
+import de.caluga.morphium.driver.bson.MongoTimestamp;
+import java.lang.invoke.MethodType;
 import java.lang.reflect.Constructor;
 import java.lang.reflect.RecordComponent;
 
@@ -10,6 +12,9 @@ import java.lang.reflect.RecordComponent;
  * <pre>{@code
  * morphium.getMapper().registerCustomMapperFor(Email.class, SingleValueMapper.of(Email.class));
  * }</pre>
+ *
+ * A stored number is converted to the type of the component. One that does not fit (out of range, or a fraction for an integral component or a {@code char}) raises an
+ * {@link IllegalArgumentException}. A {@code double} or {@code float} component rounds a decimal number as usual, but refuses an integer it cannot hold exactly.
  *
  * Only a record with exactly one component is accepted: for a class the mapping of its one value to the constructor is a convention that the class has to state itself, which
  * is what implementing {@link MorphiumTypeMapper} is for. A container of such values (a list of them) is the case of GitHub #334 and not covered here.
@@ -76,17 +81,44 @@ public final class SingleValueMapper<T> implements MorphiumTypeMapper<T> {
     }
 
     private static Object coerce(Object value, Class<?> target) {
+        if (value == null) {
+            return null;
+        }
+
+        Class<?> boxed = MethodType.methodType(target).wrap().returnType();
+
+        if (boxed == Character.class) {
+            return CharacterMapper.read(value);
+        }
+
+        if (value instanceof MongoTimestamp && Number.class.isAssignableFrom(boxed)) {
+            value = NumberRead.number(value);
+        }
+
         if (value instanceof Number n) {
-            if (target == long.class || target == Long.class) {
-                return n.longValue();
+            // #589: a number that does not fit the component is refused, not wrapped or truncated
+            if (boxed == Long.class) {
+                return NumberRead.toLong(n);
             }
 
-            if (target == int.class || target == Integer.class) {
-                return n.intValue();
+            if (boxed == Integer.class) {
+                return NumberRead.toInt(n);
             }
 
-            if (target == double.class || target == Double.class) {
-                return n.doubleValue();
+            if (boxed == Short.class) {
+                return NumberRead.toShort(n);
+            }
+
+            if (boxed == Byte.class) {
+                return NumberRead.toByte(n);
+            }
+
+            if (boxed == Double.class) {
+                return NumberRead.toDouble(n);
+            }
+
+            if (boxed == Float.class) {
+                return NumberRead.toFloat(n);
             }
         }
 

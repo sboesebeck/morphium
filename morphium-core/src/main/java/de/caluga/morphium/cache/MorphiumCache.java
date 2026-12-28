@@ -17,6 +17,13 @@ import java.util.Set;
  * Cache interface . you can set your own cache implementation to morphium if it implements this interface
  */
 public interface MorphiumCache {
+    /**
+     * Suffix of the key of a result that {@link #addToCache(String, Class, List)} must not copy into the id cache: it was not read from
+     * the default collection of the class, or the class has a name provider of its own, whose default collection can change. The id cache
+     * is keyed by class and id only.
+     */
+    String NO_ID_CACHE_SUFFIX = " noidcache";
+
     <T> void addToCache(String k, Class<? extends T> type, List<T> ret);
 
     String getCacheKey(Class type, Map<String, Object> qo, Map<String, Integer> sort, Map<String, Object> project, String collection, int skip, int limit);
