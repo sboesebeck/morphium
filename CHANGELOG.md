@@ -410,6 +410,9 @@ The mapper wrote every `BigDecimal` as a `double`, so precision was gone at writ
 
 ### Fixed
 
+#### PoppyDB: a secondary acknowledges writes only after its initial sync (#600)
+At the registration of its change stream watch a secondary takes over the current sequence of the primary as its resume point, before the snapshot is copied. It reported that sequence as progress, so writes with `w: 2` or `w: "majority"` were confirmed while the secondary was still empty, during the first sync as well as during a resync. Nothing is reported now before the sync is complete. Test: `ProgressReportDuringInitialSyncTest`.
+
 #### `Query.tail()` ends its cursor cleanly (#591)
 After a callback had ended the tailing with a `MorphiumAccessVetoException`, `tail()` still sent a `getMore`, and the connection went back to the pool with an unread reply. It now sends nothing more, kills the cursor and returns. The cursor is also killed when the callback or the mapping of a document throws something else, and a cursor id 0 ends the tailing without a `getMore`.
 
