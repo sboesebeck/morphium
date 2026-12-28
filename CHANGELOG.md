@@ -431,6 +431,13 @@ The mapper wrote every `BigDecimal` as a `double`, so precision was gone at writ
 - Commit and abort go to the node that ran the statements.
 - A statement refused with `TransientTransactionError` is not sent again inside the transaction.
 
+#### Write concern of a commit (#599)
+The commit of a transaction was answered at once, and Morphium removed its write concern. PoppyDB now waits for it up to the last write
+of the transaction, majority if it names none, also for a repeated commit; a step down ends the wait with 189 and
+`UnknownTransactionCommitResult`. A `writeConcern` on a statement inside a transaction is refused (72). `aggregate` with `$out`/`$merge`
+and `collMod` wait for their write concern like other writes. The driver sends its `wtimeout` with the commit, and `w` only if one above
+1 is configured.
+
 #### PoppyDB: a transaction belongs to the session, not to the connection (#602)
 A pooled client sends the statements and the commit of a transaction over any connection. PoppyDB bound the transaction to the connection,
 so statements ran outside of it, a commit was answered `ok` without having committed anything, and aborted data stayed visible. The

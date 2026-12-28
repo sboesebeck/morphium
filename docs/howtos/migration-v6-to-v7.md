@@ -47,6 +47,7 @@ Come from 6.2 or older? Do [6.2 to 6.3](migration-v6_2-to-v6_3.md) first.
 | 36 | A stored number is read as its value or refused by the `BigInteger` and `java.time` readers | documents of another writer hold plain numbers in `BigInteger` fields, or numbers that do not fit | check those values |
 | 38 | The id cache is used for the default collection of a class only | a `@Cache` class has its own `NameProvider`, or you have your own `MorphiumCache` | expect more queries; leave keys with `NO_ID_CACHE_SUFFIX` out of the id cache |
 | 39 | `findOneAndDelete` always goes to the server | you call it on a `@Cache` class and rely on remove callbacks, cascades or cache clear messages | see the item |
+| 40 | Transactions are applied by the commit, as a whole, with conflicts and a write concern | you use transactions, on the InMemoryDriver, PoppyDB or (commit errors in the driver) MongoDB | rerun on `TransientTransactionError`, see the item |
 
 ## 1. A rejected write raises
 
@@ -1176,6 +1177,12 @@ In the driver, error 251 (`NoSuchTransaction`) is a plain `MorphiumDriverExcepti
 `UnknownTransactionCommitResult`; Morphium does not repeat it on its own. `abortTransaction` no longer throws when the server had
 aborted the transaction already.
 
+The commit waits for its write concern, on PoppyDB too (#599). Morphium sends the driver's `wtimeout` (default 10 s) with it and names
+no `w` unless the driver has one above 1, so the default of the server applies: majority. In 6.x the write concern was removed from the
+commit, and PoppyDB answered at once. With a secondary down or lagging a commit can now fail with a `WriteConcernNotSatisfiedException`
+(`UnknownTransactionCommitResult`) although the primary has the writes. On PoppyDB a `writeConcern` on a statement inside a transaction
+is refused with 72, as on MongoDB.
+
 ## What does not change
 
 - The storage format, apart from what the update paths write for `java.time` and `BigDecimal` (items 5, 9): enums by **name** (ordinal only as opt-in: `@Enumerated(ORDINAL)` or `enum-type`), `_id`, `class_name`, the names of the stored fields.
@@ -1219,3 +1226,5 @@ aborted the transaction already.
 24. Look for numbers that another writer stored in `BigInteger` fields (item 36).
 25. Search for fields of the type `ObjectId` in entities with data of 6.x (item 35).
 26. Search for `findOneAndDelete` on `@Cache` classes (item 39).
+27. Check the code around `startTransaction()`: rerun on `TransientTransactionError`, handle `UnknownTransactionCommitResult`, no `drop`
+    inside a transaction (item 40).

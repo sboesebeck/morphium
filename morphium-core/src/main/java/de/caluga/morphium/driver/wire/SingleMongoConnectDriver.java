@@ -840,7 +840,7 @@ public class SingleMongoConnectDriver extends DriverBase {
                 return;
             }
 
-            new CommitTransactionCommand(currentConnection()).setTxnNumber(ctx.getTxnNumber()).setAutocommit(false).setLsid(ctx.getLsid()).execute();
+            new CommitTransactionCommand(currentConnection()).setWriteConcern(commitWriteConcern()).setTxnNumber(ctx.getTxnNumber()).setAutocommit(false).setLsid(ctx.getLsid()).execute();
             markTransactionCommitted();
         } catch (de.caluga.morphium.driver.WriteConcernNotSatisfiedException e) {
             // applied on the primary all the same

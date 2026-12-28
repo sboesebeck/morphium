@@ -463,8 +463,11 @@ documents meanwhile.
   `UnknownTransactionCommitResult`. A finished transaction is remembered for 30 minutes.
   A node that is not primary answers a commit with 10107 `UnknownTransactionCommitResult` (also for a commit it has
   applied itself, the new primary may roll it back), or with the recorded abort.
-- Not there yet: the commit does not wait for a write concern, and a secondary applies the writes of a commit one by
-  one, so a reader there can see part of it (#599).
+- The commit waits for its write concern up to its last write, majority if it names none, and again when it is repeated.
+  Not acknowledged: `ok:1` with a `writeConcernError` and the label `UnknownTransactionCommitResult` (64 timeout, 189 step
+  down while waiting). Without `wtimeout` the server waits 10 s; keep `idleTimeout` above the `wtimeout`, an idle connection
+  is closed also while its answer waits. A `writeConcern` on a statement inside the transaction is refused (72).
+- Not there yet: a secondary applies the writes of a commit one by one, so a reader there can see part of it (#599).
 
 ### Index replication
 

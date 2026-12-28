@@ -241,7 +241,7 @@ public class TransactionProtocolTest extends TransactionWireTestBase {
         TransactionRegistry.Key key = new TransactionRegistry.Key(s.toString(), null);
         Map<String, Object> answer = registry.commit(key, 1, false, () -> {
             throw new StackOverflowError("test");
-        });
+        }, null);
         assertError(8, UNKNOWN, answer);
         assertEquals(0, registry.openTransactions());
         assertError(8, UNKNOWN, send(one, commit(s, 1)));
@@ -273,5 +273,21 @@ public class TransactionProtocolTest extends TransactionWireTestBase {
         // half a statement must never be committed
         assertError(251, TRANSIENT, send(channel, commit(s, 1)));
         assertEquals(0, stored("a"));
+    }
+
+    @Test
+    public void aStatementMayNotCarryAWriteConcern() throws Exception {
+        UUID s = UUID.randomUUID();
+        Map<String, Object> first = inTxn(insert("a"), s, 1, true);
+        first.put("writeConcern", Doc.of("w", 1));
+        assertError(72, null, send(one, first));
+        assertEquals(0, handler.transactionRegistry().openTransactions());
+        assertOk(send(one, inTxn(insert("b"), s, 2, true)));
+        Map<String, Object> later = inTxn(insert("c"), s, 2, false);
+        later.put("writeConcern", Doc.of("w", "majority"));
+        assertError(72, null, send(one, later));
+        assertOk(send(one, commit(s, 2)));
+        assertEquals(1, stored("b"));
+        assertEquals(0, stored("c"));
     }
 }

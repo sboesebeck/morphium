@@ -711,7 +711,11 @@ public class SingleMongoConnection implements MongoConnection {
             }
 
             q.getFirstDoc().putIfAbsent("autocommit", driver.getTransactionContext().getAutoCommit());
-            q.getFirstDoc().remove("writeConcern");
+
+            // only the end of a transaction has a write concern, mongod refuses one on a statement
+            if (!q.getFirstDoc().containsKey("commitTransaction") && !q.getFirstDoc().containsKey("abortTransaction")) {
+                q.getFirstDoc().remove("writeConcern");
+            }
         }
 
         try {

@@ -1508,11 +1508,15 @@ public class MongoCommandHandler extends ChannelInboundHandlerAdapter {
                 return; // Async response
         }
 
+        if (cmd.equalsIgnoreCase("commitTransaction") && awaitCommit(ctx, doc, answer, requestId)) {
+            return; // response will be sent asynchronously after the replication wait
+        }
+
         // Shared write-concern handling for fast-path writes (insert/update/delete/
         // createIndexes). When w>1 this registers a wait with the replication coordinator
         // (no thread involved) and sends the response itself; otherwise we send it here
         // synchronously.
-        if (statement == null && WRITE_COMMANDS.contains(cmd.toLowerCase())
+        if (statement == null && changesData(cmd.toLowerCase(), doc)
                 && postWrite(ctx, doc, cmd, answer, requestId, coordinatorAtApply)) {
             return; // response will be sent asynchronously after the replication wait
         }
@@ -2416,7 +2420,7 @@ public class MongoCommandHandler extends ChannelInboundHandlerAdapter {
 
             // Shared write-concern handling (w>1 registers a wait with the replication
             // coordinator, which costs no thread, and sends the response itself).
-            if (statement == null && WRITE_COMMANDS.contains(cmd.toLowerCase())
+            if (statement == null && changesData(cmd.toLowerCase(), doc)
                     && postWrite(ctx, doc, cmd, answer, requestId, coordinatorAtApply)) {
                 return; // Response will be sent asynchronously
             }
@@ -2666,6 +2670,75 @@ public class MongoCommandHandler extends ChannelInboundHandlerAdapter {
             ctx.channel().eventLoop().execute(() -> sendResponse(ctx, requestId, answer));
         });
         return true;
+    }
+
+    private static boolean changesData(String lowerCmd, Map<String, Object> doc) {
+        if (WRITE_COMMANDS.contains(lowerCmd) || lowerCmd.equals("collmod")) {
+            return true;
+        }
+
+        return lowerCmd.equals("aggregate") && doc.get("pipeline") instanceof List<?> pipeline && !pipeline.isEmpty()
+                && pipeline.get(pipeline.size() - 1) instanceof Map<?, ?> last
+                && (last.containsKey("$out") || last.containsKey("$merge"));
+    }
+
+    /**
+     * The write concern of a commit (#599), majority if it names none, as on mongod: waits, without blocking a thread, until it is
+     * satisfied up to the last event of the transaction, also for a repeated commit. A wait that fails leaves the answer
+     * {@code ok:1} with a {@code writeConcernError} and the label {@code UnknownTransactionCommitResult}: the writes are applied
+     * here, whether they survive is open.
+     *
+     * @return true if the answer is sent once the wait is over
+     */
+    private boolean awaitCommit(ChannelHandlerContext ctx, Map<String, Object> doc, Map<String, Object> answer, int requestId) {
+        if (!(answer.remove(TransactionRegistry.COMMIT_POINT) instanceof TransactionRegistry.CommitPoint point)) {
+            return false;
+        }
+
+        Map<?, ?> wc = doc.get("writeConcern") instanceof Map<?, ?> m ? m : Map.of();
+
+        if (Boolean.TRUE.equals(wc.get("j"))) {
+            answer.put("writeConcernError", Doc.of("code", 2, "codeName", "BadValue",
+                    "errmsg", "cannot use 'j' option: PoppyDB has no journal (in-memory store with snapshot persistence)"));
+            labelUnknownCommit(answer);
+            return false;
+        }
+
+        if (rsName == null || rsName.isEmpty() || hosts == null || hosts.size() <= 1) {
+            return false;
+        }
+
+        int w = wc.get("w") == null ? hosts.size() / 2 + 1 : getWriteConcernW(doc);
+
+        if (w <= 1) {
+            return false;
+        }
+
+        ReplicationCoordinator coordinator = replicationCoordinator();
+
+        if (coordinator == null || coordinator != point.leadership() || !isCurrentPrimary()) {
+            addWriteConcernOutcome(answer, ReplicationCoordinator.WaitOutcome.STEPPED_DOWN);
+            labelUnknownCommit(answer);
+
+            if (writeConcernWaitStats != null) {
+                writeConcernWaitStats.recordSteppedDown();
+            }
+
+            return false;
+        }
+
+        coordinator.awaitReplication(point.sequence(), w, getWriteConcernTimeout(doc), System.currentTimeMillis(), outcome -> {
+            addWriteConcernOutcome(answer, outcome);
+            labelUnknownCommit(answer);
+            ctx.channel().eventLoop().execute(() -> sendResponse(ctx, requestId, answer));
+        });
+        return true;
+    }
+
+    private static void labelUnknownCommit(Map<String, Object> answer) {
+        if (answer.containsKey("writeConcernError")) {
+            answer.put("errorLabels", List.of(TransactionRegistry.UNKNOWN_RESULT));
+        }
     }
 
     /**
@@ -3466,6 +3539,13 @@ public class MongoCommandHandler extends ChannelInboundHandlerAdapter {
             return;
         }
 
+        // as on mongod: only the commit has a write concern. Refused before anything happens, the transaction stays
+        if (doc.containsKey("writeConcern")) {
+            sendResponse(ctx, requestId, TransactionRegistry.error(72, "InvalidOptions",
+                    "writeConcern is not allowed within a multi-statement transaction"));
+            return;
+        }
+
         TransactionRegistry.Session session;
 
         try {
@@ -3573,6 +3653,7 @@ public class MongoCommandHandler extends ChannelInboundHandlerAdapter {
             return transactions.commitWhileNotPrimary(transactionKey(lsid), txnNumber.longValue());
         }
 
+        ReplicationCoordinator coordinatorAtApply = replicationCoordinator();
         return transactions.commit(transactionKey(lsid), txnNumber.longValue(), startsTransaction(doc), () -> {
             // checked again under the commit lock: a step down can race
             if (!isCurrentPrimary()) {
@@ -3582,7 +3663,7 @@ public class MongoCommandHandler extends ChannelInboundHandlerAdapter {
                 e.setErrorLabels(List.of(TransactionRegistry.TRANSIENT));
                 throw e;
             }
-        });
+        }, coordinatorAtApply);
     }
 
     // package-private: exercised by TransactionErrorPropagationTest

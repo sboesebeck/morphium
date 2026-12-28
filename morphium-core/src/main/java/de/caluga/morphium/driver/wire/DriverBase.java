@@ -696,6 +696,29 @@ public abstract class DriverBase implements MorphiumDriver {
     }
 
     /**
+     * The write concern a commit is sent with (#599), {@code null} for none. {@code w} is named only if one is configured
+     * ({@link #setDefaultW(int)} above 1): without it the server applies its default (MongoDB: majority). The {@code wtimeout} is
+     * sent so that the server gives up and the client waits for that answer.
+     */
+    Map<String, Object> commitWriteConcern() {
+        Map<String, Object> wc = new LinkedHashMap<>();
+
+        if (getDefaultW() > 1) {
+            wc.put("w", getDefaultW());
+        }
+
+        if (getDefaultJ()) {
+            wc.put("j", true);
+        }
+
+        if (getDefaultWriteTimeout() > 0) {
+            wc.put("wtimeout", getDefaultWriteTimeout());
+        }
+
+        return wc.isEmpty() ? null : wc;
+    }
+
+    /**
      * A commit without an answer of the server (network failure, lost reply, no connection) may or may not have happened: it carries
      * the label {@code UnknownTransactionCommitResult}. The driver does not repeat it on its own.
      */

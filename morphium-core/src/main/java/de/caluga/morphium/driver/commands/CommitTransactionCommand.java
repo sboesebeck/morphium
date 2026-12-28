@@ -19,9 +19,26 @@ public class CommitTransactionCommand extends AdminMongoCommand<CommitTransactio
         super(d);
     }
 
+    /** {@code null}: the default of the server (MongoDB: majority) */
+    private Map<String, Object> writeConcern;
+
+    public Map<String, Object> getWriteConcern() {
+        return writeConcern;
+    }
+
+    public CommitTransactionCommand setWriteConcern(Map<String, Object> writeConcern) {
+        this.writeConcern = writeConcern;
+        return this;
+    }
+
     @Override
     public Map<String, Object> asMap() {
         var m=super.asMap();
+
+        if (writeConcern != null) {
+            m.put("writeConcern", writeConcern);
+        }
+
         m.put("lsid", Doc.of("id",lsid));
         return m;
     }

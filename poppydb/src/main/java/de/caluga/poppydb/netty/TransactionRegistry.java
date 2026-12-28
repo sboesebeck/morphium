@@ -52,6 +52,16 @@ public class TransactionRegistry implements AutoCloseable {
     record Key(String lsid, AuthenticatedUser user) {
     }
 
+    /** the key under which the answer of a successful commit carries its {@link CommitPoint} to the handler, never sent */
+    static final String COMMIT_POINT = "$commitPoint";
+
+    /**
+     * What a commit has to be acknowledged up to: the sequence of its last event, under the leadership ({@code leadership}, the
+     * replication coordinator or null) it was applied under.
+     */
+    record CommitPoint(long sequence, Object leadership) {
+    }
+
     enum State {
         IN_PROGRESS, COMMITTED, ABORTED
     }
@@ -66,6 +76,8 @@ public class TransactionRegistry implements AutoCloseable {
         /** what has to happen once the transaction is committed: notifications that do not go through the change stream */
         final List<Runnable> afterCommit = new ArrayList<>();
         long startedAt;
+        /** where the committed transaction ends, null if it wrote nothing */
+        private CommitPoint commitPoint;
         /** the answer of a commit that failed, repeated to a repeated commit */
         private Map<String, Object> failedCommit;
         long lastUse;
@@ -207,6 +219,7 @@ public class TransactionRegistry implements AutoCloseable {
         s.state = State.IN_PROGRESS;
         s.killed = false;
         s.failedCommit = null;
+        s.commitPoint = null;
         s.startedAt = System.currentTimeMillis();
         startReaper();
     }
@@ -227,8 +240,9 @@ public class TransactionRegistry implements AutoCloseable {
     /**
      * @param emptyStart   the commit carries {@code startTransaction}: a transaction without a statement
      * @param precondition checked under the commit lock of the driver, throws if nothing may be applied
+     * @param leadership   see {@link CommitPoint}
      */
-    Map<String, Object> commit(Key key, long txnNumber, boolean emptyStart, Runnable precondition) {
+    Map<String, Object> commit(Key key, long txnNumber, boolean emptyStart, Runnable precondition, Object leadership) {
         Session s = lock(key, emptyStart);
 
         if (s == null) {
@@ -240,6 +254,7 @@ public class TransactionRegistry implements AutoCloseable {
                 end(s, State.ABORTED);
                 s.txnNumber = txnNumber;
                 s.state = State.COMMITTED;
+                s.commitPoint = null;
                 return Doc.of("ok", 1.0);
             }
 
@@ -247,8 +262,9 @@ public class TransactionRegistry implements AutoCloseable {
                 return noSuchTransaction(txnNumber, UNKNOWN_RESULT);
             }
 
+            // a repeated commit waits for its write concern again
             if (s.state == State.COMMITTED) {
-                return Doc.of("ok", 1.0);
+                return committed(s);
             }
 
             if (s.state == State.ABORTED) {
@@ -260,7 +276,8 @@ public class TransactionRegistry implements AutoCloseable {
 
             try {
                 driver.setTransactionContext(s.context);
-                driver.commitTransaction(precondition);
+                var result = driver.commitTransaction(precondition);
+                s.commitPoint = result.eventCount() == 0 ? null : new CommitPoint(result.lastSequence(), leadership);
             } catch (Exception e) {
                 log.debug("Commit failed", e);
                 // the driver applies completely or not at all
@@ -279,7 +296,7 @@ public class TransactionRegistry implements AutoCloseable {
 
             finish(s, State.COMMITTED);
             afterCommit.forEach(Runnable::run);
-            return Doc.of("ok", 1.0);
+            return committed(s);
         } finally {
             s.lastUse = System.currentTimeMillis();
             unlock(s);
@@ -304,6 +321,16 @@ public class TransactionRegistry implements AutoCloseable {
         }
 
         return error(10107, "NotWritablePrimary", "not primary", UNKNOWN_RESULT);
+    }
+
+    private static Map<String, Object> committed(Session s) {
+        Map<String, Object> answer = Doc.of("ok", 1.0);
+
+        if (s.commitPoint != null) {
+            answer.put(COMMIT_POINT, s.commitPoint);
+        }
+
+        return answer;
     }
 
     private static Map<String, Object> commitError(Exception e) {

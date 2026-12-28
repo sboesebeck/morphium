@@ -2414,7 +2414,7 @@ public class PooledDriver extends DriverBase {
             }
 
             con = transactionConnection(ctx);
-            new CommitTransactionCommand(con).setTxnNumber(ctx.getTxnNumber()).setAutocommit(false).setLsid(ctx.getLsid()).execute();
+            new CommitTransactionCommand(con).setWriteConcern(commitWriteConcern()).setTxnNumber(ctx.getTxnNumber()).setAutocommit(false).setLsid(ctx.getLsid()).execute();
             markTransactionCommitted();
         } catch (WriteConcernNotSatisfiedException e) {
             // applied on the primary all the same
