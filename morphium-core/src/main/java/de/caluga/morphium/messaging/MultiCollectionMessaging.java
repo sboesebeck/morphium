@@ -2101,8 +2101,7 @@ public class MultiCollectionMessaging implements MorphiumMessaging {
     }
 
     /**
-     * Failure-path-only diagnostics for the recurring answer-timeout flakies (BasicJMSTests
-     * et al., 2026-07-21): query the collection state once and name the failing stage -
+     * Failure-path-only diagnostics for the recurring answer-timeout flakies (2026-07-21): query the collection state once and name the failing stage -
      * request never processed (delivery/processing), processed without an answer (answer
      * never sent), or answer stored in this instance's DM collection but not delivered
      * back (answer delivery).

@@ -78,7 +78,8 @@ public class WireProtocolTests {
         msg.setFlags(OpMsg.EXHAUST_ALLOWED);
         msg.setFirstDoc(Doc.of("hello", 1));
         OpCompressed cmp = new OpCompressed();
-        cmp.setUncompressedSize(msg.getSize());
+        // the declared size is that of the data, a reader refuses any other (#503)
+        cmp.setUncompressedSize(msg.bytes().length);
         cmp.setMessageId(msg.getMessageId());
         cmp.setCompressedMessage(msg.bytes());
         cmp.setCompressorId(OpCompressed.COMPRESSOR_ZLIB);
@@ -96,7 +97,8 @@ public class WireProtocolTests {
         msg.setFlags(OpMsg.EXHAUST_ALLOWED);
         msg.setFirstDoc(Doc.of("hello", 1));
         OpCompressed cmp = new OpCompressed();
-        cmp.setUncompressedSize(msg.getSize());
+        // the declared size is that of the data, a reader refuses any other (#503)
+        cmp.setUncompressedSize(msg.bytes().length);
         cmp.setMessageId(msg.getMessageId());
         cmp.setCompressedMessage(msg.bytes());
         cmp.setCompressorId(OpCompressed.COMPRESSOR_SNAPPY);

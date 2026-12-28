@@ -1880,7 +1880,7 @@ public class DualChannelMessaging extends Thread implements ShutdownListener, Mo
 
                 final ProcessingQueueElement finalPrEl = prEl;
                 // Distinguishes "never dequeued" from "runnable stuck in the thread pool" from
-                // "runnable ran and bailed" in the decision trace (see the BasicJMSTests flaky:
+                // "runnable ran and bailed" in the decision trace (see the answer-timeout flaky:
                 // an answer was queued for processing and then nothing happened for 30s).
                 traceDecision(finalPrEl.getId(), null, "processing: dequeued, submitting runnable");
                 Runnable r = () -> {
@@ -3463,8 +3463,7 @@ public class DualChannelMessaging extends Thread implements ShutdownListener, Mo
     }
 
     /**
-     * Failure-path-only diagnostics for the recurring answer-timeout flakies (BasicJMSTests
-     * et al., 2026-07-21): query the collection state once and name the failing stage -
+     * Failure-path-only diagnostics for the recurring answer-timeout flakies (2026-07-21): query the collection state once and name the failing stage -
      * request never processed (delivery/processing), processed without an answer (answer
      * never sent), or answer stored but not delivered back (answer delivery).
      */

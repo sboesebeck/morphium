@@ -1,11 +1,12 @@
 package de.caluga.test.morphium.driver;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
-import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.junit.jupiter.api.Assumptions.assumeFalse;
 import static org.junit.jupiter.api.Assumptions.assumeTrue;
 
+import java.util.List;
 import java.util.Map;
 
 import org.junit.jupiter.api.Tag;
@@ -25,9 +26,10 @@ import de.caluga.morphium.driver.inmem.InMemoryDriver;
 import de.caluga.test.support.TestConfig;
 
 /**
- * Proves that a driver configured with SNAPPY really exchanges snappy compressed messages with a MongoDB server, in both
- * directions. The evidence are the server's own counters (serverStatus, network.compression.snappy), read through a second,
- * uncompressed connection. Runs only against a server that has these counters (a real mongod).
+ * Proves that a driver configured with a compressor really exchanges compressed messages with a MongoDB server, in both
+ * directions, and that the hello negotiates what is configured only. The evidence are the server's own counters (serverStatus,
+ * network.compression), read through a second, uncompressed connection. Runs only against a server that has these counters
+ * (a real mongod).
  */
 @Tag("driver")
 @Tag("external")
@@ -41,11 +43,24 @@ public class SnappyOnTheWireTest {
     }
 
     @Test
+    void zlibIsUsedOnTheWire() throws Exception {
+        roundTrip(MorphiumConfig.CompressionType.ZLIB);
+    }
+
+    @Test
+    void zstdIsUsedOnTheWire() throws Exception {
+        roundTrip(MorphiumConfig.CompressionType.ZSTD);
+    }
+
+    @Test
     void withoutCompressionTheSnappyCountersStayFlat() throws Exception {
         roundTrip(MorphiumConfig.CompressionType.NONE);
     }
 
     private void roundTrip(MorphiumConfig.CompressionType type) throws Exception {
+        boolean compressed = type != MorphiumConfig.CompressionType.NONE;
+        // without compression the snappy counters have to stay flat
+        String name = compressed ? type.name().toLowerCase() : "snappy";
         MorphiumConfig controlCfg = TestConfig.load();
         assumeFalse(InMemoryDriver.driverName.equals(controlCfg.driverSettings().getDriverName()), "needs a real server");
         controlCfg.driverSettings().setCompressionType(MorphiumConfig.CompressionType.NONE);
@@ -53,7 +68,7 @@ public class SnappyOnTheWireTest {
         cfg.driverSettings().setCompressionType(type);
 
         try (Morphium control = new Morphium(controlCfg)) {
-            assumeTrue(snappyCounters(control) != null, "server reports no snappy counters (not a mongod)");
+            assumeTrue(counters(control, name) != null, "server reports no " + name + " counters (not a mongod, or the compressor is off)");
 
             try (Morphium morphium = new Morphium(cfg)) {
                 var con = morphium.getDriver().getPrimaryConnection(null);
@@ -65,8 +80,11 @@ public class SnappyOnTheWireTest {
                     var helloResult = hello.execute();
                     hasOtherMembers = helloResult.getHosts() != null && helloResult.getHosts().size() > 1;
                     var compression = helloResult.getCompression();
-                    assertNotNull(compression, "the server negotiated no compression");
-                    assertTrue(compression.contains("snappy"), "the server does not accept snappy: " + compression);
+                    if (compressed) {
+                        assertEquals(List.of(name), compression, "negotiated");
+                    } else {
+                        assertNull(compression, "nothing was offered");
+                    }
                 } finally {
                     morphium.getDriver().releaseConnection(con);
                 }
@@ -77,14 +95,14 @@ public class SnappyOnTheWireTest {
                 long[] after;
 
                 try {
-                    before = snappyCounters(control);
+                    before = counters(control, name);
                     Payload small = new Payload("small");
                     Payload big = new Payload(large);
                     morphium.store(small);
                     morphium.store(big);
                     assertEquals("small", read(morphium, small.id));
                     assertEquals(large, read(morphium, big.id));
-                    after = snappyCounters(control);
+                    after = counters(control, name);
                 } finally {
                     morphium.dropCollection(Payload.class);
                 }
@@ -95,10 +113,10 @@ public class SnappyOnTheWireTest {
                 // replies: what the server compressed (message bytes -> wire bytes)
                 long replyPlain = after[2] - before[2];
                 long replyWire = after[3] - before[3];
-                log.info("snappy counters with {}: before={} after={}", type, java.util.Arrays.toString(before), java.util.Arrays.toString(after));
+                log.info("{} counters with {}: before={} after={}", name, type, java.util.Arrays.toString(before), java.util.Arrays.toString(after));
                 log.info("{}: requests {} -> {} bytes, replies {} -> {} bytes", type, requestPlain, requestWire, replyPlain, replyWire);
 
-                if (type == MorphiumConfig.CompressionType.SNAPPY) {
+                if (compressed) {
                     assertTrue(requestPlain >= large.length(), "the large document did not reach the server compressed: " + requestPlain);
                     assertTrue(requestWire < requestPlain / 2, "requests were not compressed: " + requestWire + " of " + requestPlain);
 
@@ -112,10 +130,10 @@ public class SnappyOnTheWireTest {
                 } else {
                     // Requests only: other clients of the same server may send snappy, but nothing near our
                     // megabyte; the compressor side is fed by replication (see above) and proves nothing here.
-                    assertTrue(requestPlain < large.length() / 2, "snappy used although compression is off: " + requestPlain);
+                    assertTrue(requestPlain < large.length() / 2, "compression used although it is off: " + requestPlain);
 
                     if (!hasOtherMembers) {
-                        assertTrue(replyPlain < large.length() / 2, "snappy used although compression is off: " + replyPlain);
+                        assertTrue(replyPlain < large.length() / 2, "compression used although it is off: " + replyPlain);
                     }
                 }
             }
@@ -128,7 +146,7 @@ public class SnappyOnTheWireTest {
 
     /** {decompressor in, decompressor out, compressor in, compressor out} or null if the server has no such counters */
     @SuppressWarnings("unchecked")
-    private long[] snappyCounters(Morphium morphium) throws Exception {
+    private long[] counters(Morphium morphium, String name) throws Exception {
         var con = morphium.getDriver().getPrimaryConnection(null);
 
         try {
@@ -138,14 +156,14 @@ public class SnappyOnTheWireTest {
             Map<String, Object> status = con.readSingleAnswer(con.sendCommand(cmd));
             var network = (Map<String, Object>) status.get("network");
             var compression = network == null ? null : (Map<String, Object>) network.get("compression");
-            var snappy = compression == null ? null : (Map<String, Object>) compression.get("snappy");
+            var counters = compression == null ? null : (Map<String, Object>) compression.get(name);
 
-            if (snappy == null) {
+            if (counters == null) {
                 return null;
             }
 
-            var in = (Map<String, Object>) snappy.get("decompressor");
-            var out = (Map<String, Object>) snappy.get("compressor");
+            var in = (Map<String, Object>) counters.get("decompressor");
+            var out = (Map<String, Object>) counters.get("compressor");
             return new long[] {bytes(in, "bytesIn"), bytes(in, "bytesOut"), bytes(out, "bytesIn"), bytes(out, "bytesOut")};
         } finally {
             morphium.getDriver().releaseConnection(con);

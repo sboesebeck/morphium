@@ -608,7 +608,7 @@ public class PoppyDB {
 
                         // Wire protocol handlers
                         pipeline.addLast("decoder", new MongoWireProtocolDecoder());
-                        pipeline.addLast("encoder", new MongoWireProtocolEncoder(compressorId));
+                        pipeline.addLast("encoder", new MongoWireProtocolEncoder());
 
                         // Command handler - capture current primary state for this connection.
                         // Note: primary/primaryHost are volatile and may change during election;
@@ -1589,6 +1589,7 @@ public class PoppyDB {
 
         // Start replication from new leader
         ReplicationManager newReplicationManager = new ReplicationManager(driver, leaderHost, leaderPort);
+        newReplicationManager.setCompressor(compressorId);
         newReplicationManager.setEventQueueByteBudget(eventQueueByteBudget);
         newReplicationManager.carryOverLastAppliedSequence(carriedLastAppliedSequence, carriedSource);
         newReplicationManager.setInternalConnectionSecurity(
@@ -2446,6 +2447,7 @@ public class PoppyDB {
             log.info("Starting replication from primary {}:{}", pHost, pPort);
 
             replicationManager = new ReplicationManager(driver, pHost, pPort);
+            replicationManager.setCompressor(compressorId);
             replicationManager.setEventQueueByteBudget(eventQueueByteBudget);
             replicationManager.setInternalConnectionSecurity(
                     authRequired, rootUser, rootPassword, sslEnabled ? internalSslContext : null);

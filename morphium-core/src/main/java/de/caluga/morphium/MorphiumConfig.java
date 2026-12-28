@@ -448,7 +448,9 @@ public class MorphiumConfig {
     /**
      * Authentication mechanism used when connecting to MongoDB.
      * <ul>
-     *   <li>{@code null} / {@code "SCRAM-SHA-256"} – standard username/password (default)</li>
+     *   <li>{@code null} or empty - username/password, chosen from the server's answer (default)</li>
+     *   <li>{@code "SCRAM-SHA-1"} / {@code "SCRAM-SHA-256"} - exactly this mechanism, see
+     *       {@link de.caluga.morphium.config.AuthSettings}</li>
      *   <li>{@code "MONGODB-X509"} – X.509 client-certificate authentication.
      *       Requires {@link #setUseSSL(boolean) useSSL=true} and a keystore containing
      *       the client certificate (configure via {@link #setSslContext(SSLContext)}).</li>
@@ -774,7 +776,9 @@ public class MorphiumConfig {
     }
 
     public enum CompressionType {
-        NONE(0), ZLIB(2), SNAPPY(1); //ZSTD(3) - not supported
+        NONE(0), ZLIB(2), SNAPPY(1),
+        /** needs the optional dependency com.github.luben:zstd-jni */
+        ZSTD(3);
         CompressionType(int c) {
             this.code = c;
         }

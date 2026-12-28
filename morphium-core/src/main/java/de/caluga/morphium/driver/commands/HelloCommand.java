@@ -1,5 +1,6 @@
 package de.caluga.morphium.driver.commands;
 
+import de.caluga.morphium.driver.wireprotocol.Compressors;
 import de.caluga.morphium.MorphiumVersion;
 import de.caluga.morphium.annotations.Transient;
 import de.caluga.morphium.driver.Doc;
@@ -115,11 +116,15 @@ public class HelloCommand extends MongoCommand<HelloCommand> {
                                      "driver", Doc.of("name", "Morphium/" + driverName, "version", MorphiumVersion.getVersion()),
                                      "os", Doc.of("type", System.getProperty("os.name"))));
         }
-        // Advertise supported compressors to the server (MongoDB wire protocol compression negotiation)
-        List<String> compressors = new ArrayList<>();
-        compressors.add("snappy");
-        compressors.add("zlib");
-        ret.put("compression", compressors);
+        // offer what is configured, nothing without compression (#503)
+        if (getConnection() != null && getConnection().getDriver() != null) {
+            String compressor = Compressors.name(getConnection().getDriver().getCompression());
+
+            if (compressor != null) {
+                ret.put("compression", new ArrayList<>(List.of(compressor)));
+            }
+        }
+
         return ret;
     }
 

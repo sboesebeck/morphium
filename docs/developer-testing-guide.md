@@ -181,7 +181,7 @@ The `runtests.sh` script provides a convenient wrapper around Maven with additio
 --rerunfailed       # Rerun only previously failed tests
 ```
 
-Available tags: `core`, `messaging`, `driver`, `inmemory`, `aggregation`, `cache`, `admin`, `performance`, `encryption`, `jms`, `geo`, `util`, `external`, `manual`, `failover`, `wire-failover`
+Available tags: `core`, `messaging`, `driver`, `inmemory`, `aggregation`, `cache`, `admin`, `performance`, `encryption`, `geo`, `util`, `external`, `manual`, `failover`, `wire-failover`
 
 Two tags have special semantics:
 

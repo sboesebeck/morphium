@@ -91,6 +91,30 @@ cfg.driverSettings()
 | `setCursorBatchSize(int)` | 1000 | Default batch size for cursors |
 | `setChangeStreamBatchSize(int)` | 100 | `getMore` batch size for change stream cursors (messaging, watch). See note below. |
 | `setUuidRepresentation(String)` | null | Deprecated, has no effect. See [UUID representation](#uuid-representation). |
+| `setCompressionType(CompressionType)` | `NONE` | Wire compression: `NONE`, `SNAPPY`, `ZLIB` or `ZSTD` (property `compressionType`). See [Wire compression](#wire-compression). |
+
+### Wire compression
+
+```java
+cfg.driverSettings().setCompressionType(MorphiumConfig.CompressionType.ZSTD);
+```
+
+The driver offers the configured compressor in the `hello` of each connection and compresses only if the server lists it in the answer; otherwise it sends plain
+messages and logs one warning per host. A server compresses a reply only to a compressed request. `hello`, the authentication commands, `createUser` and
+`updateUser` are never compressed. Without a compressor nothing is offered.
+
+`ZSTD` needs the library in your application (it is an optional dependency of morphium, `SNAPPY` needs none):
+
+```xml
+<dependency>
+  <groupId>com.github.luben</groupId>
+  <artifactId>zstd-jni</artifactId>
+  <version>1.5.7-6</version>
+</dependency>
+```
+
+Without it, starting Morphium with `ZSTD` fails with an `IllegalStateException`. A message that unpacks to more than 48 MB is refused, and a larger one is sent
+uncompressed.
 
 ### UUID representation
 
@@ -140,7 +164,7 @@ cfg.authSettings()
 |--------|---------|-------------|
 | `setMongoLogin(String)` | null | MongoDB username |
 | `setMongoPassword(String)` | null | MongoDB password |
-| `setAuthMechanism(String)` | null | Auth mechanism: `"MONGODB-X509"` for certificate-based auth (requires SSL) |
+| `setAuthMechanism(String)` | null | `null` or empty: SCRAM, chosen from the server's answer. `"SCRAM-SHA-1"` / `"SCRAM-SHA-256"`: exactly this one (needs login, password, auth database). `"MONGODB-X509"`: certificate-based auth (requires SSL). Anything else is refused (#505) |
 
 ### Example — password authentication
 ```java

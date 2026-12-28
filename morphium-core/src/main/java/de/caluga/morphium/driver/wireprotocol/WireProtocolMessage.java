@@ -4,11 +4,9 @@ package de.caluga.morphium.driver.wireprotocol;
  */
 
 import java.io.*;
-import java.util.zip.InflaterInputStream;
 
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
-import org.xerial.snappy.Snappy;
 import de.caluga.morphium.driver.MorphiumDriverNetworkException;
 import de.caluga.morphium.driver.bson.BsonDecoder;
 
@@ -19,6 +17,10 @@ public abstract class WireProtocolMessage {
     private int responseTo;
     private int maxBsonDepth = BsonDecoder.UNLIMITED_DEPTH;
     private static Logger log = LoggerFactory.getLogger(WireProtocolMessage.class);
+    /** upper bound for the size a header may claim; far above what mongod sends, PoppyDB does not cap its replies by bytes */
+    private static final int MAX_INCOMING_MESSAGE_SIZE = 512 * 1024 * 1024;
+    /** the body buffer starts no larger than this and grows with the bytes that arrive */
+    private static final int INITIAL_BODY_BUFFER = 1024 * 1024;
 
     public static WireProtocolMessage parseFromStream(InputStream in) throws java.net.SocketException, java.net.SocketTimeoutException {
         byte[] inBuffer = new byte[16];
@@ -93,22 +95,28 @@ public abstract class WireProtocolMessage {
                 throw new MorphiumDriverNetworkException("Invalid message size: " + size, null);
             }
 
-            byte buf[] = new byte[size - 16];
-            numRead = in.read(buf, 0, size - 16);
-
-            if (numRead == -1) {
-                log.warn("Connection closed while reading message body (expected {} bytes)", size - 16);
-                return null;
+            if (size > MAX_INCOMING_MESSAGE_SIZE) {
+                log.warn("Invalid message size {} (the limit is {}), stream likely corrupted", size, MAX_INCOMING_MESSAGE_SIZE);
+                throw new MorphiumDriverNetworkException("Invalid message size: " + size + " is above the limit of " + MAX_INCOMING_MESSAGE_SIZE, null);
             }
-            consumed = 16 + numRead;
 
-            while (numRead < size - 16) {
-                int r = in.read(buf, numRead, size - 16 - numRead);
+            // the header is only a claim: allocate by it in steps, as the bytes arrive
+            int bodySize = size - 16;
+            byte buf[] = new byte[Math.min(bodySize, INITIAL_BODY_BUFFER)];
+            numRead = 0;
+
+            while (numRead < bodySize) {
+                if (numRead == buf.length) {
+                    buf = java.util.Arrays.copyOf(buf, (int) Math.min(bodySize, 2L * buf.length));
+                }
+
+                int r = in.read(buf, numRead, buf.length - numRead);
+
                 if (r == -1) {
-                    log.warn("Connection closed while reading message body (got {} of {} bytes)",
-                            numRead, size - 16);
+                    log.warn("Connection closed while reading message body (got {} of {} bytes)", numRead, bodySize);
                     return null;
                 }
+
                 numRead += r;
                 consumed = 16 + numRead;
             }

@@ -97,9 +97,9 @@ public class MessagingDefaultTtlTest {
     }
 
     /**
-     * Root cause of the long-hunted BasicJMSTests flaky: sendAnswer computed
+     * Root cause of the long-hunted flaky test: sendAnswer computed
      * {@code deleteAt = now + getTtl()} BEFORE any TTL defaulting ran. An answer created via
-     * plain {@code new Msg()}/{@code new JMSMessage()} (ttl 0, the JMS ack pattern) was stored
+     * plain {@code new Msg()} (ttl 0) was stored
      * with deleteAt=now - the TTL sweeper then raced the consumer for the freshly inserted
      * document, deleting it before the reread in roughly 1-5% of runs.
      */

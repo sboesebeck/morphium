@@ -5,10 +5,12 @@ import java.util.Map;
 import io.netty.buffer.ByteBuf;
 import io.netty.channel.ChannelHandlerContext;
 import io.netty.handler.codec.MessageToByteEncoder;
+import io.netty.util.AttributeKey;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
 import de.caluga.morphium.driver.Doc;
+import de.caluga.morphium.driver.wireprotocol.Compressors;
 import de.caluga.morphium.driver.wireprotocol.OpMsg;
 import de.caluga.morphium.driver.wireprotocol.WireProtocolMessage;
 import de.caluga.morphium.driver.wireprotocol.OpCompressed;
@@ -20,15 +22,12 @@ import de.caluga.morphium.driver.wireprotocol.OpCompressed;
 public class MongoWireProtocolEncoder extends MessageToByteEncoder<WireProtocolMessage> {
 
     private static final Logger log = LoggerFactory.getLogger(MongoWireProtocolEncoder.class);
-    private final int compressorId;
 
-    public MongoWireProtocolEncoder() {
-        this(OpCompressed.COMPRESSOR_NOOP);
-    }
-
-    public MongoWireProtocolEncoder(int compressorId) {
-        this.compressorId = compressorId;
-    }
+    /**
+     * The requests of a channel whose reply is compressed, request id to compressor id (#503). The command handler puts them there: a reply
+     * is compressed only for a request that came compressed with the compressor this server offers. Every other reply goes as it is.
+     */
+    static final AttributeKey<Map<Integer, Integer>> COMPRESSED_REPLIES = AttributeKey.valueOf("poppydb.compressedReplies");
 
     /** the answer for a document that is nested too deeply to be walked, written by an older version or applied by replication */
     static Map<String, Object> documentTooDeepError() {
@@ -47,8 +46,11 @@ public class MongoWireProtocolEncoder extends MessageToByteEncoder<WireProtocolM
 
     @Override
     protected void encode(ChannelHandlerContext ctx, WireProtocolMessage msg, ByteBuf out) throws Exception {
+        Map<Integer, Integer> compressedReplies = ctx.channel().attr(COMPRESSED_REPLIES).get();
+        Integer compressor = compressedReplies == null ? null : compressedReplies.remove(msg.getResponseTo());
+
         try {
-            write(msg, out);
+            write(msg, compressor, out);
         } catch (StackOverflowError e) {
             // without an answer the client waits until its timeout
             if (!(msg instanceof OpMsg reply)) {
@@ -60,14 +62,14 @@ public class MongoWireProtocolEncoder extends MessageToByteEncoder<WireProtocolM
             error.setMessageId(reply.getMessageId());
             error.setResponseTo(reply.getResponseTo());
             error.setFirstDoc(documentTooDeepError());
-            write(error, out);
+            write(error, compressor, out);
         }
     }
 
-    private void write(WireProtocolMessage msg, ByteBuf out) throws Exception {
-        byte[] bytes;
+    private void write(WireProtocolMessage msg, Integer compressorId, ByteBuf out) throws Exception {
+        byte[] bytes = null;
 
-        if (compressorId != OpCompressed.COMPRESSOR_NOOP && !(msg instanceof OpCompressed)) {
+        if (compressorId != null && msg instanceof OpMsg) {
             // Compress the message
             OpCompressed compressed = new OpCompressed();
             compressed.setMessageId(msg.getMessageId());
@@ -84,12 +86,18 @@ public class MongoWireProtocolEncoder extends MessageToByteEncoder<WireProtocolM
             }
 
             byte[] originalPayload = msg.getPayload();
-            compressed.setUncompressedSize(originalPayload.length);
-            compressed.setCompressedMessage(originalPayload);
 
-            bytes = compressed.bytes();
-            log.debug("Encoding compressed message: {} bytes (uncompressed: {})", bytes.length, originalPayload.length);
-        } else {
+            // a reader unpacks up to this size only, a larger reply goes as it is
+            if (originalPayload.length <= Compressors.MAX_UNCOMPRESSED_SIZE) {
+                compressed.setUncompressedSize(originalPayload.length);
+                compressed.setCompressedMessage(originalPayload);
+
+                bytes = compressed.bytes();
+                log.debug("Encoding compressed message: {} bytes (uncompressed: {})", bytes.length, originalPayload.length);
+            }
+        }
+
+        if (bytes == null) {
             bytes = msg.bytes();
             log.debug("Encoding message: {} bytes, id={}, responseTo={}",
                     bytes.length, msg.getMessageId(), msg.getResponseTo());

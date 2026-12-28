@@ -18,7 +18,6 @@ Morphium ist eine umfassende Datenschicht-Lösung für MongoDB mit:
 - 🔌 **Eigener MongoDB Wire-Protocol-Treiber** für direkte Kommunikation
 - 🧪 **In-Memory-Treiber** für schnelle Tests (deutlich weniger Latenz, kein MongoDB nötig)
 - 🌱 **[PoppyDB](https://sboesebeck.github.io/morphium/poppydb/)** — MongoDB-kompatibler In-Memory-Server: Replica Sets, Auth/TLS, Messaging-Backend
-- 🎯 **JMS API (experimentell)** für standardbasiertes Messaging
 - 🚀 **Java 21+** — moderne Sprachbasis (Pattern Matching, Sealed Types)
 
 [![Maven Central](https://img.shields.io/maven-central/v/de.caluga/morphium.svg)](https://search.maven.org/artifact/de.caluga/morphium)

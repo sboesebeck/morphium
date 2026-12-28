@@ -9,6 +9,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+#### zstd wire compression (GitHub #503)
+`CompressionType.ZSTD` and `--compressor zstd` work (the latter failed on every reply before). The library `com.github.luben:zstd-jni` is an optional dependency of
+morphium and a dependency of PoppyDB.
+
+
 #### One retry mechanism: failures are classified by phase, a lost write reply is an unknown state (#293)
 The driver had two hand-grown retry mechanisms: `NetworkCallHelper` (sleeping a fixed second, retrying every `MorphiumDriverNetworkException`, used by every read and admin call) and the loop in `WriteMongoCommand` (which re-sent a write whose reply was lost, so an `inc` could count twice). One `ErrorClassifier` maps every failure to a category by the phase the connection saw it in (`FailurePhase`, tagged by `SingleMongoConnection`: CONNECT, SENDING, AWAITING_REPLY, POST_REPLY): a rejection before the command ran (step-down codes, 112, 215, heap-watermark 146, 251 outside a transaction) is `REJECTED_TRANSIENT`; a failure while connecting or sending is `NETWORK_SEND_FAILED`; a failure while awaiting the reply is `REPLY_LOST`; 251/112 inside a transaction and the `TransientTransactionError` label are `TRANSIENT_TXN`; everything else is `FATAL`. The network codes 6, 7, 89, 9001 and 262 are classified by phase, never by code alone; at `POST_REPLY` (the server answered with such a code) they are `FATAL`. `RetryExecutor` with `RetryPolicy` (exponential backoff with jitter) replaces `NetworkCallHelper` at all read and admin call sites; the write loop keeps its reply-semantics retries (146, 215, 112, step-down) and takes its budget and the `retryWrites` gate from `RetryPolicy.forWrites`, so `retryWrites=false` really means one attempt. `retryReads`/`retryWrites` now work and default to `true`. A write whose reply is lost raises `MorphiumWriteStateUnknownException` instead of being blindly re-sent (decision 5; phase 2 makes the retry safe with `(lsid, txnNumber)`); a send failure or a connection failure still retries, and a 251 outside a transaction retries on a fresh connection for reads too (inside a transaction it goes to the transaction layer). The single-connection wrapper no longer retries a reply read on the same dead connection, which had turned a lost reply into "Connection closed". Tests: `ErrorClassifierTest`, `RetryExecutorTest`, `WriteCommandStepDownRetryTest`, `ReadCommandStepDownRetryTest`, `InsertRetryDuplicateKeyTest`, `PooledDriverDroppedConnectionTest`, `SingleMongoConnectDriverLostReplyTest`.
 
@@ -124,6 +129,11 @@ An empty builder (it would replace the document), `setOnInsert` without `upsert(
 
 ### Security
 
+#### A small message could make the driver allocate gigabytes (GitHub #503)
+The driver allocated the body of a message by the size in its header, and unpacked compressed messages without a limit. The body is now allocated as it arrives (refused
+above 512 MB), and a compressed message has to unpack to exactly the size it declares, at most 48 MB, on the driver as on PoppyDB.
+
+
 #### Encrypted fields are encrypted on every write path (#593)
 `updateUsingFields()` (direct, buffered, async) encrypts the field as `store()` does (one method of the mapper, `encryptField`), and maps embedded documents so that their encrypted fields are encrypted. Updates that would write a plaintext value are refused with an `IllegalArgumentException` before anything is sent: dotted and positional paths into embedded documents, lists and maps, raw Maps that set an encrypted field, `inc`/`dec`/`min`/`max`/`mul`/`currentDate`, `$rename` of an unencrypted field to an encrypted one, upserts with an encrypted field in the filter, the same in bulk requests, and `storeMap`/`saveMaps` for a class. Reading: without a `keyName` the key `"."` is used when there is none of the class name; a missing key is reported with key name and field; fields of the types `MorphiumId`, enum, `Date`, `java.time`, `BigDecimal`, `byte[]`, `Short`, `char` and `Map` can be read, list elements have their declared type, and a String starting with `[` or `{` stays a String. A `Date` keeps its milliseconds. Data written by 6.3 stays readable. See item 37 of the migration guide and "Find values that were written in plain text" in the security guide. Tests: `EncryptedWritePathsTest`, `EncryptedFieldTypesTest`.
 
@@ -171,6 +181,20 @@ See item 14 of the [migration guide](docs/howtos/migration-v6-to-v7.md).
 
 ### Changed
 
+#### Wire compression is negotiated (GitHub #503, MOR-215)
+The driver offers only the configured compressor and compresses only if the server accepts it; before, it offered `snappy` and `zlib` whatever was configured and sent
+compressed messages a server with that compressor disabled could not read. PoppyDB answers with what it shares with the client and compresses a reply only to a
+compressed request. See the migration guide, item 50.
+
+
+#### The configured login mechanism is honoured (#505)
+`authMechanism` was only looked at for `MONGODB-X509`: every other value ran SCRAM with a mechanism chosen from the answer of the server, so `SCRAM-SHA-1`, `PLAIN`
+or a typing error all "worked". Now `SCRAM-SHA-1` and `SCRAM-SHA-256` (any case) are used exactly as configured, a server that lists mechanisms without the configured
+one is an error, and a configured SCRAM mechanism without login, password or auth database is refused instead of skipping the login. Any other value
+(`PLAIN`, `GSSAPI`, `MONGODB-AWS`, `MONGODB-OIDC`, ...) is refused with an `IllegalArgumentException` before a connection is opened, also by the InMemoryDriver.
+`null` or an empty string keep the choice from the server's answer. `?authMechanism=` of an `atlasUrl` is read now (a configured mechanism wins). See item 45 of the
+migration guide.
+
 #### A BSON timestamp is read as `MongoTimestamp` (#576, breaking)
 - **Breaking:** the drivers and PoppyDB decode a BSON timestamp (type 0x11) as `MongoTimestamp`, no longer as `Long`. Raw documents, `Object` fields and untyped maps and lists hand it out as such, so `(Long) doc.get("x")` throws a `ClassCastException`. Typed targets keep their type: `long`/`Long` (and the getters of `ChangeStreamEvent`, `HelloResult` and `ReplicaSetStatus`) hold the raw 64 bit value, `Date` and `java.sql.Timestamp` fields get the seconds of the timestamp. `Instant` and `LocalDateTime` fields read one now, too. See the migration guide, item 34.
 - PoppyDB stores a timestamp that arrives over the wire as a timestamp: it sorts after the dates, matches no number and matches `$type: "timestamp"`, as on mongod. Values an older version stored or dumped as `Long` stay `Long`.
@@ -213,9 +237,6 @@ A PoppyDB server no longer runs `$where`, `mapReduce` and `$function` of its cli
 
 #### logback is no longer a transitive dependency of morphium-core (#553, breaking)
 `morphium-core` declares `logback-core` and `logback-classic` in `test` scope now, so an application using Morphium no longer inherits a logging backend; it has to add any SLF4J 2 provider itself (without one SLF4J prints "No SLF4J providers were found" once and logs nothing). `poppydb` keeps logback in compile scope because its server uses logback directly. See item 27 of the migration guide.
-
-#### JMS: `setDeliveryDelay` rejects a delay it cannot honour (#540)
-Behaviour change: `JMSProducer.setDeliveryDelay` of the JMS adapter silently ignored its argument, so a delayed message was delivered immediately. A non-zero value now throws `javax.jms.JMSRuntimeException`: a positive one because delivery delay is not supported yet (#536), a negative one because it must not be negative. `0` is accepted as before. Tests: `JMSDeliveryDelayTest`.
 
 #### `MorphiumConfig.toString()` masks secrets, `toJson()` is the export (#552, breaking)
 - **Breaking:** `toString()` shows `mongo_password` as `***` and redacts `atlas_url` as described under Security (userinfo, unclean authority or ambiguous URI; not the query options). Code that fed the result of `toString()` back into `createFromJson()` would now connect with the password `***`: use the new `toJson()`, which returns what `toString()` returned before and contains the secrets in clear text. `asProperties()` is unchanged.
@@ -403,6 +424,11 @@ The switch that restores the stored form of the InMemoryDriver of 6.x (property 
 
 ### Removed
 
+#### The experimental JMS adapter (#573)
+- **Breaking:** the package `de.caluga.morphium.messaging.jms` is gone, and `morphium-core` no longer depends on `javax.jms:javax.jms-api`. The adapter was experimental
+  and did not work as JMS: the receiver could not read the body of a typed message, queue and topic were swapped, and several settings were dropped silently. This also
+  replaces the fix of #540 (delivery delay was refused). Use `MorphiumMessaging`; see item 46 of the migration guide.
+
 #### `SslHelper.createTrustAllSslContext()` (#554, breaking)
 The public method that returned an `SSLContext` accepting every certificate is gone from `morphium-core`. It was not deprecated in any 6.x release. Code that calls it does not compile any more: import the server certificate or its CA into a truststore and use `SslHelper.createClientSslContext(truststorePath, password)`; a test that really needs to skip validation writes its own trust manager into its test sources. `setSslInvalidHostNameAllowed` is unchanged. See item 26 of the [migration guide](docs/howtos/migration-v6-to-v7.md).
 
@@ -426,6 +452,23 @@ The switch that restored the silent behaviour of rejected writes was introduced 
 The mapper wrote every `BigDecimal` as a `double`, so precision was gone at write time: `12.34` came back as `12.339999999999999857891452847979962825775146484375` (of 200 random two-decimal values, 191 changed). A precision loss nobody asked for is a defect, not the contract of 7.0 (MOR-140). With `ObjectMappingSettings.useBsonDecimal128(true)` the mapper now writes the exact BSON decimal128 that the raw encoder already supported; the default is `false` in 7.x so existing installations keep the write form they store today, and it flips to `true` in the next major (the switch then becomes the escape hatch). The read path accepts both whatever the flag says: a `BigDecimal` and a decoded `Decimal128` come back unchanged (NaN/Infinity has no `BigDecimal` counterpart and fails the field read with a named reason), and the doubles already on disk keep reading. Values decimal128 cannot hold (huge exponent, more than 34 digits) fall back to the double with a warning instead of failing the write. `BigDecimalRoundtripTest` pins the behaviour: the exact roundtrip, scale-insensitive equality (2.0 and 2.00 are the same number), a mixed collection of old double rows and new decimal128 rows, the out-of-range fallback and the NaN/Infinity read failure.
 
 ### Fixed
+
+#### A compressed fire-and-forget write lost its `moreToCome` flag
+With compression the driver cleared all flags of the message, so the server answered a `w: 0` write and the answer stayed unread on the connection.
+
+
+#### Test: `AggregationCountTest` reads its count from the primary (MOR-182)
+The test inserted 1000 documents with `WAIT_FOR_ALL_SLAVES` and counted them with `NEAREST`. A majority read from a secondary directly after an acknowledged write may not
+see it yet, also with the `j: true` of MOR-202, which covers reads from the primary only (see "WAIT_FOR_ALL_SLAVES" in the developer guide). Measured on a
+primary-secondary-arbiter set under load: before MOR-202 4 of 86 counts from the secondary were stale, after it 20 of 113; counts from the primary 2 of 114 and 0 of 87.
+
+
+#### BsonEncoder: what one value told about its class, and enums in raw maps (MOR-162)
+`BsonEncoder.requireEncodable`, which the InMemoryDriver asks before a command changes anything, remembered per class whether a value can be encoded. For `BigDecimal` and
+`MongoJSScript` the value decides: after one `BigDecimal` with more than 34 digits every `BigDecimal` was refused (and the other way round, too precise ones passed). An enum in
+a raw map or a driver command was written with `toString()` and is now written with `name()` like an entity field; a constant with a body threw `Unhandled Data type`
+(see the migration guide, item 49).
+
 
 #### PoppyDB: no write concern is given up after 100 ms directly after a start or failover (#609)
 A new primary had no report of any secondary yet and ended a waiting write, or a commit, after 100 ms although its secondaries were

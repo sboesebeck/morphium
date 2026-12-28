@@ -368,7 +368,7 @@ while [ "q$1" != "q" ]; do
 		echo -e "${BL}--refresh$CL ${GN}NUM$CL - refresh view every NUM secs"
 		echo -e "${BL}--retry$CL ${GN}NUM$CL   - number of retries on error in tests - default $YL$numRetries$CL"
 		echo -e "${BL}--tags$CL ${GN}LIST$CL   - include JUnit5 tags (comma-separated)"
-		echo -e "                   Available: ${GN}core, messaging, driver, inmemory, aggregation, cache, admin, performance, encryption, jms, geo, util, external${CL}"
+		echo -e "                   Available: ${GN}core, messaging, driver, inmemory, aggregation, cache, admin, performance, encryption, geo, util, external${CL}"
 		echo -e "${BL}--exclude-tags$CL ${GN}LIST$CL - exclude JUnit5 tags (comma-separated)"
 		echo -e "${BL}--driver$CL ${GN}NAME$CL - morphium driver: ${GN}pooled | single | inmem | all${CL}"
 		echo -e "${BL}--uri$CL ${GN}URI$CL     - mongodb connection string (or use MONGODB_URI env)"
@@ -988,12 +988,6 @@ if [ -n "$includeTags" ]; then
 			# Encryption and security tests
 			if [ -d $TEST_SRC/de/caluga/test/mongo/suite/encrypt ]; then
 				find $TEST_SRC/de/caluga/test/mongo/suite/encrypt -name "*.java" >>$tmpTagged
-			fi
-			;;
-		jms)
-			# JMS integration tests
-			if [ -d $TEST_SRC/de/caluga/test/mongo/suite/jms ]; then
-				find $TEST_SRC/de/caluga/test/mongo/suite/jms -name "*.java" >>$tmpTagged
 			fi
 			;;
 		geo)

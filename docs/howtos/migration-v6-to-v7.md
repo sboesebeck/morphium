@@ -51,6 +51,10 @@ Come from 6.2 or older? Do [6.2 to 6.3](migration-v6_2-to-v6_3.md) first.
 | 40 | Transactions are applied by the commit, as a whole, with conflicts and a write concern | you use transactions, on the InMemoryDriver, PoppyDB or (commit errors in the driver) MongoDB | rerun on `TransientTransactionError`, see the item |
 | 41 | `updateUsingFields` calls its callback, and then runs asynchronously | you pass a callback to `updateUsingFields` | do not rely on the write being done, or on an exception, when the call returns |
 | 42 | `limit()` of an update or delete holds in every method of the direct writer | you set `limit()` on a query you update or delete with | check what the call is meant to change |
+| 45 | The login mechanism is used as configured, an unknown one is refused | you set `authMechanism`, also in an `atlasUrl` | remove it, or make sure the server and the user support it |
+| 46 | The JMS adapter and the `javax.jms` dependency are gone | you use `de.caluga.morphium.messaging.jms`, or `javax.jms` through Morphium | use `MorphiumMessaging`; declare the JMS API yourself |
+| 49 | An enum in a raw map is written with its `name()` | you put enums that override `toString()` into maps or driver commands | change the stored strings, or put the string you want into the map |
+| 50 | Wire compression is negotiated; `zstd` works | you set a compression type on the client, or `--compressor` on PoppyDB | configure the client too if replies should be compressed; add `zstd-jni` for zstd |
 
 ## 1. A rejected write raises
 
@@ -1267,6 +1271,77 @@ otherwise. Writes of `@WriteBuffer` classes keep their own rule (item 32).
 
 **Do:** remove `limit()` where the whole result was meant, and use `multiple` false for "one of them".
 
+## 45. The login mechanism is used as configured (#505)
+
+Up to 6.x only `MONGODB-X509` was looked at. Every other value of `authMechanism` ran SCRAM with the mechanism chosen from the answer of the server, so a wrong value
+worked by accident.
+
+| `authMechanism` | 7.0 |
+|---|---|
+| `null`, empty | SCRAM, chosen from the server's answer (SHA-256 if it offers it or lists nothing), as before |
+| `SCRAM-SHA-1`, `SCRAM-SHA-256` (any case) | exactly this one; an error if the server lists mechanisms without it |
+| the same without login, password or auth database | `IllegalArgumentException` (was: no login at all) |
+| `MONGODB-X509` | as before |
+| anything else | `IllegalArgumentException` before a connection is opened |
+
+`?authMechanism=` in `atlasUrl` was ignored and is read now; a mechanism set in the configuration wins.
+
+**Do:** remove the setting unless you want to force a mechanism, and check connection strings for `authMechanism`. A forced `SCRAM-SHA-256` fails for users that only
+have SHA-1 credentials.
+
+## 46. The JMS adapter is removed (#573)
+
+`de.caluga.morphium.messaging.jms` (`JMSConnectionFactory`, `Context`, `Producer`, `Consumer`, the message classes) is gone, and `morphium-core` no longer brings
+`javax.jms:javax.jms-api`. The adapter was experimental and did not work as JMS: the receiver could not read the body of a text, map, bytes or object message, and queue
+and topic were swapped (a queue message went to every consumer, a topic message to one).
+
+**Do:** use `MorphiumMessaging` directly. A queue is an exclusive message (one listener gets it), a topic is a normal message (every messaging instance with a
+listener for the topic gets it):
+
+```java
+MorphiumMessaging receiver = morphium.createMessaging();
+receiver.start();
+receiver.addListenerForTopic("orders", (messaging, msg) -> {
+    process(msg.getValue());
+    return null; // or an answer
+});
+
+MorphiumMessaging sender = morphium.createMessaging();
+sender.start();
+// queue: exactly one of the listening instances
+sender.sendMessage(new Msg("orders", "new order", "4711").setExclusive(true));
+// topic: every listening instance
+sender.sendMessage(new Msg("orders", "new order", "4711"));
+```
+
+`sendAndAwaitFirstAnswer` replaces a send that waits for an acknowledgement. An application that used the `javax.jms` API which came with Morphium declares that
+dependency itself.
+
+## 49. An enum in a raw map is written with its name (MOR-162)
+
+An enum that reaches the BSON encoder as it is (a value in a `Map`, in a document of a driver command, or in a list there) was written with `toString()`; entity fields
+were always written with `name()`. 7.0 writes `name()` in both places. A constant with a body (`A { ... }`) was refused with `Unhandled Data type` and is written now.
+
+This changes what is stored only for enums that override `toString()`. Documents written by 6.x keep the `toString()` value: update them if you filter or sort by it, or
+put the string itself into the map (`value.toString()`) to keep writing the old form.
+
+## 50. Wire compression is negotiated (GitHub #503)
+
+| | up to 6.x | 7.0 |
+|---|---|---|
+| compressors in the client's `hello` | always `snappy`, `zlib` | the configured one, nothing with `NONE` |
+| client compresses | whenever configured | only if the server's answer lists the compressor; else plain, with one warning per host |
+| PoppyDB compresses replies | all of them, to every client, when `--compressor` was set | only to requests that came compressed with that compressor |
+| compressors | snappy, zlib | snappy, zlib, zstd (`CompressionType.ZSTD`); `--compressor zstd` failed on every reply before |
+| what a compressed message may unpack to | client: no limit | 48 MB, and exactly the declared size |
+
+`ZSTD` needs `com.github.luben:zstd-jni` in the application; morphium declares it optional, PoppyDB brings it. PoppyDB still reads compressed messages whatever
+`--compressor` says, so 6.x clients keep working.
+
+**Do:** with PoppyDB, set the compression type on the clients too if you set `--compressor` to save bandwidth: a client that does not compress gets plain replies now.
+With MongoDB, a compressor its `net.compression.compressors` does not list is not used any more (6.x sent messages the server could not read). If you switch over an
+`enum CompressionType` value in your code, add `ZSTD`.
+
 ## What does not change
 
 - Stays deprecated, without effect as before: the heartbeat frequency of `clusterSettings()` and `connectionSettings()` and `replicaSetMonitoringTimeout` (#594). The heartbeat is set with `driverSettings().setHeartbeatFrequency`.
@@ -1316,3 +1391,7 @@ otherwise. Writes of `@WriteBuffer` classes keep their own rule (item 32).
 29. Check the code around `startTransaction()`: rerun on `TransientTransactionError`, handle `UnknownTransactionCommitResult`, no `drop`
     inside a transaction (item 40).
 30. Search for `limit(` on queries that are updated or deleted, also `push`, `pull` and `inc` with a map, which ignored it (item 42).
+33. Search your settings and connection strings for `authMechanism`: a value Morphium does not implement stops the start now (item 45).
+34. Search for `de.caluga.morphium.messaging.jms` and for `javax.jms`: the adapter and the API dependency are gone (item 46).
+37. Search for enums that override `toString()` and are put into maps or driver commands without the mapper (item 49).
+38. If you use `--compressor` on PoppyDB, set the same compression type on the clients that should get compressed replies; with zstd add `com.github.luben:zstd-jni` (item 50).
