@@ -508,6 +508,12 @@ List<Article> results = query.asList();
 - `$language` option for language-specific stemming
 - `$diacriticSensitive` option
 
+## ObjectId and String
+
+A String never equals an `ObjectId`/`MorphiumId`, as on MongoDB (#604): `{_id: "5f00..."}` does not find the document whose `_id` is the `ObjectId` of
+these digits. `ObjectId` and `MorphiumId` are one BSON type and equal. The mapper converts the String for `@Id` and `@Reference` fields; a raw query has to
+pass the stored type.
+
 ## Limitations
 
 ### Not Supported
@@ -587,8 +593,7 @@ decoder, the same on a wire driver, and not repaired by the InMemoryDriver:
 A `MongoTimestamp` stays a `MongoTimestamp`, as it does when a wire driver reads it back.
 
 **Not covered by this change**: the order of the keys of a sub-document in a comparison
-(MOR-142), a `Decimal128` compared with a double (MOR-143) and a String filter on an
-`ObjectId` (MOR-144) still differ from MongoDB. A value that a read returns can be the stored
+(MOR-142) and a `Decimal128` compared with a double (MOR-143) still differ from MongoDB. A value that a read returns can be the stored
 object itself (a `byte[]`, a `Date`): do not change it.
 
 **The switch.** `driverSettings.inMemoryStoresEncodedForm` (default `true`) switches the

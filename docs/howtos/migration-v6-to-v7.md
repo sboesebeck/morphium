@@ -51,6 +51,7 @@ Come from 6.2 or older? Do [6.2 to 6.3](migration-v6_2-to-v6_3.md) first.
 | 40 | Transactions are applied by the commit, as a whole, with conflicts and a write concern | you use transactions, on the InMemoryDriver, PoppyDB or (commit errors in the driver) MongoDB | rerun on `TransientTransactionError`, see the item |
 | 41 | `updateUsingFields` calls its callback, and then runs asynchronously | you pass a callback to `updateUsingFields` | do not rely on the write being done, or on an exception, when the call returns |
 | 42 | `limit()` of an update or delete holds in every method of the direct writer | you set `limit()` on a query you update or delete with | check what the call is meant to change |
+| 43 | InMemoryDriver and PoppyDB: a hex String no longer equals an `ObjectId`/`MorphiumId` | a raw query, an `Object` field or a `List<MorphiumId>` is queried with the String of an id, or the other way round | pass the id type that is stored |
 
 ## 1. A rejected write raises
 
@@ -1267,6 +1268,18 @@ otherwise. Writes of `@WriteBuffer` classes keep their own rule (item 32).
 
 **Do:** remove `limit()` where the whole result was meant, and use `multiple` false for "one of them".
 
+## 43. A hex String is not an ObjectId (InMemoryDriver, PoppyDB, #604)
+
+Up to 6.x the InMemoryDriver and PoppyDB compared an id by its 24 hex digits: `{ref: "5f00..."}` found a stored `ObjectId`, `{ref: ObjectId("5f00...")}`
+found a stored String, in the query operators, `$all`, `$elemMatch`, `$lookup` and the `_id` lookup. MongoDB never did, and in 7 the engine does not
+either. `ObjectId` and `MorphiumId` are one type and stay equal. (In 6.x a delete by `ObjectId` could even remove the document whose `_id` is the String
+of the same digits.)
+
+Not affected: `findById(hex)`, `f(idField).eq(hex)` and `@Reference` fields, the mapper converts those. Affected: `rawQuery` and raw driver commands,
+fields of the type `Object`, and `List<MorphiumId>` fields that are queried with Strings. Such a query finds nothing now, as it always did against MongoDB.
+
+**Do:** pass `new MorphiumId(hex)` (or the String, if a String is what is stored). Data written with both types has to be made uniform.
+
 ## What does not change
 
 - Stays deprecated, without effect as before: the heartbeat frequency of `clusterSettings()` and `connectionSettings()` and `replicaSetMonitoringTimeout` (#594). The heartbeat is set with `driverSettings().setHeartbeatFrequency`.
@@ -1316,3 +1329,4 @@ otherwise. Writes of `@WriteBuffer` classes keep their own rule (item 32).
 29. Check the code around `startTransaction()`: rerun on `TransientTransactionError`, handle `UnknownTransactionCommitResult`, no `drop`
     inside a transaction (item 40).
 30. Search for `limit(` on queries that are updated or deleted, also `push`, `pull` and `inc` with a map, which ignored it (item 42).
+31. Search for queries that pass the hex String of an id where an `ObjectId`/`MorphiumId` is stored, or the reverse (item 43).

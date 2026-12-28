@@ -895,6 +895,11 @@ advertises a permissive 128MB), programmatic via `poppyDb.setMaxBsonObjectSize(b
 enforces the same 16MB default, so tests against it catch oversized documents before a
 real MongoDB would.
 
+### ObjectId and String
+
+A String never equals an `ObjectId`, as on MongoDB (#604). Clients that queried an `ObjectId` field with its hex String, which PoppyDB 6.x answered, find
+nothing now.
+
 ### Server-side JavaScript
 
 **Off by default since 7.0.** PoppyDB does not run scripts of its clients unless you ask for it:

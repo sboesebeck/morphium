@@ -10285,12 +10285,9 @@ public class InMemoryDriver implements MorphiumDriver, MongoConnection {
      * <p>
      * Without a collation and with more than one plannable index this is {@link IndexPlanner#plan} unchanged. When only
      * the built-in _id index is plannable, a plain top-level {@code _id} equality ({@code {_id: v}} or
-     * {@code {_id: v, other: ...}}) is still worth using the index for: when the value is not a
-     * 24-hex String that the planner expands into String and ObjectId keys, the lookup yields at
-     * most one candidate document, so the result order cannot change. A 24-hex String does expand
-     * into both keys and can match two stored documents (an ObjectId and its String hex), so it
-     * keeps scanning. Operator maps, $in/ranges, $and/$or subqueries, document or list values and
-     * null keep scanning as before.
+     * {@code {_id: v, other: ...}}) is still worth using the index for: the lookup yields at most one candidate document, so
+     * the result order cannot change. Operator maps, $in/ranges, $and/$or subqueries, document or list values and null keep
+     * scanning as before.
      */
     private static IndexPlanner.IndexPlan planQuery(Collection<IndexDefinition> defs, Map<String, Object> query,
             Map<String, Object> collation, boolean allowIdOnlyLookup) {
@@ -10326,13 +10323,7 @@ public class InMemoryDriver implements MorphiumDriver, MongoConnection {
             return false;
         }
         Object idValue = query.get("_id");
-        if (idValue == null || idValue instanceof Map || idValue instanceof List) {
-            return false;
-        }
-        // The planner expands a 24-hex String into a String and an ObjectId key (see
-        // IndexPlanner.hasIdDigits), so the lookup can yield two documents and their order would
-        // depend on the union key order rather than insertion order. Keep scanning for it.
-        return !IndexPlanner.isIdDigits(idValue);
+        return idValue != null && !(idValue instanceof Map) && !(idValue instanceof List);
     }
 
     /**
@@ -15310,6 +15301,14 @@ public class InMemoryDriver implements MorphiumDriver, MongoConnection {
         data.removeIf(gone::contains);
     }
 
+    /**
+     * The key under which a delete finds a matched document again: an ObjectId and a MorphiumId are one value, a String of
+     * the same digits is another one (GH-604), a byte[] is equal by content (MOR-137).
+     */
+    private static Object deleteKey(Object id) {
+        return id instanceof ObjectId o ? new MorphiumId(o) : QueryHelper.contentKey(id);
+    }
+
     public Map<String, Object> delete (String db, String collection, Map<String, Object> query, Map<String, Object> sort,
                                        boolean multiple, Map<String, Object> collation, WriteConcern wc)
     throws MorphiumDriverException {
@@ -15330,9 +15329,7 @@ public class InMemoryDriver implements MorphiumDriver, MongoConnection {
             Set<Object> idsToDelete = new HashSet<>(toDel.size());
             for (Map<String, Object> doc : toDel) {
                 Object id = doc.get("_id");
-                // Normalize to string for ObjectId/MorphiumId comparison
-                // a byte[] _id is looked up by its content (MOR-137), not by the identity of the array
-                idsToDelete.add(id instanceof ObjectId || id instanceof MorphiumId ? id.toString() : QueryHelper.contentKey(id));
+                idsToDelete.add(deleteKey(id));
             }
 
             List<Map<String, Object>> collectionData = getCollection(db, collection);
@@ -15344,7 +15341,7 @@ public class InMemoryDriver implements MorphiumDriver, MongoConnection {
             // Find documents to delete (CopyOnWriteArrayList doesn't support Iterator.remove)
             for (Map<String, Object> dat : collectionData) {
                 Object datId = dat.get("_id");
-                Object lookupId = datId instanceof ObjectId || datId instanceof MorphiumId ? datId.toString() : QueryHelper.contentKey(datId);
+                Object lookupId = deleteKey(datId);
 
                 if (idsToDelete.contains(lookupId)) {
                     deletedDocs.add(dat);

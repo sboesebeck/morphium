@@ -1370,21 +1370,13 @@ public class QueryHelper {
                                 return false;
 
                             case "$all":
-                                if (checkValue == null) {
-                                    return false;
-                                }
-
-                                if (!(checkValue instanceof List)) {
-                                    log.warn("Trying $all on non-list value");
-                                    return false;
-                                }
-
                                 if (!(commandMap.get(commandKey) instanceof List)) {
                                     log.warn("Syntax: $all: [ v1,v2,v3... ]");
                                     return false;
                                 }
 
-                                List toCheckValList = (List) checkValue;
+                                // a value that is no array is its only element, a missing field is null (GH-401)
+                                List toCheckValList = checkValue instanceof List ? (List) checkValue : Collections.singletonList(checkValue);
                                 List queryValues = (List) commandMap.get(commandKey);
 
                                 // $all with an empty array never matches in MongoDB. The old code's loop
@@ -1632,11 +1624,9 @@ public class QueryHelper {
                         // Note: query may contain multiple fields due to auto-variables, but we only check keyQuery
 
                         if (toCheck.get(keyQuery) instanceof MorphiumId || toCheck.get(keyQuery) instanceof ObjectId) {
+                            // GH-604: an id equals an id, never the String of its digits
                             Object queryValue = query.get(keyQuery);
-                            if (queryValue == null) {
-                                return false;
-                            }
-                            return toCheck.get(keyQuery).toString().equals(queryValue.toString());
+                            return queryValue != null && valueEquals(toCheck.get(keyQuery), queryValue);
                         }
 
                         if (toCheck.get(keyQuery) instanceof List) {
@@ -1656,6 +1646,9 @@ public class QueryHelper {
                                 return true;
                             }
                             if (lst.contains(qv)) {
+                                return true;
+                            }
+                            if ((qv instanceof MorphiumId || qv instanceof ObjectId) && lst.stream().anyMatch(e -> e != null && valueEquals(e, qv))) {
                                 return true;
                             }
                             // #342: contains() is equals-based - a Long element never equals an
@@ -3224,7 +3217,12 @@ public class QueryHelper {
         if (a instanceof byte[] x && b instanceof byte[] y) {
             return Arrays.equals(x, y);
         }
-        return a.equals(b) || numericEquals(a, b);
+        if (a.equals(b) || numericEquals(a, b)) {
+            return true;
+        }
+        // an ObjectId and a MorphiumId of the same bytes are one BSON value
+        return (a instanceof ObjectId && b instanceof MorphiumId || a instanceof MorphiumId && b instanceof ObjectId)
+               && normalizeId(a).equals(normalizeId(b));
     }
 
     static boolean compareValues(Object left, Object right, Collator coll) {
@@ -3273,8 +3271,9 @@ public class QueryHelper {
     }
 
     static Object normalizeId(Object value) {
-        if (value instanceof MorphiumId || value instanceof ObjectId) {
-            return value == null ? null : value.toString();
+        if (value instanceof ObjectId o) {
+            // one class for the BSON type ObjectId; a String stays a String (GH-604)
+            return new MorphiumId(o);
         }
         if (value instanceof byte[] b) {
             // content-based hash key (MOR-137), see normalizeNumeric

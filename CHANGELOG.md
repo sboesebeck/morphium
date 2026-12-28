@@ -171,6 +171,9 @@ See item 14 of the [migration guide](docs/howtos/migration-v6-to-v7.md).
 
 ### Changed
 
+#### InMemoryDriver and PoppyDB: a String never equals an ObjectId (#604, #401)
+The engine compared an id by its digits: a filter with the hex String of an `ObjectId`/`MorphiumId` found the id and the other way round, in the query operators, `$lookup` and the `_id` lookup. MongoDB keeps the two apart, and so does the engine now; `ObjectId` and `MorphiumId` stay equal to each other. **This was also data loss**: a delete by `ObjectId` removed the document whose `_id` is the String of the same digits when that one came first. Raw queries, `Object` and `List<MorphiumId>` fields queried with a hex String find nothing now, as on MongoDB (`findById` and `eq` on an `@Id` field are converted by the mapper and are not affected). `$all` on a field that is no array takes the value as its only element (it found nothing). Tests: `ObjectIdStringParityTest`, `InMemTtlObjectIdStringTest`. Migration guide, item 43.
+
 #### A BSON timestamp is read as `MongoTimestamp` (#576, breaking)
 - **Breaking:** the drivers and PoppyDB decode a BSON timestamp (type 0x11) as `MongoTimestamp`, no longer as `Long`. Raw documents, `Object` fields and untyped maps and lists hand it out as such, so `(Long) doc.get("x")` throws a `ClassCastException`. Typed targets keep their type: `long`/`Long` (and the getters of `ChangeStreamEvent`, `HelloResult` and `ReplicaSetStatus`) hold the raw 64 bit value, `Date` and `java.sql.Timestamp` fields get the seconds of the timestamp. `Instant` and `LocalDateTime` fields read one now, too. See the migration guide, item 34.
 - PoppyDB stores a timestamp that arrives over the wire as a timestamp: it sorts after the dates, matches no number and matches `$type: "timestamp"`, as on mongod. Values an older version stored or dumped as `Long` stay `Long`.

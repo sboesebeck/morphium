@@ -4,6 +4,7 @@ import java.text.Collator;
 import java.util.ArrayList;
 import java.util.HashSet;
 import java.util.LinkedHashMap;
+import java.util.Collections;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
@@ -903,10 +904,8 @@ public final class CompiledQuery {
                         return false;
                     }
                     Object checkValue = resolveCheckValue(key, path, doc);
-                    if (checkValue == null || !(checkValue instanceof List)) {
-                        return false;
-                    }
-                    List<Object> checkList = (List<Object>) checkValue;
+                    // a value that is no array is its only element, a missing field is null (GH-401)
+                    List<Object> checkList = checkValue instanceof List ? (List<Object>) checkValue : Collections.singletonList(checkValue);
                     // #342/#344: same canonicalization as the $in/$nin sets above, so $all and $in
                     // cannot disagree on a stored [2L] or [2.0] probed with the literal 2.
                     Set<Object> checkSet = new HashSet<>(checkList.size());
@@ -1072,9 +1071,8 @@ public final class CompiledQuery {
         // empty map, an empty collation map still compares binary here (no divergence).
         Collator collUnchecked = ctx.collUnchecked;
         Map<String, Object> collationMap = ctx.collationMap;
-        // the text an id is compared with is the same for every document of the scan: built once (MOR-127: a find by _id is a scan, and since the stored _id is a
-        // MorphiumId its text costs more than that of the ObjectId the mapper used to hand to this driver)
-        String expectedIdText = expected instanceof MorphiumId || expected instanceof ObjectId || expected instanceof String ? expected.toString() : null;
+        // one conversion for the whole scan; the stored id is a MorphiumId (MOR-127). A String never equals an id (GH-604).
+        Object expectedId = expected instanceof ObjectId o ? new MorphiumId(o) : expected;
 
         return doc -> {
             Object docValue = doc.get(key);
@@ -1086,11 +1084,11 @@ public final class CompiledQuery {
                 return false;
             }
 
-            if (docValue instanceof MorphiumId || docValue instanceof ObjectId) {
-                if (expected == null) {
-                    return false;
-                }
-                return docValue.toString().equals(expectedIdText != null ? expectedIdText : expected.toString());
+            if (docValue instanceof MorphiumId) {
+                return docValue.equals(expectedId);
+            }
+            if (docValue instanceof ObjectId o) {
+                return expectedId instanceof MorphiumId && expectedId.equals(new MorphiumId(o));
             }
 
             if (docValue instanceof List) {
