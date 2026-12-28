@@ -148,6 +148,36 @@ public class FastPathOptionsTest {
         return Doc.of("q", Doc.of("_id", id), "u", Doc.of("$set", Doc.of("label", "b")));
     }
 
+    /** #590: the sort of a statement picks the document of a single update; it was dropped */
+    @Test
+    public void updateDirect_sortPicksTheDocument() throws Exception {
+        MorphiumId first = new MorphiumId();
+        MorphiumId last = new MorphiumId();
+        new de.caluga.morphium.driver.commands.InsertMongoCommand(drv).setDb(db).setColl(coll)
+            .setDocuments(new ArrayList<>(List.of(Doc.of("_id", first, "n", 1, "label", "a"), Doc.of("_id", last, "n", 2, "label", "a")))).execute();
+
+        Map<String, Object> answer = handler().processUpdateDirect(Doc.of(
+            "$db", db, "update", coll,
+            "updates", List.of(Doc.of("q", Doc.of("label", "a"), "u", Doc.of("$set", Doc.of("label", "b")), "sort", Doc.of("n", -1)))));
+
+        assertEquals(1, ((Number) answer.get("n")).intValue());
+        assertEquals("a", labelOf(first).get("label"));
+        assertEquals("b", labelOf(last).get("label"));
+    }
+
+    @Test
+    public void updateDirect_sortWithMultiFailsTheCommand() throws Exception {
+        MorphiumId id = seedForUpdate();
+
+        Map<String, Object> answer = handler().processUpdateDirect(Doc.of(
+            "$db", db, "update", coll,
+            "updates", List.of(Doc.of("q", Doc.of("_id", id), "u", Doc.of("$set", Doc.of("label", "b")), "multi", true, "sort", Doc.of("n", 1)))));
+
+        assertEquals(0.0, answer.get("ok"));
+        assertEquals(9, answer.get("code"));
+        assertEquals("a", labelOf(id).get("label"));
+    }
+
     @Test
     public void updateDirect_rejectionKeepsTheCodeOfTheDriver() throws Exception {
         MorphiumId id = seedForUpdate();

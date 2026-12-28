@@ -680,6 +680,11 @@ public class InMemoryDriver implements MorphiumDriver, MongoConnection {
     private final AtomicInteger connectionId = new AtomicInteger(0);
     private final Map<DriverStatsKey, AtomicDecimal> stats = new ConcurrentHashMap<>();
     private final Map<Long, FindCommand> cursors = new ConcurrentHashMap<>();
+    /** the watch behind the last getMore of a tailable cursor; its monitor guards the queued answers of these watches */
+    private final Map<Long, TailWatch> tailWatches = new HashMap<>();
+
+    private record TailWatch(String namespace, DriverTailableIterationCallback cb) {
+    }
     // state for MorphiumCursor-based iterations
     private final Map<Long, InMemoryCursor> iterationCursors = new ConcurrentHashMap<>();
     // command-level cursor buffers (simulate MongoDB batches)
@@ -2248,6 +2253,11 @@ public class InMemoryDriver implements MorphiumDriver, MongoConnection {
         lastGlobalDropSequence.set(0);
         eventQueue.clear();
         cursors.clear();
+
+        synchronized (tailWatches) {
+            tailWatches.clear();
+        }
+
         commandResults.clear();
         // The by-id result store holds replies for commands issued BEFORE the reset - after a
         // reset nobody can meaningfully consume them anymore, and leaving them in place made
@@ -5393,6 +5403,8 @@ public class InMemoryDriver implements MorphiumDriver, MongoConnection {
         return ret;
     }
 
+    private static final String SORT_WITH_MULTI = "Cannot specify sort with multi=true";
+
     @SuppressWarnings("unchecked")
     private int runCommand(UpdateMongoCommand cmd) throws MorphiumDriverException {
         log.debug("runCommand(UpdateMongoCommand) called - updates count: {}",
@@ -5405,7 +5417,7 @@ public class InMemoryDriver implements MorphiumDriver, MongoConnection {
 
         if (cmd.getUpdates() != null) {
             for (var statement : cmd.getUpdates()) {
-                requireEncodableCommand(statement.get("q"), statement.get("u"), statement.get("arrayFilters"));
+                requireEncodableCommand(statement.get("q"), statement.get("u"), statement.get("arrayFilters"), statement.get("sort"));
             }
         }
 
@@ -5454,10 +5466,15 @@ public class InMemoryDriver implements MorphiumDriver, MongoConnection {
                 throw new RuntimeException("Update document must be a Map, got: " + (updateObj != null ? updateObj.getClass() : "null"));
             }
 
+            // as mongod: the whole command fails at this statement, also an unordered one; the statements before it have run
+            if (multi && update.get("sort") != null) {
+                throw updateError(9, SORT_WITH_MULTI);
+            }
+
             Map<String, Object> res;
 
             try {
-                res = update(cmd.getDb(), cmd.getColl(), (Map<String, Object>) queryObj, null,
+                res = update(cmd.getDb(), cmd.getColl(), (Map<String, Object>) queryObj, (Map<String, Object>) update.get("sort"),
                              (Map<String, Object>) updateObj, multi, upsert, collation, cmd.getWriteConcern(),
                              arrayFilters);
             } catch (MorphiumDriverException e) {
@@ -6015,7 +6032,7 @@ public class InMemoryDriver implements MorphiumDriver, MongoConnection {
         int ret = commandNumber.incrementAndGet();
 
         for (Long id : cmd.getCursors()) {
-            cursors.remove(id);
+            dropCursor(id);
         }
 
         addResult(ret, prepareResult());
@@ -6191,7 +6208,15 @@ public class InMemoryDriver implements MorphiumDriver, MongoConnection {
                         Map<String, Object> response = prepareResult();
                         response.put("cursor",
                                      Doc.of("nextBatch", Arrays.asList(fullDoc), "ns", db + "." + coll, "id", cursorId));
-                        addQueuedResult(response);
+
+                        synchronized (tailWatches) {
+                            // a watch that was replaced by the one of a later getMore, or whose cursor was killed, stays silent
+                            TailWatch current = tailWatches.get(cursorId);
+
+                            if (current != null && current.cb() == this) {
+                                addQueuedResult(response);
+                            }
+                        }
                     }
                 }
 
@@ -6205,6 +6230,8 @@ public class InMemoryDriver implements MorphiumDriver, MongoConnection {
             // to commandResults queue when data arrives. Do NOT add an empty
             // immediate response, otherwise Query.tail() busy-loops with
             // GetMore → empty → GetMore and misses actual watch events.
+            // The watch of the previous getMore may still be running (it timed out on the reading side): it is ended, else a document would be delivered twice.
+            endTailWatch(cursorId, new TailWatch(fnd.getColl() == null ? fnd.getDb() : fnd.getDb() + "." + fnd.getColl(), watchCmd.getCb()));
             watchAsync(watchCmd);
             return ret;
         }
@@ -10594,10 +10621,38 @@ public class InMemoryDriver implements MorphiumDriver, MongoConnection {
     public void closeIteration(MorphiumCursor crs) {
     }
 
+    /** forgets the cursor and ends the watch behind it, no late answer of it is left for the next command */
+    private void dropCursor(long cursorId) {
+        cursors.remove(cursorId);
+        endTailWatch(cursorId, null);
+    }
+
+    /** ends the watch behind a tailable cursor, if there is one, and registers its successor, or discards what was queued for a cursor that is gone */
+    @SuppressWarnings("unchecked")
+    private void endTailWatch(long cursorId, TailWatch successor) {
+        TailWatch old;
+
+        synchronized (tailWatches) {
+            old = successor == null ? tailWatches.remove(cursorId) : tailWatches.put(cursorId, successor);
+
+            if (successor == null && old != null) {
+                commandResults.removeIf(r -> r.get("cursor") instanceof Map<?, ?> c && Long.valueOf(cursorId).equals(c.get("id")));
+            }
+        }
+
+        if (old != null) {
+            ChangeStreamSubscription subscription = findActiveSubscription(old.namespace(), old.cb());
+
+            if (subscription != null) {
+                subscription.deactivate();
+            }
+        }
+    }
+
     @Override
     public Map<String, Object> killCursors(String db, String coll, long... ids) throws MorphiumDriverException {
         for (long i : ids) {
-            cursors.remove(i);
+            dropCursor(i);
         }
 
         return prepareResult();
@@ -10684,6 +10739,10 @@ public class InMemoryDriver implements MorphiumDriver, MongoConnection {
                                       Map<String, Object> op, boolean multiple, boolean upsert,
                                       Map<String, Object> collation, Map<String, Object> wc,
                                       List<Map<String, Object>> arrayFilters) throws MorphiumDriverException {
+        if (multiple && sort != null && !sort.isEmpty()) {
+            throw updateError(9, SORT_WITH_MULTI);
+        }
+
         // Acquire write lock for this collection to block all reads and other writes
         java.util.concurrent.locks.ReadWriteLock lock = getCollectionLock(db, collection);
         lock.writeLock().lock();
@@ -15532,6 +15591,9 @@ public class InMemoryDriver implements MorphiumDriver, MongoConnection {
                         List<Map<String, Object>> toInsert = null;
                         Map<String, Object> bulkQuery = null;
                         Map<String, Object> bulkUpdate = null;
+                        Map<String, Object> bulkCollation = null;
+                        Map<String, Object> bulkSort = null;
+                        List<Map<String, Object>> bulkArrayFilters = null;
 
                         if (r instanceof InsertBulkRequest ibrCheck) {
                             toInsert = ibrCheck.getToInsert();
@@ -15544,20 +15606,28 @@ public class InMemoryDriver implements MorphiumDriver, MongoConnection {
                         } else if (r instanceof UpdateBulkRequest upCheck) {
                             bulkQuery = upCheck.getQuery();
                             bulkUpdate = upCheck.getCmd();
+                            bulkCollation = upCheck.getCollation();
+                            bulkSort = upCheck.getSort();
+                            bulkArrayFilters = upCheck.getArrayFilters();
 
                             if (encodedForm) {
                                 bulkQuery = EncodedForm.ofDocument(bulkJavaTime(bulkQuery));
                                 bulkUpdate = EncodedForm.ofDocument(bulkJavaTime(bulkUpdate));
+                                bulkCollation = EncodedForm.ofDocument(bulkJavaTime(bulkCollation));
+                                bulkSort = EncodedForm.ofDocument(bulkJavaTime(bulkSort));
+                                bulkArrayFilters = EncodedForm.ofDocuments(bulkJavaTime(bulkArrayFilters));
                             } else {
-                                requireEncodableCommand(bulkQuery, bulkUpdate);
+                                requireEncodableCommand(bulkQuery, bulkUpdate, bulkCollation, bulkSort, bulkArrayFilters);
                             }
                         } else if (r instanceof DeleteBulkRequest delCheck) {
                             bulkQuery = delCheck.getQuery();
+                            bulkCollation = delCheck.getCollation();
 
                             if (encodedForm) {
                                 bulkQuery = EncodedForm.ofDocument(bulkJavaTime(bulkQuery));
+                                bulkCollation = EncodedForm.ofDocument(bulkJavaTime(bulkCollation));
                             } else {
-                                requireEncodableCommand(bulkQuery);
+                                requireEncodableCommand(bulkQuery, bulkCollation);
                             }
                         }
 
@@ -15574,8 +15644,8 @@ public class InMemoryDriver implements MorphiumDriver, MongoConnection {
                             insertCount += ibr.getToInsert().size();
                         } else if (r instanceof UpdateBulkRequest) {
                             UpdateBulkRequest up = (UpdateBulkRequest) r;
-                            Map<String, Object> updateResult = update(db, collection, bulkQuery, null, bulkUpdate,
-                                                               up.isMultiple(), up.isUpsert(), null, null);
+                            Map<String, Object> updateResult = update(db, collection, bulkQuery, bulkSort, bulkUpdate,
+                                                               up.isMultiple(), up.isUpsert(), bulkCollation, null, bulkArrayFilters);
                             if (updateResult.containsKey("n")) {
                                 matchedCount += ((Number) updateResult.get("n")).intValue();
                             }
@@ -15598,7 +15668,7 @@ public class InMemoryDriver implements MorphiumDriver, MongoConnection {
                             }
                         } else if (r instanceof DeleteBulkRequest) {
                             Map<String, Object> delResult = delete (db, collection, bulkQuery,
-                                                                    null, ((DeleteBulkRequest) r).isMultiple(), null, null);
+                                                                    null, ((DeleteBulkRequest) r).isMultiple(), bulkCollation, null);
                             if (delResult.containsKey("n")) {
                                 delCount += ((Number) delResult.get("n")).intValue();
                             }
@@ -16412,6 +16482,9 @@ public class InMemoryDriver implements MorphiumDriver, MongoConnection {
         private final InMemoryDriver driver;
         private boolean closed = false;
 
+        /** the tailable cursor of the last getMore sent over this connection, 0 if the last command was another one */
+        private volatile long tailGetMore;
+
         InMemConnectionWrapper(InMemoryDriver driver) {
             this.driver = driver;
         }
@@ -16434,6 +16507,7 @@ public class InMemoryDriver implements MorphiumDriver, MongoConnection {
         public int sendCommand(MongoCommand cmd) throws MorphiumDriverException {
             if (closed)
                 throw new IllegalStateException("Connection closed");
+            tailGetMore = cmd instanceof GetMoreMongoCommand more && driver.cursors.containsKey(more.getCursorId()) ? more.getCursorId() : 0;
             return driver.sendCommand(cmd);
         }
 
@@ -16501,8 +16575,20 @@ public class InMemoryDriver implements MorphiumDriver, MongoConnection {
         }
 
         @Override
+        @SuppressWarnings("unchecked")
         public OpMsg readNextMessage(int timeout) throws MorphiumDriverException {
-            return driver.readNextMessage(timeout);
+            long start = System.currentTimeMillis();
+            OpMsg msg = driver.readNextMessage(timeout);
+            long waitingFor = tailGetMore;
+
+            // as mongod: a getMore that times out is answered with an empty batch and the id of the cursor, which stays open. The driver does not know the cursor and
+            // answers 0. An answer that came before the timeout (an interrupt) stays as it is.
+            if (waitingFor != 0 && driver.cursors.containsKey(waitingFor) && System.currentTimeMillis() - start >= (timeout > 0 ? timeout : 500)
+                    && msg.getFirstDoc().get("cursor") instanceof Map<?, ?> cursor && Long.valueOf(0).equals(cursor.get("id"))) {
+                ((Map<String, Object>) cursor).put("id", waitingFor);
+            }
+
+            return msg;
         }
 
         @Override

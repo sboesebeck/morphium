@@ -4,6 +4,7 @@ import static de.caluga.morphium.annotations.caching.WriteBuffer.STRATEGY.JUST_W
 
 import de.caluga.morphium.*;
 import de.caluga.morphium.annotations.Capped;
+import de.caluga.morphium.annotations.CreationTime;
 import de.caluga.morphium.annotations.Version;
 import de.caluga.morphium.annotations.caching.WriteBuffer;
 import de.caluga.morphium.async.AsyncOperationCallback;
@@ -868,12 +869,139 @@ public class BufferedMorphiumWriterImpl implements MorphiumWriter, ShutdownListe
         return field.indexOf('.') >= 0 ? morphium.getARHelper().resolveFieldPath(cls, field) : morphium.getARHelper().getMongoFieldName(cls, field);
     }
 
+    /**
+     * What a write by query takes from the query, on the calling thread: a query that is changed after the call does not change the write, as with the values (MOR-046).
+     * The maps and lists are copies.
+     */
+    private record Target(Map<String, Object> filter, Map<String, Object> collation, List<Map<String, Object>> arrayFilters, Map<String, Object> sort, boolean multiple,
+                          boolean upsert) {
+
+        UpdateBulkRequest addUpdate(BulkRequestContext ctx) {
+            UpdateBulkRequest r = ctx.addUpdateBulkRequest();
+            r.setQuery(Doc.of(filter));
+            r.setUpsert(upsert);
+            r.setMultiple(multiple);
+            r.setCollation(collation);
+            r.setArrayFilters(arrayFilters);
+            r.setSort(sort);
+            return r;
+        }
+    }
+
+    /**
+     * A bulk request cannot limit the number of documents, so {@code multiple} with limit 1 is the single write, and a higher limit is refused before anything is
+     * queued. Without {@code multiple} a limit means nothing.
+     */
+    private boolean multipleWithinLimit(Query<?> query, boolean multiple, String method) {
+        if (!multiple || query.getLimit() <= 0) {
+            return multiple;
+        }
+
+        if (query.getLimit() > 1) {
+            throw new IllegalArgumentException(method + ": a buffered write cannot limit the number of documents, the query has the limit " + query.getLimit()
+                                               + " and multiple is set");
+        }
+
+        return false;
+    }
+
+    /**
+     * @param simplify the filter of an upsert, simplified as the direct writer does for this method
+     * @param sorted   whether the direct writer sends the sort of the query for this method (it does so for a single document only)
+     */
+    @SuppressWarnings("unchecked")
+    private Target target(Query<?> query, boolean multiple, boolean upsert, boolean simplify, boolean sorted) {
+        Map<String, Object> filter = query.toQueryObject();
+
+        if (upsert && simplify) {
+            filter = morphium.simplifyQueryObject(filter);
+        }
+
+        Map<String, Object> sort = sorted && !multiple && query.getSort() != null && !query.getSort().isEmpty() ? (Map<String, Object>) copy(query.getSort()) : null;
+        return new Target((Map<String, Object>) copy(filter), query.getCollation() == null ? null : (Map<String, Object>) copy(query.getCollation().toQueryObject()),
+                          (List<Map<String, Object>>) copy(query.getArrayFilters()), sort, multiple, upsert);
+    }
+
+    /** a copy of the maps and lists (and sets) of a value; everything else is taken as it is */
+    private static Object copy(Object value) {
+        if (value instanceof Map<?, ?> map) {
+            Map<Object, Object> ret = new LinkedHashMap<>();
+            map.forEach((k, v) -> ret.put(k, copy(v)));
+            return ret;
+        }
+
+        if (value instanceof Collection<?> collection) {
+            List<Object> ret = new ArrayList<>(collection.size());
+            collection.forEach(v -> ret.add(copy(v)));
+            return ret;
+        }
+
+        return value;
+    }
+
+    /**
+     * The values the {@code @CreationTime} fields get if the update inserts a document, as {@code $setOnInsert}: the direct writer counts first and sets them only for an
+     * insert, this needs no round trip and has no race. Stored name -> value, types as in {@code MorphiumWriterImpl}.
+     */
+    private Map<String, Object> creationTimes(Class<?> cls, boolean upsert, boolean autoValues) {
+        Map<String, Object> ret = new LinkedHashMap<>();
+
+        if (!upsert || !autoValues || !morphium.getARHelper().isAnnotationPresentInHierarchy(cls, CreationTime.class)) {
+            return ret;
+        }
+
+        for (String name : morphium.getARHelper().getFields(cls, CreationTime.class)) {
+            Field field = morphium.getARHelper().getField(cls, name);
+            Class<?> type = field.getType();
+
+            if (type.equals(Date.class)) {
+                ret.put(name, new Date());
+            } else if (type.equals(Long.class) || type.equals(long.class)) {
+                ret.put(name, System.currentTimeMillis());
+            } else if (type.equals(String.class)) {
+                ret.put(name, new Date().toString());
+            } else {
+                logger.error("Could not set CreationTime.... wrong type " + type.getName());
+            }
+        }
+
+        return ret;
+    }
+
+    /** adds the creation times; a field an operator of the update touches (the path, a parent or a child of it) is left alone, two operators on it are a conflict */
+    private void setOnInsert(Map<String, Object> update, Map<String, Object> creationTimes) {
+        List<String> touched = new ArrayList<>();
+        update.forEach((operator, fields) -> {
+            if (fields instanceof Map<?, ?> map) {
+                map.forEach((k, v) -> {
+                    touched.add(String.valueOf(k));
+
+                    // $rename names a second field in its value
+                    if (operator.equals("$rename")) {
+                        touched.add(String.valueOf(v));
+                    }
+                });
+            }
+        });
+        Map<String, Object> missing = new LinkedHashMap<>();
+        creationTimes.forEach((field, value) -> {
+            if (touched.stream().noneMatch(p -> p.equals(field) || p.startsWith(field + ".") || field.startsWith(p + "."))) {
+                missing.put(field, value);
+            }
+        });
+
+        if (!missing.isEmpty()) {
+            update.put("$setOnInsert", Doc.of(missing));
+        }
+    }
+
     @Override
     public <T> Map<String, Object> set(final Query<T> query, final Map<String, Object> values, final boolean upsert, final boolean multiple, AsyncOperationCallback<T> c) {
         if (c == null) {
             c = new AsyncOpAdapter<>();
         }
 
+        final boolean multi = multipleWithinLimit(query, multiple, "set");
         // MOR-046: marshalled on the calling thread with the update-value walk of the synchronous writer, see MorphiumWriterImpl.set
         final Map<String, Object> marshalled = new LinkedHashMap<>();
 
@@ -884,24 +1012,17 @@ public class BufferedMorphiumWriterImpl implements MorphiumWriter, ShutdownListe
         }
 
         final LastChangeValues lastChange = LastChangeValues.of(morphium, query.getType());
+        final Target t = target(query, multi, upsert, false, false);
+        final Map<String, Object> creationTimes = creationTimes(query.getType(), upsert, lastChange.autoValuesEnabled());
         morphium.inc(StatisticKeys.WRITES_CACHED);
         addToWriteQueue(query.getType(), query.getDB(), query.getCollectionName(), ctx -> {
-            //                directWriter.set(toSet, collection, field, value, upsert,
-            // multiple, callback);
             morphium.firePreUpdateEvent(query.getType(), MorphiumStorageListener.UpdateTypes.SET);
 
-            UpdateBulkRequest wr = ctx.addUpdateBulkRequest();
-            wr.setUpsert(upsert);
-            wr.setMultiple(multiple);
+            UpdateBulkRequest wr = t.addUpdate(ctx);
             morphium.getCache().clearCacheIfNecessary(query.getType());
-            wr.setQuery(Doc.of(query.toQueryObject()));
-            Doc set = new Doc();
-            wr.setCmd(Doc.of("$set", set));
-
-            for (Map.Entry<String, Object> kv : marshalled.entrySet()) {
-                set.put(storedName(query.getType(), kv.getKey()), kv.getValue());
-            }
+            wr.setCmd(Doc.of(MorphiumWriterImpl.setUpdate(marshalled, f -> storedName(query.getType(), f))));
             lastChange.applyTo(wr.getCmd());
+            setOnInsert(wr.getCmd(), creationTimes);
             morphium.firePostUpdateEvent(query.getType(), MorphiumStorageListener.UpdateTypes.SET);
         }, c, AsyncOperationType.SET);
         return null;
@@ -913,23 +1034,19 @@ public class BufferedMorphiumWriterImpl implements MorphiumWriter, ShutdownListe
             c = new AsyncOpAdapter<>();
         }
 
+        final Target t = target(query, multipleWithinLimit(query, multiple, "inc"), upsert, true, true);
+        final Map<String, Number> incs = new LinkedHashMap<>(fieldsToInc);
         final LastChangeValues lastChange = LastChangeValues.of(morphium, query.getType());
         morphium.inc(StatisticKeys.WRITES_CACHED);
         addToWriteQueue(query.getType(), query.getDB(), query.getCollectionName(), ctx -> {
-            //                directWriter.set(toSet, collection, field, value, upsert,
-            // multiple, callback);
             morphium.firePreUpdateEvent(query.getType(), MorphiumStorageListener.UpdateTypes.INC);
-            UpdateBulkRequest wr = ctx.addUpdateBulkRequest();
-            wr.setQuery(Doc.of(query.toQueryObject()));
-            wr.setUpsert(upsert);
-            wr.setMultiple(multiple);
+            UpdateBulkRequest wr = t.addUpdate(ctx);
             Doc inc = new Doc();
             wr.setCmd(Doc.of("$inc", inc));
             morphium.getCache().clearCacheIfNecessary(query.getType());
 
-            for (Map.Entry kv : fieldsToInc.entrySet()) {
-                String fld = morphium.getARHelper().getMongoFieldName(query.getType(), kv.getKey().toString());
-                inc.put(fld, kv.getValue());
+            for (Map.Entry<String, Number> kv : incs.entrySet()) {
+                inc.put(storedName(query.getType(), kv.getKey()), kv.getValue());
             }
             lastChange.applyTo(wr.getCmd());
             morphium.firePostUpdateEvent(query.getType(), MorphiumStorageListener.UpdateTypes.INC);
@@ -944,18 +1061,15 @@ public class BufferedMorphiumWriterImpl implements MorphiumWriter, ShutdownListe
             c = new AsyncOpAdapter<>();
         }
 
+        final Target t = target(query, multipleWithinLimit(query, multiple, "inc"), upsert, true, true);
         final LastChangeValues lastChange = LastChangeValues.of(morphium, query.getType());
         morphium.inc(StatisticKeys.WRITES_CACHED);
         addToWriteQueue(query.getType(), query.getDB(), query.getCollectionName(), ctx -> {
             //                directWriter.set(toSet, collection, field, value, upsert,
             // multiple, callback);
-            UpdateBulkRequest wr = ctx.addUpdateBulkRequest();
-            String fieldName = morphium.getARHelper().getMongoFieldName(query.getType(), field);
-            wr.setCmd(Doc.of("$inc", Doc.of(fieldName, amount)));
+            UpdateBulkRequest wr = t.addUpdate(ctx);
+            wr.setCmd(Doc.of("$inc", Doc.of(storedName(query.getType(), field), amount)));
             lastChange.applyTo(wr.getCmd());
-            wr.setUpsert(upsert);
-            wr.setMultiple(multiple);
-            wr.setQuery(Doc.of(query.toQueryObject()));
             morphium.firePreUpdateEvent(query.getType(), MorphiumStorageListener.UpdateTypes.INC);
             morphium.getCache().clearCacheIfNecessary(query.getType());
             //                wr.inc(fieldName, amount, multiple);
@@ -981,7 +1095,7 @@ public class BufferedMorphiumWriterImpl implements MorphiumWriter, ShutdownListe
             Query q = morphium.createQueryFor(obj.getClass()).f(morphium.getARHelper().getIdFieldName(obj)).eq(morphium.getARHelper().getId(obj));
             q.setCollectionName(collection);
             UpdateBulkRequest wr = ctx.addUpdateBulkRequest();
-            String fieldName = morphium.getARHelper().getMongoFieldName(obj.getClass(), field);
+            String fieldName = storedName(obj.getClass(), field);
             wr.setCmd(Doc.of("$inc", UtilsMap.of(fieldName, amount)));
             lastChange.applyTo(wr.getCmd());
             wr.setUpsert(false);
@@ -1014,7 +1128,7 @@ public class BufferedMorphiumWriterImpl implements MorphiumWriter, ShutdownListe
             wr.setUpsert(false);
             wr.setMultiple(false);
             morphium.getCache().clearCacheIfNecessary(obj.getClass());
-            String fld = morphium.getARHelper().getMongoFieldName(obj.getClass(), field);
+            String fld = storedName(obj.getClass(), field);
             wr.setCmd(Doc.of("$pop", UtilsMap.of(fld, first ? -1 : 1)));
             lastChange.applyTo(wr.getCmd());
             morphium.firePostUpdateEvent(obj.getClass(), MorphiumStorageListener.UpdateTypes.POP);
@@ -1150,13 +1264,15 @@ public class BufferedMorphiumWriterImpl implements MorphiumWriter, ShutdownListe
             c = new AsyncOpAdapter<>();
         }
 
-        //        final AsyncOperationCallback<T> cb = c;
+        // on the calling thread and before the filter is taken: a listener may narrow the query, or veto
+        morphium.firePreRemoveEvent(q);
+        final Target t = target(q, multipleWithinLimit(q, multiple, "remove"), false, false, false);
         morphium.inc(StatisticKeys.WRITES_CACHED);
         addToWriteQueue(q.getType(), q.getDB(), q.getCollectionName(), ctx -> {
-            morphium.firePreRemoveEvent(q);
             DeleteBulkRequest r = ctx.addDeleteBulkRequest();
-            r.setQuery(Doc.of(q.toQueryObject()));
-            r.setMultiple(multiple);
+            r.setQuery(Doc.of(t.filter()));
+            r.setMultiple(t.multiple());
+            r.setCollation(t.collation());
             morphium.firePostRemoveEvent(q);
         }, c, AsyncOperationType.REMOVE);
         return null;
@@ -1197,17 +1313,17 @@ public class BufferedMorphiumWriterImpl implements MorphiumWriter, ShutdownListe
             c = new AsyncOpAdapter<>();
         }
 
+        final boolean multi = multipleWithinLimit(q, multiple, "pushPull");
         // MOR-046: marshalled on the calling thread, like MorphiumWriterImpl.pushPull
         final java.lang.reflect.Field target = morphium.getARHelper().getFieldOrNull(q.getType(), field);
         UpdateFieldGuards.guardWriterUpdate(morphium.getARHelper(), q.getType(), target, field, type, value);
         final Object marshalledValue = type == MorphiumStorageListener.UpdateTypes.PULL ? morphium.getMapper().marshallUpdatePullOperand(value, target) : morphium.getMapper().marshallUpdateElement(value, target);
         final LastChangeValues lastChange = LastChangeValues.of(morphium, q.getType());
+        final Target t = target(q, multi, upsert, true, false);
+        final Map<String, Object> creationTimes = creationTimes(q.getType(), upsert, lastChange.autoValuesEnabled());
         morphium.inc(StatisticKeys.WRITES_CACHED);
         addToWriteQueue(q.getType(), q.getDB(), q.getCollectionName(), ctx -> {
-            UpdateBulkRequest r = ctx.addUpdateBulkRequest();
-            r.setQuery(Doc.of(q.toQueryObject()));
-            r.setUpsert(upsert);
-            r.setMultiple(multiple);
+            UpdateBulkRequest r = t.addUpdate(ctx);
 
             morphium.getCache().clearCacheIfNecessary(q.getType());
             String fld = storedName(q.getType(), field);
@@ -1234,8 +1350,8 @@ public class BufferedMorphiumWriterImpl implements MorphiumWriter, ShutdownListe
                     throw new IllegalArgumentException("Unsupported push type " + type.name());
             }
             lastChange.applyTo(r.getCmd());
+            setOnInsert(r.getCmd(), creationTimes);
 
-            //                ctx.addRequest(r);
         }, c, type.equals(MorphiumStorageListener.UpdateTypes.PUSH) ? AsyncOperationType.PUSH : AsyncOperationType.PULL);
         return null;
     }
@@ -1251,6 +1367,7 @@ public class BufferedMorphiumWriterImpl implements MorphiumWriter, ShutdownListe
             throw new IllegalArgumentException("The list of values to " + type.name().toLowerCase() + " must not be null");
         }
 
+        final boolean multi = multipleWithinLimit(q, multiple, "pushPullAll");
         // MOR-046: marshalled on the calling thread, like MorphiumWriterImpl.pushPullAll
         final List<Object> marshalledValues = new ArrayList<>(value.size());
 
@@ -1262,51 +1379,24 @@ public class BufferedMorphiumWriterImpl implements MorphiumWriter, ShutdownListe
         }
 
         final LastChangeValues lastChange = LastChangeValues.of(morphium, q.getType());
+        final Target t = target(q, multi, upsert, true, false);
+        final Map<String, Object> creationTimes = creationTimes(q.getType(), upsert, lastChange.autoValuesEnabled());
         morphium.inc(StatisticKeys.WRITES_CACHED);
         addToWriteQueue(q.getType(), q.getDB(), q.getCollectionName(), ctx -> {
-            //                directWriter.pushPull(push, query, field, value, upsert,
-            // multiple, callback);
             morphium.getCache().clearCacheIfNecessary(q.getType());
             String fld = storedName(q.getType(), field);
             morphium.firePreUpdateEvent(q.getType(), type);
-
-            if (type == MorphiumStorageListener.UpdateTypes.PULL) {
-                // one request: it used to send a $push of every element
-                UpdateBulkRequest r = ctx.addUpdateBulkRequest();
-                r.setQuery(Doc.of(q.toQueryObject()));
-                r.setUpsert(upsert);
-                r.setMultiple(multiple);
-                r.setCmd(Doc.of("$pullAll", Doc.of(fld, marshalledValues)));
-                lastChange.applyTo(r.getCmd());
-            } else {
-                for (int i = 0; i < marshalledValues.size(); i++) {
-                    Object o = marshalledValues.get(i);
-                    UpdateBulkRequest r = ctx.addUpdateBulkRequest();
-                    r.setQuery(Doc.of(q.toQueryObject()));
-                    r.setUpsert(upsert);
-                    r.setMultiple(multiple);
-
-                    switch (type) {
-                        case PUSH:
-                            r.setCmd(Doc.of("$push", Doc.of(fld, o)));
-                            break;
-
-                        case ADD_TO_SET:
-                            r.setCmd(Doc.of("$addToSet", Doc.of(fld, o)));
-                            break;
-
-                        default:
-                            throw new IllegalArgumentException("Unsupported operation " + type.name());
-                    }
-
-                    // only the last request: a filter on a @LastChange field would not match any more for the requests after it
-                    if (i == marshalledValues.size() - 1) {
-                        lastChange.applyTo(r.getCmd());
-                    }
-
-                    //                        ctx.addRequest(r);
-                }
-            }
+            // one request with all elements, as the direct writer sends it, also for an empty list
+            Doc cmd = switch (type) {
+                case PULL -> Doc.of("$pullAll", Doc.of(fld, marshalledValues));
+                case PUSH -> Doc.of("$push", Doc.of(fld, Doc.of("$each", marshalledValues)));
+                case ADD_TO_SET -> Doc.of("$addToSet", Doc.of(fld, Doc.of("$each", marshalledValues)));
+                default -> throw new IllegalArgumentException("Unsupported operation " + type.name());
+            };
+            UpdateBulkRequest r = t.addUpdate(ctx);
+            r.setCmd(cmd);
+            lastChange.applyTo(r.getCmd());
+            setOnInsert(r.getCmd(), creationTimes);
             morphium.firePostUpdateEvent(q.getType(), type);
         }, c, type.equals(MorphiumStorageListener.UpdateTypes.PULL) ? AsyncOperationType.PULL : AsyncOperationType.PUSH);
         return null;
@@ -1334,7 +1424,7 @@ public class BufferedMorphiumWriterImpl implements MorphiumWriter, ShutdownListe
             wr.setQuery(Doc.of(q.toQueryObject()));
             wr.setMultiple(false);
             wr.setUpsert(false);
-            String fld = morphium.getARHelper().getMongoFieldName(obj.getClass(), field);
+            String fld = storedName(obj.getClass(), field);
             wr.setCmd(Doc.of("$unset", Doc.of(fld, "")));
             lastChange.applyTo(wr.getCmd());
             morphium.getCache().clearCacheIfNecessary(obj.getClass());
@@ -1348,17 +1438,15 @@ public class BufferedMorphiumWriterImpl implements MorphiumWriter, ShutdownListe
             c = new AsyncOpAdapter<>();
         }
 
+        final Target t = target(query, multipleWithinLimit(query, multiple, "unset"), false, false, false);
         final LastChangeValues lastChange = LastChangeValues.of(morphium, query.getType());
         morphium.inc(StatisticKeys.WRITES_CACHED);
         addToWriteQueue(query.getType(), query.getDB(), query.getCollectionName(), ctx -> {
             //                directWriter.set(toSet, collection, field, value, upsert,
             // multiple, callback);
             morphium.firePreUpdateEvent(query.getType(), MorphiumStorageListener.UpdateTypes.UNSET);
-            UpdateBulkRequest wr = ctx.addUpdateBulkRequest();
-            wr.setQuery(Doc.of(query.toQueryObject()));
-            wr.setMultiple(multiple);
-            wr.setUpsert(false);
-            String fld = morphium.getARHelper().getMongoFieldName(query.getType(), field);
+            UpdateBulkRequest wr = t.addUpdate(ctx);
+            String fld = storedName(query.getType(), field);
             wr.setCmd(Doc.of("$unset", Doc.of(fld, "")));
             lastChange.applyTo(wr.getCmd());
             //                ctx.addRequest(wr);
@@ -1375,23 +1463,22 @@ public class BufferedMorphiumWriterImpl implements MorphiumWriter, ShutdownListe
             c = new AsyncOpAdapter<>();
         }
 
+        final Target t = target(query, multipleWithinLimit(query, multiple, "unset"), false, false, false);
+        final String[] names = fields.clone();
         final LastChangeValues lastChange = LastChangeValues.of(morphium, query.getType());
         morphium.inc(StatisticKeys.WRITES_CACHED);
         addToWriteQueue(query.getType(), query.getDB(), query.getCollectionName(), ctx -> {
             //                directWriter.set(toSet, collection, field, value, upsert,
             // multiple, callback);
             morphium.firePreUpdateEvent(query.getType(), MorphiumStorageListener.UpdateTypes.UNSET);
-            UpdateBulkRequest wr = ctx.addUpdateBulkRequest();
-            wr.setQuery(Doc.of(query.toQueryObject()));
-            wr.setMultiple(multiple);
-            wr.setUpsert(false);
+            UpdateBulkRequest wr = t.addUpdate(ctx);
             Doc unset = new Doc();
             wr.setCmd(Doc.of("$unset", unset));
             //                ctx.addRequest(wr);
 
             //                BulkRequestWrapper wr = ctx.addFind(query);
-            for (String f : fields) {
-                String fld = morphium.getARHelper().getMongoFieldName(query.getType(), f);
+            for (String f : names) {
+                String fld = storedName(query.getType(), f);
                 unset.put(fld, "");
             }
             lastChange.applyTo(wr.getCmd());

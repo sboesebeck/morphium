@@ -939,7 +939,7 @@ public class SingleMongoConnectDriver extends DriverBase {
                             try {
                                 upCmd.setRetryNetworkErrors(false);
                                 upCmd.setWriteConcern(wc != null ? wc.asMap() : null);
-                                upCmd.setColl(collection).setDb(db).setUpdates(Arrays.asList(Doc.of("q", up.getQuery(), "u", up.getCmd(), "upsert", up.isUpsert(), "multi", up.isMultiple())));
+                                upCmd.setColl(collection).setDb(db).setUpdates(Arrays.asList(up.toStatement()));
                                 result = upCmd.execute();
                             } finally {
                                 upCmd.releaseConnection();
@@ -968,7 +968,7 @@ public class SingleMongoConnectDriver extends DriverBase {
                             try {
                                 del.setRetryNetworkErrors(false);
                                 del.setWriteConcern(wc != null ? wc.asMap() : null);
-                                del.setColl(collection).setDb(db).setDeletes(Arrays.asList(Doc.of("q", dbr.getQuery(), "limit", dbr.isMultiple() ? 0 : 1)));
+                                del.setColl(collection).setDb(db).setDeletes(Arrays.asList(dbr.toStatement()));
                                 result = del.execute();
                             } finally {
                                 del.releaseConnection();

@@ -49,6 +49,14 @@ public class MorphiumBulkContext<T> {
     }
 
 
+    private void collationAndArrayFilters(UpdateBulkRequest up, Query<?> query) {
+        if (query.getCollation() != null) {
+            up.setCollation(query.getCollation().toQueryObject());
+        }
+
+        up.setArrayFilters(query.getArrayFilters());
+    }
+
     public Map<String, Object> runBulk() {
         firePre();
 
@@ -105,6 +113,7 @@ public class MorphiumBulkContext<T> {
         up.setUpsert(upsert);
         up.setCmd(Doc.of(UtilsMap.of(command, values)));
         up.setMultiple(multiple);
+        collationAndArrayFilters(up, query);
         preEvents.add(() -> {
             switch (command) {
                 case "$set":
@@ -239,6 +248,10 @@ public class MorphiumBulkContext<T> {
         del.setMultiple(multiple);
         del.setQuery(Doc.of(q.toQueryObject()));
 
+        if (q.getCollation() != null) {
+            del.setCollation(q.getCollation().toQueryObject());
+        }
+
         preEvents.add(() -> ctx.getMorphium().firePreRemoveEvent(q));
 
         postEvents.add(() -> ctx.getMorphium().firePostRemoveEvent(q));
@@ -252,6 +265,7 @@ public class MorphiumBulkContext<T> {
         up.setUpsert(upsert);
         up.setMultiple(multiple);
         up.setCmd(Doc.of(command));
+        collationAndArrayFilters(up, query);
         preEvents.add(() -> ctx.getMorphium().firePreUpdateEvent(query.getType(), MorphiumStorageListener.UpdateTypes.CUSTOM));
 
         postEvents.add(() -> ctx.getMorphium().firePostUpdateEvent(query.getType(), MorphiumStorageListener.UpdateTypes.CUSTOM));
