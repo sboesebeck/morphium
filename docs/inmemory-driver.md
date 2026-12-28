@@ -653,8 +653,8 @@ decoder, the same on a wire driver, and not repaired by the InMemoryDriver:
 
 A `MongoTimestamp` stays a `MongoTimestamp`, as it does when a wire driver reads it back.
 
-**Not covered by this change**: the order of the keys of a sub-document in a comparison
-(MOR-142) and a `Decimal128` compared with a double (MOR-143) still differ from MongoDB. A value that a read returns can be the stored
+A sub-document keeps the order of its keys and is equal to another only as a whole, in that order, numbers by value (the order part of
+MOR-142, #401). **Not covered by this change**: a `Decimal128` compared with a double (MOR-143) still differs from MongoDB. A value that a read returns can be the stored
 object itself (a `byte[]`, a `Date`): do not change it.
 
 **The switch.** `driverSettings.inMemoryStoresEncodedForm` (default `true`) switches the

@@ -36,11 +36,13 @@ final class ValueMatching {
 
     // ---- which conditions are evaluated against all candidates ----------------------------------------------------------
 
-    /** true when {@code operand} of {@code op} holds an array, so that arrays have to be compared as a whole */
-    static boolean hasArrayOperand(String op, Object operand) {
+    /** true when {@code operand} of {@code op} holds an array or a document, so that values have to be compared as a whole */
+    static boolean hasStructuredOperand(String op, Object operand) {
         return switch (op) {
-            case "$eq", "$ne", "$gt", "$gte", "$lt", "$lte" -> operand instanceof List;
-            case "$in", "$nin" -> QueryHelper.isValueList(operand) && QueryHelper.asValueList(operand).stream().anyMatch(v -> v instanceof List);
+            case "$eq", "$ne" -> operand instanceof List || operand instanceof Map;
+            case "$gt", "$gte", "$lt", "$lte" -> operand instanceof List;
+            case "$in", "$nin" -> QueryHelper.isValueList(operand)
+                && QueryHelper.asValueList(operand).stream().anyMatch(v -> v instanceof List || v instanceof Map);
             default -> false;
         };
     }
@@ -250,7 +252,7 @@ final class ValueMatching {
 
     /**
      * The conditions that {@code $all} stands for, each to be met on its own: one {@code $eq}, {@code $regex} or
-     * {@code $elemMatch} per element. Empty when nothing can match: no array, an empty array or an empty document in it.
+     * {@code $elemMatch} per element. Empty when nothing can match: no array, or an empty array.
      */
     static List<Map<String, Object>> allConditions(Object operand) {
         if (!(operand instanceof List<?> wanted)) {
@@ -262,8 +264,6 @@ final class ValueMatching {
         for (Object o : wanted) {
             if (o instanceof Pattern) {
                 conditions.add(Doc.of("$regex", o));
-            } else if (o instanceof Map<?, ?> m && m.isEmpty()) {
-                return List.of();
             } else if (o instanceof Map<?, ?> m && m.size() == 1 && m.get("$elemMatch") instanceof Map) {
                 conditions.add(Doc.of("$elemMatch", m.get("$elemMatch")));
             } else {

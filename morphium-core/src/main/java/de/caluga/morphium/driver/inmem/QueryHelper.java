@@ -263,102 +263,6 @@ public class QueryHelper {
             return true;
         }
 
-        // Special handling for map field queries and array index queries
-        Set<String> consumedKeys = new HashSet<>();
-        for (String key : query.keySet()) {
-            if (query.get(key) instanceof Map) {
-                Map<String, Object> queryMap = (Map<String, Object>) query.get(key);
-
-                if (toCheck.get(key) instanceof Map) {
-                    // Both query and document have Maps - standard map field query
-                    Map<String, Object> checkMap = (Map<String, Object>) toCheck.get(key);
-
-                    // Check if all key-value pairs in the query map are present in the check map
-                    boolean allMatched = true;
-                    for (String mapKey : queryMap.keySet()) {
-                        if (!checkMap.containsKey(mapKey) || !compareValues(checkMap.get(mapKey), queryMap.get(mapKey), null)) {
-                            allMatched = false;
-                            break;
-                        }
-                    }
-
-                    if (allMatched) {
-                        consumedKeys.add(key);
-                    }
-                } else if (toCheck.get(key) instanceof List) {
-                    // Query has Map but document has List - this could be array index access
-                    List<?> checkList = (List<?>) toCheck.get(key);
-
-                    // Check if all query map keys are array index operations
-                    boolean allMatched = true;
-                    for (String mapKey : queryMap.keySet()) {
-                        try {
-                            int idx = Integer.parseInt(mapKey);
-                            Object indexQuery = queryMap.get(mapKey);
-
-                            // Check if the index is within bounds
-                            if (idx < 0 || idx >= checkList.size()) {
-                                // Index out of bounds
-                                if (indexQuery instanceof Map && ((Map<?, ?>) indexQuery).containsKey("$exists")) {
-                                    // For $exists queries on out-of-bounds indices, return false
-                                    Object existsValue = ((Map<?, ?>) indexQuery).get("$exists");
-                                    if (Boolean.TRUE.equals(existsValue) || "true".equals(existsValue) || Integer.valueOf(1).equals(existsValue)) {
-                                        allMatched = false;
-                                        break;
-                                    } else {
-                                        // exists: false on out-of-bounds index should return true
-                                        continue;
-                                    }
-                                } else {
-                                    allMatched = false;
-                                    break;
-                                }
-                            } else {
-                                // Index is within bounds
-                                if (indexQuery instanceof Map && ((Map<?, ?>) indexQuery).containsKey("$exists")) {
-                                    // For $exists queries on valid indices, return true if exists query expects true
-                                    Object existsValue = ((Map<?, ?>) indexQuery).get("$exists");
-                                    if (Boolean.TRUE.equals(existsValue) || "true".equals(existsValue) || Integer.valueOf(1).equals(existsValue)) {
-                                        // Element exists, so $exists: true should match
-                                        continue;
-                                    } else {
-                                        // Element exists, but $exists: false doesn't match
-                                        allMatched = false;
-                                        break;
-                                    }
-                                } else {
-                                    // Non-$exists queries on array elements - handle normally
-                                    Object arrayElement = checkList.get(idx);
-                                    if (arrayElement instanceof Map) {
-                                        if (!matchesQueryInterpreted((Map<String, Object>) indexQuery, (Map<String, Object>) arrayElement, collation)) {
-                                            allMatched = false;
-                                            break;
-                                        }
-                                    } else {
-                                        // For primitive array elements, create synthetic document
-                                        Map<String, Object> syntheticDoc = Map.of("value", arrayElement);
-                                        Map<String, Object> elementQuery = Map.of("value", indexQuery);
-                                        if (!matchesQueryInterpreted(elementQuery, syntheticDoc, collation)) {
-                                            allMatched = false;
-                                            break;
-                                        }
-                                    }
-                                }
-                            }
-                        } catch (NumberFormatException e) {
-                            // Not a numeric index, so this doesn't match
-                            allMatched = false;
-                            break;
-                        }
-                    }
-
-                    if (allMatched) {
-                        consumedKeys.add(key);
-                    }
-                }
-            }
-        }
-
         // if (query.containsKey("$where")) {
         //     System.setProperty("polyglot.engine.WarnInterpreterOnly", "false");
         //     ScriptEngineManager mgr = new ScriptEngineManager();
@@ -383,10 +287,6 @@ public class QueryHelper {
         boolean ret = false;
 
         for (String keyQuery : query.keySet()) {
-            if (consumedKeys.contains(keyQuery)) {
-                ret = true;
-                continue;
-            }
             switch (keyQuery) {
                 case "$and": {
                         // list of field queries - ANDs with any sibling top-level keys (#396)
@@ -540,8 +440,11 @@ public class QueryHelper {
                         // MOR-133: a regular expression as the value of a field is a predicate, as on mongod
                         return matchesFieldCondition(keyQuery, Doc.of(keyQuery, Doc.of("$regex", query.get(keyQuery))), toCheck, collation);
                     }
-                    if (query.get(keyQuery) == null) {
-                        return matchesFieldCondition(keyQuery, Doc.of(keyQuery, Doc.of("$eq", null)), toCheck, collation);
+                    Object literal = query.get(keyQuery);
+
+                    // null, a document and an array are compared as $eq compares them
+                    if (literal == null || literal instanceof List || literal instanceof Map<?, ?> document && !isOperatorMap(document)) {
+                        return matchesFieldCondition(keyQuery, Doc.of(keyQuery, Doc.of("$eq", literal)), toCheck, collation);
                     }
 
                     if (query.get(keyQuery) instanceof Map && isOperatorMap((Map<?, ?>) query.get(keyQuery))) {
@@ -731,7 +634,7 @@ public class QueryHelper {
                                                              ValueMatching.parseBitPositions(keyQuery, commandKey, operand));
                         }
 
-                        if (ValueMatching.hasArrayOperand(commandKey, operand)
+                        if (ValueMatching.hasStructuredOperand(commandKey, operand)
                                 || keyPath != null && ValueMatching.traverses(commandKey, operand) && ValueMatching.crossesArray(toCheck, keyPath)) {
                             Pattern regex = commandKey.startsWith("$reg") ? buildRegexPattern(commandMap, regexOptionFlags(commandMap)) : null;
                             return ValueMatching.matches(commandKey, operand, regex, ValueMatching.candidates(toCheck, keyQuery, keyPath), coll);
@@ -2763,6 +2666,38 @@ public class QueryHelper {
      * {@code Objects.equals} always did.
      */
     public static boolean contentEquals(Object a, Object b) {
+        if (a instanceof Map<?, ?> x && b instanceof Map<?, ?> y) {
+            if (x.size() != y.size()) {
+                return false;
+            }
+
+            var other = y.entrySet().iterator();
+
+            for (Map.Entry<?, ?> entry : x.entrySet()) {
+                Map.Entry<?, ?> their = other.next();
+
+                if (!java.util.Objects.equals(entry.getKey(), their.getKey()) || !contentEquals(entry.getValue(), their.getValue())) {
+                    return false;
+                }
+            }
+
+            return true;
+        }
+
+        if (a instanceof List<?> x && b instanceof List<?> y) {
+            if (x.size() != y.size()) {
+                return false;
+            }
+
+            for (int i = 0; i < x.size(); i++) {
+                if (!contentEquals(x.get(i), y.get(i))) {
+                    return false;
+                }
+            }
+
+            return true;
+        }
+
         return java.util.Objects.equals(contentKey(a), contentKey(b));
     }
 
@@ -2779,6 +2714,9 @@ public class QueryHelper {
         }
         if (a instanceof List<?> x && b instanceof List<?> y) {
             return listEquals(x, y, null);
+        }
+        if (a instanceof Map<?, ?> x && b instanceof Map<?, ?> y) {
+            return documentEquals(x, y, null);
         }
         // an ObjectId and a MorphiumId of the same bytes are one BSON value
         return (a instanceof ObjectId && b instanceof MorphiumId || a instanceof MorphiumId && b instanceof ObjectId)
@@ -2799,6 +2737,10 @@ public class QueryHelper {
 
         if (normalizedLeft instanceof List<?> x && normalizedRight instanceof List<?> y) {
             return listEquals(x, y, coll);
+        }
+
+        if (normalizedLeft instanceof Map<?, ?> x && normalizedRight instanceof Map<?, ?> y) {
+            return documentEquals(x, y, coll);
         }
 
         if (normalizedLeft instanceof String && normalizedRight instanceof String && coll != null) {
@@ -2832,6 +2774,53 @@ public class QueryHelper {
         }
 
         return true;
+    }
+
+    /** GH-401: the same keys in the same order, and equal values as {@link #compareValues} sees them, at every depth */
+    private static boolean documentEquals(Map<?, ?> a, Map<?, ?> b, Collator coll) {
+        if (a.size() != b.size()) {
+            return false;
+        }
+
+        var other = b.entrySet().iterator();
+
+        for (Map.Entry<?, ?> entry : a.entrySet()) {
+            Map.Entry<?, ?> their = other.next();
+
+            if (!java.util.Objects.equals(entry.getKey(), their.getKey()) || !compareValues(entry.getValue(), their.getValue(), coll)) {
+                return false;
+            }
+        }
+
+        return true;
+    }
+
+    /**
+     * The hash key of a value for equality as a query sees it: numbers by value, documents with the order of their keys,
+     * at every depth. {@link #contentKey} keeps the types and is for telling whether something changed.
+     */
+    public static Object valueKey(Object v) {
+        if (v instanceof List<?> l) {
+            List<Object> copy = new ArrayList<>(l.size());
+
+            for (Object e : l) {
+                copy.add(valueKey(e));
+            }
+
+            return copy;
+        }
+
+        if (v instanceof Map<?, ?> m) {
+            DocumentKey copy = new DocumentKey();
+
+            for (Map.Entry<?, ?> e : m.entrySet()) {
+                copy.put(String.valueOf(e.getKey()), valueKey(e.getValue()));
+            }
+
+            return copy;
+        }
+
+        return normalizeNumeric(normalizeId(v));
     }
 
     static Object normalizeId(Object value) {
@@ -3659,7 +3648,7 @@ public class QueryHelper {
      */
     public static Object collationKey(Object v, Collator coll) {
         if (coll == null) {
-            return contentKey(v);
+            return valueKey(v);
         }
         if (v instanceof String s) {
             return coll.getCollationKey(s);
@@ -3672,9 +3661,9 @@ public class QueryHelper {
             return copy;
         }
         if (v instanceof Map<?, ?> m) {
-            Map<Object, Object> copy = new LinkedHashMap<>();
+            DocumentKey copy = new DocumentKey();
             for (Map.Entry<?, ?> e : m.entrySet()) {
-                copy.put(e.getKey(), collationKey(e.getValue(), coll));
+                copy.put(String.valueOf(e.getKey()), collationKey(e.getValue(), coll));
             }
             return copy;
         }

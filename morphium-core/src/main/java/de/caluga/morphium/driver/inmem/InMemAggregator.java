@@ -1305,12 +1305,12 @@ public class InMemAggregator<T, R> implements Aggregator<T, R> {
                             var expr = Expr.parse(id);
                             var result = expr.evaluate(obj);
                             // the group is keyed by content (MOR-137): equal byte[] values are one group
-                            id = QueryHelper.contentKey(result);
+                            id = QueryHelper.valueKey(result);
                             res.putIfAbsent(id, new HashMap<>());
                             res.get(id).putIfAbsent("_id", result);
                         } else {
                             log.info("ID is combined...");
-                            Map newIdMap = new HashMap<>();
+                            Map newIdMap = new LinkedHashMap<>();
 
                             for (var e : ((Map <?, ? >) id).entrySet()) {
                                 var k = e.getKey();
@@ -1340,7 +1340,7 @@ public class InMemAggregator<T, R> implements Aggregator<T, R> {
                                 newIdMap.put(k, v);
                             }
 
-                            id = QueryHelper.contentKey(newIdMap);
+                            id = QueryHelper.valueKey(newIdMap);
                             res.putIfAbsent(id, new HashMap<>());
                             res.get(id).putIfAbsent("_id", newIdMap);
                         }
@@ -1357,7 +1357,7 @@ public class InMemAggregator<T, R> implements Aggregator<T, R> {
                         // The group is keyed by content (MOR-137): two documents with an equal
                         // byte[] are one group, as on mongod. The _id of the group stays the value.
                         final Object gid = id;
-                        id = QueryHelper.contentKey(gid);
+                        id = QueryHelper.valueKey(gid);
                         res.computeIfAbsent(id, k -> new HashMap<>()).putIfAbsent("_id", gid);
                     }
 
@@ -3478,7 +3478,7 @@ public class InMemAggregator<T, R> implements Aggregator<T, R> {
                     Map<Object, Object> uniqueSet = new HashMap<>();
                     for (Map<String, Object> doc : groupDocs) {
                         Object value = extractValue(operand, doc);
-                        uniqueSet.putIfAbsent(QueryHelper.contentKey(value), value);
+                        uniqueSet.putIfAbsent(QueryHelper.valueKey(value), value);
                     }
                     return new ArrayList<>(uniqueSet.values());
 

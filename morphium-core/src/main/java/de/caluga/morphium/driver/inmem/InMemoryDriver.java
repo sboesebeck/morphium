@@ -9331,7 +9331,7 @@ public class InMemoryDriver implements MorphiumDriver, MongoConnection {
         for (int i = 0; i < parts.length - 1; i++) {
             Object n = cur.get(parts[i]);
             if (!(n instanceof Map)) {
-                n = new HashMap<>();
+                n = new LinkedHashMap<>();
                 cur.put(parts[i], n);
             }
             cur = (Map) n;
@@ -9387,7 +9387,7 @@ public class InMemoryDriver implements MorphiumDriver, MongoConnection {
     @SuppressWarnings("unchecked")
     private static Map<String, Object> deepCopyDoc(Map<String, Object> src) {
         // Pre-size HashMap to avoid rehashing
-        Map<String, Object> out = new HashMap<>((int) (src.size() / 0.75) + 1);
+        Map<String, Object> out = new LinkedHashMap<>((int) (src.size() / 0.75) + 1);
         for (var e : src.entrySet()) {
             Object v = e.getValue();
             if (v instanceof Map) {
@@ -9463,7 +9463,7 @@ public class InMemoryDriver implements MorphiumDriver, MongoConnection {
      */
     private static Map<String, Object> buildPartialBeforeImage(Map<String, Object> obj,
             Set<String> touchedTopLevelKeys) {
-        Map<String, Object> before = new HashMap<>(obj);
+        Map<String, Object> before = new LinkedHashMap<>(obj);
         for (String key : touchedTopLevelKeys) {
             if (before.containsKey(key)) {
                 before.put(key, deepCopyValue(before.get(key)));
@@ -9578,7 +9578,7 @@ public class InMemoryDriver implements MorphiumDriver, MongoConnection {
     @SuppressWarnings("unchecked")
     private static Map<String, Object> deepCopyDocExcludingInternal(Map<String, Object> src,
             Set<String> excludedFields, Set<String> nestedExclusions, String currentPath) {
-        Map<String, Object> out = new HashMap<>((int) (src.size() / 0.75) + 1);
+        Map<String, Object> out = new LinkedHashMap<>((int) (src.size() / 0.75) + 1);
         for (var e : src.entrySet()) {
             String key = e.getKey();
 
@@ -11562,7 +11562,7 @@ public class InMemoryDriver implements MorphiumDriver, MongoConnection {
     @SuppressWarnings("unchecked")
     private Object mutablePathContainer(Object value) {
         if (value instanceof Map) {
-            return new HashMap<>((Map<String, Object>) value);
+            return new LinkedHashMap<>((Map<String, Object>) value);
         }
         if (value instanceof List) {
             return new ArrayList<>((List<Object>) value);
@@ -11696,7 +11696,7 @@ public class InMemoryDriver implements MorphiumDriver, MongoConnection {
                 Object n = m.get(p);
 
                 if (!(n instanceof Map) && !(n instanceof List)) {
-                    n = new HashMap<>();
+                    n = new LinkedHashMap<>();
                     m.put(p, n);
                 }
 
@@ -11712,7 +11712,7 @@ public class InMemoryDriver implements MorphiumDriver, MongoConnection {
                 Object n = l.get(idx);
 
                 if (!(n instanceof Map) && !(n instanceof List)) {
-                    n = new HashMap<>();
+                    n = new LinkedHashMap<>();
                     l.set(idx, n);
                 }
 
@@ -12423,7 +12423,7 @@ public class InMemoryDriver implements MorphiumDriver, MongoConnection {
             }
 
             if (upsert && lst.isEmpty()) {
-                Map<String, Object> upsertDoc = new HashMap<>();
+                Map<String, Object> upsertDoc = new LinkedHashMap<>();
                 // MongoDB seeds an upserted document with the equality predicates from the
                 // query filter. Collect them — including those nested inside $and — so that
                 // e.g. {$and:[{_id:"x"},{expires_at:{$lte:now}}]} still seeds _id:"x".
@@ -12519,7 +12519,7 @@ public class InMemoryDriver implements MorphiumDriver, MongoConnection {
                 if (needsFullBeforeImage) {
                     original = deepClone(obj);
                     if (original == null) {
-                        original = new HashMap<>(obj); // fallback
+                        original = new LinkedHashMap<>(obj); // fallback
                     } else {
                         originalIsExclusiveDeepCopy = true;
                     }
@@ -15372,7 +15372,7 @@ public class InMemoryDriver implements MorphiumDriver, MongoConnection {
      * the same digits is another one (GH-604), a byte[] is equal by content (MOR-137).
      */
     private static Object deleteKey(Object id) {
-        return id instanceof ObjectId o ? new MorphiumId(o) : QueryHelper.contentKey(id);
+        return id instanceof ObjectId o ? new MorphiumId(o) : QueryHelper.valueKey(id);
     }
 
     public Map<String, Object> delete (String db, String collection, Map<String, Object> query, Map<String, Object> sort,

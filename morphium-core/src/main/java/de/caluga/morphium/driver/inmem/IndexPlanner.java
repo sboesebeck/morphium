@@ -187,8 +187,8 @@ public final class IndexPlanner {
         if (!(e.getKey() instanceof String key) || !RANGE_OPS.contains(key)) {
             return null;
         }
-        if (e.getValue() instanceof List) {
-            // GH-401: compared as a whole, which no multikey index holds
+        if (e.getValue() instanceof List || e.getValue() instanceof Map) {
+            // GH-401: compared as a whole, which the matcher does
             return null;
         }
         return new RangeOp(key, e.getValue());
@@ -203,7 +203,7 @@ public final class IndexPlanner {
             return null;
         }
         for (Object element : list) {
-            if (element instanceof java.util.regex.Pattern || element instanceof List) {
+            if (element instanceof java.util.regex.Pattern || element instanceof List || element instanceof Map) {
                 // MOR-133: a predicate, no point lookup
                 return null;
             }

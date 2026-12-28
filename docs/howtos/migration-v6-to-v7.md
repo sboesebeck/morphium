@@ -1293,6 +1293,10 @@ fields of the type `Object`, and `List<MorphiumId>` fields that are queried with
 
 Filters and expressions that were answered before can give another result or an error now, the same as on MongoDB:
 
+- **A document as operand is no subset match any more.** `{f: {a: 1}}` finds a document equal to `{a: 1}` (or an array with such an element) only:
+  not `{a: 1, b: 2}`, and `{a: 1, b: 2}` does not find `{b: 2, a: 1}`. `{f: {}}` finds the empty document, before it found everything (also in a
+  delete). To ask for some fields, use dotted paths (`{"f.a": 1}`) or `$elemMatch`. Stored documents keep the order of their keys now.
+  A `Map` field is stored in the order of a `HashMap`: a query with the whole map has to send that order, as on MongoDB.
 - `$type` with an unknown type, `$bits*` with a negative or fractional mask and `$currentDate` with another specification are errors. A byte mask of
   `$bits*` is read little-endian (the first byte holds bits 0 to 7).
 - A comparison with an array compares the whole array too; a dotted path looks into its arrays.

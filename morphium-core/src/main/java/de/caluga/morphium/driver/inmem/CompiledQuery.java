@@ -293,7 +293,7 @@ public final class CompiledQuery {
                     throw new IllegalArgumentException("unknown top level operator: " + key);
                 }
 
-                return compileFieldKey(key, query, ctx);
+                return compileStandardFieldCondition(key, query, ctx);
         }
     }
 
@@ -303,156 +303,6 @@ public final class CompiledQuery {
             nodes.add(compileQueryNode(q, ctx));
         }
         return nodes;
-    }
-
-    // ------------------------------------------------------------------
-    // Field-level compilation: mirrors the "map field query / array index query" pre-pass
-    // (matchesQueryInterpreted lines ~151-245) plus, when not consumed by it, matchesFieldCondition.
-    // ------------------------------------------------------------------
-    @SuppressWarnings("unchecked")
-    private static Node compileFieldKey(String key, Map<String, Object> query, Ctx ctx) {
-        Object value = query.get(key);
-        Node standard = compileStandardFieldCondition(key, query, ctx);
-
-        if (!(value instanceof Map)) {
-            return standard;
-        }
-
-        Map<String, Object> queryMap = (Map<String, Object>) value;
-        // Precompiled entries mirror queryMap's own iteration order exactly (query maps are
-        // treated as immutable for the lifetime of a compiled query, matching the identity-cache
-        // assumption elsewhere in this class).
-        List<Map.Entry<String, Object>> entries = new ArrayList<>(queryMap.entrySet());
-
-        List<MapFieldEntry> mapFieldEntries = new ArrayList<>(entries.size());
-        for (Map.Entry<String, Object> e : entries) {
-            mapFieldEntries.add(new MapFieldEntry(e.getKey(), e.getValue()));
-        }
-
-        List<ArrayIndexEntry> arrayIndexEntries = new ArrayList<>(entries.size());
-        for (Map.Entry<String, Object> e : entries) {
-            arrayIndexEntries.add(compileArrayIndexEntry(e.getKey(), e.getValue(), ctx));
-        }
-
-        return doc -> {
-            Object docVal = doc.get(key);
-
-            if (docVal instanceof Map) {
-                if (matchesMapFieldQuery((Map<String, Object>) docVal, mapFieldEntries)) {
-                    return true;
-                }
-                // not consumed -> fall through to standard handling
-            } else if (docVal instanceof List) {
-                if (matchesArrayIndexQuery((List<?>) docVal, arrayIndexEntries)) {
-                    return true;
-                }
-                // not consumed -> fall through
-            }
-
-            return standard.test(doc);
-        };
-    }
-
-    private static final class MapFieldEntry {
-        final String mapKey;
-        final Object expected;
-        MapFieldEntry(String mapKey, Object expected) {
-            this.mapKey = mapKey;
-            this.expected = expected;
-        }
-    }
-
-    private static boolean matchesMapFieldQuery(Map<String, Object> checkMap, List<MapFieldEntry> entries) {
-        for (MapFieldEntry e : entries) {
-            // Note: the interpreter compares with a null Collator here regardless of the outer
-            // collation - preserved exactly.
-            if (!checkMap.containsKey(e.mapKey) || !QueryHelper.compareValues(checkMap.get(e.mapKey), e.expected, null)) {
-                return false;
-            }
-        }
-        return true;
-    }
-
-    private static final class ArrayIndexEntry {
-        final Integer idx; // null if mapKey doesn't parse as an int -> always fails
-        final boolean isExists;
-        final boolean expectExists;
-        final Node direct;   // compiled indexQuery, used when arrayElement instanceof Map
-        final Node wrapped;  // compiled {value: indexQuery}, used otherwise
-
-        ArrayIndexEntry(Integer idx, boolean isExists, boolean expectExists, Node direct, Node wrapped) {
-            this.idx = idx;
-            this.isExists = isExists;
-            this.expectExists = expectExists;
-            this.direct = direct;
-            this.wrapped = wrapped;
-        }
-    }
-
-    @SuppressWarnings("unchecked")
-    private static ArrayIndexEntry compileArrayIndexEntry(String mapKey, Object indexQuery, Ctx ctx) {
-        Integer idx;
-        try {
-            idx = Integer.parseInt(mapKey);
-        } catch (NumberFormatException e) {
-            return new ArrayIndexEntry(null, false, false, null, null);
-        }
-
-        if (indexQuery instanceof Map && ((Map<?, ?>) indexQuery).containsKey("$exists")) {
-            Object existsValue = ((Map<?, ?>) indexQuery).get("$exists");
-            boolean expectExists = Boolean.TRUE.equals(existsValue) || "true".equals(existsValue) || Integer.valueOf(1).equals(existsValue);
-            return new ArrayIndexEntry(idx, true, expectExists, null, null);
-        }
-
-        Node direct = (indexQuery instanceof Map)
-        ? compileQueryNode((Map<String, Object>) indexQuery, ctx)
-        : null;
-        Node wrapped = compileQueryNode(Doc.of("value", indexQuery), ctx);
-        return new ArrayIndexEntry(idx, false, false, direct, wrapped);
-    }
-
-    private static boolean matchesArrayIndexQuery(List<?> checkList, List<ArrayIndexEntry> entries) {
-        for (ArrayIndexEntry e : entries) {
-            if (e.idx == null) {
-                return false;
-            }
-
-            int idx = e.idx;
-            boolean outOfBounds = idx < 0 || idx >= checkList.size();
-
-            if (e.isExists) {
-                if (outOfBounds) {
-                    if (e.expectExists) {
-                        return false;
-                    }
-                    // exists:false on out-of-bounds index -> this entry passes, continue
-                    continue;
-                } else {
-                    if (e.expectExists) {
-                        continue;
-                    }
-                    return false;
-                }
-            }
-
-            if (outOfBounds) {
-                return false;
-            }
-
-            Object arrayElement = checkList.get(idx);
-
-            if (arrayElement instanceof Map) {
-                if (e.direct == null || !e.direct.test((Map<String, Object>) arrayElement)) {
-                    return false;
-                }
-            } else {
-                Map<String, Object> syntheticDoc = Doc.of("value", arrayElement);
-                if (!e.wrapped.test(syntheticDoc)) {
-                    return false;
-                }
-            }
-        }
-        return true;
     }
 
     // ------------------------------------------------------------------
@@ -474,8 +324,9 @@ public final class CompiledQuery {
             return compileStandardFieldCondition(key, Doc.of(key, Doc.of("$regex", value)), ctx);
         }
 
-        if (value == null) {
-            return compileSingleOp(key, "$eq", Doc.of("$eq", null), ctx);
+        // null, a document and an array are compared as $eq compares them
+        if (value == null || value instanceof List || value instanceof Map<?, ?> document && !QueryHelper.isOperatorMap(document)) {
+            return compileSingleOp(key, "$eq", Doc.of("$eq", value), ctx);
         }
 
         if (!(value instanceof Map) || !QueryHelper.isOperatorMap((Map<?, ?>) value)) {
@@ -655,7 +506,7 @@ public final class CompiledQuery {
             return doc -> ValueMatching.matchesBits(doc, key, path, op, positions);
         }
 
-        boolean arrayOperand = ValueMatching.hasArrayOperand(op, operand);
+        boolean arrayOperand = ValueMatching.hasStructuredOperand(op, operand);
         boolean traverses = path != null && ValueMatching.traverses(op, operand);
         Node plain = compilePlainOp(key, op, commandMap, ctx);
 
