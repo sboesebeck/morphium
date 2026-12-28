@@ -758,6 +758,8 @@ public class InMemoryDriver implements MorphiumDriver, MongoConnection {
     // re-sync. Cluster-wide (global) because PoppyDB's replication watch is cluster-level; a global
     // check is at worst conservative for a single-namespace change stream.
     private final AtomicLong lastGlobalDropSequence = new AtomicLong(0);
+    // Sequence of the last write whose event could not be built (see eventLost): no resume from before it is complete.
+    private final AtomicLong lastLostSequence = new AtomicLong(0);
     private final Map<String, Map<String, Map<String, Integer>>> cappedCollections = new ConcurrentHashMap<>();
     // size/max
     // Phase B2 Task 4: running byte counter per capped collection, fed by cappedOnInsert/
@@ -2393,6 +2395,7 @@ public class InMemoryDriver implements MorphiumDriver, MongoConnection {
         changeStreamHighestCapacityEvictedToken.set(0);
         lastDropSequence.clear();
         lastGlobalDropSequence.set(0);
+        lastLostSequence.set(0);
         eventQueue.clear();
         cursors.clear();
 
@@ -10586,9 +10589,7 @@ public class InMemoryDriver implements MorphiumDriver, MongoConnection {
 
             // under the lock: the sequence of the events is the order of the writes (#607)
             if (!isTransactionInProgress()) {
-                for (Map<String, Object> o : objs) {
-                    notifyWatchers(db, collection, "insert", o);
-                }
+                publish(objs.stream().map(o -> new PendingNotification(db, collection, "insert", o)).collect(java.util.stream.Collectors.toList()));
             }
 
             // an ordered insert reports its first error only, one of an earlier document comes before the too deep one
@@ -13199,8 +13200,15 @@ public class InMemoryDriver implements MorphiumDriver, MongoConnection {
         }
         // The caller holds the write lock of the collection: the sequence assigned below is the order of the writes (#607). The event
         // is built (documents copied) first, so that sequenceLock, which all writers share, is only held for the sequence and the history.
-        ChangeStreamEventInfo eventInfo = buildChangeStreamEvent(db, collection, op, doc, updatedFields, removedFields,
-                                          beforeDocument, beforeDocumentIsExclusiveCopy);
+        ChangeStreamEventInfo eventInfo;
+
+        try {
+            eventInfo = buildChangeStreamEvent(db, collection, op, doc, updatedFields, removedFields,
+                                               beforeDocument, beforeDocumentIsExclusiveCopy);
+        } catch (RuntimeException | Error e) {
+            eventLost(db, collection, op, e);
+            throw e;
+        }
 
         if (eventInfo == null) {
             return;
@@ -13246,6 +13254,37 @@ public class InMemoryDriver implements MorphiumDriver, MongoConnection {
         }
 
         evictChangeStreamHistory();
+        deliverPending();
+    }
+
+    /**
+     * The event of an applied write could not be built. Nobody may continue past the gap: the write takes its sequence, every
+     * stream that would have received the event ends there with ChangeStreamHistoryLost, and no resume from before it is
+     * admitted. A replication secondary resyncs.
+     */
+    private void eventLost(String db, String collection, String op, Throwable cause) {
+        sequenceLock.lock();
+
+        try {
+            ChangeStreamEventInfo marker = new ChangeStreamEventInfo(db, collection, Doc.of("operationType", op), System.currentTimeMillis());
+            marker.assignSequence(changeStreamSequence.incrementAndGet());
+            marker.lost = cause;
+            lastLostSequence.set(marker.token);
+
+            // the marker is delivered in its place: the streams get everything before it, then they end
+            if (hasSubscribers(db, collection)) {
+                if (serverMode) {
+                    deliveryQueue.add(marker);
+                    lastQueuedSequence = marker.token;
+                    publication.get().queued = marker.token;
+                } else {
+                    dispatchEvent(marker);
+                }
+            }
+        } finally {
+            sequenceLock.unlock();
+        }
+
         deliverPending();
     }
 
@@ -13767,6 +13806,9 @@ public class InMemoryDriver implements MorphiumDriver, MongoConnection {
             // force a re-sync so the consumer actually learns about the drop.
             return false;
         }
+        if (lastLostSequence.get() > resumeToken) {
+            return false; // an event after this token could not be built
+        }
         if (resumeToken == newest) {
             return true;  // fully caught up, nothing to replay
         }
@@ -13974,6 +14016,11 @@ public class InMemoryDriver implements MorphiumDriver, MongoConnection {
                 subscription.failHistoryLost("resume token " + startingToken
                         + " is beyond this driver's newest token " + newestAtStart
                         + " (foreign or reset sequence space)");
+                return;
+            }
+
+            if (lastLostSequence.get() > startingToken) {
+                subscription.failHistoryLost("an event after resume token " + startingToken + " could not be built");
                 return;
             }
 
@@ -14427,6 +14474,9 @@ public class InMemoryDriver implements MorphiumDriver, MongoConnection {
         // account through this flag instead, and the counters follow the deque exactly.
         private final AtomicBoolean removalAccounted = new AtomicBoolean(false);
 
+        // set on the marker of an event that could not be built, see eventLost
+        private Throwable lost;
+
         private ChangeStreamEventInfo(String db, String collection, Map<String, Object> event, long createdAt) {
             this.db = db;
             this.collection = collection;
@@ -14820,6 +14870,11 @@ public class InMemoryDriver implements MorphiumDriver, MongoConnection {
         /** Actual delivery - called live (past the barrier), from the replay, and by the flush. */
         private void deliverDirect(ChangeStreamEventInfo info) {
             if (!active) {
+                return;
+            }
+
+            if (info.lost != null) {
+                failHistoryLost("the event at resume token " + info.token + " could not be built: " + info.lost);
                 return;
             }
 

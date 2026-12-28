@@ -484,7 +484,7 @@ public class InMemChangeStreamOrderTest {
     public void eventThatCannotBeBuiltLeavesNoLockBehind() throws Exception {
         Map<String, Write> writes = new java.util.LinkedHashMap<>();
         writes.put("store", (d, i, t) -> d.store(DB, COLL, List.of(Doc.of("_id", 1, "x", uncopyable(true))), null));
-        writes.put("insert", (d, i, t) -> d.insert(DB, COLL, List.of(Doc.of("_id", 2, "x", uncopyable(true))), null));
+        writes.put("insert", (d, i, t) -> d.insert(DB, COLL, List.of(Doc.of("_id", 2, "x", new Unsizable())), null));
         writes.put("update", (d, i, t) -> d.update(DB, COLL, Doc.of("_id", 1), null, Doc.of("$set", Doc.of("v", 2)), false, false, null, null));
         writes.put("delete", (d, i, t) -> d.delete(DB, COLL, Doc.of("_id", 1), null, false, null, null));
         writes.put("findAndModify", (d, i, t) -> d.findAndOneAndUpdate(DB, COLL, Doc.of("_id", 1), Doc.of("$set", Doc.of("v", 3)), null, null));
@@ -528,6 +528,80 @@ public class InMemChangeStreamOrderTest {
         }
 
         assertEquals(List.of(), locked, "writes that left the lock of the collection behind");
+    }
+
+    /** a value whose size estimate for the event fails; insert keeps it, it copies maps and lists only */
+    private static final class Unsizable extends java.util.HashSet<Object> {
+        @Override
+        public java.util.Iterator<Object> iterator() {
+            if (StackWalker.getInstance().walk(frames -> frames.anyMatch(f -> f.getMethodName().equals("buildChangeStreamEvent")))) {
+                throw new IllegalStateException("cannot be sized");
+            }
+
+            return super.iterator();
+        }
+    }
+
+    /** an insert batch records the events behind the one that cannot be built as well */
+    @Test
+    public void insertBatchPublishesTheEventsBehindTheOneThatFails() throws Exception {
+        InMemoryDriver d = driver(true);
+        d.insert(DB, COLL, List.of(Doc.of("_id", "before")), null);
+        long start = d.getChangeStreamSequence();
+
+        try {
+            d.insert(DB, COLL, List.of(Doc.of("_id", 1), Doc.of("_id", 2, "x", new Unsizable()), Doc.of("_id", 3)), null);
+        } catch (Exception expected) {
+            // the write is applied, its event is not there
+        }
+
+        assertEquals(start + 3, d.getChangeStreamSequence());
+        List<Map<String, Object>> events = watch(d, COLL, Map.of("_data", String.format("%016x", start + 2)), null);
+        await(() -> !events.isEmpty(), "the event of the third document");
+        assertEquals(3, ((Map<?, ?>) events.get(0).get("documentKey")).get("_id"));
+    }
+
+    /** a secondary must not continue past a write it gets no event for: the stream ends and cannot be resumed */
+    @Test
+    public void eventThatCannotBeBuiltEndsTheStreams() throws Exception {
+        for (boolean serverMode : new boolean[] {true, false}) {
+            InMemoryDriver d = driver(serverMode);
+            CountDownLatch ended = new CountDownLatch(1);
+            java.util.concurrent.atomic.AtomicReference<String> error = new java.util.concurrent.atomic.AtomicReference<>();
+            List<Map<String, Object>> events = new CopyOnWriteArrayList<>();
+            WatchCommand cmd = new WatchCommand(d).setDb(DB).setColl(COLL).setMaxTimeMS(500).setPipeline(List.of());
+            cmd.setOnTerminalError(reason -> {
+                error.set(reason);
+                ended.countDown();
+            });
+            cmd.setCb(new DriverTailableIterationCallback() {
+                @Override
+                public void incomingData(Map<String, Object> data, long dur) {
+                    events.add(data);
+                }
+
+                @Override
+                public boolean isContinued() {
+                    return watching.get();
+                }
+            });
+            d.readSingleAnswer(d.runCommand(cmd));
+            d.insert(DB, COLL, List.of(Doc.of("_id", "before")), null);
+            long token = d.getChangeStreamSequence();
+
+            try {
+                d.store(DB, COLL, List.of(Doc.of("_id", "lost", "x", uncopyable(true))), null);
+            } catch (Exception expected) {
+                // the write is applied, its event is not there
+            }
+
+            d.insert(DB, COLL, List.of(Doc.of("_id", "after")), null);
+            assertTrue(ended.await(10, TimeUnit.SECONDS), "stream ended, server mode " + serverMode);
+            assertTrue(error.get().contains("ChangeStreamHistoryLost"), error.get());
+            assertEquals(1, events.size(), "only the event before the gap, server mode " + serverMode);
+            assertFalse(d.canResumeChangeStream(token), "resume across the gap");
+            assertTrue(d.canResumeChangeStream(d.getChangeStreamSequence()), "resume behind the gap");
+        }
     }
 
     private static Uncopyable uncopyable(boolean armed) {
