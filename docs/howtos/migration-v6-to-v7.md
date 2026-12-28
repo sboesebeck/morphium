@@ -1104,6 +1104,27 @@ A hex String is not converted: a document that holds a String where the entity d
 ObjectId on a server. Pass `new ObjectId(hex)`. One exception: in an update, a hex String given for an `ObjectId` or `MorphiumId` `_id` in `$set` or `$setOnInsert`
 is turned into the id.
 
+## 37. `@Encrypted` fields: no update writes plain text (#593)
+
+6.x (and 7.0 previews) wrote the plain text of an `@Encrypted` field with `updateUsingFields()`, with updates of a dotted path into an
+embedded document, and with bulk requests. Now these encrypt or throw an `IllegalArgumentException`:
+
+- encrypted: `updateUsingFields()` (direct and buffered, also of fields that hold embedded documents), and updates with an entity or
+  embedded object as the value.
+- refused: an update of the field or of a path into it (`set("sub.secret", v)`, `inc`, `dec`, `min`, `max`, `push`, `currentDate`, also in
+  bulk requests), a raw `Map` that sets it (`set("sub", Map.of("secret", v))`, `storeMap(Class, ...)`), `$rename` of an unencrypted field to
+  it, and an upsert with such a field in its filter.
+
+Reading: fields of the types `MorphiumId`, enum, `Date`, `Instant`, `LocalDate`, `LocalDateTime`, `LocalTime`, `BigDecimal`, `byte[]`,
+`Short`, `char` and `Map` can be read now, and lists hold elements of the declared type (ids, embedded objects, enums) instead of Strings
+and Maps. A `Date` is written with its milliseconds; what 6.x wrote is read without them (it never stored them).
+
+Without a `keyName`, reading falls back to the key `"."` if there is no key of the class name. A missing key is reported with its name and
+the field.
+
+**Do:** look for values that were written in plain text and encrypt them: [security guide](../security-guide.md), "Find values that were
+written in plain text". Replace updates that are refused now by `updateUsingFields()` or `store()`.
+
 ## What does not change
 
 - The storage format, apart from what the update paths write for `java.time` and `BigDecimal` (items 5, 9): enums by **name** (ordinal only as opt-in: `@Enumerated(ORDINAL)` or `enum-type`), `_id`, `class_name`, the names of the stored fields.

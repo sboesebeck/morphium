@@ -29,14 +29,15 @@ import java.util.Set;
  * value always carries {@code class_name} (an entity keeps its {@code _id}), and a {@code MorphiumId} in a container becomes an {@code ObjectId}.</li>
  * <li>An entity for a field that is a {@code @Reference} is rejected: it would be embedded as a full document into a field that
  * the mapper expects to hold an id.</li>
- * <li>A write to an {@code @Encrypted} field is rejected (independent of {@code translateKeys}): the plaintext value would bypass the
- * encryption and make every later read of the document fail. {@code $unset} and {@code $rename} are allowed.</li>
+ * <li>A write that would put plain text into an {@code @Encrypted} field is rejected (independent of {@code translateKeys}), see
+ * {@link UpdateFieldGuards#rejectEncrypted}. {@code $unset} is allowed, {@code $rename} only between encrypted fields or away from one.</li>
  * </ul>
  * Package-private on purpose: the later update builder (MOR-006) calls it from {@code Query}.
  */
 final class UpdateDocumentMapper {
     private static final Set<String> REFERENCE_CHECKED_OPERATORS = Set.of("$set", "$setOnInsert", "$push", "$addToSet");
-    private static final Set<String> ENCRYPTION_CHECKED_OPERATORS = Set.of("$set", "$setOnInsert", "$push", "$addToSet", "$pull", "$pullAll", "$inc", "$mul", "$min", "$max", "$bit");
+    private static final Set<String> ENCRYPTION_CHECKED_OPERATORS = Set.of("$set", "$setOnInsert", "$push", "$addToSet", "$pull", "$pullAll", "$inc", "$mul", "$min", "$max", "$bit",
+            "$currentDate");
 
     private final Morphium morphium;
     private final Class<?> type;
@@ -78,7 +79,7 @@ final class UpdateDocumentMapper {
 
             for (Map.Entry<Object, Object> f : ((Map<Object, Object>) fields).entrySet()) {
                 String given = keyOf(operator, f.getKey());
-                rejectEncrypted(operator, given);
+                rejectEncrypted(operator, given, f.getValue());
 
                 if (REFERENCE_CHECKED_OPERATORS.contains(operator)) {
                     rejectEntityForReference(operator, given, f.getValue());
@@ -196,9 +197,11 @@ final class UpdateDocumentMapper {
         }
     }
 
-    private void rejectEncrypted(String operator, String fieldName) {
+    private void rejectEncrypted(String operator, String fieldName, Object value) {
         if (ENCRYPTION_CHECKED_OPERATORS.contains(operator)) {
-            UpdateFieldGuards.rejectEncrypted(type, fieldOf(fieldName), fieldName, operator);
+            UpdateFieldGuards.rejectEncrypted(morphium.getARHelper(), type, fieldName, operator, value);
+        } else if (operator.equals("$rename") && value instanceof String target) {
+            UpdateFieldGuards.rejectEncryptedRename(morphium.getARHelper(), type, fieldName, target);
         }
     }
 

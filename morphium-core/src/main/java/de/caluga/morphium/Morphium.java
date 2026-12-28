@@ -30,6 +30,7 @@ import de.caluga.morphium.messaging.Msg;
 import de.caluga.morphium.config.MessagingSettings;
 import de.caluga.morphium.objectmapping.MorphiumObjectMapper;
 import de.caluga.morphium.query.Query;
+import de.caluga.morphium.query.UpdateFieldGuards;
 import de.caluga.morphium.query.QueryIterator;
 import de.caluga.morphium.validation.JavaxValidationStorageListener;
 import de.caluga.morphium.writer.BufferedMorphiumWriterImpl;
@@ -3065,6 +3066,8 @@ public class Morphium extends MorphiumBase implements AutoCloseable {
 
 
     public Map<String, Integer> saveMaps(@SuppressWarnings("rawtypes") Class type, List<Map<String, Object >> lst) throws MorphiumDriverException {
+        // GH-593: the maps are written as they are
+        lst.forEach(m -> UpdateFieldGuards.rejectEncryptedDocument(getARHelper(), type, m, "saveMaps"));
         StoreMongoCommand store = null;
 
         try {
@@ -3154,6 +3157,7 @@ public class Morphium extends MorphiumBase implements AutoCloseable {
      * @throws MorphiumDriverException
      */
     public Map<String, Object> storeMap(@SuppressWarnings("rawtypes") Class type, Map<String, Object> m) throws MorphiumDriverException {
+        UpdateFieldGuards.rejectEncryptedDocument(getARHelper(), type, m, "storeMap");
         MongoConnection primaryConnection = getDriver().getPrimaryConnection(null);
         StoreMongoCommand settings = new StoreMongoCommand(primaryConnection).setDb(getDatabase()).setColl(getMapper().getCollectionName(type)).setDocuments(Arrays.asList(m));
 

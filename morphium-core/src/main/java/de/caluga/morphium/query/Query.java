@@ -714,6 +714,8 @@ public class Query<T> implements Cloneable {
         Map<String, Object> effectiveUpdate = update;
 
         if (upsert) {
+            // GH-593: the values of the filter get into the new document
+            UpdateFieldGuards.rejectEncryptedUpsertFilter(morphium.getARHelper(), type, queryObject);
             effectiveUpdate = addGeneratedIdOnInsertIfNeeded(queryObject, update);
         }
 
@@ -840,6 +842,11 @@ public class Query<T> implements Cloneable {
         MorphiumStorageListener.UpdateTypes eventType = updateTypeOf(update);
         morphium.firePreUpdateEvent(morphium.getARHelper().getRealClass(type), eventType);
         Map<String, Object> queryObject = toQueryObject();
+
+        if (upsert) {
+            UpdateFieldGuards.rejectEncryptedUpsertFilter(morphium.getARHelper(), type, queryObject);
+        }
+
         Map<String, Object> effectiveUpdate = upsert ? addGeneratedIdOnInsertIfNeeded(queryObject, update) : update;
         Map<String, Object> reply;
         MongoConnection con = null;

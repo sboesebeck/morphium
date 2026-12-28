@@ -725,6 +725,66 @@ public class ObjectMapperImpl implements MorphiumObjectMapper {
         return o;
     }
 
+    @Override
+    public byte[] encryptField(Class<?> cls, String fieldName, Field fld, Object value) {
+        Encrypted enc = fld.getAnnotation(Encrypted.class);
+        // a missing key is reported before the value encryption provider is asked
+        byte[] key = EncryptedValues.encryptionKey(morphium.getEncryptionKeyProvider(), enc, cls, fieldName);
+
+        try {
+            ValueEncryptionProvider provider = enc.provider().getDeclaredConstructor().newInstance();
+            provider.setEncryptionKey(key);
+
+            if (value instanceof String s) {
+                return provider.encrypt(s.getBytes());
+            }
+
+            // a field keeps what it stored: the Short of marshallIfNecessary is the number in a container only (MOR-173)
+            Object plain = bareInContainer(value) != NOT_BARE ? serialize(value) : marshallIfNecessary(value);
+            return provider.encrypt(Utils.toJsonString(EncryptedValues.jsonForm(plain, false)).getBytes());
+        } catch (Exception exc) {
+            throw new RuntimeException("Ecryption failed. Field: " + fieldName + " class: " + cls.getName(), exc);
+        }
+    }
+
+    private Object decryptField(Class<?> cls, String fieldName, Field fld, Object stored) throws ReflectiveOperationException {
+        Encrypted enc = fld.getAnnotation(Encrypted.class);
+        byte[] key = EncryptedValues.decryptionKey(morphium.getEncryptionKeyProvider(), enc, cls, fieldName);
+        ValueEncryptionProvider provider = enc.provider().getDeclaredConstructor().newInstance();
+        provider.setDecryptionKey(key);
+        byte[] encrypted;
+
+        if (stored instanceof byte[] bytes) {
+            encrypted = bytes;
+        } else if (stored instanceof String base64) {
+            encrypted = Base64.getDecoder().decode(base64);
+        } else {
+            throw new RuntimeException("Decryption not possible, value is no byte array or base64 string!");
+        }
+
+        return EncryptedValues.decode(annotationHelper, fld, new String(provider.decrypt(encrypted)));
+    }
+
+    private static Object primitiveElement(Class<?> type, Object value) {
+        if (value instanceof Number n) {
+            if (type == byte.class) {
+                return n.byteValue();
+            } else if (type == short.class) {
+                return n.shortValue();
+            } else if (type == int.class) {
+                return n.intValue();
+            } else if (type == long.class) {
+                return n.longValue();
+            } else if (type == float.class) {
+                return n.floatValue();
+            } else if (type == double.class) {
+                return n.doubleValue();
+            }
+        }
+
+        return type == char.class && value instanceof String s ? s.charAt(0) : value;
+    }
+
     @SuppressWarnings("unchecked")
     @Override
     public Map<String, Object> serialize(Object o) {
@@ -861,26 +921,8 @@ public class ObjectMapperImpl implements MorphiumObjectMapper {
                 if (fld.isAnnotationPresent(Encrypted.class)) {
                     if (value == null) continue;
 
-                    try {
-                        Encrypted enc = fld.getAnnotation(Encrypted.class);
-                        ValueEncryptionProvider encP = enc.provider().getDeclaredConstructor().newInstance();
-                        byte[] encKey = morphium.getEncryptionKeyProvider().getEncryptionKey(enc.keyName());
-                        encP.setEncryptionKey(encKey);
-
-                        if (value instanceof String) {
-                            byte[] encrypted = encP.encrypt(((String) value).getBytes());
-                            dbo.put(fName, encrypted);
-                        } else {
-                            // a field keeps what it stored: the Short of marshallIfNecessary is the number in a container only (MOR-173)
-                            Object plain = bareInContainer(value) != NOT_BARE ? serialize(value) : marshallIfNecessary(value);
-                            byte[] encrypted = encP.encrypt(Utils.toJsonString(plain).getBytes());
-                            dbo.put(fName, encrypted);
-                        }
-
-                        continue;
-                    } catch (Exception exc) {
-                        throw new RuntimeException("Ecryption failed. Field: " + fName + " class: " + cls.getName(), exc);
-                    }
+                    dbo.put(fName, encryptField(cls, fName, fld, value));
+                    continue;
                 }
 
                 AdditionalData ad = fld.getAnnotation(AdditionalData.class);
@@ -1642,6 +1684,36 @@ public class ObjectMapperImpl implements MorphiumObjectMapper {
                     }
                 }
 
+                // an encrypted value is decrypted first; what is in it is then read like the value of any other field
+                if (fld.isAnnotationPresent(Encrypted.class)) {
+                    if (valueFromDb == null) continue;
+
+                    valueFromDb = decryptField(theClass, f, fld, valueFromDb);
+
+                    if (valueFromDb instanceof Map<?, ?> document && !Map.class.isAssignableFrom(fldType)) {
+                        setNamedField(ret, sink, deserialize(fldType, (Map<String, Object>) document), f);
+                        continue;
+                    }
+
+                    if (fldType.isArray() && fldType.getComponentType().isPrimitive() && valueFromDb instanceof List<?> numbers) {
+                        Object array = Array.newInstance(fldType.getComponentType(), numbers.size());
+
+                        for (int i = 0; i < numbers.size(); i++) {
+                            Array.set(array, i, primitiveElement(fldType.getComponentType(), numbers.get(i)));
+                        }
+
+                        setField(ret, sink, fld, array);
+                        continue;
+                    }
+
+                    if (fld.isAnnotationPresent(Reference.class) || fld.isAnnotationPresent(Id.class) || fldType.isAssignableFrom(String.class)) {
+                        setNamedField(ret, sink, valueFromDb, f);
+                        continue;
+                    }
+
+                    if (valueFromDb == null) continue;
+                }
+
                 // a primitive short is read by the mapper of Short, so that a document that 6.x wrote as a serialization blob is read as for the wrapper (MOR-150); other primitives keep their lookup
                 MorphiumTypeMapper fieldMapper = customMappers.get(fldType == short.class ? Short.class : fldType);
 
@@ -1704,49 +1776,6 @@ public class ObjectMapperImpl implements MorphiumObjectMapper {
                     }
 
                     setField(ret, sink, fld, data);
-                    continue;
-                }
-
-                if (fld.isAnnotationPresent(Encrypted.class)) {
-                    if (valueFromDb == null) continue;
-
-                    //encrypted field
-                    Encrypted enc = fld.getAnnotation(Encrypted.class);
-                    Class <? extends ValueEncryptionProvider > encCls = enc.provider();
-                    ValueEncryptionProvider ep = encCls.getDeclaredConstructor().newInstance();
-                    String key = enc.keyName();
-
-                    if (key.equals(".")) {
-                        key = theClass.getName();
-                    }
-
-                    byte[] decKey = morphium.getEncryptionKeyProvider().getDecryptionKey(key);
-                    ep.setDecryptionKey(decKey);
-
-                    if (valueFromDb instanceof byte[]) {
-                        valueFromDb = new String(ep.decrypt((byte[]) valueFromDb));
-                    } else if (valueFromDb instanceof String) {
-                        valueFromDb = new String(ep.decrypt(Base64.getDecoder().decode(valueFromDb.toString())));
-                    } else {
-                        throw new RuntimeException("Decryption not possible, value is no byte array or base64 string!");
-                    }
-
-                    try {
-                        if (((String) valueFromDb).trim().startsWith("{") || ((String) valueFromDb).trim().startsWith("[")) {
-                            valueFromDb = deserialize(fldType, (String) valueFromDb);
-                        } else if (valueFromDb instanceof Map) {
-                            valueFromDb = deserialize(Map.class, (String) valueFromDb).get("value");
-                        }
-                    } catch (Exception e) {
-                        log.debug("Not a json string, cannot deserialize further");
-                    }
-
-                    // #581: an ObjectId was encrypted as its hex String in quotes
-                    if (fldType.equals(ObjectId.class) && valueFromDb instanceof String hex) {
-                        valueFromDb = new ObjectId(hex.replace("\"", ""));
-                    }
-
-                    setNamedField(ret, sink, valueFromDb, f);
                     continue;
                 }
 

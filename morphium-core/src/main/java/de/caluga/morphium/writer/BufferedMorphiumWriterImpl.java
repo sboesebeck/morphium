@@ -827,6 +827,8 @@ public class BufferedMorphiumWriterImpl implements MorphiumWriter, ShutdownListe
             lastChange.setOn(ent);
         }
 
+        // marshalled on the calling thread: what is refused or cannot be encrypted reaches the caller, not the flush of the buffer
+        final Map<String, Object> values = valuesOf(ent, fields);
         morphium.inc(StatisticKeys.WRITES_CACHED);
         addToWriteQueue(ent.getClass(), collection, ctx -> {
             //                directWriter.updateUsingFields(ent, collection, callback,
@@ -839,29 +841,51 @@ public class BufferedMorphiumWriterImpl implements MorphiumWriter, ShutdownListe
                 query.setCollectionName(collection);
             }
             //                BulkRequestWrapper r = ctx.addFind(query);
-            String[] flds = fields;
-
-            if (flds.length == 0) {
-                Stream<Field> stream = morphium.getARHelper().getAllFields(ent.getClass()).stream();
-                Stream<String> m = stream.map(Field::getName);
-                flds = m.toArray(String[]::new);
-            }
-
             UpdateBulkRequest r = ctx.addUpdateBulkRequest();
             r.setMultiple(false);
             r.setUpsert(false);
             r.setQuery(Doc.of(query.toQueryObject()));
             Doc set = new Doc();
             r.setCmd(Doc.of("$set", set));
-
-            for (String f : flds) {
-                String fld = morphium.getARHelper().getMongoFieldName(query.getType(), f);
-                set.put(fld, morphium.getMapper().marshallEnumsIn(morphium.getARHelper().getValue(ent, f), morphium.getARHelper().getFieldOrNull(ent.getClass(), f)));
-            }
+            set.putAll(values);
             lastChange.putInto(set);
             morphium.getCache().clearCacheIfNecessary(ent.getClass());
             morphium.firePostUpdateEvent(ent.getClass(), MorphiumStorageListener.UpdateTypes.SET);
         }, c, AsyncOperationType.UPDATE);
+    }
+
+    /** stored name -> value of the fields that {@code updateUsingFields} writes, all fields if none are named */
+    private Map<String, Object> valuesOf(Object ent, String... fields) {
+        String[] flds = fields.length > 0 ? fields : morphium.getARHelper().getAllFields(ent.getClass()).stream().map(Field::getName).toArray(String[]::new);
+        Class<?> cls = morphium.getARHelper().getRealClass(ent.getClass());
+        Map<String, Object> ret = new LinkedHashMap<>();
+
+        for (String f : flds) {
+            String stored = morphium.getARHelper().getMongoFieldName(cls, f);
+            Field field = morphium.getARHelper().getFieldOrNull(cls, f);
+            Object value = morphium.getARHelper().getValue(ent, f);
+
+            if (value != null && MorphiumWriterImpl.isEncrypted(field)) {
+                ret.put(stored, morphium.getMapper().encryptField(cls, stored, field, value));
+                continue;
+            }
+
+            Object mapped = value == null ? null : MorphiumWriterImpl.embeddedValue(morphium, cls, field, f, value);
+            ret.put(stored, mapped != null ? mapped : morphium.getMapper().marshallEnumsIn(value, field));
+        }
+
+        return ret;
+    }
+
+    /** an upsert writes the values of its filter into the new document */
+    private void guardUpsert(Query<?> query, boolean upsert) {
+        if (upsert) {
+            UpdateFieldGuards.rejectEncryptedUpsertFilter(morphium.getARHelper(), query.getType(), query.toQueryObject());
+        }
+    }
+
+    private void guardInc(Class<?> type, String field, Number amount) {
+        UpdateFieldGuards.rejectEncrypted(morphium.getARHelper(), type, field, "$inc", amount);
     }
 
     /** the stored name of a field for an update; a dotted path is resolved segment by segment, see {@code MorphiumWriterImpl} */
@@ -997,6 +1021,7 @@ public class BufferedMorphiumWriterImpl implements MorphiumWriter, ShutdownListe
 
     @Override
     public <T> Map<String, Object> set(final Query<T> query, final Map<String, Object> values, final boolean upsert, final boolean multiple, AsyncOperationCallback<T> c) {
+        guardUpsert(query, upsert);
         if (c == null) {
             c = new AsyncOpAdapter<>();
         }
@@ -1030,6 +1055,8 @@ public class BufferedMorphiumWriterImpl implements MorphiumWriter, ShutdownListe
 
     @Override
     public <T> Map<String, Object> inc(final Query<T> query, final Map<String, Number> fieldsToInc, final boolean upsert, final boolean multiple, AsyncOperationCallback<T> c) {
+        guardUpsert(query, upsert);
+        fieldsToInc.forEach((k, v) -> guardInc(query.getType(), k, v));
         if (c == null) {
             c = new AsyncOpAdapter<>();
         }
@@ -1057,6 +1084,8 @@ public class BufferedMorphiumWriterImpl implements MorphiumWriter, ShutdownListe
     @SuppressWarnings("CommentedOutCode")
     @Override
     public <T> Map<String, Object> inc(final Query<T> query, final String field, final Number amount, final boolean upsert, final boolean multiple, AsyncOperationCallback<T> c) {
+        guardUpsert(query, upsert);
+        guardInc(query.getType(), field, amount);
         if (c == null) {
             c = new AsyncOpAdapter<>();
         }
@@ -1082,6 +1111,7 @@ public class BufferedMorphiumWriterImpl implements MorphiumWriter, ShutdownListe
     @SuppressWarnings("unchecked")
     @Override
     public <T> void inc(final T obj, final String collection, final String field, final Number amount, AsyncOperationCallback<T> c) {
+        guardInc(obj.getClass(), field, amount);
         if (c == null) {
             c = new AsyncOpAdapter<>();
         }
@@ -1309,6 +1339,7 @@ public class BufferedMorphiumWriterImpl implements MorphiumWriter, ShutdownListe
     @Override
     public <T> Map<String, Object> pushPull(final MorphiumStorageListener.UpdateTypes type, final Query<T> q, final String field, final Object value, final boolean upsert, final boolean multiple,
                                             AsyncOperationCallback<T> c) {
+        guardUpsert(q, upsert);
         if (c == null) {
             c = new AsyncOpAdapter<>();
         }
@@ -1359,6 +1390,7 @@ public class BufferedMorphiumWriterImpl implements MorphiumWriter, ShutdownListe
     @Override
     public <T> Map<String, Object> pushPullAll(final MorphiumStorageListener.UpdateTypes type, final Query<T> q, final String field, final List<?> value, final boolean upsert, final boolean multiple,
             AsyncOperationCallback<T> c) {
+        guardUpsert(q, upsert);
         if (c == null) {
             c = new AsyncOpAdapter<>();
         }
