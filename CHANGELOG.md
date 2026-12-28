@@ -171,6 +171,9 @@ See item 14 of the [migration guide](docs/howtos/migration-v6-to-v7.md).
 
 ### Changed
 
+#### GraalJS is an optional dependency of morphium-core (#553, breaking)
+- **Breaking:** `org.graalvm.polyglot:polyglot` and `org.graalvm.polyglot:js` are `optional` in `morphium-core`; an application that runs `$where`, `$function` or mapReduce on the InMemoryDriver declares them itself. Without them these operations fail with `JavaScript is not available: add org.graalvm.polyglot:js (GraalJS) to the classpath`, everything else works. `org.graalvm.js:js-scriptengine` is removed. PoppyDB declares what it needs, its CLI jar is unchanged. The jars an application gets with Morphium shrink from 76 MB to 11 MB. See the migration guide, item 47.
+
 #### A BSON timestamp is read as `MongoTimestamp` (#576, breaking)
 - **Breaking:** the drivers and PoppyDB decode a BSON timestamp (type 0x11) as `MongoTimestamp`, no longer as `Long`. Raw documents, `Object` fields and untyped maps and lists hand it out as such, so `(Long) doc.get("x")` throws a `ClassCastException`. Typed targets keep their type: `long`/`Long` (and the getters of `ChangeStreamEvent`, `HelloResult` and `ReplicaSetStatus`) hold the raw 64 bit value, `Date` and `java.sql.Timestamp` fields get the seconds of the timestamp. `Instant` and `LocalDateTime` fields read one now, too. See the migration guide, item 34.
 - PoppyDB stores a timestamp that arrives over the wire as a timestamp: it sorts after the dates, matches no number and matches `$type: "timestamp"`, as on mongod. Values an older version stored or dumped as `Long` stay `Long`.

@@ -51,6 +51,7 @@ Come from 6.2 or older? Do [6.2 to 6.3](migration-v6_2-to-v6_3.md) first.
 | 40 | Transactions are applied by the commit, as a whole, with conflicts and a write concern | you use transactions, on the InMemoryDriver, PoppyDB or (commit errors in the driver) MongoDB | rerun on `TransientTransactionError`, see the item |
 | 41 | `updateUsingFields` calls its callback, and then runs asynchronously | you pass a callback to `updateUsingFields` | do not rely on the write being done, or on an exception, when the call returns |
 | 42 | `limit()` of an update or delete holds in every method of the direct writer | you set `limit()` on a query you update or delete with | check what the call is meant to change |
+| 47 | GraalJS is an optional dependency of morphium-core, `js-scriptengine` is gone | you run `$where`, `$function` or mapReduce on the InMemoryDriver, or use `javax.script` "js" or `org.graalvm` classes that came with Morphium | declare `org.graalvm.polyglot:polyglot` and `org.graalvm.polyglot:js` (and `org.graalvm.js:js-scriptengine` for `javax.script`) |
 
 ## 1. A rejected write raises
 
@@ -1267,6 +1268,34 @@ otherwise. Writes of `@WriteBuffer` classes keep their own rule (item 32).
 
 **Do:** remove `limit()` where the whole result was meant, and use `multiple` false for "one of them".
 
+## 47. GraalJS is optional
+
+`morphium-core` declares `org.graalvm.polyglot:polyglot` and `org.graalvm.polyglot:js` as optional, so an
+application no longer gets GraalJS and Truffle (about 65 MB of jars) with Morphium. Everything except JavaScript
+works without them. `$where`, `$function` and mapReduce on the InMemoryDriver fail with `JavaScript is not
+available: add org.graalvm.polyglot:js (GraalJS) to the classpath` (code 6108304 for `$where`, 31264 otherwise).
+Against MongoDB nothing changes: the server runs the scripts. PoppyDB depends on GraalJS itself.
+
+**Do:** if you need one of these operations on the InMemoryDriver (often only in tests, then in `test` scope), add:
+
+```xml
+<dependency>
+  <groupId>org.graalvm.polyglot</groupId>
+  <artifactId>polyglot</artifactId>
+  <version>25.0.1</version>
+</dependency>
+<dependency>
+  <groupId>org.graalvm.polyglot</groupId>
+  <artifactId>js</artifactId>
+  <version>25.0.1</version>
+  <type>pom</type>
+</dependency>
+```
+
+`org.graalvm.js:js-scriptengine` (the `javax.script` engine "js") is not a dependency of Morphium any more. If your
+own code asked a `ScriptEngineManager` for "js" and relied on getting it through Morphium, declare that artifact
+yourself; without it `getEngineByExtension("js")` returns `null`.
+
 ## What does not change
 
 - Stays deprecated, without effect as before: the heartbeat frequency of `clusterSettings()` and `connectionSettings()` and `replicaSetMonitoringTimeout` (#594). The heartbeat is set with `driverSettings().setHeartbeatFrequency`.
@@ -1316,3 +1345,5 @@ otherwise. Writes of `@WriteBuffer` classes keep their own rule (item 32).
 29. Check the code around `startTransaction()`: rerun on `TransientTransactionError`, handle `UnknownTransactionCommitResult`, no `drop`
     inside a transaction (item 40).
 30. Search for `limit(` on queries that are updated or deleted, also `push`, `pull` and `inc` with a map, which ignored it (item 42).
+35. Search for `$where`, `where(`, `Expr.function`, `mapReduce` and `getEngineBy` and add the GraalJS dependencies where the
+    InMemoryDriver or your own code runs JavaScript (item 47).

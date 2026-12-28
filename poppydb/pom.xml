@@ -86,6 +86,17 @@
       <type>test-jar</type>
       <scope>test</scope>
     </dependency>
+    <!-- Server-side JavaScript (server-side-javascript, off by default). Optional in morphium-core,
+         declared here so that PoppyDB and its CLI jar keep it. -->
+    <dependency>
+      <groupId>org.graalvm.polyglot</groupId>
+      <artifactId>polyglot</artifactId>
+    </dependency>
+    <dependency>
+      <groupId>org.graalvm.polyglot</groupId>
+      <artifactId>js</artifactId>
+      <type>pom</type>
+    </dependency>
     <!-- Netty modules PoppyDB actually uses (NIO only). netty-codec-base is
          deliberately NOT declared here even though the handlers use it: it
          arrives transitively through netty-handler, and an application that

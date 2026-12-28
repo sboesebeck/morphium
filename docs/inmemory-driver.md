@@ -310,6 +310,26 @@ List<Map<String, Object>> wordCounts = morphium.mapReduce(
 
 ### JavaScript Engine Details
 
+GraalJS is an optional dependency of Morphium (7.0 and later). To use `$where`, `$function` or
+mapReduce, add it to your application:
+
+```xml
+<dependency>
+  <groupId>org.graalvm.polyglot</groupId>
+  <artifactId>polyglot</artifactId>
+  <version>25.0.1</version>
+</dependency>
+<dependency>
+  <groupId>org.graalvm.polyglot</groupId>
+  <artifactId>js</artifactId>
+  <version>25.0.1</version>
+  <type>pom</type>
+</dependency>
+```
+
+Without it everything else works, and these operations fail with `JavaScript is not available: add
+org.graalvm.polyglot:js (GraalJS) to the classpath` (code 6108304 for `$where`, 31264 otherwise).
+
 - **Engine**: GraalJS (modern JavaScript engine), one shared polyglot engine with host access,
   class lookup, IO, threads, processes, environment and other languages disabled; `load`,
   `print` and `console` are absent.
