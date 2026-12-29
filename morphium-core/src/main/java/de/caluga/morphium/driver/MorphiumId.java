@@ -20,24 +20,19 @@ import java.util.concurrent.atomic.AtomicInteger;
 @SuppressWarnings("SameParameterValue")
 public class MorphiumId implements Comparable<MorphiumId>, Serializable {
 
-    private static final int THE_MACHINE_ID;
-    private static final AtomicInteger COUNT = new AtomicInteger(new SecureRandom().nextInt());
+    /** the value the class had without this field up to 7.0, ids that were serialized by Java stay readable */
+    private static final long serialVersionUID = 1236104675733337006L;
 
+    /**
+     * What makes the ids of this process differ from those of any other one. Determined with the first id and not in the static
+     * initializer: Quarkus runs that one while it builds a native image, and all processes started from the image would create the
+     * same ids (same machine, same start of the counter, and the process id is 1 in every container).
+     */
+    private static volatile Origin origin;
 
-    static {
-        try {
-            THE_MACHINE_ID = createMachineId();
-        } catch (Exception e) {
-            throw new RuntimeException(e);
-        }
+    private record Origin(int machineId, short pid, AtomicInteger counter) {
     }
 
-    private static final int PID_UNKNOWN = Integer.MIN_VALUE;
-    /**
-     * Kept, as asking the runtime is far more expensive than the rest of an id. Determined with the first id and not in the static
-     * initializer: a native image may run that at build time, and all its instances would share the process id of the build.
-     */
-    private static volatile int processId = PID_UNKNOWN;
     private final short pid;
     private final int counter;
     private final int timestamp;
@@ -49,9 +44,10 @@ public class MorphiumId implements Comparable<MorphiumId>, Serializable {
 
     public MorphiumId(Date date) {
 
-        pid = processId();
-        counter = COUNT.getAndIncrement() & 0x00ffffff;
-        machineId = THE_MACHINE_ID;
+        Origin o = origin();
+        pid = o.pid();
+        counter = o.counter().getAndIncrement() & 0x00ffffff;
+        machineId = o.machineId();
 
         long time = date == null ? System.currentTimeMillis() : date.getTime();
         timestamp = (int) (time / 1000);
@@ -67,13 +63,6 @@ public class MorphiumId implements Comparable<MorphiumId>, Serializable {
 
     public MorphiumId(byte[] bytes) {
         this(bytes, 0);
-    }
-
-    private MorphiumId(short pid, int c, int ts) {
-        this.pid = pid;
-        counter = c;
-        timestamp = ts;
-        machineId = THE_MACHINE_ID;
     }
 
     public MorphiumId(byte[] bytes, int idx) {
@@ -103,15 +92,25 @@ public class MorphiumId implements Comparable<MorphiumId>, Serializable {
         }
     }
 
-    private static short processId() {
-        int known = processId;
+    private static Origin origin() {
+        Origin known = origin;
 
-        if (known == PID_UNKNOWN) {
-            known = createPID();
-            processId = known;
+        return known != null ? known : createOrigin();
+    }
+
+    private static synchronized Origin createOrigin() {
+        if (origin != null) {
+            return origin;
         }
 
-        return (short) known;
+        Origin created = new Origin(createMachineId(), createPID(), new AtomicInteger(new SecureRandom().nextInt()));
+
+        // an id that is created while a native image is built must not leave its origin in the image
+        if (!"buildtime".equals(System.getProperty("org.graalvm.nativeimage.imagecode"))) {
+            origin = created;
+        }
+
+        return created;
     }
 
     private static short createPID() {
