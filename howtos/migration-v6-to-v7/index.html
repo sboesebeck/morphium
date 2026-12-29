@@ -1288,6 +1288,23 @@
     </span>
   </a>
   
+    <nav class="md-nav" aria-label="4. json-simple is replaced">
+      <ul class="md-nav__list">
+        
+          <li class="md-nav__item">
+  <a href="#your-own-morphiumobjectmapper" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Your own MorphiumObjectMapper
+      
+    </span>
+  </a>
+  
+</li>
+        
+      </ul>
+    </nav>
+  
 </li>
         
           <li class="md-nav__item">
@@ -3323,6 +3340,23 @@
     </span>
   </a>
   
+    <nav class="md-nav" aria-label="4. json-simple is replaced">
+      <ul class="md-nav__list">
+        
+          <li class="md-nav__item">
+  <a href="#your-own-morphiumobjectmapper" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Your own MorphiumObjectMapper
+      
+    </span>
+  </a>
+  
+</li>
+        
+      </ul>
+    </nav>
+  
 </li>
         
           <li class="md-nav__item">
@@ -4258,6 +4292,12 @@ Every item names what changed, how to find the code that is affected, and what t
 <td>catch <code>JsonParseException</code>, declare json-simple yourself if your own code needs it</td>
 </tr>
 <tr>
+<td><a href="#your-own-morphiumobjectmapper">4</a></td>
+<td><code>MorphiumObjectMapper</code> has two new methods without a default</td>
+<td>you implement the interface yourself instead of using or extending <code>ObjectMapperImpl</code></td>
+<td>implement <code>marshallEnum(Field, Enum&lt;?&gt;)</code> and <code>marshallUpdateValue(Object)</code>, or extend <code>ObjectMapperImpl</code></td>
+</tr>
+<tr>
 <td><a href="#5-the-jms-adapter-is-removed-573">5</a></td>
 <td>The JMS adapter and the <code>javax.jms</code> dependency are gone</td>
 <td>you use <code>de.caluga.morphium.messaging.jms</code>, or <code>javax.jms</code> through Morphium</td>
@@ -4686,6 +4726,13 @@ readable. The differences:</p>
 </ul>
 <p><strong>Do:</strong> replace <code>catch (ParseException e)</code> with <code>catch (JsonParseException e)</code>; if your own code uses <code>org.json.simple</code>, add
 <code>com.googlecode.json-simple:json-simple:1.1.1</code> to your application.</p>
+<h4 id="your-own-morphiumobjectmapper">Your own <code>MorphiumObjectMapper</code><a class="headerlink" href="#your-own-morphiumobjectmapper" title="Permanent link">&para;</a></h4>
+<p>A class that implements the interface <code>MorphiumObjectMapper</code> directly has to add two methods. A class that extends <code>ObjectMapperImpl</code> inherits them.</p>
+<ul>
+<li><code>Object marshallEnum(Field field, Enum&lt;?&gt; value)</code>: the stored value of an enum, its name or its ordinal, as the <code>@Enumerated</code> of the field or the enum type of the settings says. <code>field</code> can be <code>null</code>.</li>
+<li><code>Object marshallUpdateValue(Object value)</code>: the value of a whole field in an update document, in the shape <code>store()</code> writes for it (item 22). It must not modify its argument.</li>
+</ul>
+<p>The other new methods of the interface have a default. <code>deserialize(cls, String)</code> must not declare <code>ParseException</code> any more, see above.</p>
 <h3 id="5-the-jms-adapter-is-removed-573">5. The JMS adapter is removed (#573)<a class="headerlink" href="#5-the-jms-adapter-is-removed-573" title="Permanent link">&para;</a></h3>
 <p><code>de.caluga.morphium.messaging.jms</code> (<code>JMSConnectionFactory</code>, <code>Context</code>, <code>Producer</code>, <code>Consumer</code>, the message classes) is gone, and <code>morphium-core</code> no longer brings
 <code>javax.jms:javax.jms-api</code>. The adapter was experimental and did not work as JMS: the receiver could not read the body of a text, map, bytes or object message, and queue
