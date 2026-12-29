@@ -79,6 +79,12 @@ Come from 6.2 or older? Do [6.2 to 6.3](migration-v6_2-to-v6_3.md) first.
 | [45](#45-the-encryption-settings-are-read-from-properties-json-and-a-resolver) | The encryption settings are read from properties, JSON and a resolver; class names are resolved; `equals` compares all fields | your configuration has entries such as `credentials_encrypted`, `credentials_encryption_key` or `encryption_key_provider_class`, which were ignored so far, or you set `messaging_class`, or compare configurations with `equals` | check these entries: they take effect now, and a wrong class name stops the start |
 | [46](#46-wire-compression-is-negotiated-github-503) | Wire compression is negotiated; `zstd` works | you set a compression type on the client, or `--compressor` on PoppyDB | configure the client too if replies should be compressed; add `zstd-jni` for zstd |
 
+**Messaging**
+
+| # | Change | You are affected if | Do |
+|---|---|---|---|
+| [57](#57-waiting-for-answers-ends-with-terminate-or-an-interrupt-624) | Waiting for answers ends with `terminate()` or an interrupt | you terminate messaging while threads wait for answers, or interrupt such threads | handle `SystemShutdownException` and the interrupt flag |
+
 **Tests with the InMemoryDriver**
 
 | # | Change | You are affected if | Do |
@@ -1459,6 +1465,24 @@ replicate `admin.system.roles`: create custom roles only after the whole replica
 - The event cap of a replication watch cursor follows `replay-buffer-events`, no longer `cursor-queue-events`. If you raised `cursor-queue-events` to protect replication, or lowered `replay-buffer-events` below 10000, set `replay-buffer-events`.
 - Read also: stored data and `rs-seed` (item 10), lost replies and flow control (item 36), transactions (item 37), compression (item 46), database and collection names (item 50), server-side JavaScript (item 51).
 
+## Messaging
+
+### 57. Waiting for answers ends with `terminate()` or an interrupt (#624)
+
+Up to 6.x a caller of `sendAndAwaitFirstAnswer` or `sendAndAwaitAnswers` kept waiting until its timeout when messaging was terminated, and an interrupt was swallowed or ignored.
+
+| Situation | 7.0 |
+|---|---|
+| `terminate()` while waiting, answers have arrived | they are returned, also if fewer than `numberOfAnswers` |
+| `terminate()` while waiting, no answer yet | `SystemShutdownException`, whatever `throwExceptionOnTimeout` says |
+| `sendAndAwaitAnswers` on a terminated or not started instance | `SystemShutdownException` (was: an empty list) |
+| the waiting thread is interrupted | the wait ends, the interrupt flag stays set, returned is what has arrived (empty list or `null`), no `MessageTimeoutException` |
+| `morphium.close()` | started messaging instances end, waiting callers are woken |
+
+No listener or answer callback is started after `terminate()`; one that is running may finish.
+
+**Do:** catch `SystemShutdownException` where you wait for answers during a shutdown, and check `Thread.currentThread().isInterrupted()` where an empty result must be told apart from a timeout.
+
 ## What does not change
 
 - Deprecated in 7.0, without effect as before: the heartbeat frequency of `clusterSettings()` and `connectionSettings()` and `replicaSetMonitoringTimeout` (#594). The heartbeat is set with `driverSettings().setHeartbeatFrequency`.
@@ -1542,6 +1566,10 @@ replicate `admin.system.roles`: create custom roles only after the whole replica
 **PoppyDB operators**
 
 - [ ] (52) PoppyDB with `--auth`: list the users and assign the roles they need; check `replay-buffer-events` and the Netty dependencies of an embedded PoppyDB.
+
+**Messaging**
+
+- [ ] (57) Search for `sendAndAwaitFirstAnswer` and `sendAndAwaitAnswers`: handle `SystemShutdownException` during a shutdown, and interrupts.
 
 ## Appendix: removed `MorphiumConfig` methods
 
