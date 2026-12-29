@@ -486,6 +486,18 @@ A write whose retry found no new primary, and a full sync of a PoppyDB secondary
 #### SingleMongoConnectDriver: only the holder gives the connection back (#623)
 A late or second release could free the connection while another thread held it. `getConnection()` now ends its wait with `MorphiumDriverException` when the thread is interrupted, and keeps the interrupt flag.
 
+#### Messaging: a failing poll ended the poll task of `MultiCollectionMessaging` for good (#620)
+A throwable is logged (WARN once per failure period, without message contents) and the poll is repeated; claim and exclusive lock of an affected message are released, also when its listener was removed meanwhile.
+
+#### Messaging: change stream monitors and threads survived `terminate()` (#621)
+The lock monitor of `StandardMessaging` and `DualChannelMessaging` is terminated, also one that was started while `terminate()` ran, and so is the DM dispatcher of `DualChannelMessaging`.
+
+#### Messaging: tasks rejected during shutdown were retried forever (#622)
+A rejected task runs once for its cleanup. No listener or answer callback is started after `terminate()`, and `MultiCollectionMessaging` releases the exclusive locks of queued messages.
+
+#### Messaging: callers waiting for answers ignored `terminate()` and interrupts (#624)
+`sendAndAwaitFirstAnswer` and `sendAndAwaitAnswers` return the answers that have arrived, or throw `SystemShutdownException` if there is none; an interrupt ends the wait. `morphium.close()` ends the messaging instances, too. See item 57 of the migration guide.
+
 ## [6.3.18] - 2026-12-14
 
 ### Fixed

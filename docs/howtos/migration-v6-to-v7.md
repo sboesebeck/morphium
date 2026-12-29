@@ -83,6 +83,12 @@ Come from 6.2 or older? Do [6.2 to 6.3](migration-v6_2-to-v6_3.md) first.
 | [54](#54-async-watches-run-on-threads-of-their-own-618) | `watchAsync`/`watchDbAsync` run on threads of their own, in parallel; pipeline and running flag of `watchDbAsync` take effect | you start async watches, above all several, with the `SingleMongoConnectDriver`, with a pipeline or your own flag, or read `getActiveThreads()` | size the connection pool for one connection per watch, see the item |
 | [55](#55-borrowed-connections-of-the-wire-drivers-617-623) | `PooledDriver.getBorrowedConnections()` is keyed by the connection, not by the local port; an interrupted `SingleMongoConnectDriver.getConnection()` raises | you read that map, or interrupt threads that wait for the single connection | use the map's values; handle the `MorphiumDriverException` |
 
+**Messaging**
+
+| # | Change | You are affected if | Do |
+|---|---|---|---|
+| [57](#57-waiting-for-answers-ends-with-terminate-or-an-interrupt-624) | Waiting for answers ends with `terminate()` or an interrupt | you terminate messaging while threads wait for answers, or interrupt such threads | handle `SystemShutdownException` and the interrupt flag |
+
 **Tests with the InMemoryDriver**
 
 | # | Change | You are affected if | Do |
@@ -1531,6 +1537,24 @@ replicate `admin.system.roles`: create custom roles only after the whole replica
 - The event cap of a replication watch cursor follows `replay-buffer-events`, no longer `cursor-queue-events`. If you raised `cursor-queue-events` to protect replication, or lowered `replay-buffer-events` below 10000, set `replay-buffer-events`.
 - Read also: stored data and `rs-seed` (item 10), lost replies and flow control (item 36), transactions (item 37), compression (item 46), database and collection names (item 50), server-side JavaScript (item 51).
 
+## Messaging
+
+### 57. Waiting for answers ends with `terminate()` or an interrupt (#624)
+
+Up to 6.x a caller of `sendAndAwaitFirstAnswer` or `sendAndAwaitAnswers` kept waiting until its timeout when messaging was terminated, and an interrupt was swallowed or ignored.
+
+| Situation | 7.0 |
+|---|---|
+| `terminate()` while waiting, answers have arrived | they are returned, also if fewer than `numberOfAnswers` |
+| `terminate()` while waiting, no answer yet | `SystemShutdownException`, whatever `throwExceptionOnTimeout` says |
+| `sendAndAwaitAnswers` on a terminated or not started instance | `SystemShutdownException` (was: an empty list) |
+| the waiting thread is interrupted | the wait ends, the interrupt flag stays set, returned is what has arrived (empty list or `null`), no `MessageTimeoutException` |
+| `morphium.close()` | started messaging instances end, waiting callers are woken |
+
+No listener or answer callback is started after `terminate()`; one that is running may finish.
+
+**Do:** catch `SystemShutdownException` where you wait for answers during a shutdown, and check `Thread.currentThread().isInterrupted()` where an empty result must be told apart from a timeout.
+
 ## What does not change
 
 - Deprecated in 7.0, without effect as before: the heartbeat frequency of `clusterSettings()` and `connectionSettings()` and `replicaSetMonitoringTimeout` (#594). The heartbeat is set with `driverSettings().setHeartbeatFrequency`.
@@ -1617,6 +1641,10 @@ replicate `admin.system.roles`: create custom roles only after the whole replica
 **PoppyDB operators**
 
 - [ ] (52) PoppyDB with `--auth`: list the users and assign the roles they need; check `replay-buffer-events` and the Netty dependencies of an embedded PoppyDB.
+
+**Messaging**
+
+- [ ] (57) Search for `sendAndAwaitFirstAnswer` and `sendAndAwaitAnswers`: handle `SystemShutdownException` during a shutdown, and interrupts.
 
 ## Appendix: removed `MorphiumConfig` methods
 

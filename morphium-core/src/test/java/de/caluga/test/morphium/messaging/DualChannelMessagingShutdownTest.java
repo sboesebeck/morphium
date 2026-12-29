@@ -48,16 +48,9 @@ public class DualChannelMessagingShutdownTest extends MultiDriverTestBase {
                     requester.start();
                     assertTrue(requester.waitForReady(30, TimeUnit.SECONDS));
 
-                    // sendAndAwaitFirstAnswer's blocking wait (a plain BlockingQueue#poll on the
-                    // CALLING thread) is NOT actively interrupted by terminate() - that mirrors
-                    // SingleCollectionMessaging's own (forked, unmodified) behavior: terminate()
-                    // does not reach into other threads blocked inside an in-flight await. What IS
-                    // guaranteed is the immediate "if (!running) throw SystemShutdownException"
-                    // pre-check. To exercise both realistically within a bounded test time, the
-                    // await uses a short timeout with no responder registered: terminate() races
-                    // against it, so either outcome (immediate shutdown exception if terminate()
-                    // wins the race, or a plain timeout exception if the await had already started
-                    // blocking) is a correct, accepted result - never a hang or a normal return.
+                    // terminate() ends the wait (GH-624). No responder is registered, so the call ends with a
+                    // shutdown exception, or with a timeout exception if terminate() comes late - never with a
+                    // hang or a normal return.
                     final long awaitTimeoutMs = 3000;
                     java.util.concurrent.atomic.AtomicBoolean sawExpectedException = new java.util.concurrent.atomic.AtomicBoolean(false);
                     Thread waiter = Thread.ofPlatform().start(() -> {

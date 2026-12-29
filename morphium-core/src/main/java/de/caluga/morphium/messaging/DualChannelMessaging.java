@@ -108,8 +108,10 @@ public class DualChannelMessaging extends Thread implements ShutdownListener, Mo
     private boolean multithreadded = true;
     private int windowSize = 100;
     private boolean useChangeStream = true;
-    private ChangeStreamMonitor changeStreamMonitor;
-    private ChangeStreamMonitor lockChangeStreamMonitor;
+    private volatile ChangeStreamMonitor changeStreamMonitor;
+    private volatile ChangeStreamMonitor lockChangeStreamMonitor;
+    // test hook: runs after the monitors have been created and before they are started
+    volatile Runnable beforeMonitorStartHook;
     // Watchdog state for the main change stream — used to detect a stalled cursor
     // (events stop arriving while the fallback poll keeps finding unprocessed messages)
     // and trigger a restart without resume token to jump back to the present.
@@ -216,7 +218,9 @@ public class DualChannelMessaging extends Thread implements ShutdownListener, Mo
     // lane (broadcast/topic traffic - main collection, one change stream, windowed poll,
     // idsInProgress/processing backpressure guards - kept bit-identical to SCM).
     // ---------------------------------------------------------------------------------------
-    private ChangeStreamMonitor dmMonitor;
+    private volatile ChangeStreamMonitor dmMonitor;
+    // test hook: runs before the DM dispatcher thread is set up
+    volatile Runnable beforeDmDispatcherStartHook;
     // NOTE: the DM lane has NO stall watchdog. The main lane restarts a silently stalled cursor
     // (see restartMainCsIfStalled); nothing does that here, so a DM cursor that dies without
     // saying so degrades quietly to the fallback poll interval. A dead-event marker used to be
@@ -231,7 +235,7 @@ public class DualChannelMessaging extends Thread implements ShutdownListener, Mo
     private final List<MorphiumId> dmIdsInProgress = new java.util.concurrent.CopyOnWriteArrayList<>();
     // Same InMemoryDriver-duplicate-event guard as the main lane's docIdsFromChangestreamSet.
     private final Set<Object> dmDocIdsFromChangestreamSet = Collections.synchronizedSet(new LinkedHashSet<>());
-    private Thread dmDispatcherThread;
+    private volatile Thread dmDispatcherThread;
     private volatile boolean dmDispatcherRunning = false;
 
 
@@ -477,18 +481,6 @@ public class DualChannelMessaging extends Thread implements ShutdownListener, Mo
                         TimeUnit.MILLISECONDS,
                         new LinkedBlockingQueue<>(),
                         Thread.ofPlatform().name("msg-thr-", 0).factory());
-        threadPool.setRejectedExecutionHandler(new RejectedExecutionHandler() {
-
-            @Override
-            public void rejectedExecution(Runnable r, ThreadPoolExecutor executor) {
-                LockSupport.parkNanos(TimeUnit.MILLISECONDS
-                                      .toNanos((morphium.getConfig().driverSettings().getIdleSleepTime())));
-                //Recursion!!!!
-                log.info("Recursion!");
-                executor.execute(r);
-            }
-
-        });
     }
 
     @Override
@@ -853,7 +845,7 @@ public class DualChannelMessaging extends Thread implements ShutdownListener, Mo
             // same wiring as the original monitor: catch up once the fresh watch is up
             fresh.addWatchEstablishedListener(requestPoll::incrementAndGet);
             changeStreamMonitor = fresh;
-            fresh.start();
+            startMonitor(fresh);
             // Reset markers — give the fresh stream the full threshold before re-evaluating.
             lastCsEventMs = System.currentTimeMillis();
             lastCsRestartMs = lastCsEventMs;
@@ -1037,13 +1029,53 @@ public class DualChannelMessaging extends Thread implements ShutdownListener, Mo
         lastCsRestartMs = lastCsEventMs;
 
         // Start both monitors in parallel to speed up initialization
-        Thread t1 = Thread.ofPlatform().start(() -> changeStreamMonitor.start());
-        Thread t2 = Thread.ofPlatform().start(() -> lockMonitor.start());
+        runHook(beforeMonitorStartHook);
+        ChangeStreamMonitor mainMonitor = changeStreamMonitor;
+        Thread t1 = Thread.ofPlatform().start(() -> startMonitor(mainMonitor));
+        Thread t2 = Thread.ofPlatform().start(() -> startMonitor(lockMonitor));
         try {
             t1.join();
             t2.join();
         } catch (InterruptedException e) {
             Thread.currentThread().interrupt();
+        }
+    }
+
+    /**
+     * Starts a monitor. terminate() may have run between its construction and here, and starting
+     * revives a terminated monitor - so the creating thread checks again and terminates it.
+     */
+    private void startMonitor(ChangeStreamMonitor monitor) {
+        monitor.start();
+
+        if (!running) {
+            monitor.terminate();
+        }
+    }
+
+    private static void runHook(Runnable hook) {
+        if (hook != null) {
+            hook.run();
+        }
+    }
+
+    private void terminateMonitors() {
+        ChangeStreamMonitor main = changeStreamMonitor;
+
+        if (main != null) {
+            main.terminate();
+        }
+
+        ChangeStreamMonitor lock = lockChangeStreamMonitor;
+
+        if (lock != null) {
+            lock.terminate();
+        }
+
+        ChangeStreamMonitor dm = dmMonitor;
+
+        if (dm != null) {
+            dm.terminate();
         }
     }
 
@@ -1076,7 +1108,9 @@ public class DualChannelMessaging extends Thread implements ShutdownListener, Mo
         // messages inserted while the DM stream was down (or before this instance even started)
         // are not stuck until the fallback poll interval.
         dmMonitor.addWatchEstablishedListener(requestDmPoll::incrementAndGet);
-        dmMonitor.start();
+        ChangeStreamMonitor monitor = dmMonitor;
+        runHook(beforeMonitorStartHook);
+        startMonitor(monitor);
     }
 
     /**
@@ -1187,7 +1221,11 @@ public class DualChannelMessaging extends Thread implements ShutdownListener, Mo
                 m.getProcessedBy().add(id);
             }
 
-            queueOrRun(() -> cb.incomingMessage(m));
+            queueOrRun(() -> {
+                if (running) {
+                    cb.incomingMessage(m);
+                }
+            });
             queueOrRun(() -> persistDmProcessedByMark(m));
             checkDeleteAfterProcessingDm(m);
             return;
@@ -1253,6 +1291,21 @@ public class DualChannelMessaging extends Thread implements ShutdownListener, Mo
         }
     }
 
+    private void stopDmDispatcher() {
+        dmDispatcherRunning = false;
+        Thread dispatcher = dmDispatcherThread;
+
+        if (dispatcher != null && dispatcher != Thread.currentThread()) {
+            dispatcher.interrupt();
+
+            try {
+                dispatcher.join(2000);
+            } catch (InterruptedException ie) {
+                Thread.currentThread().interrupt();
+            }
+        }
+    }
+
     private void processDmElement(ProcessingQueueElement prEl) {
         try {
             if (!running || morphium == null || morphium.getDriver() == null) {
@@ -1307,7 +1360,11 @@ public class DualChannelMessaging extends Thread implements ShutdownListener, Mo
                         theMessage.getProcessedBy().add(id);
                     }
 
-                    queueOrRun(() -> cbr.callback.incomingMessage(theMessage));
+                    queueOrRun(() -> {
+                        if (running) {
+                            cbr.callback.incomingMessage(theMessage);
+                        }
+                    });
                     persistDmProcessedByMark(theMessage);
                     checkDeleteAfterProcessingDm(msg);
                     return;
@@ -1370,6 +1427,11 @@ public class DualChannelMessaging extends Thread implements ShutdownListener, Mo
                 if ((l.markAsProcessedBeforeExec() || msg.isExclusive()) && !msg.getProcessedBy().contains(id)) {
                     persistDmProcessedByMark(msg);
                     msg.getProcessedBy().add(id);
+                }
+
+                // no listener is started after terminate()
+                if (!running) {
+                    break;
                 }
 
                 Msg answer = l.onMessage(this, msg);
@@ -1664,6 +1726,8 @@ public class DualChannelMessaging extends Thread implements ShutdownListener, Mo
         // ImplementationCheck.THROW can abort startup with a plain exception to the caller (#280).
         participantAnnouncer = new ParticipantAnnouncer(morphium, this, settings, NAME);
         participantAnnouncer.announceAndCheck();
+        // morphium.close() ends this instance and wakes callers waiting for answers (GH-624)
+        morphium.addShutdownListener(this);
         super.start();
     }
 
@@ -1696,8 +1760,15 @@ public class DualChannelMessaging extends Thread implements ShutdownListener, Mo
                  + "delivery to work - a legacy StandardMessaging node's answers to THIS "
                  + "instance's requests will time out (see class javadoc).", getCollectionName());
 
+        runHook(beforeDmDispatcherStartHook);
         dmDispatcherRunning = true;
         dmDispatcherThread = Thread.ofPlatform().name("msg-dm-" + id).start(this::dmDispatcherLoop);
+
+        // terminate() may have run before the two lines above and not have seen the dispatcher
+        if (!running) {
+            stopDmDispatcher();
+            return;
+        }
 
         if (useChangeStream) {
             log.info("Changestream init");
@@ -1853,7 +1924,9 @@ public class DualChannelMessaging extends Thread implements ShutdownListener, Mo
 
             }, pause, pause, TimeUnit.MILLISECONDS);
         } catch (RejectedExecutionException ex) {
-            log.error("Executor died?!?!");
+            if (running) {
+                log.error("Executor died?!?!");
+            }
         }
 
         // Main processing thread!
@@ -1981,6 +2054,11 @@ public class DualChannelMessaging extends Thread implements ShutdownListener, Mo
                                 traceDecision(msg.getMsgId(), msg.getInAnswerTo(), "processing: answer matched async callback, delivered");
                                 AsyncMessageCallback cb = cbr.callback;
                                 Runnable cbRunnable = () -> {
+                                    if (!running) {
+                                        log.debug("Shutting down - not calling the answer callback");
+                                        return;
+                                    }
+
                                     cb.incomingMessage(theMessage);
                                 };
                                 // Dispatch BEFORE persisting the processed_by mark - same reasoning as
@@ -2522,7 +2600,13 @@ public class DualChannelMessaging extends Thread implements ShutdownListener, Mo
             return;
         }
 
-        if (!running || morphium == null || morphium.getConfig() == null || morphium.getDriver() == null) {
+        if (morphium == null || morphium.getConfig() == null || morphium.getDriver() == null) {
+            return;
+        }
+
+        if (!running) {
+            // terminate() ran after the lock was taken: only give it back
+            unlockForRetry(msg);
             return;
         }
 
@@ -2590,6 +2674,11 @@ public class DualChannelMessaging extends Thread implements ShutdownListener, Mo
 
         for (MessageListener l : lst) {
             try {
+                // no listener is started after terminate()
+                if (!running) {
+                    break;
+                }
+
                 if (pauseMessages.containsKey(msg.getTopic())) {
                     // paused - do not process, release lock for retry later
                     // log.warn("Received paused message?!?!? "+msg1.getMsgId());
@@ -2611,6 +2700,10 @@ public class DualChannelMessaging extends Thread implements ShutdownListener, Mo
                 if ((l.markAsProcessedBeforeExec() || msg.isExclusive()) && !alreadyUpdatedProcessedBy) {
                     boolean updated = updateProcessedBy(msg);
                     if (!updated) {
+                        if (!running) {
+                            break;
+                        }
+
                         // processed_by update failed - don't call listener, allow retry
                         log.error("Failed to update processed_by before exec for message {} - allowing retry", msg.getMsgId());
                         if (locallyMarked) {
@@ -2620,6 +2713,11 @@ public class DualChannelMessaging extends Thread implements ShutdownListener, Mo
                     }
                     alreadyUpdatedProcessedBy = true;
                     markedForExclusiveOnly = !l.markAsProcessedBeforeExec();
+                }
+
+                // terminate() may have run during the write above
+                if (!running) {
+                    break;
                 }
 
                 // Call listener
@@ -2668,6 +2766,20 @@ public class DualChannelMessaging extends Thread implements ShutdownListener, Mo
         }
 
         // }
+
+        if (!running && !wasProcessed && !wasRejected) {
+            // terminated before a listener was started: give the message back
+            if (alreadyUpdatedProcessedBy) {
+                removeProcessedBy(msg);
+            }
+
+            if (locallyMarked) {
+                locallyProcessedMessageIds.remove(msg.getMsgId());
+            }
+
+            unlockForRetry(msg);
+            return;
+        }
 
         if (wasRejected) {
             if (locallyMarked) {
@@ -2878,7 +2990,7 @@ public class DualChannelMessaging extends Thread implements ShutdownListener, Mo
             return;
         }
 
-        if (!running || morphium == null || morphium.getDriver() == null || morphium.getConfig() == null) {
+        if (morphium == null || morphium.getDriver() == null || morphium.getConfig() == null) {
             return;
         }
 
@@ -2912,12 +3024,23 @@ public class DualChannelMessaging extends Thread implements ShutdownListener, Mo
 
     private void queueOrRun(Runnable r) {
         if (multithreadded) {
+            ThreadPoolExecutor pool = threadPool; // null after onShutdown()
+
             try {
-                threadPool.execute(r);
+                if (pool == null) {
+                    throw new RejectedExecutionException("thread pool is shut down");
+                }
+
+                pool.execute(r);
             } catch (Throwable t) {
-                // If thread pool execution fails (e.g., executor shutdown),
-                // run synchronously to ensure cleanup (idsInProgress removal) happens
-                log.warn("Thread pool execution failed, running synchronously: {}", t.getMessage());
+                // If thread pool execution fails (e.g., executor shutdown), run synchronously so that
+                // the cleanup happens - every task checks 'running' before it calls a listener
+                if (running) {
+                    log.warn("Thread pool execution failed, running synchronously: {}", t.getMessage());
+                } else {
+                    log.debug("Shutting down, running task synchronously for its cleanup");
+                }
+
                 try {
                     r.run();
                 } catch (Throwable inner) {
@@ -3080,28 +3203,11 @@ public class DualChannelMessaging extends Thread implements ShutdownListener, Mo
                 log.warn("Exception when shutting down threadpool");
             }
         }
-        if (changeStreamMonitor != null) {
-            changeStreamMonitor.terminate();
-        }
-
         // DualChannelMessaging (#265): stop the DM monitor + dispatcher and drop this instance's
         // own per-recipient DM collection. Other instances' DM collections are left untouched
         // here - that's what the registry-gated orphan sweep is for (see sweepOrphanDmCollections).
-        if (dmMonitor != null) {
-            dmMonitor.terminate();
-        }
-
-        dmDispatcherRunning = false;
-
-        if (dmDispatcherThread != null) {
-            dmDispatcherThread.interrupt();
-
-            try {
-                dmDispatcherThread.join(2000);
-            } catch (InterruptedException ie) {
-                Thread.currentThread().interrupt();
-            }
-        }
+        terminateMonitors();
+        stopDmDispatcher();
 
         dmProcessing.clear();
         dmIdsInProgress.clear();
@@ -3358,7 +3464,7 @@ public class DualChannelMessaging extends Thread implements ShutdownListener, Mo
 
     @Override
     public void onShutdown(Morphium m) {
-        log.warn("Got shutdown event...");
+        log.debug("Got shutdown event...");
 
         try {
             running = false;
@@ -3375,11 +3481,14 @@ public class DualChannelMessaging extends Thread implements ShutdownListener, Mo
                 threadPool = null;
             }
 
-            if (changeStreamMonitor != null) {
-                changeStreamMonitor.terminate();
+            if (decouplePool != null) {
+                decouplePool.shutdownNow();
             }
+
+            terminateMonitors();
+            stopDmDispatcher();
         } catch (Exception e) {
-            // swallow
+            log.debug("Error during shutdown", e);
         }
     }
 
@@ -3510,13 +3619,13 @@ public class DualChannelMessaging extends Thread implements ShutdownListener, Mo
 
         final MorphiumId requestMsgId = theMessage.getMsgId();
         final LinkedBlockingDeque<Msg> blockingQueue = new LinkedBlockingDeque<>();
-        waitingForAnswers.put(requestMsgId, blockingQueue);
 
         try {
+            waitingForAnswers.put(requestMsgId, blockingQueue);
             sendMessage(theMessage);
-            T firstAnswer = (T) blockingQueue.poll(timeoutInMs, TimeUnit.MILLISECONDS);
+            T firstAnswer = (T) awaitAnswer(blockingQueue, timeoutInMs);
 
-            if (null == firstAnswer) {
+            if (null == firstAnswer && !Thread.currentThread().isInterrupted()) {
                 logAnswerTimeoutDiagnostics(theMessage, timeoutInMs);
 
                 if (throwExceptionOnTimeout) {
@@ -3526,14 +3635,49 @@ public class DualChannelMessaging extends Thread implements ShutdownListener, Mo
             }
 
             return firstAnswer;
-        } catch (InterruptedException e) {
-            log.error("Did not receive answer for message " + theMessage.getTopic() + "/" + requestMsgId
-                      + " interrupted.", e);
         } finally {
             waitingForAnswers.remove(requestMsgId);
         }
+    }
 
-        return null;
+    /**
+     * Waits for the first answer in steps of at most 100ms, so that terminate() is noticed.
+     *
+     * @return the answer, or null at the timeout or when interrupted (the interrupt flag stays set)
+     * @throws SystemShutdownException if messaging is terminated and no answer has arrived
+     */
+    private Msg awaitAnswer(LinkedBlockingDeque<Msg> queue, long timeoutInMs) {
+        final long deadline = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(timeoutInMs);
+
+        while (true) {
+            long remaining = deadline - System.nanoTime();
+            Msg answer;
+
+            try {
+                answer = queue.poll(Math.max(0, Math.min(remaining, TimeUnit.MILLISECONDS.toNanos(100))), TimeUnit.NANOSECONDS);
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+                return queue.poll();
+            }
+
+            if (answer != null) {
+                return answer;
+            }
+
+            if (!running) {
+                answer = queue.poll();
+
+                if (answer == null) {
+                    throw new SystemShutdownException("Messaging shutting down - abort waiting!");
+                }
+
+                return answer;
+            }
+
+            if (remaining <= 0) {
+                return null;
+            }
+        }
     }
 
     @Override
@@ -3544,6 +3688,10 @@ public class DualChannelMessaging extends Thread implements ShutdownListener, Mo
     @Override
     public <T extends Msg> List<T> sendAndAwaitAnswers(T theMessage, int numberOfAnswers, long timeout,
             boolean throwExceptionOnTimeout) {
+        if (!running) {
+            throw new SystemShutdownException("Messaging shutting down - abort sending!");
+        }
+
         MorphiumId requestMsgId = theMessage.getMsgId();
 
         if (requestMsgId == null) {
@@ -3551,50 +3699,57 @@ public class DualChannelMessaging extends Thread implements ShutdownListener, Mo
             requestMsgId = theMessage.getMsgId();
         }
 
+        // work on the local queue: terminate() clears the map while callers are waiting
         final Queue<Msg> answerList = new LinkedBlockingDeque<>();
-        waitingForAnswers.put(requestMsgId, answerList);
-        sendMessage(theMessage);
-        long start = System.currentTimeMillis();
-        List<T> returnValue = null;
+        final long parkTime = TimeUnit.MILLISECONDS.toNanos(Math.min(100, morphium.getConfig().driverSettings().getIdleSleepTime()));
 
         try {
-            while (running) {
-                if (answerList.size() > 0) {
-                    if (numberOfAnswers > 0 && answerList.size() >= numberOfAnswers) {
-                        break;
-                    }
+            waitingForAnswers.put(requestMsgId, answerList);
+            sendMessage(theMessage);
+            long start = System.currentTimeMillis();
 
-                    // time up - return all answers that were received
+            while (true) {
+                if (numberOfAnswers > 0 && answerList.size() >= numberOfAnswers) {
+                    break;
                 }
 
-                // Did not receive any message in time
-                if (throwExceptionOnTimeout && System.currentTimeMillis() - start > timeout && (answerList.isEmpty())) {
-                    logAnswerTimeoutDiagnostics(theMessage, timeout);
-                    throw new MessageTimeoutException("Did not receive any answer for message " + theMessage.getTopic()
-                                                      + "/" + requestMsgId + "in time (" + timeout + ")");
-                }
-
-                if (System.currentTimeMillis() - start > timeout) {
+                // interrupted: return what has arrived, the interrupt flag stays set
+                if (Thread.currentThread().isInterrupted()) {
                     break;
                 }
 
                 if (!running) {
-                    throw new SystemShutdownException("Messaging shutting down - abort waiting!");
+                    if (answerList.isEmpty()) {
+                        throw new SystemShutdownException("Messaging shutting down - abort waiting!");
+                    }
+
+                    break;
                 }
 
-                LockSupport.parkNanos(
-                                TimeUnit.MILLISECONDS.toNanos(morphium.getConfig().driverSettings().getIdleSleepTime()));
+                // Did not receive any message in time
+                if (System.currentTimeMillis() - start > timeout) {
+                    if (throwExceptionOnTimeout && answerList.isEmpty()) {
+                        logAnswerTimeoutDiagnostics(theMessage, timeout);
+                        throw new MessageTimeoutException("Did not receive any answer for message " + theMessage.getTopic()
+                                                          + "/" + requestMsgId + "in time (" + timeout + ")");
+                    }
+
+                    break;
+                }
+
+                LockSupport.parkNanos(parkTime);
             }
         } finally {
-            List<T> answers = new ArrayList(waitingForAnswers.remove(requestMsgId));
-            if (numberOfAnswers > 0 && answers.size() > numberOfAnswers) {
-                returnValue = new ArrayList<>(answers.subList(0, numberOfAnswers));
-            } else {
-                returnValue = answers;
-            }
+            waitingForAnswers.remove(requestMsgId);
         }
 
-        return returnValue;
+        List<T> answers = new ArrayList(answerList);
+
+        if (numberOfAnswers > 0 && answers.size() > numberOfAnswers) {
+            return new ArrayList<>(answers.subList(0, numberOfAnswers));
+        }
+
+        return answers;
     }
 
     @Override

@@ -19,7 +19,7 @@ import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.LinkedBlockingDeque;
 import java.util.concurrent.LinkedBlockingQueue;
-import java.util.concurrent.RejectedExecutionHandler;
+import java.util.concurrent.RejectedExecutionException;
 import java.util.concurrent.ScheduledThreadPoolExecutor;
 import java.util.concurrent.ThreadPoolExecutor;
 import java.util.concurrent.TimeUnit;
@@ -33,6 +33,7 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
 import de.caluga.morphium.Morphium;
+import de.caluga.morphium.ShutdownListener;
 import de.caluga.morphium.Utils;
 import de.caluga.morphium.UtilsMap;
 import de.caluga.morphium.annotations.Messaging;
@@ -100,6 +101,10 @@ public class MultiCollectionMessaging implements MorphiumMessaging {
     private String senderId;
 
     private Map<String, AtomicInteger> pollTrigger = new ConcurrentHashMap<>();
+    // polls that failed and have not worked since: only the first failure is logged as WARN
+    private final Set<String> failingPolls = ConcurrentHashMap.newKeySet();
+    // morphium.close() terminates this instance, so that nobody keeps waiting for answers
+    private final ShutdownListener shutdownListener = m -> terminate();
     // track when a topic was paused, to report elapsed pause time on unpause
     private final Map<String, Long> pausedAt = new ConcurrentHashMap<>();
     // Liveness-gated safety net: per-topic timestamp of the last fallback poll, and whether
@@ -188,72 +193,13 @@ public class MultiCollectionMessaging implements MorphiumMessaging {
         participantAnnouncer.announceAndCheck();
         running.set(true);
         decouplePool.scheduleWithFixedDelay(() -> {
-            // Process poll triggers - handle DMs and regular topics.
-            // Regular topics are triggered by the shared lock monitor (lock deleted → re-poll for exclusive msgs)
-            // or by pollAndProcess itself when more messages are available.
-            for (var name : pollTrigger.keySet()) {
-                if (pollTrigger.get(name).get() != 0) {
-                    if (name.equals("dm_all")) {
-                        pollAndProcessAllDms();
-                    } else if (name.startsWith("dm_")) {
-                        pollAndProcessDms(name.substring(3));
-                    } else {
-                        pollAndProcess(name);
-                    }
-                    pollTrigger.get(name).set(0);
-                }
+            // an escaping throwable would cancel this periodic task for good
+            try {
+                pollTick();
+                failingPolls.remove(POLL_TASK);
+            } catch (Throwable t) {
+                pollFailed(POLL_TASK, t);
             }
-            // Safety-net fallback polling when change streams are enabled.
-            // The regular interval poll must ALWAYS run, even while streams are provably live:
-            // messages can (re-)appear without any matching stream event - e.g. requeueing by
-            // clearing processedBy via a plain DB update (the pipelines match insert /
-            // lock_released only) - and must be found within the poll interval, before their
-            // TTL expires. Stream liveness (heartbeat stamped on every watch reply) only ADDS
-            // urgency: a stream falling silent is polled IMMEDIATELY instead of on the timer.
-            if (isUseChangeStream() && running.get()) {
-                long fallbackNow = System.currentTimeMillis();
-
-                for (var topicName : monitorsByTopic.keySet()) {
-                    try {
-                        boolean live = topicStreamsLive(topicName);
-                        boolean wasLive = Boolean.TRUE.equals(fallbackStreamWasLive.put(topicName, live));
-                        boolean justTurnedSuspect = wasLive && !live;
-                        Long lastPoll = fallbackLastPoll.get(topicName);
-
-                        if (justTurnedSuspect || lastPoll == null
-                                || fallbackNow - lastPoll >= effectiveSettings.getMessagingFallbackPollInterval()) {
-                            fallbackLastPoll.put(topicName, fallbackNow);
-                            int rescued = pollAndProcess(topicName);
-
-                            if (rescued > 0 && !live) {
-                                log.info("Fallback poll picked up {} message(s) for topic '{}' while its change stream was silent", rescued, topicName);
-                            }
-                        }
-                    } catch (Exception e) {
-                        log.debug("Error in fallback poll for topic {}", topicName, e);
-                    }
-                }
-            }
-            Map<MorphiumId, CallbackRequest> cp = new HashMap<>(waitingForCallbacks); // copy to avoid concurrent
-            // Modification in loop
-            for (var entry : cp.entrySet()) {
-                if (System.currentTimeMillis() - entry.getValue().timestamp > entry.getValue().ttl) {
-                    // callback timed out
-                    decouplePool.schedule(() -> {
-                        waitingForCallbacks.remove(entry.getKey());
-                    }, 1000, TimeUnit.MILLISECONDS);
-                }
-            }
-
-            // Cleanup recently completed messages that have expired
-            long cleanupTime = System.currentTimeMillis();
-            recentlyCompletedMessages.entrySet().removeIf(entry ->
-                                     cleanupTime - entry.getValue() > RECENTLY_COMPLETED_RETENTION_MS);
-
-            // Cleanup old broadcast tracking entries to prevent unbounded memory growth
-            locallyProcessedBroadcastIds.entrySet().removeIf(entry ->
-                                        cleanupTime - entry.getValue() > BROADCAST_TRACKING_RETENTION_MS);
-
         }, 1000, effectiveSettings.getMessagingPollPause(), TimeUnit.MILLISECONDS);
 
         String dmCollectionName = getDMCollectionName();
@@ -289,7 +235,9 @@ public class MultiCollectionMessaging implements MorphiumMessaging {
                         return true;
 
                     }
-                    if (monitorsByTopic.containsKey(msg.getTopic())) {
+                    var listeners = listenersOf(msg.getTopic());
+
+                    if (!listeners.isEmpty()) {
                         // Claim first: only the claim holder may set the permanent broadcast marker.
                         if (!processingMessages.add(msg.getMsgId())) {
                             return true;  // Already processing (claim held elsewhere)
@@ -307,23 +255,27 @@ public class MultiCollectionMessaging implements MorphiumMessaging {
                             }
                         }
 
-                        // Count how many listeners we're queueing for this message
-                        var listeners = monitorsByTopic.get(msg.getTopic());
-                        int listenerCount = (int) listeners.stream().filter(map -> map.get(MType.listener) != null).count();
-
                         // Use atomic counter to track when all listeners have finished
-                        var remainingListeners = new java.util.concurrent.atomic.AtomicInteger(listenerCount);
+                        var remainingListeners = new java.util.concurrent.atomic.AtomicInteger(listeners.size());
+                        var listenerStarted = new AtomicBoolean();
 
-                        for (var map : listeners) {
-                            MessageListener l = (MessageListener) map.get(MType.listener);
-                            if (l == null)
-                                continue;
-
+                        for (MessageListener l : listeners) {
                             queueOrRun(() -> {
                                 try {
+                                    if (!running.get()) {
+                                        return;
+                                    }
                                     if (l.markAsProcessedBeforeExec()) {
                                         updateProcessedBy(msg);
                                     }
+                                    // terminate() may have run during the write above
+                                    if (!running.get()) {
+                                        if (l.markAsProcessedBeforeExec()) {
+                                            revertProcessedByMark(msg);
+                                        }
+                                        return;
+                                    }
+                                    listenerStarted.set(true);
                                     try {
                                         var ret = l.onMessage(MultiCollectionMessaging.this, msg);
                                         if (!running.get())
@@ -360,14 +312,18 @@ public class MultiCollectionMessaging implements MorphiumMessaging {
                                     // CRITICAL: Only remove from processingMessages when ALL listeners have finished
                                     // This prevents race condition where message is re-processed while listeners are still running
                                     if (remainingListeners.decrementAndGet() == 0) {
-                                        // Move to recentlyCompletedMessages before removing from processingMessages
-                                        recentlyCompletedMessages.put(msg.getMsgId(), System.currentTimeMillis());
-                                        processingMessages.remove(msg.getMsgId());
+                                        if (!running.get() && !listenerStarted.get()) {
+                                            releaseUnhandled(msg);
+                                        } else {
+                                            // Move to recentlyCompletedMessages before removing from processingMessages
+                                            recentlyCompletedMessages.put(msg.getMsgId(), System.currentTimeMillis());
+                                            processingMessages.remove(msg.getMsgId());
+                                        }
                                     }
                                 }
                             });
                         }
-                    } else {
+                    } else if (running.get()) {
                         log.warn("incoming direct message for topic {} - no listener registered", msg.getTopic());
                         morphium.remove(msg, dmCollectionName);
                     }
@@ -383,8 +339,9 @@ public class MultiCollectionMessaging implements MorphiumMessaging {
                 try {
                     pollAndProcess();
                     pollAndProcessAllDms();
+                    failingPolls.remove("dm_all");
                 } catch (Throwable e) {
-                    log.info("Error in polling thread", e);
+                    pollFailed("dm_all", e);
                 }
             }, 1000, getPause(), TimeUnit.MILLISECONDS);
         }
@@ -392,6 +349,100 @@ public class MultiCollectionMessaging implements MorphiumMessaging {
         ready = true;
         readyLatch.countDown();
         log.info("MultiCollectionMessaging {} is now ready", senderId);
+    }
+
+    private static final String POLL_TASK = "messaging poll task";
+
+    private void pollTick() {
+        // Process poll triggers - handle DMs and regular topics.
+        // Regular topics are triggered by the shared lock monitor (lock deleted -> re-poll for exclusive msgs)
+        // or by pollAndProcess itself when more messages are available.
+        for (var entry : pollTrigger.entrySet()) {
+            String name = entry.getKey();
+
+            // taken before the poll: a trigger arriving during the poll is not lost
+            if (entry.getValue().getAndSet(0) == 0) {
+                continue;
+            }
+
+            try {
+                if (name.equals("dm_all")) {
+                    pollAndProcessAllDms();
+                } else if (name.startsWith("dm_")) {
+                    pollAndProcessDms(name.substring(3));
+                } else {
+                    pollAndProcess(name);
+                }
+
+                failingPolls.remove(name);
+            } catch (Throwable t) {
+                // repeated by the next run, after messagingPollPause
+                entry.getValue().incrementAndGet();
+                pollFailed(name, t);
+            }
+        }
+
+        // Safety-net fallback polling when change streams are enabled.
+        // The regular interval poll must ALWAYS run, even while streams are provably live:
+        // messages can (re-)appear without any matching stream event - e.g. requeueing by
+        // clearing processedBy via a plain DB update (the pipelines match insert /
+        // lock_released only) - and must be found within the poll interval, before their
+        // TTL expires. Stream liveness (heartbeat stamped on every watch reply) only ADDS
+        // urgency: a stream falling silent is polled IMMEDIATELY instead of on the timer.
+        if (isUseChangeStream() && running.get()) {
+            long fallbackNow = System.currentTimeMillis();
+
+            for (var topicName : monitorsByTopic.keySet()) {
+                try {
+                    boolean live = topicStreamsLive(topicName);
+                    boolean wasLive = Boolean.TRUE.equals(fallbackStreamWasLive.put(topicName, live));
+                    boolean justTurnedSuspect = wasLive && !live;
+                    Long lastPoll = fallbackLastPoll.get(topicName);
+
+                    if (justTurnedSuspect || lastPoll == null
+                            || fallbackNow - lastPoll >= effectiveSettings.getMessagingFallbackPollInterval()) {
+                        fallbackLastPoll.put(topicName, fallbackNow);
+                        int rescued = pollAndProcess(topicName);
+
+                        if (rescued > 0 && !live) {
+                            log.info("Fallback poll picked up {} message(s) for topic '{}' while its change stream was silent", rescued, topicName);
+                        }
+                    }
+                    failingPolls.remove(topicName);
+                } catch (Throwable e) {
+                    pollFailed(topicName, e);
+                }
+            }
+        }
+        Map<MorphiumId, CallbackRequest> cp = new HashMap<>(waitingForCallbacks); // copy to avoid concurrent
+        // Modification in loop
+        for (var entry : cp.entrySet()) {
+            if (System.currentTimeMillis() - entry.getValue().timestamp > entry.getValue().ttl) {
+                // callback timed out
+                decouplePool.schedule(() -> {
+                    waitingForCallbacks.remove(entry.getKey());
+                }, 1000, TimeUnit.MILLISECONDS);
+            }
+        }
+
+        // Cleanup recently completed messages that have expired
+        long cleanupTime = System.currentTimeMillis();
+        recentlyCompletedMessages.entrySet().removeIf(entry ->
+                                 cleanupTime - entry.getValue() > RECENTLY_COMPLETED_RETENTION_MS);
+
+        // Cleanup old broadcast tracking entries to prevent unbounded memory growth
+        locallyProcessedBroadcastIds.entrySet().removeIf(entry ->
+                                    cleanupTime - entry.getValue() > BROADCAST_TRACKING_RETENTION_MS);
+    }
+
+    private void pollFailed(String name, Throwable t) {
+        // exception messages can quote document contents: only the class above DEBUG
+        if (running.get() && failingPolls.add(name)) {
+            log.warn("Poll '{}' failed with {} - retrying, further failures are logged at DEBUG until it works again",
+                     name, t.getClass().getName());
+        }
+
+        log.debug("Poll '{}' failed", name, t);
     }
 
     @Override
@@ -451,9 +502,7 @@ public class MultiCollectionMessaging implements MorphiumMessaging {
     public void setStatusInfoListenerEnabled(boolean statusInfoListenerEnabled) {
         if (statusInfoListenerEnabled) {
             // avoid duplication
-            if (!monitorsByTopic.containsKey(effectiveSettings.getMessagingStatusInfoListenerName())
-                    || !monitorsByTopic.get(effectiveSettings.getMessagingStatusInfoListenerName())
-                    .contains(statusInfoListener)) {
+            if (!listenersOf(effectiveSettings.getMessagingStatusInfoListenerName()).contains(statusInfoListener)) {
                 addListenerForTopic(effectiveSettings.getMessagingStatusInfoListenerName(), statusInfoListener);
             }
         } else {
@@ -679,6 +728,11 @@ public class MultiCollectionMessaging implements MorphiumMessaging {
         if (cbr != null) {
             AsyncMessageCallback cb = cbr.callback;
             Runnable cbRunnable = () -> {
+                if (!running.get()) {
+                    log.debug("Shutting down - not calling the answer callback");
+                    return;
+                }
+
                 cb.incomingMessage(theMessage);
             };
             queueOrRun(cbRunnable);
@@ -707,10 +761,14 @@ public class MultiCollectionMessaging implements MorphiumMessaging {
      */
     @SuppressWarnings("unchecked")
     private void processMessage(Msg m, boolean alreadyTracked) {
-        if (!monitorsByTopic.containsKey(m.getTopic())) {
+        // one snapshot per message: listeners can be removed concurrently
+        var listeners = listenersOf(m.getTopic());
+
+        if (listeners.isEmpty()) {
             // log.error("I {} Got a message I do not have a listener configured for: {}!",
             // getSenderId(), m.getName());
             if (alreadyTracked) {
+                releaseOwnLock(m);
                 processingMessages.remove(m.getMsgId());
             }
             return; // cannot process message, as there is no listener? HOW?
@@ -744,27 +802,25 @@ public class MultiCollectionMessaging implements MorphiumMessaging {
             }
         }
 
-        // Count how many listeners we're queueing for this message
-        var listeners = (List<Map<MType, Object>>) monitorsByTopic.get(m.getTopic());
-        int listenerCount = (int) listeners.stream().filter(e -> e.get(MType.listener) != null).count();
-
         if (m.getTopic() != null && m.getTopic().equals(getStatusInfoListenerName())) {
-            log.info("Status topic message {} (answer={}) seen by {} listeners on {}", m.getMsgId(), m.isAnswer(), listenerCount, getSenderId());
+            log.info("Status topic message {} (answer={}) seen by {} listeners on {}", m.getMsgId(), m.isAnswer(), listeners.size(), getSenderId());
         }
 
         // Use atomic counter to track when all listeners have finished
-        var remainingListeners = new java.util.concurrent.atomic.AtomicInteger(listenerCount);
+        var remainingListeners = new java.util.concurrent.atomic.AtomicInteger(listeners.size());
+        var listenerStarted = new AtomicBoolean();
 
-        for (var e : listeners) {
-            var l = (MessageListener) e.get(MType.listener);
-            if (l == null)
-                continue;
-
+        for (MessageListener l : listeners) {
             Runnable r = () -> {
                 Msg current = m; // morphium.reread(m, getCollectionName(m));
                 try {
                     if (current == null) {
                         log.info("Reread failed");
+                        return;
+                    }
+
+                    if (!running.get()) {
+                        log.debug("Shutting down - not calling the listener");
                         return;
                     }
 
@@ -779,6 +835,14 @@ public class MultiCollectionMessaging implements MorphiumMessaging {
                     if (l.markAsProcessedBeforeExec()) {
                         updateProcessedBy(current);
                     }
+                    // terminate() may have run during the write above
+                    if (!running.get()) {
+                        if (l.markAsProcessedBeforeExec()) {
+                            revertProcessedByMark(current);
+                        }
+                        return;
+                    }
+                    listenerStarted.set(true);
                     var ret = l.onMessage(this, current);
                     if (!running.get())
                         return;
@@ -817,11 +881,15 @@ public class MultiCollectionMessaging implements MorphiumMessaging {
                     // CRITICAL: Only remove from processingMessages when ALL listeners have finished
                     // This prevents race condition where message is re-processed while listeners are still running
                     if (remainingListeners.decrementAndGet() == 0) {
-                        // Move to recentlyCompletedMessages before removing from processingMessages
-                        // This prevents race condition where a poll query built before processedBy update
-                        // returns this message after we remove it from processingMessages
-                        recentlyCompletedMessages.put(m.getMsgId(), System.currentTimeMillis());
-                        processingMessages.remove(m.getMsgId());
+                        if (!running.get() && !listenerStarted.get()) {
+                            releaseUnhandled(m);
+                        } else {
+                            // Move to recentlyCompletedMessages before removing from processingMessages
+                            // This prevents race condition where a poll query built before processedBy update
+                            // returns this message after we remove it from processingMessages
+                            recentlyCompletedMessages.put(m.getMsgId(), System.currentTimeMillis());
+                            processingMessages.remove(m.getMsgId());
+                        }
                     }
                 }
             };
@@ -847,9 +915,19 @@ public class MultiCollectionMessaging implements MorphiumMessaging {
                 more = true;
                 break;
             }
-            for (var e : (List<Map<MType, Object>>) monitorsByTopic.get(m.getTopic())) {
-                // var l = (MessageListener) e.get(MType.listener);
+            var listeners = listenersOf(m.getTopic());
+
+            // listener removed meanwhile: leave the message, do not count it (no re-trigger)
+            if (listeners.isEmpty() && !m.isAnswer()) {
+                continue;
+            }
+
+            for (int i = 0; i < Math.max(1, listeners.size()); i++) {
                 queueOrRun(() -> {
+                    if (!running.get()) {
+                        return;
+                    }
+
                     if (m.isAnswer()) {
                         handleAnswer(m);
                     } else {
@@ -912,6 +990,10 @@ public class MultiCollectionMessaging implements MorphiumMessaging {
 
             // Let handleAnswer/processMessage manage their own processingMessages tracking
             queueOrRun(() -> {
+                if (!running.get()) {
+                    return;
+                }
+
                 if (m.isAnswer()) {
                     handleAnswer(m);
                 } else if (monitorsByTopic.containsKey(m.getTopic())) {
@@ -1041,40 +1123,52 @@ public class MultiCollectionMessaging implements MorphiumMessaging {
                     continue;  // Skip - already being processed by CSM or another poll
                 }
 
-                if (m.isExclusive()) {
-                    if (!lockMessage(m, getSenderId())) {
-                        processingMessages.remove(m.getMsgId());  // Release claim if lock fails
-                        continue;
-                    }
-                    // Messages can be queued/seen before the exclusive lock exists. If another instance already
-                    // processed and unlocked, a stale queued message could otherwise be processed again.
-                    // Re-fetch to ensure processed_by state is current.
-                    // CRITICAL: Use PRIMARY read preference to avoid stale reads from replicas
-                    Msg fresh = null;
-                    try {
-                        var freshQuery = morphium.createQueryFor(Msg.class)
-                                         .setReadPreferenceLevel(ReadPreferenceLevel.PRIMARY)
-                                         .f("_id").eq(m.getMsgId());
-                        freshQuery.setCollectionName(getStorageCollectionNameForMessage(m));
-                        fresh = unreadable.readOne(morphium, freshQuery.getCollectionName(), freshQuery);
-                    } catch (Exception ignored) {
-                    }
+                Msg claimed = m;
+                boolean locked = false;
+                boolean handedOver = false;
 
-                    if (fresh == null) {
-                        unlock(m);
-                        processingMessages.remove(m.getMsgId());
-                        continue;
-                    }
+                try {
+                    if (m.isExclusive()) {
+                        // set before the call: a throw can come after the lock was written
+                        // (releaseOwnLock only removes a lock of this instance)
+                        locked = true;
+                        if (!lockMessage(m, getSenderId())) {
+                            locked = false;
+                            continue;
+                        }
+                        // Messages can be queued/seen before the exclusive lock exists. If another instance already
+                        // processed and unlocked, a stale queued message could otherwise be processed again.
+                        // Re-fetch to ensure processed_by state is current.
+                        // CRITICAL: Use PRIMARY read preference to avoid stale reads from replicas
+                        Msg fresh = null;
+                        try {
+                            var freshQuery = morphium.createQueryFor(Msg.class)
+                                             .setReadPreferenceLevel(ReadPreferenceLevel.PRIMARY)
+                                             .f("_id").eq(m.getMsgId());
+                            freshQuery.setCollectionName(getStorageCollectionNameForMessage(m));
+                            fresh = unreadable.readOne(morphium, freshQuery.getCollectionName(), freshQuery);
+                        } catch (Exception ignored) {
+                        }
 
-                    if (fresh.getProcessedBy() != null && !fresh.getProcessedBy().isEmpty()) {
-                        unlock(fresh);
-                        processingMessages.remove(m.getMsgId());
-                        continue;
-                    }
+                        if (fresh == null || (fresh.getProcessedBy() != null && !fresh.getProcessedBy().isEmpty())) {
+                            continue;
+                        }
 
-                    m = fresh;
+                        m = fresh;
+                    }
+                    processMessage(m, true);  // true = already tracked in processingMessages
+                    handedOver = true;
+                } finally {
+                    if (!handedOver) {
+                        if (locked) {
+                            releaseOwnLock(claimed);
+                        }
+
+                        // without this the next poll would exclude the message
+                        locallyProcessedBroadcastIds.remove(claimed.getMsgId());
+                        processingMessages.remove(claimed.getMsgId());
+                    }
                 }
-                processMessage(m, true);  // true = already tracked in processingMessages
             }
             seen++;
         }
@@ -1153,11 +1247,20 @@ public class MultiCollectionMessaging implements MorphiumMessaging {
     private void queueOrRun(Runnable r) {
         if (effectiveSettings.isMessagingMultithreadded()) {
             try {
+                if (threadPool == null) {
+                    throw new RejectedExecutionException("thread pool is shut down");
+                }
+
                 threadPool.execute(r);
             } catch (Throwable t) {
-                // If thread pool execution fails (e.g., executor shutdown),
-                // run synchronously to ensure cleanup (processingMessages removal) happens
-                log.warn("Thread pool execution failed, running synchronously: {}", t.getMessage());
+                // If thread pool execution fails (e.g., executor shutdown), run synchronously so that
+                // the cleanup happens - every task checks 'running' before it calls a listener
+                if (running.get()) {
+                    log.warn("Thread pool execution failed, running synchronously: {}", t.getMessage());
+                } else {
+                    log.debug("Shutting down, running task synchronously for its cleanup");
+                }
+
                 try {
                     synchronized (this) {
                         r.run();
@@ -1180,7 +1283,13 @@ public class MultiCollectionMessaging implements MorphiumMessaging {
 
     private void pollAndProcess() {
         for (String name : monitorsByTopic.keySet()) {
-            pollAndProcess(name);
+            // one failing topic must not keep the others from being polled
+            try {
+                pollAndProcess(name);
+                failingPolls.remove(name);
+            } catch (Throwable t) {
+                pollFailed(name, t);
+            }
         }
     }
 
@@ -1522,6 +1631,11 @@ public class MultiCollectionMessaging implements MorphiumMessaging {
                 // externally while the skip-marker is still active).
                 boolean handledHere = false;
                 try {
+                    if (!running.get()) {
+                        log.debug("Shutting down - not processing message {}", doc.getMsgId());
+                        return;
+                    }
+
                     log.info("CSM-PROC: Starting processing of message {}", doc.getMsgId());
                     // Message already added to processingMessages above
                     // Ensure removal happens in ALL code paths via outer finally block
@@ -1569,6 +1683,14 @@ public class MultiCollectionMessaging implements MorphiumMessaging {
                         if (l.markAsProcessedBeforeExec()) {
                             updateProcessedBy(current);
                         }
+                        // terminate() may have run while locking or writing
+                        if (!running.get()) {
+                            if (l.markAsProcessedBeforeExec()) {
+                                revertProcessedByMark(current);
+                            }
+                            releaseOwnLock(current);
+                            return;
+                        }
                         var ret = l.onMessage(this, current);
                         handledHere = true;
                         if (!running.get())
@@ -1615,6 +1737,8 @@ public class MultiCollectionMessaging implements MorphiumMessaging {
                     // completed" - skipped ones must stay findable for polls (requeue!).
                     if (handledHere) {
                         recentlyCompletedMessages.put(doc.getMsgId(), System.currentTimeMillis());
+                    } else if (!running.get()) {
+                        locallyProcessedBroadcastIds.remove(doc.getMsgId());
                     }
                     processingMessages.remove(doc.getMsgId());
                 }
@@ -1689,6 +1813,60 @@ public class MultiCollectionMessaging implements MorphiumMessaging {
             morphium.createQueryFor(MsgLock.class).setCollectionName(getLockCollectionName(msg)).f("_id")
                     .eq(msg.getMsgId()).delete();
         } // no need to release lock, if message was not locked
+    }
+
+    /** Releases the exclusive lock of a message, only if this instance holds it. */
+    private void releaseOwnLock(Msg msg) {
+        if (!msg.isExclusive()) {
+            return;
+        }
+
+        try {
+            morphium.createQueryFor(MsgLock.class).setCollectionName(getLockCollectionName(msg)).f("_id")
+                    .eq(msg.getMsgId()).f("lock_id").eq(getSenderId()).delete();
+        } catch (Exception e) {
+            log.warn("Could not release the lock of a message of topic '{}' ({})", msg.getTopic(), e.getClass().getName());
+            log.debug("Could not release the lock of message {}", msg.getMsgId(), e);
+        }
+    }
+
+    /** No listener was started for a claimed message: give up claim, broadcast marker and lock. */
+    private void releaseUnhandled(Msg msg) {
+        releaseOwnLock(msg);
+        locallyProcessedBroadcastIds.remove(msg.getMsgId());
+        processingMessages.remove(msg.getMsgId());
+    }
+
+    /** Takes back the processed_by mark of a listener that was not started because of terminate(). */
+    private void revertProcessedByMark(Msg msg) {
+        try {
+            var q = morphium.createQueryFor(Msg.class, getStorageCollectionNameForMessage(msg)).f("_id").eq(msg.getMsgId());
+            q.pull(Msg.Fields.processedBy, getSenderId());
+            msg.getProcessedBy().remove(getSenderId());
+        } catch (Exception e) {
+            log.warn("Could not revert processed_by of a message of topic '{}' ({})", msg.getTopic(), e.getClass().getName());
+            log.debug("Could not revert processed_by of message {}", msg.getMsgId(), e);
+        }
+    }
+
+    private List<MessageListener> listenersOf(String topic) {
+        var entries = topic == null ? null : monitorsByTopic.get(topic);
+
+        if (entries == null) {
+            return List.of();
+        }
+
+        List<MessageListener> ret = new ArrayList<>();
+
+        for (var entry : List.copyOf(entries)) {
+            var listener = (MessageListener) entry.get(MType.listener);
+
+            if (listener != null) {
+                ret.add(listener);
+            }
+        }
+
+        return ret;
     }
 
     @Override
@@ -1817,6 +1995,9 @@ public class MultiCollectionMessaging implements MorphiumMessaging {
     @Override
     public void terminate() {
         running.set(false);
+        if (morphium != null) {
+            morphium.removeShutdownListener(shutdownListener);
+        }
         if (participantAnnouncer != null) {
             participantAnnouncer.shutdown();
         }
@@ -1836,8 +2017,16 @@ public class MultiCollectionMessaging implements MorphiumMessaging {
         }
         if (directMessagesMonitor != null)
             directMessagesMonitor.terminate();
-        if (threadPool != null)
-            threadPool.shutdownNow();
+        if (threadPool != null) {
+            // queued tasks can hold a claim or an exclusive lock: with running == false they only clean up
+            for (Runnable pending : threadPool.shutdownNow()) {
+                try {
+                    pending.run();
+                } catch (Throwable t) {
+                    log.debug("Cleanup of a pending task failed", t);
+                }
+            }
+        }
         if (decouplePool != null)
             decouplePool.shutdownNow();
         if (monitorsByTopic != null)
@@ -2144,13 +2333,13 @@ public class MultiCollectionMessaging implements MorphiumMessaging {
 
         final MorphiumId requestMsgId = theMessage.getMsgId();
         final LinkedBlockingDeque<Msg> blockingQueue = new LinkedBlockingDeque<>();
-        waitingForAnswers.put(requestMsgId, blockingQueue);
 
         try {
+            waitingForAnswers.put(requestMsgId, blockingQueue);
             sendMessage(theMessage);
-            T firstAnswer = (T) blockingQueue.poll(timeoutInMs, TimeUnit.MILLISECONDS);
+            T firstAnswer = (T) awaitAnswer(blockingQueue, timeoutInMs);
 
-            if (null == firstAnswer) {
+            if (null == firstAnswer && !Thread.currentThread().isInterrupted()) {
                 logAnswerTimeoutDiagnostics(theMessage, timeoutInMs);
 
                 if (throwExceptionOnTimeout) {
@@ -2160,14 +2349,49 @@ public class MultiCollectionMessaging implements MorphiumMessaging {
             }
 
             return firstAnswer;
-        } catch (InterruptedException e) {
-            log.error("Did not receive answer for message " + theMessage.getTopic() + "/" + requestMsgId
-                      + " interrupted.", e);
         } finally {
             waitingForAnswers.remove(requestMsgId);
         }
+    }
 
-        return null;
+    /**
+     * Waits for the first answer in steps of at most 100ms, so that terminate() is noticed.
+     *
+     * @return the answer, or null at the timeout or when interrupted (the interrupt flag stays set)
+     * @throws SystemShutdownException if messaging is terminated and no answer has arrived
+     */
+    private Msg awaitAnswer(LinkedBlockingDeque<Msg> queue, long timeoutInMs) {
+        final long deadline = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(timeoutInMs);
+
+        while (true) {
+            long remaining = deadline - System.nanoTime();
+            Msg answer;
+
+            try {
+                answer = queue.poll(Math.max(0, Math.min(remaining, TimeUnit.MILLISECONDS.toNanos(100))), TimeUnit.NANOSECONDS);
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+                return queue.poll();
+            }
+
+            if (answer != null) {
+                return answer;
+            }
+
+            if (!running.get()) {
+                answer = queue.poll();
+
+                if (answer == null) {
+                    throw new SystemShutdownException("Messaging shutting down - abort waiting!");
+                }
+
+                return answer;
+            }
+
+            if (remaining <= 0) {
+                return null;
+            }
+        }
     }
 
     @Override
@@ -2178,6 +2402,10 @@ public class MultiCollectionMessaging implements MorphiumMessaging {
     @Override
     public <T extends Msg> List<T> sendAndAwaitAnswers(T theMessage, int numberOfAnswers, long timeout,
             boolean throwExceptionOnTimeout) {
+        if (!running.get()) {
+            throw new SystemShutdownException("Messaging shutting down - abort sending!");
+        }
+
         MorphiumId requestMsgId = theMessage.getMsgId();
 
         if (requestMsgId == null) {
@@ -2185,52 +2413,57 @@ public class MultiCollectionMessaging implements MorphiumMessaging {
             requestMsgId = theMessage.getMsgId();
         }
 
+        // work on the local queue: terminate() clears the map while callers are waiting
         final Queue<Msg> answerList = new LinkedBlockingDeque<>();
-        waitingForAnswers.put(requestMsgId, answerList);
-        sendMessage(theMessage);
-        long start = System.currentTimeMillis();
-        List<T> returnValue = null;
+        final long parkTime = TimeUnit.MILLISECONDS.toNanos(Math.min(100, morphium.getConfig().driverSettings().getIdleSleepTime()));
 
         try {
-            while (running.get()) {
-                if (answerList.size() > 0) {
-                    if (numberOfAnswers > 0 && answerList.size() >= numberOfAnswers) {
-                        break;
-                    }
+            waitingForAnswers.put(requestMsgId, answerList);
+            sendMessage(theMessage);
+            long start = System.currentTimeMillis();
 
-                    // time up - return all answers that were received
+            while (true) {
+                if (numberOfAnswers > 0 && answerList.size() >= numberOfAnswers) {
+                    break;
                 }
 
-                // Did not receive any message in time
-                if (throwExceptionOnTimeout && System.currentTimeMillis() - start > timeout && (answerList.isEmpty())) {
-                    logAnswerTimeoutDiagnostics(theMessage, timeout);
-                    throw new MessageTimeoutException("Did not receive any answer for message " + theMessage.getTopic()
-                                                      + "/" + requestMsgId + "in time (" + timeout + ")");
-                }
-
-                if (System.currentTimeMillis() - start > timeout) {
+                // interrupted: return what has arrived, the interrupt flag stays set
+                if (Thread.currentThread().isInterrupted()) {
                     break;
                 }
 
                 if (!running.get()) {
-                    throw new SystemShutdownException("Messaging shutting down - abort waiting!");
+                    if (answerList.isEmpty()) {
+                        throw new SystemShutdownException("Messaging shutting down - abort waiting!");
+                    }
+
+                    break;
                 }
 
-                LockSupport.parkNanos(
-                                TimeUnit.MILLISECONDS.toNanos(morphium.getConfig().driverSettings().getIdleSleepTime()));
-                // Thread.sleep(morphium.getConfig().driverSettings().getIdleSleepTime());
+                // Did not receive any message in time
+                if (System.currentTimeMillis() - start > timeout) {
+                    if (throwExceptionOnTimeout && answerList.isEmpty()) {
+                        logAnswerTimeoutDiagnostics(theMessage, timeout);
+                        throw new MessageTimeoutException("Did not receive any answer for message " + theMessage.getTopic()
+                                                          + "/" + requestMsgId + "in time (" + timeout + ")");
+                    }
+
+                    break;
+                }
+
+                LockSupport.parkNanos(parkTime);
             }
         } finally {
-            @SuppressWarnings("unchecked")
-            List<T> answers = new ArrayList(waitingForAnswers.remove(requestMsgId));
-            if (numberOfAnswers > 0 && answers.size() > numberOfAnswers) {
-                returnValue = new ArrayList<>(answers.subList(0, numberOfAnswers));
-            } else {
-                returnValue = answers;
-            }
+            waitingForAnswers.remove(requestMsgId);
         }
 
-        return returnValue;
+        List<T> answers = new ArrayList(answerList);
+
+        if (numberOfAnswers > 0 && answers.size() > numberOfAnswers) {
+            return new ArrayList<>(answers.subList(0, numberOfAnswers));
+        }
+
+        return answers;
     }
 
     @Override
@@ -2381,19 +2614,8 @@ public class MultiCollectionMessaging implements MorphiumMessaging {
                         TimeUnit.MILLISECONDS,
                         new LinkedBlockingQueue<>(),
                         Thread.ofPlatform().name("msg-thr-", 0).factory());
-        threadPool.setRejectedExecutionHandler(new RejectedExecutionHandler() {
 
-            @Override
-            public void rejectedExecution(Runnable r, ThreadPoolExecutor executor) {
-                Thread.onSpinWait(); // CPU-friendly busy wait hint
-                LockSupport.parkNanos(TimeUnit.MILLISECONDS
-                                      .toNanos(morphium.getConfig().driverSettings().getIdleSleepTime())); // log.debug(String.format("Active
-                //Recursion!!!
-                executor.execute(r);
-
-            }
-
-        });
+        morphium.addShutdownListener(shutdownListener);
 
         if (effectiveSettings.isMessagingStatusInfoListenerEnabled()) {
             log.info("Enabling status info listener on topic {}", getStatusInfoListenerName());
