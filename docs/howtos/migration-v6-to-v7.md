@@ -19,6 +19,7 @@ Come from 6.2 or older? Do [6.2 to 6.3](migration-v6_2-to-v6_3.md) first.
 | [2](#2-morphium-core-no-longer-brings-a-logging-backend) | morphium-core no longer brings logback | you rely on the logging backend that came with Morphium, or your Spring Boot application uses `morphium-spring-boot-starter` or `morphium-spring-boot-autoconfigure` without another Boot starter | add any SLF4J 2 provider (e.g. `logback-classic` 1.5.37) or a Boot logging starter; PoppyDB still brings logback, do not exclude it there |
 | [3](#3-graaljs-is-optional) | GraalJS is an optional dependency of morphium-core, `js-scriptengine` is gone | you run `$where`, `$function` or mapReduce on the InMemoryDriver, or use `javax.script` "js" or `org.graalvm` classes that came with Morphium | declare `org.graalvm.polyglot:polyglot` and `org.graalvm.polyglot:js` (and `org.graalvm.js:js-scriptengine` for `javax.script`) |
 | [4](#4-json-simple-is-replaced) | json-simple is replaced by `de.caluga.morphium.json.JsonParser`; `JsonParseException` instead of `ParseException`; parse errors no longer quote the text | your code catches or declares `org.json.simple.parser.ParseException`, uses `org.json.simple` classes that came with Morphium, or reads them from a parsed result | catch `JsonParseException`, declare json-simple yourself if your own code needs it |
+| [4](#your-own-morphiumobjectmapper) | `MorphiumObjectMapper` has two new methods without a default | you implement the interface yourself instead of using or extending `ObjectMapperImpl` | implement `marshallEnum(Field, Enum<?>)` and `marshallUpdateValue(Object)`, or extend `ObjectMapperImpl` |
 | [5](#5-the-jms-adapter-is-removed-573) | The JMS adapter and the `javax.jms` dependency are gone | you use `de.caluga.morphium.messaging.jms`, or `javax.jms` through Morphium | use `MorphiumMessaging`; declare the JMS API yourself |
 | [6](#6-the-deprecated-top-level-setters-and-getters-of-morphiumconfig-are-removed) | The deprecated top-level setters and getters of `MorphiumConfig` are removed (146 methods, deprecated since 6.3) | your code calls `cfg.setDatabase(...)`, `cfg.addHostToSeed(...)`, `cfg.setDriverName(...)` and the like on the config itself | call the same method on the settings object: `cfg.connectionSettings().setDatabase(...)`. Properties, JSON, Quarkus and Spring configuration are not affected |
 | [6](#tostring-masks-secrets-552) | `toString()` of `MorphiumConfig` masks secrets | you read a configuration back from `toString()` | use `toJson()` |
@@ -178,6 +179,15 @@ readable. The differences:
 
 **Do:** replace `catch (ParseException e)` with `catch (JsonParseException e)`; if your own code uses `org.json.simple`, add
 `com.googlecode.json-simple:json-simple:1.1.1` to your application.
+
+#### Your own `MorphiumObjectMapper`
+
+A class that implements the interface `MorphiumObjectMapper` directly has to add two methods. A class that extends `ObjectMapperImpl` inherits them.
+
+- `Object marshallEnum(Field field, Enum<?> value)`: the stored value of an enum, its name or its ordinal, as the `@Enumerated` of the field or the enum type of the settings says. `field` can be `null`.
+- `Object marshallUpdateValue(Object value)`: the value of a whole field in an update document, in the shape `store()` writes for it (item 22). It must not modify its argument.
+
+The other new methods of the interface have a default. `deserialize(cls, String)` must not declare `ParseException` any more, see above.
 
 ### 5. The JMS adapter is removed (#573)
 
