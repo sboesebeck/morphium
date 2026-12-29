@@ -386,6 +386,9 @@ The build stopped at a static `SecureRandom` and at references to the optional l
 #### `PooledDriver.close()` does not wait for a heartbeat cycle that is still to come (#614)
 A first heartbeat cycle that finished very fast replaced its successor in the bookkeeping of the driver. `close()` then waited up to 10 seconds for the successor, and the driver could start a second heartbeat.
 
+#### A running watch no longer blocks other watches and async queries (#618)
+`watchAsync` and `watchDbAsync` ran the watch on the async operation pool, which effectively has one thread: the first watch blocked every further watch and async query. Each watch now runs on a daemon thread of its own (`morphium-watch-<n>`), so watches run side by side, and each holds one connection of the `PooledDriver` for as long as it runs. `getActiveThreads()` no longer counts them. `close()` ends the watches without waiting 5 seconds for them, and a watch started after `close()` throws `RejectedExecutionException`. `watchDbAsync(String, ...)` now applies its pipeline, and `watchDbAsync(boolean, AtomicBoolean, ...)` now stops with the flag passed in and returns it. See the [migration guide](docs/howtos/migration-v6-to-v7.md#54-async-watches-run-on-threads-of-their-own-618).
+
 #### Jakarta Data: query corrections (MOR-082, MOR-083, MOR-088, MOR-089, MOR-090, MOR-091)
 AND binds stronger than OR; quoted text is literal; `NOT BETWEEN`, `NOT LIKE`, `IN` lists work; `SELECT field` returns values; `COUNT(THIS)`; one-character literals match `char`; enums in `Not`/`In`/ranges; several ORs narrow each other.
 
