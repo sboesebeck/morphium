@@ -444,12 +444,14 @@ public class PoppyDBTest {
                 log.info("Message sent...");
 
                 long waitStart = System.currentTimeMillis();
-                while (recAmount.get() != i + 1) {
-                    log.info("Waiting....{} != {}", i + 1, recAmount.get());
-                    if (System.currentTimeMillis() - waitStart > 30000) {
-                        throw new RuntimeException("Timeout waiting for message " + (i + 1) + ", only received " + recAmount.get());
-                    }
-                    synchronized (recAmount) {
+                // check and wait under the same lock: otherwise a message that arrives between the two is
+                // not noticed, and the loop sleeps for the whole second
+                synchronized (recAmount) {
+                    while (recAmount.get() != i + 1) {
+                        log.info("Waiting....{} != {}", i + 1, recAmount.get());
+                        if (System.currentTimeMillis() - waitStart > 30000) {
+                            throw new RuntimeException("Timeout waiting for message " + (i + 1) + ", only received " + recAmount.get());
+                        }
                         recAmount.wait(1000);  // Wait with timeout
                     }
                 }
