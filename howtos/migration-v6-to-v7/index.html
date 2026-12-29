@@ -1960,6 +1960,17 @@
   
 </li>
         
+          <li class="md-nav__item">
+  <a href="#53-create_on_startup-creates-the-collections-and-indexes-of-a-new-database-615" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        53. CREATE_ON_STARTUP creates the collections and indexes of a new database (#615)
+      
+    </span>
+  </a>
+  
+</li>
+        
       </ul>
     </nav>
   
@@ -4012,6 +4023,17 @@
   
 </li>
         
+          <li class="md-nav__item">
+  <a href="#53-create_on_startup-creates-the-collections-and-indexes-of-a-new-database-615" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        53. CREATE_ON_STARTUP creates the collections and indexes of a new database (#615)
+      
+    </span>
+  </a>
+  
+</li>
+        
       </ul>
     </nav>
   
@@ -4593,6 +4615,12 @@ Every item names what changed, how to find the code that is affected, and what t
 <td>Wire compression is negotiated; <code>zstd</code> works</td>
 <td>you set a compression type on the client, or <code>--compressor</code> on PoppyDB</td>
 <td>configure the client too if replies should be compressed; add <code>zstd-jni</code> for zstd</td>
+</tr>
+<tr>
+<td><a href="#53-create_on_startup-creates-the-collections-and-indexes-of-a-new-database-615">53</a></td>
+<td><code>CREATE_ON_STARTUP</code> creates the indexes of a new database</td>
+<td>you use <code>IndexCheck.CREATE_ON_STARTUP</code></td>
+<td>check the log of the first start, remove duplicates</td>
 </tr>
 </tbody>
 </table>
@@ -5874,6 +5902,13 @@ equal behaves differently.</p>
 <p><strong>Do:</strong> with PoppyDB, set the compression type on the clients too if you set <code>--compressor</code> to save bandwidth: a client that does not compress gets plain replies now.
 With MongoDB, a compressor its <code>net.compression.compressors</code> does not list is not used any more (6.x sent messages the server could not read). If you switch over an
 <code>enum CompressionType</code> value in your code, add <code>ZSTD</code>.</p>
+<h3 id="53-create_on_startup-creates-the-collections-and-indexes-of-a-new-database-615">53. <code>CREATE_ON_STARTUP</code> creates the collections and indexes of a new database (#615)<a class="headerlink" href="#53-create_on_startup-creates-the-collections-and-indexes-of-a-new-database-615" title="Permanent link">&para;</a></h3>
+<p><strong>Affected:</strong> applications with <code>IndexCheck.CREATE_ON_STARTUP</code> (the default of <code>spring-boot-morphium</code>). Since 6.2.0 an entity whose collection did not exist got no indexes until
+the next restart.</p>
+<p>Every entity with <code>@Index</code> on the classpath now has its collection and indexes after the start, also one the application never uses; with <code>CappedCheck.CREATE_ON_WRITE_NEW_COL</code> so
+does every entity with <code>@Capped</code>, a <code>schemaDef</code>, a <code>comment</code> or a <code>@Collation</code>. Unique indexes take effect from the first write. The user needs the right to create collections
+and indexes. A <code>NameProvider</code> is asked once, at startup; collections it names later get indexes only with <code>CREATE_ON_WRITE_NEW_COL</code>.</p>
+<p><strong>Do:</strong> look for errors about indexes at the first start. A database that was filled without them can contain duplicates, for which the unique index cannot be created.</p>
 <h2 id="tests-with-the-inmemorydriver">Tests with the InMemoryDriver<a class="headerlink" href="#tests-with-the-inmemorydriver" title="Permanent link">&para;</a></h2>
 <h3 id="47-the-inmemorydriver-stores-what-a-wire-driver-reads-back">47. The InMemoryDriver stores what a wire driver reads back<a class="headerlink" href="#47-the-inmemorydriver-stores-what-a-wire-driver-reads-back" title="Permanent link">&para;</a></h3>
 <p>Up to 6.x the InMemoryDriver kept the Java objects of a raw command, while a wire driver sends every command through the BSON encoder and MongoDB stores BSON (#336). A test
@@ -6167,6 +6202,7 @@ replicate <code>admin.system.roles</code>: create custom roles only after the wh
 <li>[ ] (44) Search your settings and connection strings for <code>authMechanism</code>: a value Morphium does not implement stops the start now.</li>
 <li>[ ] (45) Check the configuration for <code>credentials*</code>, <code>*ProviderClass</code>/<code>*_provider_class</code> and <code>messagingClass</code>, and for comparisons of configurations with <code>equals</code>.</li>
 <li>[ ] (46) If you use <code>--compressor</code> on PoppyDB, set the same compression type on the clients that should get compressed replies; with zstd add <code>com.github.luben:zstd-jni</code>.</li>
+<li>[ ] (53) With <code>CREATE_ON_STARTUP</code>, check the log of the first start for index errors and check for duplicates under unique indexes.</li>
 </ul>
 <p><strong>Tests with the InMemoryDriver</strong></p>
 <ul>

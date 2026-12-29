@@ -3256,8 +3256,8 @@ plain JVM scanning or arbitrary classloader changes work in a native image.</p>
 </tr>
 <tr>
 <td><code>CREATE_ON_STARTUP</code></td>
-<td>Create missing indices (logs at INFO)</td>
-<td>One <code>listIndexes</code> + <code>createIndex</code> per entity</td>
+<td>Create missing indices, also for collections that do not exist yet (logs at INFO)</td>
+<td>Per indexed entity one <code>listCollections</code>, <code>listIndexes</code> for an existing collection, <code>createIndexes</code> where indices are missing</td>
 </tr>
 <tr>
 <td><code>CREATE_ON_WRITE_NEW_COL</code></td>
