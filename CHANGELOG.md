@@ -380,6 +380,9 @@ Processes started from the same native image could create the same `MorphiumId`s
 #### Native images: a Quarkus application builds without GraalJS and zstd-jni (#613)
 The build stopped at a static `SecureRandom` and at references to the optional libraries. `@Reference(lazyLoading = true)` still does not work in a native image.
 
+#### `PooledDriver.close()` does not wait for a heartbeat cycle that is still to come (#614)
+A first heartbeat cycle that finished very fast replaced its successor in the bookkeeping of the driver. `close()` then waited up to 10 seconds for the successor, and the driver could start a second heartbeat.
+
 #### Jakarta Data: query corrections (MOR-082, MOR-083, MOR-088, MOR-089, MOR-090, MOR-091)
 AND binds stronger than OR; quoted text is literal; `NOT BETWEEN`, `NOT LIKE`, `IN` lists work; `SELECT field` returns values; `COUNT(THIS)`; one-character literals match `char`; enums in `Not`/`In`/ranges; several ORs narrow each other.
 

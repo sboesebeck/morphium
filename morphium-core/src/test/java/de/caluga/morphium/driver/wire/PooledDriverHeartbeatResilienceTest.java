@@ -577,4 +577,74 @@ public class PooledDriverHeartbeatResilienceTest {
             drv.close();
         }
     }
+
+    /**
+     * An executor whose {@code schedule()} returns late for a task without a delay: the task gets the time to run
+     * and to schedule its successor first, as it happens by chance on a loaded machine.
+     */
+    private PooledDriver driverWithAFirstCycleThatOvertakesItsScheduling(AtomicInteger cycles) throws Exception {
+        PooledDriver drv = new PooledDriver() {
+            @Override
+            void reseedIfAllHostsEvicted() {
+                cycles.incrementAndGet();
+                super.reseedIfAllHostsEvicted();
+            }
+        };
+        java.util.concurrent.ScheduledThreadPoolExecutor late = new java.util.concurrent.ScheduledThreadPoolExecutor(5) {
+            @Override
+            public java.util.concurrent.ScheduledFuture<?> schedule(Runnable command, long delay, java.util.concurrent.TimeUnit unit) {
+                java.util.concurrent.ScheduledFuture<?> f = super.schedule(command, delay, unit);
+                long until = System.currentTimeMillis() + 500;
+
+                while (delay == 0 && !f.isDone() && System.currentTimeMillis() < until) {
+                    Thread.onSpinWait();
+                }
+
+                return f;
+            }
+        };
+        java.lang.reflect.Field executor = PooledDriver.class.getDeclaredField("executor");
+        executor.setAccessible(true);
+        late.setExecuteExistingDelayedTasksAfterShutdownPolicy(
+            ((java.util.concurrent.ScheduledThreadPoolExecutor) executor.get(drv)).getExecuteExistingDelayedTasksAfterShutdownPolicy());
+        ((java.util.concurrent.ScheduledThreadPoolExecutor) executor.get(drv)).shutdownNow();
+        executor.set(drv, late);
+        drv.setHostSeed(List.of(deadHost(), deadHost()));
+        drv.setHeartbeatFrequency(600_000);
+        drv.setServerSelectionTimeout(200);
+
+        try {
+            drv.connect();
+        } catch (Exception expected) {
+            // no primary reachable
+        }
+
+        awaitOrFail(() -> cycles.get() >= 1, 10_000, "the first heartbeat cycle did not run");
+        return drv;
+    }
+
+    @Test
+    @Timeout(60)
+    public void theHeartbeatIsTheNextCycleEvenIfTheFirstOneIsFasterThanItsScheduling() throws Exception {
+        PooledDriver drv = driverWithAFirstCycleThatOvertakesItsScheduling(new AtomicInteger());
+
+        try {
+            awaitOrFail(() -> drv.heartbeat != null && !drv.heartbeat.isDone(), 1_000,
+                    "heartbeat names the finished first cycle: close() cannot cancel the next one, and the "
+                            + "driver takes its heartbeat for dead and starts a second one");
+        } finally {
+            drv.close();
+        }
+    }
+
+    @Test
+    @Timeout(60)
+    public void closeDoesNotWaitForAHeartbeatCycleThatIsStillToCome() throws Exception {
+        PooledDriver drv = driverWithAFirstCycleThatOvertakesItsScheduling(new AtomicInteger());
+        long start = System.currentTimeMillis();
+        drv.close();
+        assertThat(System.currentTimeMillis() - start)
+                .as("close() waited for the executor, which held a heartbeat cycle that was due in ten minutes")
+                .isLessThan(5_000);
+    }
 }

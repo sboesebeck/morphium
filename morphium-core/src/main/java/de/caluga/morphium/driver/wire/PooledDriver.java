@@ -151,6 +151,9 @@ public class PooledDriver extends DriverBase {
     private final ScheduledThreadPoolExecutor executor = new ScheduledThreadPoolExecutor(5,
         Thread.ofPlatform().name("MCon-", 0).factory());
 
+    /** guards scheduling a heartbeat cycle together with remembering it in {@code heartbeat} */
+    private final Object heartbeatScheduleLock = new Object();
+
     private final AtomicInteger lastSecondaryNode = new AtomicInteger(0);
     // Package-private: the heartbeat's per-host bookkeeping is asserted on directly by
     // PooledDriverRediscoveryTest - a stale entry here silently disables discovery for that host.
@@ -664,22 +667,28 @@ public class PooledDriver extends DriverBase {
      * @param initialDelay initial delay in milliseconds (0 for first run, then heartbeatFrequency)
      */
     private void scheduleHeartbeatCycle(long initialDelay) {
-        if (!running) return;
-        heartbeat = executor.schedule(() -> {
-            try {
-                heartbeatCycle();
-            } catch (Throwable e) {
-                long now = System.currentTimeMillis();
-                if (now - lastHeartbeatFailureLogMs > 60_000) {
-                    lastHeartbeatFailureLogMs = now;
-                    log.error("Heartbeat cycle failed - retrying on the next cycle", e);
+        // The lock covers scheduling AND the assignment: a cycle without a delay can be finished before
+        // schedule() returns here. Its successor, scheduled in the finally block below, would be overwritten
+        // by the finished cycle - close() could not cancel it and waited for it, and the watchdog took the
+        // heartbeat for dead and started a second one.
+        synchronized (heartbeatScheduleLock) {
+            if (!running) return;
+            heartbeat = executor.schedule(() -> {
+                try {
+                    heartbeatCycle();
+                } catch (Throwable e) {
+                    long now = System.currentTimeMillis();
+                    if (now - lastHeartbeatFailureLogMs > 60_000) {
+                        lastHeartbeatFailureLogMs = now;
+                        log.error("Heartbeat cycle failed - retrying on the next cycle", e);
+                    }
+                } finally {
+                    if (running) {
+                        scheduleHeartbeatCycle(getHeartbeatFrequency());
+                    }
                 }
-            } finally {
-                if (running) {
-                    scheduleHeartbeatCycle(getHeartbeatFrequency());
-                }
-            }
-        }, initialDelay, TimeUnit.MILLISECONDS);
+            }, initialDelay, TimeUnit.MILLISECONDS);
+        }
     }
 
     /** Throttles the heartbeat-failure log so a persistent failure cannot flood it every cycle. */
@@ -2303,6 +2312,8 @@ public class PooledDriver extends DriverBase {
         heartbeat = null;
 
         if (executor != null) {
+            // a cycle that is still to come is dropped, only a running one is waited for
+            executor.setExecuteExistingDelayedTasksAfterShutdownPolicy(false);
             executor.shutdown();
             try {
                 executor.awaitTermination(10, TimeUnit.SECONDS);
