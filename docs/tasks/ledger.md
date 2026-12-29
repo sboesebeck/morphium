@@ -4,7 +4,7 @@ As of 2026-10-15. Generated from `docs/tasks/ledger.yaml` with `python3 scripts/
 
 Sources: [reproduction](../research/reproduction-results.md), [jakarta-data](../research/jakarta-data-1.1.md), [other-clients](../research/other-clients.md)
 
-Status: open 65, blocked 2, done 154
+Status: open 59, blocked 2, done 160
 
 ## Overview
 
@@ -13,9 +13,7 @@ Status: open 65, blocked 2, done 154
 | MOR-155 | open | 2 | defect | InMemoryDriver: commands that answer differently from mongod (createIndexes, distinct, $literal, aggregation $match) | M | GitHub #584 |  |
 | MOR-157 | open | 2 | defect | Failures that are still swallowed: aggregate with a callback, complexQueryOne, messaging reread, two mappers | M |  |  |
 | MOR-161 | open | 2 | implementation | InMemoryDriver: a find by _id is a collection scan, and a one-sided range with sort and limit collects the whole index tail | M |  |  |
-| MOR-162 | open | 2 | verification | BsonEncoder: check the per-class cache of requireEncodable, the length of a MongoJSScript with scope, enum toString() against name() | S |  |  |
 | MOR-175 | open | 2 | clarification | Decide the remaining UNREVIEWED rows of the version differential: created >= 2, and the pushed Instant that eq does not find | S |  |  |
-| MOR-182 | open | 2 | defect | AggregationCountTest is flaky on the MongoDB replica set: the aggregation sees 489 of 1000 documents right after the insert returned | M |  |  |
 | MOR-219 | open | 2 | implementation | Server-side JavaScript: run scripts on worker threads with a large stack and give up on a wedged evaluation | L | GitHub #550 |  |
 | MOR-015 | blocked | 3 | implementation | Option D: opt-in INHERIT mode for @Embedded translateCamelCase | L |  | MOR-001, MOR-014 |
 | MOR-020 | blocked | 3 | implementation | Jakarta Data 1.1: @Is, constraints, @First and attribute-only Restriction | L |  | MOR-019, MOR-023 |
@@ -32,9 +30,7 @@ Status: open 65, blocked 2, done 154
 | MOR-124 | open | 3 | defect | java.sql.Timestamp: the mapper stores a long, a raw map a date | S |  |  |
 | MOR-125 | open | 3 | defect | Custom-mapped values in a list and in a Map<String, Object> cannot be found by their value | M |  |  |
 | MOR-126 | open | 3 | defect | Values that cannot be found by value or read back: @Embedded equality, BigInteger, Calendar | M |  |  |
-| MOR-142 | open | 3 | defect | InMemoryDriver: a sub-document is equal whatever its key order, and ranges on sub-documents differ from mongod | M | GitHub #584 |  |
 | MOR-143 | open | 3 | defect | InMemoryDriver: a Decimal128 and a double are not compared by value | S | GitHub #584 |  |
-| MOR-144 | open | 3 | defect | InMemoryDriver: a String filter matches a stored ObjectId, and a range on an ObjectId finds nothing | S | GitHub #584 |  |
 | MOR-145 | open | 3 | verification | RawJavaTimeFollowsMapperTest: a Set and an array in a raw map are not tested | S |  |  |
 | MOR-146 | open | 3 | verification | Value parity matrix: the buffered writer, the bulk context, the element operators and the Single driver | M |  |  |
 | MOR-147 | open | 3 | defect | An Optional field is refused by the driver with Error sending Request instead of by the mapper with the field | S |  |  |
@@ -70,9 +66,7 @@ Status: open 65, blocked 2, done 154
 | MOR-209 | open | 3 | defect | ObjectMapperImpl: getElementClass/getKeyClass return the reflection class for a wildcard type | M |  |  |
 | MOR-211 | open | 3 | clarification | Write concern gaps left open by MOR-202: transactions, WAIT_FOR_SLAVE, an arbiter in the seed list, mongod on the in-memory storage engine | M |  |  |
 | MOR-214 | open | 3 | defect | Dump files of databases whose names differ only by case or Unicode normalization overwrite each other | M |  |  |
-| MOR-215 | open | 3 | defect | Wire compression: hello advertises snappy and zlib whatever is configured, and the driver compresses without looking at what the server accepted | M |  |  |
 | MOR-216 | open | 3 | defect | SingleMongoConnectDriver and ElectionNetworkClient: two lifecycle gaps left by GitHub #502 | S |  |  |
-| MOR-218 | open | 3 | defect | JMS adapter: sends with a Map, byte[] or Serializable body send nothing, most setProperty overloads drop the value, setJMSExpiration looks reversed | M | GitHub #573 |  |
 | MOR-220 | open | 3 | implementation | Server-side JavaScript: cheaper object construction for $where, off the Netty event loop, memory limit, $function over the wire | M | GitHub #550 |  |
 | MOR-221 | open | 3 | defect | Server-side JavaScript: small differences to mongod left after #550 | S | GitHub #550 |  |
 | MOR-222 | open | 3 | infrastructure | Tests: election tests still use fixed ports | S |  |  |
@@ -167,11 +161,13 @@ Status: open 65, blocked 2, done 154
 | MOR-152 | done | 2 | defect | BsonDecoder returns a BSON timestamp as a Long, so PoppyDB stores and sorts it as a number | M | GitHub #576 |  |
 | MOR-159 | done | 2 | defect | Settings: equals answers true early, encryptionSettings are not read from properties or JSON, documentation names a method that does not exist | M | GitHub #577 |  |
 | MOR-160 | done | 2 | defect | Mappers: a cast to Long fails for an int32 | M | GitHub #578 |  |
+| MOR-162 | done | 2 | verification | BsonEncoder: check the per-class cache of requireEncodable, the length of a MongoJSScript with scope, enum toString() against name() | S |  |  |
 | MOR-173 | done | 2 | defect | A Short in a List or in a Map<String, Object> is stored as {value: 7}, and the form 6.x wrote is refused on read | M |  |  |
 | MOR-176 | done | 2 | defect | IdCacheTest is flaky: the buffered writer clears the cache after the test has cached its query | S |  |  |
 | MOR-177 | done | 2 | defect | Buffered store() of an existing entity maps the fields by hand instead of through the object mapper | M |  |  |
 | MOR-179 | done | 2 | defect | InMemoryDriver: $pull with an operator condition removes nothing from a list of wrapped elements | S |  |  |
 | MOR-181 | done | 2 | defect | PoppyDB RS: a secondary that loses the resume window replays the bulk load so slowly that writes with w:all time out | M |  |  |
+| MOR-182 | done | 2 | defect | AggregationCountTest is flaky on the MongoDB replica set: the aggregation sees 489 of 1000 documents right after the insert returned | M |  |  |
 | MOR-184 | done | 2 | defect | Buffered writer: @Version is written as a plain field and store(T) sets no auto values | M |  |  |
 | MOR-185 | done | 2 | defect | Buffered writer: isNew is decided on the default collection, and store(List) collapses equal entities | S |  |  |
 | MOR-188 | done | 2 | defect | Direct writer: store(List) calls the post store listeners with isNew true for every entity and twice for updated ones | M |  |  |
@@ -226,11 +222,15 @@ Status: open 65, blocked 2, done 154
 | MOR-115 | done | 3 | documentation | Showcase: the pages say what holds for 7.0, a page for atomic updates, a migration page 6 to 7 | M |  |  |
 | MOR-122 | done | 3 | defect | BigDecimal: the mapper stores a double, a raw map a Decimal128 | M |  | MOR-140 |
 | MOR-127 | done | 3 | defect | InMemoryDriver stores and compares live Java objects where the wire driver stores the encoded form (#336) | L |  | MOR-137, MOR-141 |
+| MOR-142 | done | 3 | defect | InMemoryDriver: a sub-document is equal whatever its key order, and ranges on sub-documents differ from mongod | M | GitHub #584 |  |
+| MOR-144 | done | 3 | defect | InMemoryDriver: a String filter matches a stored ObjectId, and a range on an ObjectId finds nothing | S | GitHub #584 |  |
 | MOR-148 | done | 3 | defect | driverSettings().setUuidRepresentation(...) has no effect | S | GitHub #582 |  |
 | MOR-189 | done | 3 | defect | Buffered writer: set and updateUsingFields do not set @LastChange, the direct writer does | S | GitHub #583 |  |
 | MOR-204 | done | 3 | defect | Read cache: the cache key loses value types, eq("1") and eq(1) share an entry | S | GitHub #579 |  |
 | MOR-205 | done | 3 | defect | Read cache: overrideDB is not part of the cache key, and Query.getFindCmd() ignores it | S | GitHub #580 |  |
 | MOR-210 | done | 3 | defect | An entity field of the type org.bson.types.ObjectId cannot be stored or read | M | GitHub #581 |  |
+| MOR-215 | done | 3 | defect | Wire compression: hello advertises snappy and zlib whatever is configured, and the driver compresses without looking at what the server accepted | M |  |  |
+| MOR-218 | done | 3 | defect | JMS adapter: sends with a Map, byte[] or Serializable body send nothing, most setProperty overloads drop the value, setJMSExpiration looks reversed | M | GitHub #573 |  |
 
 ## Details
 
@@ -2280,7 +2280,7 @@ Source: docs/research/value-parity-handover.md (MOR-140, MOR-122), morphium-core
 
 Status **open**, priority 3, type defect, effort M
 
-The mapper stores an enum with @Enumerated(ORDINAL) as its ordinal, a raw map stores and compares the name. An enum that overrides toString() is stored by name() by the mapper and by toString() by BsonEncoder: a raw-written document is not found by the typed filter and cannot be read back (No enum constant). The driver has no field, so a normalisation at the command boundary cannot know the storage form; the encoder should at least write name().
+The mapper stores an enum with @Enumerated(ORDINAL) as its ordinal, a raw map stores and compares the name. An enum that overrides toString() is stored by name() by the mapper and by toString() by BsonEncoder: a raw-written document is not found by the typed filter and cannot be read back (No enum constant). The driver has no field, so a normalisation at the command boundary cannot know the storage form; the encoder should at least write name(). State on 2026-12-29: BsonEncoder writes name() (718fa3756, MOR-162), the toString() cells are right on both drivers; the ORDINAL difference is left.
 
 Acceptance:
 
@@ -2610,9 +2610,11 @@ Source: docs/research/value-parity-handover.md (MOR-141, MOR-127), docs/research
 
 ### MOR-142 InMemoryDriver: a sub-document is equal whatever its key order, and ranges on sub-documents differ from mongod
 
-Status **open**, priority 3, type defect, effort M
+Status **done**, priority 3, type defect, effort M
 
 mongod compares sub-documents field by field in order. Executed: {sub: {a: 1, b: 2}} stored, filter {sub: {b: 2, a: 1}}: 1 hit on the InMemoryDriver, 0 on mongo:8. The driver also returns the keys of a stored sub-document in another order than they were written ({seconds, type, nanos} for the {type, seconds, nanos} the mapper wrote), so making the comparison order-sensitive needs the order to be kept first. Ranges: $gte and $lte with the same value on a sub-document ({type, value} of a BigInteger) find the document on mongo:8 and not on the InMemoryDriver; on a list or a map of Instant elements that store() wrote the InMemoryDriver finds and mongo:8 does not. Start with an analysis: commit 3b39901fe made dbHash ignore field order on purpose (#353), and tests may lean on the lenient equality.
+
+Evidence: Stored documents keep the order of their keys and are equal only as a whole in that order. Measured on 2026-12-29, InMemoryDriver against mongod on 127.0.0.1:27020: 23 of 23 literal cases the same (equality and ranges on sub-documents, on a list and on a map of dates, distinct), and 0 of 7200 random queries with documents differ, with and without an index. DocumentEqualityParityTest covers it. The PoppyDB module suite (replication, dbHash) is green. Full run on 15ab02c38 on 2026-12-29: 578 InMem, 430 and 430 MongoDB, 426 and 426 PoppyDB classes, module and extension stages, 0 failures, 0 flaky.
 
 Acceptance:
 
@@ -2623,6 +2625,8 @@ Acceptance:
 Source: docs/research/value-parity-handover.md (MOR-142, MOR-143, MOR-144), docs/research/value-parity-and-tightening-options.md G9, morphium-core/src/main/java/de/caluga/morphium/driver/inmem/QueryHelper.java
 
 Ticket: GitHub #584
+
+Commits: 50d0f2731, 08cc324c5
 
 ### MOR-143 InMemoryDriver: a Decimal128 and a double are not compared by value
 
@@ -2641,9 +2645,11 @@ Ticket: GitHub #584
 
 ### MOR-144 InMemoryDriver: a String filter matches a stored ObjectId, and a range on an ObjectId finds nothing
 
-Status **open**, priority 3, type defect, effort S
+Status **done**, priority 3, type defect, effort S
 
 QueryHelper compares a stored MorphiumId or ObjectId with the filter value through toString() (QueryHelper.java:1537-1542). Executed: an entity with a MorphiumId field, raw filter with the String form of the id: 1 hit on the InMemoryDriver, 0 on mongo:8 (a string never equals an ObjectId). A range with the same MorphiumId on both ends ($gte and $lte): 0 on the InMemoryDriver, 1 on mongo:8. The lenient match hides MOR-132 from every test that runs on the InMemoryDriver only. Count the tests that need it before changing it.
+
+Evidence: A String matches the stored String only, a MorphiumId the ObjectId only, also in $in, $ne and delete; $gte and $lte with the same id find it, $gt and $lt answer as mongod. Measured on 2026-12-29: 8 of 8 literal cases on ids the same on the InMemoryDriver and on mongod. Full run on 15ab02c38 on 2026-12-29: 578 InMem, 430 and 430 MongoDB, 426 and 426 PoppyDB classes, module and extension stages, 0 failures, 0 flaky.
 
 Acceptance:
 
@@ -2654,6 +2660,8 @@ Acceptance:
 Source: docs/research/value-parity-handover.md (MOR-142, MOR-143, MOR-144), morphium-core/src/main/java/de/caluga/morphium/driver/inmem/QueryHelper.java
 
 Ticket: GitHub #584
+
+Commits: 5a4330102
 
 ### MOR-145 RawJavaTimeFollowsMapperTest: a Set and an array in a raw map are not tested
 
@@ -2916,15 +2924,19 @@ Source: morphium-core/src/main/java/de/caluga/morphium/driver/inmem/InMemoryDriv
 
 ### MOR-162 BsonEncoder: check the per-class cache of requireEncodable, the length of a MongoJSScript with scope, enum toString() against name()
 
-Status **open**, priority 2, type verification, effort S
+Status **done**, priority 2, type verification, effort S
 
 Read in the code during MOR-127, not reproduced. (1) BsonEncoder.requireEncodable caches whether a leaf class is encodable; for BigDecimal the first value seen would decide for every later one (a 40 digit value first would refuse all, a small one first would accept all). (2) A MongoJSScript with a scope is written with a one byte length. (3) An enum in a raw map is written with toString(), the mapper uses name() (see MOR-123).
+
+Evidence: (1) was a defect: the first BigDecimal or script decided for its class, now the value decides. (2) was a defect, fixed before as GitHub #603. (3) was a defect: an enum in a raw map is written by name() now, 12 cells of the value matrix changed from wrong to right on MongoDB and on the InMemoryDriver. Tests: BsonEncoderLeafValuesTest, BsonEncoderCodeWithScopeTest, ValueParityMatrixTest. Full run on 15ab02c38 on 2026-12-29: 578 InMem, 430 and 430 MongoDB, 426 and 426 PoppyDB classes, module and extension stages, 0 failures, 0 flaky.
 
 Acceptance:
 
 - A test per point shows the defect or shows that there is none; defects get their own task or are fixed
 
 Source: morphium-core/src/main/java/de/caluga/morphium/driver/bson/BsonEncoder.java
+
+Commits: 718fa3756, f95f62b5c
 
 ### MOR-163 PoppyDB: dropCollection through Morphium did not drop, role documents differ between primary and secondary
 
@@ -3201,9 +3213,11 @@ Commits: 1b814489f, 27502e79c, 4c0e4c46e
 
 ### MOR-182 AggregationCountTest is flaky on the MongoDB replica set: the aggregation sees 489 of 1000 documents right after the insert returned
 
-Status **open**, priority 2, type defect, effort M
+Status **done**, priority 2, type defect, effort M
 
 Flaky in the full run on db349ce3a, phase MongoDB RS (primary, secondary, arbiter on 127.0.0.1:27017 to 27019), pass 1: AggregationCountTest.testCount:34 "expected: <989> but was: <489>"; green in the retry and not reproduced in 15 repeats against the idle replica set. From the pass-1 log: createUncachedObjects reports "created 1000 objects, total now 1000" at 08:31:53.945 and the aggregation answers 30 ms later with 489 documents. UncachedObject is @DefaultReadPreference(NEAREST) and @WriteSafety(WAIT_FOR_ALL_SLAVES, timeout 10000); the count of the helper and the aggregation both take a read connection by that preference, so they can land on different members. The aggregation therefore read a secondary that did not show an acknowledged write yet. NOT established which of these it was: (a) the write concern was w:1 for that instance because Morphium.getWriteConcernForClass derives w from PooledDriver.getNumReachableHosts and a heartbeat under load had marked the secondary unreachable (on the idle set a probe shows reachable=2 and rsSize=2 from the first millisecond after connect, so this is not a plain startup gap); (b) the write was acknowledged with w:2, but the aggregation sends the read concern of the class and the snapshot of the secondary for that read concern had not advanced yet. Not a regression of the commits under test (mapper and buffered writer only). The helper waits with a count that may be served by the primary, so it proves nothing about the member the test then reads.
+
+Evidence: The test is at fault, not the product: a read on the secondary directly after an acknowledged insert was behind in 20 of 113 tries on MongoDB, a read on the primary in 0 of 87. The test counts on the primary now, 0 of 100 repeats failed. Full run on 15ab02c38 on 2026-12-29: 578 InMem, 430 and 430 MongoDB, 426 and 426 PoppyDB classes, module and extension stages, 0 failures, 0 flaky.
 
 Acceptance:
 
@@ -3212,6 +3226,8 @@ Acceptance:
 - AggregationCountTest is green 20 times in a row against the replica set under the load that reproduced the failure
 
 Source: morphium-core/src/test/java/de/caluga/test/mongo/suite/base/AggregationCountTest.java, morphium-core/src/test/java/de/caluga/test/mongo/suite/base/MultiDriverTestBase.java, morphium-core/src/main/java/de/caluga/morphium/Morphium.java, morphium-core/src/main/java/de/caluga/morphium/driver/wire/PooledDriver.java
+
+Commits: fca209c15
 
 ### MOR-183 InMemoryDriver: $pull with a top-level $elemMatch removes document elements, mongod does not
 
@@ -3512,7 +3528,7 @@ Commits: 719c13d73, 7bfb6f4f9, 0ccf8c4aa
 
 Status **open**, priority 3, type defect, effort S
 
-Found during the review of MOR-197, independent of a collation. distinct keys its values by QueryHelper.contentKey: {x: "A", y: 1} and {y: 1, x: "A"} are one value (mongod: two), and 1, 1L and 1.0 are three values (mongod: one). runCommand(MapReduceCommand) does not pass cmd.getLimit() to mapReduceInternal.
+Found during the review of MOR-197, independent of a collation. distinct keys its values by QueryHelper.contentKey: {x: "A", y: 1} and {y: 1, x: "A"} are one value (mongod: two), and 1, 1L and 1.0 are three values (mongod: one). runCommand(MapReduceCommand) does not pass cmd.getLimit() to mapReduceInternal. State on 2026-12-29: distinct tells key orders apart and counts 1, 1L and 1.0 as one value (50d0f2731, measured against mongod); the limit of the mapReduce command is left.
 
 Acceptance:
 
@@ -3732,9 +3748,11 @@ Source: morphium-core/src/main/java/de/caluga/morphium/driver/inmem/InMemoryDriv
 
 ### MOR-215 Wire compression: hello advertises snappy and zlib whatever is configured, and the driver compresses without looking at what the server accepted
 
-Status **open**, priority 3, type defect, effort M
+Status **done**, priority 3, type defect, effort M
 
 Found by the spec review of GitHub #557 (2026-12-26), read from the code, not reproduced as a failure. HelloCommand (about lines 118-122) always sends compression [snappy, zlib], independent of driverSettings().getCompressionType(). SingleMongoConnection (about 712-729) wraps every outgoing OpMsg in OP_COMPRESSED when the configured compression is not NOOP and never checks the compression list of the hello answer; HelloResult.getCompression() has no production caller. Measured on 2026-12-26 with SnappyOnTheWireTest against mongod 9.0.4 (single node, 127.0.0.1:27020): with compression NONE configured the snappy counters of the server stay at 0 in both directions, so the server does not answer compressed just because it was offered (it answers compressed only to a compressed request). What remains to verify: with SNAPPY configured against a server that has that compressor disabled (net.compression.compressors) the driver sends messages the server cannot read. No test proved a compressed round trip against a real mongod before #557.
+
+Evidence: The hello offers only the configured compressor, and the driver compresses only with one that the server accepted; zstd works with MongoDB and PoppyDB (GitHub #503). 41 BSON, 89 wire and 307 PoppyDB tests and 520 tests against MongoDB green, 6.3.13 clients and servers checked. Full run on 15ab02c38 on 2026-12-29: 578 InMem, 430 and 430 MongoDB, 426 and 426 PoppyDB classes, module and extension stages, 0 failures, 0 flaky.
 
 Acceptance:
 
@@ -3742,6 +3760,8 @@ Acceptance:
 - The driver compresses only with a compressor the server accepted in its hello answer, with a test against a mongod started with a restricted compressor list (or a fake server)
 
 Source: morphium-core/src/main/java/de/caluga/morphium/driver/commands/HelloCommand.java, morphium-core/src/main/java/de/caluga/morphium/driver/wire/SingleMongoConnection.java
+
+Commits: 1aef8063b
 
 ### MOR-216 SingleMongoConnectDriver and ElectionNetworkClient: two lifecycle gaps left by GitHub #502
 
@@ -3778,9 +3798,11 @@ Commits: 3b6afc6a9
 
 ### MOR-218 JMS adapter: sends with a Map, byte[] or Serializable body send nothing, most setProperty overloads drop the value, setJMSExpiration looks reversed
 
-Status **open**, priority 3, type defect, effort M
+Status **done**, priority 3, type defect, effort M
 
 Found on 2026-12-26 while GitHub #540 was implemented, by reading de.caluga.morphium.messaging.jms; none of it is reproduced by a test yet. (1) Producer.send(Destination, Map), send(Destination, byte[]) and send(Destination, Serializable) return `this` without sending anything; only the String and Message variants send. (2) Of the setProperty overloads of Producer only setProperty(String, boolean) stores the value, the others ignore it; propertyExists always answers false. (3) JMSMessage.setJMSExpiration calls setTtl(System.currentTimeMillis() - expiration): for an expiration in the future that is a negative ttl; the operands look reversed. (4) JMSMessage.setJMSDeliveryTime sets the message timestamp, which Msg.preStore overwrites at send time, so it has no effect (documented in docs/messaging.md since #540). (5) JMSSession.createProducer and JMSConnection.createSession throw IllegalArgumentException("not implemented yet, sorry"). The adapter is marked experimental in the README. The same rule as for #540 applies: what cannot be honoured must be refused, not dropped silently.
+
+Evidence: Not repaired: the experimental JMS adapter is removed in 7.0 (GitHub #573, decided on 2026-12-28), the migration guide names the replacement. Full run on 15ab02c38 on 2026-12-29: 578 InMem, 430 and 430 MongoDB, 426 and 426 PoppyDB classes, module and extension stages, 0 failures, 0 flaky.
 
 Acceptance:
 
@@ -3790,6 +3812,8 @@ Acceptance:
 Source: morphium-core/src/main/java/de/caluga/morphium/messaging/jms/Producer.java, morphium-core/src/main/java/de/caluga/morphium/messaging/jms/JMSMessage.java
 
 Ticket: GitHub #573
+
+Commits: f7ed552ae
 
 ### MOR-219 Server-side JavaScript: run scripts on worker threads with a large stack and give up on a wedged evaluation
 
