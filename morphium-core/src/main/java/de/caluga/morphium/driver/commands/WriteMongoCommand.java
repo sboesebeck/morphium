@@ -187,6 +187,9 @@ public abstract class WriteMongoCommand<T extends MongoCommand> extends MongoCom
         // attempts), but it takes its budget and the retryWrites gate from RetryPolicy so
         // retryWrites=false really means one attempt with the error going out at once.
         int maxAttempts = RetryPolicy.forWrites(drv).maxAttempts(OpKind.WRITE) - 1;
+        // A retry gives the connection back through releaseConnection(), which also takes it off this
+        // command: if no new one can be had, the caller must not release the old one a second time - the
+        // pool may have handed it to somebody else by then (#617).
         while (true) {
             MongoConnection con = getConnection();
             // If the connection was closed (e.g. corrupt stream on previous attempt), get a fresh one
@@ -264,7 +267,7 @@ public abstract class WriteMongoCommand<T extends MongoCommand> extends MongoCom
                     }
                     log.warn("Primary step-down ({}) - waiting for failover, retry {}/{}", e.getMessage(), attempts, maxAttempts);
                     try {
-                        drv.releaseConnection(getConnection());
+                        releaseConnection();
                     } catch (Exception ignore) {
                     }
                     try {
@@ -280,7 +283,7 @@ public abstract class WriteMongoCommand<T extends MongoCommand> extends MongoCom
                     // Error 251 (NoSuchTransaction) outside a transaction: a left-over server-side session on this connection
                     log.warn("Transient transaction error (code 251) - retrying");
                     try {
-                        drv.releaseConnection(getConnection());
+                        releaseConnection();
                     } catch (Exception ignore) {
                     }
                     setConnection(drv.getPrimaryConnection(null));
@@ -296,7 +299,7 @@ public abstract class WriteMongoCommand<T extends MongoCommand> extends MongoCom
                     }
                     // refresh connection in case the underlying server got stepped down / closed
                     try {
-                        drv.releaseConnection(getConnection());
+                        releaseConnection();
                     } catch (Exception ignore) {
                     }
                     setConnection(drv.getPrimaryConnection(null));
@@ -363,7 +366,7 @@ public abstract class WriteMongoCommand<T extends MongoCommand> extends MongoCom
                     }
                     log.warn("Network error during write ({}) - re-resolving primary, retry {}/{}", e.getMessage(), attempts, maxAttempts);
                     try {
-                        drv.releaseConnection(getConnection());
+                        releaseConnection();
                     } catch (Exception ignore) {
                     }
                     try {

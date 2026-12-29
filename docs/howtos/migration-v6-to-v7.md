@@ -80,6 +80,7 @@ Come from 6.2 or older? Do [6.2 to 6.3](migration-v6_2-to-v6_3.md) first.
 | [46](#46-wire-compression-is-negotiated-github-503) | Wire compression is negotiated; `zstd` works | you set a compression type on the client, or `--compressor` on PoppyDB | configure the client too if replies should be compressed; add `zstd-jni` for zstd |
 | [53](#53-create_on_startup-creates-the-collections-and-indexes-of-a-new-database-615) | `CREATE_ON_STARTUP` creates the indexes of a new database | you use `IndexCheck.CREATE_ON_STARTUP` | check the log of the first start, remove duplicates |
 | [54](#54-async-watches-run-on-threads-of-their-own-618) | `watchAsync`/`watchDbAsync` run on threads of their own, in parallel; pipeline and running flag of `watchDbAsync` take effect | you start async watches, above all several, with the `SingleMongoConnectDriver`, with a pipeline or your own flag, or read `getActiveThreads()` | size the connection pool for one connection per watch, see the item |
+| [55](#55-borrowed-connections-of-the-wire-drivers-617-623) | `PooledDriver.getBorrowedConnections()` is keyed by the connection, not by the local port; an interrupted `SingleMongoConnectDriver.getConnection()` raises | you read that map, or interrupt threads that wait for the single connection | use the map's values; handle the `MorphiumDriverException` |
 
 **Tests with the InMemoryDriver**
 
@@ -1259,6 +1260,15 @@ and indexes. A `NameProvider` is asked once, at startup; collections it names la
 - The `SingleMongoConnectDriver` has one connection, so it serves one watch at a time and nothing else while that watch runs. A second watch fails after five times `maxWaitTime` with an ERROR in the log (6.x queued it without a word). Use the `PooledDriver`.
 - Listeners of different watches run at the same time now: make shared state thread safe.
 - If you pass your own flag, it has to be `true` for the watch to run.
+### 55. Borrowed connections of the wire drivers (#617, #623)
+
+`PooledDriver.getBorrowedConnections()` returned `Map<Integer, ConnectionContainer>`, keyed by the local port. Two connections to different hosts can have the same
+local port, so the map is `Map<MongoConnection, ConnectionContainer>` now. Code that only reads `values()` or `size()` compiles and behaves as before.
+
+`SingleMongoConnectDriver.getConnection()` ignored an interrupt while it waited for its one connection. It now throws a `MorphiumDriverException` and leaves the
+interrupt flag set. Releasing a connection twice no longer frees it for a second caller.
+
+**Do:** replace look-ups by port in the borrowed map.
 
 ## Tests with the InMemoryDriver
 

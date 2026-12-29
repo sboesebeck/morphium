@@ -40,15 +40,12 @@ public class CurrentOpCommand extends MongoCommand<CurrentOpCommand> {
             return super.executeAsync();
         }
 
+        setConnection(drv.getPrimaryConnection(null));
+
         try {
-            MongoConnection con = null;
-            con = drv.getPrimaryConnection(null);
-            setConnection(con);
-            var ret = super.executeAsync();
-            setConnection(null);
-            return ret;
+            return super.executeAsync();
         } finally {
-            // if (con != null) con.release();
+            releaseConnection();
         }
     }
 

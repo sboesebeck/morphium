@@ -396,4 +396,45 @@ public class WriteCommandStepDownRetryTest {
 
         assertThrows(MorphiumDriverException.class, () -> insertOn(con).execute());
     }
+
+    /** driver that finds no new primary and counts how often each connection is given back */
+    private static class NoPrimaryDriverMock extends FailoverDriverMock {
+        final Map<MongoConnection, Integer> releases = new java.util.concurrent.ConcurrentHashMap<>();
+
+        @Override
+        public MongoConnection getPrimaryConnection(WriteConcern wc) throws MorphiumDriverException {
+            throw new MorphiumDriverException("no primary");
+        }
+
+        @Override
+        public void releaseConnection(MongoConnection con) {
+            releases.merge(con, 1, Integer::sum);
+        }
+    }
+
+    private void assertReleasedOnce(java.util.function.Function<MorphiumDriver, MongoConnection> connection) {
+        NoPrimaryDriverMock drv = new NoPrimaryDriverMock();
+        MongoConnection con = connection.apply(drv);
+        InsertMongoCommand insert = new InsertMongoCommand(con).setDb("db").setColl("coll").setDocuments(List.of(Doc.of("a", 1)));
+
+        try {
+            assertThrows(MorphiumDriverException.class, insert::execute);
+        } finally {
+            insert.releaseConnection(); // what every caller does
+        }
+
+        assertEquals(Map.of(con, 1), drv.releases);
+    }
+
+    /** #617: after the first release the pool may hand the connection to somebody else, a second one takes it away */
+    @Test
+    public void connectionIsReleasedOnceWhenNoNewPrimaryIsFound() {
+        for (int code : List.of(10107, 251, 215)) {
+            MorphiumDriverException error = new MorphiumDriverException("Error: " + code);
+            error.setMongoCode(code);
+            assertReleasedOnce(drv -> new FailingConnection(drv, error));
+        }
+
+        assertReleasedOnce(drv -> new SendFailingConnection(drv, new MorphiumDriverNetworkException("broken pipe")));
+    }
 }

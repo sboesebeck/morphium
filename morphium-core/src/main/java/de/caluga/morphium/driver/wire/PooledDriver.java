@@ -107,7 +107,9 @@ public class PooledDriver extends DriverBase {
     // without a real connect() - same rationale as handleHelloResult's visibility.
     final Map<String, Host> hosts = new ConcurrentHashMap<>();
     private volatile boolean running;
-    private final Map<Integer, ConnectionContainer> borrowedConnections;
+    // keyed by the connection itself (SingleMongoConnection has no equals/hashCode, so by identity):
+    // two connections to different hosts may well have the same local port (#617)
+    private final Map<MongoConnection, ConnectionContainer> borrowedConnections;
     private final Map<DriverStatsKey, AtomicDecimal> stats;
     private volatile long fastestTime = 10000;
     private int idleSleepTime = 5;
@@ -589,7 +591,7 @@ public class PooledDriver extends DriverBase {
                     Host h = entry.getValue();
                     removeFromHostSeed(host);
 
-                    ArrayList<Integer> toDelete = new ArrayList<>();
+                    ArrayList<MongoConnection> toDelete = new ArrayList<>();
 
                     for (var e : new ArrayList<>(borrowedConnections.entrySet())) {
                         // Use borrowedFromHost to find connections that were borrowed from this host
@@ -599,9 +601,11 @@ public class PooledDriver extends DriverBase {
                         }
                     }
 
-                    for (Integer i : toDelete) {
-                        if (borrowedConnections.remove(i) != null) {
-                            h.decrementBorrowedConnections();
+                    for (MongoConnection c : toDelete) {
+                        ConnectionContainer removed = borrowedConnections.remove(c);
+
+                        if (removed != null) {
+                            decrementBorrowed(removed, h);
                         }
                     }
 
@@ -703,37 +707,22 @@ public class PooledDriver extends DriverBase {
         // Cleanup dead borrowed connections - connections that are no longer connected
         // but still tracked as borrowed (can happen on network errors, timeouts, etc.)
         try {
-            List<Integer> deadBorrowedPorts = new ArrayList<>();
-            Map<String, Integer> hostsToDecrement = new HashMap<>();
+            List<MongoConnection> deadBorrowed = new ArrayList<>();
 
             for (var bcEntry : new ArrayList<>(borrowedConnections.entrySet())) {
                 ConnectionContainer cc = bcEntry.getValue();
                 if (cc == null || cc.getCon() == null || !cc.getCon().isConnected()) {
-                    deadBorrowedPorts.add(bcEntry.getKey());
-                    // Use borrowedFromHost for correct counter decrement (not getConnectedTo which may have changed)
-                    if (cc != null && cc.getBorrowedFromHost() != null) {
-                        hostsToDecrement.merge(cc.getBorrowedFromHost(), 1, Integer::sum);
-                    }
+                    deadBorrowed.add(bcEntry.getKey());
                 }
             }
 
             // Remove dead entries and decrement counters atomically per-entry.
-            // Only decrement when remove() actually returned the entry — another thread
+            // Only decrement when remove() actually returned the entry - another thread
             // (releaseConnection) may have already handled it.
-            for (int port : deadBorrowedPorts) {
-                ConnectionContainer removed = borrowedConnections.remove(port);
+            for (MongoConnection dead : deadBorrowed) {
+                ConnectionContainer removed = borrowedConnections.remove(dead);
                 if (removed != null) {
-                    String hostKey = removed.getBorrowedFromHost();
-                    if (hostKey != null) {
-                        Host h = hosts.get(hostKey);
-                        if (h == null) {
-                            String hostOnly = hostKey.split(":")[0];
-                            h = hosts.get(hostOnly);
-                        }
-                        if (h != null) {
-                            h.decrementBorrowedConnections();
-                        }
-                    }
+                    decrementBorrowed(removed, hostFor(removed.getBorrowedFromHost()));
                     if (removed.getCon() != null) {
                         try { removed.getCon().close(); } catch (Exception ignore) {}
                     }
@@ -741,8 +730,8 @@ public class PooledDriver extends DriverBase {
                 }
             }
 
-            if (!deadBorrowedPorts.isEmpty()) {
-                log.warn("Cleaned up {} dead borrowed connections", deadBorrowedPorts.size());
+            if (!deadBorrowed.isEmpty()) {
+                log.warn("Cleaned up {} dead borrowed connections", deadBorrowed.size());
                 markStatsDirty();
             }
         } catch (Exception e) {
@@ -1248,17 +1237,17 @@ public class PooledDriver extends DriverBase {
             // Clean up borrowed connections for the removed host (same as handleHelloResult).
             // Without this, borrowed entries linger and their counters are never decremented,
             // causing permanent drift if the host is later re-added with a fresh Host object.
-            ArrayList<Integer> borrowedToDelete = new ArrayList<>();
+            ArrayList<MongoConnection> borrowedToDelete = new ArrayList<>();
             for (var e : new ArrayList<>(borrowedConnections.entrySet())) {
                 String borrowedFrom = e.getValue().getBorrowedFromHost();
                 if (normalizedHost.equals(borrowedFrom)) {
                     borrowedToDelete.add(e.getKey());
                 }
             }
-            for (Integer port : borrowedToDelete) {
-                ConnectionContainer removed = borrowedConnections.remove(port);
+            for (MongoConnection borrowed : borrowedToDelete) {
+                ConnectionContainer removed = borrowedConnections.remove(borrowed);
                 if (removed != null) {
-                    h.decrementBorrowedConnections();
+                    decrementBorrowed(removed, h);
                     // Close the connection: threads blocked in a read on this dead host
                     // (e.g. frozen VM, network partition) are woken up immediately with a
                     // network error and can retry on the new primary. Without this they
@@ -1534,19 +1523,13 @@ public class PooledDriver extends DriverBase {
 
             bc.touch();
             bc.setBorrowedFromHost(host);  // Track the host we borrowed from for correct counter decrement
-            ConnectionContainer previous = borrowedConnections.put(bc.getCon().getSourcePort(), bc);
+            bc.borrowedFrom = h;
+            ConnectionContainer previous = borrowedConnections.put(bc.getCon(), bc);
             if (previous != null) {
-                // A stale entry with the same sourcePort was overwritten (port reuse after reconnect).
-                // Decrement the counter for the previous entry's host to prevent permanent drift.
-                String prevHost = previous.getBorrowedFromHost();
-                if (prevHost != null) {
-                    Host prevH = hosts.get(prevHost);
-                    if (prevH != null) {
-                        prevH.decrementBorrowedConnections();
-                        log.warn("Overwritten borrowed entry detected (sourcePort={}). Previous borrowedFrom={}. Counter corrected.",
-                                 bc.getCon().getSourcePort(), prevHost);
-                    }
-                }
+                // This very connection was still tracked as borrowed: the entry is replaced, so
+                // its count has to go, too.
+                decrementBorrowed(previous, hostFor(previous.getBorrowedFromHost()));
+                log.warn("Connection to {} was borrowed while still marked as borrowed. Counter corrected.", host);
             }
             h.incrementBorrowedConnections();
             stats.get(DriverStatsKey.CONNECTIONS_BORROWED).incrementAndGet();
@@ -1952,7 +1935,34 @@ public class PooledDriver extends DriverBase {
         }
     }
 
-    public Map<Integer, ConnectionContainer> getBorrowedConnections() {
+    /** The Host of a key in the hosts map, also for keys stored without a port; null if it is gone. */
+    private Host hostFor(String hostKey) {
+        if (hostKey == null) {
+            return null;
+        }
+
+        Host h = hosts.get(hostKey);
+
+        if (h == null) {
+            h = hosts.get(hostKey.split(":")[0]);
+        }
+
+        return h;
+    }
+
+    /**
+     * Takes the count of a removed borrowed entry off the Host it was borrowed from - not off a Host
+     * which has been created again under the same name since.
+     */
+    private void decrementBorrowed(ConnectionContainer removed, Host fallback) {
+        Host h = removed.borrowedFrom != null ? removed.borrowedFrom : fallback;
+
+        if (h != null) {
+            h.decrementBorrowedConnections();
+        }
+    }
+
+    public Map<MongoConnection, ConnectionContainer> getBorrowedConnections() {
         return new HashMap<>(borrowedConnections);
     }
 
@@ -1967,7 +1977,7 @@ public class PooledDriver extends DriverBase {
             // Don't call con.close() here because it would call back to closeConnection()
             // and cause infinite recursion. The PooledDriver.close() method will close
             // all borrowed connections anyway.
-            borrowedConnections.remove(con.getSourcePort());
+            borrowedConnections.remove(con);
             return;
         }
         stats.get(DriverStatsKey.CONNECTIONS_RELEASED).incrementAndGet();
@@ -1977,163 +1987,155 @@ public class PooledDriver extends DriverBase {
             throw new IllegalArgumentException("Got connection of wrong type back!");
         }
 
-        if (con.getSourcePort() != 0) { // sourceport== 0 probably closed or broken
-            var c = borrowedConnections.remove(con.getSourcePort());
+        var c = borrowedConnections.remove(con);
+        markStatsDirty();
+
+        if (c == null) {
+            // log.debug("Returning not borrowed connection!?!?");
+            if (con.isConnected()) {
+                // c = new Connection((SingleMongoConnection) con);
+
+                stats.get(DriverStatsKey.CONNECTIONS_CLOSED).incrementAndGet();
+                markStatsDirty();
+                con.close();
+            }
+
+            return;
+        }
+
+        // Decrement counter on the ORIGINAL host where connection was borrowed from
+        // This prevents counter drift when topology changes during borrow/release.
+        // Defensive fallback: if borrowedFromHost is missing (should not happen), try to decrement based on
+        // current connectedTo / connectedToHost to avoid counter drift/leaks.
+        String borrowedFrom = c.getBorrowedFromHost();
+        boolean decremented = false;
+        if (c.borrowedFrom != null) {
+            c.borrowedFrom.decrementBorrowedConnections();
+            decremented = true;
+        } else if (borrowedFrom != null) {
+            Host originalHost = hosts.get(borrowedFrom);
+            if (originalHost != null) {
+                originalHost.decrementBorrowedConnections();
+                decremented = true;
+            }
+            // else: original host was removed, counter is gone with it - that's fine
+        }
+
+        if (!decremented) {
+            // Fallback based on where the connection thinks it is connected to.
+            // This is less accurate during topology changes, but better than leaking the counter.
+            String connectedTo = con.getConnectedTo();
+            Host h = connectedTo == null ? null : hosts.get(connectedTo);
+            if (h == null) {
+                String connectedToHost = con.getConnectedToHost();
+                h = connectedToHost == null ? null : hosts.get(connectedToHost);
+            }
+            if (h != null) {
+                h.decrementBorrowedConnections();
+                decremented = true;
+            } else {
+                log.warn("Could not decrement borrowed counter for released connection: borrowedFromHost={}, connectedTo={}, connectedToHost={} - counter may drift", borrowedFrom, con.getConnectedTo(), con.getConnectedToHost());
+            }
+        }
+
+        // Don't return closed/broken connections to the pool - they would cause
+        // "Illegal opcode" errors for the next thread that borrows them.
+        // Instead, discard and signal ConnectionWaiter to create a replacement.
+        if (!con.isConnected()) {
+            log.debug("Connection to {} already closed, not returning to pool - signaling for replacement", con.getConnectedTo());
+            stats.get(DriverStatsKey.CONNECTIONS_CLOSED).incrementAndGet();
+            markStatsDirty();
+            // Wake ConnectionWaiter so it creates a replacement connection
+            waitCounterLock.lock();
+            try {
+                waitCounterCondition.signalAll();
+            } finally {
+                waitCounterLock.unlock();
+            }
+            return;
+        }
+
+        // NEVER pool a connection whose sent request still awaits its reply: the next
+        // borrower would read the predecessor's answer - THE source of the wire-desync
+        // family ("out of sync: expected reply to X, got Y", "Illegal opcode"). Whatever
+        // abandoned the request (interrupt, outer timeout between send and read) - the
+        // connection is poisoned, close it and let the pool create a fresh one.
+        if (con.hasPendingReplies()) {
+            String pending = "?";
+            boolean expectedAbandon = false;
+
+            if (con instanceof SingleMongoConnection smc) {
+                pending = smc.pendingReplySummary();
+                // a tailable/awaitData teardown legitimately walks away from its in-flight
+                // getMore - close quietly; anything else is an abandoned reply worth a WARN
+                expectedAbandon = smc.pendingRepliesAreOnlyGetMore();
+            }
+
+            if (expectedAbandon) {
+                log.debug("Released connection to {} still awaits replies ({}) - closing instead of pooling",
+                    con.getConnectedTo(), pending);
+            } else {
+                log.warn("Released connection to {} still awaits replies ({}) - closing instead of pooling",
+                    con.getConnectedTo(), pending);
+            }
+            stats.get(DriverStatsKey.CONNECTIONS_CLOSED).incrementAndGet();
             markStatsDirty();
 
-            if (c == null) {
-                // log.debug("Returning not borrowed connection!?!?");
-                if (con.isConnected()) {
-                    // c = new Connection((SingleMongoConnection) con);
-
-                    stats.get(DriverStatsKey.CONNECTIONS_CLOSED).incrementAndGet();
-                    markStatsDirty();
-                    con.close();
-                }
-
-                return;
+            try {
+                con.close();
+            } catch (Exception ignored) {
             }
 
-            // Decrement counter on the ORIGINAL host where connection was borrowed from
-            // This prevents counter drift when topology changes during borrow/release.
-            // Defensive fallback: if borrowedFromHost is missing (should not happen), try to decrement based on
-            // current connectedTo / connectedToHost to avoid counter drift/leaks.
-            String borrowedFrom = c.getBorrowedFromHost();
-            boolean decremented = false;
-            if (borrowedFrom != null) {
-                Host originalHost = hosts.get(borrowedFrom);
-                if (originalHost != null) {
-                    originalHost.decrementBorrowedConnections();
-                    decremented = true;
-                }
-                // else: original host was removed, counter is gone with it - that's fine
+            return;
+        }
+
+        // Don't pool connections that exceeded their lifetime (or idle time) while borrowed -
+        // pooling them parks already-expired connections until the heartbeat's expiry sweep
+        // runs, which lags behind under load. A borrow burst then keeps the pool far above
+        // its per-host minimum for seconds (the testLotsConnectionPool flaky). Closing on
+        // release matches what the official MongoDB drivers do.
+        long now = System.currentTimeMillis();
+
+        if (c.getCreated() < now - getMaxConnectionLifetime()
+                || c.getLastUsed() < now - getMaxConnectionIdleTime()) {
+            log.debug("Connection to {} exceeded lifetime/idle time while borrowed - closing instead of pooling", con.getConnectedTo());
+            stats.get(DriverStatsKey.CONNECTIONS_CLOSED).incrementAndGet();
+            markStatsDirty();
+
+            try {
+                con.close();
+            } catch (Exception ignored) {
             }
 
-            if (!decremented) {
-                // Fallback based on where the connection thinks it is connected to.
-                // This is less accurate during topology changes, but better than leaking the counter.
-                String connectedTo = con.getConnectedTo();
-                Host h = connectedTo == null ? null : hosts.get(connectedTo);
-                if (h == null) {
-                    String connectedToHost = con.getConnectedToHost();
-                    h = connectedToHost == null ? null : hosts.get(connectedToHost);
-                }
-                if (h != null) {
-                    h.decrementBorrowedConnections();
-                    decremented = true;
-                } else {
-                    log.warn("Could not decrement borrowed counter for released connection: borrowedFromHost={}, connectedTo={}, connectedToHost={} - counter may drift", borrowedFrom, con.getConnectedTo(), con.getConnectedToHost());
-                }
-            }
+            return;
+        }
 
-            // Don't return closed/broken connections to the pool — they would cause
-            // "Illegal opcode" errors for the next thread that borrows them.
-            // Instead, discard and signal ConnectionWaiter to create a replacement.
-            if (!con.isConnected()) {
-                log.debug("Connection to {} already closed, not returning to pool — signaling for replacement", con.getConnectedTo());
-                stats.get(DriverStatsKey.CONNECTIONS_CLOSED).incrementAndGet();
-                markStatsDirty();
-                // Wake ConnectionWaiter so it creates a replacement connection
-                waitCounterLock.lock();
+        // Return connection to the pool it currently belongs to (may differ from borrowedFrom after failover)
+        if (con.getConnectedTo() != null) {
+            Host h = hosts.get(con.getConnectedTo());
+            // If not found with host:port, try with just hostname (handles case where
+            // hosts map was populated without port numbers)
+            if (h == null) {
+                h = hosts.get(con.getConnectedToHost());
+            }
+            if (h != null) {
+                // Use offer() with timeout instead of add() to prevent lock convoy under high contention
                 try {
-                    waitCounterCondition.signalAll();
-                } finally {
-                    waitCounterLock.unlock();
-                }
-                return;
-            }
-
-            // NEVER pool a connection whose sent request still awaits its reply: the next
-            // borrower would read the predecessor's answer - THE source of the wire-desync
-            // family ("out of sync: expected reply to X, got Y", "Illegal opcode"). Whatever
-            // abandoned the request (interrupt, outer timeout between send and read) - the
-            // connection is poisoned, close it and let the pool create a fresh one.
-            if (con.hasPendingReplies()) {
-                String pending = "?";
-                boolean expectedAbandon = false;
-
-                if (con instanceof SingleMongoConnection smc) {
-                    pending = smc.pendingReplySummary();
-                    // a tailable/awaitData teardown legitimately walks away from its in-flight
-                    // getMore - close quietly; anything else is an abandoned reply worth a WARN
-                    expectedAbandon = smc.pendingRepliesAreOnlyGetMore();
-                }
-
-                if (expectedAbandon) {
-                    log.debug("Released connection to {} still awaits replies ({}) - closing instead of pooling",
-                        con.getConnectedTo(), pending);
-                } else {
-                    log.warn("Released connection to {} still awaits replies ({}) - closing instead of pooling",
-                        con.getConnectedTo(), pending);
-                }
-                stats.get(DriverStatsKey.CONNECTIONS_CLOSED).incrementAndGet();
-                markStatsDirty();
-
-                try {
-                    con.close();
-                } catch (Exception ignored) {
-                }
-
-                return;
-            }
-
-            // Don't pool connections that exceeded their lifetime (or idle time) while borrowed —
-            // pooling them parks already-expired connections until the heartbeat's expiry sweep
-            // runs, which lags behind under load. A borrow burst then keeps the pool far above
-            // its per-host minimum for seconds (the testLotsConnectionPool flaky). Closing on
-            // release matches what the official MongoDB drivers do.
-            long now = System.currentTimeMillis();
-
-            if (c.getCreated() < now - getMaxConnectionLifetime()
-                    || c.getLastUsed() < now - getMaxConnectionIdleTime()) {
-                log.debug("Connection to {} exceeded lifetime/idle time while borrowed - closing instead of pooling", con.getConnectedTo());
-                stats.get(DriverStatsKey.CONNECTIONS_CLOSED).incrementAndGet();
-                markStatsDirty();
-
-                try {
-                    con.close();
-                } catch (Exception ignored) {
-                }
-
-                return;
-            }
-
-            // Return connection to the pool it currently belongs to (may differ from borrowedFrom after failover)
-            if (con.getConnectedTo() != null) {
-                Host h = hosts.get(con.getConnectedTo());
-                // If not found with host:port, try with just hostname (handles case where
-                // hosts map was populated without port numbers)
-                if (h == null) {
-                    h = hosts.get(con.getConnectedToHost());
-                }
-                if (h != null) {
-                    // Use offer() with timeout instead of add() to prevent lock convoy under high contention
-                    try {
-                        if (!h.getConnectionPool().offer(c, 100, TimeUnit.MILLISECONDS)) {
-                            log.warn("Could not return connection to pool within timeout - closing connection");
-                            stats.get(DriverStatsKey.CONNECTIONS_CLOSED).incrementAndGet();
-                            try { c.getCon().close(); } catch (Exception ignored) {}
-                        }
-                    } catch (InterruptedException e) {
-                        Thread.currentThread().interrupt();
-                        log.warn("Interrupted while returning connection to pool - closing connection");
+                    if (!h.getConnectionPool().offer(c, 100, TimeUnit.MILLISECONDS)) {
+                        log.warn("Could not return connection to pool within timeout - closing connection");
                         stats.get(DriverStatsKey.CONNECTIONS_CLOSED).incrementAndGet();
                         try { c.getCon().close(); } catch (Exception ignored) {}
                     }
-                    markStatsDirty();
-                } else {
-                    // Host was removed from pool - close connection
-                    log.debug("Host {} no longer available, closing connection", con.getConnectedTo());
+                } catch (InterruptedException e) {
+                    Thread.currentThread().interrupt();
+                    log.warn("Interrupted while returning connection to pool - closing connection");
                     stats.get(DriverStatsKey.CONNECTIONS_CLOSED).incrementAndGet();
-                    markStatsDirty();
-                    try {
-                        con.close();
-                    } catch (Exception ignored) {
-                    }
+                    try { c.getCon().close(); } catch (Exception ignored) {}
                 }
+                markStatsDirty();
             } else {
-                // Connection has no target host - close it
-                log.debug("Connection has no target host, closing");
+                // Host was removed from pool - close connection
+                log.debug("Host {} no longer available, closing connection", con.getConnectedTo());
                 stats.get(DriverStatsKey.CONNECTIONS_CLOSED).incrementAndGet();
                 markStatsDirty();
                 try {
@@ -2142,47 +2144,13 @@ public class PooledDriver extends DriverBase {
                 }
             }
         } else {
-            // Connection is broken (sourcePort == 0) - clean up stale entries and decrement borrowed counters
-            List<Integer> sourcePortsToDelete = new ArrayList<>();
-            Map<String, Integer> hostsToDecrement = new HashMap<>();
-
-            for (int port : new ArrayList<Integer>(borrowedConnections.keySet())) {
-                ConnectionContainer connectionContainer = borrowedConnections.get(port);
-
-                if (connectionContainer == null || connectionContainer.getCon() == null
-                        || connectionContainer.getCon().getSourcePort() == 0) {
-                    sourcePortsToDelete.add(port);
-                    // Track which host this connection was BORROWED FROM so we can decrement its counter correctly
-                    if (connectionContainer != null) {
-                        String hostKey = connectionContainer.getBorrowedFromHost();
-                        if (hostKey != null) {
-                            hostsToDecrement.merge(hostKey, 1, Integer::sum);
-                        }
-                    }
-                }
-            }
-
-            // Remove stale entries and decrement only when remove() succeeds,
-            // to prevent double-decrement if releaseConnection() handled it concurrently.
-            for (int port : sourcePortsToDelete) {
-                ConnectionContainer removed = borrowedConnections.remove(port);
-                if (removed != null) {
-                    String hostKey = removed.getBorrowedFromHost();
-                    if (hostKey != null) {
-                        Host h = hosts.get(hostKey);
-                        if (h == null) {
-                            String hostOnly = hostKey.split(":")[0];
-                            h = hosts.get(hostOnly);
-                        }
-                        if (h != null) {
-                            h.decrementBorrowedConnections();
-                        }
-                    }
-                }
-            }
-
-            if (!sourcePortsToDelete.isEmpty()) {
-                markStatsDirty();
+            // Connection has no target host - close it
+            log.debug("Connection has no target host, closing");
+            stats.get(DriverStatsKey.CONNECTIONS_CLOSED).incrementAndGet();
+            markStatsDirty();
+            try {
+                con.close();
+            } catch (Exception ignored) {
             }
         }
     }
@@ -2709,6 +2677,7 @@ public class PooledDriver extends DriverBase {
         private long created;
         private long lastUsed;
         private String borrowedFromHost;  // Track which host this was borrowed from for correct counter decrement
+        private volatile Host borrowedFrom;  // the Host object that counted the borrow, it may be gone meanwhile
 
         public ConnectionContainer(SingleMongoConnection con) {
             this.con = con;

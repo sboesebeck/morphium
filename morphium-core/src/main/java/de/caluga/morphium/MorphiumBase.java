@@ -628,8 +628,13 @@ public abstract class MorphiumBase {
     public boolean exists(String db) throws MorphiumDriverException {
         MongoConnection primaryConnection = getDriver().getPrimaryConnection(null);
         ListDatabasesCommand cmd = new ListDatabasesCommand(primaryConnection);
-        var dbs = cmd.getList();
-        cmd.releaseConnection();
+        List<Map<String, Object>> dbs;
+
+        try {
+            dbs = cmd.getList();
+        } finally {
+            cmd.releaseConnection();
+        }
 
         // var ret = getDriver().runCommand("admin", Doc.of("listDatabasess", 1));
         for (Map<String, Object> l : dbs) {

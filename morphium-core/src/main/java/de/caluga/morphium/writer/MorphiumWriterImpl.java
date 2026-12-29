@@ -651,12 +651,17 @@ public class MorphiumWriterImpl implements MorphiumWriter, ShutdownListener {
                                         }
                                         upd.addUpdate(filter, updateDoc, null, false, false, null, null, null);
 
-                                        Map<String, Object> result = upd.execute();
-                                        // WriteMongoCommand.execute() may swap the connection on retries
-                                        // (e.g. "not primary" errors). Always capture the potentially new
-                                        // reference BEFORE any branching, so the finally block and the
-                                        // next loop iteration use the correct connection.
-                                        con = upd.getConnection();
+                                        Map<String, Object> result;
+
+                                        try {
+                                            result = upd.execute();
+                                        } finally {
+                                            // WriteMongoCommand.execute() may swap the connection on retries
+                                            // (e.g. "not primary" errors), also when it throws in the end: the
+                                            // finally block and the next loop iteration need the current one
+                                            con = upd.getConnection();
+                                        }
+
                                         MorphiumDriverException rejected = entityRejectionOf(coll, result);
 
                                         if (rejected != null) {
@@ -3430,8 +3435,8 @@ public class MorphiumWriterImpl implements MorphiumWriter, ShutdownListener {
                     cmd = null;
                     // con = null is NOT optional: without it the finally below releases the
                     // connection a SECOND time. By then the pool may have handed it to the next
-                    // borrower (borrowedConnections is keyed by source port, the re-borrow
-                    // re-registers the same port), so the second release steals that borrower's
+                    // borrower (the same connection object, registered as borrowed again), so
+                    // the second release steals that borrower's
                     // connection mid-request - its un-read reply then poisoned the pool for the
                     // next user: THE source of the "out of sync"/"Illegal opcode" wire-desync
                     // family. Every sibling call site in this class already nulls con; this one

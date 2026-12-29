@@ -1395,6 +1395,7 @@ public class ReplicationManager {
 
             // Use synchronous execution to ensure the progress report is acknowledged
             int msgId = cmd.executeAsync();
+            con = cmd.getConnection(); // a retry may have swapped it
             Map<String, Object> result = con.readSingleAnswer(msgId);
             if (result != null && Double.valueOf(1.0).equals(result.get("ok"))) {
                 lastReportedSequence.set(currentSeq);
@@ -2156,6 +2157,7 @@ public class ReplicationManager {
             cmd.setDb("admin");
             cmd.setCmdData(Doc.of("poppyCursorAlive", cursorIdNum.longValue()));
             int msgId = cmd.executeAsync();
+            con = cmd.getConnection(); // a retry may have swapped it
             Map<String, Object> result = con.readSingleAnswer(msgId);
 
             if (result != null && Double.valueOf(1.0).equals(result.get("ok"))) {
@@ -2419,6 +2421,7 @@ public class ReplicationManager {
             cmd.setDb(db);
             cmd.setCmdData(Doc.of("dbHash", 1, "collections", colls, "$db", db));
             int msgId = cmd.executeAsync();
+            con = cmd.getConnection(); // a retry may have swapped it
             Map<String, Object> result = con.readSingleAnswer(msgId);
             return extractCollectionHashes(db, result);
         } finally {
@@ -2746,8 +2749,9 @@ public class ReplicationManager {
         // socket read blocked on a slow primary ignores Thread.interrupt() and would otherwise
         // run out its full 60s read timeout, long after stop()'s bounded join gave up.
         inFlightSyncConnection = con;
+        FindCommand findCmd = null;
         try {
-            FindCommand findCmd = new FindCommand(con)
+            findCmd = new FindCommand(con)
                 .setDb(dbName)
                 .setColl(collName)
                 .setFilter(Doc.of())
@@ -2783,7 +2787,14 @@ public class ReplicationManager {
             return documents.size();
         } finally {
             inFlightSyncConnection = null;
-            primaryMorphium.getDriver().releaseConnection(con);
+
+            // released through the command, so it happens once (#617): a completed read has given the
+            // connection back already, and a retry may have swapped it
+            if (findCmd != null) {
+                findCmd.releaseConnection();
+            } else {
+                primaryMorphium.getDriver().releaseConnection(con);
+            }
         }
     }
 
