@@ -78,6 +78,7 @@ Come from 6.2 or older? Do [6.2 to 6.3](migration-v6_2-to-v6_3.md) first.
 | [44](#44-the-login-mechanism-is-used-as-configured-505) | The login mechanism is used as configured, an unknown one is refused | you set `authMechanism`, also in an `atlasUrl` | remove it, or make sure the server and the user support it |
 | [45](#45-the-encryption-settings-are-read-from-properties-json-and-a-resolver) | The encryption settings are read from properties, JSON and a resolver; class names are resolved; `equals` compares all fields | your configuration has entries such as `credentials_encrypted`, `credentials_encryption_key` or `encryption_key_provider_class`, which were ignored so far, or you set `messaging_class`, or compare configurations with `equals` | check these entries: they take effect now, and a wrong class name stops the start |
 | [46](#46-wire-compression-is-negotiated-github-503) | Wire compression is negotiated; `zstd` works | you set a compression type on the client, or `--compressor` on PoppyDB | configure the client too if replies should be compressed; add `zstd-jni` for zstd |
+| [53](#53-create_on_startup-creates-the-collections-and-indexes-of-a-new-database-615) | `CREATE_ON_STARTUP` creates the indexes of a new database | you use `IndexCheck.CREATE_ON_STARTUP` | check the log of the first start, remove duplicates |
 
 **Tests with the InMemoryDriver**
 
@@ -1230,6 +1231,17 @@ equal behaves differently.
 With MongoDB, a compressor its `net.compression.compressors` does not list is not used any more (6.x sent messages the server could not read). If you switch over an
 `enum CompressionType` value in your code, add `ZSTD`.
 
+### 53. `CREATE_ON_STARTUP` creates the collections and indexes of a new database (#615)
+
+**Affected:** applications with `IndexCheck.CREATE_ON_STARTUP` (the default of `spring-boot-morphium`). Since 6.2.0 an entity whose collection did not exist got no indexes until
+the next restart.
+
+Every entity with `@Index` on the classpath now has its collection and indexes after the start, also one the application never uses; with `CappedCheck.CREATE_ON_WRITE_NEW_COL` so
+does every entity with `@Capped`, a `schemaDef`, a `comment` or a `@Collation`. Unique indexes take effect from the first write. The user needs the right to create collections
+and indexes. A `NameProvider` is asked once, at startup; collections it names later get indexes only with `CREATE_ON_WRITE_NEW_COL`.
+
+**Do:** look for errors about indexes at the first start. A database that was filled without them can contain duplicates, for which the unique index cannot be created.
+
 ## Tests with the InMemoryDriver
 
 ### 47. The InMemoryDriver stores what a wire driver reads back
@@ -1530,6 +1542,7 @@ replicate `admin.system.roles`: create custom roles only after the whole replica
 - [ ] (44) Search your settings and connection strings for `authMechanism`: a value Morphium does not implement stops the start now.
 - [ ] (45) Check the configuration for `credentials*`, `*ProviderClass`/`*_provider_class` and `messagingClass`, and for comparisons of configurations with `equals`.
 - [ ] (46) If you use `--compressor` on PoppyDB, set the same compression type on the clients that should get compressed replies; with zstd add `com.github.luben:zstd-jni`.
+- [ ] (53) With `CREATE_ON_STARTUP`, check the log of the first start for index errors and check for duplicates under unique indexes.
 
 **Tests with the InMemoryDriver**
 

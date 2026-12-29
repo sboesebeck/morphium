@@ -451,7 +451,7 @@ public class MorphiumWriterImpl implements MorphiumWriter, ShutdownListener {
         }
 
         if (morphium.getConfig().collectionCheckSettings().getCappedCheck().equals(CappedCheck.CREATE_ON_WRITE_NEW_COL) && !morphium.getDriver().isTransactionInProgress() && !morphium.getDriver().exists(getDbName(), coll)) {
-            createCappedCollection(type, coll);
+            createCollectionWithEntityOptions(morphium, type, coll);
 
             if (morphium.getConfig().collectionCheckSettings().getIndexCheck().equals(IndexCheck.CREATE_ON_WRITE_NEW_COL)) {
                 morphium.ensureIndicesFor(type, coll, callback);
@@ -1167,12 +1167,14 @@ public class MorphiumWriterImpl implements MorphiumWriter, ShutdownListener {
         store(lst, null, callback);
     }
 
-    private void createCappedCollection(Class c) {
-        createCappedCollection(c, null);
-    }
-
-    @SuppressWarnings("SameParameterValue")
-    private void createCappedCollection(Class c, String collectionName) {
+    /**
+     * Creates the collection of an entity with what only its creation can set: capped, validator, comment and collation. Does nothing if it exists.
+     * <p>
+     * Internal: shared between the first write of this writer and the start of Morphium (#615), which needs it whatever writer is configured.
+     *
+     * @param collectionName the collection to look for, not null
+     */
+    public static void createCollectionWithEntityOptions(Morphium morphium, Class<?> c, String collectionName) throws MorphiumDriverException {
         if (logger.isDebugEnabled()) {
             logger.debug("Collection does not exist - ensuring indices / capped status / Schema" + " validation");
         }
@@ -1183,7 +1185,7 @@ public class MorphiumWriterImpl implements MorphiumWriter, ShutdownListener {
 
         try {
             con = morphium.getDriver().getPrimaryConnection(morphium.getWriteConcernForClass(c));
-            ListCollectionsCommand lcmd = new ListCollectionsCommand(con).setDb(getDbName()).setFilter(Doc.of("name", collectionName));
+            ListCollectionsCommand lcmd = new ListCollectionsCommand(con).setDb(morphium.getConfig().connectionSettings().getDatabase()).setFilter(Doc.of("name", collectionName));
             var result = lcmd.execute();
             lcmd.releaseConnection();
             con = null;

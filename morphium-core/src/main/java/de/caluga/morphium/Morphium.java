@@ -16,6 +16,7 @@ import de.caluga.morphium.cache.MorphiumCacheImpl;
 import de.caluga.morphium.changestream.ChangeStreamEvent;
 import de.caluga.morphium.changestream.ChangeStreamListener;
 import de.caluga.morphium.config.CollectionCheckSettings.IndexCheck;
+import de.caluga.morphium.config.CollectionCheckSettings.CappedCheck;
 import de.caluga.morphium.driver.AuthMechanisms;
 import de.caluga.morphium.driver.*;
 import de.caluga.morphium.driver.commands.*;
@@ -68,6 +69,7 @@ import java.util.*;
 import java.util.concurrent.*;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.function.BiConsumer;
 import de.caluga.morphium.driver.DnsSrvResolver;
 
 /**
@@ -736,6 +738,11 @@ public class Morphium extends MorphiumBase implements AutoCloseable {
                                     cmd.releaseConnection();
                                 }
                             }
+
+                            // the first write finds the collection and does not create the indexes anymore (#615)
+                            if (getConfig().collectionCheckSettings().getIndexCheck().equals(IndexCheck.CREATE_ON_WRITE_NEW_COL) && !Msg.class.isAssignableFrom(cls)) {
+                                createIndicesAtStartup(cls, getMapper().getCollectionName(cls));
+                            }
                         }
 
                     case CREATE_ON_WRITE_NEW_COL:
@@ -748,34 +755,146 @@ public class Morphium extends MorphiumBase implements AutoCloseable {
             }
         }
 
-        if (!getConfig().collectionCheckSettings().getIndexCheck().equals(IndexCheck.NO_CHECK) && (getConfig().collectionCheckSettings().getIndexCheck().equals(IndexCheck.CREATE_ON_STARTUP) ||
-                getConfig().collectionCheckSettings().getIndexCheck().equals(IndexCheck.WARN_ON_STARTUP))) {
+        if (getConfig().collectionCheckSettings().getIndexCheck().equals(IndexCheck.CREATE_ON_STARTUP)) {
+            createCollectionsAndIndicesOnStartup();
+        } else if (getConfig().collectionCheckSettings().getIndexCheck().equals(IndexCheck.WARN_ON_STARTUP)) {
             Map < Class<?>, List<IndexDescription >> missing = checkIndices(classInfo->!classInfo.getPackageName().startsWith("de.caluga.morphium"));
             if (missing != null && !missing.isEmpty()) {
                 for (Class<?> cls : missing.keySet()) {
-                    if (missing.get(cls).size() != 0) {
-                        if (Msg.class.isAssignableFrom(cls)) {
-                            // ignoring message class, messaging creates indexes
-                            continue;
-                        }
-
-                        try {
-                            if (getConfig().collectionCheckSettings().getIndexCheck().equals(IndexCheck.WARN_ON_STARTUP)) {
-                                log.warn("Missing indices for entity " + cls.getName() + ": " + missing.get(cls).size());
-                            } else if (getConfig().collectionCheckSettings().getIndexCheck().equals(IndexCheck.CREATE_ON_STARTUP)) {
-                                log.info("Creating missing indices for entity " + cls.getName());
-                                // noinspection unchecked
-                                ensureIndicesFor(cls);
-                            }
-                        } catch (Exception e) {
-                            log.error("Could not process indices for entity " + cls.getName(), e);
-                        }
+                    // ignoring message class, messaging creates indexes
+                    if (missing.get(cls).size() != 0 && !Msg.class.isAssignableFrom(cls)) {
+                        log.warn("Missing indices for entity " + cls.getName() + ": " + missing.get(cls).size());
                     }
                 }
             }
         }
 
         getCache().setValidCacheTime(CollectionInfo.class, 15000);
+    }
+
+    /**
+     * CREATE_ON_STARTUP (#615): every entity with indexes has them after the start, whether or not its collection existed. Creating an index creates a plain
+     * collection, so with CappedCheck.CREATE_ON_WRITE_NEW_COL the collections with options of their own are created first, as the first write would.
+     * Message classes are left to messaging, classes of Morphium itself are skipped.
+     * <p>
+     * A NameProvider is asked once, here. An entity that fails does not stop the others, a missing server stops everything (#587).
+     */
+    private void createCollectionsAndIndicesOnStartup() {
+        List<Class<?>> entities = new ArrayList<>();
+        List<String> classNames;
+
+        try {
+            classNames = ClassGraphCache.getClassInfoWithAnnotation(Entity.class.getName())
+                    .filter(classInfo->!classInfo.getPackageName().startsWith("de.caluga.morphium")).getNames();
+        } catch (Exception e) {
+            // no class path to scan (native image, for example): the start goes on, as it does in checkIndices()
+            log.error("Could not scan for entities, no indices are created", e);
+            return;
+        }
+
+        for (String cn : classNames) {
+            if (cn.startsWith("sun.") || cn.startsWith("com.sun.") || cn.startsWith("org.assertj.") || cn.startsWith("javax.")) {
+                continue;
+            }
+
+            try {
+                Class<?> entity = AnnotationAndReflectionHelper.classForName(cn);
+
+                if (annotationHelper.getAnnotationFromHierarchy(entity, Entity.class) != null && !Msg.class.isAssignableFrom(entity)) {
+                    entities.add(entity);
+                }
+            } catch (Throwable e) {
+                log.error("Could not load entity " + cn, e);
+            }
+        }
+
+        // collections that must not be created as plain ones by an index, because creating them specially failed
+        Set<String> failedCollections = new HashSet<>();
+
+        if (getConfig().collectionCheckSettings().getCappedCheck().equals(CappedCheck.CREATE_ON_WRITE_NEW_COL)) {
+            for (Class<?> entity : entities) {
+                String collection = null;
+
+                try {
+                    Entity e = annotationHelper.getAnnotationFromHierarchy(entity, Entity.class);
+
+                    if (e.schemaDef().isEmpty() && e.comment().isEmpty() && !annotationHelper.isAnnotationPresentInHierarchy(entity, Capped.class)
+                            && !annotationHelper.isAnnotationPresentInHierarchy(entity, de.caluga.morphium.annotations.Collation.class)) {
+                        continue;
+                    }
+
+                    collection = getMapper().getCollectionName(entity);
+
+                    if (!exists(getDatabase(), collection)) {
+                        MorphiumWriterImpl.createCollectionWithEntityOptions(this, entity, collection);
+                    }
+                } catch (Throwable e) {
+                    if (isNoServer(e)) {
+                        log.error("Cannot create collections and indices: no primary available", e);
+                        return;
+                    }
+
+                    failedCollections.add(collection);
+                    log.error("Could not create the collection for entity " + entity.getName(), e);
+                }
+            }
+        }
+
+        for (Class<?> entity : entities) {
+            try {
+                if (!annotationHelper.isAnnotationPresentInHierarchy(entity, Index.class) && annotationHelper.getFields(entity, Index.class).isEmpty()) {
+                    continue;
+                }
+
+                String collection = getMapper().getCollectionName(entity);
+
+                if (failedCollections.contains(collection)) {
+                    log.error("Not creating indices for entity " + entity.getName() + ": its collection could not be created");
+                    continue;
+                }
+
+                if (exists(getDatabase(), collection) && !hasMissingIndices(entity)) {
+                    continue;
+                }
+
+                createIndicesAtStartup(entity, collection);
+            } catch (Throwable e) {
+                if (isNoServer(e)) {
+                    log.error("Cannot create indices: no primary available", e);
+                    return;
+                }
+
+                log.error("Could not process indices for entity " + entity.getName(), e);
+            }
+        }
+    }
+
+    private boolean hasMissingIndices(Class<?> entity) {
+        try {
+            return !getMissingIndicesFor(entity).isEmpty();
+        } catch (Exception e) {
+            if (isNoServer(e)) {
+                throw new MorphiumException("Cannot check indices: no primary available", e);
+            }
+
+            // an invalid definition must not cost the entity its other indexes: create them one by one, the invalid one is reported there
+            log.debug("Could not compare indices of " + entity.getName() + ", creating all of them", e);
+            return true;
+        }
+    }
+
+    /** creates the indexes of an entity with the direct writer, so that they exist when this returns; a failing one is logged and does not stop the others */
+    private void createIndicesAtStartup(Class<?> entity, String collection) {
+        log.info("Creating indices for entity " + entity.getName());
+        ensureIndices(entity, collection, null, getConfig().writerSettings().getWriter(), (index, e) -> {
+            if (isNoServer(e)) {
+                throw e;
+            }
+
+            // the message of a server error can quote documents (the duplicate key, for example), which do not belong into a log
+            String reason = e.getMessage() == null ? e.getClass().getSimpleName() : e.getMessage().replaceAll("(?s)(dup key|language override|\\{).*", "...");
+            log.error("Could not create index " + index + " for entity " + entity.getName() + ": " + reason);
+        });
     }
 
     public MorphiumMessaging createMessaging() throws InstantiationException, IllegalAccessException, IllegalArgumentException, InvocationTargetException, NoSuchMethodException, SecurityException {
@@ -2644,6 +2763,15 @@ public class Morphium extends MorphiumBase implements AutoCloseable {
 
     @Override
     public <T> void ensureIndicesFor(Class<T> type, String onCollection, AsyncOperationCallback<T> callback, MorphiumWriter wr) {
+        ensureIndices(type, onCollection, callback, wr, null);
+    }
+
+    /**
+     * @param onError gets the key of an index that could not be created, and the reason; the other indexes are created then. With null the first failure is
+     *                thrown to the caller
+     */
+    private <T> void ensureIndices(Class<T> type, String onCollection, AsyncOperationCallback<T> callback, MorphiumWriter wr,
+                                   BiConsumer<String, RuntimeException> onError) {
         if (annotationHelper.isAnnotationPresentInHierarchy(type, Index.class)) {
             // List<Annotation> collations =
             // annotationHelper.getAllAnnotationsFromHierachy(type,
@@ -2655,12 +2783,24 @@ public class Morphium extends MorphiumBase implements AutoCloseable {
 
                 if (i.value().length > 0) {
                     List<Map<String, Object >> options = null;
-                    if (i.options().length > 0) {
-                        // options set
-                        options = createIndexKeyMapFrom(i.options());
+                    List<Map<String, Object >> idx;
+
+                    try {
+                        if (i.options().length > 0) {
+                            // options set
+                            options = createIndexKeyMapFrom(i.options());
+                        }
+
+                        idx = createIndexKeyMapFrom(i.value());
+                    } catch (RuntimeException e) {
+                        if (onError == null) {
+                            throw e;
+                        }
+
+                        onError.accept(Arrays.toString(i.value()), e);
+                        continue;
                     }
 
-                    List<Map<String, Object >> idx = createIndexKeyMapFrom(i.value());
                     int cnt = 0;
                     for (Map<String, Object> m : idx) {
                         Map<String, Object> optionsMap = null;
@@ -2673,13 +2813,14 @@ public class Morphium extends MorphiumBase implements AutoCloseable {
                             optionsMap = null;
                         }
 
-                        optionsMap = withCollation(optionsMap, i);
-
                         try {
+                            optionsMap = withCollation(optionsMap, i);
                             wr.createIndex(type, onCollection, IndexDescription.fromMaps(m, optionsMap), callback);
-                        } catch (Exception e) {
+                        } catch (RuntimeException e) {
                             if (e.getMessage() != null && e.getMessage().contains("already exists")) {
                                 log.warn("Index already exists: " + e.getMessage());
+                            } else if (onError != null) {
+                                onError.accept(m.keySet().toString(), e);
                             } else {
                                 throw e;
                             }
@@ -2695,30 +2836,31 @@ public class Morphium extends MorphiumBase implements AutoCloseable {
 
         if (flds != null && !flds.isEmpty()) {
             for (String f : flds) {
-                Index i = annotationHelper.getField(type, f).getAnnotation(Index.class);
-                Map<String, Object> idx = new LinkedHashMap<>();
-
-                if (i.decrement()) {
-                    idx.put(f, -1);
-                } else {
-                    idx.put(f, 1);
-                }
-
-                Map<String, Object> optionsMap = null;
-
-                if (createIndexKeyMapFrom(i.options()) != null) {
-                    optionsMap = createIndexKeyMapFrom(i.options()).get(0);
-                }
-
-                optionsMap = withCollation(optionsMap, i);
-
                 try {
-                    wr.createIndex(type, onCollection, IndexDescription.fromMaps(idx, optionsMap), callback);
-                } catch (Exception e) {
-                    if (e.getMessage().contains("already exists")) {
-                        log.warn("Index already exists: " + e.getMessage());
+                    Index i = annotationHelper.getField(type, f).getAnnotation(Index.class);
+                    Map<String, Object> idx = new LinkedHashMap<>();
+
+                    if (i.decrement()) {
+                        idx.put(f, -1);
                     } else {
-                        throw (e);
+                        idx.put(f, 1);
+                    }
+
+                    Map<String, Object> optionsMap = null;
+
+                    if (createIndexKeyMapFrom(i.options()) != null) {
+                        optionsMap = createIndexKeyMapFrom(i.options()).get(0);
+                    }
+
+                    optionsMap = withCollation(optionsMap, i);
+                    wr.createIndex(type, onCollection, IndexDescription.fromMaps(idx, optionsMap), callback);
+                } catch (RuntimeException e) {
+                    if (e.getMessage() != null && e.getMessage().contains("already exists")) {
+                        log.warn("Index already exists: " + e.getMessage());
+                    } else if (onError != null) {
+                        onError.accept(f, e);
+                    } else {
+                        throw e;
                     }
                 }
             }

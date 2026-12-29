@@ -177,6 +177,12 @@ public class MultiDriverTestBase {
         return getMorphiumAllInstances(false, true, false);
     }
 
+    /**
+     * The database is dropped right after the constructor, so indexes created there never reach a test. This is the effective behaviour the suite always had
+     * (#615); tests that need indexes create them or build their own instance. Instances that copy this config would otherwise create some 44 collections each.
+     */
+    private static final IndexCheck NO_STARTUP_INDEXES = IndexCheck.NO_CHECK;
+
     public static Stream<Arguments> getMorphiumAllInstances(boolean includeSingle, boolean includeInMem, boolean includePooled) {
         return getMorphiumAllInstances(includeSingle, includeInMem, includePooled, false);
     }
@@ -218,7 +224,7 @@ public class MultiDriverTestBase {
             pooled.driverSettings().setDriverName(PooledDriver.driverName)
                   .setDefaultReadPreference(base.driverSettings().getDefaultReadPreference());
             pooled.connectionSettings().setDatabase(baseDbPrefix + "_" + number.incrementAndGet());
-            pooled.collectionCheckSettings().setIndexCheck(IndexCheck.CREATE_ON_STARTUP)
+            pooled.collectionCheckSettings().setIndexCheck(NO_STARTUP_INDEXES)
                   .setCappedCheck(CappedCheck.CREATE_ON_STARTUP);
             log.info("Running test with DB " + pooled.connectionSettings().getDatabase() + " for " + pooled.driverSettings().getDriverName());
             Morphium pooledMorphium = new Morphium(pooled);
@@ -231,7 +237,7 @@ public class MultiDriverTestBase {
             single.driverSettings().setDriverName(SingleMongoConnectDriver.driverName)
                   .setDefaultReadPreference(base.driverSettings().getDefaultReadPreference());
             single.connectionSettings().setDatabase(baseDbPrefix + "_" + number.incrementAndGet());
-            single.collectionCheckSettings().setIndexCheck(IndexCheck.CREATE_ON_STARTUP)
+            single.collectionCheckSettings().setIndexCheck(NO_STARTUP_INDEXES)
                   .setCappedCheck(CappedCheck.CREATE_ON_STARTUP);
             log.info("Running test with DB " + single.connectionSettings().getDatabase() + " for " + single.driverSettings().getDriverName());
             Morphium singleMorphium = new Morphium(single);
@@ -260,7 +266,7 @@ public class MultiDriverTestBase {
             // Clear host seed for InMemoryDriver - it doesn't need external hosts
             inMemCfg.clusterSettings().setHostSeed(new java.util.ArrayList<>());
             inMemCfg.collectionCheckSettings().setCappedCheck(CappedCheck.CREATE_ON_STARTUP)
-                    .setIndexCheck(IndexCheck.CREATE_ON_STARTUP);
+                    .setIndexCheck(NO_STARTUP_INDEXES);
             Morphium inMem = new Morphium(inMemCfg);
             if (inMem.getDriver() instanceof InMemoryDriver) {
                 ((InMemoryDriver) inMem.getDriver()).setExpireCheck(500);

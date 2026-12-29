@@ -347,6 +347,9 @@ One atomic conditional update or upsert per repository method (`where`, `set`, `
 
 ### Fixed
 
+#### `CREATE_ON_STARTUP` creates the indexes of collections that do not exist yet (#615)
+Since 6.2.0 an entity whose collection did not exist was skipped, so a new database got no indexes, unique ones included. All entities with `@Index` now have them after the start, and `IndexCheck.CREATE_ON_WRITE_NEW_COL` with `CappedCheck.CREATE_ON_STARTUP` creates the indexes of the capped collections it creates. With `CappedCheck.CREATE_ON_WRITE_NEW_COL` collections with capped, validator, comment or collation settings are created at startup too. One failing index no longer costs the entity its others. See item 53 of the [migration guide](https://github.com/sboesebeck/morphium/blob/v7.0.0/docs/howtos/migration-v6-to-v7.md).
+
 #### `dec` with a map subtracts; `inc` map keys and dotted paths are translated (MOR-060, MOR-061, MOR-062, #424)
 **Breaking:** `dec(Query, Map)` and `dec(Map, Query)` added the amounts; remove negated workarounds. `inc` maps and `set`/`push` on dotted embedded paths wrote Java names; `Query.dec` with a `Number` keeps the type. See item 18 of the [migration guide](https://github.com/sboesebeck/morphium/blob/v7.0.0/docs/howtos/migration-v6-to-v7.md).
 

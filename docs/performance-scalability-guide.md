@@ -72,7 +72,7 @@ The `IndexCheck` setting controls what happens at startup when indices defined o
 | Setting | Behavior | Overhead |
 |---------|----------|----------|
 | `NO_CHECK` | Skip entirely | None |
-| `CREATE_ON_STARTUP` | Create missing indices (logs at INFO) | One `listIndexes` + `createIndex` per entity |
+| `CREATE_ON_STARTUP` | Create missing indices, also for collections that do not exist yet (logs at INFO) | Per indexed entity one `listCollections`, `listIndexes` for an existing collection, `createIndexes` where indices are missing |
 | `CREATE_ON_WRITE_NEW_COL` | Create when first writing to a new collection | Deferred |
 | `WARN_ON_STARTUP` | Log warnings for missing indices | One `listIndexes` per entity |
 
