@@ -78,7 +78,7 @@ Come from 6.2 or older? Do [6.2 to 6.3](migration-v6_2-to-v6_3.md) first.
 | [44](#44-the-login-mechanism-is-used-as-configured-505) | The login mechanism is used as configured, an unknown one is refused | you set `authMechanism`, also in an `atlasUrl` | remove it, or make sure the server and the user support it |
 | [45](#45-the-encryption-settings-are-read-from-properties-json-and-a-resolver) | The encryption settings are read from properties, JSON and a resolver; class names are resolved; `equals` compares all fields | your configuration has entries such as `credentials_encrypted`, `credentials_encryption_key` or `encryption_key_provider_class`, which were ignored so far, or you set `messaging_class`, or compare configurations with `equals` | check these entries: they take effect now, and a wrong class name stops the start |
 | [46](#46-wire-compression-is-negotiated-github-503) | Wire compression is negotiated; `zstd` works | you set a compression type on the client, or `--compressor` on PoppyDB | configure the client too if replies should be compressed; add `zstd-jni` for zstd |
-| [53](#53-borrowed-connections-of-the-wire-drivers-617-623) | `PooledDriver.getBorrowedConnections()` is keyed by the connection, not by the local port; an interrupted `SingleMongoConnectDriver.getConnection()` raises | you read that map, or interrupt threads that wait for the single connection | use the map's values; handle the `MorphiumDriverException` |
+| [55](#55-borrowed-connections-of-the-wire-drivers-617-623) | `PooledDriver.getBorrowedConnections()` is keyed by the connection, not by the local port; an interrupted `SingleMongoConnectDriver.getConnection()` raises | you read that map, or interrupt threads that wait for the single connection | use the map's values; handle the `MorphiumDriverException` |
 
 **Tests with the InMemoryDriver**
 
@@ -1231,7 +1231,7 @@ equal behaves differently.
 With MongoDB, a compressor its `net.compression.compressors` does not list is not used any more (6.x sent messages the server could not read). If you switch over an
 `enum CompressionType` value in your code, add `ZSTD`.
 
-### 53. Borrowed connections of the wire drivers (#617, #623)
+### 55. Borrowed connections of the wire drivers (#617, #623)
 
 `PooledDriver.getBorrowedConnections()` returned `Map<Integer, ConnectionContainer>`, keyed by the local port. Two connections to different hosts can have the same
 local port, so the map is `Map<MongoConnection, ConnectionContainer>` now. Code that only reads `values()` or `size()` compiles and behaves as before.
