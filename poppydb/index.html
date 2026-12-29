@@ -3610,7 +3610,7 @@ create a missing database or collection, and a <code>system.*</code> source cann
 it exists.
 To migrate, read the documents with a client, copy them into a collection with a valid name,
 then drop the old collection (a database with a dot cannot be used as the source of
-<code>renameCollection</code>, so drop its collections individually and then <code>dropDatabase</code>); see item 29
+<code>renameCollection</code>, so drop its collections individually and then <code>dropDatabase</code>); see item 50
 of the <a href="../howtos/migration-v6-to-v7/">migration guide</a>.</p>
 <p>When a dump directory is configured, the node also persists its Raft term and vote to
 <code>&lt;dump-dir&gt;/election-state.properties</code> and reads it back on startup - without it a restarted
@@ -3937,7 +3937,7 @@ settings) — the driver performs the SCRAM handshake automatically on connect.<
 <p>With <code>--auth</code> and the default <code>--authorization true</code>, every command is checked against the
 roles stored on the user (<code>--authorization false</code> restores the 6.x behaviour, logs a warning
 and is deprecated; it goes away in 7.1). Users with <code>roles: []</code> have no rights, as on mongod.
-Before upgrading an existing <code>--auth</code> deployment, follow item 13 of the
+Before upgrading an existing <code>--auth</code> deployment, follow item 52 of the
 <strong><a href="../howtos/migration-v6-to-v7/">migration guide</a></strong> (list users, assign roles, upgrade).</p>
 <p>Supported built-in roles: <code>read</code>, <code>readWrite</code>, <code>dbAdmin</code>, <code>userAdmin</code>, <code>dbOwner</code>,
 <code>readAnyDatabase</code>, <code>readWriteAnyDatabase</code>, <code>dbAdminAnyDatabase</code>, <code>userAdminAnyDatabase</code>,
