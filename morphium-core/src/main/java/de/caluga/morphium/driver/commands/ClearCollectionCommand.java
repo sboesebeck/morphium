@@ -31,16 +31,35 @@ public class ClearCollectionCommand extends WriteMongoCommand<ClearCollectionCom
 
     @Override
     public Map<String, Object> execute() throws MorphiumDriverException {
-        return getDelCmd().execute();
+        DeleteMongoCommand del = getDelCmd();
+
+        try {
+            return del.execute();
+        } finally {
+            adoptConnectionOf(del);
+        }
     }
 
     public int doClear() throws MorphiumDriverException {
-        var ret = getDelCmd().execute();
+        var ret = execute();
         return (Integer) ret.get("n");
     }
 
     @Override
     public int executeAsync() throws MorphiumDriverException {
-        return getDelCmd().executeAsync();
+        DeleteMongoCommand del = getDelCmd();
+
+        try {
+            return del.executeAsync();
+        } finally {
+            adoptConnectionOf(del);
+        }
+    }
+
+    /** the retry logic may swap the connection on the delegated command: the caller has to release that one */
+    private void adoptConnectionOf(DeleteMongoCommand del) {
+        if (del.getConnection() != getConnection()) {
+            setConnection(del.getConnection());
+        }
     }
 }

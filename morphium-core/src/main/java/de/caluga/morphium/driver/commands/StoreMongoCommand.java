@@ -41,20 +41,33 @@ public class StoreMongoCommand extends WriteMongoCommand<StoreMongoCommand> {
     @Override
     public Map<String, Object> execute() throws MorphiumDriverException {
         UpdateMongoCommand updateSettings = getUpdateMongoCommand();
-        Map<String, Object> result = updateSettings.execute();
-        // WriteMongoCommand retry logic may swap the connection on the delegated
-        // command (e.g. on "not primary" or transient errors). Propagate the
-        // potentially new connection back so our caller releases the right one.
-        if (updateSettings.getConnection() != getConnection()) {
-            setConnection(updateSettings.getConnection());
+        try {
+            return updateSettings.execute();
+        } finally {
+            adoptConnectionOf(updateSettings);
         }
-        return result;
     }
 
     @Override
     public int executeAsync() throws MorphiumDriverException {
         UpdateMongoCommand updateSettings = getUpdateMongoCommand();
-        return updateSettings.executeAsync();
+
+        try {
+            return updateSettings.executeAsync();
+        } finally {
+            adoptConnectionOf(updateSettings);
+        }
+    }
+
+    /**
+     * The retry logic may swap the connection on the delegated command (e.g. on "not primary" or
+     * transient errors). Take over the one it holds now, also after an error, so that our caller
+     * releases the right one.
+     */
+    private void adoptConnectionOf(UpdateMongoCommand delegate) {
+        if (delegate.getConnection() != getConnection()) {
+            setConnection(delegate.getConnection());
+        }
     }
 
 

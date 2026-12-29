@@ -3551,21 +3551,24 @@ public class Morphium extends MorphiumBase implements AutoCloseable {
     public <T> Map<String, Object> explainMapReduce(Class <? extends T > type, String map, String reduce, ExplainVerbosity verbose) throws MorphiumDriverException {
         MongoConnection readConnection = morphiumDriver.getReadConnection(getReadPreferenceForClass(type));
 
+        MapReduceCommand mr = new MapReduceCommand(readConnection);
+
         try {
-            MapReduceCommand mr = new MapReduceCommand(readConnection).setDb(getDatabase()).setColl(getMapper().getCollectionName(type)).setMap(map).setReduce(reduce);
-            mr.releaseConnection();
+            mr.setDb(getDatabase()).setColl(getMapper().getCollectionName(type)).setMap(map).setReduce(reduce);
             return mr.explain(verbose);
         } finally {
+            mr.releaseConnection();
         }
     }
 
     public <T> List<T> mapReduce(Class <? extends T > type, String map, String reduce) throws MorphiumDriverException {
         MongoConnection readConnection = morphiumDriver.getReadConnection(getReadPreferenceForClass(type));
 
+        MapReduceCommand mr = null;
+
         try {
-            MapReduceCommand mr = new MapReduceCommand(readConnection).setDb(getDatabase()).setColl(getMapper().getCollectionName(type)).setMap(map).setReduce(reduce);
+            mr = new MapReduceCommand(readConnection).setDb(getDatabase()).setColl(getMapper().getCollectionName(type)).setMap(map).setReduce(reduce);
             List<Map<String, Object >> result = mr.execute();
-            mr.releaseConnection();
             List<T> ret = new ArrayList<>();
 
             for (Map<String, Object> o : result) {
@@ -3573,6 +3576,11 @@ public class Morphium extends MorphiumBase implements AutoCloseable {
             }
             return ret;
         } finally {
+            if (mr != null) {
+                mr.releaseConnection();
+            } else {
+                morphiumDriver.releaseConnection(readConnection);
+            }
         }
     }
 

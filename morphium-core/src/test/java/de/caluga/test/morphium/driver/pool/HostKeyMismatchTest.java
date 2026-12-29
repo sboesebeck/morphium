@@ -89,7 +89,7 @@ public class HostKeyMismatchTest {
         Field borrowedField = PooledDriver.class.getDeclaredField("borrowedConnections");
         borrowedField.setAccessible(true);
         @SuppressWarnings("unchecked")
-        Map<Integer, Object> borrowedConnections = (Map<Integer, Object>) borrowedField.get(driver);
+        Map<Object, Object> borrowedConnections = (Map<Object, Object>) borrowedField.get(driver);
         
         Field runningField = PooledDriver.class.getDeclaredField("running");
         runningField.setAccessible(true);
@@ -123,7 +123,7 @@ public class HostKeyMismatchTest {
         // Add to borrowed connections map (simulating what borrowConnection does)
         Class<?> containerClass = Class.forName("de.caluga.morphium.driver.wire.PooledDriver$ConnectionContainer");
         Object container = containerClass.getConstructor(SingleMongoConnection.class).newInstance(mockCon);
-        borrowedConnections.put(12345, container);
+        borrowedConnections.put(mockCon, container);
         
         // Add a connection to the pool so offer() has somewhere to return it
         @SuppressWarnings("unchecked")
@@ -159,7 +159,7 @@ public class HostKeyMismatchTest {
         Field borrowedField = PooledDriver.class.getDeclaredField("borrowedConnections");
         borrowedField.setAccessible(true);
         @SuppressWarnings("unchecked")
-        Map<Integer, Object> borrowedConnections = (Map<Integer, Object>) borrowedField.get(driver);
+        Map<Object, Object> borrowedConnections = (Map<Object, Object>) borrowedField.get(driver);
         
         Field runningField = PooledDriver.class.getDeclaredField("running");
         runningField.setAccessible(true);
@@ -190,7 +190,7 @@ public class HostKeyMismatchTest {
         // Add to borrowed map
         Class<?> containerClass = Class.forName("de.caluga.morphium.driver.wire.PooledDriver$ConnectionContainer");
         Object container = containerClass.getConstructor(SingleMongoConnection.class).newInstance(mockCon);
-        borrowedConnections.put(54321, container);
+        borrowedConnections.put(mockCon, container);
         
         // Release
         driver.releaseConnection(mockCon);
@@ -221,7 +221,7 @@ public class HostKeyMismatchTest {
         Field borrowedField = PooledDriver.class.getDeclaredField("borrowedConnections");
         borrowedField.setAccessible(true);
         @SuppressWarnings("unchecked")
-        Map<Integer, Object> borrowedConnections = (Map<Integer, Object>) borrowedField.get(driver);
+        Map<Object, Object> borrowedConnections = (Map<Object, Object>) borrowedField.get(driver);
         
         Field runningField = PooledDriver.class.getDeclaredField("running");
         runningField.setAccessible(true);
@@ -249,7 +249,7 @@ public class HostKeyMismatchTest {
         
         Class<?> containerClass = Class.forName("de.caluga.morphium.driver.wire.PooledDriver$ConnectionContainer");
         Object container = containerClass.getConstructor(SingleMongoConnection.class).newInstance(mockCon);
-        borrowedConnections.put(99999, container);
+        borrowedConnections.put(mockCon, container);
         
         // Release - this should NOT find a matching host
         driver.releaseConnection(mockCon);

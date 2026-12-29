@@ -470,6 +470,13 @@ A too deeply nested dump file no longer ends the restore, a refused `$out` keeps
 #### PoppyDB: idle peer connections log no daily error (#502)
 `SingleMongoConnectDriver.setHeartbeatEnabled(false)` redials on demand; no wire change.
 
+#### PooledDriver: two connections with the same local port are both tracked (#617)
+Borrowed connections were keyed by the local port, which two connections to different hosts may share: a connection in use could be handed out a second time, from the wrong host's pool. **Breaking:** `getBorrowedConnections()` returns `Map<MongoConnection, ConnectionContainer>`. Commands that swap their connection on a retry, and some error paths, now give back the connection they hold. See item 53 of the migration guide.
+A write whose retry found no new primary, and a full sync of a PoppyDB secondary, gave their connection back twice; both do it once now. `explainMapReduce` gave its connection back before using it and always failed.
+
+#### SingleMongoConnectDriver: only the holder gives the connection back (#623)
+A late or second release could free the connection while another thread held it. `getConnection()` now ends its wait with `MorphiumDriverException` when the thread is interrupted, and keeps the interrupt flag.
+
 ## [6.3.18] - 2026-12-14
 
 ### Fixed

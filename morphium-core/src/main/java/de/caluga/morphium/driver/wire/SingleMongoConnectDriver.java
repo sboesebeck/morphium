@@ -9,8 +9,8 @@ import java.util.Map;
 import java.util.concurrent.ScheduledFuture;
 import java.util.concurrent.ScheduledThreadPoolExecutor;
 import java.util.concurrent.TimeUnit;
-import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicReference;
 
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -88,10 +88,10 @@ public class SingleMongoConnectDriver extends DriverBase {
     private volatile long idleProbeAfterMs = SingleMongoConnection.DEFAULT_IDLE_PROBE_AFTER_MS;
     private ConnectionType connectionType = ConnectionType.PRIMARY;
     private int idleSleepTime = 20;
-    // guards the single connection: borrowed by callers AND by the heartbeat.
+    // guards the single connection: claimed by callers AND by the heartbeat, null when free.
     // Must be atomic - plain-boolean check-then-set raced with the heartbeat and
     // a non-volatile read let getConnection() spin on a stale 'true' forever (#215)
-    private final AtomicBoolean connectionInUse = new AtomicBoolean(false);
+    private final AtomicReference<Claim> claim = new AtomicReference<>();
     private AtomicInteger waitingForHeartbeatCounter = new AtomicInteger(0);
 
     private volatile boolean inMemoryBackend = false;
@@ -141,6 +141,15 @@ public class SingleMongoConnectDriver extends DriverBase {
         return ret;
     }
 
+    /**
+     * One claim on the single connection; its identity says who holds it, so that only the holder can
+     * give it back (#623). It is unbound while getConnection() or the heartbeat work on the connection
+     * and bound to the raw connection right before that one is handed out.
+     */
+    private static final class Claim {
+        private volatile SingleMongoConnection connection;
+    }
+
     public MongoConnection getConnection() throws MorphiumDriverException {
         long waitUntil = System.currentTimeMillis() + getMaxWaitTime() * 5; //just to be sure - single connection!
 
@@ -148,68 +157,70 @@ public class SingleMongoConnectDriver extends DriverBase {
             // atomically claim the single connection - a plain check-then-set here
             // raced with the heartbeat (both claiming at once) and a non-volatile
             // read could spin on a stale 'true' forever (#215)
-            while (!connectionInUse.compareAndSet(false, true)) {
-                try {
-                    Thread.sleep(100);
-                } catch (InterruptedException e) {
-                }
+            Claim own = new Claim();
+
+            while (!claim.compareAndSet(null, own)) {
+                pause(100);
 
                 if (System.currentTimeMillis() > waitUntil) {
                     throw new MorphiumDriverException("could not get connection - still in use after " + getMaxWaitTime());
                 }
             }
 
-            SingleMongoConnection con = connection;
+            boolean handedOut = false;
 
-            if (con != null && con.isConnected()) {
-                if (System.currentTimeMillis() - lastUsed >= idleProbeAfterMs && con.looksClosed()) {
-                    log.info("Idle connection to {} was closed by the peer - reconnecting", con.getConnectedTo());
-                    // closeCurrentConnection() closes the connection, whose close() calls
-                    // releaseConnection() and drops our claim. Do NOT release it again below -
-                    // another thread may own it by then and we would steal its claim.
+            try {
+                SingleMongoConnection con = connection;
+
+                if (con != null && con.isConnected()) {
+                    if (System.currentTimeMillis() - lastUsed >= idleProbeAfterMs && con.looksClosed()) {
+                        log.info("Idle connection to {} was closed by the peer - reconnecting", con.getConnectedTo());
+                        closeCurrentConnection();
+                        continue;
+                    }
+
+                    MongoConnection ret = handOut(con, own);
+                    handedOut = true;
+                    return ret;
+                }
+
+                if (con != null && !heartbeatEnabled) {
+                    // Dead connection and nothing that would repair it in the background (#502):
+                    // discard it and dial in the next round.
                     closeCurrentConnection();
                     continue;
                 }
-                lastUsed = System.currentTimeMillis();
-                incStat(DriverStatsKey.CONNECTIONS_BORROWED);
-                return new ConnectionWrapper(con);
-            }
 
-            if (con != null && !heartbeatEnabled) {
-                // Dead connection and nothing that would repair it in the background (#502):
-                // discard it and dial in the next round. closeCurrentConnection() drops our
-                // claim, see above.
-                closeCurrentConnection();
-                continue;
-            }
+                if (con == null) {
+                    // No connection at all - never connected, closed, or a failed heartbeat
+                    // reconnect left the driver dead (#310). Never hand out a wrapper around
+                    // null: that is a non-null object whose every use throws. Try to
+                    // (re)connect while we hold the claim - the heartbeat cannot help here,
+                    // it may have been cancelled in exactly this state.
+                    try {
+                        connect();
+                    } catch (MorphiumDriverException e) {
+                        throw new MorphiumDriverException("could not get connection - no connection and reconnect failed", e);
+                    }
 
-            if (con == null) {
-                // No connection at all - never connected, closed, or a failed heartbeat
-                // reconnect left the driver dead (#310). Never hand out a wrapper around
-                // null: that is a non-null object whose every use throws. Try to
-                // (re)connect while we hold the claim - the heartbeat cannot help here,
-                // it may have been cancelled in exactly this state.
-                try {
-                    connect();
-                } catch (MorphiumDriverException e) {
-                    connectionInUse.set(false);
-                    throw new MorphiumDriverException("could not get connection - no connection and reconnect failed", e);
+                    con = connection;
+
+                    if (con != null && con.isConnected()) {
+                        MongoConnection ret = handOut(con, own);
+                        handedOut = true;
+                        return ret;
+                    }
+                    // connect() returned but the connection is still not usable -
+                    // fall through to the heartbeat wait below
                 }
-
-                con = connection;
-
-                if (con != null && con.isConnected()) {
-                    lastUsed = System.currentTimeMillis();
-                    incStat(DriverStatsKey.CONNECTIONS_BORROWED);
-                    return new ConnectionWrapper(con);
+            } finally {
+                // every way out that did not hand the connection out gives the claim back
+                if (!handedOut) {
+                    claim.compareAndSet(own, null);
                 }
-                // connect() returned but the connection is still not usable -
-                // fall through to the heartbeat wait below
             }
 
-            // not connected: release the claim so the heartbeat can repair it, then wait
-            connectionInUse.set(false);
-
+            // not connected: the claim is free so the heartbeat can repair it, now wait
             if (!heartbeatEnabled) {
                 throw new MorphiumDriverNetworkException("could not get connection - not connected and the heartbeat is off");
             }
@@ -229,14 +240,35 @@ public class SingleMongoConnectDriver extends DriverBase {
                 startHeartbeat();
             }
 
-            try {
-                Thread.sleep(1000);
-            } catch (InterruptedException e) {
-            }//waiting for heartbeat
+            pause(1000); //waiting for heartbeat
 
             if (System.currentTimeMillis() > waitUntil) {
                 throw new MorphiumDriverException("could not get connection - not connected after " + getMaxWaitTime());
             }
+        }
+    }
+
+    /** Sleeps while getConnection() waits; an interrupt ends the wait and keeps the interrupt flag. */
+    private void pause(long ms) throws MorphiumDriverException {
+        try {
+            Thread.sleep(ms);
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            throw new MorphiumDriverException("Waiting for connection was aborted", e);
+        }
+    }
+
+    private MongoConnection handOut(SingleMongoConnection con, Claim own) {
+        lastUsed = System.currentTimeMillis();
+        own.connection = con;
+        incStat(DriverStatsKey.CONNECTIONS_BORROWED);
+        return new ConnectionWrapper(con, own);
+    }
+
+    /** Gives back exactly this claim; does nothing when it was given back already. */
+    private void releaseClaim(Claim held) {
+        if (claim.compareAndSet(held, null)) {
+            incStat(DriverStatsKey.CONNECTIONS_RELEASED);
         }
     }
 
@@ -386,7 +418,7 @@ public class SingleMongoConnectDriver extends DriverBase {
                     // Only the connection, never close() (#310): connect() runs both from the
                     // heartbeat thread - where close() would cancel the heartbeat and interrupt
                     // the very thread doing the repair, leaving the driver dead again - and from
-                    // getConnection(), which holds the connectionInUse claim that close() would
+                    // getConnection(), which holds the claim that close() would
                     // silently release out from under it.
                     closeCurrentConnection();
                     continue;
@@ -593,7 +625,9 @@ public class SingleMongoConnectDriver extends DriverBase {
             heartbeat = executor.scheduleWithFixedDelay(()-> {
                 try {
                     // atomically claim the connection - skip this heartbeat if a caller has it
-                    if (!connectionInUse.compareAndSet(false, true)) {
+                    Claim own = new Claim();
+
+                    if (!claim.compareAndSet(null, own)) {
                         return;
                     }
 
@@ -671,7 +705,7 @@ public class SingleMongoConnectDriver extends DriverBase {
                         incStat(DriverStatsKey.ERRORS);
                         log.error("Error during heartbeat", e);
                     } finally {
-                        connectionInUse.set(false);
+                        claim.compareAndSet(own, null);
                     }
                 } catch (Throwable e) {
                     log.error("Heartbeat caught error", e);
@@ -687,13 +721,27 @@ public class SingleMongoConnectDriver extends DriverBase {
         connection.watch(settings);
     }
 
+    /**
+     * A wrapper gives back its own claim and is unusable afterwards; every later release of it does
+     * nothing. A raw connection (released by its cursor, or closed) gives back the current claim only
+     * if that claim was handed out for this very connection.
+     *
+     * <p>Remaining gap: a second raw release of the same live connection gives back the claim of
+     * whoever got that connection in between - a raw connection does not say who releases it.
+     */
     @Override
     public void releaseConnection(MongoConnection con) {
-        incStat(DriverStatsKey.CONNECTIONS_RELEASED);
-        connectionInUse.set(false);
-
         if (con instanceof ConnectionWrapper) {
-            ((ConnectionWrapper) con).setDelegate(null);
+            ConnectionWrapper wrapper = (ConnectionWrapper) con;
+            releaseClaim(wrapper.claim);
+            wrapper.setDelegate(null);
+            return;
+        }
+
+        Claim current = claim.get();
+
+        if (con != null && current != null && current.connection == con) {
+            releaseClaim(current);
         }
     }
 
@@ -745,8 +793,8 @@ public class SingleMongoConnectDriver extends DriverBase {
     }
 
     /**
-     * Closes and discards the current connection WITHOUT touching the heartbeat or the
-     * connectionInUse claim. Used by the heartbeat's recovery path, which holds the claim
+     * Closes and discards the current connection WITHOUT touching the heartbeat or an
+     * unbound claim. Used by the heartbeat's recovery path, which holds the claim
      * itself and must stay scheduled so the driver can keep repairing itself (#310) -
      * close() would cancel the heartbeat (interrupting the very thread running the recovery).
      */
@@ -800,7 +848,8 @@ public class SingleMongoConnectDriver extends DriverBase {
             log.warn("Problem when closing connection", e);
         }
 
-        connectionInUse.set(false);
+        // whoever holds it: a borrower must not block a revived driver
+        claim.set(null);
     }
 
     @Override
@@ -875,8 +924,13 @@ public class SingleMongoConnectDriver extends DriverBase {
 
     @Override
     public Map<String, Object> getCollStats(String db, String coll) throws MorphiumDriverException {
-        CollStatsCommand cmd = new CollStatsCommand(connection);
-        return cmd.execute();
+        CollStatsCommand cmd = new CollStatsCommand(getPrimaryConnection(null));
+
+        try {
+            return cmd.execute();
+        } finally {
+            cmd.releaseConnection();
+        }
     }
 
     @Override
@@ -924,7 +978,7 @@ public class SingleMongoConnectDriver extends DriverBase {
         CurrentOpCommand cmd = null;
 
         try {
-            cmd = new CurrentOpCommand(connection).setColl("admin").setSecsRunning(threshold);
+            cmd = new CurrentOpCommand(getPrimaryConnection(null)).setColl("admin").setSecsRunning(threshold);
             return cmd.execute();
         } finally {
             if (cmd != null) {
@@ -1293,6 +1347,7 @@ public class SingleMongoConnectDriver extends DriverBase {
 
     private class ConnectionWrapper implements MongoConnection {
         private MongoConnection delegate;
+        private final Claim claim;
 
         public MongoConnection getDelegate() {
             if (delegate == null) {
@@ -1304,8 +1359,9 @@ public class SingleMongoConnectDriver extends DriverBase {
             return delegate;
         }
 
-        public ConnectionWrapper(MongoConnection con) {
+        ConnectionWrapper(MongoConnection con, Claim claim) {
             delegate = con;
+            this.claim = claim;
         }
 
         public void setDelegate(MongoConnection con) {
@@ -1346,8 +1402,11 @@ public class SingleMongoConnectDriver extends DriverBase {
 
         @Override
         public void close() {
-            releaseConnection(getDelegate());
-            getDelegate().close();
+            try {
+                getDelegate().close();
+            } finally {
+                releaseClaim(claim);
+            }
         }
 
         @Override
