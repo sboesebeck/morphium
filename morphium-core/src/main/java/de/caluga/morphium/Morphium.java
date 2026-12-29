@@ -116,6 +116,11 @@ public class Morphium extends MorphiumBase implements AutoCloseable {
     private EncryptionKeyProvider encryptionKeyProvider;
     private ThreadPoolExecutor asyncOperationsThreadPool;
     private MorphiumDriver morphiumDriver;
+    // the running async watches of this instance; registered under the lock close() sets "closed" with
+    private final Set<AsyncWatch> asyncWatches = ConcurrentHashMap.newKeySet();
+    private static final AtomicInteger watchThreadNumber = new AtomicInteger();
+    private static final long WATCH_STOP_LIMIT_MS = 5000;
+    private static final long WATCH_FORCED_STOP_LIMIT_MS = 1000;
 
     private JavaxValidationStorageListener lst;
     private ValueEncryptionProvider valueEncryptionProvider;
@@ -3355,6 +3360,9 @@ public class Morphium extends MorphiumBase implements AutoCloseable {
             }
         }
 
+        // before the async executor and the driver go away: the watches still use their connections
+        runShutdownStep("async watch shutdown", this::stopAsyncWatches, failures);
+
         ThreadPoolExecutor executor = asyncOperationsThreadPool;
         if (executor != null) {
             // Use graceful shutdown instead of shutdownNow() to avoid interrupting
@@ -3774,20 +3782,164 @@ public class Morphium extends MorphiumBase implements AutoCloseable {
         }
     }
 
+    /**
+     * Watches a collection on a thread of its own ({@code morphium-watch-<n>}, a daemon platform thread), so any number of watches run side by side and none of them occupies the
+     * pool of the async operations. The watch ends when the listener returns {@code false} or when this instance is closed. The thread is not counted by {@link #getActiveThreads()}.
+     * <p>
+     * Every watch holds one connection of the driver for as long as it runs. The {@code SingleMongoConnectDriver} has only one, so it can serve one watch at a time: a further one
+     * fails after five times {@code maxWaitTime} with an ERROR in the log.
+     *
+     * @throws RejectedExecutionException if this instance is closed
+     */
     public <T> void watchAsync(String collectionName, boolean updateFull, ChangeStreamListener lst) {
-        asyncOperationsThreadPool.execute(()->watch(collectionName, updateFull, null, lst));
+        watchAsync(collectionName, updateFull, null, lst);
     }
 
+    /** Like {@link #watchAsync(String, boolean, ChangeStreamListener)}, the server only sends the events that pass the pipeline. */
     public <T> void watchAsync(String collectionName, boolean updateFull, List<Map<String, Object >> pipeline, ChangeStreamListener lst) {
-        asyncOperationsThreadPool.execute(()->watch(collectionName, updateFull, pipeline, lst));
+        MorphiumConfig cfg = configForWatch();
+        String db = cfg.connectionSettings().getDatabase();
+        int maxWaitTime = cfg.connectionSettings().getMaxWaitTime();
+        startAsyncWatch(db + "." + collectionName, w -> watchCollection(db, collectionName, maxWaitTime, updateFull, pipeline, lst, w));
     }
 
+    /** Like {@link #watchAsync(String, boolean, ChangeStreamListener)} for the collection of an entity. */
     public <T> void watchAsync(Class<T> entity, boolean updateFull, ChangeStreamListener lst) {
-        asyncOperationsThreadPool.execute(()->watch(entity, updateFull, null, lst));
+        watchAsync(entity, updateFull, null, lst);
     }
 
+    /** Like {@link #watchAsync(String, boolean, List, ChangeStreamListener)} for the collection of an entity. */
     public <T> void watchAsync(Class<T> entity, boolean updateFull, List<Map<String, Object >> pipeline, ChangeStreamListener lst) {
-        asyncOperationsThreadPool.execute(()->watch(entity, updateFull, pipeline, lst));
+        configForWatch();
+        watchAsync(getMapper().getCollectionName(entity), updateFull, pipeline, lst);
+    }
+
+    private MorphiumConfig configForWatch() {
+        MorphiumConfig cfg = config;
+
+        if (closed || cfg == null) {
+            throw new RejectedExecutionException("Morphium is closed; watch was not started");
+        }
+
+        return cfg;
+    }
+
+    private void startAsyncWatch(String namespace, java.util.function.Consumer<AsyncWatch> watchLoop) {
+        AsyncWatch watch = new AsyncWatch();
+        watch.thread = Thread.ofPlatform().name("morphium-watch-" + watchThreadNumber.incrementAndGet()).daemon(true).unstarted(() -> {
+            try {
+                watchLoop.accept(watch);
+                log.debug("watch on {} finished", namespace);
+            } catch (Exception e) {
+                if (watch.stop.get()) {
+                    log.debug("watch on {} ended while being stopped", namespace, e);
+                } else {
+                    // neither message nor stack trace here: both may quote document contents
+                    log.error("watch on {} failed: {}, error code {}", namespace, e.getClass().getName(), errorCodeOf(e));
+                    log.debug("watch on {} failed", namespace, e);
+                }
+            } finally {
+                asyncWatches.remove(watch);
+            }
+        });
+
+        synchronized (this) {
+            configForWatch();
+            asyncWatches.add(watch);
+            watch.thread.start();
+        }
+    }
+
+    private static Object errorCodeOf(Throwable t) {
+        for (; t != null; t = t.getCause()) {
+            if (t instanceof MorphiumDriverException e && e.getMongoCode() != null) {
+                return e.getMongoCode();
+            }
+        }
+
+        return null;
+    }
+
+    /**
+     * Ends the async watches, first by their stop flag: a wire driver looks at it after every server reply, which comes within {@code maxWaitTime}. A watch that does not end
+     * that way is interrupted and its connection closed. The InMemoryDriver waits on a condition, so its watches are interrupted right away.
+     */
+    private void stopAsyncWatches() {
+        List<AsyncWatch> watches = new ArrayList<>(asyncWatches);
+
+        for (AsyncWatch w : watches) {
+            w.stop.set(true);
+        }
+
+        // close() called from a watch callback: that thread ends after the callback returned
+        watches.removeIf(w -> w.thread == Thread.currentThread());
+
+        if (watches.isEmpty()) {
+            return;
+        }
+
+        boolean inMemory = morphiumDriver instanceof InMemoryDriver;
+
+        if (inMemory) {
+            watches.forEach(w -> w.thread.interrupt());
+        }
+
+        int maxWaitTime = config.connectionSettings().getMaxWaitTime();
+        long limit = inMemory || maxWaitTime <= 0 ? WATCH_STOP_LIMIT_MS : Math.min(maxWaitTime + 500L, WATCH_STOP_LIMIT_MS);
+        boolean interrupted = !joinWatches(watches, limit);
+        watches.removeIf(w -> !w.thread.isAlive());
+
+        for (AsyncWatch w : watches) {
+            log.debug("{} did not stop in time, interrupting it and closing its connection", w.thread.getName());
+            w.thread.interrupt();
+            MongoConnection con = w.connection;
+
+            // the InMemoryDriver is its own connection, closing that would close the driver
+            if (con != null && !inMemory) {
+                try {
+                    con.close();
+                } catch (Exception e) {
+                    log.debug("closing the connection of {} failed", w.thread.getName(), e);
+                }
+            }
+        }
+
+        interrupted |= !joinWatches(watches, WATCH_FORCED_STOP_LIMIT_MS);
+
+        for (AsyncWatch w : watches) {
+            if (w.thread.isAlive()) {
+                log.warn("watch thread {} is still running", w.thread.getName());
+            }
+        }
+
+        if (interrupted) {
+            Thread.currentThread().interrupt();
+        }
+    }
+
+    /** Waits for the watch threads, all of them within the one limit; false if the waiting thread was interrupted. */
+    private static boolean joinWatches(List<AsyncWatch> watches, long limitMillis) {
+        long deadline = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(limitMillis);
+
+        try {
+            for (AsyncWatch w : watches) {
+                long remaining = TimeUnit.NANOSECONDS.toMillis(deadline - System.nanoTime());
+
+                if (remaining > 0) {
+                    w.thread.join(remaining);
+                }
+            }
+        } catch (InterruptedException e) {
+            return false;
+        }
+
+        return true;
+    }
+
+    private static final class AsyncWatch {
+        private final AtomicBoolean stop = new AtomicBoolean();
+        private Thread thread;
+        private volatile MongoConnection connection;
     }
 
     public <T> void watch(Class<T> entity, boolean updateFull, ChangeStreamListener lst) {
@@ -3807,10 +3959,15 @@ public class Morphium extends MorphiumBase implements AutoCloseable {
     }
 
     public <T> void watch(String collectionName, int maxWaitTime, boolean updateFull, List<Map<String, Object >> pipeline, ChangeStreamListener lst) {
+        watchCollection(getConfig().connectionSettings().getDatabase(), collectionName, maxWaitTime, updateFull, pipeline, lst, null);
+    }
+
+    /** @param async the handle of the async watch this runs for, {@code null} on the caller's own thread */
+    private void watchCollection(String db, String collectionName, int maxWaitTime, boolean updateFull, List<Map<String, Object >> pipeline, ChangeStreamListener lst, AsyncWatch async) {
         WatchCommand settings = null;
         try {
             MongoConnection primaryConnection = getDriver().getPrimaryConnection(null);
-            settings = new WatchCommand(primaryConnection).setDb(getConfig().connectionSettings().getDatabase()).setColl(collectionName).setMaxTimeMS(maxWaitTime).setPipeline(pipeline)
+            settings = new WatchCommand(primaryConnection).setDb(db).setColl(collectionName).setMaxTimeMS(maxWaitTime).setPipeline(pipeline)
             .setFullDocument(updateFull ? WatchCommand.FullDocumentEnum.updateLookup : WatchCommand.FullDocumentEnum.defaultValue).setCb(new DriverTailableIterationCallback() {
                 boolean b = true;
                 @Override
@@ -3819,13 +3976,31 @@ public class Morphium extends MorphiumBase implements AutoCloseable {
                 }
                 @Override
                 public boolean isContinued() {
-                    return b;
+                    return b && (async == null || !async.stop.get());
                 }
             });
 
-            getDriver().watch(settings);
+            if (async != null) {
+                async.connection = primaryConnection;
+
+                // waiting for the connection may have taken longer than this instance lives
+                if (async.stop.get()) {
+                    return;
+                }
+            }
+
+            if (async != null && getDriver() instanceof PooledDriver) {
+                // PooledDriver.watch() reads on a second connection which close() could not get hold of
+                settings.watch();
+            } else {
+                getDriver().watch(settings);
+            }
             // settings.releaseConnection();
         } finally {
+            if (async != null) {
+                async.connection = null;
+            }
+
             if (settings != null) settings.releaseConnection();
         }
     }
@@ -3841,21 +4016,38 @@ public class Morphium extends MorphiumBase implements AutoCloseable {
         return lst.incomingData(evt);
     }
 
+    /**
+     * Watches all collections of a database on a thread of its own, see {@link #watchAsync(String, boolean, ChangeStreamListener)}.
+     *
+     * @return the running flag of the watch: set it to {@code false} to stop the watch, which happens with the next server reply (within {@code maxWaitTime})
+     * @throws RejectedExecutionException if this instance is closed
+     */
     public <T> AtomicBoolean watchDbAsync(String dbName, boolean updateFull, List<Map<String, Object >> pipeline, ChangeStreamListener lst) {
         AtomicBoolean runningFlag = new AtomicBoolean(true);
-        asyncOperationsThreadPool.execute(()-> {
-            watchDb(dbName, updateFull, null, runningFlag, lst);
-            log.debug("watch async finished");
-        });
+        watchDbAsync(dbName, updateFull, pipeline, runningFlag, lst);
         return runningFlag;
     }
 
+    /**
+     * Like {@link #watchDbAsync(String, boolean, List, ChangeStreamListener)} for the configured database, with a running flag of the caller.
+     *
+     * @param runningFlag stops the watch when set to {@code false}, and is set to {@code false} when the listener ends the watch; {@code null} creates a new one
+     * @return the running flag of the watch, the one passed in
+     */
     public <T> AtomicBoolean watchDbAsync(boolean updateFull, AtomicBoolean runningFlag, ChangeStreamListener lst) {
-        return watchDbAsync(getConfig().connectionSettings().getDatabase(), updateFull, null, lst);
+        AtomicBoolean flag = runningFlag == null ? new AtomicBoolean(true) : runningFlag;
+        watchDbAsync(configForWatch().connectionSettings().getDatabase(), updateFull, null, flag, lst);
+        return flag;
     }
 
+    /** Like {@link #watchDbAsync(String, boolean, List, ChangeStreamListener)} for the configured database. */
     public <T> AtomicBoolean watchDbAsync(boolean updateFull, List<Map<String, Object >> pipeline, ChangeStreamListener lst) {
-        return watchDbAsync(getConfig().connectionSettings().getDatabase(), updateFull, pipeline, lst);
+        return watchDbAsync(configForWatch().connectionSettings().getDatabase(), updateFull, pipeline, lst);
+    }
+
+    private void watchDbAsync(String dbName, boolean updateFull, List<Map<String, Object >> pipeline, AtomicBoolean runningFlag, ChangeStreamListener lst) {
+        int maxWaitTime = configForWatch().connectionSettings().getMaxWaitTime();
+        startAsyncWatch(dbName, w -> watchDatabase(dbName, maxWaitTime, updateFull, pipeline, runningFlag, lst, w));
     }
 
     public <T> void watchDb(boolean updateFull, ChangeStreamListener lst) {
@@ -3871,6 +4063,11 @@ public class Morphium extends MorphiumBase implements AutoCloseable {
     }
 
     public <T> void watchDb(String dbName, int maxWaitTime, boolean updateFull, List<Map<String, Object >> pipeline, AtomicBoolean runningFlag, ChangeStreamListener lst) {
+        watchDatabase(dbName, maxWaitTime, updateFull, pipeline, runningFlag, lst, null);
+    }
+
+    private void watchDatabase(String dbName, int maxWaitTime, boolean updateFull, List<Map<String, Object >> pipeline, AtomicBoolean runningFlag, ChangeStreamListener lst,
+                               AsyncWatch async) {
         WatchCommand cmd = null;
         try {
             MongoConnection con = getDriver().getPrimaryConnection(null);
@@ -3886,12 +4083,24 @@ public class Morphium extends MorphiumBase implements AutoCloseable {
                 }
                 @Override
                 public boolean isContinued() {
-                    return runningFlag.get();
+                    return runningFlag.get() && (async == null || !async.stop.get());
                 }
             });
 
+            if (async != null) {
+                async.connection = con;
+
+                if (async.stop.get()) {
+                    return;
+                }
+            }
+
             cmd.watch();
         } finally {
+            if (async != null) {
+                async.connection = null;
+            }
+
             if (cmd != null) {
                 cmd.releaseConnection();
             }
