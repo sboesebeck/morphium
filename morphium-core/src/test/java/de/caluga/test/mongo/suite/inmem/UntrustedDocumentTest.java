@@ -3,16 +3,19 @@ package de.caluga.test.mongo.suite.inmem;
 import de.caluga.morphium.annotations.Entity;
 import de.caluga.morphium.annotations.Id;
 import de.caluga.morphium.annotations.JavaSerialized;
+import de.caluga.morphium.cache.MessagingCacheSynchronizer;
 import de.caluga.morphium.changestream.ChangeStreamEvent;
 import de.caluga.morphium.changestream.ChangeStreamMonitor;
 import de.caluga.morphium.driver.Doc;
 import de.caluga.morphium.driver.MorphiumId;
 import de.caluga.morphium.driver.commands.UpdateMongoCommand;
 import de.caluga.morphium.driver.inmem.InMemoryDriver;
+import de.caluga.morphium.messaging.MorphiumMessaging;
 import de.caluga.morphium.messaging.Msg;
 import de.caluga.morphium.objectmapping.JavaSerialization;
 import de.caluga.morphium.objectmapping.ShortMapper;
 import de.caluga.test.mongo.suite.base.TestUtils;
+import de.caluga.test.mongo.suite.data.CachedObject;
 import de.caluga.test.mongo.suite.data.UncachedObject;
 import org.junit.jupiter.api.Tag;
 import org.junit.jupiter.api.Test;
@@ -65,6 +68,21 @@ public class UntrustedDocumentTest extends MorphiumInMemTestBase {
     public static class Unmapped {
         static {
             initialized = true;
+        }
+    }
+
+    static boolean initializedByClearType;
+    static boolean initializedByClearRecord;
+
+    public static class NamedByClearType {
+        static {
+            initializedByClearType = true;
+        }
+    }
+
+    public static class NamedByClearRecord {
+        static {
+            initializedByClearRecord = true;
         }
     }
 
@@ -231,6 +249,30 @@ public class UntrustedDocumentTest extends MorphiumInMemTestBase {
     public void classNameOfAnUnmappedClassIsRefused() {
         assertThrows(RuntimeException.class, () -> read(Map.of("class_name", UntrustedDocumentTest.class.getName() + "$Unmapped")));
         assertFalse(initialized);
+    }
+
+    /** The cache synchronizer looks up the class a message names; naming one must not run its static initializer. */
+    @Test
+    public void aCacheSyncMessageDoesNotInitializeTheClassItNames() throws Exception {
+        MorphiumMessaging messaging = morphium.createMessaging();
+        MessagingCacheSynchronizer sync = new MessagingCacheSynchronizer(messaging, morphium);
+        sync.enableCommitMessages();
+
+        try {
+            Msg type = sync.onMessage(messaging, new Msg(MessagingCacheSynchronizer.CACHE_SYNC_TYPE, "clear", UntrustedDocumentTest.class.getName() + "$NamedByClearType"));
+            sync.onMessage(messaging, new Msg(MessagingCacheSynchronizer.CACHE_SYNC_RECORD, "clear", UntrustedDocumentTest.class.getName() + "$NamedByClearRecord"));
+
+            assertFalse(initializedByClearType);
+            assertFalse(initializedByClearRecord);
+            assertTrue(type.getMsg().startsWith("cannot clear cache"), type.getMsg());
+
+            // a mapped class is still found by its name
+            Msg cached = sync.onMessage(messaging, new Msg(MessagingCacheSynchronizer.CACHE_SYNC_TYPE, "clear", CachedObject.class.getName()));
+            assertEquals("cache cleared for type: " + CachedObject.class.getName(), cached.getMsg());
+        } finally {
+            sync.detach();
+            messaging.terminate();
+        }
     }
 
     @Test

@@ -320,7 +320,8 @@ public class MessagingCacheSynchronizer extends AbstractCacheSynchronizer<Messag
                     }
                     return answer;
                 }
-                Class<?> cls = AnnotationAndReflectionHelper.classForName(m.getValue());
+                // the name comes from a message: the class is loaded, but not initialized, before it is known to be an entity
+                Class<?> cls = annotationHelper.getClassForTypeId(m.getValue());
                 if (annotationHelper.isAnnotationPresentInHierarchy(cls, Entity.class)) {
                     Cache c = annotationHelper.getAnnotationFromHierarchy(cls, Cache.class); //cls.getAnnotation(Cache.class);
                     if (c != null) {
@@ -346,7 +347,8 @@ public class MessagingCacheSynchronizer extends AbstractCacheSynchronizer<Messag
                 }
             } else {
                 //must be CACHE_SYNC_RECORD
-                Class<?> cls = AnnotationAndReflectionHelper.classForName(m.getValue());
+                // the name comes from a message: the class is loaded, but not initialized, before it is known to be an entity
+                Class<?> cls = annotationHelper.getClassForTypeId(m.getValue());
                 if (annotationHelper.isAnnotationPresentInHierarchy(cls, Entity.class)) {
                     Cache c = annotationHelper.getAnnotationFromHierarchy(cls, Cache.class); //cls.getAnnotation(Cache.class);
                     if (c != null) {
