@@ -3237,6 +3237,9 @@
 - No support for:
   - LDAP authentication
   - Kerberos authentication</p>
+<p>The mechanism is chosen from the answer of the server (SCRAM-SHA-256 where it is offered). <code>cfg.authSettings().setAuthMechanism(...)</code>, or <code>authMechanism</code> in the
+connection string, forces <code>SCRAM-SHA-1</code> or <code>SCRAM-SHA-256</code>: exactly that one is used, never the other. A forced mechanism needs login, password and auth database.
+Any value other than these two and <code>MONGODB-X509</code> is refused before a connection is opened.</p>
 <p><strong>Limited Authorization:</strong>
 - Basic role-based access control (RBAC)
 - No advanced security features like:
