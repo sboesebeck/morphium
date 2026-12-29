@@ -1273,6 +1273,7 @@ does every entity with `@Capped`, a `schemaDef`, a `comment` or a `@Collation`. 
 and indexes. A `NameProvider` is asked once, at startup; collections it names later get indexes only with `CREATE_ON_WRITE_NEW_COL`.
 
 **Do:** look for errors about indexes at the first start. A database that was filled without them can contain duplicates, for which the unique index cannot be created.
+
 ### 54. Async watches run on threads of their own (#618)
 
 | | up to 6.x | 7.0 |
@@ -1290,6 +1291,7 @@ and indexes. A `NameProvider` is asked once, at startup; collections it names la
 - The `SingleMongoConnectDriver` has one connection, so it serves one watch at a time and nothing else while that watch runs. A second watch fails after five times `maxWaitTime` with an ERROR in the log (6.x queued it without a word). Use the `PooledDriver`.
 - Listeners of different watches run at the same time now: make shared state thread safe.
 - If you pass your own flag, it has to be `true` for the watch to run.
+
 ### 55. Borrowed connections of the wire drivers (#617, #623)
 
 `PooledDriver.getBorrowedConnections()` returned `Map<Integer, ConnectionContainer>`, keyed by the local port. Two connections to different hosts can have the same

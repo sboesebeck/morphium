@@ -2,7 +2,9 @@ package de.caluga.test.mongo.suite.base;
 
 import de.caluga.morphium.Morphium;
 import de.caluga.morphium.driver.MorphiumDriverException;
+import de.caluga.morphium.driver.commands.ExplainCommand.ExplainVerbosity;
 import de.caluga.morphium.driver.inmem.InMemoryDriver;
+import de.caluga.morphium.driver.wire.PooledDriver;
 import de.caluga.test.mongo.suite.data.UncachedObject;
 
 import org.junit.jupiter.api.Tag;
@@ -10,6 +12,7 @@ import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.MethodSource;
 
 import java.util.List;
+import java.util.Map;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -55,5 +58,24 @@ public class MapReduceTest extends MultiDriverTestBase {
             assertTrue((odd));
             assertTrue((even));
         }
+    }
+
+    @ParameterizedTest
+    @MethodSource("getMorphiumInstances")
+    public void explainMapReduceReturnsThePlanAndTheConnection(Morphium m) throws Exception {
+        try (m) {
+            createUncachedObjects(m, 10);
+            int borrowed = borrowedConnections(m);
+
+            Map<String, Object> plan = m.explainMapReduce(UncachedObject.class, "function(){emit(this.counter,1);}",
+                                       "function(key,values){return values.length;}", ExplainVerbosity.queryPlanner);
+
+            assertEquals(1.0, ((Number) plan.get("ok")).doubleValue(), "explain failed: " + plan);
+            assertEquals(borrowed, borrowedConnections(m));
+        }
+    }
+
+    private static int borrowedConnections(Morphium m) {
+        return m.getDriver() instanceof PooledDriver pooled ? pooled.getBorrowedConnections().size() : 0;
     }
 }
