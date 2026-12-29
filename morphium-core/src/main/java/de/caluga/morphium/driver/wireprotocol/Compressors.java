@@ -25,7 +25,39 @@ public final class Compressors {
     private static final Set<String> NEVER_COMPRESSED = Set.of("hello", "isMaster", "ismaster", "saslStart", "saslContinue", "getnonce", "authenticate", "createUser",
             "updateUser", "copydbSaslStart", "copydbgetnonce", "copydb");
 
+    /** a compressor whose library is optional */
+    interface Codec {
+        byte[] compress(byte[] data);
+
+        InputStream decompressing(byte[] data) throws IOException;
+    }
+
+    private static volatile Codec zstd;
+
     private Compressors() {
+    }
+
+    /**
+     * The only way to the class that needs zstd-jni. The lookup comes first for the sake of native images: without the library the
+     * builder knows that nothing after it is reached, and it does not stop at references it cannot resolve.
+     *
+     * @throws LinkageError if the library is missing or does not load
+     */
+    private static Codec zstd() {
+        Codec known = zstd;
+
+        if (known == null) {
+            try {
+                Class.forName("com.github.luben.zstd.Zstd");
+            } catch (ClassNotFoundException e) {
+                throw (LinkageError) new NoClassDefFoundError(e.getMessage()).initCause(e);
+            }
+
+            known = new ZstdCodec();
+            zstd = known;
+        }
+
+        return known;
     }
 
     /** the name used in the hello, or null for no compression and unknown ids */
@@ -48,7 +80,7 @@ public final class Compressors {
     public static void requireAvailable(int compressorId) {
         if (compressorId == OpCompressed.COMPRESSOR_ZSTD) {
             try {
-                ZstdCodec.probe();
+                zstd();
             } catch (LinkageError e) {
                 throw new IllegalStateException("zstd compression is configured, but the library is not available: add the dependency com.github.luben:zstd-jni to your application ("
                         + e + ")", e);
@@ -72,7 +104,7 @@ public final class Compressors {
                 return out.toByteArray();
             case OpCompressed.COMPRESSOR_ZSTD:
                 try {
-                    return ZstdCodec.compress(data);
+                    return zstd().compress(data);
                 } catch (LinkageError e) {
                     throw new IOException("zstd is not available", e);
                 }
@@ -107,7 +139,7 @@ public final class Compressors {
                     return readExactly(in, declared);
                 }
             case OpCompressed.COMPRESSOR_ZSTD:
-                try (InputStream in = ZstdCodec.decompressing(data)) {
+                try (InputStream in = zstd().decompressing(data)) {
                     return readExactly(in, declared);
                 } catch (LinkageError e) {
                     throw new IOException("zstd is not available", e);

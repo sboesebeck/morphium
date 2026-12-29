@@ -30,7 +30,6 @@ public final class ScramServerConversation {
 
     // base64 of "n,," - the client-final channel-binding attribute must echo the gs2 header
     private static final String GS2_NO_CHANNEL_BINDING_B64 = "biws";
-    private static final SecureRandom RANDOM = new SecureRandom();
 
     private final ScramCredentials credentials;
     private State state = State.EXPECT_CLIENT_FIRST;
@@ -205,7 +204,8 @@ public final class ScramServerConversation {
     // 18 random bytes -> 24 base64 chars, no padding; matches mongod's nonce length
     private static String generateNonceSuffix() {
         byte[] bytes = new byte[18];
-        RANDOM.nextBytes(bytes);
+        // not a static field: a native image refuses one that was created while it was built
+        new SecureRandom().nextBytes(bytes);
         return Base64.getEncoder().encodeToString(bytes);
     }
 

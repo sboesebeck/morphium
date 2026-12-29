@@ -8,7 +8,7 @@ import java.util.Map;
 /**
  * Per-command JavaScript scope holder used by the in-memory driver and PoppyDB on every
  * command. It carries the driver's own enabled flag, script time limit and the command's
- * maxTimeMS, and holds the actual GraalJS-backed sandbox lazily in an untyped field so that
+ * maxTimeMS, and holds the actual GraalJS-backed sandbox lazily behind an interface so that
  * merely opening and closing a command scope never loads any {@code org.graalvm.*} class.
  * Internal API, not part of the public Morphium contract.
  */
@@ -23,6 +23,21 @@ public final class JsCommandScope implements AutoCloseable {
     static final int CODE_JS_DISABLED_WHERE = 6108304;
     static final int CODE_JS_DISABLED = 31264;
 
+    /** what runs the scripts of one command; its implementation needs GraalJS, nothing else refers to it */
+    interface Sandbox extends AutoCloseable {
+        boolean runWhere(String source, Map<String, Object> doc);
+
+        void checkWhereSource(String source);
+
+        Object callFunction(String source, List<Object> args);
+
+        List<Map<String, Object>> mapReduce(String mapFunction, String reduceFunction, String finalizeFunction,
+                                            List<Map<String, Object>> documents);
+
+        @Override
+        void close();
+    }
+
     private static final ThreadLocal<JsCommandScope> CURRENT = new ThreadLocal<>();
 
     private final JsCommandScope root;
@@ -32,7 +47,7 @@ public final class JsCommandScope implements AutoCloseable {
     private final long maxTimeMs;
     private final long maxEmitBytes;
     private String operator = "JavaScript";
-    private Object delegate;
+    private Sandbox delegate;
     private boolean closed;
 
     private JsCommandScope(long maxTimeMs, boolean enabled, long timeoutMs, long maxEmitBytes) {
@@ -151,7 +166,7 @@ public final class JsCommandScope implements AutoCloseable {
                 String.join("", "JavaScript is not available: add org.", "graalvm.polyglot:js (GraalJS) to the classpath"), e);
     }
 
-    Object delegate() {
+    Sandbox delegate() {
         JsCommandScope r = root;
         if (r.delegate == null) {
             try {
@@ -163,14 +178,14 @@ public final class JsCommandScope implements AutoCloseable {
         return r.delegate;
     }
 
-    Object peekDelegate() {
+    Sandbox peekDelegate() {
         return root.delegate;
     }
 
     boolean evalWhere(String source, Map<String, Object> doc) {
         requireEnabled("$where");
         try {
-            return JsSandbox.evalWhereIn(this, source, doc);
+            return delegate().runWhere(source, doc);
         } catch (LinkageError e) {
             throw javascriptUnavailable(e);
         }
@@ -179,7 +194,7 @@ public final class JsCommandScope implements AutoCloseable {
     void validateWhereSource(String source) {
         requireEnabled("$where");
         try {
-            JsSandbox.validateWhereIn(this, source);
+            delegate().checkWhereSource(source);
         } catch (LinkageError e) {
             throw javascriptUnavailable(e);
         }
@@ -188,7 +203,7 @@ public final class JsCommandScope implements AutoCloseable {
     Object evaluateFunction(String source, List<Object> args) {
         requireEnabled("$function");
         try {
-            return JsSandbox.evaluateFunctionIn(this, source, args);
+            return delegate().callFunction(source, args);
         } catch (LinkageError e) {
             throw javascriptUnavailable(e);
         }
@@ -198,7 +213,7 @@ public final class JsCommandScope implements AutoCloseable {
                                         String finalizeFunction, List<Map<String, Object>> documents) {
         requireEnabled("mapReduce");
         try {
-            return JsSandbox.mapReduceIn(this, mapFunction, reduceFunction, finalizeFunction, documents);
+            return delegate().mapReduce(mapFunction, reduceFunction, finalizeFunction, documents);
         } catch (LinkageError e) {
             throw javascriptUnavailable(e);
         }
@@ -213,13 +228,13 @@ public final class JsCommandScope implements AutoCloseable {
             return;
         }
         closed = true;
-        Object d = delegate;
+        Sandbox d = delegate;
         delegate = null;
         if (CURRENT.get() == this) {
             CURRENT.remove();
         }
         if (d != null) {
-            JsSandbox.closeScope(d);
+            d.close();
         }
     }
 }

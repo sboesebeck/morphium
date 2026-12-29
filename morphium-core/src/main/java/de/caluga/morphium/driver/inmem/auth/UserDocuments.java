@@ -13,7 +13,6 @@ import java.util.Map;
  */
 public final class UserDocuments {
 
-    private static final SecureRandom RANDOM = new SecureRandom();
     private static final int SALT_LENGTH = 16;
     // mongod defaults (scramIterationCount / scramSHA256IterationCount)
     private static final int SHA1_ITERATIONS = 10000;
@@ -40,7 +39,8 @@ public final class UserDocuments {
         Map<String, Object> credentials = new LinkedHashMap<>();
         for (ScramCredentials.Mechanism m : resolveMechanisms(mechanisms)) {
             byte[] salt = new byte[SALT_LENGTH];
-            RANDOM.nextBytes(salt);
+            // not a static field: a native image refuses one that was created while it was built
+            new SecureRandom().nextBytes(salt);
             int iterations = m == ScramCredentials.Mechanism.SCRAM_SHA_1 ? SHA1_ITERATIONS : SHA256_ITERATIONS;
             credentials.put(m.mechanismName(),
                     ScramCredentials.derive(m, user, rawPassword, salt, iterations).toStoredDocument());

@@ -3980,3 +3980,16 @@ tasks:
   commits:
   - ced9ff21b
   - 024cb7688
+- id: MOR-225
+  title: 'No build checks that a Quarkus application with morphium still builds as a native image'
+  type: infrastructure
+  status: open
+  priority: 2
+  effort: M
+  description: 'GitHub #612 and #613 were found by hand on 2026-12-29: every test was green while the native build failed and all processes of one image created the same ids. A native build of a small application (quarkus-morphium, one entity) takes about 2 minutes on gandalf. An application that adds GraalJS or zstd-jni to a native image was never tested.'
+  acceptance:
+  - 'A scheduled or release build creates the native image of a small application, starts it twice, and fails if it does not start or if both processes create the same ids'
+  - 'It is written down whether GraalJS and zstd-jni work in a native image'
+  source:
+  - quarkus-morphium/deployment/src/main/java/de/caluga/morphium/quarkus/deployment/MorphiumProcessor.java
+  - morphium-core/src/main/java/de/caluga/morphium/driver/MorphiumId.java

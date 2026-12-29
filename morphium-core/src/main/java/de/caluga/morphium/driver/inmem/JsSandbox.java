@@ -224,7 +224,7 @@ public final class JsSandbox {
                 "JavaScript is not available: add org.graalvm.polyglot:js (GraalJS) to the classpath");
     }
 
-    static final class Scope {
+    static final class Scope implements JsCommandScope.Sandbox {
         private final JsCommandScope command;
         private final long limitMs;
         private final long deadlineNanos;
@@ -787,7 +787,8 @@ public final class JsSandbox {
             return cw;
         }
 
-        boolean runWhere(String source, Map<String, Object> doc) {
+        @Override
+        public boolean runWhere(String source, Map<String, Object> doc) {
             operator = "$where";
             command.requireEnabled("$where");
             if (!(source instanceof String)) {
@@ -807,7 +808,8 @@ public final class JsSandbox {
             });
         }
 
-        void checkWhereSource(String source) {
+        @Override
+        public void checkWhereSource(String source) {
             operator = "$where";
             command.requireEnabled("$where");
             if (!(source instanceof String)) {
@@ -836,7 +838,8 @@ public final class JsSandbox {
             return fn;
         }
 
-        Object callFunction(String source, List<Object> args) {
+        @Override
+        public Object callFunction(String source, List<Object> args) {
             operator = "$function";
             command.requireEnabled("$function");
             return guarded("$function", () -> {
@@ -1085,7 +1088,8 @@ public final class JsSandbox {
             return true;
         }
 
-        List<Map<String, Object>> mapReduce(String mapFunction, String reduceFunction,
+        @Override
+        public List<Map<String, Object>> mapReduce(String mapFunction, String reduceFunction,
                                             String finalizeFunction, List<Map<String, Object>> documents) {
             operator = "mapReduce";
             command.requireEnabled("mapReduce");
@@ -1150,7 +1154,8 @@ public final class JsSandbox {
             });
         }
 
-        private void close() {
+        @Override
+        public void close() {
             if (closed) {
                 return;
             }
@@ -1172,36 +1177,20 @@ public final class JsSandbox {
         }
     }
 
-    static Scope newScope(JsCommandScope command) {
-        return new Scope(command);
-    }
-
-    static void closeScope(Object delegate) {
-        if (delegate instanceof Scope s) {
-            s.close();
+    /**
+     * The only way to the classes that need GraalJS. The lookup comes first for the sake of native images: without the library the
+     * builder knows that nothing after it is reached, and it does not stop at references it cannot resolve.
+     *
+     * @throws NoClassDefFoundError if the polyglot API is not on the classpath
+     */
+    static JsCommandScope.Sandbox newScope(JsCommandScope command) {
+        try {
+            Class.forName("org.graalvm.polyglot.Context");
+        } catch (ClassNotFoundException e) {
+            throw (LinkageError) new NoClassDefFoundError(e.getMessage()).initCause(e);
         }
-    }
 
-    static boolean evalWhereIn(JsCommandScope scope, String source, Map<String, Object> doc) {
-        Scope s = (Scope) scope.delegate();
-        return s.runWhere(source, doc);
-    }
-
-    static void validateWhereIn(JsCommandScope scope, String source) {
-        Scope s = (Scope) scope.delegate();
-        s.checkWhereSource(source);
-    }
-
-    static Object evaluateFunctionIn(JsCommandScope scope, String source, List<Object> args) {
-        Scope s = (Scope) scope.delegate();
-        return s.callFunction(source, args);
-    }
-
-    static List<Map<String, Object>> mapReduceIn(JsCommandScope scope, String mapFunction,
-                                                 String reduceFunction, String finalizeFunction,
-                                                 List<Map<String, Object>> documents) {
-        Scope s = (Scope) scope.delegate();
-        return s.mapReduce(mapFunction, reduceFunction, finalizeFunction, documents);
+        return new Scope(command);
     }
 
     /**

@@ -4,7 +4,7 @@ As of 2026-10-15. Generated from `docs/tasks/ledger.yaml` with `python3 scripts/
 
 Sources: [reproduction](../research/reproduction-results.md), [jakarta-data](../research/jakarta-data-1.1.md), [other-clients](../research/other-clients.md)
 
-Status: open 59, blocked 2, done 160
+Status: open 60, blocked 2, done 160
 
 ## Overview
 
@@ -15,6 +15,7 @@ Status: open 59, blocked 2, done 160
 | MOR-161 | open | 2 | implementation | InMemoryDriver: a find by _id is a collection scan, and a one-sided range with sort and limit collects the whole index tail | M |  |  |
 | MOR-175 | open | 2 | clarification | Decide the remaining UNREVIEWED rows of the version differential: created >= 2, and the pushed Instant that eq does not find | S |  |  |
 | MOR-219 | open | 2 | implementation | Server-side JavaScript: run scripts on worker threads with a large stack and give up on a wedged evaluation | L | GitHub #550 |  |
+| MOR-225 | open | 2 | infrastructure | No build checks that a Quarkus application with morphium still builds as a native image | M |  |  |
 | MOR-015 | blocked | 3 | implementation | Option D: opt-in INHERIT mode for @Embedded translateCamelCase | L |  | MOR-001, MOR-014 |
 | MOR-020 | blocked | 3 | implementation | Jakarta Data 1.1: @Is, constraints, @First and attribute-only Restriction | L |  | MOR-019, MOR-023 |
 | MOR-103 | open | 3 | defect | Writer path: guard the numeric operators on an @Encrypted field | S |  |  |
@@ -3901,4 +3902,17 @@ Acceptance:
 Source: poppydb/src/test/java/de/caluga/poppydb/ReplicationResumeTest.java, poppydb/src/test/java/de/caluga/poppydb/ReplicationStatsTest.java, poppydb/src/test/java/de/caluga/poppydb/InitialSyncTest.java, poppydb/src/test/java/de/caluga/test/poppydb/PoppyDBTest.java, poppydb/src/test/java/de/caluga/test/poppydb/CommandSemanticsTest.java, poppydb/src/test/java/de/caluga/test/poppydb/CursorLifecycleTest.java, poppydb/src/test/java/de/caluga/test/poppydb/PoppyDBTlsTest.java, poppydb/src/test/java/de/caluga/test/poppydb/ServerCompressionTest.java
 
 Commits: ced9ff21b, 024cb7688
+
+### MOR-225 No build checks that a Quarkus application with morphium still builds as a native image
+
+Status **open**, priority 2, type infrastructure, effort M
+
+GitHub #612 and #613 were found by hand on 2026-12-29: every test was green while the native build failed and all processes of one image created the same ids. A native build of a small application (quarkus-morphium, one entity) takes about 2 minutes on gandalf. An application that adds GraalJS or zstd-jni to a native image was never tested.
+
+Acceptance:
+
+- A scheduled or release build creates the native image of a small application, starts it twice, and fails if it does not start or if both processes create the same ids
+- It is written down whether GraalJS and zstd-jni work in a native image
+
+Source: quarkus-morphium/deployment/src/main/java/de/caluga/morphium/quarkus/deployment/MorphiumProcessor.java, morphium-core/src/main/java/de/caluga/morphium/driver/MorphiumId.java
 

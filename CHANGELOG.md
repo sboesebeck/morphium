@@ -375,7 +375,10 @@ One atomic conditional update or upsert per repository method (`where`, `set`, `
 **Breaking:** e.g. a `{type: "instant", ...}` element of `List<Instant>` came back as a map. An element the mapper cannot read now raises instead of staying raw. See item 22 of the migration guide.
 
 #### Native images: ids are unique across processes (#612)
-Processes started from the same native image could create the same `MorphiumId`s: machine id and counter start were determined when the image was built. They are determined with the first id of the process now. For 6.x with Quarkus set `quarkus.native.additional-build-args=--initialize-at-run-time=de.caluga.morphium.driver.MorphiumId`.
+Processes started from the same native image could create the same `MorphiumId`s: machine id and counter start were determined when the image was built. They are determined with the first id of the process now.
+
+#### Native images: a Quarkus application builds without GraalJS and zstd-jni (#613)
+The build stopped at a static `SecureRandom` and at references to the optional libraries. `@Reference(lazyLoading = true)` still does not work in a native image.
 
 #### Jakarta Data: query corrections (MOR-082, MOR-083, MOR-088, MOR-089, MOR-090, MOR-091)
 AND binds stronger than OR; quoted text is literal; `NOT BETWEEN`, `NOT LIKE`, `IN` lists work; `SELECT field` returns values; `COUNT(THIS)`; one-character literals match `char`; enums in `Not`/`In`/ranges; several ORs narrow each other.
