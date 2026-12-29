@@ -904,7 +904,8 @@ public final class JsSandbox {
                 if ((p.flags() & Pattern.DOTALL) != 0) flags.append('s');
                 return hMkRegex.execute(p.pattern(), flags.toString());
             }
-            if (o instanceof byte[] b) {
+            byte[] b = de.caluga.morphium.driver.bson.BinaryData.bytesOf(o);
+            if (b != null) {
                 budget.add(Math.max(1, b.length));
                 return hMkOpaque.execute("byte[]", b.length);
             }

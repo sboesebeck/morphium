@@ -1,5 +1,7 @@
 package de.caluga.morphium.driver.inmem;
 
+import de.caluga.morphium.driver.bson.BinaryData;
+import org.bson.types.Binary;
 import de.caluga.morphium.driver.Doc;
 import de.caluga.morphium.driver.MorphiumId;
 import de.caluga.morphium.driver.bson.MongoJSScript;
@@ -90,7 +92,7 @@ public final class BsonOrder {
             return OBJECT;
         }
 
-        if (o instanceof byte[] || o instanceof ByteBuffer || o instanceof UUID) {
+        if (o instanceof byte[] || o instanceof Binary || o instanceof ByteBuffer || o instanceof UUID) {
             return BINARY;
         }
 
@@ -411,8 +413,10 @@ public final class BsonOrder {
     }
 
     private static byte[] bytesOf(Object o) {
-        if (o instanceof byte[] b) {
-            return b;
+        byte[] binary = BinaryData.bytesOf(o);
+
+        if (binary != null) {
+            return binary;
         }
 
         if (o instanceof ByteBuffer bb) {
@@ -424,8 +428,12 @@ public final class BsonOrder {
         return ByteBuffer.allocate(16).putLong(u.getMostSignificantBits()).putLong(u.getLeastSignificantBits()).array();
     }
 
-    /** 0 for a byte[], 4 for a UUID (the wire driver writes subtype 3 or 4, both after 0) */
+    /** the unsigned subtype of a Binary, 0 for a byte[], 4 for a UUID (the wire driver writes subtype 3 or 4, both after 0) */
     private static int binarySubtype(Object o) {
+        if (o instanceof Binary b) {
+            return b.getType() & 0xff;
+        }
+
         return o instanceof UUID ? 4 : 0;
     }
 

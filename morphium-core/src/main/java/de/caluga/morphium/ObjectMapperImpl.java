@@ -1,5 +1,6 @@
 package de.caluga.morphium;
 
+import de.caluga.morphium.driver.bson.BinaryData;
 import de.caluga.morphium.json.JsonParser;
 import de.caluga.morphium.driver.bson.MongoTimestamp;
 import de.caluga.morphium.aggregation.Expr;
@@ -135,6 +136,8 @@ public class ObjectMapperImpl implements MorphiumObjectMapper {
         mongoTypes.add(MongoTimestamp.class);
         // #581: BSON has a type of its own for it; a mapper of the application still wins, see isWireType()
         mongoTypes.add(ObjectId.class);
+        // GH-626: a binary with its subtype; a mapper of the application wins as for ObjectId
+        mongoTypes.add(Binary.class);
         customMappers.put(Character.class, new CharacterMapper());
         customMappers.put(Short.class, new ShortMapper());
         customMappers.put(AtomicBoolean.class, new AtomicBooleanMapper());
@@ -272,10 +275,10 @@ public class ObjectMapperImpl implements MorphiumObjectMapper {
     }
 
     /**
-     * Whether a value of this class goes to the driver as it is. An {@link ObjectId} does (#581), unless the application registered a mapper for it.
+     * Whether a value of this class goes to the driver as it is. An {@link ObjectId} (#581) and a {@link Binary} (GH-626) do, unless the application registered a mapper for it.
      */
     private boolean isWireType(Class<?> cls) {
-        return mongoTypes.contains(cls) && !(cls == ObjectId.class && customMappers.containsKey(cls));
+        return mongoTypes.contains(cls) && !((cls == ObjectId.class || cls == Binary.class) && customMappers.containsKey(cls));
     }
 
     /**
@@ -753,8 +756,8 @@ public class ObjectMapperImpl implements MorphiumObjectMapper {
         provider.setDecryptionKey(key);
         byte[] encrypted;
 
-        if (stored instanceof byte[] bytes) {
-            encrypted = bytes;
+        if (BinaryData.bytesOf(stored) != null) {
+            encrypted = BinaryData.bytesOf(stored);
         } else if (stored instanceof String base64) {
             encrypted = Base64.getDecoder().decode(base64);
         } else {
@@ -1741,6 +1744,9 @@ public class ObjectMapperImpl implements MorphiumObjectMapper {
                     }
 
                     Map<String, Object> data = new HashMap<>();
+                    // GH-626: a map that declares byte[] values gets the payload of a binary of any subtype
+                    boolean bytesDeclared = fld.getGenericType() instanceof ParameterizedType p && p.getActualTypeArguments().length == 2
+                                            && p.getActualTypeArguments()[1] == byte[].class;
 
                     for (Entry<String, Object> entry : objectMap.entrySet()) {
                         String k = entry.getKey();
@@ -1766,6 +1772,8 @@ public class ObjectMapperImpl implements MorphiumObjectMapper {
                             }
                         } else if (v instanceof List && !((List) v).isEmpty() && ((List) v).get(0) instanceof Map) {
                             data.put(k, deserializeList((List<Object>) v));
+                        } else if (bytesDeclared && v instanceof Binary binary) {
+                            data.put(k, binary.getData());
                         } else {
                             data.put(k, v);
                         }
@@ -1949,8 +1957,10 @@ public class ObjectMapperImpl implements MorphiumObjectMapper {
                 } else if (Collection.class.isAssignableFrom(fldType) || fldType.isArray()) {
                     List<?> collection = null;
 
-                    if ((valueFromDb instanceof Binary)) {
-                        valueFromDb = Collections.singletonList(((Binary) valueFromDb).getData());
+                    if (valueFromDb instanceof Binary binary) {
+                        // GH-626: an array or collection field takes a single binary as it takes the byte[] of subtype 0: byte by byte. A container of byte[] takes
+                        // it as its one element.
+                        valueFromDb = isContainerOfByteArrays(fld.getGenericType()) ? Collections.singletonList(binary.getData()) : binary.getData();
                     }
 
                     if (valueFromDb.getClass().isArray()) {
@@ -2007,7 +2017,7 @@ public class ObjectMapperImpl implements MorphiumObjectMapper {
                             //assuming object
                             value = new MorphiumId(((ObjectId) valueFromDb).toByteArray());
                         }
-                    } else if (Serializable.class.isAssignableFrom(fldType) && !mongoTypes.contains(fldType) && (valueFromDb instanceof Map)) {
+                    } else if (Serializable.class.isAssignableFrom(fldType) && (!mongoTypes.contains(fldType) || fldType == Binary.class) && (valueFromDb instanceof Map)) {
                         value = deserialize(BinarySerializedObject.class, (Map) valueFromDb);
                     } else {
                         value = valueFromDb;
@@ -2040,7 +2050,8 @@ public class ObjectMapperImpl implements MorphiumObjectMapper {
 
                     if (idValueClass.equals(fieldType) || fieldType.isAssignableFrom(idValueClass)) {
                         field.set(ret, idValue);
-                    } else if (idValue instanceof MongoTimestamp || fieldType.equals(ObjectId.class)) {
+                    } else if (idValue instanceof MongoTimestamp || idValue instanceof Binary || fieldType.equals(Binary.class) && idValue instanceof byte[]
+                                   || fieldType.equals(ObjectId.class)) {
                         // for an ObjectId: converts a MorphiumId and refuses everything else, a hex String too (#581)
                         field.set(ret, AnnotationAndReflectionHelper.convertType(idValue, "_id", fieldType));
                     } else if (fieldType.equals(String.class) && idValueClass.equals(MorphiumId.class)) {
@@ -2088,6 +2099,11 @@ public class ObjectMapperImpl implements MorphiumObjectMapper {
         }
 
         //recursively fill class
+    }
+
+    /** {@code List<byte[]>} and the like, or {@code byte[][]} */
+    private static boolean isContainerOfByteArrays(Type type) {
+        return type == byte[][].class || type instanceof ParameterizedType p && p.getActualTypeArguments()[0] == byte[].class;
     }
 
     /** sets a field of the object that is deserialized; for a record the value is collected in {@code sink} (MOR-035) */

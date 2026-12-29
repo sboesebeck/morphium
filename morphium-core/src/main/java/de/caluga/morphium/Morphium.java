@@ -2353,7 +2353,7 @@ public class Morphium extends MorphiumBase implements AutoCloseable {
                 settings.setCollation(Doc.of(q.getCollation().toQueryObject()));
             }
 
-            return settings.execute();
+            return getARHelper().binariesAsDeclared(q.getType(), key, settings.execute());
         } finally {
             if (settings != null) {
                 settings.releaseConnection();
@@ -2375,7 +2375,7 @@ public class Morphium extends MorphiumBase implements AutoCloseable {
                 settings.setCollation(Doc.of(collation.toQueryObject()));
             }
 
-            return settings.execute();
+            return getARHelper().binariesAsDeclared(cls, key, settings.execute());
         } finally {
             if (settings != null) {
                 settings.releaseConnection();

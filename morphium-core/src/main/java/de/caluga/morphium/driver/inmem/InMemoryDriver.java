@@ -1,5 +1,7 @@
 package de.caluga.morphium.driver.inmem;
 
+import de.caluga.morphium.driver.bson.BinaryData;
+import org.bson.types.Binary;
 import de.caluga.morphium.MorphiumException;
 
 import de.caluga.morphium.AnnotationAndReflectionHelper;
@@ -1517,7 +1519,7 @@ public class InMemoryDriver implements MorphiumDriver, MongoConnection {
             Object cn = m.get("class_name");
 
             boolean marker = cn instanceof String && m.containsKey("value")
-                             && (m.size() == 2 || (m.size() == 3 && m.containsKey("flags")));
+                             && (m.size() == 2 || (m.size() == 3 && (m.containsKey("flags") || m.containsKey("subtype"))));
 
             if (marker) {
                 Object v = m.get("value");
@@ -1548,6 +1550,13 @@ public class InMemoryDriver implements MorphiumDriver, MongoConnection {
 
                         case "[B":
                             return Base64.getDecoder().decode(v.toString());
+
+                        case "org.bson.types.Binary":
+                            if (m.get("subtype") instanceof Number subtype) {
+                                return new Binary(subtype.byteValue(), Base64.getDecoder().decode(v.toString()));
+                            }
+
+                            break;
 
                         default:
                             break; // no marker type - a document that happens to have these two fields
@@ -2186,6 +2195,9 @@ public class InMemoryDriver implements MorphiumDriver, MongoConnection {
         } else if (o instanceof ObjectId || o instanceof MorphiumId) {
             // keep the marker format the (pre-existing) ObjectId type mapper produces
             out.write("{ \"value\" : \"" + o + "\", \"class_name\" : \"org.bson.types.ObjectId\" } ");
+        } else if (o instanceof Binary binary) {
+            out.write("{ \"class_name\" : \"" + Binary.class.getName() + "\", \"value\" : \""
+                      + Base64.getEncoder().encodeToString(binary.getData()) + "\", \"subtype\" : " + (binary.getType() & 0xff) + " } ");
         } else if (o instanceof byte[]) {
             out.write("{ \"class_name\" : \"[B\", \"value\" : \""
                       + Base64.getEncoder().encodeToString((byte[]) o) + "\" } ");
@@ -4655,9 +4667,11 @@ public class InMemoryDriver implements MorphiumDriver, MongoConnection {
         return false;
     }
 
-    /** Payload arrives as byte[] from morphium's client, defensively also accept String. */
+    /** Payload arrives as byte[] from morphium's client, defensively also accept a Binary of any subtype and a String. */
     private static String payloadAsString(Object payload) {
-        if (payload instanceof byte[] b) {
+        byte[] b = BinaryData.bytesOf(payload);
+
+        if (b != null) {
             return new String(b, java.nio.charset.StandardCharsets.UTF_8);
         }
         return payload == null ? null : payload.toString();
@@ -6984,7 +6998,10 @@ public class InMemoryDriver implements MorphiumDriver, MongoConnection {
             return compareSortValues(a, b) == 0;
         }
 
-        if (a instanceof byte[] x && b instanceof byte[] y) {
+        byte[] x = BinaryData.genericBytesOf(a);
+        byte[] y = BinaryData.genericBytesOf(b);
+
+        if (x != null && y != null) {
             // MOR-137: a binary is its content
             return Arrays.equals(x, y);
         }
@@ -14735,8 +14752,9 @@ public class InMemoryDriver implements MorphiumDriver, MongoConnection {
         if (v instanceof String s) {
             return (long) (s.length() * 1.5) + 8;
         }
-        if (v instanceof byte[] b) {
-            return b.length + 16L;
+        byte[] binary = BinaryData.bytesOf(v);
+        if (binary != null) {
+            return binary.length + 16L;
         }
         if (v instanceof Map<?, ?> m) {
             long sum = 8;

@@ -960,7 +960,7 @@ public abstract class Expr {
                 List lst = (List) eval(array, context);
                 Object o = eval(search, context);
 
-                if (o instanceof byte[]) {
+                if (o instanceof byte[] || o instanceof org.bson.types.Binary) {
                     // MOR-137: List.indexOf compares a byte[] by identity
                     for (int i = 0; i < lst.size(); i++) {
                         if (valueEquals(lst.get(i), o)) {
@@ -1915,8 +1915,10 @@ public abstract class Expr {
                     return ((String) v).getBytes(StandardCharsets.UTF_8).length;
                 }
 
-                if (v instanceof byte[]) {
-                    return ((byte[]) v).length;
+                byte[] binary = de.caluga.morphium.driver.bson.BinaryData.bytesOf(v);
+
+                if (binary != null) {
+                    return binary.length;
                 }
 
                 throw new IllegalArgumentException("$binarySize requires a string or binData argument, got " + v.getClass().getName());
@@ -3973,7 +3975,7 @@ public abstract class Expr {
             return "object";
         }
 
-        if (v instanceof byte[]) {
+        if (v instanceof byte[] || v instanceof org.bson.types.Binary) {
             return "binData";
         }
 

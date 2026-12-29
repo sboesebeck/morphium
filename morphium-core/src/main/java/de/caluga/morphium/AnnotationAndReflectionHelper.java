@@ -1,5 +1,7 @@
 package de.caluga.morphium;
 
+import java.util.stream.Collectors;
+import org.bson.types.Binary;
 import de.caluga.morphium.driver.bson.MongoTimestamp;
 import de.caluga.morphium.annotations.*;
 import de.caluga.morphium.annotations.caching.AsyncWrites;
@@ -658,6 +660,46 @@ public class AnnotationAndReflectionHelper {
         }
     }
 
+    /**
+     * GH-626: the values of a distinct, with the payload in place of a {@code Binary} if the field at the path is declared as {@code byte[]} (or as a container
+     * of it), so that such a field gives the same Java type for every subtype. Every other path keeps the values as the driver returns them.
+     *
+     * @param path the name of a field, or a dotted path through embedded documents
+     */
+    public List<Object> binariesAsDeclared(Class<?> type, String path, List<Object> values) {
+        Type declared = type;
+
+        for (String part : path.split("\\.")) {
+            Field f = getFieldOrNull(elementClass(declared), part);
+
+            if (f == null) {
+                return values;
+            }
+
+            declared = f.getGenericType();
+        }
+
+        if (elementClass(declared) != byte[].class) {
+            return values;
+        }
+
+        return values.stream().map(v -> v instanceof Binary binary ? binary.getData() : v).collect(Collectors.toList());
+    }
+
+    /** the class of a declared type, for an array (but not a byte[]) or a collection the class of its elements */
+    private static Class<?> elementClass(Type type) {
+        if (type instanceof ParameterizedType p) {
+            boolean collection = p.getRawType() instanceof Class<?> raw && Collection.class.isAssignableFrom(raw);
+            return collection ? elementClass(p.getActualTypeArguments()[0]) : elementClass(p.getRawType());
+        }
+
+        if (type instanceof Class<?> c) {
+            return c.isArray() && c != byte[].class ? elementClass(c.getComponentType()) : c;
+        }
+
+        return null;
+    }
+
     public Field getField(Class clz, String fld) {
         if (clz == null || Map.class.isAssignableFrom(clz)) return null;
 
@@ -828,6 +870,9 @@ public class AnnotationAndReflectionHelper {
 
             // every other target takes the raw 64 bit value, as it did when the decoder returned a Long
             return convertType(ts.getValue(), fieldName, fieldType);
+        } else if (value instanceof Binary binary) {
+            // GH-626: a target of type Binary keeps the subtype, every other one takes the payload, as for a byte[]
+            return fieldType.isInstance(binary) ? binary : convertType(binary.getData(), fieldName, fieldType);
         } else if (value instanceof MorphiumId id && fieldType.equals(ObjectId.class)) {
             // #581: the driver hands out a MorphiumId for a BSON ObjectId
             return new ObjectId(id.getBytes());
@@ -952,7 +997,11 @@ public class AnnotationAndReflectionHelper {
 
             return arr;
         } else if (value instanceof byte[]) {
-            if (fieldType.equals(UUID.class)) {
+            if (fieldType.equals(byte[].class)) {
+                return value;
+            } else if (fieldType.equals(Binary.class)) {
+                return new Binary((byte[]) value);
+            } else if (fieldType.equals(UUID.class)) {
                 // Convert Java Legacy UUID from byte array to object
                 ByteBuffer bb = ByteBuffer.wrap((byte[]) value);
                 return new UUID(bb.getLong(), bb.getLong());

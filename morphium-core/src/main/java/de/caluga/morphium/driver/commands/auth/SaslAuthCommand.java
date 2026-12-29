@@ -1,5 +1,6 @@
 package de.caluga.morphium.driver.commands.auth;
 
+import de.caluga.morphium.driver.bson.BinaryData;
 import com.ongres.scram.client.ChannelBindingPolicy;
 import com.ongres.scram.client.ScramClient;
 import com.ongres.scram.common.StringPreparation;
@@ -119,7 +120,7 @@ public class SaslAuthCommand extends MongoCommand<SaslAuthCommand> {
             }
             //answer for step one contains conversation id and payload String
             int conversationId = (Integer) answer.get("conversationId");
-            String payload = new String((byte[]) answer.get("payload"));
+            String payload = new String(BinaryData.bytesOf(answer.get("payload")));
             scramClient.serverFirstMessage(payload);
 
             //Step 2: sending hashed password to mongo
@@ -141,7 +142,7 @@ public class SaslAuthCommand extends MongoCommand<SaslAuthCommand> {
                                                   + answer.get("errmsg"));
             }
 
-            payload = new String((byte[]) answer.get("payload"));
+            payload = new String(BinaryData.bytesOf(answer.get("payload")));
             scramClient.serverFinalMessage(payload);
         } finally {
             Arrays.fill(pwd, (char) 0);

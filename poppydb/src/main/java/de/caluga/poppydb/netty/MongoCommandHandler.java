@@ -1075,7 +1075,8 @@ public class MongoCommandHandler extends ChannelInboundHandlerAdapter {
     /** Best effort: the n= value from the SASL client-first payload; null if unparsable. */
     private static String extractSaslUser(Object payload) {
         try {
-            String clientFirst = payload instanceof byte[] b
+            byte[] b = de.caluga.morphium.driver.bson.BinaryData.bytesOf(payload);
+            String clientFirst = b != null
                 ? new String(b, java.nio.charset.StandardCharsets.UTF_8)
                 : String.valueOf(payload);
             return de.caluga.morphium.driver.inmem.auth.ScramServerConversation.extractUser(clientFirst);
@@ -3722,7 +3723,9 @@ public class MongoCommandHandler extends ChannelInboundHandlerAdapter {
      * time.
      */
     private static String sessionKey(Object id) {
-        if (id instanceof byte[] bytes) {
+        byte[] bytes = de.caluga.morphium.driver.bson.BinaryData.bytesOf(id);
+
+        if (bytes != null) {
             if (bytes.length == 16) {
                 ByteBuffer buffer = ByteBuffer.wrap(bytes);
                 return new UUID(buffer.getLong(), buffer.getLong()).toString();
