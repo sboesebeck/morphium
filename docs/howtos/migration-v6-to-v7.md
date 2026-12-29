@@ -39,6 +39,7 @@ Come from 6.2 or older? Do [6.2 to 6.3](migration-v6_2-to-v6_3.md) first.
 | [15](#15-bigdecimal-fields) | Every update path writes a `BigDecimal` as a double, like `store()` (`findOneAndUpdate(Map)` of 6.3: Decimal128) | an entity has a `BigDecimal` field | switch on `useBsonDecimal128`, or keep exact amounts as `String` or `long`; store old documents again |
 | [16](#16-an-enum-in-a-raw-map-is-written-with-its-name-mor-162) | An enum in a raw map is written with its `name()` | you put enums that override `toString()` into maps or driver commands | change the stored strings, or put the string you want into the map |
 | [17](#17-a-bson-timestamp-is-read-as-mongotimestamp-576) | A BSON timestamp is read as `MongoTimestamp`, not as `Long` | code casts such a value of a raw document, an `Object` field or an untyped map to `Long` | use `MongoTimestamp.getValue()` |
+| [53](#53-a-binary-keeps-its-subtype-626) | A BSON binary of a subtype other than 0, 3 and 4 is read as `org.bson.types.Binary` | a raw document, an `Object` field or an untyped map or list holds such a value (vectors, for example), or you have a `MorphiumTypeMapper` that reads it | use `Binary.getData()` and `getType()`, or declare the field as `byte[]` |
 
 **Writes**
 
@@ -527,6 +528,35 @@ and in untyped maps and lists. `(Long) doc.get("x")` throws a `ClassCastExceptio
 **PoppyDB:** a timestamp that arrives over the wire is stored as a timestamp. It sorts after the dates, matches no number and matches `$type: "timestamp"`, as on
 mongod. Values that an older version stored or dumped as `Long` stay `Long`. In a rolling upgrade a secondary that still runs the old version stores a `Long`; it can
 need a full resync after it has been upgraded.
+
+### 53. A binary keeps its subtype (#626)
+
+Up to 6.x the decoder returned every binary except a UUID as a `byte[]`, and the encoder wrote a `byte[]` with subtype 0. A document that was read and written back
+lost the subtype: a vector (subtype 9) was no vector any more. In 7 only the generic subtype 0 is a `byte[]`; every other one is read as `org.bson.types.Binary`,
+which holds the subtype and the unchanged data, and is written back with that subtype.
+
+| BSON subtype | Java type in 6.x | Java type in 7.0 |
+|---|---|---|
+| 0 (generic) | `byte[]` | `byte[]` |
+| 1 (function) | `byte[]` | `Binary` |
+| 2 (old binary; the data starts with its inner length) | `byte[]` | `Binary` |
+| 3, 4 (UUID), 16 bytes | `UUID` | `UUID` |
+| 3, 4 with another length | broken (the decoder read 16 bytes) | `Binary` |
+| 5 (MD5) | `byte[]` | `Binary` |
+| 6 (encrypted), 7 (column), 8 (sensitive), 9 (vector) | `byte[]` | `Binary` |
+| 0x80 to 0xFF (user defined) | `byte[]` | `Binary` |
+
+- A field declared as `byte[]` still gets the `byte[]` for every subtype, also as `@Id`, `@Encrypted`, in a record, in `List<byte[]>` and `Map<String, byte[]>`,
+  in a projection, a distinct of that field and an aggregation that is mapped to an entity.
+- What changes: raw documents (commands, aggregations to a `Map`, change stream documents), `Object` fields, untyped maps and lists, and the input of a custom
+  `MorphiumTypeMapper`. A field declared as `Binary`, `Object` or `Map` keeps the subtype when it is stored again.
+- **Writing an entity with a `byte[]` field back stores subtype 0**, as 6.x did. Declare the field as `Binary` to keep the subtype.
+- **`@Id byte[]`** of a stored id with another subtype: reading works, but `store()` sends subtype 0, which is another `_id`, and creates a second document. A real
+  MongoDB behaves the same with 6.x. Declare the id as `Binary`.
+- A query or update operand that is a `byte[]` is subtype 0 and does not match a value of another subtype, as on mongod. Use a `Binary` of that subtype.
+- **InMemoryDriver:** the dump format has a new marker for a binary with a subtype. 7.0 loads old dumps; an older version cannot load a new dump that holds one.
+- **PoppyDB:** upgrade the secondaries first, so that no old secondary drops the subtype of what a new primary replicates. Values that an older version stored have
+  already lost their subtype.
 
 ## Writes
 
@@ -1462,7 +1492,7 @@ replicate `admin.system.roles`: create custom roles only after the whole replica
 ## What does not change
 
 - Deprecated in 7.0, without effect as before: the heartbeat frequency of `clusterSettings()` and `connectionSettings()` and `replicaSetMonitoringTimeout` (#594). The heartbeat is set with `driverSettings().setHeartbeatFrequency`.
-- The storage format, apart from items 10, 12, 13, 14, 15, 16, 17, 22, 23 and 28: enums by **name** (ordinal only as opt-in: `@Enumerated(ORDINAL)` or `enum-type`), `_id`, `class_name`, the names of the stored fields.
+- The storage format, apart from items 10, 12, 13, 14, 15, 16, 17, 22, 23, 28 and 53: enums by **name** (ordinal only as opt-in: `@Enumerated(ORDINAL)` or `enum-type`), `_id`, `class_name`, the names of the stored fields.
 - `store()`, queries, the cache, messaging and the drivers behave as in 6.3 apart from the points above. A query that matches nothing still answers `null`, an empty list or 0 (item 35).
 
 ## New in 7 (opt in)
@@ -1495,6 +1525,7 @@ replicate `admin.system.roles`: create custom roles only after the whole replica
 - [ ] (15) Decide on `useBsonDecimal128` for `BigDecimal` fields, and store old documents again where a filter or a sort has to see them.
 - [ ] (16) Search for enums that override `toString()` and are put into maps or driver commands without the mapper.
 - [ ] (17) Search for casts to `Long` or `Number` on values of raw documents, `Object` fields and maps that hold a BSON timestamp.
+- [ ] (53) Search for `(byte[])` casts and `instanceof byte[]` on values of raw documents, `Object` fields and maps.
 
 **Writes**
 

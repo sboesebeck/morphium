@@ -1205,7 +1205,7 @@ public class Query<T> implements Cloneable {
             cmd.releaseConnection();
             cmd = null;
             con = null;
-            return result;
+            return getARHelper().binariesAsDeclared(type, field, result);
         } finally {
             if (cmd != null) {
                 cmd.releaseConnection();

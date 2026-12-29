@@ -113,19 +113,21 @@ public class BsonDecoder {
                     int boblen = readInt(in, idx);
                     byte subtype = in[idx + 4];
 
-                    if (subtype == 0x03) {
+                    if (subtype == 0x03 && boblen == 16) {
                         //UUID
                         //Assuming java legacy
                         UUID u = new UUID(readLong(in, idx + 5), readLong(in, idx + 13));
                         value = u;
-                    } else if (subtype == 0x04) {
+                    } else if (subtype == 0x04 && boblen == 16) {
                         //UUID Standard rep?
                         UUID u = new UUID(readLongBigEndian(in, idx + 5), readLongBigEndian(in, idx + 13));
                         value = u;
                     } else {
                         byte[] bobdata = new byte[boblen];
                         System.arraycopy(in, idx + 5, bobdata, 0, boblen);
-                        value = bobdata;
+                        // GH-626: only the generic subtype 0 is a byte[]; every other one keeps its subtype, also a UUID subtype whose length is not 16.
+                        // Subtype 2 keeps its inner length as part of the data, so the bytes are written back as they were.
+                        value = subtype == 0 ? bobdata : new org.bson.types.Binary(subtype, bobdata);
                     }
 
                     idx += boblen + 5;

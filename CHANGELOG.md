@@ -11,7 +11,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **Writes fail loudly:** rejected writes and missed write concerns raise; a lost reply raises `MorphiumWriteStateUnknownException`; `retryReads`/`retryWrites` default to true.
 - **Secure defaults:** Java serialization is off; PoppyDB enforces user roles with `--auth` and runs no server-side JavaScript unless enabled.
 - **Removed:** deprecated `MorphiumConfig` setters/getters, JMS adapter, trust-all SSL context, legacy opcodes; GraalJS is optional, logback and json-simple are no longer dependencies.
-- **Changed types:** `MorphiumException` is the root of all errors; BSON timestamps are `MongoTimestamp`; `short` and `ObjectId` are stored natively.
+- **Changed types:** `MorphiumException` is the root of all errors; BSON timestamps are `MongoTimestamp`; binaries other than subtype 0 and UUIDs are `Binary`; `short` and `ObjectId` are stored natively.
 - **Updates:** values and field names are mapped like `store()`, a map without operators is a `$set`, and `dec` with a map now subtracts (6.x added).
 - **InMemoryDriver and PoppyDB** behave much closer to MongoDB (tests that passed before may fail).
 - **Performance:** `WAIT_FOR_ALL_SLAVES` on a replica set now waits for the journal.
@@ -183,6 +183,9 @@ It stays in 7.0 (`forRemoval = false`), because it throws for an unknown name.
 
 #### An enum in a raw map or command is written with `name()` (MOR-162)
 **Breaking:** it was written with `toString()`; a constant with a body failed. See item 16 of the migration guide.
+
+#### A BSON binary keeps its subtype (#626)
+**Breaking:** only subtype 0 is read as `byte[]` (3 and 4 as `UUID`); every other subtype, vectors among them, is `org.bson.types.Binary` in raw documents, `Object` values and untyped maps and lists, and is written back with its subtype. `byte[]` fields keep working. PoppyDB stores the subtype; upgrade the secondaries first. See item 53 of the migration guide.
 
 #### A BSON timestamp is read as `MongoTimestamp` (#576)
 **Breaking:** raw documents and `Object` values are `MongoTimestamp`, not `Long` (casts fail); `long`, `Date`, `Instant` and `LocalDateTime` fields keep working. PoppyDB stores timestamps as timestamps; `Utils.toJsonString()` writes valid JSON. See item 17 of the migration guide.

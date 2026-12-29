@@ -1,5 +1,6 @@
 package de.caluga.morphium.driver.inmem;
 
+import de.caluga.morphium.driver.bson.BinaryData;
 import de.caluga.morphium.driver.bson.MongoTimestamp;
 import de.caluga.morphium.MorphiumException;
 
@@ -1102,7 +1103,7 @@ public class QueryHelper {
                             // Integer probe. Integral wrappers compare numerically; #344 adds
                             // Double, exactly (see numericEquals); MOR-137 content bytes and
                             // MOR-143 BigDecimal round-trip through valueEquals.
-                            if (isNumericWrapper(qv) || qv instanceof byte[] || isDecimalWrapper(qv)) {
+                            if (isNumericWrapper(qv) || BinaryData.bytesOf(qv) != null || isDecimalWrapper(qv)) {
                                 for (Object element : lst) {
                                     if (valueEquals(element, qv)) {
                                         return true;
@@ -2465,10 +2466,11 @@ public class QueryHelper {
             double d = (Double) v;
             return isExactLong(d) ? Long.valueOf((long) d) : v;
         }
-        if (v instanceof byte[] b) {
+        byte[] bytes = BinaryData.genericBytesOf(v);
+        if (bytes != null) {
             // content-based key for hash lookups ($in/$nin/$all, index buckets): a byte[] hashes
             // by identity, so a stored array would never equal an equal query array (MOR-137)
-            return java.nio.ByteBuffer.wrap(b);
+            return java.nio.ByteBuffer.wrap(bytes);
         }
         if (v instanceof Float f) {
             // MOR-151: the wire driver writes a float as a double, and compareNumbers compares it as one
@@ -2626,8 +2628,9 @@ public class QueryHelper {
      * The key is for lookups only, never store it or hand it out.
      */
     public static Object contentKey(Object v) {
-        if (v instanceof byte[] b) {
-            return java.nio.ByteBuffer.wrap(b);
+        byte[] bytes = BinaryData.genericBytesOf(v);
+        if (bytes != null) {
+            return java.nio.ByteBuffer.wrap(bytes);
         }
         if (v instanceof List<?> l) {
             List<Object> copy = null;
@@ -2706,8 +2709,10 @@ public class QueryHelper {
         if (a == null || b == null) {
             return a == b;
         }
-        if (a instanceof byte[] x && b instanceof byte[] y) {
-            return Arrays.equals(x, y);
+        byte[] x0 = BinaryData.genericBytesOf(a);
+        byte[] y0 = BinaryData.genericBytesOf(b);
+        if (x0 != null && y0 != null) {
+            return Arrays.equals(x0, y0);
         }
         if (a.equals(b) || numericEquals(a, b)) {
             return true;
@@ -2828,9 +2833,10 @@ public class QueryHelper {
             // one class for the BSON type ObjectId; a String stays a String (GH-604)
             return new MorphiumId(o);
         }
-        if (value instanceof byte[] b) {
+        byte[] bytes = BinaryData.genericBytesOf(value);
+        if (bytes != null) {
             // content-based hash key (MOR-137), see normalizeNumeric
-            return java.nio.ByteBuffer.wrap(b);
+            return java.nio.ByteBuffer.wrap(bytes);
         }
 
         return value;
@@ -3135,7 +3141,7 @@ public class QueryHelper {
             return type.equals(MongoType.NULL);
         }
 
-        if (value instanceof byte[]) {
+        if (value instanceof byte[] || value instanceof org.bson.types.Binary) {
             return type.equals(MongoType.BINARY_DATA);
         }
 

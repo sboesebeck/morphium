@@ -269,6 +269,15 @@ public class BsonEncoder {
 
             writeBytes(data);
 
+        } else if (v instanceof org.bson.types.Binary binary) {
+            writeByte(5);
+            cString(n);
+            byte[] data = binary.getData();
+            writeInt(data.length);
+            writeByte(binary.getType()); //subtype
+
+            writeBytes(data);
+
         } else if (Collection.class.isAssignableFrom(v.getClass())) {
             writeByte(4);
             cString(n);

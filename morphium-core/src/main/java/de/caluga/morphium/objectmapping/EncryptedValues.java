@@ -1,5 +1,7 @@
 package de.caluga.morphium.objectmapping;
 
+import java.util.Base64;
+import org.bson.types.Binary;
 import java.lang.reflect.Field;
 import java.lang.reflect.Modifier;
 import java.lang.reflect.ParameterizedType;
@@ -302,6 +304,12 @@ public final class EncryptedValues {
         if (value instanceof Map<?, ?> map) {
             if (map.size() == 1 && map.get(DATE) instanceof Number millis) {
                 return new Date(millis.longValue());
+            }
+
+            // GH-626: the extended JSON the writer writes for a Binary
+            if (map.size() == 1 && map.get("$binary") instanceof Map<?, ?> binary && binary.get("base64") instanceof String data
+                    && binary.get("subType") instanceof String subType) {
+                return new Binary((byte) Integer.parseInt(subType, 16), Base64.getDecoder().decode(data));
             }
 
             ((Map<Object, Object>) map).replaceAll((k, v) -> revive(v, marked));

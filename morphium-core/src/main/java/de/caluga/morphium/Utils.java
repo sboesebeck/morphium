@@ -2,6 +2,8 @@ package de.caluga.morphium;/**
  * Created by stephan on 25.11.15.
  */
 
+import de.caluga.morphium.driver.bson.BinaryData;
+import org.bson.types.Binary;
 import de.caluga.morphium.aggregation.Expr;
 import de.caluga.morphium.driver.MorphiumId;
 import de.caluga.morphium.driver.bson.MongoMaxKey;
@@ -92,6 +94,11 @@ public class Utils {
             return;
         } else if ((o instanceof String) || (o instanceof MorphiumId) || (o instanceof ObjectId) || (o instanceof Enum)) {
             writeEscapedJsonString(o.toString(), out);
+            return;
+        } else if (o instanceof Binary binary) {
+            // MongoDB extended JSON, the subtype as two hex digits
+            out.write("{\"$binary\":{\"base64\":\"" + Base64.getEncoder().encodeToString(binary.getData()) + "\",\"subType\":\""
+                      + String.format("%02x", binary.getType() & 0xff) + "\"}}");
             return;
         } else if (o instanceof MongoTimestamp ts) {
             // MongoDB extended JSON, both halves unsigned
@@ -325,8 +332,11 @@ public class Utils {
             }
 
             b.append(']');
-        } else if (value instanceof byte[] bytes) {
-            b.append("bytes:").append(Base64.getEncoder().encodeToString(bytes));
+        } else if (BinaryData.genericBytesOf(value) != null) {
+            b.append("bytes:").append(Base64.getEncoder().encodeToString(BinaryData.genericBytesOf(value)));
+        } else if (value instanceof Binary binary) {
+            // GH-626: another subtype is another value
+            b.append("bytes").append(binary.getType() & 0xff).append(':').append(Base64.getEncoder().encodeToString(binary.getData()));
         } else if (value.getClass().isArray()) {
             b.append('[');
 
