@@ -467,7 +467,7 @@ by step; the [CHANGELOG](CHANGELOG.md) has every detail.
   names the cases.
 - PoppyDB enforces the stored user and custom roles with `--auth` from 7.0 on: users without roles have no
   rights, `system.*` and the user/role store need `root`, and `--authorization false` restores the 6.x
-  behaviour for one release (with a warning). Existing deployments follow item 13 of the
+  behaviour for one release (with a warning). Existing deployments follow item 52 of the
   [migration guide](docs/howtos/migration-v6-to-v7.md).
 - PoppyDB verifies the checksum of wire messages, and replication flow control releases a held write after 1 s by default, before a
   client with default settings gives up.

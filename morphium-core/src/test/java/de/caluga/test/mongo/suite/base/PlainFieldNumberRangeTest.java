@@ -191,7 +191,7 @@ public class PlainFieldNumberRangeTest extends MultiDriverTestBase {
         }
     }
 
-    /** the query of the migration guide, item 36, for an int field and a list of int */
+    /** the query of the migration guide, item 11, for an int field and a list of int */
     @ParameterizedTest
     @MethodSource("getMorphiumInstances")
     public void theQueryOfTheMigrationGuideFindsTheValues(Morphium m) throws Exception {

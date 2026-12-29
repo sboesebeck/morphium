@@ -255,7 +255,7 @@ In 7.0 geht es um Schreibzugriffe, auf die man sich verlassen kann. **[Migrating
   Die Migrationsseite nennt die Fälle.
 - PoppyDB setzt die gespeicherten Nutzer- und eigenen Rollen ab 7.0 mit `--auth` durch: Nutzer ohne Rollen haben keine Rechte,
   `system.*` und der Nutzer-/Rollen-Store brauchen `root`, und `--authorization false` stellt das 6.x-Verhalten für eine
-  Version wieder her (mit Warnung). Bestehende Installationen folgen Punkt 13 der
+  Version wieder her (mit Warnung). Bestehende Installationen folgen Punkt 52 der
   [Migrationsanleitung](docs/howtos/migration-v6-to-v7.md).
 - PoppyDB prüft die Prüfsumme der Wire-Nachrichten. Die Replikationsbremse gibt einen zurückgehaltenen Write standardmäßig nach 1 s frei, also
   bevor ein Client mit Standardeinstellungen aufgibt.

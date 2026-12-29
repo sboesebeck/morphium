@@ -149,7 +149,7 @@ public class ValueParityMatrixTest extends MultiDriverTestBase {
     /**
      * one value type: the Java field, the value that is written, the path that is asked for (field plus suffix), the value it is asked with and the value the field is read back as.
      * {@code match} builds a NEW object each time. {@code read} is {@code write} for every case but one: a {@code Short} in a {@code Map<String, Object>} is stored as an int32 and
-     * read as an {@code Integer}, because BSON has no short and the map declares no type (MOR-173, migration guide item 8). That is the documented answer, not a gap.
+     * read as an {@code Integer}, because BSON has no short and the map declares no type (MOR-173, migration guide item 13). That is the documented answer, not a gap.
      */
     private record Case(String name, String field, Supplier<Object> write, String suffix, Supplier<Object> match, Supplier<Object> read) {
         Case(String name, String field, Supplier<Object> write, String suffix, Supplier<Object> match) {

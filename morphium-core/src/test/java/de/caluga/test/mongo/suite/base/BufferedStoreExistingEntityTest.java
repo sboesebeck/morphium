@@ -1078,7 +1078,7 @@ public class BufferedStoreExistingEntityTest extends MultiDriverTestBase {
     }
 
     /**
-     * The forms the old code left behind, one field per document, and what a read does with each today: the exception and the part of its message the migration guide (item 21)
+     * The forms the old code left behind, one field per document, and what a read does with each today: the exception and the part of its message the migration guide (item 33)
      * names, or the value that comes back. The table of the guide is written from this list; a row that is not here is marked there as not pinned.
      */
     @ParameterizedTest

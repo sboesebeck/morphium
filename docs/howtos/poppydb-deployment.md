@@ -71,7 +71,7 @@ default (`--authorization true`); give every application user only the roles it 
 (`readWrite` on its database, `clusterMonitor` for monitoring, or a custom role via
 `createRole`/`grantRolesToUser`, ...). Users with `roles: []`
 have no rights, and `--authorization false` (deprecated, removed in 7.1) is only a temporary
-fallback. Upgrade an existing `--auth` deployment through item 13 of
+fallback. Upgrade an existing `--auth` deployment through item 52 of
 [Migrating from 6 to 7](migration-v6-to-v7.md) and see
 [PoppyDB § Authorization](../poppydb.md#authorization) for the role matrix, and
 [PoppyDB § Custom roles](../poppydb.md#custom-roles) for the action table and escalation rules.

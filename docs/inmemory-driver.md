@@ -657,7 +657,7 @@ A sub-document keeps the order of its keys and is equal to another only as a who
 MOR-142, #401). **Not covered by this change**: a `Decimal128` compared with a double (MOR-143) still differs from MongoDB. A value that a read returns can be the stored
 object itself (a `byte[]`, a `Date`): do not change it.
 
-**The switch.** `driverSettings.inMemoryStoresEncodedForm` (default `true`) switches the
+**The switch.** The property `inMemoryStoresEncodedForm` (with your prefix, e.g. `morphium.inMemoryStoresEncodedForm`; default `true`) switches the
 round trip off and restores the behaviour of 6.x, including the narrower check of
 unencodable values. It is a migration aid for test suites that relied on the Java objects: it
 exists for the 7.x line, is deprecated from the start and is removed in 8.0. The rule belongs

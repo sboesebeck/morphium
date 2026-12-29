@@ -528,7 +528,7 @@ public class BufferedVersionAndAutoValuesTest extends MultiDriverTestBase {
         }
     }
 
-    // ------------------------------------------------------------------ the documents of 6.x (migration guide, item 21)
+    // ------------------------------------------------------------------ the documents of 6.x (migration guide, item 33)
 
     @ParameterizedTest
     @MethodSource("getMorphiumInstances")

@@ -715,7 +715,7 @@ create a missing database or collection, and a `system.*` source cannot be renam
 it exists.
 To migrate, read the documents with a client, copy them into a collection with a valid name,
 then drop the old collection (a database with a dot cannot be used as the source of
-`renameCollection`, so drop its collections individually and then `dropDatabase`); see item 29
+`renameCollection`, so drop its collections individually and then `dropDatabase`); see item 50
 of the [migration guide](howtos/migration-v6-to-v7.md).
 
 When a dump directory is configured, the node also persists its Raft term and vote to
@@ -1098,7 +1098,7 @@ server.start();
 With `--auth` and the default `--authorization true`, every command is checked against the
 roles stored on the user (`--authorization false` restores the 6.x behaviour, logs a warning
 and is deprecated; it goes away in 7.1). Users with `roles: []` have no rights, as on mongod.
-Before upgrading an existing `--auth` deployment, follow item 13 of the
+Before upgrading an existing `--auth` deployment, follow item 52 of the
 **[migration guide](howtos/migration-v6-to-v7.md)** (list users, assign roles, upgrade).
 
 Supported built-in roles: `read`, `readWrite`, `dbAdmin`, `userAdmin`, `dbOwner`,
