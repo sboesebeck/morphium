@@ -185,7 +185,7 @@ It stays in 7.0 (`forRemoval = false`), because it throws for an unknown name.
 **Breaking:** it was written with `toString()`; a constant with a body failed. See item 16 of the migration guide.
 
 #### A BSON binary keeps its subtype (#626)
-**Breaking:** only subtype 0 is read as `byte[]` (3 and 4 as `UUID`); every other subtype, vectors among them, is `org.bson.types.Binary` in raw documents, `Object` values and untyped maps and lists, and is written back with its subtype. `byte[]` fields keep working. PoppyDB stores the subtype; upgrade the secondaries first. See item 53 of the migration guide.
+**Breaking:** only subtype 0 is read as `byte[]` (3 and 4 as `UUID`); every other subtype, vectors among them, is `org.bson.types.Binary` in raw documents, `Object` values and untyped maps and lists, and is written back with its subtype. `byte[]` fields keep working. PoppyDB stores the subtype; upgrade the secondaries first. See item 56 of the migration guide.
 
 #### A BSON timestamp is read as `MongoTimestamp` (#576)
 **Breaking:** raw documents and `Object` values are `MongoTimestamp`, not `Long` (casts fail); `long`, `Date`, `Instant` and `LocalDateTime` fields keep working. PoppyDB stores timestamps as timestamps; `Utils.toJsonString()` writes valid JSON. See item 17 of the migration guide.
