@@ -3,7 +3,6 @@ package de.caluga.test.mongo.suite.base;
 import de.caluga.morphium.Morphium;
 import de.caluga.morphium.MorphiumStorageListener.UpdateTypes;
 import de.caluga.morphium.annotations.Embedded;
-import de.caluga.morphium.annotations.caching.WriteBuffer;
 import de.caluga.morphium.driver.MorphiumId;
 import de.caluga.morphium.query.UpdateFieldGuards;
 import de.caluga.morphium.annotations.Entity;
@@ -69,7 +68,6 @@ public class EnumStorageTest extends MultiDriverTestBase {
     }
 
     @Entity
-    @WriteBuffer(timeout = 100000, size = 1000)
     public static class Holder {
         @Id
         public String id;

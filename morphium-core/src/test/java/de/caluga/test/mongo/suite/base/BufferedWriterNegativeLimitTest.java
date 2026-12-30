@@ -69,7 +69,8 @@ public class BufferedWriterNegativeLimitTest extends MultiDriverTestBase {
     private static MorphiumWriter seed(Morphium m) throws Exception {
         MorphiumWriter w = m.getConfig().writerSettings().getBufferedWriter();
         assertThat(w).isInstanceOf(BufferedMorphiumWriterImpl.class);
-        m.clearCollection(Item.class);
+        // not clearCollection: for a @WriteBuffer class that is queued, too (the InMemoryDriver does not buffer)
+        m.getConfig().writerSettings().getWriter().remove(m.createQueryFor(Item.class), null);
         Item i = new Item();
         i.id = "1";
         i.n = 1;
