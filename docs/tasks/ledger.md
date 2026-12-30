@@ -4,7 +4,7 @@ As of 2026-10-15. Generated from `docs/tasks/ledger.yaml` with `python3 scripts/
 
 Sources: [reproduction](../research/reproduction-results.md), [jakarta-data](../research/jakarta-data-1.1.md), [other-clients](../research/other-clients.md)
 
-Status: open 60, blocked 2, done 160
+Status: open 60, blocked 2, done 161
 
 ## Overview
 
@@ -13,9 +13,9 @@ Status: open 60, blocked 2, done 160
 | MOR-155 | open | 2 | defect | InMemoryDriver: commands that answer differently from mongod (createIndexes, distinct, $literal, aggregation $match) | M | GitHub #584 |  |
 | MOR-157 | open | 2 | defect | Failures that are still swallowed: aggregate with a callback, complexQueryOne, messaging reread, two mappers | M |  |  |
 | MOR-161 | open | 2 | implementation | InMemoryDriver: a find by _id is a collection scan, and a one-sided range with sort and limit collects the whole index tail | M |  |  |
-| MOR-175 | open | 2 | clarification | Decide the remaining UNREVIEWED rows of the version differential: created >= 2, and the pushed Instant that eq does not find | S |  |  |
 | MOR-219 | open | 2 | implementation | Server-side JavaScript: run scripts on worker threads with a large stack and give up on a wedged evaluation | L | GitHub #550 |  |
 | MOR-225 | open | 2 | infrastructure | No build checks that a Quarkus application with morphium still builds as a native image | M |  |  |
+| MOR-226 | open | 2 | defect | JDQL: >, >=, < and <= with the literal true compare with null | S |  | MOR-174 |
 | MOR-015 | blocked | 3 | implementation | Option D: opt-in INHERIT mode for @Embedded translateCamelCase | L |  | MOR-001, MOR-014 |
 | MOR-020 | blocked | 3 | implementation | Jakarta Data 1.1: @Is, constraints, @First and attribute-only Restriction | L |  | MOR-019, MOR-023 |
 | MOR-103 | open | 3 | defect | Writer path: guard the numeric operators on an @Encrypted field | S |  |  |
@@ -164,6 +164,7 @@ Status: open 60, blocked 2, done 160
 | MOR-160 | done | 2 | defect | Mappers: a cast to Long fails for an int32 | M | GitHub #578 |  |
 | MOR-162 | done | 2 | verification | BsonEncoder: check the per-class cache of requireEncodable, the length of a MongoJSScript with scope, enum toString() against name() | S |  |  |
 | MOR-173 | done | 2 | defect | A Short in a List or in a Map<String, Object> is stored as {value: 7}, and the form 6.x wrote is refused on read | M |  |  |
+| MOR-175 | done | 2 | clarification | Decide the remaining UNREVIEWED rows of the version differential: created >= 2, and the pushed Instant that eq does not find | S |  |  |
 | MOR-176 | done | 2 | defect | IdCacheTest is flaky: the buffered writer clears the cache after the test has cached its query | S |  |  |
 | MOR-177 | done | 2 | defect | Buffered store() of an existing entity maps the fields by hand instead of through the object mapper | M |  |  |
 | MOR-179 | done | 2 | defect | InMemoryDriver: $pull with an operator condition removes nothing from a list of wrapped elements | S |  |  |
@@ -3104,9 +3105,11 @@ Source: morphium-jakarta-data/src/main/java/de/caluga/morphium/data/JdqlMethodBr
 
 ### MOR-175 Decide the remaining UNREVIEWED rows of the version differential: created >= 2, and the pushed Instant that eq does not find
 
-Status **open**, priority 2, type clarification, effort S
+Status **done**, priority 2, type clarification, effort S
 
 Two differences against v6.3.17 in scripts/compat/accepted-differences.tsv have no proven reason. (1) JDQL WHERE created >= 2 (a date field against a number) returned every row on the InMemoryDriver of 6.3.17 and returns none now; this is probably MOR-127 (mongod compares within a type) and then right, but nobody has proven it. (2) findOneAndUpdate with $push of an Instant onto an empty list: 6.3.17 stored the element without class_name, the candidate stores it with class_name, and eq with the Instant finds the element in the old form but not in the form the candidate writes itself. The second one looks like a regression in what a query finds and belongs next to MOR-125.
+
+Evidence: scripts/compat/version-differential.sh v6.3.17 --mongo localhost:27099 on develop: UNREVIEWED rows 16 before and 0 after. (1) WHERE created >= 2: mongod answers nothing for a number against a date field (mongosh on mongo:8: {created: {$gte: 2}} on dates answers [], on mixed types only the number) and the InMemoryDriver of 6.3.17 answered every row: intended (MOR-127). (2) $push of an Instant: executed on mongo:8 (pooled) and the InMemoryDriver, flag off and on: store(), Query.push, findOneAndUpdate(Map) and the update builder write the same element (with class_name, or {value: date} with the flag on) and f(list).eq(instant) finds none of them, so 6.3.17 found only the flat form its own push wrote: the element form is the one of store() (CHANGELOG, reconciles #335), the query side is MOR-125; a sentence on the migration page, item 5. (3) the 12 BETWEEN true and LIKE true rows belong to MOR-174. New: the rerun found three NOT ACCEPTED rows (WHERE name/status/created >= true answer j5 now): the literal true compares with null, MOR-226, executed against the code and mongod.
 
 Acceptance:
 
@@ -3915,4 +3918,19 @@ Acceptance:
 - It is written down whether GraalJS and zstd-jni work in a native image
 
 Source: quarkus-morphium/deployment/src/main/java/de/caluga/morphium/quarkus/deployment/MorphiumProcessor.java, morphium-core/src/main/java/de/caluga/morphium/driver/MorphiumId.java
+
+### MOR-226 JDQL: >, >=, < and <= with the literal true compare with null
+
+Status **open**, priority 2, type defect, effort S
+
+JdqlParser gives the literal true to a condition as cond.literal() (Boolean.TRUE) and no valueRef. JdqlMethodBridge.applyCondition uses cond.literal() for EQ and NE only; GT, GTE, LT and LTE read the value from resolveValue(cond.valueRef(), ...), which is null for the literal true, so WHERE name >= true is {name: {$gte: null}}: it matches the documents whose field is null. Found by the version differential (MOR-175): WHERE name >= true, WHERE status >= true and WHERE created >= true answer j5, the document with null fields, where 6.3.17 answered nothing and mongod answers nothing for a string, enum or date field against true (executed on mongo:8: name >= true, created >= true answer no document; {name: {$gte: null}} answers the documents with a null or missing name). The answer is silent, which is worse than the refusal of MOR-174. Decide with MOR-174: take the literal for the ordering operators too, or refuse a boolean there.
+
+Acceptance:
+
+- WHERE name >= true on a string field answers no row, as mongod does, or is refused with a message that names the operand
+- The three NOT ACCEPTED rows of the version differential are removed from accepted-differences.tsv
+
+Depends on: MOR-174
+
+Source: morphium-jakarta-data/src/main/java/de/caluga/morphium/data/JdqlMethodBridge.java, scripts/compat/accepted-differences.tsv
 

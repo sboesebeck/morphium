@@ -3203,7 +3203,7 @@ tasks:
 - id: MOR-175
   title: 'Decide the remaining UNREVIEWED rows of the version differential: created >= 2, and the pushed Instant that eq does not find'
   type: clarification
-  status: open
+  status: done
   priority: 2
   effort: S
   description: 'Two differences against v6.3.17 in scripts/compat/accepted-differences.tsv have no proven reason. (1) JDQL WHERE created >= 2 (a date field against a number) returned every row on the InMemoryDriver of 6.3.17 and returns none now; this is probably MOR-127 (mongod compares within a type) and then right, but nobody has proven it. (2) findOneAndUpdate with $push of an Instant onto an empty list: 6.3.17 stored the element without class_name, the candidate stores it with class_name, and eq with the Instant finds the element in the old form but not in the form the candidate writes itself. The second one looks like a regression in what a query finds and belongs next to MOR-125.'
@@ -3213,6 +3213,9 @@ tasks:
   source:
   - scripts/compat/accepted-differences.tsv
   - scripts/compat/version-differential.sh
+  evidence: 'scripts/compat/version-differential.sh v6.3.17 --mongo localhost:27099 on develop: UNREVIEWED rows 16 before and 0 after. (1) WHERE created >= 2: mongod answers nothing for a number against a date field (mongosh on mongo:8: {created: {$gte: 2}} on dates answers [], on mixed types only the number) and the InMemoryDriver of 6.3.17 answered every row: intended (MOR-127). (2) $push of an Instant: executed on mongo:8 (pooled) and the InMemoryDriver, flag off and on: store(), Query.push, findOneAndUpdate(Map) and the update builder write the same element (with class_name, or {value: date} with the flag on) and f(list).eq(instant) finds none of them, so 6.3.17 found only the flat form its own push wrote: the element form is the one of store() (CHANGELOG, reconciles #335), the query side is MOR-125; a sentence on the migration page, item 5. (3) the 12 BETWEEN true and LIKE true rows belong to MOR-174. New: the rerun found three NOT ACCEPTED rows (WHERE name/status/created >= true answer j5 now): the literal true compares with null, MOR-226, executed against the code and mongod.'
+  commits: []
+
 - id: MOR-176
   title: 'IdCacheTest is flaky: the buffered writer clears the cache after the test has cached its query'
   type: defect
@@ -3993,3 +3996,19 @@ tasks:
   source:
   - quarkus-morphium/deployment/src/main/java/de/caluga/morphium/quarkus/deployment/MorphiumProcessor.java
   - morphium-core/src/main/java/de/caluga/morphium/driver/MorphiumId.java
+- id: MOR-226
+  title: 'JDQL: >, >=, < and <= with the literal true compare with null'
+  type: defect
+  status: open
+  priority: 2
+  effort: S
+  description: 'JdqlParser gives the literal true to a condition as cond.literal() (Boolean.TRUE) and no valueRef. JdqlMethodBridge.applyCondition uses cond.literal() for EQ and NE only; GT, GTE, LT and LTE read the value from resolveValue(cond.valueRef(), ...), which is null for the literal true, so WHERE name >= true is {name: {$gte: null}}: it matches the documents whose field is null. Found by the version differential (MOR-175): WHERE name >= true, WHERE status >= true and WHERE created >= true answer j5, the document with null fields, where 6.3.17 answered nothing and mongod answers nothing for a string, enum or date field against true (executed on mongo:8: name >= true, created >= true answer no document; {name: {$gte: null}} answers the documents with a null or missing name). The answer is silent, which is worse than the refusal of MOR-174. Decide with MOR-174: take the literal for the ordering operators too, or refuse a boolean there.'
+  acceptance:
+  - 'WHERE name >= true on a string field answers no row, as mongod does, or is refused with a message that names the operand'
+  - 'The three NOT ACCEPTED rows of the version differential are removed from accepted-differences.tsv'
+  depends_on:
+  - MOR-174
+  source:
+  - morphium-jakarta-data/src/main/java/de/caluga/morphium/data/JdqlMethodBridge.java
+  - scripts/compat/accepted-differences.tsv
+
