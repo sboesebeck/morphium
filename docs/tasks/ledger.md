@@ -4,7 +4,7 @@ As of 2026-10-15. Generated from `docs/tasks/ledger.yaml` with `python3 scripts/
 
 Sources: [reproduction](../research/reproduction-results.md), [jakarta-data](../research/jakarta-data-1.1.md), [other-clients](../research/other-clients.md)
 
-Status: open 56, blocked 2, done 166
+Status: open 55, blocked 2, done 167
 
 ## Overview
 
@@ -48,7 +48,6 @@ Status: open 56, blocked 2, done 166
 | MOR-170 | open | 3 | defect | JDQL: a fraction literal without a suffix is not brought to the type of a Float field | S |  |  |
 | MOR-171 | open | 3 | defect | JDQL: an enum constant as a literal for a List<Enum> field is refused (bare) or finds nothing (qualified) | S |  |  |
 | MOR-172 | open | 3 | defect | Jakarta Data: a derived method that names a path into an embedded object or a map returns nothing, without an error | M |  |  |
-| MOR-178 | open | 3 | defect | @Encrypted: a Short field cannot be read back, a List<Short> comes back as raw JSON values | S |  |  |
 | MOR-183 | open | 3 | defect | InMemoryDriver: $pull with a top-level $elemMatch removes document elements, mongod does not | S | GitHub #584 |  |
 | MOR-186 | open | 3 | implementation | Reading a document with a wrong stored form fails without naming the field | M |  |  |
 | MOR-191 | open | 3 | defect | AutoSequenceAnnotationTest.storeList_fasterThanNIndividualStores compares two single wall clock measurements and is flaky under load | S |  |  |
@@ -227,6 +226,7 @@ Status: open 56, blocked 2, done 166
 | MOR-144 | done | 3 | defect | InMemoryDriver: a String filter matches a stored ObjectId, and a range on an ObjectId finds nothing | S | GitHub #584 |  |
 | MOR-148 | done | 3 | defect | driverSettings().setUuidRepresentation(...) has no effect | S | GitHub #582 |  |
 | MOR-174 | done | 3 | defect | JDQL: the boolean literal true is refused in IN, BETWEEN and LIKE | S |  |  |
+| MOR-178 | done | 3 | defect | @Encrypted: a Short field cannot be read back, a List<Short> comes back as raw JSON values | S |  |  |
 | MOR-180 | done | 3 | defect | JavaSerialization.read sets no array or size limits: a blob can declare a huge primitive array | S |  |  |
 | MOR-189 | done | 3 | defect | Buffered writer: set and updateUsingFields do not set @LastChange, the direct writer does | S | GitHub #583 |  |
 | MOR-204 | done | 3 | defect | Read cache: the cache key loses value types, eq("1") and eq(1) share an entry | S | GitHub #579 |  |
@@ -3167,9 +3167,11 @@ Commits: 4cd1c42a0, cb660bde8
 
 ### MOR-178 @Encrypted: a Short field cannot be read back, a List<Short> comes back as raw JSON values
 
-Status **open**, priority 3, type defect, effort S
+Status **done**, priority 3, type defect, effort S
 
 Seen while implementing MOR-173, present before it. An @Encrypted Short field is written as the JSON of the mapper wrapper and cannot be read ("custom mapper could not unmarshall value"). An @Encrypted List<Short> is read back as the raw JSON values (Strings of the wrapper before MOR-173, Longs after it), not as Shorts. Probably every custom-mapped type behaves like this in an encrypted field; check before fixing one type.
+
+Evidence: EncryptedCustomMappedTypesTest (pooled and inmem): an @Encrypted field of Short, short, List<Short>, Set<Short>, Short[], Map<String,Short>, BigDecimal, List<BigDecimal>, Map<String,BigDecimal>, Instant, List<Instant>, List<LocalDate>, AtomicBoolean, List<Long> and List<Float> is read back as written. On the unfixed code every case but the primitive short was already green (checked with the short field removed from the test); the primitive short failed with Could not instantiate short, because deserialize(Class, Map) looked up the mapper of short and not of Short. Fixed with the lookup of MOR-150. The report of the task (Short unreadable, List<Short> raw) was fixed by MOR-173 and GH-593 before. Related tests (encryption, custom mappers, short) 195 run, 0 failures, 2 skipped.
 
 Acceptance:
 

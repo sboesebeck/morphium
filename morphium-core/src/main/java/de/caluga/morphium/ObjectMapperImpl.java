@@ -1547,7 +1547,8 @@ public class ObjectMapperImpl implements MorphiumObjectMapper {
 
         Class cls = theClass;
 
-        MorphiumTypeMapper classMapper = customMappers.get(cls);
+        // a primitive short is read by the mapper of Short, as a field of it is (MOR-150); an encrypted one is a wrapper document here (MOR-178)
+        MorphiumTypeMapper classMapper = customMappers.get(cls == short.class ? Short.class : cls);
 
         if (classMapper != null) {
             // #334: container elements of custom-mapped types whose marshall() returns a bare

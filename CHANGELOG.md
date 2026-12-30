@@ -353,6 +353,9 @@ One atomic conditional update or upsert per repository method (`where`, `set`, `
 
 ### Fixed
 
+#### An `@Encrypted` field of the primitive type `short` can be read (MOR-178)
+Reading a document failed with "Could not instantiate short": the value of an encrypted `short` is a wrapper document, and the mapper of `Short` was looked up for the wrapper type only. `Short`, `List<Short>`, sets, arrays and maps of `Short`, `BigDecimal`, `Instant`, `LocalDate` and `AtomicBoolean` in encrypted fields were already read back as written (checked on both drivers).
+
 #### Failures that were swallowed now reach the caller (MOR-157)
 `Aggregator.aggregate(callback)` and `aggregateMap(callback)` on the wire drivers logged a failed command and never called the callback, so a caller that waited for the answer waited for ever; `onOperationError` is called now (the InMemoryDriver already did). `Query.complexQueryOne(Map)` raised a `NullPointerException` without a sort. `AtomicBooleanMapper` read anything but a boolean as `false`, `BsonGeoMapper` answered `null` or raised a `NullPointerException` for a value that is no GeoJSON document; both raise an `IllegalArgumentException` that names the value now.
 

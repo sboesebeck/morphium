@@ -3263,7 +3263,7 @@ tasks:
 - id: MOR-178
   title: '@Encrypted: a Short field cannot be read back, a List<Short> comes back as raw JSON values'
   type: defect
-  status: open
+  status: done
   priority: 3
   effort: S
   description: 'Seen while implementing MOR-173, present before it. An @Encrypted Short field is written as the JSON of the mapper wrapper and cannot be read ("custom mapper could not unmarshall value"). An @Encrypted List<Short> is read back as the raw JSON values (Strings of the wrapper before MOR-173, Longs after it), not as Shorts. Probably every custom-mapped type behaves like this in an encrypted field; check before fixing one type.'
@@ -3272,6 +3272,8 @@ tasks:
   - 'Documents written before the fix are still read, or the migration guide says what to do'
   source:
   - morphium-core/src/main/java/de/caluga/morphium/ObjectMapperImpl.java
+  evidence: 'EncryptedCustomMappedTypesTest (pooled and inmem): an @Encrypted field of Short, short, List<Short>, Set<Short>, Short[], Map<String,Short>, BigDecimal, List<BigDecimal>, Map<String,BigDecimal>, Instant, List<Instant>, List<LocalDate>, AtomicBoolean, List<Long> and List<Float> is read back as written. On the unfixed code every case but the primitive short was already green (checked with the short field removed from the test); the primitive short failed with Could not instantiate short, because deserialize(Class, Map) looked up the mapper of short and not of Short. Fixed with the lookup of MOR-150. The report of the task (Short unreadable, List<Short> raw) was fixed by MOR-173 and GH-593 before. Related tests (encryption, custom mappers, short) 195 run, 0 failures, 2 skipped.'
+
 - id: MOR-179
   title: 'InMemoryDriver: $pull with an operator condition removes nothing from a list of wrapped elements'
   type: defect
