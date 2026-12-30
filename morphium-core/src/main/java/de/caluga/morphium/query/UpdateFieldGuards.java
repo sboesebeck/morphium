@@ -27,6 +27,10 @@ import org.bson.types.Binary;
  * {@code @Encrypted} field bypasses the encryption and cannot be read back. Both are an {@link IllegalArgumentException} before anything is written.
  */
 public final class UpdateFieldGuards {
+    private static final Set<String> REFERENCE_CHECKED_OPERATORS = Set.of("$set", "$setOnInsert", "$push", "$addToSet");
+    private static final Set<String> ENCRYPTION_CHECKED_OPERATORS = Set.of("$set", "$setOnInsert", "$push", "$addToSet", "$pull", "$pullAll", "$inc", "$mul", "$min", "$max", "$bit",
+            "$currentDate");
+
     private UpdateFieldGuards() {
     }
 
@@ -386,6 +390,29 @@ public final class UpdateFieldGuards {
 
     private static Type valueType(Type type) {
         return type instanceof ParameterizedType p && p.getActualTypeArguments().length == 2 ? p.getActualTypeArguments()[1] : Object.class;
+    }
+
+    /**
+     * The refusals for the members of one operator of an update ({@code $set: {...}}), shared by the update document mapper and by {@code set()} with an operator map
+     * (GH-652). {@code $unset} and every other operator that writes no value pass.
+     *
+     * @param fields field name or path (String or enum) -> value, as the caller gave them
+     */
+    public static void guardOperatorMap(AnnotationAndReflectionHelper helper, Class<?> type, String operator, Map<?, ?> fields) {
+        for (Map.Entry<?, ?> f : fields.entrySet()) {
+            String path = f.getKey() instanceof Enum<?> e ? e.name() : String.valueOf(f.getKey());
+            Object value = f.getValue();
+
+            if (ENCRYPTION_CHECKED_OPERATORS.contains(operator)) {
+                rejectEncrypted(helper, type, path, operator, value);
+            } else if (operator.equals("$rename") && value instanceof String target) {
+                rejectEncryptedRename(helper, type, path, target);
+            }
+
+            if (REFERENCE_CHECKED_OPERATORS.contains(operator)) {
+                rejectEntityForReference(helper, type, helper.getFieldOrNull(type, path), path, operator, value);
+            }
+        }
     }
 
     /** @param target the field that {@code fieldName} names, or {@code null} for an unknown or a nested one: nothing is checked then */

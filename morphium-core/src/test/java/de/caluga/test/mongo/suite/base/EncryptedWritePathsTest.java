@@ -27,6 +27,7 @@ import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicReference;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 /**
  * GH-593: no path of the API writes the plain text of an {@code @Encrypted} field. Every write below uses the marker {@code LEAK} (or the number {@code 424242}) for
@@ -233,6 +234,31 @@ public class EncryptedWritePathsTest extends MultiDriverTestBase {
         refused("set(subs.$.secret)", m -> m.createQueryFor(Doc.class).f("_id").eq("1").f("subs").exists().set("subs.$.secret", LEAK));
         refused("set(subs.$[x].secret)", m -> q(m).setArrayFilters(Map.of("x.other", "nothing")).set("subs.$[x].secret", LEAK));
         refused("buffered set(sub.secret)", m -> bufferedWriter(m).set(q(m), Map.of("sub.secret", (Object) LEAK), false, false, null));
+        // GH-652: set() with an operator map
+        refused("set($set secret)", m -> q(m).set(Map.of("$set", Map.of("secret", LEAK))));
+        refused("set($set sub.secret)", m -> q(m).set("$set", Map.of("sub.secret", LEAK)));
+        refused("set($set sub rawMap)", m -> q(m).set(Map.of("$set", Map.of("sub", rawSub(LEAK)))));
+        refused("set($push subs rawMap)", m -> q(m).set(Map.of("$push", Map.of("subs", rawSub(LEAK)))));
+        refused("set($inc number)", m -> {
+            q(m).unset("number");
+            q(m).set(Map.of("$inc", Map.of("number", NUMBER)));
+        });
+        refused("set($rename open to secret)", m -> {
+            q(m).set("open", LEAK);
+            q(m).unset("secret");
+            q(m).set(Map.of("$rename", Map.of("open", "secret")));
+        });
+        refused("morphium.currentDate(secret)", m -> m.currentDate(q(m), "secret", false, false));
+        refused("morphium.currentDate(sub.secret)", m -> m.currentDate(q(m), "sub.secret", false, false));
+        refused("set($currentDate several)", m -> q(m).set(Map.of("$currentDate", Map.of("open", true, "secret", true))));
+        refused("morphium.setInEntity($set)", m -> m.setInEntity(doc("x"), "encpaths", Map.of("$set", (Object) Map.of("secret", LEAK)), false, null));
+        refused("buffered set($set sub.secret)", m -> bufferedWriter(m).set(q(m), Map.of("$set", (Object) Map.of("sub.secret", LEAK)), false, false, null));
+        refused("buffered set($currentDate secret)", m -> bufferedWriter(m).set(q(m), Map.of("$currentDate", (Object) Map.of("secret", true)), false, false, null));
+        refused("buffered set($rename)", m -> {
+            q(m).set("open", LEAK);
+            q(m).unset("secret");
+            bufferedWriter(m).set(q(m), Map.of("$rename", (Object) Map.of("open", "secret")), false, false, null);
+        });
         // set: whole values, as objects (encrypted by the mapper) and as raw maps (refused)
         encrypted("set(sub, obj)", m -> q(m).set("sub", new Sub(LEAK)));
         encrypted("set(subs, list)", m -> q(m).set("subs", List.of(new Sub(LEAK))));
@@ -457,6 +483,59 @@ public class EncryptedWritePathsTest extends MultiDriverTestBase {
             || d.base instanceof Derived derived && LEAK.equals(derived.secret)
             // Map<String, Object> members stay maps: the encrypted value in them is not decrypted by a read
             || d.free != null && !d.free.isEmpty();
+    }
+
+    /** GH-652: a refused operator map of set() writes nothing, neither directly nor buffered */
+    @ParameterizedTest
+    @MethodSource("getMorphiumInstances")
+    public void aRefusedOperatorMapLeavesTheDocumentAsItWas(Morphium m) throws Exception {
+        try (m) {
+            keys(m);
+            m.clearCollection(Doc.class);
+            m.store(doc("seed"));
+            Thread.sleep(100);
+            List<Map<String, Object>> before = m.createQueryFor(Doc.class).asMapList();
+            List<Map<String, Object>> values = List.of(
+                Map.of("open", "changed", "$set", Map.of("secret", LEAK)),
+                Map.of("$set", Map.of("open", "changed", "sub.secret", LEAK)),
+                Map.of("$currentDate", Map.of("open", true, "secret", true)),
+                Map.of("$rename", Map.of("open", "secret")));
+
+            for (Map<String, Object> v : values) {
+                assertThatThrownBy(() -> q(m).set(v)).as("direct " + v.keySet()).isInstanceOf(IllegalArgumentException.class).hasMessageContaining("@Encrypted");
+                assertThatThrownBy(() -> bufferedWriter(m).set(q(m), v, false, false, null)).as("buffered " + v.keySet())
+                    .isInstanceOf(IllegalArgumentException.class).hasMessageContaining("@Encrypted");
+            }
+
+            bufferedWriter(m).flush();
+            Thread.sleep(100);
+            assertThat(m.createQueryFor(Doc.class).asMapList()).usingRecursiveComparison().isEqualTo(before);
+        }
+    }
+
+    @ParameterizedTest
+    @MethodSource("getMorphiumInstances")
+    public void operatorMapsThatNameNoEncryptedFieldStillWork(Morphium m) throws Exception {
+        try (m) {
+            keys(m);
+            m.clearCollection(Doc.class);
+            Doc seed = doc("seed");
+            seed.free = new LinkedHashMap<>(Map.of("x", "y"));
+            m.store(seed);
+            m.currentDate(q(m), "free.one", false, false);
+            q(m).set(Map.of("$currentDate", Map.of("free.a", true, "free.b", true)));
+            q(m).set(Map.of("$set", Map.of("open", "s")));
+            q(m).set(Map.of("$unset", Map.of("secret", "", "sub.secret", "")));
+            bufferedWriter(m).set(q(m), Map.of("$currentDate", (Object) Map.of("free.c", true)), false, false, null);
+            bufferedWriter(m).flush();
+            TestUtils.waitForConditionToBecomeTrue(10000, "the buffered set was not written",
+                () -> ((Map<?, ?>) m.createQueryFor(Doc.class).asMapList().get(0).get("free")).containsKey("c"));
+            Map<String, Object> raw = m.createQueryFor(Doc.class).asMapList().get(0);
+            assertThat((Map<String, Object>) raw.get("free")).containsKeys("one", "a", "b", "c");
+            assertThat(raw.get("open")).isEqualTo("s");
+            assertThat(raw).doesNotContainKey("secret");
+            assertThat((Map<String, Object>) raw.get("sub")).doesNotContainKey("secret");
+        }
     }
 
     @ParameterizedTest

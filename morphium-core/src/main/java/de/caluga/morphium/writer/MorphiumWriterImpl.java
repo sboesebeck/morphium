@@ -2699,7 +2699,14 @@ public class MorphiumWriterImpl implements MorphiumWriter, ShutdownListener {
 
         for (Map.Entry<String, Object> ef : values.entrySet()) {
             final java.lang.reflect.Field target = morphium.getARHelper().getFieldOrNull(query.getType(), ef.getKey());
-            UpdateFieldGuards.guardWriterUpdate(morphium.getARHelper(), query.getType(), target, ef.getKey(), MorphiumStorageListener.UpdateTypes.SET, ef.getValue());
+
+            // the condition of setUpdate: such an entry is an operator of its own, its members are checked for that operator (GH-652)
+            if (ef.getKey().startsWith("$") && ef.getValue() instanceof Map<?, ?> fields) {
+                UpdateFieldGuards.guardOperatorMap(morphium.getARHelper(), query.getType(), ef.getKey(), fields);
+            } else {
+                UpdateFieldGuards.guardWriterUpdate(morphium.getARHelper(), query.getType(), target, ef.getKey(), MorphiumStorageListener.UpdateTypes.SET, ef.getValue());
+            }
+
             marshalled.put(ef.getKey(), morphium.getMapper().marshallUpdateValue(ef.getValue(), target));
         }
 
