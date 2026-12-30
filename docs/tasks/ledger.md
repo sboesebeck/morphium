@@ -4,7 +4,7 @@ As of 2026-10-15. Generated from `docs/tasks/ledger.yaml` with `python3 scripts/
 
 Sources: [reproduction](../research/reproduction-results.md), [jakarta-data](../research/jakarta-data-1.1.md), [other-clients](../research/other-clients.md)
 
-Status: open 55, blocked 2, done 169
+Status: open 59, blocked 2, done 169
 
 ## Overview
 
@@ -12,6 +12,7 @@ Status: open 55, blocked 2, done 169
 |---|---|---|---|---|---|---|---|
 | MOR-219 | open | 2 | implementation | Server-side JavaScript: run scripts on worker threads with a large stack and give up on a wedged evaluation | L | GitHub #550 |  |
 | MOR-225 | open | 2 | infrastructure | No build checks that a Quarkus application with morphium still builds as a native image | M |  |  |
+| MOR-232 | open | 2 | infrastructure | Tests: invariant harness for change streams and replication under load instead of counting assertions | L |  |  |
 | MOR-015 | blocked | 3 | implementation | Option D: opt-in INHERIT mode for @Embedded translateCamelCase | L |  | MOR-001, MOR-014 |
 | MOR-020 | blocked | 3 | implementation | Jakarta Data 1.1: @Is, constraints, @First and attribute-only Restriction | L |  | MOR-019, MOR-023 |
 | MOR-103 | open | 3 | defect | Writer path: guard the numeric operators on an @Encrypted field | S |  |  |
@@ -67,6 +68,9 @@ Status: open 55, blocked 2, done 169
 | MOR-223 | open | 3 | cleanup | Wire protocol: small leftovers of the nesting limit | S | GitHub #585 |  |
 | MOR-228 | open | 3 | defect | InMemoryDriver expressions: $add with a null operand and $arrayElemAt with a negative index | S |  | MOR-155 |
 | MOR-229 | open | 3 | implementation | InMemoryDriver: _id with an operator map ($in, $eq, a range) is a collection scan when only the _id index exists | S |  | MOR-161 |
+| MOR-231 | open | 3 | cleanup | Tests: replace the remaining sleep and assert pairs with condition waits | M |  |  |
+| MOR-233 | open | 3 | cleanup | One place that formats and parses the change stream resume token | S |  |  |
+| MOR-234 | open | 3 | defect | InMemoryDriver: the insert and the replace path store the same document with another field order | S |  |  |
 | MOR-001 | done | 1 | analysis | Decide the serialisation approach for update operator maps (options A to E) | S |  |  |
 | MOR-002 | done | 1 | defect | Option B: marshal every operator map in Query.findOneAndUpdate | M |  | MOR-001 |
 | MOR-003 | done | 1 | defect | findOneAndUpdate with a compound filter and upsert collides on _id (code 66) | S |  |  |
@@ -4010,4 +4014,44 @@ Acceptance:
 Depends on: MOR-161
 
 Source: morphium-core/src/main/java/de/caluga/morphium/driver/inmem/InMemoryDriver.java
+
+### MOR-231 Tests: replace the remaining sleep and assert pairs with condition waits
+
+Status **open**, priority 3, type cleanup, effort M
+
+Moved from GitHub #292 (closed, internal work). Done there: the files with the most hits, and all 1114 bare assert statements are JUnit assertions. Left: the long tail. 183 test files of morphium-core still contain Thread.sleep (2026-12-30); many of them are needed (TTL, pause semantics, negative windows, throughput) and have to stay. #292 has worked examples of the target shape.
+
+Acceptance:
+
+- No test sleeps for a fixed time and then asserts a state that TestUtils.waitForConditionToBecomeTrue could wait for; a sleep that has to stay says why
+
+### MOR-232 Tests: invariant harness for change streams and replication under load instead of counting assertions
+
+Status **open**, priority 2, type infrastructure, effort L
+
+Moved from GitHub #324 (closed, internal work; it has the full analysis). The change stream tests use 100 to 500 events with a callback that consumes at once, so the queue of a cursor stays empty, and they count events: a lost event plus a duplicate passes. The tests that found such bugs by hand are tagged manual and never run. scripts/chaos/poppy-chaos.sh exists, the harness for the suite does not.
+
+Acceptance:
+
+- A ledger of sequence numbers in the tests names lost, repeated and reordered events, and a test with more than 100 queued events between two getMore calls uses it in the normal suite
+
+### MOR-233 One place that formats and parses the change stream resume token
+
+Status **open**, priority 3, type cleanup, effort S
+
+Moved from GitHub #351 (closed, internal work). The format (%016x of the sequence) is written at four places (InMemoryDriver, ReplicationManager, MessagingOptimizer, MongoCommandHandler) and parsed at three (InMemoryDriver, MongoCommandHandler, WatchCursorManager). No change of behaviour: the format is on the wire. The parsers differ on purpose for a token that cannot be read (failure in the InMemoryDriver, increment 0 in WatchCursorManager), so the utility needs both forms.
+
+Acceptance:
+
+- All call sites use one utility, and the token on the wire is unchanged
+
+### MOR-234 InMemoryDriver: the insert and the replace path store the same document with another field order
+
+Status **open**, priority 3, type defect, effort S
+
+Moved from GitHub #353 (closed). Two members of a PoppyDB replica set can hold the same document with another order of its fields, depending on the path that wrote it (insert, or the replacing upsert of the replication). dbHash does not depend on the order since 3b39901fe, but a client can see it, and the next comparison byte by byte would fail.
+
+Acceptance:
+
+- A replicated document has the field order of the primary, or docs/howtos/inmemory-driver.md says that the order is not kept
 

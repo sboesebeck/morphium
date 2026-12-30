@@ -4081,3 +4081,39 @@ tasks:
   - morphium-core/src/main/java/de/caluga/morphium/driver/inmem/InMemoryDriver.java
   depends_on:
   - MOR-161
+- id: MOR-231
+  title: 'Tests: replace the remaining sleep and assert pairs with condition waits'
+  type: cleanup
+  status: open
+  priority: 3
+  effort: M
+  description: 'Moved from GitHub #292 (closed, internal work). Done there: the files with the most hits, and all 1114 bare assert statements are JUnit assertions. Left: the long tail. 183 test files of morphium-core still contain Thread.sleep (2026-12-30); many of them are needed (TTL, pause semantics, negative windows, throughput) and have to stay. #292 has worked examples of the target shape.'
+  acceptance:
+  - 'No test sleeps for a fixed time and then asserts a state that TestUtils.waitForConditionToBecomeTrue could wait for; a sleep that has to stay says why'
+- id: MOR-232
+  title: 'Tests: invariant harness for change streams and replication under load instead of counting assertions'
+  type: infrastructure
+  status: open
+  priority: 2
+  effort: L
+  description: 'Moved from GitHub #324 (closed, internal work; it has the full analysis). The change stream tests use 100 to 500 events with a callback that consumes at once, so the queue of a cursor stays empty, and they count events: a lost event plus a duplicate passes. The tests that found such bugs by hand are tagged manual and never run. scripts/chaos/poppy-chaos.sh exists, the harness for the suite does not.'
+  acceptance:
+  - 'A ledger of sequence numbers in the tests names lost, repeated and reordered events, and a test with more than 100 queued events between two getMore calls uses it in the normal suite'
+- id: MOR-233
+  title: 'One place that formats and parses the change stream resume token'
+  type: cleanup
+  status: open
+  priority: 3
+  effort: S
+  description: 'Moved from GitHub #351 (closed, internal work). The format (%016x of the sequence) is written at four places (InMemoryDriver, ReplicationManager, MessagingOptimizer, MongoCommandHandler) and parsed at three (InMemoryDriver, MongoCommandHandler, WatchCursorManager). No change of behaviour: the format is on the wire. The parsers differ on purpose for a token that cannot be read (failure in the InMemoryDriver, increment 0 in WatchCursorManager), so the utility needs both forms.'
+  acceptance:
+  - 'All call sites use one utility, and the token on the wire is unchanged'
+- id: MOR-234
+  title: 'InMemoryDriver: the insert and the replace path store the same document with another field order'
+  type: defect
+  status: open
+  priority: 3
+  effort: S
+  description: 'Moved from GitHub #353 (closed). Two members of a PoppyDB replica set can hold the same document with another order of its fields, depending on the path that wrote it (insert, or the replacing upsert of the replication). dbHash does not depend on the order since 3b39901fe, but a client can see it, and the next comparison byte by byte would fail.'
+  acceptance:
+  - 'A replicated document has the field order of the primary, or docs/howtos/inmemory-driver.md says that the order is not kept'
