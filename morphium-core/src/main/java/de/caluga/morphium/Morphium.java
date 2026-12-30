@@ -50,6 +50,7 @@ import net.bytebuddy.dynamic.loading.ClassLoadingStrategy;
 import net.bytebuddy.implementation.InvocationHandlerAdapter;
 import net.bytebuddy.matcher.ElementMatchers;
 
+import java.io.ByteArrayOutputStream;
 import java.io.Serializable;
 import java.lang.annotation.Annotation;
 import java.lang.reflect.Array;
@@ -61,7 +62,8 @@ import java.lang.reflect.Modifier;
 import java.net.SocketTimeoutException;
 import java.net.URI;
 import java.net.URISyntaxException;
-import java.net.URLDecoder;
+import java.nio.ByteBuffer;
+import java.nio.charset.CharacterCodingException;
 import java.nio.charset.StandardCharsets;
 import java.text.SimpleDateFormat;
 import java.time.LocalDateTime;
@@ -134,6 +136,8 @@ public class Morphium extends MorphiumBase implements AutoCloseable {
 
     // Key used for shared driver lookup (null if not using shared driver)
     private String sharedDriverKey = null;
+    // the part of it that may be logged
+    private String sharedDriverKeyShown = null;
 
     private static java.util.List<Morphium> instances = new java.util.concurrent.CopyOnWriteArrayList<>();
     private static AtomicInteger maxInstances = new AtomicInteger();
@@ -363,6 +367,15 @@ public class Morphium extends MorphiumBase implements AutoCloseable {
             }
         });
 
+        // #358: the URL is resolved before a driver is created or looked up (the key of a shared driver is made of its result) and
+        // before anything is handed to a driver, also to one that was set by hand
+        try {
+            resolveAtlasUrlIfNeeded();
+        } catch (RuntimeException | Error e) {
+            closeAfterFailedInitialization();
+            throw e;
+        }
+
         if (morphiumDriver == null) {
             if (getConfig().driverSettings().getDriverName() == null) {
                 getConfig().driverSettings().setDriverName(SingleMongoConnectDriver.driverName);
@@ -414,12 +427,13 @@ public class Morphium extends MorphiumBase implements AutoCloseable {
                                              dbName, System.identityHashCode(morphiumDriver), inMemoryDriverRefCounts.get(dbName).get());
                                 } else if (!driverAnnotation.name().equals(InMemoryDriver.driverName) && getConfig().driverSettings().isSharedConnectionPool()) {
                                     // Shared connection pool for real drivers (not InMemory)
-                                    // Key is based on sorted hosts + database name
+                                    // Key is based on sorted hosts, database name, TLS and login (without the password)
                                     sharedDriverKey = buildSharedDriverKey();
+                                    sharedDriverKeyShown = shownSharedDriverKey();
                                     morphiumDriver = sharedDriversByKey.computeIfAbsent(sharedDriverKey, k -> {
                                         try {
                                             MorphiumDriver newDriver = (MorphiumDriver) c.getDeclaredConstructor().newInstance();
-                                            log.info("Created new shared driver for key '{}' (driver hashcode: {})", sharedDriverKey, System.identityHashCode(newDriver));
+                                            log.info("Created new shared driver for key '{}' (driver hashcode: {})", sharedDriverKeyShown, System.identityHashCode(newDriver));
                                             return newDriver;
                                         } catch (Exception e) {
                                             throw new RuntimeException("Failed to create shared driver", e);
@@ -428,7 +442,7 @@ public class Morphium extends MorphiumBase implements AutoCloseable {
                                     // Increment reference count for this shared driver
                                     sharedDriverRefCounts.computeIfAbsent(sharedDriverKey, k -> new java.util.concurrent.atomic.AtomicInteger(0)).incrementAndGet();
                                     log.info("Using shared driver for key '{}' (driver hashcode: {}, refCount: {})",
-                                             sharedDriverKey, System.identityHashCode(morphiumDriver), sharedDriverRefCounts.get(sharedDriverKey).get());
+                                             sharedDriverKeyShown, System.identityHashCode(morphiumDriver), sharedDriverRefCounts.get(sharedDriverKey).get());
                                 } else {
                                     morphiumDriver = (MorphiumDriver) c.getDeclaredConstructor().newInstance();
                                 }
@@ -466,14 +480,18 @@ public class Morphium extends MorphiumBase implements AutoCloseable {
             // threads - unreachable: the Morphium constructor never hands the caller an instance
             // to close(), so those threads would run for the life of the JVM (IM-951). Run the
             // normal close path here (refcount-aware, so a driver shared with live instances stays
-            // up); guarded so a cleanup failure can never mask the original error.
-            try {
-                close();
-            } catch (Exception cleanupFailure) {
-                log.warn("Cleanup after failed Morphium initialization failed", cleanupFailure);
-            }
-
+            // up).
+            closeAfterFailedInitialization();
             throw e;
+        }
+    }
+
+    /** Closes this instance after its initialization failed; a failure of the cleanup is only logged, it must not mask the original error. */
+    private void closeAfterFailedInitialization() {
+        try {
+            close();
+        } catch (Exception cleanupFailure) {
+            log.warn("Cleanup after failed Morphium initialization failed", cleanupFailure);
         }
     }
 
@@ -616,8 +634,6 @@ public class Morphium extends MorphiumBase implements AutoCloseable {
         morphiumDriver.setUseSSL(getConfig().connectionSettings().isUseSSL());
         morphiumDriver.setSslContext(getConfig().connectionSettings().getSslContext());
         morphiumDriver.setSslInvalidHostNameAllowed(getConfig().connectionSettings().isSslInvalidHostNameAllowed());
-
-        resolveAtlasUrlIfNeeded();
 
         if (getConfig().clusterSettings().getHostSeed().isEmpty() && !(morphiumDriver instanceof InMemoryDriver)) {
             throw new RuntimeException("Error - no server address specified!");
@@ -978,26 +994,13 @@ public class Morphium extends MorphiumBase implements AutoCloseable {
     }
 
     /**
-     * Resolves a {@code mongodb+srv://} Atlas connection string stored in
-     * {@link de.caluga.morphium.config.ClusterSettings#getAtlasUrl()} and populates
-     * {@code hostSeed} via DNS SRV lookup when the seed list is still empty.
+     * Resolves the connection URL of {@link de.caluga.morphium.config.ClusterSettings#getAtlasUrl()} and writes what it says into
+     * the config (#358): hosts, login, password, {@code authSource}, {@code replicaSet}, {@code authMechanism} and TLS. A
+     * {@code mongodb+srv://} URL is looked up in DNS (SRV record for the hosts, TXT record for default options), with raw UDP/TCP
+     * DNS - no JNDI, so it works in any JVM environment (including Quarkus).
      *
-     * <p>The SRV record {@code _mongodb._tcp.<hostname>} provides the host:port seed list and the
-     * companion TXT record at the bare {@code <hostname>} provides default {@code authSource} /
-     * {@code replicaSet} options (applied only when not already configured). TLS is enabled
-     * automatically because Atlas always requires it. Of the query parameters of the URL only
-     * {@code authMechanism} is read (a configured mechanism wins); everything else must be configured
-     * separately, e.g. via {@link de.caluga.morphium.config.AuthSettings#setMongoAuthDb}.
-     *
-     * <p>If the atlasUrl is absent, the seed list is already populated, or the
-     * URL does not start with {@code mongodb+srv://}, the method returns immediately
-     * without changing any state.
-     */
-    /**
-     * Resolves a {@code mongodb+srv://} Atlas URL to concrete host:port seeds via DNS SRV lookup.
-     * Uses raw UDP/TCP DNS – no JNDI required, works in any JVM environment (including Quarkus).
-     * When resolution fails an exception is thrown with a diagnostic message so the root cause
-     * is never swallowed by the generic "no server address specified" error.
+     * <p>Precedence: explicit config, URL, TXT record, default. The config is written in one step at the end; after a failure it is
+     * unchanged, so a second attempt resolves again. Nothing happens without a URL or when a host seed is configured.
      */
     private void resolveAtlasUrlIfNeeded() {
         String atlasUrl = getConfig().clusterSettings().getAtlasUrl();
@@ -1035,23 +1038,15 @@ public class Morphium extends MorphiumBase implements AutoCloseable {
             throw new RuntimeException("Could not extract hostname from atlasUrl '" + shownUrl + "'");
         }
 
-        int query = atlasUrl.indexOf('?');
-        applyUriAuthMechanism(getConfig(), parseUriOptions(query < 0 ? null : atlasUrl.substring(query + 1)));
-
-        // Atlas always requires TLS
-        if (!getConfig().connectionSettings().isUseSSL()) {
-            log.debug("Enabling TLS automatically for mongodb+srv:// connection");
-            getConfig().connectionSettings().setUseSSL(true);
-        }
-
         String srvName = "_mongodb._tcp." + hostname;
         // with a password that is not percent encoded, the "hostname" can be the user name
-        String shownSrvName = Secrets.MASK.equals(shownUrl) ? Secrets.MASK : srvName;
+        boolean nameUnclear = hostsUnclear(atlasUrl);
+        String shownSrvName = nameUnclear ? Secrets.MASK : srvName;
         log.info("Resolving Atlas SRV record '{}' (pure-Java DNS, no JNDI)", shownSrvName);
 
         List<String> resolved;
         try {
-            resolved = DnsSrvResolver.resolve(srvName);
+            resolved = DnsSrvResolver.resolve(srvName, shownSrvName);
         } catch (Exception e) {
             throw new RuntimeException(
                     "Atlas SRV lookup failed for '" + shownSrvName + "' (atlasUrl='" + shownUrl + "'): " + e.getMessage(), e);
@@ -1063,74 +1058,41 @@ public class Morphium extends MorphiumBase implements AutoCloseable {
                     + "' – verify atlasUrl and network/firewall settings");
         }
 
-        for (String hostPort : resolved) {
-            String[] hp = hostPort.split(":", 2);
-            getConfig().clusterSettings().addHostToSeed(hp[0], Integer.parseInt(hp[1]));
-            log.info("  → resolved Atlas host {}:{}", hp[0], hp[1]);
-        }
-
         // DNS Seedlist spec: the companion TXT record carries default connection options
         // (authSource, replicaSet). It sits at the bare hostname, not under _mongodb._tcp.
-        // Applied only as defaults — values already present in the config always win.
-        Map<String, String> txtOptions = DnsSrvResolver.parseTxtOptions(DnsSrvResolver.resolveTxt(hostname));
-        applyAtlasTxtDefaults(getConfig(), txtOptions);
+        Map<String, String> txtOptions = DnsSrvResolver.parseTxtOptions(
+                DnsSrvResolver.resolveTxt(hostname, nameUnclear ? Secrets.MASK : hostname));
+        applySrvConnectionUri(getConfig(), atlasUrl, resolved, txtOptions);
+    }
+
+    /** True when what looks like a host of the URL can be a part of a userinfo that is not percent encoded. */
+    private static boolean hostsUnclear(String atlasUrl) {
+        String shownUrl = Secrets.redactUri(atlasUrl);
+        // masked as a whole, or masked although there is no userinfo: then the "hosts" can be parts of one
+        return Secrets.MASK.equals(shownUrl) || atlasUrl.indexOf('@') < 0 && !shownUrl.equals(atlasUrl);
     }
 
     /**
-     * Applies MongoDB DNS-seedlist TXT options as defaults: {@code authSource} maps to the
-     * mongo auth DB and {@code replicaSet} to the required replica-set name. Each is only applied
-     * when not already configured, so explicit user configuration always takes precedence.
-     * Other spec-permitted options (e.g. {@code loadBalanced}) are not supported by Morphium and ignored.
-     */
-    /**
      * Populates the config from a standard {@code mongodb://} connection string (#357). The host
-     * list is literal - no SRV lookup - and the userinfo credentials, the URI options and the
-     * path database are applied as defaults so explicit config always wins. This bites anyone on
-     * a managed MongoDB-compatible service without SRV records (Azure Cosmos DB for MongoDB,
-     * DocumentDB, a plain replica set reached by host list): the URI used to be discarded with a
-     * warning and startup then failed with "no server address specified".
+     * list is literal - no SRV lookup. This bites anyone on a managed MongoDB-compatible service without SRV records
+     * (Azure Cosmos DB for MongoDB, DocumentDB, a plain replica set reached by host list).
      *
-     * <p>Shape: {@code mongodb://[user:pass@]host1[:port][,host2[:port]...][/db][?opt=val&...]}.
-     * The broader task of accepting a connection string on every config path, and honoring the
-     * SRV URI's own options too, is #358. Package-private so a unit test can exercise it without a
+     * <p>Shape: {@code mongodb://[user:pass@]host1[:port][,host2[:port]...][/db][?opt=val&...]}. Precedence and the atomic write
+     * are the ones of {@link #resolveAtlasUrlIfNeeded()}. Package-private so a unit test can exercise it without a
      * live server.
      */
     static void applyStandardConnectionUri(MorphiumConfig cfg, String atlasUrl) {
-        String rest = atlasUrl.substring("mongodb://".length());
-
-        String query = null;
-        int q = rest.indexOf('?');
-        if (q >= 0) {
-            query = rest.substring(q + 1);
-            rest = rest.substring(0, q);
-        }
-
-        // The path database is deliberately not applied here: MorphiumConfig defaults the database
-        // to "test", so an unset value cannot be told from an explicit one, and the database is
-        // configured separately anyway. Full connection-string semantics are #358.
-        int slash = rest.indexOf('/');
-        if (slash >= 0) {
-            rest = rest.substring(0, slash);
-        }
-
-        // The @ separating userinfo from the host list is the last literal one - a password with
-        // an @ in it must be percent-encoded, so the host list itself never contains one.
-        String userInfo = null;
-        int at = rest.lastIndexOf('@');
-        if (at >= 0) {
-            userInfo = rest.substring(0, at);
-            rest = rest.substring(at + 1);
-        }
-
+        UrlParts url = UrlParts.of(atlasUrl.substring("mongodb://".length()));
         String shownUrl = Secrets.redactUri(atlasUrl);
-        // masked as a whole, or masked although there is no userinfo: then the "hosts" can be parts of one
-        boolean hostsUnclear = Secrets.MASK.equals(shownUrl) || userInfo == null && !shownUrl.equals(atlasUrl);
+        boolean hostsUnclear = hostsUnclear(atlasUrl);
 
-        if (rest.isBlank()) {
+        if (url.hostList().isBlank()) {
             throw new RuntimeException("Could not extract any host from atlasUrl '" + shownUrl + "'");
         }
 
-        for (String hostPort : rest.split(",")) {
+        List<String> hosts = new ArrayList<>();
+
+        for (String hostPort : url.hostList().split(",")) {
             String hp = hostPort.strip();
             if (hp.isEmpty()) {
                 continue;
@@ -1138,8 +1100,7 @@ public class Morphium extends MorphiumBase implements AutoCloseable {
             int colon = hp.lastIndexOf(':');
             if (colon >= 0) {
                 try {
-                    cfg.clusterSettings().addHostToSeed(hp.substring(0, colon),
-                            Integer.parseInt(hp.substring(colon + 1)));
+                    Integer.parseInt(hp.substring(colon + 1));
                 } catch (NumberFormatException e) {
                     if (hostsUnclear) {
                         throw new RuntimeException("Invalid port in atlasUrl - is the userinfo percent encoded?");
@@ -1148,46 +1109,253 @@ public class Morphium extends MorphiumBase implements AutoCloseable {
                     throw new RuntimeException("Invalid port in atlasUrl host '" + hp + "' (atlasUrl='"
                             + shownUrl + "')", e);
                 }
+                hosts.add(hp);
             } else {
-                cfg.clusterSettings().addHostToSeed(hp, 27017);
+                hosts.add(hp + ":27017");
             }
+        }
+
+        applyConnectionUrl(cfg, url, false, hosts, Map.of());
+
+        for (String hp : hosts) {
             log.info("  -> connection-string host {}", hostsUnclear ? Secrets.MASK : hp);
         }
+    }
 
-        if (userInfo != null && !userInfo.isBlank()) {
-            int c = userInfo.indexOf(':');
-            String user;
-            String pass;
+    /**
+     * The {@code mongodb+srv://} counterpart of {@link #applyStandardConnectionUri}, without the DNS lookup: userinfo and options
+     * of the URL, the hosts of the SRV record and the options of the TXT record. TLS is switched on unless the URL says no.
+     *
+     * @param srvHosts {@code host:port} entries of the SRV record
+     * @param txtOptions options of the TXT record with lower case names, not decoded
+     */
+    static void applySrvConnectionUri(MorphiumConfig cfg, String atlasUrl, List<String> srvHosts, Map<String, String> txtOptions) {
+        applyConnectionUrl(cfg, UrlParts.of(atlasUrl.substring("mongodb+srv://".length())), true, srvHosts, txtOptions);
 
-            try {
-                user = URLDecoder.decode(c >= 0 ? userInfo.substring(0, c) : userInfo, StandardCharsets.UTF_8);
-                pass = c >= 0 ? URLDecoder.decode(userInfo.substring(c + 1), StandardCharsets.UTF_8) : null;
-            } catch (IllegalArgumentException e) {
-                // no cause: the message of URLDecoder quotes characters of the input
-                throw new IllegalArgumentException("Invalid percent escape in the userinfo of atlasUrl '" + shownUrl + "'");
+        for (String hp : srvHosts) {
+            log.info("  -> resolved Atlas host {}", hp);
+        }
+    }
+
+    /** The parts of a connection URL behind the scheme, none of them decoded; userInfo, path and query can be {@code null}. */
+    private record UrlParts(String userInfo, String hostList, String path, String query) {
+        static UrlParts of(String rest) {
+            String query = null;
+            int q = rest.indexOf('?');
+            if (q >= 0) {
+                query = rest.substring(q + 1);
+                rest = rest.substring(0, q);
             }
 
-            if (cfg.authSettings().getMongoLogin() == null && !user.isBlank()) {
-                cfg.authSettings().setMongoLogin(user);
+            String path = null;
+            int slash = rest.indexOf('/');
+            if (slash >= 0) {
+                path = rest.substring(slash + 1);
+                rest = rest.substring(0, slash);
             }
 
-            if (cfg.authSettings().getMongoPassword() == null && pass != null) {
-                cfg.authSettings().setMongoPassword(pass);
+            // The @ separating userinfo from the host list is the last literal one - a password with
+            // an @ in it must be percent-encoded, so the host list itself never contains one.
+            String userInfo = null;
+            int at = rest.lastIndexOf('@');
+            if (at >= 0) {
+                userInfo = rest.substring(0, at);
+                rest = rest.substring(at + 1);
             }
+
+            return new UrlParts(userInfo, rest, path, query);
+        }
+    }
+
+    /**
+     * Userinfo and options of a connection URL, the same for both schemes. Everything that can fail is computed first, the config
+     * is written at the end (#358).
+     */
+    private static void applyConnectionUrl(MorphiumConfig cfg, UrlParts url, boolean srv, List<String> hosts, Map<String, String> txtOptions) {
+        Map<String, String> opts = parseUriOptions(url.query());
+        Map<String, String> txt = new LinkedHashMap<>();
+        txtOptions.forEach((k, v) -> txt.put(k, percentDecode(v, "TXT record options")));
+        var auth = cfg.authSettings();
+
+        // TLS: the URL and the SRV scheme only switch it on
+        Boolean tls = booleanOption(opts, "tls");
+        Boolean ssl = booleanOption(opts, "ssl");
+
+        if (tls != null && ssl != null && !tls.equals(ssl)) {
+            throw new IllegalArgumentException("The options tls and ssl of the atlasUrl contradict each other");
         }
 
-        Map<String, String> opts = parseUriOptions(query);
-        String tls = opts.getOrDefault("tls", opts.get("ssl"));
+        Boolean tlsOfUrl = tls != null ? tls : ssl;
+        boolean enableTls = Boolean.TRUE.equals(tlsOfUrl) || srv && tlsOfUrl == null;
+        boolean allowInvalidHostNames = Boolean.TRUE.equals(booleanOption(opts, "tlsallowinvalidhostnames"));
 
-        if ("true".equalsIgnoreCase(tls) && !cfg.connectionSettings().isUseSSL()) {
+        // credentials: a password of the URL is never combined with another user
+        String user = "";
+        String password = null;
+
+        if (url.userInfo() != null && !url.userInfo().isBlank()) {
+            int colon = url.userInfo().indexOf(':');
+            user = percentDecode(colon >= 0 ? url.userInfo().substring(0, colon) : url.userInfo(), "userinfo");
+            password = colon >= 0 ? percentDecode(url.userInfo().substring(colon + 1), "userinfo") : null;
+        }
+
+        String configuredLogin = emptyToNull(auth.getMongoLogin());
+        String configuredPassword = emptyToNull(auth.getMongoPassword());
+        boolean loginFromUrl = !user.isBlank() && (configuredLogin == null || configuredLogin.equals(user));
+        String loginOfUrl = loginFromUrl && configuredLogin == null ? user : null;
+        String passwordOfUrl = loginFromUrl && configuredPassword == null ? emptyToNull(password) : null;
+        boolean encrypted = Boolean.TRUE.equals(cfg.encryptionSettings().getCredentialsEncrypted());
+
+        if (encrypted && (loginOfUrl != null || passwordOfUrl != null)) {
+            throw new IllegalArgumentException("The login or password of the atlasUrl is plain text and cannot be used with credentialsEncrypted=true: "
+                                               + "configure the encrypted values in the authSettings");
+        }
+
+        String mechanism = auth.getAuthMechanism() == null || auth.getAuthMechanism().isBlank() ? opts.get("authmechanism") : auth.getAuthMechanism();
+        boolean x509 = mechanism != null && AuthMechanisms.MONGODB_X509.equalsIgnoreCase(mechanism.strip());
+
+        // auth database: config, URL, TXT record, and for a login of the URL the database of the path or admin
+        boolean authDbConfigured = auth.getMongoAuthDb() != null && !auth.getMongoAuthDb().isBlank();
+        String authDbOfUrl = authDbConfigured ? null : opts.get("authsource");
+
+        if (authDbOfUrl != null && authDbOfUrl.isBlank()) {
+            authDbOfUrl = null;
+        }
+
+        if (encrypted && authDbOfUrl != null) {
+            throw new IllegalArgumentException("The authSource of the atlasUrl is plain text and cannot be used with credentialsEncrypted=true: "
+                                               + "configure the encrypted value as mongoAuthDb");
+        }
+
+        String defaultAuthDb = null;
+
+        if (loginFromUrl && !encrypted && !x509) {
+            defaultAuthDb = url.path() == null || url.path().isEmpty() ? "admin" : percentDecode(url.path(), "database");
+        }
+
+        // nothing below this line can fail
+        for (String hp : hosts) {
+            int colon = hp.lastIndexOf(':');
+            cfg.clusterSettings().addHostToSeed(hp.substring(0, colon), Integer.parseInt(hp.substring(colon + 1)));
+        }
+
+        if (enableTls && !cfg.connectionSettings().isUseSSL()) {
             log.debug("Enabling TLS from the connection string");
             cfg.connectionSettings().setUseSSL(true);
         }
 
+        if (allowInvalidHostNames) {
+            cfg.connectionSettings().setSslInvalidHostNameAllowed(true);
+        }
+
+        if (loginOfUrl != null) {
+            auth.setMongoLogin(loginOfUrl);
+        }
+
+        if (passwordOfUrl != null) {
+            auth.setMongoPassword(passwordOfUrl);
+        }
+
         applyUriAuthMechanism(cfg, opts);
 
-        // authSource / replicaSet share the seedlist-defaults application (defaults only).
-        applyAtlasTxtDefaults(cfg, opts);
+        if (authDbOfUrl != null) {
+            auth.setMongoAuthDb(authDbOfUrl);
+        }
+
+        String replicaSet = opts.get("replicaset");
+
+        if (replicaSet != null && !replicaSet.isBlank()
+                && (cfg.clusterSettings().getRequiredReplicaSetName() == null || cfg.clusterSettings().getRequiredReplicaSetName().isBlank())) {
+            cfg.clusterSettings().setRequiredReplicaSetName(replicaSet);
+        }
+
+        // only defaults: what is set by now wins
+        if (encrypted) {
+            txt.remove("authsource");
+        }
+
+        applyAtlasTxtDefaults(cfg, txt);
+
+        if (defaultAuthDb != null && (auth.getMongoAuthDb() == null || auth.getMongoAuthDb().isBlank())) {
+            auth.setMongoAuthDb(defaultAuthDb);
+        }
+
+        warnAboutUnsupportedOptions(opts);
+
+        if (!x509 && (emptyToNull(auth.getMongoLogin()) == null) != (emptyToNull(auth.getMongoPassword()) == null)) {
+            log.warn("Only one of login and password is set after resolving the atlasUrl: no login is done");
+        }
+    }
+
+    private static String emptyToNull(String s) {
+        return s == null || s.isEmpty() ? null : s;
+    }
+
+    private static Boolean booleanOption(Map<String, String> opts, String name) {
+        String value = opts.get(name);
+
+        if (value == null) {
+            return null;
+        }
+
+        if (value.equalsIgnoreCase("true")) {
+            return Boolean.TRUE;
+        }
+
+        if (value.equalsIgnoreCase("false")) {
+            return Boolean.FALSE;
+        }
+
+        // without the value: it can be a part of a password
+        throw new IllegalArgumentException("The option " + name + " of the atlasUrl has to be true or false");
+    }
+
+    /** The options of a URL that are used. */
+    private static final Set<String> USED_URL_OPTIONS = Set.of("authsource", "replicaset", "authmechanism", "tls", "ssl", "tlsallowinvalidhostnames");
+
+    /** The options of the MongoDB connection string specification: only these names are written to the log. */
+    private static final Map<String, String> KNOWN_URL_OPTIONS = java.util.stream.Stream.of(
+                    "appName", "authMechanismProperties", "compressors", "connectTimeoutMS", "directConnection", "heartbeatFrequencyMS", "journal",
+                    "loadBalanced", "localThresholdMS", "maxConnecting", "maxIdleTimeMS", "maxPoolSize", "maxStalenessSeconds", "minPoolSize",
+                    "proxyHost", "proxyPassword", "proxyPort", "proxyUsername", "readConcernLevel", "readPreference", "readPreferenceTags",
+                    "retryReads", "retryWrites", "serverMonitoringMode", "serverSelectionTimeoutMS", "serverSelectionTryOnce", "socketTimeoutMS",
+                    "srvMaxHosts", "srvServiceName", "timeoutMS", "tlsAllowInvalidCertificates", "tlsCAFile", "tlsCertificateKeyFile",
+                    "tlsCertificateKeyFilePassword", "tlsDisableCertificateRevocationCheck", "tlsDisableOCSPEndpointCheck", "tlsInsecure",
+                    "uuidRepresentation", "w", "waitQueueMultiple", "waitQueueTimeoutMS", "wtimeoutMS", "zlibCompressionLevel")
+            .collect(java.util.stream.Collectors.toUnmodifiableMap(n -> n.toLowerCase(Locale.ROOT), n -> n));
+
+    /** One warning for all options of a URL that have no effect, with their names only. */
+    private static void warnAboutUnsupportedOptions(Map<String, String> opts) {
+        List<String> names = new ArrayList<>();
+        int unknown = 0;
+
+        for (String key : opts.keySet()) {
+            if (USED_URL_OPTIONS.contains(key)) {
+                continue;
+            }
+
+            String known = KNOWN_URL_OPTIONS.get(key);
+
+            if (known != null) {
+                names.add(known);
+            } else {
+                // not written: a password with a raw '?' ends up as an option name
+                unknown++;
+            }
+        }
+
+        if (names.isEmpty() && unknown == 0) {
+            return;
+        }
+
+        Collections.sort(names);
+        String listed = String.join(", ", names);
+
+        if (unknown > 0) {
+            listed += (listed.isEmpty() ? "" : " and ") + unknown + (unknown == 1 ? " unknown option" : " unknown options");
+        }
+
+        log.warn("Options of the atlasUrl without effect, they must be set in the MorphiumConfig: {}", listed);
     }
 
     /** {@code authMechanism} of a connection string; a configured mechanism wins (#505). */
@@ -1209,17 +1377,70 @@ public class Morphium extends MorphiumBase implements AutoCloseable {
         }
 
         for (String pair : query.split("&")) {
-            int eq = pair.indexOf('=');
-            if (eq <= 0) {
+            if (pair.isBlank()) {
                 continue;
             }
-            opts.put(pair.substring(0, eq).strip().toLowerCase(),
-                    URLDecoder.decode(pair.substring(eq + 1).strip(), StandardCharsets.UTF_8));
+            // a name without '=' is kept with an empty value, so that it is reported like any other option
+            int eq = pair.indexOf('=');
+            String name = (eq < 0 ? pair : pair.substring(0, eq)).strip().toLowerCase(Locale.ROOT);
+            opts.put(name, eq < 0 ? "" : percentDecode(pair.substring(eq + 1).strip(), "URL options"));
         }
 
         return opts;
     }
 
+    /**
+     * Decodes {@code %XX} as UTF-8 (RFC 3986). Unlike {@link java.net.URLDecoder}, which decodes form data, a {@code +} stays a
+     * {@code +}. The exception of an invalid escape carries no part of the input, which can be a password.
+     *
+     * @param what the part of the URL, for the message
+     */
+    private static String percentDecode(String value, String what) {
+        if (value.indexOf('%') < 0) {
+            return value;
+        }
+
+        ByteArrayOutputStream bytes = new ByteArrayOutputStream(value.length());
+        int i = 0;
+
+        while (i < value.length()) {
+            int percent = value.indexOf('%', i);
+
+            if (percent != i) {
+                int end = percent < 0 ? value.length() : percent;
+                bytes.writeBytes(value.substring(i, end).getBytes(StandardCharsets.UTF_8));
+                i = end;
+                continue;
+            }
+
+            int high = i + 2 < value.length() ? hexDigit(value.charAt(i + 1)) : -1;
+            int low = high < 0 ? -1 : hexDigit(value.charAt(i + 2));
+
+            if (low < 0) {
+                throw new IllegalArgumentException("Invalid percent escape in the " + what + " of the atlasUrl");
+            }
+
+            bytes.write(high * 16 + low);
+            i += 3;
+        }
+
+        try {
+            return StandardCharsets.UTF_8.newDecoder().decode(ByteBuffer.wrap(bytes.toByteArray())).toString();
+        } catch (CharacterCodingException e) {
+            throw new IllegalArgumentException("Invalid percent escape in the " + what + " of the atlasUrl: not UTF-8");
+        }
+    }
+
+    private static int hexDigit(char c) {
+        return c < 128 ? Character.digit(c, 16) : -1;
+    }
+
+    /**
+     * Applies MongoDB DNS-seedlist TXT options as defaults: {@code authSource} maps to the
+     * mongo auth DB and {@code replicaSet} to the required replica-set name. Each is only applied
+     * when not already configured, so explicit user configuration always takes precedence.
+     * Other spec-permitted options (e.g. {@code loadBalanced}) are not supported by Morphium and ignored.
+     */
     static void applyAtlasTxtDefaults(MorphiumConfig cfg, Map<String, String> txtOptions) {
         if (txtOptions == null || txtOptions.isEmpty()) {
             return;
@@ -1351,14 +1572,27 @@ public class Morphium extends MorphiumBase implements AutoCloseable {
     }
 
     /**
-     * Builds a key for shared driver lookup based on sorted hosts and database name.
-     * This ensures that the same driver is reused for connections to the same MongoDB cluster.
+     * Builds a key for shared driver lookup: sorted hosts, database name, TLS, login, auth database and mechanism.
+     * This ensures that the same driver is reused only for the same connection to the same MongoDB cluster.
      */
     private String buildSharedDriverKey() {
         List<String> hosts = new ArrayList<>(getConfig().clusterSettings().getHostSeed());
         Collections.sort(hosts);
-        String dbName = getConfig().connectionSettings().getDatabase();
-        return String.join(",", hosts) + "/" + dbName;
+        var auth = getConfig().authSettings();
+        String mechanism = auth.getAuthMechanism() == null ? "" : auth.getAuthMechanism().strip().toUpperCase(Locale.ROOT);
+        // never the password
+        return String.join("\0", String.join(",", hosts), getConfig().connectionSettings().getDatabase(),
+                           String.valueOf(getConfig().connectionSettings().isUseSSL()), Objects.toString(auth.getMongoLogin(), ""),
+                           Objects.toString(auth.getMongoAuthDb(), ""), mechanism);
+    }
+
+    /** What of the shared driver key is logged: hosts, database and TLS, nothing of the login. */
+    private String shownSharedDriverKey() {
+        String atlasUrl = getConfig().clusterSettings().getAtlasUrl();
+        List<String> hosts = new ArrayList<>(getConfig().clusterSettings().getHostSeed());
+        Collections.sort(hosts);
+        String shownHosts = atlasUrl != null && hostsUnclear(atlasUrl) ? Secrets.MASK : String.join(",", hosts);
+        return shownHosts + "/" + getConfig().connectionSettings().getDatabase() + (getConfig().connectionSettings().isUseSSL() ? " (TLS)" : "");
     }
 
     public Query<Map<String, Object >> createMapQuery(String collection) {
@@ -3685,10 +3919,10 @@ public class Morphium extends MorphiumBase implements AutoCloseable {
                 if (refCount != null) {
                     int remaining = refCount.decrementAndGet();
                     log.info("Decremented shared driver ref count for key '{}' (driver hashcode: {}, remaining: {})",
-                             sharedDriverKey, System.identityHashCode(morphiumDriver), remaining);
+                             sharedDriverKeyShown, System.identityHashCode(morphiumDriver), remaining);
                     // Only close the driver when the last Morphium instance releases it
                     if (remaining == 0) {
-                        log.info("Last reference to shared driver for key '{}', closing driver", sharedDriverKey);
+                        log.info("Last reference to shared driver for key '{}', closing driver", sharedDriverKeyShown);
                         try {
                             morphiumDriver.close();
                         } finally {

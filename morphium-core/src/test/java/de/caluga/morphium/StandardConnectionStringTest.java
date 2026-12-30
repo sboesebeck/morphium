@@ -79,6 +79,7 @@ public class StandardConnectionStringTest {
                 "mongodb://uriUser:uriPass@host.example/uriDb?replicaSet=uriRs&authSource=uriAuth");
 
         assertEquals("realUser", cfg.authSettings().getMongoLogin(), "existing login must not be overwritten");
+        assertNull(cfg.authSettings().getMongoPassword(), "the password of the URI belongs to another user");
         assertEquals("realAuthDb", cfg.authSettings().getMongoAuthDb());
         assertEquals("realRs", cfg.clusterSettings().getRequiredReplicaSetName());
         // the host list, which was empty, is still taken from the URI
@@ -91,5 +92,22 @@ public class StandardConnectionStringTest {
         RuntimeException ex = assertThrows(RuntimeException.class,
                 () -> Morphium.applyStandardConnectionUri(cfg, "mongodb://user:pass@/db"));
         assertTrue(ex.getMessage().contains("host"), ex.getMessage());
+    }
+
+    @Test
+    void aPlusInUserAndPasswordStaysAPlus() {
+        MorphiumConfig cfg = new MorphiumConfig();
+        Morphium.applyStandardConnectionUri(cfg, "mongodb://us+er:pa+ss%2Bword@host.example/");
+
+        assertEquals("us+er", cfg.authSettings().getMongoLogin());
+        assertEquals("pa+ss+word", cfg.authSettings().getMongoPassword());
+    }
+
+    @Test
+    void credentialsWithoutAuthSourceUseAdmin() {
+        MorphiumConfig cfg = new MorphiumConfig();
+        Morphium.applyStandardConnectionUri(cfg, "mongodb://user:pass@host.example");
+
+        assertEquals("admin", cfg.authSettings().getMongoAuthDb());
     }
 }

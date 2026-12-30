@@ -44,31 +44,41 @@ public final class DnsSrvResolver {
      * @throws Exception if no DNS servers could be found or all queries failed
      */
     public static List<String> resolve(String srvName) throws Exception {
+        return resolve(srvName, srvName);
+    }
+
+    /**
+     * Like {@link #resolve(String)} for a name that is taken from a connection URL and may be a part of its userinfo.
+     *
+     * @param srvName the name that is looked up
+     * @param shownName what is written to the log instead of it
+     */
+    public static List<String> resolve(String srvName, String shownName) throws Exception {
         List<InetAddress> servers = systemDnsServers();
         if (servers.isEmpty()) {
             throw new Exception("No DNS name-servers found on this host");
         }
-        log.info("Resolving SRV '{}' using {} DNS server(s)", srvName, servers.size());
+        log.info("Resolving SRV '{}' using {} DNS server(s)", shownName, servers.size());
         Exception lastEx = null;
         for (InetAddress dns : servers) {
-            log.debug("Querying DNS server {} for SRV '{}'", dns.getHostAddress(), srvName);
+            log.debug("Querying DNS server {} for SRV '{}'", dns.getHostAddress(), shownName);
             try {
-                List<String[]> records = srvQuery(dns, srvName);
+                List<String[]> records = srvQuery(dns, srvName, shownName);
                 if (!records.isEmpty()) {
                     List<String> result = new ArrayList<>(records.size());
                     for (String[] hp : records) {
                         result.add(hp[0] + ":" + hp[1]);
                     }
-                    log.info("DNS server {} returned {} SRV record(s) for '{}'", dns.getHostAddress(), result.size(), srvName);
+                    log.info("DNS server {} returned {} SRV record(s) for '{}'", dns.getHostAddress(), result.size(), shownName);
                     for (String hostPort : result) {
                         log.info("  SRV record: {}", hostPort);
                     }
                     return result;
                 }
-                log.warn("DNS server {} returned no SRV records for '{}'", dns.getHostAddress(), srvName);
+                log.warn("DNS server {} returned no SRV records for '{}'", dns.getHostAddress(), shownName);
             } catch (Exception ex) {
                 lastEx = ex;
-                log.warn("DNS server {} failed for '{}': {}", dns.getHostAddress(), srvName, ex.getMessage());
+                log.warn("DNS server {} failed for '{}': {}", dns.getHostAddress(), shownName, ex.getMessage());
             }
         }
         if (lastEx != null) throw lastEx;
@@ -86,11 +96,16 @@ public final class DnsSrvResolver {
      * @return list of TXT record strings (never {@code null}, possibly empty)
      */
     public static List<String> resolveTxt(String name) {
+        return resolveTxt(name, name);
+    }
+
+    /** Like {@link #resolveTxt(String)}, with {@code shownName} in the log instead of the name (see {@link #resolve(String, String)}). */
+    public static List<String> resolveTxt(String name, String shownName) {
         List<InetAddress> servers;
         try {
             servers = systemDnsServers();
         } catch (Exception ex) {
-            log.debug("No DNS servers available for TXT lookup of '{}': {}", name, ex.getMessage());
+            log.debug("No DNS servers available for TXT lookup of '{}': {}", shownName, ex.getMessage());
             return Collections.emptyList();
         }
         for (InetAddress dns : servers) {
@@ -102,11 +117,11 @@ public final class DnsSrvResolver {
                 }
                 List<String> records = parseTxtRecords(response);
                 if (!records.isEmpty()) {
-                    log.info("DNS server {} returned {} TXT record(s) for '{}'", dns.getHostAddress(), records.size(), name);
+                    log.info("DNS server {} returned {} TXT record(s) for '{}'", dns.getHostAddress(), records.size(), shownName);
                     return records;
                 }
             } catch (Exception ex) {
-                log.debug("DNS server {} TXT lookup failed for '{}': {}", dns.getHostAddress(), name, ex.getMessage());
+                log.debug("DNS server {} TXT lookup failed for '{}': {}", dns.getHostAddress(), shownName, ex.getMessage());
             }
         }
         return Collections.emptyList();
@@ -170,15 +185,16 @@ public final class DnsSrvResolver {
     }
 
     /** Sends a DNS SRV query over UDP; retries over TCP if the response is truncated. */
-    private static List<String[]> srvQuery(InetAddress dns, String srvName) throws Exception {
+    private static List<String[]> srvQuery(InetAddress dns, String srvName, String shownName) throws Exception {
         byte[] query    = buildDnsQuery(srvName, 33 /* SRV */);
         byte[] response = dnsOverUdp(dns, query);
         // TC bit (byte 2, bit 1) set → response was truncated, retry over TCP
         if ((response[2] & 0x02) != 0) {
-            log.info("DNS UDP response truncated ({} bytes), retrying over TCP for '{}'", response.length, srvName);
+            log.info("DNS UDP response truncated ({} bytes), retrying over TCP for '{}'", response.length, shownName);
             response = dnsOverTcp(dns, query);
         }
-        if (log.isTraceEnabled()) {
+        // the response repeats the question, so it is not dumped when the name is not shown
+        if (log.isTraceEnabled() && srvName.equals(shownName)) {
             log.trace("DNS raw response ({} bytes): {}", response.length, bytesToHex(response));
         }
         return parseSrvRecords(response);
