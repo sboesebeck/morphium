@@ -3993,3 +3993,18 @@ tasks:
   source:
   - quarkus-morphium/deployment/src/main/java/de/caluga/morphium/quarkus/deployment/MorphiumProcessor.java
   - morphium-core/src/main/java/de/caluga/morphium/driver/MorphiumId.java
+- id: MOR-226
+  title: 'DumpGuardTest fails under load: it looks for a gap between two dumps that does not exist'
+  type: defect
+  status: done
+  priority: 1
+  effort: S
+  description: 'Failed once in the full run 2026-12-30-144949 (scheduledDumpIsSkippedWhileAManualDumpRuns: 91 dumps started, 90 finished). The test runs the dump scheduler every 100 ms and then polled every 50 ms for a moment without a running dump. When a dump takes longer than the interval, scheduleAtFixedRate starts the next one at once, so such a moment is practically never seen. No defect of the product: the guard worked, every dump completed.'
+  acceptance:
+  - 'The test passes when every dump is slowed down to more than the scheduler interval'
+  source:
+  - poppydb/src/test/java/de/caluga/poppydb/DumpGuardTest.java
+  evidence:
+  - 'With 150 ms added to every dump the old test fails with the message of the full run (52 started, 51 finished, 21.4 s), the new one passes in 2.5 s; without the delay all 6 tests of the class pass in 3.4 s'
+  commits:
+  - 4a193c84b

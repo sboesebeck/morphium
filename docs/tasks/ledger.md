@@ -4,7 +4,7 @@ As of 2026-10-15. Generated from `docs/tasks/ledger.yaml` with `python3 scripts/
 
 Sources: [reproduction](../research/reproduction-results.md), [jakarta-data](../research/jakarta-data-1.1.md), [other-clients](../research/other-clients.md)
 
-Status: open 60, blocked 2, done 160
+Status: open 60, blocked 2, done 161
 
 ## Overview
 
@@ -89,6 +89,7 @@ Status: open 60, blocked 2, done 160
 | MOR-150 | done | 1 | defect | A primitive short field cannot read a document that 6.x wrote | S |  |  |
 | MOR-187 | done | 1 | defect | CI: StoredFormEntryPointsTest watch test fails on the standalone MongoDB of the value step | S |  |  |
 | MOR-224 | done | 1 | defect | Eight PoppyDB test classes are disabled as flaky and run in no full run; two of them fail when they are run | L |  |  |
+| MOR-226 | done | 1 | defect | DumpGuardTest fails under load: it looks for a gap between two dumps that does not exist | S |  |  |
 | MOR-005 | done | 2 | verification | Audit Query.set/inc/push write paths for swallowed writeErrors and missing name translation | S |  |  |
 | MOR-007 | done | 2 | implementation | Option A extension: min, max, mul, rename, currentDate, addToSet/push with each | M |  | MOR-006 |
 | MOR-008 | done | 2 | implementation | Options object for findAndModify and a defined result for upsert without returnNew | S |  | MOR-006 |
@@ -3915,4 +3916,20 @@ Acceptance:
 - It is written down whether GraalJS and zstd-jni work in a native image
 
 Source: quarkus-morphium/deployment/src/main/java/de/caluga/morphium/quarkus/deployment/MorphiumProcessor.java, morphium-core/src/main/java/de/caluga/morphium/driver/MorphiumId.java
+
+### MOR-226 DumpGuardTest fails under load: it looks for a gap between two dumps that does not exist
+
+Status **done**, priority 1, type defect, effort S
+
+Failed once in the full run 2026-12-30-144949 (scheduledDumpIsSkippedWhileAManualDumpRuns: 91 dumps started, 90 finished). The test runs the dump scheduler every 100 ms and then polled every 50 ms for a moment without a running dump. When a dump takes longer than the interval, scheduleAtFixedRate starts the next one at once, so such a moment is practically never seen. No defect of the product: the guard worked, every dump completed.
+
+Evidence: ['With 150 ms added to every dump the old test fails with the message of the full run (52 started, 51 finished, 21.4 s), the new one passes in 2.5 s; without the delay all 6 tests of the class pass in 3.4 s']
+
+Acceptance:
+
+- The test passes when every dump is slowed down to more than the scheduler interval
+
+Source: poppydb/src/test/java/de/caluga/poppydb/DumpGuardTest.java
+
+Commits: 4a193c84b
 
