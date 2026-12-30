@@ -237,6 +237,8 @@ public class DumpGuardTest {
         }
 
         assertTrue(server.dumpCalls.get() >= 2, "the scheduler must resume after the manual dump");
+        // the scheduler has to be gone first: under load a dump takes longer than the interval, one follows the other without a gap to be seen
+        server.shutdown();
         server.awaitNoDumpWriting();
     }
 
