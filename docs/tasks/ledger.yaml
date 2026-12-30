@@ -3523,6 +3523,8 @@ tasks:
   source:
   - morphium-core/src/main/java/de/caluga/morphium/writer/MorphiumWriterImpl.java
   evidence: 'InsertListIsNewTest (direct and buffered writer, pooled and inmem) red before: preset-id entity reported isNew false on both writers; green after; 170 related writer tests green. Found on the way: the buffered insert(List) wrote a list of several classes into the first class collection.'
+  commits:
+  - f3500e948
 - id: MOR-194
   title: 'PoppyDB: a replay batch with duplicate ids replays all 100 events per document instead of only the duplicates'
   type: defect
