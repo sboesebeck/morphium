@@ -49,6 +49,7 @@ public class StoredFormEntryGuardTest {
         "InMemoryDriver.count(String, String, Map, Collation, ReadPreference)",
         "InMemoryDriver.countWithCollation(String, String, Map, Map, ReadPreference)",
         "InMemoryDriver.createIndex(String, String, Map, Map)",
+        "InMemoryDriver.createIndexes(String, String, List)",
         "InMemoryDriver.delete(String, String, Map, Map, boolean, Map, WriteConcern)",
         "InMemoryDriver.distinct(String, String, String, Map, Map)",
         "InMemoryDriver.find(String, String, Map, Map, Map, Map, int, int)",
