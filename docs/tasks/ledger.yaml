@@ -3201,7 +3201,8 @@ tasks:
   - morphium-jakarta-data/src/main/java/de/caluga/morphium/data/JdqlMethodBridge.java
   - scripts/compat/accepted-differences.tsv
   evidence: 'JdqlBooleanLiteralTest (5 tests) is red on the unfixed code (3 failures, 2 errors: x >= true matched the null rows, IN (true) and BETWEEN false AND true refused as a bare name) and green with the fix; 175 tests of the jakarta data module green on the InMemoryDriver. scripts/compat/version-differential.sh v6.3.17 --mongo: 331 differences, 331 with a reason, 0 UNREVIEWED, 0 NOT ACCEPTED, exit 0 (before: 18 rows that differed after the fix, all decided in accepted-differences.tsv). mongod answers for a boolean operand executed on mongo:8: a string or date field answers nothing for >, >=, <, <= and = true. LIKE true was left as 6.3.17 had it: the text true is the pattern, as for the parameter.'
-  commits: []
+  commits:
+  - 057570952
 
 - id: MOR-175
   title: 'Decide the remaining UNREVIEWED rows of the version differential: created >= 2, and the pushed Instant that eq does not find'
@@ -4016,4 +4017,5 @@ tasks:
   - morphium-jakarta-data/src/main/java/de/caluga/morphium/data/JdqlMethodBridge.java
   - scripts/compat/accepted-differences.tsv
   evidence: 'JdqlBooleanLiteralTest (5 tests) is red on the unfixed code (3 failures, 2 errors: x >= true matched the null rows, IN (true) and BETWEEN false AND true refused as a bare name) and green with the fix; 175 tests of the jakarta data module green on the InMemoryDriver. scripts/compat/version-differential.sh v6.3.17 --mongo: 331 differences, 331 with a reason, 0 UNREVIEWED, 0 NOT ACCEPTED, exit 0 (before: 18 rows that differed after the fix, all decided in accepted-differences.tsv). mongod answers for a boolean operand executed on mongo:8: a string or date field answers nothing for >, >=, <, <= and = true. LIKE true was left as 6.3.17 had it: the text true is the pattern, as for the parameter.'
-  commits: []
+  commits:
+  - 057570952
