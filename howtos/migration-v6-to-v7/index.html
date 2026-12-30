@@ -1484,6 +1484,17 @@
   
 </li>
         
+          <li class="md-nav__item">
+  <a href="#56-a-binary-keeps-its-subtype-626" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        56. A binary keeps its subtype (#626)
+      
+    </span>
+  </a>
+  
+</li>
+        
       </ul>
     </nav>
   
@@ -1971,6 +1982,28 @@
   
 </li>
         
+          <li class="md-nav__item">
+  <a href="#54-async-watches-run-on-threads-of-their-own-618" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        54. Async watches run on threads of their own (#618)
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#55-borrowed-connections-of-the-wire-drivers-617-623" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        55. Borrowed connections of the wire drivers (#617, #623)
+      
+    </span>
+  </a>
+  
+</li>
+        
       </ul>
     </nav>
   
@@ -2135,6 +2168,34 @@
         
       </ul>
     </nav>
+  
+</li>
+        
+      </ul>
+    </nav>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#messaging" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Messaging
+      
+    </span>
+  </a>
+  
+    <nav class="md-nav" aria-label="Messaging">
+      <ul class="md-nav__list">
+        
+          <li class="md-nav__item">
+  <a href="#57-waiting-for-answers-ends-with-terminate-or-an-interrupt-624" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        57. Waiting for answers ends with terminate() or an interrupt (#624)
+      
+    </span>
+  </a>
   
 </li>
         
@@ -3547,6 +3608,17 @@
   
 </li>
         
+          <li class="md-nav__item">
+  <a href="#56-a-binary-keeps-its-subtype-626" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        56. A binary keeps its subtype (#626)
+      
+    </span>
+  </a>
+  
+</li>
+        
       </ul>
     </nav>
   
@@ -4034,6 +4106,28 @@
   
 </li>
         
+          <li class="md-nav__item">
+  <a href="#54-async-watches-run-on-threads-of-their-own-618" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        54. Async watches run on threads of their own (#618)
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#55-borrowed-connections-of-the-wire-drivers-617-623" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        55. Borrowed connections of the wire drivers (#617, #623)
+      
+    </span>
+  </a>
+  
+</li>
+        
       </ul>
     </nav>
   
@@ -4198,6 +4292,34 @@
         
       </ul>
     </nav>
+  
+</li>
+        
+      </ul>
+    </nav>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#messaging" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Messaging
+      
+    </span>
+  </a>
+  
+    <nav class="md-nav" aria-label="Messaging">
+      <ul class="md-nav__list">
+        
+          <li class="md-nav__item">
+  <a href="#57-waiting-for-answers-ends-with-terminate-or-an-interrupt-624" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        57. Waiting for answers ends with terminate() or an interrupt (#624)
+      
+    </span>
+  </a>
   
 </li>
         
@@ -4416,6 +4538,12 @@ Every item names what changed, how to find the code that is affected, and what t
 <td>code casts such a value of a raw document, an <code>Object</code> field or an untyped map to <code>Long</code></td>
 <td>use <code>MongoTimestamp.getValue()</code></td>
 </tr>
+<tr>
+<td><a href="#56-a-binary-keeps-its-subtype-626">56</a></td>
+<td>A BSON binary of a subtype other than 0, 3 and 4 is read as <code>org.bson.types.Binary</code></td>
+<td>a raw document, an <code>Object</code> field or an untyped map or list holds such a value (vectors, for example), or you have a <code>MorphiumTypeMapper</code> that reads it</td>
+<td>use <code>Binary.getData()</code> and <code>getType()</code>, or declare the field as <code>byte[]</code></td>
+</tr>
 </tbody>
 </table>
 <p><strong>Writes</strong></p>
@@ -4621,6 +4749,37 @@ Every item names what changed, how to find the code that is affected, and what t
 <td><code>CREATE_ON_STARTUP</code> creates the indexes of a new database</td>
 <td>you use <code>IndexCheck.CREATE_ON_STARTUP</code></td>
 <td>check the log of the first start, remove duplicates</td>
+</tr>
+<tr>
+<td><a href="#54-async-watches-run-on-threads-of-their-own-618">54</a></td>
+<td><code>watchAsync</code>/<code>watchDbAsync</code> run on threads of their own, in parallel; pipeline and running flag of <code>watchDbAsync</code> take effect</td>
+<td>you start async watches, above all several, with the <code>SingleMongoConnectDriver</code>, with a pipeline or your own flag, or read <code>getActiveThreads()</code></td>
+<td>size the connection pool for one connection per watch, see the item</td>
+</tr>
+<tr>
+<td><a href="#55-borrowed-connections-of-the-wire-drivers-617-623">55</a></td>
+<td><code>PooledDriver.getBorrowedConnections()</code> is keyed by the connection, not by the local port; an interrupted <code>SingleMongoConnectDriver.getConnection()</code> raises</td>
+<td>you read that map, or interrupt threads that wait for the single connection</td>
+<td>use the map's values; handle the <code>MorphiumDriverException</code></td>
+</tr>
+</tbody>
+</table>
+<p><strong>Messaging</strong></p>
+<table>
+<thead>
+<tr>
+<th>#</th>
+<th>Change</th>
+<th>You are affected if</th>
+<th>Do</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><a href="#57-waiting-for-answers-ends-with-terminate-or-an-interrupt-624">57</a></td>
+<td>Waiting for answers ends with <code>terminate()</code> or an interrupt</td>
+<td>you terminate messaging while threads wait for answers, or interrupt such threads</td>
+<td>handle <code>SystemShutdownException</code> and the interrupt flag</td>
 </tr>
 </tbody>
 </table>
@@ -5074,6 +5233,74 @@ and in untyped maps and lists. <code>(Long) doc.get("x")</code> throws a <code>C
 <p><strong>PoppyDB:</strong> a timestamp that arrives over the wire is stored as a timestamp. It sorts after the dates, matches no number and matches <code>$type: "timestamp"</code>, as on
 mongod. Values that an older version stored or dumped as <code>Long</code> stay <code>Long</code>. In a rolling upgrade a secondary that still runs the old version stores a <code>Long</code>; it can
 need a full resync after it has been upgraded.</p>
+<h3 id="56-a-binary-keeps-its-subtype-626">56. A binary keeps its subtype (#626)<a class="headerlink" href="#56-a-binary-keeps-its-subtype-626" title="Permanent link">&para;</a></h3>
+<p>Up to 6.x the decoder returned every binary except a UUID as a <code>byte[]</code>, and the encoder wrote a <code>byte[]</code> with subtype 0. A document that was read and written back
+lost the subtype: a vector (subtype 9) was no vector any more. In 7 only the generic subtype 0 is a <code>byte[]</code>; every other one is read as <code>org.bson.types.Binary</code>,
+which holds the subtype and the unchanged data, and is written back with that subtype.</p>
+<table>
+<thead>
+<tr>
+<th>BSON subtype</th>
+<th>Java type in 6.x</th>
+<th>Java type in 7.0</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>0 (generic)</td>
+<td><code>byte[]</code></td>
+<td><code>byte[]</code></td>
+</tr>
+<tr>
+<td>1 (function)</td>
+<td><code>byte[]</code></td>
+<td><code>Binary</code></td>
+</tr>
+<tr>
+<td>2 (old binary; the data starts with its inner length)</td>
+<td><code>byte[]</code></td>
+<td><code>Binary</code></td>
+</tr>
+<tr>
+<td>3, 4 (UUID), 16 bytes</td>
+<td><code>UUID</code></td>
+<td><code>UUID</code></td>
+</tr>
+<tr>
+<td>3, 4 with another length</td>
+<td>broken (the decoder read 16 bytes)</td>
+<td><code>Binary</code></td>
+</tr>
+<tr>
+<td>5 (MD5)</td>
+<td><code>byte[]</code></td>
+<td><code>Binary</code></td>
+</tr>
+<tr>
+<td>6 (encrypted), 7 (column), 8 (sensitive), 9 (vector)</td>
+<td><code>byte[]</code></td>
+<td><code>Binary</code></td>
+</tr>
+<tr>
+<td>0x80 to 0xFF (user defined)</td>
+<td><code>byte[]</code></td>
+<td><code>Binary</code></td>
+</tr>
+</tbody>
+</table>
+<ul>
+<li>A field declared as <code>byte[]</code> still gets the <code>byte[]</code> for every subtype, also as <code>@Id</code>, <code>@Encrypted</code>, in a record, in <code>List&lt;byte[]&gt;</code> and <code>Map&lt;String, byte[]&gt;</code>,
+  in a projection, a distinct of that field and an aggregation that is mapped to an entity.</li>
+<li>What changes: raw documents (commands, aggregations to a <code>Map</code>, change stream documents), <code>Object</code> fields, untyped maps and lists, and the input of a custom
+  <code>MorphiumTypeMapper</code>. A field declared as <code>Binary</code>, <code>Object</code> or <code>Map</code> keeps the subtype when it is stored again.</li>
+<li><strong>Writing an entity with a <code>byte[]</code> field back stores subtype 0</strong>, as 6.x did. Declare the field as <code>Binary</code> to keep the subtype.</li>
+<li><strong><code>@Id byte[]</code></strong> of a stored id with another subtype: reading works, but <code>store()</code> sends subtype 0, which is another <code>_id</code>, and creates a second document. A real
+  MongoDB behaves the same with 6.x. Declare the id as <code>Binary</code>.</li>
+<li>A query or update operand that is a <code>byte[]</code> is subtype 0 and does not match a value of another subtype, as on mongod. Use a <code>Binary</code> of that subtype.</li>
+<li><strong>InMemoryDriver:</strong> the dump format has a new marker for a binary with a subtype. 7.0 loads old dumps; an older version cannot load a new dump that holds one.</li>
+<li><strong>PoppyDB:</strong> upgrade the secondaries first, so that no old secondary drops the subtype of what a new primary replicates. Values that an older version stored have
+  already lost their subtype.</li>
+</ul>
 <h2 id="writes">Writes<a class="headerlink" href="#writes" title="Permanent link">&para;</a></h2>
 <h3 id="18-dec-with-a-map-subtracts">18. <code>dec</code> with a map subtracts<a class="headerlink" href="#18-dec-with-a-map-subtracts" title="Permanent link">&para;</a></h3>
 <p><code>Morphium.dec(Query, Map&lt;String, Number&gt;, ...)</code> and <code>Morphium.dec(Map&lt;Enum, Number&gt;, Query, ...)</code> <strong>added</strong> the amounts in 6.x: they handed the map to <code>inc</code> unchanged. 7.0 negates the amounts,
@@ -5909,6 +6136,61 @@ the next restart.</p>
 does every entity with <code>@Capped</code>, a <code>schemaDef</code>, a <code>comment</code> or a <code>@Collation</code>. Unique indexes take effect from the first write. The user needs the right to create collections
 and indexes. A <code>NameProvider</code> is asked once, at startup; collections it names later get indexes only with <code>CREATE_ON_WRITE_NEW_COL</code>.</p>
 <p><strong>Do:</strong> look for errors about indexes at the first start. A database that was filled without them can contain duplicates, for which the unique index cannot be created.</p>
+<h3 id="54-async-watches-run-on-threads-of-their-own-618">54. Async watches run on threads of their own (#618)<a class="headerlink" href="#54-async-watches-run-on-threads-of-their-own-618" title="Permanent link">&para;</a></h3>
+<table>
+<thead>
+<tr>
+<th></th>
+<th>up to 6.x</th>
+<th>7.0</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>where a watch of <code>watchAsync</code>/<code>watchDbAsync</code> runs</td>
+<td>on the async operation pool, one after the other in effect</td>
+<td>on a daemon platform thread <code>morphium-watch-&lt;n&gt;</code> of its own</td>
+</tr>
+<tr>
+<td><code>getActiveThreads()</code>, <code>getNumberOfAvailableThreads()</code></td>
+<td>counted the watches</td>
+<td>do not count them</td>
+</tr>
+<tr>
+<td><code>close()</code> with a running watch</td>
+<td>waited 5 seconds, then interrupted</td>
+<td>stops the watches, normally within <code>maxWaitTime</code></td>
+</tr>
+<tr>
+<td><code>watchAsync</code>/<code>watchDbAsync</code> after <code>close()</code></td>
+<td><code>NullPointerException</code></td>
+<td><code>RejectedExecutionException</code></td>
+</tr>
+<tr>
+<td>pipeline of <code>watchDbAsync(dbName, ...)</code> and <code>watchDbAsync(updateFull, pipeline, ...)</code></td>
+<td>ignored</td>
+<td>filters the events</td>
+</tr>
+<tr>
+<td>flag of <code>watchDbAsync(updateFull, runningFlag, listener)</code></td>
+<td>ignored, another one returned</td>
+<td>stops the watch and is returned</td>
+</tr>
+</tbody>
+</table>
+<p><strong>Do:</strong></p>
+<ul>
+<li>Every running watch holds one connection. With the <code>PooledDriver</code>, count the watches into <code>maxConnections</code>.</li>
+<li>The <code>SingleMongoConnectDriver</code> has one connection, so it serves one watch at a time and nothing else while that watch runs. A second watch fails after five times <code>maxWaitTime</code> with an ERROR in the log (6.x queued it without a word). Use the <code>PooledDriver</code>.</li>
+<li>Listeners of different watches run at the same time now: make shared state thread safe.</li>
+<li>If you pass your own flag, it has to be <code>true</code> for the watch to run.</li>
+</ul>
+<h3 id="55-borrowed-connections-of-the-wire-drivers-617-623">55. Borrowed connections of the wire drivers (#617, #623)<a class="headerlink" href="#55-borrowed-connections-of-the-wire-drivers-617-623" title="Permanent link">&para;</a></h3>
+<p><code>PooledDriver.getBorrowedConnections()</code> returned <code>Map&lt;Integer, ConnectionContainer&gt;</code>, keyed by the local port. Two connections to different hosts can have the same
+local port, so the map is <code>Map&lt;MongoConnection, ConnectionContainer&gt;</code> now. Code that only reads <code>values()</code> or <code>size()</code> compiles and behaves as before.</p>
+<p><code>SingleMongoConnectDriver.getConnection()</code> ignored an interrupt while it waited for its one connection. It now throws a <code>MorphiumDriverException</code> and leaves the
+interrupt flag set. Releasing a connection twice no longer frees it for a second caller.</p>
+<p><strong>Do:</strong> replace look-ups by port in the borrowed map.</p>
 <h2 id="tests-with-the-inmemorydriver">Tests with the InMemoryDriver<a class="headerlink" href="#tests-with-the-inmemorydriver" title="Permanent link">&para;</a></h2>
 <h3 id="47-the-inmemorydriver-stores-what-a-wire-driver-reads-back">47. The InMemoryDriver stores what a wire driver reads back<a class="headerlink" href="#47-the-inmemorydriver-stores-what-a-wire-driver-reads-back" title="Permanent link">&para;</a></h3>
 <p>Up to 6.x the InMemoryDriver kept the Java objects of a raw command, while a wire driver sends every command through the BSON encoder and MongoDB stores BSON (#336). A test
@@ -6134,10 +6416,45 @@ replicate <code>admin.system.roles</code>: create custom roles only after the wh
 <li>The event cap of a replication watch cursor follows <code>replay-buffer-events</code>, no longer <code>cursor-queue-events</code>. If you raised <code>cursor-queue-events</code> to protect replication, or lowered <code>replay-buffer-events</code> below 10000, set <code>replay-buffer-events</code>.</li>
 <li>Read also: stored data and <code>rs-seed</code> (item 10), lost replies and flow control (item 36), transactions (item 37), compression (item 46), database and collection names (item 50), server-side JavaScript (item 51).</li>
 </ul>
+<h2 id="messaging">Messaging<a class="headerlink" href="#messaging" title="Permanent link">&para;</a></h2>
+<h3 id="57-waiting-for-answers-ends-with-terminate-or-an-interrupt-624">57. Waiting for answers ends with <code>terminate()</code> or an interrupt (#624)<a class="headerlink" href="#57-waiting-for-answers-ends-with-terminate-or-an-interrupt-624" title="Permanent link">&para;</a></h3>
+<p>Up to 6.x a caller of <code>sendAndAwaitFirstAnswer</code> or <code>sendAndAwaitAnswers</code> kept waiting until its timeout when messaging was terminated, and an interrupt was swallowed or ignored.</p>
+<table>
+<thead>
+<tr>
+<th>Situation</th>
+<th>7.0</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>terminate()</code> while waiting, answers have arrived</td>
+<td>they are returned, also if fewer than <code>numberOfAnswers</code></td>
+</tr>
+<tr>
+<td><code>terminate()</code> while waiting, no answer yet</td>
+<td><code>SystemShutdownException</code>, whatever <code>throwExceptionOnTimeout</code> says</td>
+</tr>
+<tr>
+<td><code>sendAndAwaitAnswers</code> on a terminated or not started instance</td>
+<td><code>SystemShutdownException</code> (was: an empty list)</td>
+</tr>
+<tr>
+<td>the waiting thread is interrupted</td>
+<td>the wait ends, the interrupt flag stays set, returned is what has arrived (empty list or <code>null</code>), no <code>MessageTimeoutException</code></td>
+</tr>
+<tr>
+<td><code>morphium.close()</code></td>
+<td>started messaging instances end, waiting callers are woken</td>
+</tr>
+</tbody>
+</table>
+<p>No listener or answer callback is started after <code>terminate()</code>; one that is running may finish.</p>
+<p><strong>Do:</strong> catch <code>SystemShutdownException</code> where you wait for answers during a shutdown, and check <code>Thread.currentThread().isInterrupted()</code> where an empty result must be told apart from a timeout.</p>
 <h2 id="what-does-not-change">What does not change<a class="headerlink" href="#what-does-not-change" title="Permanent link">&para;</a></h2>
 <ul>
 <li>Deprecated in 7.0, without effect as before: the heartbeat frequency of <code>clusterSettings()</code> and <code>connectionSettings()</code> and <code>replicaSetMonitoringTimeout</code> (#594). The heartbeat is set with <code>driverSettings().setHeartbeatFrequency</code>.</li>
-<li>The storage format, apart from items 10, 12, 13, 14, 15, 16, 17, 22, 23 and 28: enums by <strong>name</strong> (ordinal only as opt-in: <code>@Enumerated(ORDINAL)</code> or <code>enum-type</code>), <code>_id</code>, <code>class_name</code>, the names of the stored fields.</li>
+<li>The storage format, apart from items 10, 12, 13, 14, 15, 16, 17, 22, 23, 28 and 56: enums by <strong>name</strong> (ordinal only as opt-in: <code>@Enumerated(ORDINAL)</code> or <code>enum-type</code>), <code>_id</code>, <code>class_name</code>, the names of the stored fields.</li>
 <li><code>store()</code>, queries, the cache, messaging and the drivers behave as in 6.3 apart from the points above. A query that matches nothing still answers <code>null</code>, an empty list or 0 (item 35).</li>
 </ul>
 <h2 id="new-in-7-opt-in">New in 7 (opt in)<a class="headerlink" href="#new-in-7-opt-in" title="Permanent link">&para;</a></h2>
@@ -6167,6 +6484,7 @@ replicate <code>admin.system.roles</code>: create custom roles only after the wh
 <li>[ ] (15) Decide on <code>useBsonDecimal128</code> for <code>BigDecimal</code> fields, and store old documents again where a filter or a sort has to see them.</li>
 <li>[ ] (16) Search for enums that override <code>toString()</code> and are put into maps or driver commands without the mapper.</li>
 <li>[ ] (17) Search for casts to <code>Long</code> or <code>Number</code> on values of raw documents, <code>Object</code> fields and maps that hold a BSON timestamp.</li>
+<li>[ ] (56) Search for <code>(byte[])</code> casts and <code>instanceof byte[]</code> on values of raw documents, <code>Object</code> fields and maps.</li>
 </ul>
 <p><strong>Writes</strong></p>
 <ul>
@@ -6203,6 +6521,7 @@ replicate <code>admin.system.roles</code>: create custom roles only after the wh
 <li>[ ] (45) Check the configuration for <code>credentials*</code>, <code>*ProviderClass</code>/<code>*_provider_class</code> and <code>messagingClass</code>, and for comparisons of configurations with <code>equals</code>.</li>
 <li>[ ] (46) If you use <code>--compressor</code> on PoppyDB, set the same compression type on the clients that should get compressed replies; with zstd add <code>com.github.luben:zstd-jni</code>.</li>
 <li>[ ] (53) With <code>CREATE_ON_STARTUP</code>, check the log of the first start for index errors and check for duplicates under unique indexes.</li>
+<li>[ ] (54) Search for <code>watchAsync</code> and <code>watchDbAsync</code>: check the connection pool size, the driver, the pipeline and the flag.</li>
 </ul>
 <p><strong>Tests with the InMemoryDriver</strong></p>
 <ul>
@@ -6215,6 +6534,10 @@ replicate <code>admin.system.roles</code>: create custom roles only after the wh
 <p><strong>PoppyDB operators</strong></p>
 <ul>
 <li>[ ] (52) PoppyDB with <code>--auth</code>: list the users and assign the roles they need; check <code>replay-buffer-events</code> and the Netty dependencies of an embedded PoppyDB.</li>
+</ul>
+<p><strong>Messaging</strong></p>
+<ul>
+<li>[ ] (57) Search for <code>sendAndAwaitFirstAnswer</code> and <code>sendAndAwaitAnswers</code>: handle <code>SystemShutdownException</code> during a shutdown, and interrupts.</li>
 </ul>
 <h2 id="appendix-removed-morphiumconfig-methods">Appendix: removed <code>MorphiumConfig</code> methods<a class="headerlink" href="#appendix-removed-morphiumconfig-methods" title="Permanent link">&para;</a></h2>
 <p>For <a href="#6-the-deprecated-top-level-setters-and-getters-of-morphiumconfig-are-removed">item 6</a>.</p>
