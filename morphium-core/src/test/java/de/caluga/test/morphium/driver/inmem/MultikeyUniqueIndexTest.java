@@ -147,8 +147,7 @@ public class MultikeyUniqueIndexTest {
 
     @Test
     public void aBuildOverExistingDocumentsWithAnOverlapIsRejected() {
-        // createIndexes only registers the index; the store is built over the documents when the collection is used next (as for scalars), so the build
-        // is tested on the store
+        // createIndexes checks a unique index on the store (#616), so the build is tested there
         List<Map<String, Object>> docs = List.of(
             Doc.of("_id", 1, "tags", new ArrayList<>(List.of("a", "b"))),
             Doc.of("_id", 2, "tags", new ArrayList<>(List.of("b", "c"))));

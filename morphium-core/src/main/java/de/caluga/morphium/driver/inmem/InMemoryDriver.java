@@ -85,6 +85,7 @@ import de.caluga.morphium.driver.DriverTailableIterationCallback;
 import de.caluga.morphium.driver.FunctionNotSupportedException;
 import de.caluga.morphium.driver.MorphiumCursor;
 import de.caluga.morphium.driver.MorphiumDriver;
+import de.caluga.morphium.driver.LogRedaction;
 import de.caluga.morphium.driver.MorphiumDriverException;
 import de.caluga.morphium.driver.MorphiumId;
 import de.caluga.morphium.driver.MorphiumTransactionContext;
@@ -1427,10 +1428,12 @@ public class InMemoryDriver implements MorphiumDriver, MongoConnection {
                     // doubles as the options.
                     createIndex(db, collection, key, spec);
                 } catch (Exception e) {
-                    failed.add(db + "." + collection + "/" + name + ": " + e);
+                    // a duplicate key quotes the values of the documents
+                    failed.add(db + "." + collection + "/" + name + ": " + LogRedaction.describe(e));
                     log.error("Dump restore: could not recreate index '{}' on {}.{} - continuing with the "
                               + "remaining indexes; queries fall back to collection scans and a TTL index "
-                              + "will NOT expire documents until the index is created again", name, db, collection, e);
+                              + "will NOT expire documents until the index is created again: {}", name, db, collection,
+                              LogRedaction.describe(e), LogRedaction.forLog(e));
                 }
             }
         }
@@ -6798,15 +6801,14 @@ public class InMemoryDriver implements MorphiumDriver, MongoConnection {
         // cmd.getClass().getSimpleName() + ")");
         int ret = commandNumber.incrementAndGet();
 
-        // all of them before the first is created
-        for (var idx : cmd.getIndexes()) {
-            checkIndexPaths((Map<String, Object>) idx.get("key"), idx);
-        }
+        List<IndexRequest> requests = new ArrayList<>();
 
         for (var idx : cmd.getIndexes()) {
-            IndexDescription descr = IndexDescription.fromMap(idx);
-            createIndex(cmd.getDb(), cmd.getColl(), (Map<String, Object>) idx.get("key"), idx);
+            IndexDescription.fromMap(idx);
+            requests.add(new IndexRequest((Map<String, Object>) idx.get("key"), idx));
         }
+
+        createIndexes(cmd.getDb(), cmd.getColl(), requests);
 
         addResult(ret, prepareResult());
         return ret;
@@ -16467,19 +16469,71 @@ public class InMemoryDriver implements MorphiumDriver, MongoConnection {
         return ret;
     }
 
-    @SuppressWarnings("unchecked")
+    /** one index of a createIndexes command: the key and its options, the name among them */
+    public record IndexRequest(Map<String, Object> key, Map<String, Object> options) {
+    }
+
     public void createIndex(String db, String collection, Map<String, Object> indexDef, Map<String, Object> options)
     throws MorphiumDriverException {
-        if (options != null && options.get("partialFilterExpression") != null) {
-            QueryHelper.rejectWhereInContext(options.get("partialFilterExpression"));
+        createIndexes(db, collection, List.of(new IndexRequest(indexDef, options)));
+    }
+
+    /**
+     * Creates the indexes of one command. As on mongod they are all refused if one is: a unique index that the documents of the collection violate raises 11000
+     * before anything is registered (#616).
+     */
+    public void createIndexes(String db, String collection, List<IndexRequest> requests) throws MorphiumDriverException {
+        for (IndexRequest request : requests) {
+            if (request.options() != null && request.options().get("partialFilterExpression") != null) {
+                QueryHelper.rejectWhereInContext(request.options().get("partialFilterExpression"));
+            }
+
+            checkIndexPaths(request.key(), request.options());
         }
-        checkIndexPaths(indexDef, options);
 
         if (isTransactionInProgress()) {
-            createIndexInTransaction(db, collection, indexDef, options);
+            for (IndexRequest request : requests) {
+                createIndexInTransaction(db, collection, request.key(), request.options());
+            }
+
             return;
         }
 
+        List<Map<String, Object>> indexes = new ArrayList<>(requests.size());
+
+        for (IndexRequest request : requests) {
+            indexes.add(describeIndex(request.key(), request.options()));
+        }
+
+        // registration and event under the lock, so that creating and dropping an index reach a secondary in their order (#607). Not for _id:
+        // getCollection() creates it for a new collection, with whatever lock its caller holds, and it has no event
+        java.util.concurrent.locks.Lock ddlLock = requests.stream().allMatch(r -> isIdKey(r.key())) ? null
+                : getCollectionLock(db, collection).writeLock();
+
+        if (ddlLock != null) {
+            ddlLock.lock();
+        }
+
+        try {
+            checkUniqueIndexes(db, collection, requests, indexes);
+
+            for (int i = 0; i < requests.size(); i++) {
+                registerIndex(db, collection, requests.get(i).key(), requests.get(i).options(), indexes.get(i));
+            }
+        } finally {
+            if (ddlLock != null) {
+                ddlLock.unlock();
+            }
+        }
+    }
+
+    private static boolean isIdKey(Map<String, Object> key) {
+        return key.size() == 1 && key.containsKey("_id");
+    }
+
+    /** the stored form of an index; puts the generated name into the options if they have none */
+    @SuppressWarnings("unchecked")
+    private Map<String, Object> describeIndex(Map<String, Object> indexDef, Map<String, Object> options) {
         Map<String, Object> index = new HashMap<>(indexDef);
         index.put("$options", options);
 
@@ -16499,21 +16553,75 @@ public class InMemoryDriver implements MorphiumDriver, MongoConnection {
             ((Map) index.get("$options")).put("name", name.toString());
         }
 
-        // registration and event under the lock, so that creating and dropping an index reach a secondary in their order (#607). Not for _id:
-        // getCollection() creates it for a new collection, with whatever lock its caller holds, and it has no event
-        java.util.concurrent.locks.Lock ddlLock = indexDef.size() == 1 && indexDef.containsKey("_id") ? null
-                : getCollectionLock(db, collection).writeLock();
+        return index;
+    }
 
-        if (ddlLock != null) {
-            ddlLock.lock();
+    /** whether one of the indexes has exactly these keys; creating it again is a no-op */
+    private static boolean hasIndexWithKeys(List<Map<String, Object>> indexes, Map<String, Object> indexDef) {
+        boolean found = false;
+
+        for (var i : indexes) {
+            if (i.size() - 1 != indexDef.size()) {
+                continue;
+            }
+
+            found = true;
+
+            for (var e : indexDef.entrySet()) {
+                if (e.getKey().startsWith("$")) {
+                    continue;
+                }
+
+                if (!i.containsKey(e.getKey()) || !i.get(e.getKey()).equals(e.getValue())) {
+                    found = false;
+                    break;
+                }
+            }
+
+            if (found) {
+                break;
+            }
         }
 
-        try {
-            registerIndex(db, collection, indexDef, options, index);
-        } finally {
-            if (ddlLock != null) {
-                ddlLock.unlock();
+        return found;
+    }
+
+    /**
+     * Builds every new unique index over the documents in a store of its own, which is thrown away. Reads with existingCollection/indexesForRead: a refused
+     * command must not leave a collection behind.
+     */
+    private void checkUniqueIndexes(String db, String collection, List<IndexRequest> requests, List<Map<String, Object>> indexes)
+    throws MorphiumDriverException {
+        List<Map<String, Object>> docs = existingCollection(db, collection);
+
+        if (docs == null || docs.isEmpty()) {
+            return;
+        }
+
+        List<Map<String, Object>> known = new ArrayList<>(indexesForRead(db, collection));
+
+        for (int i = 0; i < requests.size(); i++) {
+            Map<String, Object> key = requests.get(i).key();
+
+            if (hasIndexWithKeys(known, key)) {
+                continue;
             }
+
+            if (!isIdKey(key)) {
+                checkDocuments(key, requests.get(i).options(), docs);
+            }
+
+            known.add(indexes.get(i));
+        }
+    }
+
+    private static void checkDocuments(Map<String, Object> key, Map<String, Object> options, List<Map<String, Object>> docs) {
+        Map<String, Object> descriptor = new LinkedHashMap<>(key);
+        descriptor.put("$options", options);
+        IndexDefinition definition = IndexDefinition.fromIndexMap(descriptor);
+
+        if (definition.unique()) {
+            new CollectionIndexStore().addIndex(definition, docs);
         }
     }
 
@@ -16521,41 +16629,9 @@ public class InMemoryDriver implements MorphiumDriver, MongoConnection {
     private void registerIndex(String db, String collection, Map<String, Object> indexDef, Map<String, Object> options,
                                Map<String, Object> index) throws MorphiumDriverException {
         List<Map<String, Object>> indexes = getIndexes(db, collection);
-        // looking for keys...
-        boolean found = true;
-        for (var i : indexes) {
-            found = true;
-            if (i.size() - 1 != indexDef.size()) {
-                // log.info("Index sizes differ - no match");
-                found = false;
-                continue;
-            }
-            for (var e : indexDef.entrySet()) {
-                if (e.getKey().startsWith("$")) {
-                    continue;
-                }
-                if (!i.containsKey(e.getKey()) || !i.get(e.getKey()).equals(e.getValue())) {
-                    found = false;
-                    break;
-                }
-            }
-            if (found) {
-                break;
-            }
-        }
+        boolean found = hasIndexWithKeys(indexes, indexDef);
         if (!found) {
             indexes.add(index);
-        } else {
-            if (index.size() == 2 && index.containsKey("_id") && index.containsKey("$options")) {
-                // ignoring attempt to re-create_id index
-            } else {
-
-                // log.debug("Index with those keys already exists: " +
-                // Utils.toJsonString(index));
-                // throw new MorphiumDriverException("Index with those keys already exists");
-            }
-
-            //
         }
 
         // Track TTL index for efficient expiration checking
@@ -17002,8 +17078,11 @@ public class InMemoryDriver implements MorphiumDriver, MongoConnection {
             }
         }
 
+        List<Map<String, Object>> known = new ArrayList<>(indexesForRead(ns.db(), ns.collection()));
+
         for (InMemTransactionContext.PendingIndex index : ctx.pendingIndexes()) {
-            if (!name.equals(index.db() + "." + index.collection())) {
+            if (!name.equals(index.db() + "." + index.collection()) || hasIndexWithKeys(known, index.keys())) {
+                // an index with these keys is there by now, or an earlier one of this commit brings it: a no-op
                 continue;
             }
 
@@ -17013,15 +17092,11 @@ public class InMemoryDriver implements MorphiumDriver, MongoConnection {
                 throw writeConflict("collection " + name + " has documents now, the index cannot be created");
             }
 
+            // 11000 as it is: retrying the transaction cannot succeed, so no TransientTransactionError
+            checkDocuments(index.keys(), index.options(), changes.values().stream().map(c -> c.result).filter(Objects::nonNull).toList());
             Map<String, Object> descriptor = new HashMap<>(index.keys());
             descriptor.put("$options", index.options());
-
-            try {
-                new CollectionIndexStore().addIndex(IndexDefinition.fromIndexMap(descriptor),
-                                                    changes.values().stream().map(c -> c.result).filter(Objects::nonNull).toList());
-            } catch (MorphiumDriverException e) {
-                throw writeConflict(e.getMessage());
-            }
+            known.add(descriptor);
         }
     }
 

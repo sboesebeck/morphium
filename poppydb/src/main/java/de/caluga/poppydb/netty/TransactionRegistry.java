@@ -16,6 +16,7 @@ import java.util.function.Predicate;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
+import de.caluga.morphium.driver.LogRedaction;
 import de.caluga.morphium.driver.Doc;
 import de.caluga.morphium.driver.MorphiumDriverException;
 import de.caluga.morphium.driver.MorphiumTransactionContext;
@@ -279,7 +280,7 @@ public class TransactionRegistry implements AutoCloseable {
                 var result = driver.commitTransaction(precondition);
                 s.commitPoint = result.eventCount() == 0 ? null : new CommitPoint(result.lastSequence(), leadership);
             } catch (Exception e) {
-                log.debug("Commit failed", e);
+                log.debug("Commit failed: {}", LogRedaction.describe(e), LogRedaction.forLog(e));
                 // the driver applies completely or not at all
                 finish(s, State.ABORTED);
                 s.failedCommit = commitError(e);
@@ -288,7 +289,7 @@ public class TransactionRegistry implements AutoCloseable {
                 // unlike an exception it does not tell whether something was applied
                 s.failedCommit = COMMIT_DIED;
                 finish(s, State.ABORTED);
-                log.error("Commit failed", e);
+                log.error("Commit failed: {}", LogRedaction.describe(e), LogRedaction.forLog(e));
                 return new LinkedHashMap<>(COMMIT_DIED);
             } finally {
                 driver.setTransactionContext(null);

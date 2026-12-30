@@ -2,7 +2,6 @@ package de.caluga.test.mongo.suite.base;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.junit.jupiter.api.Assertions.assertThrows;
-import static org.junit.jupiter.api.Assumptions.assumeTrue;
 
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
@@ -167,26 +166,29 @@ public class CreateOnStartupIndexTest extends MultiDriverTestBase {
     @ParameterizedTest
     @MethodSource("getMorphiumInstances")
     public void duplicatesAreLoggedWithoutValuesAndTheOtherIndexesAreThere(Morphium base) throws Exception {
-        // the InMemoryDriver, and PoppyDB with it, accepts a unique index on duplicate values
-        assumeTrue(!base.getDriver().isInMemoryBackend());
-        ListAppender<ILoggingEvent> log = capture();
         String db = base.getDatabase() + "_dup";
+        ListAppender<ILoggingEvent> log = null;
 
         try {
             drop(base, db);
 
-            try (Morphium m = new Morphium(config(base, db, cfg -> cfg.collectionCheckSettings().setIndexCheck(IndexCheck.NO_CHECK)))) {
-                m.insert(new UniqueEntity("secret-duplicate"));
-                m.insert(new UniqueEntity("secret-duplicate"));
-            }
+            // the first stays open: an InMemoryDriver forgets the database with its last instance
+            try (Morphium first = new Morphium(config(base, db, cfg -> cfg.collectionCheckSettings().setIndexCheck(IndexCheck.NO_CHECK)))) {
+                first.insert(new UniqueEntity("secret-duplicate"));
+                first.insert(new UniqueEntity("secret-duplicate"));
+                log = capture();
 
-            try (Morphium m = new Morphium(config(base, db, cfg -> { }))) {
-                assertThat(keys(m, UNIQUE)).contains("value").doesNotContain("name");
-                assertThat(messages(log, Level.ERROR)).anyMatch(s -> s.contains(UniqueEntity.class.getName()) && s.contains("E11000"));
-                assertThat(messages(log, Level.WARN)).noneMatch(s -> s.contains("secret-duplicate"));
+                try (Morphium m = new Morphium(config(base, db, cfg -> { }))) {
+                    assertThat(keys(m, UNIQUE)).contains("value").doesNotContain("name");
+                    assertThat(messages(log, Level.ERROR)).anyMatch(s -> s.contains(UniqueEntity.class.getName()) && s.contains("E11000"));
+                    assertThat(messages(log, Level.TRACE)).noneMatch(s -> s.contains("secret-duplicate"));
+                }
             }
         } finally {
-            release(log);
+            if (log != null) {
+                release(log);
+            }
+
             drop(base, db);
         }
     }

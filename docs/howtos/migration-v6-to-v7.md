@@ -98,6 +98,7 @@ Come from 6.2 or older? Do [6.2 to 6.3](migration-v6_2-to-v6_3.md) first.
 | [49](#49-operators-and-strictness-of-the-inmemorydriver-and-poppydb-401) | InMemoryDriver and PoppyDB are as strict as mongod and answer like it: documents as operands match whole documents only; geo queries answer in metres and need a geo index; `$set` stores documents literally; new nesting and path limits | unit tests run on them, or a PoppyDB client relies on `$type`, `$bits*`, array or document operands, `$currentDate` with a timestamp, date arithmetic, geo queries, or a failed `aggregate` answering nothing | fix the test data, the update or the query; expect what MongoDB answers |
 | [50](#50-database-and-collection-names-follow-mongods-namespace-rules-551) | InMemoryDriver and PoppyDB refuse database and collection names that mongod refuses | an entity with `useFQN` is a nested class, a messaging topic contains `$`, or a name is very long | give the entity a `collectionName`, rename the topic |
 | [51](#51-server-side-javascript-sandbox-time-limit-mongod-semantics-and-mapreduce-result-types) | Server-side JavaScript in the InMemoryDriver/PoppyDB is sandboxed, time-limited and follows mongod; mapReduce result types are BSON values instead of JSON strings/JSON objects | you run `$where`, `$function` or mapReduce on the in-memory driver or PoppyDB, read field names as `$where` globals, catch script errors as false/null, or read mapReduce results as `JSONObject`/`JSONArray`/strings | write `this.a` instead of `a`; catch the coded `MorphiumDriverException`; expect `Map`/`List`/Date/id types and numeric keys of their real type |
+| [58](#58-a-unique-index-on-existing-duplicates-is-refused-616) | A unique index on existing duplicates is refused (InMemoryDriver, PoppyDB) | you create unique indexes over documents that may hold duplicates | remove the duplicates, then create the index |
 
 **PoppyDB operators**
 
@@ -1500,6 +1501,13 @@ in-memory engine.
 for script errors, read mapReduce results as BSON-compatible Java values, and switch
 server-side JavaScript on for the PoppyDB servers whose clients need it (`--server-side-javascript true`).
 
+### 58. A unique index on existing duplicates is refused (#616)
+
+**Affected:** InMemoryDriver and PoppyDB. A unique index over documents with duplicate keys was accepted, and the collection raised `E11000` on every access after that.
+`createIndexes` now fails with 11000, as on mongod, and creates none of the indexes of that command.
+
+**Do:** remove the duplicates, then create the index. An index of this kind in an existing dump is not restored.
+
 ## PoppyDB operators
 
 ### 52. PoppyDB enforces user roles with `--auth`
@@ -1637,6 +1645,7 @@ No listener or answer callback is started after `terminate()`; one that is runni
 - [ ] (49) Run the tests on the InMemoryDriver **and** on a real MongoDB; check the ones that use the operators of item 49, and updates the InMemoryDriver now rejects.
 - [ ] (50) Check entity collection names with `$` (nested `useFQN`), messaging topics with `$`, names over 255 bytes and user/role commands with an invalid `$db`; on PoppyDB check the startup WARNs for invalid namespaces.
 - [ ] (51) Search `$where` scripts for bare field names (use `this.field`), look for code that expects mapReduce JSON objects/strings or treats script errors as false, and start PoppyDB with `--server-side-javascript true` if its clients need scripts.
+- [ ] (58) Check for errors when indexes are created on the InMemoryDriver or PoppyDB, and for duplicates under unique indexes.
 
 **PoppyDB operators**
 

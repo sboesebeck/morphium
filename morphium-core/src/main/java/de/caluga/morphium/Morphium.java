@@ -897,7 +897,7 @@ public class Morphium extends MorphiumBase implements AutoCloseable {
             }
 
             // the message of a server error can quote documents (the duplicate key, for example), which do not belong into a log
-            String reason = e.getMessage() == null ? e.getClass().getSimpleName() : e.getMessage().replaceAll("(?s)(dup key|language override|\\{).*", "...");
+            String reason = e.getMessage() == null ? e.getClass().getSimpleName() : LogRedaction.withoutValues(e.getMessage());
             log.error("Could not create index " + index + " for entity " + entity.getName() + ": " + reason);
         });
     }

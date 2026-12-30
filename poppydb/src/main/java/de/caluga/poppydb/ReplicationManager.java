@@ -3,6 +3,7 @@ package de.caluga.poppydb;
 import de.caluga.morphium.IndexDescription;
 import de.caluga.morphium.Morphium;
 import de.caluga.morphium.MorphiumConfig;
+import de.caluga.morphium.driver.LogRedaction;
 import de.caluga.morphium.driver.Doc;
 import de.caluga.morphium.driver.DriverTailableIterationCallback;
 import de.caluga.morphium.driver.MorphiumDriver;
@@ -124,6 +125,7 @@ public class ReplicationManager {
     // Only touched from the single initial-sync thread - no synchronization needed.
     private String lastInitialSyncFailureKey = null;
     private int consecutiveIdenticalSyncFailures = 0;
+    private final Set<RefusedIndex> refusedIndexes = ConcurrentHashMap.newKeySet();
     private static final int STUCK_SYNC_ESCALATION_THRESHOLD = 5;
     private final CountDownLatch initialSyncLatch = new CountDownLatch(1);
     // True when the most recently COMPLETED initial sync was satisfied by the consistency
@@ -652,7 +654,7 @@ public class ReplicationManager {
                         e.getMessage());
                 return;
             }
-            log.warn("Periodic index sync failed (will retry in {}ms): {}", INDEX_SYNC_INTERVAL_MS, e.getMessage());
+            log.warn("Periodic index sync failed (will retry in {}ms): {}", INDEX_SYNC_INTERVAL_MS, LogRedaction.describe(e));
         }
     }
 
@@ -1134,7 +1136,7 @@ public class ReplicationManager {
             // not the message at ERROR: a duplicate key error quotes the values of the document
             log.error("Error applying a commit of {} events as a whole, applying them one by one: {} (code {})", documents.size(),
                       e.getClass().getName(), e instanceof MorphiumDriverException m ? m.getMongoCode() : null);
-            log.debug("Error applying a commit as a whole", e);
+            log.debug("Error applying a commit as a whole: {}", LogRedaction.describe(e), LogRedaction.forLog(e));
 
             for (Map<String, Object> event : documents) {
                 complete &= applyChangeEvent(withoutResumeToken(event), true);
@@ -1312,12 +1314,12 @@ public class ReplicationManager {
                 if (fallbackHadFailure) {
                     log.error("Error applying bulk insert to {}.{}: {} (per-document fallback also "
                             + "failed for at least one event -- see individual event errors above)",
-                            db, coll, e.getMessage());
+                            db, coll, LogRedaction.describe(e));
                 } else {
                     log.warn("Bulk insert to {}.{} hit {} (expected during sync races, e.g. a "
                             + "document already present from initial sync or a concurrent replay; "
                             + "auto-resolved via idempotent per-document replay)",
-                            db, coll, e.getMessage());
+                            db, coll, LogRedaction.describe(e));
                 }
             }
         } else {
@@ -1736,7 +1738,7 @@ public class ReplicationManager {
                     }
                     continue;
                 }
-                log.error("Error in replication loop: {}", e.getMessage(), e);
+                log.error("Error in replication loop: {}", LogRedaction.describe(e), LogRedaction.forLog(e));
 
                 if (running.get()) {
                     try {
@@ -2076,14 +2078,14 @@ public class ReplicationManager {
                         // stuck permanently ungated when watchForChanges() is parked on a healthy
                         // watch and never returns to drive the loop's retry.
                         log.error("Initial sync failed, retrying in {}ms (replication gate stays closed): {}",
-                                backoffMs, e.getMessage(), e);
+                                backoffMs, LogRedaction.describe(e), LogRedaction.forLog(e));
                         // A DETERMINISTIC failure retries forever without ever converging - the ACC
                         // full-restart outage: every attempt died on the same IllegalArgumentException
                         // from a mistyped restored index field, the node sat in recovery for good, and
                         // the only evidence was the per-attempt ERROR above scrolling past in the log.
                         // Escalate once the same error keeps repeating, so a stuck node names itself
                         // and its likely cause instead of looking like a slow sync.
-                        String failureKey = e.getClass().getName() + ": " + e.getMessage();
+                        String failureKey = e.getClass().getName() + ": " + LogRedaction.withoutValues(e.getMessage());
                         if (failureKey.equals(lastInitialSyncFailureKey)) {
                             consecutiveIdenticalSyncFailures++;
                         } else {
@@ -2373,7 +2375,7 @@ public class ReplicationManager {
             log.info("Falling back to full sync: consistency check interrupted");
             return false;
         } catch (Exception e) {
-            log.info("Falling back to full sync: consistency check failed: {}", e.getMessage());
+            log.info("Falling back to full sync: consistency check failed: {}", LogRedaction.describe(e));
             return false;
         }
     }
@@ -2469,6 +2471,8 @@ public class ReplicationManager {
      * events fell out of the replay window.
      */
     void syncIndexesFrom(MorphiumDriver source) throws Exception {
+        Set<String> namespaces = new HashSet<>();
+
         for (String dbName : source.listDatabases()) {
             for (String collName : source.listCollections(dbName, null)) {
                 // Same namespace set as the data plane: only replicated collections get their
@@ -2479,9 +2483,13 @@ public class ReplicationManager {
                     continue;
                 }
 
+                namespaces.add(dbName + "." + collName);
                 applyIndexDiff(dbName, collName, listIndexesOf(source, dbName, collName));
             }
         }
+
+        // a dropped collection took its indexes with it
+        refusedIndexes.removeIf(r -> !namespaces.contains(r.namespace()));
     }
 
     /**
@@ -2538,19 +2546,42 @@ public class ReplicationManager {
             }
         }
 
-        if (!toCreate.isEmpty()) {
+        String namespace = db + "." + coll;
+        // forget what was created meanwhile or what the primary dropped, so that it is reported again if it is refused again
+        refusedIndexes.removeIf(r -> r.namespace().equals(namespace) && (localNames.contains(r.name()) || !primaryNames.contains(r.name())));
+        int created = 0;
+
+        // one by one: a unique index that the local documents violate must not cost the others (#616)
+        for (Map<String, Object> spec : toCreate) {
             CreateIndexesCommand createCmd = null;
+            RefusedIndex index = new RefusedIndex(namespace, String.valueOf(spec.get("name")));
 
             try {
                 createCmd = new CreateIndexesCommand(localDriver.getPrimaryConnection(null))
-                .setDb(db).setColl(coll).setIndexes(toCreate);
+                .setDb(db).setColl(coll).setIndexes(List.of(spec));
                 createCmd.execute();
-                log.info("Index replication: created {} index(es) on {}.{}", toCreate.size(), db, coll);
+                refusedIndexes.remove(index);
+                created++;
+            } catch (RuntimeException e) {
+                if (!isDuplicateKey(e)) {
+                    throw e;
+                }
+
+                if (refusedIndexes.add(index)) {
+                    log.warn("Index replication: index {} on {} refused, retrying with every index sync: {}", index.name(), namespace,
+                             LogRedaction.describe(e));
+                } else {
+                    log.debug("Index replication: index {} on {} still refused", index.name(), namespace);
+                }
             } finally {
                 if (createCmd != null) {
                     createCmd.releaseConnection();
                 }
             }
+        }
+
+        if (created > 0) {
+            log.info("Index replication: created {} index(es) on {}", created, namespace);
         }
 
         for (IndexDescription l : localIndexes) {
@@ -2571,6 +2602,20 @@ public class ReplicationManager {
                 }
             }
         }
+    }
+
+    /** an index of the primary that the local documents refuse; reported once */
+    private record RefusedIndex(String namespace, String name) {
+    }
+
+    private static boolean isDuplicateKey(Throwable e) {
+        for (Throwable current = e; current != null; current = current.getCause()) {
+            if (current instanceof MorphiumDriverException mde && mde.isDuplicateKey()) {
+                return true;
+            }
+        }
+
+        return false;
     }
 
     private boolean isIdIndex(IndexDescription idx) {
@@ -3382,9 +3427,18 @@ public class ReplicationManager {
                         cmd.setDb(db);
                         cmd.setColl(coll);
                         cmd.setCmdData(Doc.of("createIndexes", coll, "$db", db, "indexes", indexes));
-                        runLocalApplyCommand(cmd, "createIndexes on " + db + "." + coll);
-                        log.info("Index replication: applied createIndexes {} on {}.{} from the change stream",
-                                 indexNames(indexes), db, coll);
+                        try {
+                            runLocalApplyCommand(cmd, "createIndexes on " + db + "." + coll);
+                            log.info("Index replication: applied createIndexes {} on {}.{} from the change stream",
+                                     indexNames(indexes), db, coll);
+                        } catch (RuntimeException e) {
+                            if (!isDuplicateKey(e)) {
+                                throw e;
+                            }
+
+                            // the event counts as applied, the periodic index sync creates the index once the data allows it (#616)
+                            log.warn("Index replication: createIndexes {} on {}.{} refused: {}", indexNames(indexes), db, coll, LogRedaction.describe(e));
+                        }
                     }
                     break;
                 }
@@ -3439,7 +3493,7 @@ public class ReplicationManager {
 
             return true;
         } catch (Exception e) {
-            log.error("Error applying change event: {}", e.getMessage(), e);
+            log.error("Error applying change event: {}", LogRedaction.describe(e), LogRedaction.forLog(e));
             return false;
         }
     }
@@ -3518,10 +3572,11 @@ public class ReplicationManager {
             if (result.get("code") instanceof Number code && code.intValue() == 26) {
                 log.debug("Local {}: namespace not found ({})", opDescription, result.get("errmsg"));
             } else {
-                log.warn("Local {} failed: {}", opDescription, result.get("errmsg"));
+                log.warn("Local {} failed: {}", opDescription, LogRedaction.withoutValues(String.valueOf(result.get("errmsg"))));
             }
         } else if (result.get("writeErrors") instanceof List<?> errors && !errors.isEmpty()) {
-            log.warn("Local {} reported writeErrors: {}", opDescription, errors);
+            log.warn("Local {} reported writeErrors: {}", opDescription, errors.stream().map(err -> err instanceof Map<?, ?> m
+                     ? m.get("code") + " " + LogRedaction.withoutValues(String.valueOf(m.get("errmsg"))) : "?").toList());
         }
 
         return result;

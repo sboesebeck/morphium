@@ -8,6 +8,7 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
 import de.caluga.morphium.Utils;
+import de.caluga.morphium.driver.LogRedaction;
 import de.caluga.morphium.driver.Doc;
 import de.caluga.morphium.driver.DriverTailableIterationCallback;
 import de.caluga.morphium.driver.bson.BsonNestingException;
@@ -334,9 +335,9 @@ public class MongoCommandHandler extends ChannelInboundHandlerAdapter {
             if (MongoWireProtocolEncoder.causedByStackOverflow(e)) {
                 log.warn("Refused {} (requestId={}): StackOverflowError", wireMsg.getClass().getSimpleName(), wireMsg.getMessageId());
             } else if (deepestMongoCode(e) != null) {
-                log.debug("Command refused: {}", e.getMessage());
+                log.debug("Command refused: {}", LogRedaction.describe(e));
             } else {
-                log.error("Error processing message: {}", e.getMessage(), e);
+                log.error("Error processing message: {}", LogRedaction.describe(e), LogRedaction.forLog(e));
             }
 
             sendResponse(ctx, wireMsg.getMessageId(), errorAnswer(e, "Internal error: "));
@@ -1765,7 +1766,7 @@ public class MongoCommandHandler extends ChannelInboundHandlerAdapter {
         try {
             dispatchOpMsgNow(ctx, entry.doc(), entry.cmd(), entry.requestId());
         } catch (Exception e) {
-            log.error("Error executing parked command {}: {}", entry.cmd(), e.getMessage(), e);
+            log.error("Error executing parked command {}: {}", entry.cmd(), LogRedaction.describe(e), LogRedaction.forLog(e));
             sendResponse(ctx, entry.requestId(), errorAnswer(e, ""));
         } finally {
             // Same rule as processOpMsg's finally: a replay runs on the event-loop thread
@@ -2468,7 +2469,7 @@ public class MongoCommandHandler extends ChannelInboundHandlerAdapter {
             }
 
             String errorMsg = getDeepestCauseMessage(e);
-            log.error("Error executing command {}: {}", cmd, errorMsg, e);
+            log.error("Error executing command {} (code {}): {}", cmd, deepestMongoCode(e), LogRedaction.withoutValues(errorMsg), LogRedaction.forLog(e));
             Doc response = Doc.of("ok", 0.0, "errmsg", errorMsg != null ? errorMsg : "Command failed: " + cmd);
             // Preserve the MongoDB error code when the failure carries one (#373), so a client can
             // act on it - retry it, classify it, surface it. The fast paths keep the code
@@ -2482,6 +2483,8 @@ public class MongoCommandHandler extends ChannelInboundHandlerAdapter {
                 if (Integer.valueOf(15).equals(mongoCode)) {
                     response.put("codeName", "Overflow");
                 }
+
+                putCodeName(response, e);
             }
             sendResponse(ctx, requestId, response);
         }
@@ -2539,7 +2542,24 @@ public class MongoCommandHandler extends ChannelInboundHandlerAdapter {
             }
         }
 
-        return Doc.of("ok", 0.0, "errmsg", String.valueOf(coded.getMessage()), "code", code);
+        Map<String, Object> answer = Doc.of("ok", 0.0, "errmsg", String.valueOf(coded.getMessage()), "code", code);
+        putCodeName(answer, e);
+        return answer;
+    }
+
+    /** the codeName of the deepest coded exception of the chain, if the engine gave it one (#616) */
+    private static void putCodeName(Map<String, Object> answer, Throwable e) {
+        Object reason = null;
+
+        for (Throwable current = e; current != null; current = current.getCause()) {
+            if (current instanceof MorphiumDriverException mde && mde.getMongoCode() != null) {
+                reason = mde.getMongoReason();
+            }
+        }
+
+        if (reason instanceof String codeName) {
+            answer.put("codeName", codeName);
+        }
     }
 
     /**
@@ -3597,7 +3617,7 @@ public class MongoCommandHandler extends ChannelInboundHandlerAdapter {
                 dispatchOpMsgNow(ctx, doc, cmd, requestId);
             }
         } catch (Exception e) {
-            log.debug("Statement {} of a transaction failed", cmd, e);
+            log.debug("Statement {} of a transaction failed: {}", cmd, LogRedaction.describe(e), LogRedaction.forLog(e));
             sendResponse(ctx, requestId, errorAnswer(e, ""));
         } catch (Error e) {
             current.failed = true;
@@ -4520,6 +4540,8 @@ public class MongoCommandHandler extends ChannelInboundHandlerAdapter {
         String coll = (String) doc.get("createIndexes");
         List<Map<String, Object>> indexes = (List<Map<String, Object>>) doc.get("indexes");
         if (indexes != null) {
+            List<InMemoryDriver.IndexRequest> requests = new ArrayList<>(indexes.size());
+
             for (var idx : indexes) {
                 Map<String, Object> key = (Map<String, Object>) idx.get("key");
                 // Forward the WHOLE index spec (minus the key itself) rather than hand-picking
@@ -4529,8 +4551,11 @@ public class MongoCommandHandler extends ChannelInboundHandlerAdapter {
                 // command path gains in future does not need this fast path updated separately.
                 Map<String, Object> options = new HashMap<>(idx);
                 options.remove("key");
-                driver.createIndex(db, coll, key, options);
+                requests.add(new InMemoryDriver.IndexRequest(key, options));
             }
+
+            // all of one command or none (#616)
+            driver.createIndexes(db, coll, requests);
         }
         return Doc.of("ok", 1.0);
     }

@@ -498,6 +498,9 @@ A rejected task runs once for its cleanup. No listener or answer callback is sta
 #### Messaging: callers waiting for answers ignored `terminate()` and interrupts (#624)
 `sendAndAwaitFirstAnswer` and `sendAndAwaitAnswers` return the answers that have arrived, or throw `SystemShutdownException` if there is none; an interrupt ends the wait. `morphium.close()` ends the messaging instances, too. See item 57 of the migration guide.
 
+#### InMemoryDriver, PoppyDB: a unique index on existing duplicates is refused (#616)
+`createIndexes` succeeded, and every later read and write of the collection raised `E11000`. It now fails with 11000 (`DuplicateKey`) and registers nothing, none of the other indexes of the same command either; in a transaction the commit fails without `TransientTransactionError`. Such an index in a dump is not restored: create it again once the duplicates are removed. A secondary that cannot build an index creates the others and retries with every index sync. Log messages about such errors no longer quote values. **Breaking:** see item 58 of the migration guide.
+
 ## [6.3.18] - 2026-12-14
 
 ### Fixed

@@ -561,6 +561,7 @@ public class CollectionIndexStore {
         MorphiumDriverException ex = new MorphiumDriverException(
                 "E11000 duplicate key error index: " + indexName + " dup key: " + key);
         ex.setMongoCode(11000);
+        ex.setMongoReason("DuplicateKey");
         return ex;
     }
 
