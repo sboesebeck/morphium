@@ -85,6 +85,9 @@ It stays in 7.0 (`forRemoval = false`), because it throws for an unknown name.
 
 ### Changed
 
+#### TLS and credentials of the connection URL are used (#358)
+**Breaking:** `tls=true`/`ssl=true` and `mongodb+srv://` now really use TLS. `mongodb+srv://` applies userinfo and options like `mongodb://`; credentials without `authSource` use the database of the path or `admin`, so a login happens. Instances with `sharedConnectionPool` share a driver only if TLS and login match too. A `+` in userinfo or an option stays a `+`. See item 59 of the migration guide.
+
 #### One retry mechanism; a lost write reply is an unknown state (#293)
 **Breaking:** `retryReads`/`retryWrites` now work and default to `true`. A write whose reply is lost raises `MorphiumWriteStateUnknownException` instead of being re-sent; send and connection failures still retry. `RetryExecutor`/`RetryPolicy` replace `NetworkCallHelper`. See item 36 of the [migration guide](https://github.com/sboesebeck/morphium/blob/v7.0.0/docs/howtos/migration-v6-to-v7.md).
 

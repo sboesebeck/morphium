@@ -66,6 +66,25 @@ cfg.clusterSettings().setRequiredReplicaSetName("myReplicaSet");
 
 > ⚠️ **IPv6 Limitation**: The current hostname normalization assumes IPv4 addresses or DNS hostnames. IPv6 addresses (e.g., `[2001:db8::1]:27017`) are **not fully supported** and may cause connection pool issues. Use DNS hostnames instead of raw IPv6 addresses when configuring MongoDB connections.
 
+### Connection URL (`atlasUrl`)
+
+`cfg.clusterSettings().setAtlasUrl(..)` takes a `mongodb://` or `mongodb+srv://` connection string. It is used only if no host seed is configured; otherwise nothing of
+it is read. `mongodb+srv://` gets the hosts from the DNS SRV record and default options from the TXT record. Precedence for every value: explicit configuration, URL,
+TXT record, default.
+
+| Part of the URL | Effect |
+|---|---|
+| hosts | the host seed |
+| `user:password@` | login and password. The password is only used together with the user of the URL |
+| `authSource` | auth database. Without it, for a login of the URL: the database of the path, else `admin` (no default with `MONGODB-X509`) |
+| `/database` | only the default for `authSource`; the database of Morphium is `connectionSettings().setDatabase(..)` |
+| `replicaSet`, `authMechanism` | the corresponding settings |
+| `tls`, `ssl` | `true` switches TLS on. `mongodb+srv://` switches it on unless one of them is `false`. `false` never switches off TLS of the configuration |
+| `tlsAllowInvalidHostnames=true` | `connectionSettings().setSslInvalidHostNameAllowed(true)` |
+
+Every other option has no effect and must be set in the `MorphiumConfig`; one warning names them. User, password and option values are percent encoded
+(`%40` for `@`); a `+` is a `+`. With `encryptionSettings().setCredentialsEncrypted(true)` the URL must not supply login, password or `authSource`, as they are plain text.
+
 ## Driver Settings
 
 Configure the MongoDB driver implementation.

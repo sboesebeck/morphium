@@ -138,10 +138,13 @@ Morphium morphium = new Morphium(cfg);
 Or use a connection URI:
 
 ```java
-// URI parsing handles SSL automatically for mongodb+srv://
+// mongodb+srv:// uses TLS unless the URL says tls=false; for mongodb:// add tls=true
 MorphiumConfig cfg = new MorphiumConfig();
-// ... parse from URI or set manually
+cfg.connectionSettings().setDatabase("mydb");
+cfg.clusterSettings().setAtlasUrl("mongodb+srv://user:password@cluster0.example.mongodb.net/");
 ```
+
+See [Connection URL](./configuration-reference.md#connection-url-atlasurl) for the parts of the URL that are used.
 
 ## Troubleshooting
 

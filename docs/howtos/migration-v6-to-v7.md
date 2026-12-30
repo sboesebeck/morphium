@@ -82,6 +82,7 @@ Come from 6.2 or older? Do [6.2 to 6.3](migration-v6_2-to-v6_3.md) first.
 | [53](#53-create_on_startup-creates-the-collections-and-indexes-of-a-new-database-615) | `CREATE_ON_STARTUP` creates the indexes of a new database | you use `IndexCheck.CREATE_ON_STARTUP` | check the log of the first start, remove duplicates |
 | [54](#54-async-watches-run-on-threads-of-their-own-618) | `watchAsync`/`watchDbAsync` run on threads of their own, in parallel; pipeline and running flag of `watchDbAsync` take effect | you start async watches, above all several, with the `SingleMongoConnectDriver`, with a pipeline or your own flag, or read `getActiveThreads()` | size the connection pool for one connection per watch, see the item |
 | [55](#55-borrowed-connections-of-the-wire-drivers-617-623) | `PooledDriver.getBorrowedConnections()` is keyed by the connection, not by the local port; an interrupted `SingleMongoConnectDriver.getConnection()` raises | you read that map, or interrupt threads that wait for the single connection | use the map's values; handle the `MorphiumDriverException` |
+| [59](#59-the-connection-url-is-applied-completely-358) | TLS, credentials and `authSource` of `atlasUrl` are used; `+` stays a `+`; an unusable value is refused | you set `atlasUrl` | check TLS and login of the URL against the server |
 
 **Messaging**
 
@@ -1321,6 +1322,25 @@ interrupt flag set. Releasing a connection twice no longer frees it for a second
 
 **Do:** replace look-ups by port in the borrowed map.
 
+### 59. The connection URL is applied completely (#358)
+
+**Affected:** applications that set `clusterSettings().setAtlasUrl(..)` and no host seed.
+
+| In the URL | 6.x | 7.0 |
+|---|---|---|
+| `tls=true`, `ssl=true`, `mongodb+srv://` | connected without TLS | TLS is used; `mongodb+srv://...?tls=false` switches it off |
+| `user:password@` with `mongodb+srv://` | ignored | used |
+| credentials without `authSource` | no login | login against the database of the path, else `admin` |
+| `+` in user, password or an option | a space | a `+` |
+| `authSource`, `replicaSet` with `mongodb+srv://` | ignored | used, before the TXT record |
+| any other option | ignored | ignored, one warning names it |
+
+A value that cannot be used (broken percent escape, `tls=yes`, `tls` against `ssl`) raises `IllegalArgumentException`, and so do plain text credentials of the URL with
+`credentialsEncrypted`. With `sharedConnectionPool`, instances with different TLS, login, auth database or mechanism no longer share a driver.
+
+**Do:** make sure the server speaks TLS where the URL asks for it (for a certificate with another host name: `tlsAllowInvalidHostnames=true`) and that the credentials
+in the URL are valid; write `%20` where a `+` meant a space. Explicit configuration wins over the URL.
+
 ## Tests with the InMemoryDriver
 
 ### 47. The InMemoryDriver stores what a wire driver reads back
@@ -1649,6 +1669,7 @@ No listener or answer callback is started after `terminate()`; one that is runni
 - [ ] (46) If you use `--compressor` on PoppyDB, set the same compression type on the clients that should get compressed replies; with zstd add `com.github.luben:zstd-jni`.
 - [ ] (53) With `CREATE_ON_STARTUP`, check the log of the first start for index errors and check for duplicates under unique indexes.
 - [ ] (54) Search for `watchAsync` and `watchDbAsync`: check the connection pool size, the driver, the pipeline and the flag.
+- [ ] `atlasUrl`: the server speaks TLS where the URL asks for it, and the credentials of the URL are valid (item 59)
 
 **Tests with the InMemoryDriver**
 
