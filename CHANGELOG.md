@@ -353,6 +353,9 @@ One atomic conditional update or upsert per repository method (`where`, `set`, `
 
 ### Fixed
 
+#### Java serialization blobs are read within limits (MOR-180)
+With `objectSerializationEnabled` on, a blob was read by `JavaSerialization.read`, whose allow list names classes and leaves the length of an array undecided: a blob of a few bytes that declares an `int[Integer.MAX_VALUE - 8]` was allocated (8 GB) before anything refused it. The read now refuses an array longer than `objectMappingSettings().setJavaSerializationMaxArrayLength(...)` (default 10 000 000), objects nested deeper than 200 and a stream of more than 16 MiB, before the allocation, with an `IllegalArgumentException` that names the limit. `SerializedBlobs` uses the same setting. A legitimate blob with a longer array needs the setting raised. Tests: `UntrustedDocumentTest`, `MorphiumConfigPropertyKeysTest`.
+
 #### `CREATE_ON_STARTUP` creates the indexes of collections that do not exist yet (#615)
 Since 6.2.0 an entity whose collection did not exist was skipped, so a new database got no indexes, unique ones included. All entities with `@Index` now have them after the start, and `IndexCheck.CREATE_ON_WRITE_NEW_COL` with `CappedCheck.CREATE_ON_STARTUP` creates the indexes of the capped collections it creates. With `CappedCheck.CREATE_ON_WRITE_NEW_COL` collections with capped, validator, comment or collation settings are created at startup too. One failing index no longer costs the entity its others. See item 53 of the [migration guide](https://github.com/sboesebeck/morphium/blob/v7.0.0/docs/howtos/migration-v6-to-v7.md).
 

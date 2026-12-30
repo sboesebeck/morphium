@@ -4,7 +4,7 @@ As of 2026-10-15. Generated from `docs/tasks/ledger.yaml` with `python3 scripts/
 
 Sources: [reproduction](../research/reproduction-results.md), [jakarta-data](../research/jakarta-data-1.1.md), [other-clients](../research/other-clients.md)
 
-Status: open 60, blocked 2, done 161
+Status: open 59, blocked 2, done 162
 
 ## Overview
 
@@ -52,7 +52,6 @@ Status: open 60, blocked 2, done 161
 | MOR-172 | open | 3 | defect | Jakarta Data: a derived method that names a path into an embedded object or a map returns nothing, without an error | M |  |  |
 | MOR-174 | open | 3 | defect | JDQL: the boolean literal true is refused in IN, BETWEEN and LIKE | S |  |  |
 | MOR-178 | open | 3 | defect | @Encrypted: a Short field cannot be read back, a List<Short> comes back as raw JSON values | S |  |  |
-| MOR-180 | open | 3 | defect | JavaSerialization.read sets no array or size limits: a blob can declare a huge primitive array | S |  |  |
 | MOR-183 | open | 3 | defect | InMemoryDriver: $pull with a top-level $elemMatch removes document elements, mongod does not | S | GitHub #584 |  |
 | MOR-186 | open | 3 | implementation | Reading a document with a wrong stored form fails without naming the field | M |  |  |
 | MOR-191 | open | 3 | defect | AutoSequenceAnnotationTest.storeList_fasterThanNIndividualStores compares two single wall clock measurements and is flaky under load | S |  |  |
@@ -227,6 +226,7 @@ Status: open 60, blocked 2, done 161
 | MOR-142 | done | 3 | defect | InMemoryDriver: a sub-document is equal whatever its key order, and ranges on sub-documents differ from mongod | M | GitHub #584 |  |
 | MOR-144 | done | 3 | defect | InMemoryDriver: a String filter matches a stored ObjectId, and a range on an ObjectId finds nothing | S | GitHub #584 |  |
 | MOR-148 | done | 3 | defect | driverSettings().setUuidRepresentation(...) has no effect | S | GitHub #582 |  |
+| MOR-180 | done | 3 | defect | JavaSerialization.read sets no array or size limits: a blob can declare a huge primitive array | S |  |  |
 | MOR-189 | done | 3 | defect | Buffered writer: set and updateUsingFields do not set @LastChange, the direct writer does | S | GitHub #583 |  |
 | MOR-204 | done | 3 | defect | Read cache: the cache key loses value types, eq("1") and eq(1) share an entry | S | GitHub #579 |  |
 | MOR-205 | done | 3 | defect | Read cache: overrideDB is not part of the cache key, and Query.getFindCmd() ignores it | S | GitHub #580 |  |
@@ -3183,9 +3183,11 @@ Commits: db512629c
 
 ### MOR-180 JavaSerialization.read sets no array or size limits: a blob can declare a huge primitive array
 
-Status **open**, priority 3, type defect, effort S
+Status **done**, priority 3, type defect, effort S
 
 Found by the review of MOR-173. With objectSerializationEnabled switched on, a _b64data blob is read by JavaSerialization.read, whose filter strips the array dimensions and lets every primitive array through, without maxarray, maxdepth or maxbytes. A small blob that declares int[Integer.MAX_VALUE - 8] is allocated before anything refuses it. MOR-173 closed the same hole for the path that is open while serialization is off (ShortMapper filter with limits; UntrustedDocumentTest.aBlobThatDeclaresAHugeArrayIsRefusedWithoutAllocatingIt). Whoever switches Java serialization on trusts the documents more, but an allocation of 8 GB from a 60 byte blob is still not what the allow list promises.
+
+Evidence: UntrustedDocumentTest (13 runs, 3 new: aBlobThatDeclaresAHugeArrayIsRefusedWithSerializationSwitchedOn, theLongestArrayIsConfigurable, objectsNestedTooDeepAndTooLongAStreamAreRefused). With the array check switched off the huge-array test dies with java.lang.OutOfMemoryError: Java heap space; with it, int[], long[], byte[], Short[] and Object[] of Integer.MAX_VALUE - 8 elements are refused before the allocation with an IllegalArgumentException that names setJavaSerializationMaxArrayLength. Defaults: array 10 000 000 (setting objectMappingSettings().setJavaSerializationMaxArrayLength), depth 200 and stream 16 MiB (fixed); documented in docs/configuration-reference.md, item 10 of the migration page and the CHANGELOG. MorphiumConfigPropertyKeysTest takes the new key (98). 205 tests of the mapper, config, SerializedBlobs and short/blob classes are green on the InMemoryDriver. Not covered: a blob of the SerializedBlobs migration that is run against a real MongoDB.
 
 Acceptance:
 
@@ -3193,6 +3195,8 @@ Acceptance:
 - UntrustedDocumentTest has the huge-array case with serialization switched on
 
 Source: morphium-core/src/main/java/de/caluga/morphium/objectmapping/JavaSerialization.java, morphium-core/src/test/java/de/caluga/test/mongo/suite/inmem/UntrustedDocumentTest.java
+
+Commits: b19448e26
 
 ### MOR-181 PoppyDB RS: a secondary that loses the resume window replays the bulk load so slowly that writes with w:all time out
 
