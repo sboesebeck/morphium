@@ -49,7 +49,7 @@ Marks: **[X]** executed against `mongo:8` (server 8.3.13, PooledDriver, standalo
 | G6, G7 values in a list and in a `Map<String, Object>` | MOR-125 | open |
 | list element without `class_name` reads back as a `Map` (section 4.5 of the note) | **MOR-134** | open |
 | `@Embedded` equality, `BigInteger`, `Calendar` | MOR-126 | open |
-| `Optional` | **MOR-147** | open |
+| `Optional` | **MOR-147** | done |
 | G8 fail-open: `countAll()` | **MOR-139**, decision **MOR-138** | open |
 | G8 fail-open: `findOneAndDelete()`, and new: the one-argument `findOneAndUpdate(Map)` | **MOR-129** | open |
 | G9 InMemoryDriver comparison: `byte[]` | **MOR-137** | open |

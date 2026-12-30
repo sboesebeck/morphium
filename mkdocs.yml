@@ -119,6 +119,7 @@ nav:
   - Extensions:
     - Jakarta Data: jakarta-data.md
     - Quarkus Extension: quarkus-extension.md
+    - Native Image: howtos/native-image.md
     - Spring Boot: spring-boot.md
   - Reference:
     - API Reference: api-reference.md

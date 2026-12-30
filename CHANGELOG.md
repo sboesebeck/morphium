@@ -294,6 +294,9 @@ Only the configured compressor is offered and used if the server accepts it; Pop
 
 ### Added
 
+#### A build checks that a Quarkus application with morphium still builds as a native image (MOR-225)
+`scripts/native/check-native-image.sh` builds the native image of a small application (`quarkus-morphium/native-smoke`), starts it twice and fails if it does not start or if two processes create ids that differ in the time only (#612). The workflow `native-image.yml` runs it weekly, for a release tag and for a change of the extension. What works in a native image and what does not is in `docs/howtos/native-image.md`: zstd-jni and GraalJS do not.
+
 #### `Query.modify()`: a mapper-aware builder for one atomic update (MOR-006, MOR-007, MOR-012, incubating)
 `query.modify().set(...).inc(...).setOnInsert(...).upsert().findOneAndUpdate(ReturnDocument.AFTER)`, plus `updateOne()`, `updateMany()`, `tryFindOneAndUpdate()` (returns `UpdateOutcome`). Operators include `min`, `max`, `mul`, `rename`, `currentDate`, `push`/`addToSet` with `$each` and `PushOptions`; enum and metamodel field names work. Nothing is written before the terminal call; field names and values are mapped, `@Version`, `@LastChange`, `@CreationTime` follow. `FindAndModifyOptions` also works with raw maps; `isDuplicateKey()` tells a lost conditional upsert.
 
@@ -367,6 +370,18 @@ An aggregation with `$out` or `$merge` goes to the primary, whatever read prefer
 
 #### Java serialization blobs are read and written within limits (MOR-180)
 With `objectSerializationEnabled` on, a blob of a few bytes could make Morphium allocate gigabytes. A blob is refused with an `IllegalArgumentException` if all its arrays together have more than `objectMappingSettings().setJavaSerializationMaxArrayLength(...)` elements (default 16 777 216), if its objects are nested deeper than `setJavaSerializationMaxDepth(...)` (default 200) or if it is larger than 16 MiB. Writing applies the same limits, so nothing is stored that could not be read again.
+
+#### A `java.sql.Timestamp` written as a BSON date is read back (MOR-124)
+The mapper stores a `java.sql.Timestamp` as a long, a raw map (`BsonEncoder`) writes it as a BSON date, and reading the raw-written document failed with "Deserialization failed for field". `TimestampMapper` reads both forms now (a BSON date, and every number type as before); the form the mapper writes does not change. A typed filter still does not find a raw-written date and a raw filter not a mapper-written long; which form to write is the open decision MOR-235, the gap stays in `known-gaps.tsv` for exactly those cells.
+
+#### An `Optional` field is refused by the mapper with the class and the field (MOR-147)
+`store()` of an entity whose field held an `Optional` failed in the driver with "Error sending Request: Unhandled Data type: java.util.Optional" and named neither class nor field. The mapper refuses `Optional`, `OptionalInt`, `OptionalLong` and `OptionalDouble` values now with an `IllegalArgumentException` that names both. An `Optional` field that is `null` is stored as before (not at all). `Optional` is listed as not supported in the developer guide; supporting it as a stored form is not part of this change.
+
+#### The cache housekeeper no longer stops its expiry pass at an entry it cannot process (MOR-208, MOR-206)
+The pass removes the objects of an expired cached result from the id cache one by one; an element without a readable id threw, the exception left the whole pass, and that entry and all entries after it stayed in the cache until the next pass, which failed at the same entry again. A failing element is logged now and the entry is removed anyway. `asMapList()` of a cached entity (MOR-206) was already served from the database and not from the cache since #579; a test pins that a write is seen.
+
+#### `insert(List)` reports every entity as new, once per call, and the buffered writer splits a list by class (MOR-193)
+The direct writer took `isNew` of the storage listeners from the id: an entity with a preset id was reported as not new in `preStore` and `postStore`, although an insert always creates. It is `true` for every entity now. `onOperationSucceeded` was called once per class of the list; it is called once per `insert(List)` call with the whole list. The buffered writer routed `insert(List, callback)` through `store` (so the same preset-id entity was reported as changed) and wrote a list of several classes into the collection of the first one; it inserts each class into its own collection now. **Breaking:** with an entity whose id is already stored, a buffered `insert(List)` is a duplicate key error like every other insert; it overwrote the stored document before. Use `store` for that.
 
 #### InMemoryDriver and PoppyDB: a range with a sort and a limit reads only the entries it needs (MOR-161)
 A find whose filter is a lookup or a range on the index that serves the sort first collected the whole range into a list and then read it again lazily: `counter > x`, sorted by `counter`, limit 10 read the tail of the index to its end (575 us at 40000 documents, growing with the collection). The range is read lazily now (107 us). A find or store by `_id` does not grow with the collection since MOR-181 (measured again: 11 us at 40000 documents).

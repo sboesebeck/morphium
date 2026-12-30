@@ -51,7 +51,8 @@ reflection, no dynamic proxies.
   container ID) at `/q/dev-ui/`.
 - **GraalVM native-image support** — every `@Entity`/`@Embedded` class (and Morphium's
   own reflection-dependent internals) is registered for reflection at build time; no
-  manual `reflect-config.json`.
+  manual `reflect-config.json`. What works and what does not (zstd-jni, GraalJS) is in
+  [Morphium in a native image](howtos/native-image.md).
 - **`MorphiumId` JSON serialization** — entities with `@Id MorphiumId id` serialize to
   a plain 24-character hex string over REST (both Jackson and JSON-B), and parse back
   from one — no serializer to write by hand. The Jackson side is a `JsonMapperBuilderCustomizer`, so it applies to the Jackson 3 `JsonMapper` of Quarkus 4 only: a

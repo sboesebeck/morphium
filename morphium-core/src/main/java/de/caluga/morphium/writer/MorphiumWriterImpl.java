@@ -298,7 +298,7 @@ public class MorphiumWriterImpl implements MorphiumWriter, ShutdownListener {
                             String collectionName = cn != null ? cn : morphium.getMapper().getCollectionName(entry.getKey());
 
                             if (entry.getValue() == null || entry.getValue().isEmpty()) {
-                                return;
+                                continue;
                             }
 
                             if (collectionName == null) {
@@ -319,17 +319,17 @@ public class MorphiumWriterImpl implements MorphiumWriter, ShutdownListener {
                             }
 
                             for (Object o : entry.getValue()) {
-                                boolean isn = true;
-
+                                // MOR-193: an insert always creates, also when the caller preset the id;
+                                // setAutoValues only runs for its side effects, its "new" answer is about the id
                                 if (morphium.isAutoValuesEnabledForThread()) {
                                     try {
-                                        isn = morphium.setAutoValues(o);
+                                        morphium.setAutoValues(o);
                                     } catch (IllegalAccessException e) {
                                         throw new RuntimeException("could not set auto variable!", e);
                                     }
                                 }
 
-                                isNew.put(o, isn);
+                                isNew.put(o, true);
 
                                 // INSERT: initialise @Version field to 1L before serialisation
                                 initVersionFieldForInsert(o);
@@ -405,9 +405,11 @@ public class MorphiumWriterImpl implements MorphiumWriter, ShutdownListener {
                                 morphium.firePostStore(isNew);
                             }
 
-                            if (callback != null) {
-                                callback.onOperationSucceeded(AsyncOperationType.WRITE, null, System.currentTimeMillis() - allStart, null, null, entry.getValue());
-                            }
+                        }
+
+                        // MOR-193: once per call, with the whole list, not once per entity class
+                        if (callback != null) {
+                            callback.onOperationSucceeded(AsyncOperationType.WRITE, null, System.currentTimeMillis() - allStart, null, null, lst);
                         }
                     } catch (Exception e) {
                         if (e instanceof RuntimeException) {

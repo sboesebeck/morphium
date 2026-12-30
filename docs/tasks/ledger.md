@@ -4,14 +4,13 @@ As of 2026-10-15. Generated from `docs/tasks/ledger.yaml` with `python3 scripts/
 
 Sources: [reproduction](../research/reproduction-results.md), [jakarta-data](../research/jakarta-data-1.1.md), [other-clients](../research/other-clients.md)
 
-Status: open 59, blocked 2, done 169
+Status: open 55, blocked 2, done 175
 
 ## Overview
 
 | ID | Status | Prio | Type | Title | Effort | Ticket | Depends on |
 |---|---|---|---|---|---|---|---|
 | MOR-219 | open | 2 | implementation | Server-side JavaScript: run scripts on worker threads with a large stack and give up on a wedged evaluation | L | GitHub #550 |  |
-| MOR-225 | open | 2 | infrastructure | No build checks that a Quarkus application with morphium still builds as a native image | M |  |  |
 | MOR-232 | open | 2 | infrastructure | Tests: invariant harness for change streams and replication under load instead of counting assertions | L |  |  |
 | MOR-015 | blocked | 3 | implementation | Option D: opt-in INHERIT mode for @Embedded translateCamelCase | L |  | MOR-001, MOR-014 |
 | MOR-020 | blocked | 3 | implementation | Jakarta Data 1.1: @Is, constraints, @First and attribute-only Restriction | L |  | MOR-019, MOR-023 |
@@ -25,13 +24,11 @@ Status: open 59, blocked 2, done 169
 | MOR-112 | open | 3 | implementation | hasJournal() reads the journal capability from the handshake instead of the PoppyDB brand | S |  | MOR-111 |
 | MOR-114 | open | 3 | implementation | Showcase module: CI, the docs hub from docs/, the old repository | M |  |  |
 | MOR-123 | open | 3 | defect | Enum: @Enumerated(ORDINAL) and an overridden toString() differ between the mapper and a raw map | M |  |  |
-| MOR-124 | open | 3 | defect | java.sql.Timestamp: the mapper stores a long, a raw map a date | S |  |  |
 | MOR-125 | open | 3 | defect | Custom-mapped values in a list and in a Map<String, Object> cannot be found by their value | M |  |  |
 | MOR-126 | open | 3 | defect | Values that cannot be found by value or read back: @Embedded equality, BigInteger, Calendar | M |  |  |
 | MOR-143 | open | 3 | defect | InMemoryDriver: a Decimal128 and a double are not compared by value | S | GitHub #584 |  |
 | MOR-145 | open | 3 | verification | RawJavaTimeFollowsMapperTest: a Set and an array in a raw map are not tested | S |  |  |
 | MOR-146 | open | 3 | verification | Value parity matrix: the buffered writer, the bulk context, the element operators and the Single driver | M |  |  |
-| MOR-147 | open | 3 | defect | An Optional field is refused by the driver with Error sending Request instead of by the mapper with the field | S |  |  |
 | MOR-149 | open | 3 | analysis | Plan: one place that computes the stored form of a value for every way | L |  |  |
 | MOR-153 | open | 3 | defect | PoppyDB: malformed wire messages get no answer, and the InvalidBSON answer may never reach the client | M |  |  |
 | MOR-154 | open | 3 | defect | PoppyDB and the InMemoryDriver accept an unknown collation locale | S | GitHub #584 |  |
@@ -50,14 +47,11 @@ Status: open 59, blocked 2, done 169
 | MOR-183 | open | 3 | defect | InMemoryDriver: $pull with a top-level $elemMatch removes document elements, mongod does not | S | GitHub #584 |  |
 | MOR-186 | open | 3 | implementation | Reading a document with a wrong stored form fails without naming the field | M |  |  |
 | MOR-191 | open | 3 | defect | AutoSequenceAnnotationTest.storeList_fasterThanNIndividualStores compares two single wall clock measurements and is flaky under load | S |  |  |
-| MOR-193 | open | 3 | defect | Direct insert(List) reports isNew false for a preset id and calls onOperationSucceeded once per class | S |  |  |
 | MOR-194 | open | 3 | defect | PoppyDB: a replay batch with duplicate ids replays all 100 events per document instead of only the duplicates | M |  | MOR-181 |
 | MOR-195 | open | 3 | defect | PoppyDB flow control measures bytes only: small events reach the event cap of a replication cursor before the writers are braked | M |  | MOR-181 |
 | MOR-198 | open | 3 | implementation | InMemoryDriver: indexes know no collation - a unique index with a collation is binary, and every query with a collation scans | L | GitHub #584 |  |
 | MOR-199 | open | 3 | implementation | InMemoryDriver collation: $expr beyond comparisons, collator options that are not applied, locales mongod knows and Java does not | L | GitHub #584 |  |
 | MOR-201 | open | 3 | defect | InMemoryDriver: distinct merges sub-documents with another key order and keeps 1, 1L and 1.0 apart; the mapReduce command ignores its limit | S | GitHub #584 |  |
-| MOR-206 | open | 3 | defect | Read cache: asMapList() entries live under Map.class and are never cleared by clearCachefor(entity) | S |  |  |
-| MOR-208 | open | 3 | defect | CacheHousekeeper: one cached asMapList() result aborts the whole expiry pass | S |  | MOR-206 |
 | MOR-209 | open | 3 | defect | ObjectMapperImpl: getElementClass/getKeyClass return the reflection class for a wildcard type | M |  |  |
 | MOR-211 | open | 3 | clarification | Write concern gaps left open by MOR-202: transactions, WAIT_FOR_SLAVE, an arbiter in the seed list, mongod on the in-memory storage engine | M |  |  |
 | MOR-214 | open | 3 | defect | Dump files of databases whose names differ only by case or Unicode normalization overwrite each other | M |  |  |
@@ -68,9 +62,11 @@ Status: open 59, blocked 2, done 169
 | MOR-223 | open | 3 | cleanup | Wire protocol: small leftovers of the nesting limit | S | GitHub #585 |  |
 | MOR-228 | open | 3 | defect | InMemoryDriver expressions: $add with a null operand and $arrayElemAt with a negative index | S |  | MOR-155 |
 | MOR-229 | open | 3 | implementation | InMemoryDriver: _id with an operator map ($in, $eq, a range) is a collection scan when only the _id index exists | S |  | MOR-161 |
+| MOR-230 | open | 3 | defect | Native image: zstd-jni builds but cannot be used (UnsatisfiedLinkError at the first call) | M |  | MOR-225 |
 | MOR-231 | open | 3 | cleanup | Tests: replace the remaining sleep and assert pairs with condition waits | M |  |  |
 | MOR-233 | open | 3 | cleanup | One place that formats and parses the change stream resume token | S |  |  |
 | MOR-234 | open | 3 | defect | InMemoryDriver: the insert and the replace path store the same document with another field order | S |  |  |
+| MOR-235 | open | 3 | clarification | Decide the stored form of java.sql.Timestamp: a long (mapper) or a BSON date (raw map) | S |  | MOR-124 |
 | MOR-001 | done | 1 | analysis | Decide the serialisation approach for update operator maps (options A to E) | S |  |  |
 | MOR-002 | done | 1 | defect | Option B: marshal every operator map in Query.findOneAndUpdate | M |  | MOR-001 |
 | MOR-003 | done | 1 | defect | findOneAndUpdate with a compound filter and upsert collides on _id (code 66) | S |  |  |
@@ -187,6 +183,7 @@ Status: open 59, blocked 2, done 169
 | MOR-212 | done | 2 | defect | PoppyDB election: after a priority takeover the lower-priority node wins the next term 235 ms later | M | GitHub #575 |  |
 | MOR-213 | done | 2 | defect | PoppyDB tests pick a free port by closing a ServerSocket and binding later: "Address already in use" under load | M |  |  |
 | MOR-217 | done | 2 | defect | PoppyDB does not exit on SIGTERM: shutdown() waits forever for the worker event loop group | M | GitHub #574 |  |
+| MOR-225 | done | 2 | infrastructure | No build checks that a Quarkus application with morphium still builds as a native image | M |  |  |
 | MOR-227 | done | 2 | defect | JDQL: >, >=, < and <= with the literal true compare with null | S |  | MOR-174 |
 | MOR-011 | done | 3 | implementation | Typed lease / try-acquire primitive | M |  | MOR-010 |
 | MOR-012 | done | 3 | implementation | Builder accepts type-safe field references | M |  | MOR-006 |
@@ -227,16 +224,21 @@ Status: open 59, blocked 2, done 169
 | MOR-113 | done | 3 | implementation | The showcase application becomes an optional module of the repository | M |  |  |
 | MOR-115 | done | 3 | documentation | Showcase: the pages say what holds for 7.0, a page for atomic updates, a migration page 6 to 7 | M |  |  |
 | MOR-122 | done | 3 | defect | BigDecimal: the mapper stores a double, a raw map a Decimal128 | M |  | MOR-140 |
+| MOR-124 | done | 3 | defect | java.sql.Timestamp: the mapper stores a long, a raw map a date | S |  |  |
 | MOR-127 | done | 3 | defect | InMemoryDriver stores and compares live Java objects where the wire driver stores the encoded form (#336) | L |  | MOR-137, MOR-141 |
 | MOR-142 | done | 3 | defect | InMemoryDriver: a sub-document is equal whatever its key order, and ranges on sub-documents differ from mongod | M | GitHub #584 |  |
 | MOR-144 | done | 3 | defect | InMemoryDriver: a String filter matches a stored ObjectId, and a range on an ObjectId finds nothing | S | GitHub #584 |  |
+| MOR-147 | done | 3 | defect | An Optional field is refused by the driver with Error sending Request instead of by the mapper with the field | S |  |  |
 | MOR-148 | done | 3 | defect | driverSettings().setUuidRepresentation(...) has no effect | S | GitHub #582 |  |
 | MOR-174 | done | 3 | defect | JDQL: the boolean literal true is refused in IN, BETWEEN and LIKE | S |  |  |
 | MOR-178 | done | 3 | defect | @Encrypted: a Short field cannot be read back, a List<Short> comes back as raw JSON values | S |  |  |
 | MOR-180 | done | 3 | defect | JavaSerialization.read sets no array or size limits: a blob can declare a huge primitive array | S |  |  |
 | MOR-189 | done | 3 | defect | Buffered writer: set and updateUsingFields do not set @LastChange, the direct writer does | S | GitHub #583 |  |
+| MOR-193 | done | 3 | defect | Direct insert(List) reports isNew false for a preset id and calls onOperationSucceeded once per class | S |  |  |
 | MOR-204 | done | 3 | defect | Read cache: the cache key loses value types, eq("1") and eq(1) share an entry | S | GitHub #579 |  |
 | MOR-205 | done | 3 | defect | Read cache: overrideDB is not part of the cache key, and Query.getFindCmd() ignores it | S | GitHub #580 |  |
+| MOR-206 | done | 3 | defect | Read cache: asMapList() entries live under Map.class and are never cleared by clearCachefor(entity) | S |  |  |
+| MOR-208 | done | 3 | defect | CacheHousekeeper: one cached asMapList() result aborts the whole expiry pass | S |  | MOR-206 |
 | MOR-210 | done | 3 | defect | An entity field of the type org.bson.types.ObjectId cannot be stored or read | M | GitHub #581 |  |
 | MOR-215 | done | 3 | defect | Wire compression: hello advertises snappy and zlib whatever is configured, and the driver compresses without looking at what the server accepted | M |  |  |
 | MOR-218 | done | 3 | defect | JMS adapter: sends with a Map, byte[] or Serializable body send nothing, most setProperty overloads drop the value, setJMSExpiration looks reversed | M | GitHub #573 |  |
@@ -2301,9 +2303,11 @@ Source: docs/research/value-parity-handover.md (the tasks that already existed),
 
 ### MOR-124 java.sql.Timestamp: the mapper stores a long, a raw map a date
 
-Status **open**, priority 3, type defect, effort S
+Status **done**, priority 3, type defect, effort S
 
 TimestampMapper stores a java.sql.Timestamp as a long, BsonEncoder writes it as a date (it is a java.util.Date). Not found across the ways, and a raw-written document cannot be read back (Deserialization failed for field).
+
+Evidence: TimestampReadsBothFormsTest red before (Deserialization failed for field ts, a BSON date), green after on pooled and inmem; the raw-written cells of the value parity matrix read back (back=same, 4 cells per driver). The difference that remains (the mapper writes a long, a raw map a date, so the ways do not find each other) is documented on the migration page and kept as a narrowed gap line in known-gaps.tsv; which form to write is MOR-235.
 
 Acceptance:
 
@@ -2311,6 +2315,8 @@ Acceptance:
 - The cells of known-gaps.tsv for MOR-124 are removed
 
 Source: docs/research/value-parity-handover.md (the tasks that already existed), morphium-core/src/test/java/de/caluga/test/mongo/suite/base/ValueParityMatrixTest.java, docs/research/value-parity-and-tightening-options.md G5
+
+Commits: 694457821
 
 ### MOR-125 Custom-mapped values in a list and in a Map<String, Object> cannot be found by their value
 
@@ -2701,9 +2707,11 @@ Source: docs/research/value-parity-handover.md (MOR-146), morphium-core/src/test
 
 ### MOR-147 An Optional field is refused by the driver with Error sending Request instead of by the mapper with the field
 
-Status **open**, priority 3, type defect, effort S
+Status **done**, priority 3, type defect, effort S
 
 Executed on mongo:8 and on the InMemoryDriver: store() of an entity with Optional<String> opt = Optional.of("x") throws MorphiumDriverException: Error sending Request: caused by RuntimeException: Unhandled Data type: java.util.Optional, and nothing is stored. The message names neither the entity nor the field, and the value passed the mapper untouched. The same value as a query argument is MOR-139.
+
+Evidence: OptionalFieldIsRefusedTest (pooled and inmem): red before (Error sending Request / Unhandled Data type: java.util.Optional, no class or field named), green after; the mapper refuses Optional, OptionalInt, OptionalLong, OptionalDouble with class and field; a null Optional field still stores. Listed as not supported in docs/developer-guide.md.
 
 Acceptance:
 
@@ -2712,6 +2720,8 @@ Acceptance:
 - Supporting Optional as a stored form is not part of this task
 
 Source: docs/research/value-parity-handover.md (MOR-147), morphium-core/src/main/java/de/caluga/morphium/ObjectMapperImpl.java
+
+Commits: e8ad33279
 
 ### MOR-148 driverSettings().setUuidRepresentation(...) has no effect
 
@@ -3433,9 +3443,11 @@ Commits: e2041811f
 
 ### MOR-193 Direct insert(List) reports isNew false for a preset id and calls onOperationSucceeded once per class
 
-Status **open**, priority 3, type defect, effort S
+Status **done**, priority 3, type defect, effort S
 
 Read from the code during MOR-188, not yet shown by a test of its own. MorphiumWriterImpl.insert(List) takes the isNew of the listener calls from setAutoValues, which is false for an entity with a preset id, although an insert always creates the document; the buffered insert(List) always reports true. The same method calls callback.onOperationSucceeded once per class of the list instead of once per call. It also has a return inside the class loop for an empty group, which cannot be reached.
+
+Evidence: InsertListIsNewTest (direct and buffered writer, pooled and inmem) red before: preset-id entity reported isNew false on both writers; green after; 170 related writer tests green. Found on the way: the buffered insert(List) wrote a list of several classes into the first class collection.
 
 Acceptance:
 
@@ -3443,6 +3455,8 @@ Acceptance:
 - Both writers report the same isNew, and the callback is called once per insert(List) call
 
 Source: morphium-core/src/main/java/de/caluga/morphium/writer/MorphiumWriterImpl.java
+
+Commits: f3500e948
 
 ### MOR-194 PoppyDB: a replay batch with duplicate ids replays all 100 events per document instead of only the duplicates
 
@@ -3647,15 +3661,19 @@ Commits: 53a73b0d4
 
 ### MOR-206 Read cache: asMapList() entries live under Map.class and are never cleared by clearCachefor(entity)
 
-Status **open**, priority 3, type defect, effort S
+Status **done**, priority 3, type defect, effort S
 
 Found during the spec review of MOR-200. Query.asMapList() caches its result under Map.class, not under the entity class, so a write to the entity or clearCachefor(entity) does not remove it and asMapList() keeps returning the old state. Found while implementing MOR-200: a cached asMapList() without a projection does not get that far, MorphiumCacheImpl.addToCache asks every entry for its id and throws IllegalArgumentException (Object has no id defined: Doc).
+
+Evidence: Already fixed by #579 (asMapList no longer uses the read cache: Query.asMapList). AsMapListCacheTest.asMapListSeesAWriteToACachedEntity pins it (green on pooled and inmem); it cannot be red on the current code.
 
 Acceptance:
 
 - A test: asMapList(), then a write to the entity, then asMapList() returns the new state
 
 Source: morphium-core/src/main/java/de/caluga/morphium/query/Query.java
+
+Commits: 8a8fce755
 
 ### MOR-207 Read cache: isCached() followed by getFromCache() returns null when another thread clears the cache in between
 
@@ -3676,9 +3694,11 @@ Commits: 099f8960e, 14af1efd2, 33ea96c0c, 5dab4268e, 043c629a5
 
 ### MOR-208 CacheHousekeeper: one cached asMapList() result aborts the whole expiry pass
 
-Status **open**, priority 3, type defect, effort S
+Status **done**, priority 3, type defect, effort S
 
 Found by the spec review of MOR-207, read from the source, not reproduced with a test yet. CacheHousekeeper.run() removes expired entries in a loop and calls annotationHelper.getId(f) on every element of the cached result to clear the id cache. Query.asMapList() caches a list of Map under the entity type (see MOR-206), and getId on a Map throws an IllegalArgumentException. The exception leaves the loop through the catch-all around the pass, so every entry after the first Map result stays in the cache until the next pass, where the same entry aborts it again. Expired entries of that type and of the types after it are then never removed by time.
+
+Evidence: AsMapListCacheTest.anUnprocessableEntryDoesNotStopTheExpiryPass: red before (pooled: the poisoned entry and the others stayed cached for 10 s), green after on pooled and inmem. CacheHousekeeper logs a failing element and removes the entry anyway.
 
 Acceptance:
 
@@ -3688,6 +3708,8 @@ Acceptance:
 Depends on: MOR-206
 
 Source: morphium-core/src/main/java/de/caluga/morphium/cache/CacheHousekeeper.java, morphium-core/src/main/java/de/caluga/morphium/query/Query.java
+
+Commits: 8a8fce755
 
 ### MOR-209 ObjectMapperImpl: getElementClass/getKeyClass return the reflection class for a wildcard type
 
@@ -3941,9 +3963,11 @@ Commits: ced9ff21b, 024cb7688
 
 ### MOR-225 No build checks that a Quarkus application with morphium still builds as a native image
 
-Status **open**, priority 2, type infrastructure, effort M
+Status **done**, priority 2, type infrastructure, effort M
 
 GitHub #612 and #613 were found by hand on 2026-12-29: every test was green while the native build failed and all processes of one image created the same ids. A native build of a small application (quarkus-morphium, one entity) takes about 2 minutes on gandalf. An application that adds GraalJS or zstd-jni to a native image was never tested.
+
+Evidence: scripts/native/check-native-image.sh builds quarkus-morphium/native-smoke (one entity, InMemoryDriver) as a native image in the Mandrel builder container (jdk-25: Quarkus 4.0.1 asks for Mandrel 25.0.4; jdk-21 is refused), starts it twice and fails if it does not start, does not store and find its entity, or if two processes create ids that differ in the time only. Green on the current code (image build 7 to 9 minutes on an arm64 laptop in Docker). Red on the MorphiumId from before the fix of #612 (4d3e9fdc0^): FAILED, ids 85b4810001daf4a5 to a9 created by both processes. A first version compared whole ids and stayed green on the old code (the time differs between two starts): found by this red run and corrected. Workflow .github/workflows/native-image.yml: weekly, for a tag v*, by hand, and for a pull request that touches the extension, the script, MorphiumId, Compressors, ZstdCodec or JsSandbox; not run on GitHub yet. GraalJS and zstd-jni, tried with --graaljs and --zstd and written down in docs/howtos/native-image.md: zstd-jni builds but fails at first use with UnsatisfiedLinkError (Zstd.compressBound), GraalJS does not build with Mandrel (Unknown name in option specification: macro:truffle-svm); not tried with a GraalVM that has Truffle. zstd-jni is MOR-230.
 
 Acceptance:
 
@@ -3951,6 +3975,8 @@ Acceptance:
 - It is written down whether GraalJS and zstd-jni work in a native image
 
 Source: quarkus-morphium/deployment/src/main/java/de/caluga/morphium/quarkus/deployment/MorphiumProcessor.java, morphium-core/src/main/java/de/caluga/morphium/driver/MorphiumId.java
+
+Commits: dc8bda1a0
 
 ### MOR-226 DumpGuardTest fails under load: it looks for a gap between two dumps that does not exist
 
@@ -4015,6 +4041,21 @@ Depends on: MOR-161
 
 Source: morphium-core/src/main/java/de/caluga/morphium/driver/inmem/InMemoryDriver.java
 
+### MOR-230 Native image: zstd-jni builds but cannot be used (UnsatisfiedLinkError at the first call)
+
+Status **open**, priority 3, type defect, effort M
+
+Found by MOR-225. A Quarkus native image with zstd-jni on the class path builds, and Compressors.requireAvailable(COMPRESSOR_ZSTD) fails at run time with UnsatisfiedLinkError: com.github.luben.zstd.Zstd.compressBound(J)J: the native library of zstd-jni is not in the image and the JNI methods are not registered. Reproduce: scripts/native/check-native-image.sh --zstd. compressionType ZSTD on a wire driver is unusable in a native image until the extension registers the resource of the library and the JNI access of the zstd classes (or the build says so).
+
+Acceptance:
+
+- scripts/native/check-native-image.sh --zstd is green, and the matrix of .github/workflows/native-image.yml has the variant
+- Or the extension fails the build with a message that names zstd-jni when it is on the class path of a native build
+
+Depends on: MOR-225
+
+Source: quarkus-morphium/deployment/src/main/java/de/caluga/morphium/quarkus/deployment/MorphiumProcessor.java, morphium-core/src/main/java/de/caluga/morphium/driver/wireprotocol/Compressors.java
+
 ### MOR-231 Tests: replace the remaining sleep and assert pairs with condition waits
 
 Status **open**, priority 3, type cleanup, effort M
@@ -4054,4 +4095,18 @@ Moved from GitHub #353 (closed). Two members of a PoppyDB replica set can hold t
 Acceptance:
 
 - A replicated document has the field order of the primary, or docs/howtos/inmemory-driver.md says that the order is not kept
+
+### MOR-235 Decide the stored form of java.sql.Timestamp: a long (mapper) or a BSON date (raw map)
+
+Status **open**, priority 3, type clarification, effort S
+
+Left open by MOR-124. TimestampMapper writes a java.sql.Timestamp as a long, BsonEncoder writes it as a BSON date, both are read now, but a typed filter does not find a raw-written date and a raw filter does not find a mapper-written long. Writing a date would make the ways agree (and allow date sorting, TTL and date operators on the field), but it changes the stored form: existing documents hold a long, which a typed filter on a date would no longer find, so it needs a decision and a migration note (rule 4 of docs/research/value-parity-handover.md). Keeping the long needs the raw side documented only.
+
+Acceptance:
+
+- A decision: write a date, or keep the long; for a date the migration for existing documents is described and the narrowed MOR-124 line of known-gaps.tsv is removed, for the long the difference stays documented
+
+Depends on: MOR-124
+
+Source: morphium-core/src/main/java/de/caluga/morphium/objectmapping/TimestampMapper.java, morphium-core/src/test/resources/value-parity/known-gaps.tsv
 

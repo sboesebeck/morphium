@@ -24,7 +24,6 @@ import java.math.BigInteger;
 import java.sql.Timestamp;
 import java.time.LocalDate;
 import java.time.LocalTime;
-import java.util.Date;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.atomic.AtomicInteger;
@@ -161,7 +160,7 @@ public class MapperNumberTypesTest extends MultiDriverTestBase {
         assertAll(
             () -> assertThrows(ClassCastException.class, () -> new LocalDateMapper().unmarshall("1")),
             () -> assertThrows(ClassCastException.class, () -> new LocalTimeMapper().unmarshall("1")),
-            () -> assertThrows(ClassCastException.class, () -> new TimestampMapper().unmarshall(new Date())),
+            () -> assertThrows(ClassCastException.class, () -> new TimestampMapper().unmarshall("1")),
             () -> assertThrows(ClassCastException.class, () -> new AtomicLongMapper().unmarshall("1")),
             () -> assertThrows(ClassCastException.class, () -> new AtomicIntegerMapper().unmarshall("1")));
     }

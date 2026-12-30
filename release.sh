@@ -217,7 +217,7 @@ MODULE_README_FILES=(morphium-jakarta-data/README.md quarkus-morphium/README.md 
 # it is listed here, so any pom missing from this array would silently be
 # version-bumped by Maven but NOT staged by the `git add "${ALL_POM_FILES[@]}"`
 # calls below — leaving it out of sync with the commit.
-ALL_POM_FILES=(pom.xml quarkus-morphium/pom.xml quarkus-morphium/integration-tests/pom.xml spring-boot-morphium/pom.xml)
+ALL_POM_FILES=(pom.xml quarkus-morphium/pom.xml quarkus-morphium/integration-tests/pom.xml quarkus-morphium/native-smoke/pom.xml spring-boot-morphium/pom.xml)
 for _module_dir in "${MODULE_DIRS[@]}"; do
   ALL_POM_FILES+=("${_module_dir}/pom.xml")
 done

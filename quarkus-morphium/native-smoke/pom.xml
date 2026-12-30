@@ -1,0 +1,89 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<project xmlns="http://maven.apache.org/POM/4.0.0" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" xsi:schemaLocation="http://maven.apache.org/POM/4.0.0 http://maven.apache.org/xsd/maven-4.0.0.xsd">
+  <modelVersion>4.0.0</modelVersion>
+
+  <parent>
+    <groupId>de.caluga</groupId>
+    <artifactId>quarkus-morphium-parent</artifactId>
+    <version>7.0.0-SNAPSHOT</version>
+  </parent>
+
+  <artifactId>quarkus-morphium-native-smoke</artifactId>
+  <name>Quarkus Morphium Extension – Native Image Smoke Test</name>
+  <description>A small command line application with one entity. It is built as a native image by scripts/native/check-native-image.sh (MOR-225), and not run in a test.</description>
+
+  <properties>
+    <maven.deploy.skip>true</maven.deploy.skip>
+  </properties>
+
+  <dependencies>
+    <dependency>
+      <groupId>${project.groupId}</groupId>
+      <artifactId>quarkus-morphium</artifactId>
+      <version>${project.version}</version>
+    </dependency>
+  </dependencies>
+
+  <build>
+    <plugins>
+      <plugin>
+        <groupId>io.quarkus</groupId>
+        <artifactId>quarkus-maven-plugin</artifactId>
+        <version>${quarkus.version}</version>
+        <extensions>true</extensions>
+        <executions>
+          <execution>
+            <goals>
+              <goal>build</goal>
+              <goal>generate-code</goal>
+            </goals>
+          </execution>
+        </executions>
+      </plugin>
+    </plugins>
+  </build>
+
+  <profiles>
+    <!-- The native image is built with -Dnative: Quarkus' own switch. -->
+    <profile>
+      <id>native</id>
+      <activation>
+        <property>
+          <name>native</name>
+        </property>
+      </activation>
+      <properties>
+        <quarkus.native.enabled>true</quarkus.native.enabled>
+        <skipITs>false</skipITs>
+      </properties>
+    </profile>
+    <!--
+      Whether GraalJS and zstd-jni work in a native image (MOR-225): the application gets one of them, and the check calls it.
+      mvn -Dnative -Pwith-zstd-jni ...   or   mvn -Dnative -Pwith-graaljs ...
+      The versions and the exclusions come from the dependency management of morphium-parent.
+    -->
+    <profile>
+      <id>with-zstd-jni</id>
+      <dependencies>
+        <dependency>
+          <groupId>com.github.luben</groupId>
+          <artifactId>zstd-jni</artifactId>
+        </dependency>
+      </dependencies>
+    </profile>
+    <profile>
+      <id>with-graaljs</id>
+      <dependencies>
+        <dependency>
+          <groupId>org.graalvm.polyglot</groupId>
+          <artifactId>polyglot</artifactId>
+        </dependency>
+        <dependency>
+          <groupId>org.graalvm.polyglot</groupId>
+          <artifactId>js</artifactId>
+          <type>pom</type>
+        </dependency>
+      </dependencies>
+    </profile>
+  </profiles>
+</project>
