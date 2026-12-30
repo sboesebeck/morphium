@@ -29,7 +29,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 **Breaking:** `objectSerializationEnabled` is `false` by default, also for reading; switched on, only `@JavaSerialized` classes are deserialized (`SerializedBlobs` migrates stored blobs). `class_name` is accepted only for `@Entity`/`@Embedded` classes, enums and classes with a custom mapper. PoppyDB takes `appendEntries`/`requestVote` only from its seed list. See item 10 of the migration guide.
 
 #### Encrypted fields are encrypted on every write path (#593)
-**Breaking:** `updateUsingFields()` encrypts like `store()`. Updates that would write plain text (dotted paths into embedded documents, raw maps, `inc`/`min`/`rename` and more) raise `IllegalArgumentException`. Data written by 6.3 stays readable. See item 28 of the migration guide.
+**Breaking:** `updateUsingFields()` encrypts like `store()`. Updates that would write plain text (dotted paths into embedded documents, raw maps, `inc`/`min`/`rename` and more) raise `IllegalArgumentException`. Data written by 6.3 stays readable. See item 28 of the migration guide. `set()` with an operator map and `currentDate()` are refused for such a field as well (#652).
 
 #### A small message could make the driver allocate gigabytes (GitHub #503)
 Message bodies are allocated as they arrive (refused above 512 MB); a compressed message must unpack to exactly the size it declares, at most 48 MB, on the driver and on PoppyDB.
@@ -125,7 +125,7 @@ It stays in 7.0 (`forRemoval = false`), because it throws for an unknown name.
 **Breaking:** `get`, `asList`, `delete`, `set`, `push` and the others use it; before, many used the configured database. Such queries skip the read cache; bulk contexts and `Aggregator.match` refuse them. Entity-based calls still use the configured database. See item 24 of the migration guide.
 
 #### The limit of a query holds in every update and delete (#595)
-**Breaking:** at most that many documents change, each once (not atomic); a negative limit throws `IllegalArgumentException`. See item 25 of the migration guide.
+**Breaking:** at most that many documents change, each once (not atomic); a negative limit throws `IllegalArgumentException`, with the buffered writer too (#653). See item 25 of the migration guide.
 
 #### Buffered writer: a limit above 1 with `multiple` is refused (#590)
 **Breaking:** the write methods of a `@WriteBuffer` class throw `IllegalArgumentException` (every `remove` without the flag too); before, the limit was ignored. See item 26 of the migration guide.
@@ -304,7 +304,7 @@ Only the configured compressor is offered and used if the server accepts it; Pop
 `FindAndModifyMongoCommand`, both `Query.findOneAndUpdate` overloads and the InMemoryDriver apply them; `$[identifier]` failed before.
 
 #### Enums can be stored by ordinal (MOR-093)
-`@Enumerated(EnumType.ORDINAL)` or `objectMappingSettings().setEnumType(...)` (`morphium.enum-type`, `quarkus.morphium.enum-type`); queries and updates use the stored form, reading accepts both. Existing documents are not rewritten.
+`@Enumerated(EnumType.ORDINAL)` or `objectMappingSettings().setEnumType(...)` (`morphium.enum-type`, `quarkus.morphium.enum-type`); queries and updates use the stored form, also on a path into an embedded object (#654), reading accepts both. Existing documents are not rewritten.
 
 #### `BigDecimal` can be stored exactly with `useBsonDecimal128` (MOR-122)
 By default it is still a `double` and loses precision. `ObjectMappingSettings.useBsonDecimal128(true)` writes decimal128; both forms are read. The default flips in the next major. See item 15 of the [migration guide](https://github.com/sboesebeck/morphium/blob/v7.0.0/docs/howtos/migration-v6-to-v7.md).
@@ -353,8 +353,20 @@ One atomic conditional update or upsert per repository method (`where`, `set`, `
 
 ### Fixed
 
-#### Java serialization blobs are read within limits (MOR-180)
-With `objectSerializationEnabled` on, a blob was read by `JavaSerialization.read`, whose allow list names classes and leaves the length of an array undecided: a blob of a few bytes that declares an `int[Integer.MAX_VALUE - 8]` was allocated (8 GB) before anything refused it. The read now refuses an array longer than `objectMappingSettings().setJavaSerializationMaxArrayLength(...)` (default 10 000 000), objects nested deeper than 200 and a stream of more than 16 MiB, before the allocation, with an `IllegalArgumentException` that names the limit. `SerializedBlobs` uses the same setting. A legitimate blob with a longer array needs the setting raised. Tests: `UntrustedDocumentTest`, `MorphiumConfigPropertyKeysTest`.
+#### `$out` and `$merge` run on the primary only (#655)
+An aggregation with `$out` or `$merge` goes to the primary, whatever read preference is configured. A PoppyDB secondary refuses it and `collMod` with `NotWritablePrimary` (10107); it used to write the result into its own data only.
+
+#### InMemoryDriver / PoppyDB: an ignored index request has no effect (#656)
+`createIndexes` with `expireAfterSeconds` for keys that already have an index created nothing, but documents were deleted all the same. Such a request changes nothing now and logs a WARN; drop the index first to change it.
+
+#### Configuration: `messagingClass`, empty lists and JSON errors (#657)
+`messagingSettings().setMessagingClass(...)` was ignored. A class other than the default is what `createMessaging()` returns now, and it is part of `toJson()` and `asProperties()`. **Check such an entry before you upgrade:** `SingleCollectionMessaging` and `MultiCollectionMessaging` nodes do not reach each other. `[]` or an empty value for a list such as `hostSeed` is an empty list, and `createFromJson()` throws `JsonParseException` for a syntax error.
+
+#### Retries, transactions and `explain` (#658)
+`PooledDriver.isCapped()` no longer multiplies its retries and gives its connection back once, not twice. A transaction statement that PoppyDB held back when the primary stepped down is answered with `TransientTransactionError`. `explain` on the InMemoryDriver and PoppyDB no longer fails while documents are written.
+
+#### Java serialization blobs are read and written within limits (MOR-180)
+With `objectSerializationEnabled` on, a blob of a few bytes could make Morphium allocate gigabytes. A blob is refused with an `IllegalArgumentException` if all its arrays together have more than `objectMappingSettings().setJavaSerializationMaxArrayLength(...)` elements (default 16 777 216), if its objects are nested deeper than `setJavaSerializationMaxDepth(...)` (default 200) or if it is larger than 16 MiB. Writing applies the same limits, so nothing is stored that could not be read again.
 
 #### `CREATE_ON_STARTUP` creates the indexes of collections that do not exist yet (#615)
 Since 6.2.0 an entity whose collection did not exist was skipped, so a new database got no indexes, unique ones included. All entities with `@Index` now have them after the start, and `IndexCheck.CREATE_ON_WRITE_NEW_COL` with `CappedCheck.CREATE_ON_STARTUP` creates the indexes of the capped collections it creates. With `CappedCheck.CREATE_ON_WRITE_NEW_COL` collections with capped, validator, comment or collation settings are created at startup too. One failing index no longer costs the entity its others. See item 53 of the [migration guide](https://github.com/sboesebeck/morphium/blob/v7.0.0/docs/howtos/migration-v6-to-v7.md).

@@ -3187,7 +3187,7 @@ Status **done**, priority 3, type defect, effort S
 
 Found by the review of MOR-173. With objectSerializationEnabled switched on, a _b64data blob is read by JavaSerialization.read, whose filter strips the array dimensions and lets every primitive array through, without maxarray, maxdepth or maxbytes. A small blob that declares int[Integer.MAX_VALUE - 8] is allocated before anything refuses it. MOR-173 closed the same hole for the path that is open while serialization is off (ShortMapper filter with limits; UntrustedDocumentTest.aBlobThatDeclaresAHugeArrayIsRefusedWithoutAllocatingIt). Whoever switches Java serialization on trusts the documents more, but an allocation of 8 GB from a 60 byte blob is still not what the allow list promises.
 
-Evidence: UntrustedDocumentTest (13 runs, 3 new: aBlobThatDeclaresAHugeArrayIsRefusedWithSerializationSwitchedOn, theLongestArrayIsConfigurable, objectsNestedTooDeepAndTooLongAStreamAreRefused). With the array check switched off the huge-array test dies with java.lang.OutOfMemoryError: Java heap space; with it, int[], long[], byte[], Short[] and Object[] of Integer.MAX_VALUE - 8 elements are refused before the allocation with an IllegalArgumentException that names setJavaSerializationMaxArrayLength. Defaults: array 10 000 000 (setting objectMappingSettings().setJavaSerializationMaxArrayLength), depth 200 and stream 16 MiB (fixed); documented in docs/configuration-reference.md, item 10 of the migration page and the CHANGELOG. MorphiumConfigPropertyKeysTest takes the new key (98). 205 tests of the mapper, config, SerializedBlobs and short/blob classes are green on the InMemoryDriver. Not covered: a blob of the SerializedBlobs migration that is run against a real MongoDB.
+Evidence: UntrustedDocumentTest (13 runs, 3 new: aBlobThatDeclaresAHugeArrayIsRefusedWithSerializationSwitchedOn, theLongestArrayIsConfigurable, objectsNestedTooDeepAndTooLongAStreamAreRefused). With the array check switched off the huge-array test dies with java.lang.OutOfMemoryError: Java heap space; with it, int[], long[], byte[], Short[] and Object[] of Integer.MAX_VALUE - 8 elements are refused before the allocation with an IllegalArgumentException that names setJavaSerializationMaxArrayLength. Defaults: array 10 000 000 (setting objectMappingSettings().setJavaSerializationMaxArrayLength), depth 200 and stream 16 MiB (fixed); documented in docs/configuration-reference.md, item 10 of the migration page and the CHANGELOG. MorphiumConfigPropertyKeysTest takes the new key (98). 205 tests of the mapper, config, SerializedBlobs and short/blob classes are green on the InMemoryDriver. Not covered: a blob of the SerializedBlobs migration that is run against a real MongoDB. Follow-up (4dd2ea6d6): the limit counts all arrays of a blob together (190 nested Object[10 000 000] in 2580 characters were an OutOfMemoryError), default 16 777 216; the depth is a setting (setJavaSerializationMaxDepth, default 200); write reads the blob back with the same limits. UntrustedDocumentTest 21 runs, 0 failures.
 
 Acceptance:
 
@@ -3196,7 +3196,7 @@ Acceptance:
 
 Source: morphium-core/src/main/java/de/caluga/morphium/objectmapping/JavaSerialization.java, morphium-core/src/test/java/de/caluga/test/mongo/suite/inmem/UntrustedDocumentTest.java
 
-Commits: b19448e26
+Commits: b19448e26, 4dd2ea6d6
 
 ### MOR-181 PoppyDB RS: a secondary that loses the resume window replays the bulk load so slowly that writes with w:all time out
 
