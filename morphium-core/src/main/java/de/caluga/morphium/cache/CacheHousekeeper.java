@@ -265,11 +265,20 @@ public class CacheHousekeeper extends Thread implements ShutdownListener {
                         if (expired != null && expired.getResult() != null && !MorphiumCacheImpl.isIdList(k) && !k.endsWith(MorphiumCache.NO_ID_CACHE_SUFFIX)) {
                             //remove objects from id cache
                             for (Object f : (List) expired.getResult()) {
-                                morphiumCache.removeEntryFromIdCache(cls, annotationHelper.getId(f));
+                                // MOR-208: an element without a readable id must neither keep its own entry
+                                // nor the other entries of this pass in the cache
+                                try {
+                                    morphiumCache.removeEntryFromIdCache(cls, annotationHelper.getId(f));
+                                } catch (RuntimeException ex) {
+                                    log.warn("Housekeeping: could not remove an element of the cache entry " + k + " of " + cls.getName() + " from the id cache: " + ex.getMessage());
+                                }
                             }
                         }
 
-                        cache.get(cls).remove(k);
+                        Map<String, CacheEntry> typeEntries = cache.get(cls);
+                        if (typeEntries != null) {
+                            typeEntries.remove(k);
+                        }
                     }
                 }
                 //                morphium.getCache().setCache(cache);

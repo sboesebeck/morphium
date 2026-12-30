@@ -356,6 +356,9 @@ One atomic conditional update or upsert per repository method (`where`, `set`, `
 
 ### Fixed
 
+#### The cache housekeeper no longer stops its expiry pass at an entry it cannot process (MOR-208, MOR-206)
+The pass removes the objects of an expired cached result from the id cache one by one; an element without a readable id threw, the exception left the whole pass, and that entry and all entries after it stayed in the cache until the next pass, which failed at the same entry again. A failing element is logged now and the entry is removed anyway. `asMapList()` of a cached entity (MOR-206) was already served from the database and not from the cache since #579; a test pins that a write is seen.
+
 #### `insert(List)` reports every entity as new, once per call, and the buffered writer splits a list by class (MOR-193)
 The direct writer took `isNew` of the storage listeners from the id: an entity with a preset id was reported as not new in `preStore` and `postStore`, although an insert always creates. It is `true` for every entity now. `onOperationSucceeded` was called once per class of the list; it is called once per `insert(List)` call with the whole list. The buffered writer routed `insert(List, callback)` through `store` (so the same preset-id entity was reported as changed) and wrote a list of several classes into the collection of the first one; it inserts each class into its own collection now.
 

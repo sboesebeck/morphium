@@ -3727,7 +3727,7 @@ tasks:
 - id: MOR-206
   title: 'Read cache: asMapList() entries live under Map.class and are never cleared by clearCachefor(entity)'
   type: defect
-  status: open
+  status: done
   priority: 3
   effort: S
   description: 'Found during the spec review of MOR-200. Query.asMapList() caches its result under Map.class, not under the entity class, so a write to the entity or clearCachefor(entity) does not remove it and asMapList() keeps returning the old state. Found while implementing MOR-200: a cached asMapList() without a projection does not get that far, MorphiumCacheImpl.addToCache asks every entry for its id and throws IllegalArgumentException (Object has no id defined: Doc).'
@@ -3735,6 +3735,7 @@ tasks:
   - 'A test: asMapList(), then a write to the entity, then asMapList() returns the new state'
   source:
   - morphium-core/src/main/java/de/caluga/morphium/query/Query.java
+  evidence: 'Already fixed by #579 (asMapList no longer uses the read cache: Query.asMapList). AsMapListCacheTest.asMapListSeesAWriteToACachedEntity pins it (green on pooled and inmem); it cannot be red on the current code.'
 - id: MOR-207
   title: 'Read cache: isCached() followed by getFromCache() returns null when another thread clears the cache in between'
   type: defect
@@ -3759,7 +3760,7 @@ tasks:
 - id: MOR-208
   title: 'CacheHousekeeper: one cached asMapList() result aborts the whole expiry pass'
   type: defect
-  status: open
+  status: done
   priority: 3
   effort: S
   description: 'Found by the spec review of MOR-207, read from the source, not reproduced with a test yet. CacheHousekeeper.run() removes expired entries in a loop and calls annotationHelper.getId(f) on every element of the cached result to clear the id cache. Query.asMapList() caches a list of Map under the entity type (see MOR-206), and getId on a Map throws an IllegalArgumentException. The exception leaves the loop through the catch-all around the pass, so every entry after the first Map result stays in the cache until the next pass, where the same entry aborts it again. Expired entries of that type and of the types after it are then never removed by time.'
@@ -3771,6 +3772,7 @@ tasks:
   source:
   - morphium-core/src/main/java/de/caluga/morphium/cache/CacheHousekeeper.java
   - morphium-core/src/main/java/de/caluga/morphium/query/Query.java
+  evidence: 'AsMapListCacheTest.anUnprocessableEntryDoesNotStopTheExpiryPass: red before (pooled: the poisoned entry and the others stayed cached for 10 s), green after on pooled and inmem. CacheHousekeeper logs a failing element and removes the entry anyway.'
 - id: MOR-209
   title: 'ObjectMapperImpl: getElementClass/getKeyClass return the reflection class for a wildcard type'
   type: defect
