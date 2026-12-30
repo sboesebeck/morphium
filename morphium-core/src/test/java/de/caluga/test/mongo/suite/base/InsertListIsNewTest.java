@@ -99,8 +99,10 @@ public class InsertListIsNewTest extends MultiDriverTestBase {
     }
 
     private static void clear(Morphium m) {
-        m.dropCollection(A.class);
-        m.dropCollection(B.class);
+        // the direct writer drops at once; for a @WriteBuffer class Morphium.dropCollection() only queues the drop, which then runs beside the inserts of the test
+        MorphiumWriter direct = m.getConfig().writerSettings().getWriter();
+        direct.dropCollection(A.class, null, null);
+        direct.dropCollection(B.class, null, null);
     }
 
     @SuppressWarnings({"unchecked", "rawtypes"})
@@ -123,6 +125,9 @@ public class InsertListIsNewTest extends MultiDriverTestBase {
             TestUtils.waitForConditionToBecomeTrue(10000, "buffer not empty", () -> w.writeBufferCount() == 0);
         }
 
+        // an insert with a callback runs in the background: the callback is its last step
+        TestUtils.waitForConditionToBecomeTrue(10000, "no callback", () -> counter.succeeded.get() + counter.failed.get() > 0);
+        // time for a second callback, which must not come
         Thread.sleep(300);
 
         for (Object o : list) {
