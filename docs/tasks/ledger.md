@@ -2865,6 +2865,8 @@ Acceptance:
 
 Source: morphium-core/src/main/java/de/caluga/morphium/aggregation/AggregatorImpl.java, morphium-core/src/main/java/de/caluga/morphium/query/Query.java
 
+Commits: c7fc9ab93
+
 ### MOR-158 Exception model: the remaining bare RuntimeExceptions and IllegalArgumentExceptions
 
 Status **open**, priority 3, type cleanup, effort M
