@@ -1,5 +1,6 @@
 package de.caluga.morphium.config;
 
+import java.util.Properties;
 import java.util.UUID;
 
 import de.caluga.morphium.annotations.Embedded;
@@ -256,5 +257,19 @@ public class MessagingSettings extends Settings {
 
     public void setMessagingRegistryWaitForInitialSync(boolean messagingRegistryWaitForInitialSync) {
         this.messagingRegistryWaitForInitialSync = messagingRegistryWaitForInitialSync;
+    }
+
+    /**
+     * The messaging class is {@code @Transient}, but it decides which nodes reach each other: an export names it if it is not the default.
+     */
+    @Override
+    public Properties asProperties(String prefix) {
+        Properties p = super.asProperties(prefix);
+
+        if (messagingClass != null && messagingClass != SingleCollectionMessaging.class) {
+            p.put((prefix == null || prefix.isEmpty() ? "" : prefix + ".") + "messagingClass", messagingClass.getName());
+        }
+
+        return p;
     }
 }

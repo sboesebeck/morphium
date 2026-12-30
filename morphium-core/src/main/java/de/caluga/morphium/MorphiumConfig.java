@@ -323,7 +323,6 @@ public class MorphiumConfig {
         return ret;
     }
 
-    @SuppressWarnings("CastCanBeRemovedNarrowingVariableType")
     /**
      * Reads a configuration from a JSON object, as {@link #toJson()} writes it.
      *
@@ -526,7 +525,7 @@ public class MorphiumConfig {
      * <p>
      * The keys of {@link EncryptionSettings} ({@code credentialsEncryptionKey}, {@code credentialsDecryptionKey}) are
      * <b>not</b> exported: a configuration with {@code credentialsEncrypted=true} needs them to be set again after it
-     * has been read back. {@code messagingClass} is not exported either.
+     * has been read back.
      *
      * @return json string including secrets
      */
@@ -543,12 +542,13 @@ public class MorphiumConfig {
                 data.putAll(om.serialize(maskSecrets ? Secrets.masked(s) : s));
             }
 
-            // the provider classes are @Transient, the mapper does not see them
-            Properties encryption = encryptionSettings.asProperties();
+            // the provider classes and the messaging class are @Transient, the mapper does not see them
+            Properties classes = encryptionSettings.asProperties();
+            classes.putAll(messagingSettings.asProperties());
 
-            for (String name : List.of("encryptionKeyProviderClass", "valueEncryptionProviderClass")) {
-                if (encryption.containsKey(name)) {
-                    data.put(om.getARHelper().convertCamelCase(name), encryption.get(name));
+            for (String name : List.of("encryptionKeyProviderClass", "valueEncryptionProviderClass", "messagingClass")) {
+                if (classes.containsKey(name)) {
+                    data.put(om.getARHelper().convertCamelCase(name), classes.get(name));
                 }
             }
             return Utils.toJsonString(data);
@@ -563,7 +563,7 @@ public class MorphiumConfig {
      * <p>
      * The keys of {@link EncryptionSettings} ({@code credentialsEncryptionKey}, {@code credentialsDecryptionKey}) are
      * <b>not</b> exported: a configuration with {@code credentialsEncrypted=true} needs them to be set again after it
-     * has been read back. {@code messagingClass} is not exported either. {@link #createCopy()} carries all of them.
+     * has been read back. {@link #createCopy()} carries them.
      *
      * @return properties
      */

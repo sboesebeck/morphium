@@ -239,7 +239,7 @@ cfg.messagingSettings()
 | `setProcessMultiple(boolean)` | true | Process multiple messages if available |
 | `setAutoAnswer(boolean)` | false | Automatically answer messages |
 | `setMessagingImplementation(String)` | "StandardMessaging" | Implementation class alias |
-| `setMessagingClass(Class)` | `SingleCollectionMessaging` | The class `createMessaging()` returns. Any other class than the default wins over `messagingImplementation`; with the default the name decides. Not part of `asProperties()` and `toJson()` |
+| `setMessagingClass(Class)` | `SingleCollectionMessaging` | The class `createMessaging()` returns. Any other class than the default wins over `messagingImplementation`; with the default the name decides |
 | `setThreadPoolMessagingCoreSize(int)` | 0 | Thread pool core size |
 | `setThreadPoolMessagingMaxSize(int)` | 100 | Thread pool max size |
 | `setThreadPoolMessagingKeepAliveTime(long)` | 2000 | Thread keep-alive time (ms) |
