@@ -2390,6 +2390,8 @@ tasks:
   - morphium-core/src/test/java/de/caluga/test/mongo/suite/base/ValueParityMatrixTest.java
   - docs/research/value-parity-and-tightening-options.md G5
   evidence: 'TimestampReadsBothFormsTest red before (Deserialization failed for field ts, a BSON date), green after on pooled and inmem; the raw-written cells of the value parity matrix read back (back=same, 4 cells per driver). The difference that remains (the mapper writes a long, a raw map a date, so the ways do not find each other) is documented on the migration page and kept as a narrowed gap line in known-gaps.tsv; which form to write is MOR-231.'
+  commits:
+  - 694457821
 - id: MOR-125
   title: 'Custom-mapped values in a list and in a Map<String, Object> cannot be found by their value'
   type: defect

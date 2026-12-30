@@ -2312,6 +2312,8 @@ Acceptance:
 
 Source: docs/research/value-parity-handover.md (the tasks that already existed), morphium-core/src/test/java/de/caluga/test/mongo/suite/base/ValueParityMatrixTest.java, docs/research/value-parity-and-tightening-options.md G5
 
+Commits: 694457821
+
 ### MOR-125 Custom-mapped values in a list and in a Map<String, Object> cannot be found by their value
 
 Status **open**, priority 3, type defect, effort M
