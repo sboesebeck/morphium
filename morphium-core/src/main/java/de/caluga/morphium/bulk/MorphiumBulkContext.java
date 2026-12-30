@@ -129,7 +129,7 @@ public class MorphiumBulkContext<T> {
         guardEncrypted(query, command, valuesToSet, upsert);
         @SuppressWarnings("unchecked") Map<String, Object> values = new LinkedHashMap();
         for (Map.Entry<String,Object> e:valuesToSet.entrySet()){
-            values.put(ctx.getMorphium().getARHelper().getMongoFieldName(query.getType(),e.getKey(),true), marshalled(command, e.getValue(), ctx.getMorphium().getARHelper().getFieldOrNull(query.getType(), e.getKey())));
+            values.put(ctx.getMorphium().getARHelper().getMongoFieldName(query.getType(),e.getKey(),true), marshalled(command, e.getValue(), UpdateFieldGuards.enumFieldAt(ctx.getMorphium().getARHelper(), query.getType(), e.getKey())));
         }
         UpdateBulkRequest up = ctx.addUpdateBulkRequest();
         up.setQuery(Doc.of(query.toQueryObject()));

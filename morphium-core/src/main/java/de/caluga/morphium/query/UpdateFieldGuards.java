@@ -2,6 +2,7 @@ package de.caluga.morphium.query;
 
 import de.caluga.morphium.AnnotationAndReflectionHelper;
 import de.caluga.morphium.MorphiumStorageListener.UpdateTypes;
+import de.caluga.morphium.annotations.Enumerated;
 import de.caluga.morphium.annotations.Reference;
 import de.caluga.morphium.annotations.encryption.Encrypted;
 
@@ -17,6 +18,7 @@ import java.util.HashSet;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Set;
 
 import org.bson.types.Binary;
@@ -218,6 +220,66 @@ public final class UpdateFieldGuards {
             }
 
             ret = ret == null ? found : ret;
+        }
+
+        return ret;
+    }
+
+    /**
+     * The entity field that decides how an enum at a path is stored (GH-654): the last declared field on the way, so that indexes, positional segments and map keys give the
+     * container they are in. The path goes through embedded documents, lists, arrays, maps and registered subtypes, with Java names, stored names or aliases. For a name
+     * without a dot this is the field of that name.
+     *
+     * @return the field, or null if the path is not known or subtypes declare it with another type or another {@code @Enumerated}
+     */
+    public static Field enumFieldAt(AnnotationAndReflectionHelper helper, Class<?> type, String path) {
+        if (path == null || path.indexOf('.') < 0) {
+            return helper.getFieldOrNull(type, path);
+        }
+
+        return enumFieldAt(helper, type, null, path.split("\\.", -1), 0);
+    }
+
+    private static Field enumFieldAt(AnnotationAndReflectionHelper helper, Type type, Field last, String[] segments, int i) {
+        if (i == segments.length) {
+            return last;
+        }
+
+        Class<?> raw = type == null ? null : rawClass(type);
+
+        if (raw == null) {
+            return null;
+        }
+
+        if (Collection.class.isAssignableFrom(raw) || raw.isArray()) {
+            return enumFieldAt(helper, elementType(type), last, segments, isPositional(segments[i]) ? i + 1 : i);
+        }
+
+        if (Map.class.isAssignableFrom(raw)) {
+            return enumFieldAt(helper, valueType(type), last, segments, i + 1);
+        }
+
+        Field ret = null;
+
+        for (Class<?> c : withSubtypes(helper, raw)) {
+            Field field = fieldOf(helper, c, segments[i]);
+
+            // what is behind a reference or an encrypted field is not stored as it is declared
+            if (field == null || i + 1 < segments.length && (field.isAnnotationPresent(Reference.class) || field.isAnnotationPresent(Encrypted.class))) {
+                continue;
+            }
+
+            Field found = i + 1 == segments.length ? field : enumFieldAt(helper, field.getGenericType(), field, segments, i + 1);
+
+            if (found == null) {
+                continue;
+            }
+
+            if (ret != null && !(ret.getGenericType().equals(found.getGenericType()) && Objects.equals(ret.getAnnotation(Enumerated.class), found.getAnnotation(Enumerated.class)))) {
+                return null;
+            }
+
+            ret = found;
         }
 
         return ret;
