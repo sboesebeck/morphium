@@ -928,9 +928,11 @@ public class BufferedMorphiumWriterImpl implements MorphiumWriter, ShutdownListe
 
     /**
      * A bulk request cannot limit the number of documents, so {@code multiple} with limit 1 is the single write, and a higher limit is refused before anything is
-     * queued. Without {@code multiple} a limit means nothing.
+     * queued. Without {@code multiple} a limit means nothing. A negative limit is refused in every case, as the direct writer does (GH-653).
      */
     private boolean multipleWithinLimit(Query<?> query, boolean multiple, String method) {
+        MorphiumWriterImpl.checkLimit(query);
+
         if (!multiple || query.getLimit() <= 0) {
             return multiple;
         }

@@ -727,7 +727,8 @@ otherwise. Writes of `@WriteBuffer` classes keep their own rule (item 26).
 
 **A limit is refused.** A bulk request cannot limit the number of documents. For a class with `@WriteBuffer` a query with a limit above 1 and `multiple` (every `remove`
 without the flag) throws an `IllegalArgumentException` in `set`, `inc`, `push`, `pull`, `pushAll`, `addToSet`, `unset` and `remove`; nothing is queued. Up to 6.x the
-limit was ignored and every match was written. A limit of 1 is the single write.
+limit was ignored and every match was written. A limit of 1 is the single write. A negative limit is refused as by the direct writer
+(item 25), with and without `multiple`.
 
 **The query is read at the call.** Up to 6.x the filter was taken at the flush, so a query that was changed after the call wrote with the changed filter. In 7 the filter,
 collation, array filters and sort are those of the call. `preRemove` is fired at the call as well, so a veto is thrown to the caller.
