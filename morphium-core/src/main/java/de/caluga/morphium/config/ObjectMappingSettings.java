@@ -12,6 +12,11 @@ public class ObjectMappingSettings extends Settings {
      * {@link de.caluga.morphium.annotations.JavaSerialized}. Off by default, a mapped class or a type mapper is the better choice.
      */
     private boolean objectSerializationEnabled = false;
+    /**
+     * The longest array that a Java serialization blob may declare (MOR-180). A blob of a few bytes can declare an array of gigabytes, which would be allocated before anything
+     * looks at it. Depth and stream size have fixed limits, see {@link de.caluga.morphium.objectmapping.JavaSerialization}.
+     */
+    private int javaSerializationMaxArrayLength = de.caluga.morphium.objectmapping.JavaSerialization.DEFAULT_MAX_ARRAY_LENGTH;
     private boolean camelCaseConversionEnabled = true;
     private boolean warnOnNoEntitySerialization = false;
     private boolean translateAggregationFieldNames = false;
@@ -65,6 +70,17 @@ public class ObjectMappingSettings extends Settings {
     }
     public ObjectMappingSettings setObjectSerializationEnabled(boolean objectSerializationEnabled) {
         this.objectSerializationEnabled = objectSerializationEnabled;
+        return this;
+    }
+    public int getJavaSerializationMaxArrayLength() {
+        return javaSerializationMaxArrayLength;
+    }
+    public ObjectMappingSettings setJavaSerializationMaxArrayLength(int javaSerializationMaxArrayLength) {
+        if (javaSerializationMaxArrayLength < 0) {
+            throw new IllegalArgumentException("javaSerializationMaxArrayLength must not be negative: " + javaSerializationMaxArrayLength);
+        }
+
+        this.javaSerializationMaxArrayLength = javaSerializationMaxArrayLength;
         return this;
     }
     public ObjectMappingSettings disableCamelCaseConversion() {

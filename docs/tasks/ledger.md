@@ -4,7 +4,7 @@ As of 2026-10-15. Generated from `docs/tasks/ledger.yaml` with `python3 scripts/
 
 Sources: [reproduction](../research/reproduction-results.md), [jakarta-data](../research/jakarta-data-1.1.md), [other-clients](../research/other-clients.md)
 
-Status: open 60, blocked 2, done 161
+Status: open 59, blocked 2, done 163
 
 ## Overview
 
@@ -15,7 +15,7 @@ Status: open 60, blocked 2, done 161
 | MOR-161 | open | 2 | implementation | InMemoryDriver: a find by _id is a collection scan, and a one-sided range with sort and limit collects the whole index tail | M |  |  |
 | MOR-219 | open | 2 | implementation | Server-side JavaScript: run scripts on worker threads with a large stack and give up on a wedged evaluation | L | GitHub #550 |  |
 | MOR-225 | open | 2 | infrastructure | No build checks that a Quarkus application with morphium still builds as a native image | M |  |  |
-| MOR-226 | open | 2 | defect | JDQL: >, >=, < and <= with the literal true compare with null | S |  | MOR-174 |
+| MOR-227 | open | 2 | defect | JDQL: >, >=, < and <= with the literal true compare with null | S |  | MOR-174 |
 | MOR-015 | blocked | 3 | implementation | Option D: opt-in INHERIT mode for @Embedded translateCamelCase | L |  | MOR-001, MOR-014 |
 | MOR-020 | blocked | 3 | implementation | Jakarta Data 1.1: @Is, constraints, @First and attribute-only Restriction | L |  | MOR-019, MOR-023 |
 | MOR-103 | open | 3 | defect | Writer path: guard the numeric operators on an @Encrypted field | S |  |  |
@@ -52,7 +52,6 @@ Status: open 60, blocked 2, done 161
 | MOR-172 | open | 3 | defect | Jakarta Data: a derived method that names a path into an embedded object or a map returns nothing, without an error | M |  |  |
 | MOR-174 | open | 3 | defect | JDQL: the boolean literal true is refused in IN, BETWEEN and LIKE | S |  |  |
 | MOR-178 | open | 3 | defect | @Encrypted: a Short field cannot be read back, a List<Short> comes back as raw JSON values | S |  |  |
-| MOR-180 | open | 3 | defect | JavaSerialization.read sets no array or size limits: a blob can declare a huge primitive array | S |  |  |
 | MOR-183 | open | 3 | defect | InMemoryDriver: $pull with a top-level $elemMatch removes document elements, mongod does not | S | GitHub #584 |  |
 | MOR-186 | open | 3 | implementation | Reading a document with a wrong stored form fails without naming the field | M |  |  |
 | MOR-191 | open | 3 | defect | AutoSequenceAnnotationTest.storeList_fasterThanNIndividualStores compares two single wall clock measurements and is flaky under load | S |  |  |
@@ -89,6 +88,7 @@ Status: open 60, blocked 2, done 161
 | MOR-150 | done | 1 | defect | A primitive short field cannot read a document that 6.x wrote | S |  |  |
 | MOR-187 | done | 1 | defect | CI: StoredFormEntryPointsTest watch test fails on the standalone MongoDB of the value step | S |  |  |
 | MOR-224 | done | 1 | defect | Eight PoppyDB test classes are disabled as flaky and run in no full run; two of them fail when they are run | L |  |  |
+| MOR-226 | done | 1 | defect | DumpGuardTest fails under load: it looks for a gap between two dumps that does not exist | S |  |  |
 | MOR-005 | done | 2 | verification | Audit Query.set/inc/push write paths for swallowed writeErrors and missing name translation | S |  |  |
 | MOR-007 | done | 2 | implementation | Option A extension: min, max, mul, rename, currentDate, addToSet/push with each | M |  | MOR-006 |
 | MOR-008 | done | 2 | implementation | Options object for findAndModify and a defined result for upsert without returnNew | S |  | MOR-006 |
@@ -227,6 +227,7 @@ Status: open 60, blocked 2, done 161
 | MOR-142 | done | 3 | defect | InMemoryDriver: a sub-document is equal whatever its key order, and ranges on sub-documents differ from mongod | M | GitHub #584 |  |
 | MOR-144 | done | 3 | defect | InMemoryDriver: a String filter matches a stored ObjectId, and a range on an ObjectId finds nothing | S | GitHub #584 |  |
 | MOR-148 | done | 3 | defect | driverSettings().setUuidRepresentation(...) has no effect | S | GitHub #582 |  |
+| MOR-180 | done | 3 | defect | JavaSerialization.read sets no array or size limits: a blob can declare a huge primitive array | S |  |  |
 | MOR-189 | done | 3 | defect | Buffered writer: set and updateUsingFields do not set @LastChange, the direct writer does | S | GitHub #583 |  |
 | MOR-204 | done | 3 | defect | Read cache: the cache key loses value types, eq("1") and eq(1) share an entry | S | GitHub #579 |  |
 | MOR-205 | done | 3 | defect | Read cache: overrideDB is not part of the cache key, and Query.getFindCmd() ignores it | S | GitHub #580 |  |
@@ -3109,7 +3110,7 @@ Status **done**, priority 2, type clarification, effort S
 
 Two differences against v6.3.17 in scripts/compat/accepted-differences.tsv have no proven reason. (1) JDQL WHERE created >= 2 (a date field against a number) returned every row on the InMemoryDriver of 6.3.17 and returns none now; this is probably MOR-127 (mongod compares within a type) and then right, but nobody has proven it. (2) findOneAndUpdate with $push of an Instant onto an empty list: 6.3.17 stored the element without class_name, the candidate stores it with class_name, and eq with the Instant finds the element in the old form but not in the form the candidate writes itself. The second one looks like a regression in what a query finds and belongs next to MOR-125.
 
-Evidence: scripts/compat/version-differential.sh v6.3.17 --mongo localhost:27099 on develop: UNREVIEWED rows 16 before and 0 after. (1) WHERE created >= 2: mongod answers nothing for a number against a date field (mongosh on mongo:8: {created: {$gte: 2}} on dates answers [], on mixed types only the number) and the InMemoryDriver of 6.3.17 answered every row: intended (MOR-127). (2) $push of an Instant: executed on mongo:8 (pooled) and the InMemoryDriver, flag off and on: store(), Query.push, findOneAndUpdate(Map) and the update builder write the same element (with class_name, or {value: date} with the flag on) and f(list).eq(instant) finds none of them, so 6.3.17 found only the flat form its own push wrote: the element form is the one of store() (CHANGELOG, reconciles #335), the query side is MOR-125; a sentence on the migration page, item 5. (3) the 12 BETWEEN true and LIKE true rows belong to MOR-174. New: the rerun found three NOT ACCEPTED rows (WHERE name/status/created >= true answer j5 now): the literal true compares with null, MOR-226, executed against the code and mongod.
+Evidence: scripts/compat/version-differential.sh v6.3.17 --mongo localhost:27099 on develop: UNREVIEWED rows 16 before and 0 after. (1) WHERE created >= 2: mongod answers nothing for a number against a date field (mongosh on mongo:8: {created: {$gte: 2}} on dates answers [], on mixed types only the number) and the InMemoryDriver of 6.3.17 answered every row: intended (MOR-127). (2) $push of an Instant: executed on mongo:8 (pooled) and the InMemoryDriver, flag off and on: store(), Query.push, findOneAndUpdate(Map) and the update builder write the same element (with class_name, or {value: date} with the flag on) and f(list).eq(instant) finds none of them, so 6.3.17 found only the flat form its own push wrote: the element form is the one of store() (CHANGELOG, reconciles #335), the query side is MOR-125; a sentence on the migration page, item 5. (3) the 12 BETWEEN true and LIKE true rows belong to MOR-174. New: the rerun found three NOT ACCEPTED rows (WHERE name/status/created >= true answer j5 now): the literal true compares with null, MOR-227, executed against the code and mongod.
 
 Acceptance:
 
@@ -3187,9 +3188,11 @@ Commits: db512629c
 
 ### MOR-180 JavaSerialization.read sets no array or size limits: a blob can declare a huge primitive array
 
-Status **open**, priority 3, type defect, effort S
+Status **done**, priority 3, type defect, effort S
 
 Found by the review of MOR-173. With objectSerializationEnabled switched on, a _b64data blob is read by JavaSerialization.read, whose filter strips the array dimensions and lets every primitive array through, without maxarray, maxdepth or maxbytes. A small blob that declares int[Integer.MAX_VALUE - 8] is allocated before anything refuses it. MOR-173 closed the same hole for the path that is open while serialization is off (ShortMapper filter with limits; UntrustedDocumentTest.aBlobThatDeclaresAHugeArrayIsRefusedWithoutAllocatingIt). Whoever switches Java serialization on trusts the documents more, but an allocation of 8 GB from a 60 byte blob is still not what the allow list promises.
+
+Evidence: UntrustedDocumentTest (13 runs, 3 new: aBlobThatDeclaresAHugeArrayIsRefusedWithSerializationSwitchedOn, theLongestArrayIsConfigurable, objectsNestedTooDeepAndTooLongAStreamAreRefused). With the array check switched off the huge-array test dies with java.lang.OutOfMemoryError: Java heap space; with it, int[], long[], byte[], Short[] and Object[] of Integer.MAX_VALUE - 8 elements are refused before the allocation with an IllegalArgumentException that names setJavaSerializationMaxArrayLength. Defaults: array 10 000 000 (setting objectMappingSettings().setJavaSerializationMaxArrayLength), depth 200 and stream 16 MiB (fixed); documented in docs/configuration-reference.md, item 10 of the migration page and the CHANGELOG. MorphiumConfigPropertyKeysTest takes the new key (98). 205 tests of the mapper, config, SerializedBlobs and short/blob classes are green on the InMemoryDriver. Not covered: a blob of the SerializedBlobs migration that is run against a real MongoDB.
 
 Acceptance:
 
@@ -3197,6 +3200,8 @@ Acceptance:
 - UntrustedDocumentTest has the huge-array case with serialization switched on
 
 Source: morphium-core/src/main/java/de/caluga/morphium/objectmapping/JavaSerialization.java, morphium-core/src/test/java/de/caluga/test/mongo/suite/inmem/UntrustedDocumentTest.java
+
+Commits: b19448e26
 
 ### MOR-181 PoppyDB RS: a secondary that loses the resume window replays the bulk load so slowly that writes with w:all time out
 
@@ -3921,7 +3926,23 @@ Acceptance:
 
 Source: quarkus-morphium/deployment/src/main/java/de/caluga/morphium/quarkus/deployment/MorphiumProcessor.java, morphium-core/src/main/java/de/caluga/morphium/driver/MorphiumId.java
 
-### MOR-226 JDQL: >, >=, < and <= with the literal true compare with null
+### MOR-226 DumpGuardTest fails under load: it looks for a gap between two dumps that does not exist
+
+Status **done**, priority 1, type defect, effort S
+
+Failed once in the full run 2026-12-30-144949 (scheduledDumpIsSkippedWhileAManualDumpRuns: 91 dumps started, 90 finished). The test runs the dump scheduler every 100 ms and then polled every 50 ms for a moment without a running dump. When a dump takes longer than the interval, scheduleAtFixedRate starts the next one at once, so such a moment is practically never seen. No defect of the product: the guard worked, every dump completed.
+
+Evidence: ['With 150 ms added to every dump the old test fails with the message of the full run (52 started, 51 finished, 21.4 s), the new one passes in 2.5 s; without the delay all 6 tests of the class pass in 3.4 s']
+
+Acceptance:
+
+- The test passes when every dump is slowed down to more than the scheduler interval
+
+Source: poppydb/src/test/java/de/caluga/poppydb/DumpGuardTest.java
+
+Commits: 4a193c84b
+
+### MOR-227 JDQL: >, >=, < and <= with the literal true compare with null
 
 Status **open**, priority 2, type defect, effort S
 

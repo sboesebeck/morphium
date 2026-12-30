@@ -1776,7 +1776,7 @@ public class QueryHelper {
                         return false;
                     }
                 } catch (PatternSyntaxException pse) {
-                    log.warn("Invalid regex in $jsonSchema pattern '{}': {}", patternText, pse.getMessage());
+                    log.warn("Invalid regex in a $jsonSchema pattern: {}", pse.getDescription());
                     return false;
                 }
             }
@@ -1938,7 +1938,7 @@ public class QueryHelper {
                             }
                         }
                     } catch (PatternSyntaxException pse) {
-                        log.warn("Invalid regex in patternProperties '{}': {}", patternEntry.getKey(), pse.getMessage());
+                        log.warn("Invalid regex in patternProperties of a $jsonSchema: {}", pse.getDescription());
                         return false;
                     }
                 }

@@ -3589,7 +3589,7 @@ public class ReplicationManager {
                 && description.get("indexes") instanceof List<?> indexes) {
             return (List<Map<String, Object>>) indexes;
         }
-        log.warn("Index DDL event without operationDescription.indexes, ignoring: {}", event);
+        log.warn("Index DDL event without operationDescription.indexes, ignoring: {} on {}", event.get("operationType"), event.get("ns"));
         return List.of();
     }
 

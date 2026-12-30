@@ -62,6 +62,15 @@ public final class JavaSerialization {
         return cls == byte[].class || cls == ObjectId.class || cls.getName().equals(OBJECT_ID_PROXY) ? ObjectInputFilter.Status.ALLOWED : ObjectInputFilter.Status.REJECTED;
     };
 
+    /** The longest array that a blob may declare, unless {@code objectMappingSettings().setJavaSerializationMaxArrayLength(...)} says otherwise (MOR-180). */
+    public static final int DEFAULT_MAX_ARRAY_LENGTH = 10_000_000;
+
+    /** The deepest nesting of objects that a blob may have (MOR-180). */
+    public static final long MAX_DEPTH = 200;
+
+    /** The most bytes that the stream of a blob may have (MOR-180). A document is 16 MiB at most, so a blob of a document is below this. */
+    public static final long MAX_STREAM_BYTES = 16L * 1024 * 1024;
+
     private JavaSerialization() {
     }
 
@@ -125,10 +134,38 @@ public final class JavaSerialization {
      * @throws IllegalArgumentException if the blob contains a class that is not allowed
      */
     public static Object read(String b64, Collection<Class<?>> alsoAllowed) throws IOException, ClassNotFoundException {
+        return read(b64, alsoAllowed, DEFAULT_MAX_ARRAY_LENGTH);
+    }
+
+    /**
+     * Like {@link #read(String, Collection)}, with the longest array that the blob may declare. The limits (the array length, {@link #MAX_DEPTH}, {@link #MAX_STREAM_BYTES}) are
+     * checked before the class and before an array is allocated: a blob of 60 bytes that declares an {@code int[Integer.MAX_VALUE - 8]} is refused, not read.
+     *
+     * @param maxArrayLength the longest array of any type that the stream may contain, 0 or more
+     * @throws IllegalArgumentException if the blob contains a class that is not allowed, or exceeds a limit
+     */
+    public static Object read(String b64, Collection<Class<?>> alsoAllowed, int maxArrayLength) throws IOException, ClassNotFoundException {
         String[] refused = new String[1];
+        String[] exceeded = new String[1];
 
         try (ObjectInputStream in = new ObjectInputStream(new ByteArrayInputStream(Base64.getMimeDecoder().decode(b64)))) {
             ObjectInputFilter filter = info -> {
+                // the limits come first: nothing that exceeds them is created
+                if (info.arrayLength() > maxArrayLength) {
+                    exceeded[0] = "an array of " + info.arrayLength() + " elements (the limit is " + maxArrayLength + ")";
+                    return ObjectInputFilter.Status.REJECTED;
+                }
+
+                if (info.depth() > MAX_DEPTH) {
+                    exceeded[0] = "objects nested deeper than " + MAX_DEPTH;
+                    return ObjectInputFilter.Status.REJECTED;
+                }
+
+                if (info.streamBytes() > MAX_STREAM_BYTES) {
+                    exceeded[0] = "more than " + MAX_STREAM_BYTES + " bytes";
+                    return ObjectInputFilter.Status.REJECTED;
+                }
+
                 Class<?> cls = info.serialClass();
 
                 if (cls == null) {
@@ -146,6 +183,11 @@ public final class JavaSerialization {
             in.setObjectInputFilter(ObjectInputFilter.merge(filter, in.getObjectInputFilter()));
             return in.readObject();
         } catch (InvalidClassException e) {
+            if (exceeded[0] != null) {
+                throw new IllegalArgumentException("The Java serialization blob contains " + exceeded[0] + ", which is more than Morphium reads. The limit of the array length is "
+                    + "objectMappingSettings().setJavaSerializationMaxArrayLength(...).", e);
+            }
+
             if (refused[0] != null) {
                 throw notAllowed(refused[0]);
             }

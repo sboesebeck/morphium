@@ -310,7 +310,7 @@ public class ObjectMapperImpl implements MorphiumObjectMapper {
                 + "documents with SerializedBlobs, or mark the class with @JavaSerialized and switch on objectMappingSettings().setObjectSerializationEnabled(true).");
         }
 
-        return JavaSerialization.read(b64, Set.of());
+        return JavaSerialization.read(b64, Set.of(), morphium.getConfig().objectMappingSettings().getJavaSerializationMaxArrayLength());
     }
 
     /**

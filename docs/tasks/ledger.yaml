@@ -3213,7 +3213,7 @@ tasks:
   source:
   - scripts/compat/accepted-differences.tsv
   - scripts/compat/version-differential.sh
-  evidence: 'scripts/compat/version-differential.sh v6.3.17 --mongo localhost:27099 on develop: UNREVIEWED rows 16 before and 0 after. (1) WHERE created >= 2: mongod answers nothing for a number against a date field (mongosh on mongo:8: {created: {$gte: 2}} on dates answers [], on mixed types only the number) and the InMemoryDriver of 6.3.17 answered every row: intended (MOR-127). (2) $push of an Instant: executed on mongo:8 (pooled) and the InMemoryDriver, flag off and on: store(), Query.push, findOneAndUpdate(Map) and the update builder write the same element (with class_name, or {value: date} with the flag on) and f(list).eq(instant) finds none of them, so 6.3.17 found only the flat form its own push wrote: the element form is the one of store() (CHANGELOG, reconciles #335), the query side is MOR-125; a sentence on the migration page, item 5. (3) the 12 BETWEEN true and LIKE true rows belong to MOR-174. New: the rerun found three NOT ACCEPTED rows (WHERE name/status/created >= true answer j5 now): the literal true compares with null, MOR-226, executed against the code and mongod.'
+  evidence: 'scripts/compat/version-differential.sh v6.3.17 --mongo localhost:27099 on develop: UNREVIEWED rows 16 before and 0 after. (1) WHERE created >= 2: mongod answers nothing for a number against a date field (mongosh on mongo:8: {created: {$gte: 2}} on dates answers [], on mixed types only the number) and the InMemoryDriver of 6.3.17 answered every row: intended (MOR-127). (2) $push of an Instant: executed on mongo:8 (pooled) and the InMemoryDriver, flag off and on: store(), Query.push, findOneAndUpdate(Map) and the update builder write the same element (with class_name, or {value: date} with the flag on) and f(list).eq(instant) finds none of them, so 6.3.17 found only the flat form its own push wrote: the element form is the one of store() (CHANGELOG, reconciles #335), the query side is MOR-125; a sentence on the migration page, item 5. (3) the 12 BETWEEN true and LIKE true rows belong to MOR-174. New: the rerun found three NOT ACCEPTED rows (WHERE name/status/created >= true answer j5 now): the literal true compares with null, MOR-227, executed against the code and mongod.'
   commits:
   - ecddfd1cc
 
@@ -3282,7 +3282,7 @@ tasks:
 - id: MOR-180
   title: 'JavaSerialization.read sets no array or size limits: a blob can declare a huge primitive array'
   type: defect
-  status: open
+  status: done
   priority: 3
   effort: S
   description: 'Found by the review of MOR-173. With objectSerializationEnabled switched on, a _b64data blob is read by JavaSerialization.read, whose filter strips the array dimensions and lets every primitive array through, without maxarray, maxdepth or maxbytes. A small blob that declares int[Integer.MAX_VALUE - 8] is allocated before anything refuses it. MOR-173 closed the same hole for the path that is open while serialization is off (ShortMapper filter with limits; UntrustedDocumentTest.aBlobThatDeclaresAHugeArrayIsRefusedWithoutAllocatingIt). Whoever switches Java serialization on trusts the documents more, but an allocation of 8 GB from a 60 byte blob is still not what the allow list promises.'
@@ -3292,6 +3292,10 @@ tasks:
   source:
   - morphium-core/src/main/java/de/caluga/morphium/objectmapping/JavaSerialization.java
   - morphium-core/src/test/java/de/caluga/test/mongo/suite/inmem/UntrustedDocumentTest.java
+  evidence: 'UntrustedDocumentTest (13 runs, 3 new: aBlobThatDeclaresAHugeArrayIsRefusedWithSerializationSwitchedOn, theLongestArrayIsConfigurable, objectsNestedTooDeepAndTooLongAStreamAreRefused). With the array check switched off the huge-array test dies with java.lang.OutOfMemoryError: Java heap space; with it, int[], long[], byte[], Short[] and Object[] of Integer.MAX_VALUE - 8 elements are refused before the allocation with an IllegalArgumentException that names setJavaSerializationMaxArrayLength. Defaults: array 10 000 000 (setting objectMappingSettings().setJavaSerializationMaxArrayLength), depth 200 and stream 16 MiB (fixed); documented in docs/configuration-reference.md, item 10 of the migration page and the CHANGELOG. MorphiumConfigPropertyKeysTest takes the new key (98). 205 tests of the mapper, config, SerializedBlobs and short/blob classes are green on the InMemoryDriver. Not covered: a blob of the SerializedBlobs migration that is run against a real MongoDB.'
+  commits:
+  - b19448e26
+
 - id: MOR-181
   title: 'PoppyDB RS: a secondary that loses the resume window replays the bulk load so slowly that writes with w:all time out'
   type: defect
@@ -3998,6 +4002,21 @@ tasks:
   - quarkus-morphium/deployment/src/main/java/de/caluga/morphium/quarkus/deployment/MorphiumProcessor.java
   - morphium-core/src/main/java/de/caluga/morphium/driver/MorphiumId.java
 - id: MOR-226
+  title: 'DumpGuardTest fails under load: it looks for a gap between two dumps that does not exist'
+  type: defect
+  status: done
+  priority: 1
+  effort: S
+  description: 'Failed once in the full run 2026-12-30-144949 (scheduledDumpIsSkippedWhileAManualDumpRuns: 91 dumps started, 90 finished). The test runs the dump scheduler every 100 ms and then polled every 50 ms for a moment without a running dump. When a dump takes longer than the interval, scheduleAtFixedRate starts the next one at once, so such a moment is practically never seen. No defect of the product: the guard worked, every dump completed.'
+  acceptance:
+  - 'The test passes when every dump is slowed down to more than the scheduler interval'
+  source:
+  - poppydb/src/test/java/de/caluga/poppydb/DumpGuardTest.java
+  evidence:
+  - 'With 150 ms added to every dump the old test fails with the message of the full run (52 started, 51 finished, 21.4 s), the new one passes in 2.5 s; without the delay all 6 tests of the class pass in 3.4 s'
+  commits:
+  - 4a193c84b
+- id: MOR-227
   title: 'JDQL: >, >=, < and <= with the literal true compare with null'
   type: defect
   status: open
@@ -4012,4 +4031,3 @@ tasks:
   source:
   - morphium-jakarta-data/src/main/java/de/caluga/morphium/data/JdqlMethodBridge.java
   - scripts/compat/accepted-differences.tsv
-
