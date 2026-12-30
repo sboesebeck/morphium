@@ -93,7 +93,7 @@ connect timeout), `w` is still the full member count and cannot be satisfied.
   dead member as reachable: enable debug logging for `de.caluga.morphium.Morphium` and watch
   `Active nodes now: N` on each write, and `Could not create connection to host` /
   `Still cannot connect to host` from the `PooledDriver` heartbeat.
-- `heartbeatFrequency` (`clusterSettings().setHeartbeatFrequency(ms)`) bounds the window; a lower value
+- `heartbeatFrequency` (`driverSettings().setHeartbeatFrequency(ms)`) bounds the window; a lower value
   shortens it at the cost of more hello traffic.
 - `timeout = 0` on the annotation means the server waits without a limit (PoppyDB: 10 s): the client gives up
   after `maxWaitTime` with `MorphiumWriteStateUnknownException`. Use a finite `timeout`; the client then waits

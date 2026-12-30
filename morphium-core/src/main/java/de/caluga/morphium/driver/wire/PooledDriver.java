@@ -2523,21 +2523,20 @@ public class PooledDriver extends DriverBase {
     }
 
     private List<Map<String, Object>> getCollectionInfo(String db, String collection) throws MorphiumDriverException {
-        // noinspection unchecked
-        // #293: one retry mechanism - the classified executor replaces NetworkCallHelper
-        return RetryExecutor.execute(OpKind.READ, RetryPolicy.forReads(this),
-                "listCollections (" + db + (collection == null ? "" : "." + collection) + ")", db,
-                isTransactionInProgress(), () -> {
-            var con = getReadConnection(ReadPreference.primary());
-            try {
-                ListCollectionsCommand cmd = new ListCollectionsCommand(con);
-                cmd.setDb(db);
-                cmd.setFilter(Doc.of("name", collection));
-                return cmd.execute();
-            } finally {
-                releaseConnection(con);
-            }
-        });
+        // the command retries itself, so only the borrow is retried here - one after the other, never nested (#658)
+        MongoConnection con = RetryExecutor.execute(OpKind.READ, RetryPolicy.forReads(this),
+                "connection for listCollections (" + db + (collection == null ? "" : "." + collection) + ")", db,
+                isTransactionInProgress(), () -> getReadConnection(ReadPreference.primary()));
+        ListCollectionsCommand cmd = new ListCollectionsCommand(con);
+
+        try {
+            cmd.setDb(db);
+            cmd.setFilter(Doc.of("name", collection));
+            return cmd.execute();
+        } finally {
+            // the command owns the connection, it may have taken another one for a retry
+            cmd.releaseConnection();
+        }
     }
 
     /**

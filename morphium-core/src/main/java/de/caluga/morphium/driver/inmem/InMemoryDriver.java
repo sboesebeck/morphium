@@ -4911,35 +4911,44 @@ public class InMemoryDriver implements MorphiumDriver, MongoConnection {
             }
         }
 
-        CollectionIndexStore store = collectionExistsRaw(db, coll)
-                ? getIndexStore(db, coll) : new CollectionIndexStore();
-        // planningDefinitions(), not definitions(): a multikey index cannot answer a lookup and
-        // would silently report zero candidates (#289).
-        Collection<IndexDefinition> defs = store.planningDefinitions();
-        IndexPlanner.IndexPlan plan = planQuery(defs, query, collation, true);
-
-        Map<String, Object> winningPlan = buildWinningPlan(plan);
-
-        Map<String, Object> queryPlanner = new HashMap<>();
-        queryPlanner.put("namespace", db + "." + coll);
-        queryPlanner.put("indexFilterSet", false);
-        queryPlanner.put("parsedQuery", query);
-        queryPlanner.put("queryHash", "InMemoryDriver");
-        queryPlanner.put("planCacheKey", "InMemoryDriver");
-        queryPlanner.put("maxIndexedOrSolutionsReached", false);
-        queryPlanner.put("maxIndexedAndSolutionsReached", false);
-        queryPlanner.put("maxScansToExplodeReached", false);
-        queryPlanner.put("winningPlan", winningPlan);
-        queryPlanner.put("rejectedPlans", new ArrayList<>());
-
         Map<String, Object> explainResult = new HashMap<>();
-        explainResult.put("explainVersion", "1");
-        explainResult.put("queryPlanner", queryPlanner);
+        // planning and execution statistics read the indexes and the documents, under the lock find takes (#658). The
+        // lock is not fair, so find() and count() below may take it again while a writer waits.
+        java.util.concurrent.locks.Lock readLock = getCollectionLock(db, coll).readLock();
+        readLock.lock();
 
-        if (verbosity == ExplainCommand.ExplainVerbosity.executionStats
-                || verbosity == ExplainCommand.ExplainVerbosity.allPlansExecution) {
-            explainResult.put("executionStats",
-                    buildExecutionStats(db, coll, innerName, query, sort, collation, skip, limit, plan, store, winningPlan));
+        try {
+            CollectionIndexStore store = collectionExistsRaw(db, coll)
+                    ? getIndexStore(db, coll) : new CollectionIndexStore();
+            // planningDefinitions(), not definitions(): a multikey index cannot answer a lookup and
+            // would silently report zero candidates (#289).
+            Collection<IndexDefinition> defs = store.planningDefinitions();
+            IndexPlanner.IndexPlan plan = planQuery(defs, query, collation, true);
+
+            Map<String, Object> winningPlan = buildWinningPlan(plan);
+
+            Map<String, Object> queryPlanner = new HashMap<>();
+            queryPlanner.put("namespace", db + "." + coll);
+            queryPlanner.put("indexFilterSet", false);
+            queryPlanner.put("parsedQuery", query);
+            queryPlanner.put("queryHash", "InMemoryDriver");
+            queryPlanner.put("planCacheKey", "InMemoryDriver");
+            queryPlanner.put("maxIndexedOrSolutionsReached", false);
+            queryPlanner.put("maxIndexedAndSolutionsReached", false);
+            queryPlanner.put("maxScansToExplodeReached", false);
+            queryPlanner.put("winningPlan", winningPlan);
+            queryPlanner.put("rejectedPlans", new ArrayList<>());
+
+            explainResult.put("explainVersion", "1");
+            explainResult.put("queryPlanner", queryPlanner);
+
+            if (verbosity == ExplainCommand.ExplainVerbosity.executionStats
+                    || verbosity == ExplainCommand.ExplainVerbosity.allPlansExecution) {
+                explainResult.put("executionStats",
+                        buildExecutionStats(db, coll, innerName, query, sort, collation, skip, limit, plan, store, winningPlan));
+            }
+        } finally {
+            readLock.unlock();
         }
 
         explainResult.put("ok", 1.0);

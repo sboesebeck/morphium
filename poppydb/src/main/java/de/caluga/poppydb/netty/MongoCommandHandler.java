@@ -1765,7 +1765,9 @@ public class MongoCommandHandler extends ChannelInboundHandlerAdapter {
 
         while ((entry = fifo.poll()) != null) {
             dropped++;
-            sendResponse(ctx, entry.requestId(), error);
+            // a transaction statement is answered as such: the client may restart the transaction (#658)
+            sendResponse(ctx, entry.requestId(), isTransactionStatement(entry.doc(), entry.cmd().toLowerCase(Locale.ROOT))
+                    ? notPrimaryForTransaction() : error);
         }
 
         cursorManager.noteFlowControlUnparkedWrites(dropped);

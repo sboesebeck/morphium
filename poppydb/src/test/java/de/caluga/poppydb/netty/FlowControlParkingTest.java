@@ -307,6 +307,33 @@ public class FlowControlParkingTest {
     }
 
     /**
+     * Role change with a parked transaction statement (#658): it gets the answer of the transaction, which the client
+     * may restart as a whole, a plain write parked behind it gets no such label.
+     */
+    @Test
+    public void stepDownAnswersAParkedTransactionStatementAsTransient() throws Exception {
+        engageGate();
+        Map<String, Object> statement = insertDoc(1);
+        statement.put("lsid", Doc.of("id", java.util.UUID.randomUUID()));
+        statement.put("txnNumber", 1L);
+        statement.put("autocommit", false);
+        statement.put("startTransaction", true);
+        assertThat(sendCommand(statement)).isNull();
+        assertThat(sendCommand(insertDoc(2))).isNull();
+
+        cursorManager.failParkedWritesNotPrimary();
+
+        Map<String, Object> first = awaitReply();
+        Map<String, Object> second = awaitReply();
+        assertThat(first).isNotNull();
+        assertThat(first.get("code")).as("full reply was: " + first).isEqualTo(10107);
+        assertThat(first.get("errorLabels")).asList().contains("TransientTransactionError");
+        assertThat(second).isNotNull();
+        assertThat(second.get("code")).isEqualTo(10107);
+        assertThat(second).doesNotContainKey("errorLabels");
+    }
+
+    /**
      * Role change: failParkedWritesNotPrimary answers every parked write with
      * NotWritablePrimary (10107) on its event loop, executes nothing, and restores auto-read.
      */

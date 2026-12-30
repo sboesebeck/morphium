@@ -96,7 +96,7 @@ public class WireProxyDemo {
         cfg.clusterSettings().getHostSeed().clear();
         backendToProxy.values().forEach(cfg.clusterSettings()::addHostToSeed);
         cfg.driverSettings().setDriverName("PooledDriver");
-        cfg.clusterSettings().setHeartbeatFrequency(1000);
+        cfg.driverSettings().setHeartbeatFrequency(1000);
         cfg.driverSettings().setServerSelectionTimeout(5000);
         cfg.connectionSettings().setUseSSL(false);
         cfg.driverSettings().setCompressionType(MorphiumConfig.CompressionType.NONE);
