@@ -2937,6 +2937,8 @@ Acceptance:
 
 Source: morphium-core/src/main/java/de/caluga/morphium/driver/inmem/InMemoryDriver.java, morphium-core/src/test/java/de/caluga/morphium/driver/inmem/StoredFormBenchmark.java
 
+Commits: 7c7a8a395
+
 ### MOR-162 BsonEncoder: check the per-class cache of requireEncodable, the length of a MongoJSScript with scope, enum toString() against name()
 
 Status **done**, priority 2, type verification, effort S
