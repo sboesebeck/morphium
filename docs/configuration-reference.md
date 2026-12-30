@@ -239,6 +239,7 @@ cfg.messagingSettings()
 | `setProcessMultiple(boolean)` | true | Process multiple messages if available |
 | `setAutoAnswer(boolean)` | false | Automatically answer messages |
 | `setMessagingImplementation(String)` | "StandardMessaging" | Implementation class alias |
+| `setMessagingClass(Class)` | `SingleCollectionMessaging` | The class `createMessaging()` returns. Any other class than the default wins over `messagingImplementation`; with the default the name decides. Not part of `asProperties()` and `toJson()` |
 | `setThreadPoolMessagingCoreSize(int)` | 0 | Thread pool core size |
 | `setThreadPoolMessagingMaxSize(int)` | 100 | Thread pool max size |
 | `setThreadPoolMessagingKeepAliveTime(long)` | 2000 | Thread keep-alive time (ms) |
@@ -389,6 +390,9 @@ mongo_password=secret123
 String json = Files.readString(Paths.get("morphium-config.json"));
 MorphiumConfig cfg = MorphiumConfig.createFromJson(json);
 ```
+
+`createFromJson` throws a `JsonParseException` (a `RuntimeException`) for a syntax error and for a JSON text that is not an object; it holds the position, never the text. In
+properties and JSON, `[]` or an empty value for a list such as `hostSeed` is an empty list, and blank entries between commas are dropped.
 
 To write such a file from an existing configuration use `cfg.toJson()`. It contains the password and the userinfo of `atlasUrl` in clear text, so protect the file.
 `cfg.toString()` is meant for logs: it shows the password as `***` and redacts `atlasUrl`, and is therefore not accepted back as a full configuration.

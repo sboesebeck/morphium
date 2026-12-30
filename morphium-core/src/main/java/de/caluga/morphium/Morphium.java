@@ -281,6 +281,23 @@ public class Morphium extends MorphiumBase implements AutoCloseable {
         return asyncOperationsThreadPool;
     }
 
+    /** the messaging class that is set explicitly, null for none and for the default: then the name of the implementation decides */
+    private static Class<? extends MorphiumMessaging> explicitMessagingClass(MessagingSettings settings) {
+        Class<? extends MorphiumMessaging> cls = settings.getMessagingClass();
+        return cls == de.caluga.morphium.messaging.SingleCollectionMessaging.class ? null : cls;
+    }
+
+    private void logExplicitMessagingClass() {
+        String name = getConfig().messagingSettings().getMessagingImplementation();
+        Messaging ann = messagingClass.getAnnotation(Messaging.class);
+        log.info("Using Messaging class {}", messagingClass.getName());
+
+        // "StandardMessaging" is the default of the setting, "SingleCollectionMessaging" what the getter returns for null
+        if (!name.equals("StandardMessaging") && !name.equals("SingleCollectionMessaging") && (ann == null || !name.equals(ann.name()))) {
+            log.warn("messagingImplementation={} is ignored, messagingClass={} is set and wins", name, messagingClass.getName());
+        }
+    }
+
     @SuppressWarnings("CommentedOutCode")
     private void initializeAndConnect() {
         if (config == null) {
@@ -291,7 +308,12 @@ public class Morphium extends MorphiumBase implements AutoCloseable {
             stats.put(k, new StatisticValue());
         }
 
-        if (messagingClass == null) {
+        // decided on every call: reconnectToDb() may bring a changed configuration
+        messagingClass = explicitMessagingClass(getConfig().messagingSettings());
+
+        if (messagingClass != null) {
+            logExplicitMessagingClass();
+        } else {
             if (getConfig().messagingSettings().getMessagingImplementation() == null) {
                 messagingClass = de.caluga.morphium.messaging.SingleCollectionMessaging.class;
                 log.info("Using Messaging SingleCollectionMessaging");
@@ -909,7 +931,8 @@ public class Morphium extends MorphiumBase implements AutoCloseable {
     }
 
     public MorphiumMessaging createMessaging(MessagingSettings overrides) throws InstantiationException, IllegalAccessException, IllegalArgumentException, InvocationTargetException, NoSuchMethodException, SecurityException {
-        MorphiumMessaging messaging = messagingClass.getConstructor().newInstance();
+        Class<? extends MorphiumMessaging> cls = overrides == null ? null : explicitMessagingClass(overrides);
+        MorphiumMessaging messaging = (cls != null ? cls : messagingClass).getConstructor().newInstance();
         messaging.init(this, overrides);
         return messaging;
     }

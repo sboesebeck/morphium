@@ -105,6 +105,10 @@ public class MessagingSettings extends Settings {
     public Class <? extends MorphiumMessaging > getMessagingClass() {
         return messagingClass;
     }
+    /**
+     * The class {@code Morphium.createMessaging()} instantiates. A class other than the default {@code SingleCollectionMessaging} wins over
+     * {@link #setMessagingImplementation(String)}; with the default, or null, the name of the implementation decides. Read when Morphium connects.
+     */
     public MessagingSettings setMessagingClass(Class <? extends MorphiumMessaging > messagingClass) {
         this.messagingClass = messagingClass;
         return this;

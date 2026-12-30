@@ -1249,7 +1249,10 @@ have SHA-1 credentials.
 | `credentialsEncryptionKey`, `credentialsDecryptionKey` | the key is the UTF-8 bytes of the string |
 | `encryptionKeyProviderClass`, `valueEncryptionProviderClass` | a class name (a resolver may also return the `Class`) |
 
-`messagingSettings().messagingClass` is read from a class name as well. A value for `sslContext`, `cache`, a writer or `defaultReadPreference` that is not an instance of that type (only a resolver can return one) is an `IllegalArgumentException` that names the key.
+`messagingSettings().messagingClass` is read from a class name as well, and it takes effect now (#657): a class other than the default `SingleCollectionMessaging`
+is what `createMessaging()` returns, and it wins over `messagingImplementation`. 6.x ignored the setting, set in code as well. `SingleCollectionMessaging` and
+`MultiCollectionMessaging` nodes do not reach each other, so check an entry that was ignored so far before you upgrade: remove it, or roll the change out to all nodes of the
+queue at once. A value for `sslContext`, `cache`, a writer or `defaultReadPreference` that is not an instance of that type (only a resolver can return one) is an `IllegalArgumentException` that names the key.
 
 **What to do:** look at your configuration for these keys. An entry that was ignored so far takes effect, for example `credentials_encrypted=true` makes Morphium decrypt the login, and a class that does not exist or has the wrong type stops the start.
 
@@ -1639,7 +1642,7 @@ No listener or answer callback is started after `terminate()`; one that is runni
 - [ ] (42) Search for `toQueryObject()` of a `Collation` and compare against the wire values.
 - [ ] (43) Check the replica set for priority 0 members that must not serve reads, and hide them.
 - [ ] (44) Search your settings and connection strings for `authMechanism`: a value Morphium does not implement stops the start now.
-- [ ] (45) Check the configuration for `credentials*`, `*ProviderClass`/`*_provider_class` and `messagingClass`, and for comparisons of configurations with `equals`.
+- [ ] (45) Check the configuration for `credentials*`, `*ProviderClass`/`*_provider_class` and `messagingClass` (it takes effect now), and for comparisons of configurations with `equals`.
 - [ ] (46) If you use `--compressor` on PoppyDB, set the same compression type on the clients that should get compressed replies; with zstd add `com.github.luben:zstd-jni`.
 - [ ] (53) With `CREATE_ON_STARTUP`, check the log of the first start for index errors and check for duplicates under unique indexes.
 - [ ] (54) Search for `watchAsync` and `watchDbAsync`: check the connection pool size, the driver, the pipeline and the flag.
