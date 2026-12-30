@@ -2947,6 +2947,8 @@ tasks:
   - morphium-core/src/main/java/de/caluga/morphium/driver/inmem/InMemAggregator.java
   ticket: 'GitHub #584'
   evidence: 'InMemCommandParityTest (10 cases, pooled and inmem): 4 of the 5 cases were red on the InMemoryDriver before the fixes (distinct without the stored null, $literal of a text with a dollar and of a document, constants in $addFields and $set, a list with a field reference in $project) and are green now, all 10 green on MongoDB 8. Wide related run (aggregation, expression, parity, InMem, query tests; both drivers, standalone MongoDB 8): 1259 run, 4 failures that are the same on the base commit (change stream, transaction and cluster time tests of the pooled driver need a replica set), 0 caused by the change. Point 1 (createIndexes unique over duplicates) was already refused with 11000 by checkUniqueIndexes on both drivers: pinned by a test, no change. Point 4 is narrowed to what was found: $literal and the list elements; two more expression differences found on the way are MOR-228.'
+  commits:
+  - 9cc97cfeb
 
 - id: MOR-156
   title: 'Regular expressions and array ranges: remaining differences between the InMemoryDriver and mongod'

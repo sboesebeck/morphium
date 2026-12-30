@@ -2841,6 +2841,8 @@ Source: morphium-core/src/main/java/de/caluga/morphium/driver/inmem/InMemoryDriv
 
 Ticket: GitHub #584
 
+Commits: 9cc97cfeb
+
 ### MOR-156 Regular expressions and array ranges: remaining differences between the InMemoryDriver and mongod
 
 Status **open**, priority 3, type defect, effort M
