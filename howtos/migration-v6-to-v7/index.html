@@ -5139,6 +5139,9 @@ chain for a <code>MorphiumDriverException</code> works unchanged. Nothing change
 <li><strong><code>objectMappingSettings().objectSerializationEnabled</code> is <code>false</code></strong> (6.x: <code>true</code>), and it applies to reading as well. 6.x stored an object that is neither <code>@Entity</code> nor <code>@Embedded</code> and has no custom mapper as a Java
   serialization blob (<code>{_b64data: ...}</code>) and deserialized every blob it found, whatever the setting said. 7.0 throws an <code>IllegalArgumentException</code> in both directions. That includes sets inside lists and maps, which old
   versions wrote as a blob. Two blobs of 6.x are still read with the setting off: a <code>short</code> (item 13) and an <code>ObjectId</code> (item 14).</li>
+<li><strong>A blob is read within limits, with the setting on as well</strong> (MOR-180): an array of more than <code>objectMappingSettings().setJavaSerializationMaxArrayLength(...)</code> elements (default 10 000 000), objects
+  nested deeper than 200 and a stream of more than 16 MiB are refused with an <code>IllegalArgumentException</code> before the array is allocated. A blob of 60 bytes could declare an <code>int[Integer.MAX_VALUE - 8]</code> and use 8 GB.
+  A legitimate blob with a longer array (a <code>long[]</code> of 20 million values) needs the setting raised first; <code>SerializedBlobs</code> uses the same setting.</li>
 </ul>
 <p><strong>Migrate the documents</strong> (recommended):</p>
 <ol>

@@ -3717,6 +3717,11 @@ before <code>start()</code>; an unset monitor inherits <code>driverSettings().ge
 <td>Store and read objects of classes marked with <code>@JavaSerialized</code> as Java serialization blob (before 7.0: <code>true</code>, and for every class). See item 10 of the <a href="../howtos/migration-v6-to-v7/">migration guide</a></td>
 </tr>
 <tr>
+<td><code>setJavaSerializationMaxArrayLength(int)</code></td>
+<td>10000000</td>
+<td>The longest array that a Java serialization blob may declare; a longer one is refused before it is allocated (MOR-180). Depth (200) and stream size (16 MiB) have fixed limits</td>
+</tr>
+<tr>
 <td><code>setCamelCaseConversionEnabled(boolean)</code></td>
 <td>true</td>
 <td>Convert camelCase to snake_case in MongoDB</td>
