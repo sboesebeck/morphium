@@ -5196,7 +5196,7 @@ public class InMemoryDriver implements MorphiumDriver, MongoConnection {
             try {
                 mongoCommand.fromMap(cmdMap);
             } catch (Exception e) {
-                log.error("Error in fromMap for {}: {}", commandClass.getSimpleName(), e.getMessage());
+                log.error("Error in fromMap for {}: {}", commandClass.getSimpleName(), LogRedaction.describe(e));
                 throw new RuntimeException("Error parsing command " + commandClass.getSimpleName() + ": " + e.getMessage(), e);
             }
 
@@ -5925,10 +5925,10 @@ public class InMemoryDriver implements MorphiumDriver, MongoConnection {
             if (e.getMongoCode() != null) {
                 throw e;
             }
-            log.error("MapReduce error: " + e.getMessage(), e);
+            log.error("MapReduce error: {}", LogRedaction.describe(e), LogRedaction.forLog(e));
             addResult(ret, prepareResult(Doc.of("ok", 0.0, "errmsg", "MapReduce error: " + e.getMessage())));
         } catch (Exception e) {
-            log.error("MapReduce error: " + e.getMessage(), e);
+            log.error("MapReduce error: {}", LogRedaction.describe(e), LogRedaction.forLog(e));
             addResult(ret, prepareResult(Doc.of("ok", 0.0, "errmsg", "MapReduce error: " + e.getMessage())));
         }
 

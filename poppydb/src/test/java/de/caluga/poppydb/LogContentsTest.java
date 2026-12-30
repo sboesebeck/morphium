@@ -48,6 +48,11 @@ public class LogContentsTest {
         return ((OpMsg) WireProtocolMessage.parseFromStream(sock.getInputStream())).getFirstDoc();
     }
 
+    private void refused(Socket sock, Map<String, Object> command) throws Exception {
+        Map<String, Object> answer = send(sock, command);
+        assertThat(Double.valueOf(0.0).equals(answer.get("ok")) || answer.get("writeErrors") != null).as("%s: %s", command, answer).isTrue();
+    }
+
     private static String text(ILoggingEvent e) {
         StringBuilder text = new StringBuilder(e.getLevel() + " " + e.getLoggerName() + ": " + e.getFormattedMessage());
 
@@ -66,14 +71,18 @@ public class LogContentsTest {
         srv.setServerSideJavascriptEnabled(true); // mapReduce gets as far as running
         srv.start();
         Logger logger = (Logger) LoggerFactory.getLogger("de.caluga");
-        Level before = logger.getLevel();
+        // logback-test.xml sets these two on their own, they do not follow the level of de.caluga
+        List<Logger> loggers = List.of(logger, (Logger) LoggerFactory.getLogger("de.caluga.morphium.driver"),
+                                       (Logger) LoggerFactory.getLogger("de.caluga.morphium.driver.inmem.InMemoryDriver"));
+        List<Level> before = new ArrayList<>();
+        loggers.forEach(l -> before.add(l.getLevel()));
         ListAppender<ILoggingEvent> appender = new ListAppender<>();
         appender.start();
 
         try (Socket sock = new Socket()) {
             sock.connect(new InetSocketAddress("127.0.0.1", port), 2000);
             sock.setSoTimeout(5000);
-            logger.setLevel(Level.TRACE);
+            loggers.forEach(l -> l.setLevel(Level.TRACE));
             logger.addAppender(appender);
 
             Map<String, Object> watch = send(sock, Doc.of("aggregate", COLL, "$db", DB, "pipeline", List.of(Doc.of("$changeStream", Doc.of())), "cursor", Doc.of()));
@@ -95,11 +104,21 @@ public class LogContentsTest {
 
             // refused commands, their errors are logged on higher levels
             assertThat(send(sock, Doc.of("insert", COLL, "$db", DB, "documents", List.of(Doc.of("_id", SECRET)))).get("writeErrors")).isNotNull();
-            send(sock, Doc.of("update", COLL, "$db", DB, "updates", List.of(Doc.of("q", SECRET, "u", Doc.of("$set", Doc.of("a", 1))))));
-            send(sock, Doc.of("update", COLL, "$db", DB, "updates", List.of(Doc.of("q", filter, "u", SECRET))));
-            send(sock, Doc.of("update", COLL, "$db", DB, "updates", List.of(Doc.of("q", filter, "u", Doc.of("$inc", Doc.of("name", 1))))));
-            send(sock, Doc.of("find", COLL, "$db", DB, "filter", Doc.of("name", Doc.of("$noSuchOperator", SECRET))));
-            send(sock, Doc.of("delete", COLL, "$db", DB, "deletes", List.of(Doc.of("q", Doc.of("name", Doc.of("$noSuchOperator", SECRET)), "limit", 0))));
+            refused(sock, Doc.of("update", COLL, "$db", DB, "updates", List.of(Doc.of("q", SECRET, "u", Doc.of("$set", Doc.of("a", 1))))));
+            refused(sock, Doc.of("update", COLL, "$db", DB, "updates", List.of(Doc.of("q", filter, "u", SECRET))));
+            refused(sock, Doc.of("update", COLL, "$db", DB, "updates", List.of(Doc.of("q", filter, "u", Doc.of("$inc", Doc.of("name", 1))))));
+            refused(sock, Doc.of("find", COLL, "$db", DB, "filter", Doc.of("name", Doc.of("$noSuchOperator", SECRET))));
+            refused(sock, Doc.of("find", COLL, "$db", DB, "filter", Doc.of("name", Doc.of("$regex", "(" + SECRET))));
+            refused(sock, Doc.of("find", COLL, "$db", DB, "filter", Doc.of("$where", "function() { throw this.name; }")));
+            refused(sock, Doc.of("findAndModify", COLL, "$db", DB, "query", filter, "update", Doc.of("$pop", Doc.of("name", SECRET))));
+            refused(sock, Doc.of("aggregate", COLL, "$db", DB, "cursor", Doc.of(), "pipeline",
+                                 List.of(Doc.of("$setWindowFields", Doc.of("sortBy", Doc.of("name", 1), "output",
+                                         Doc.of("x", Doc.of("$linearFill", "$name")))))));
+            refused(sock, Doc.of("aggregate", COLL, "$db", DB, "cursor", Doc.of(), "pipeline",
+                                 List.of(Doc.of("$project", Doc.of("x", Doc.of("$toInt", "$name"))))));
+            refused(sock, Doc.of("mapReduce", COLL, "$db", DB, "map", "function() { throw this.name; }", "reduce", "function(k, v) { return 1; }",
+                                 "out", Doc.of("inline", 1)));
+            refused(sock, Doc.of("delete", COLL, "$db", DB, "deletes", List.of(Doc.of("q", Doc.of("name", Doc.of("$noSuchOperator", SECRET)), "limit", 0))));
             send(sock, Doc.of("mapReduce", COLL, "$db", DB, "map", "function() { emit('" + SECRET + "', 1); }", "reduce", "function(k, v) { return 1; }",
                               "query", filter, "out", Doc.of("inline", 1)));
 
@@ -110,7 +129,11 @@ public class LogContentsTest {
 
             assertThat(send(sock, Doc.of("delete", COLL, "$db", DB, "deletes", List.of(Doc.of("q", filter, "limit", 0)))).get("n")).isEqualTo(1);
         } finally {
-            logger.setLevel(before);
+
+            for (int i = 0; i < loggers.size(); i++) {
+                loggers.get(i).setLevel(before.get(i));
+            }
+
             logger.detachAppender(appender);
             srv.shutdown();
         }

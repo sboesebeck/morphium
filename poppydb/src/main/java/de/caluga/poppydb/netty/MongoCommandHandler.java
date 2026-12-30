@@ -741,11 +741,13 @@ public class MongoCommandHandler extends ChannelInboundHandlerAdapter {
                 user == null ? "?" : user.name(), user == null ? "?" : user.db(), cmd, namespace);
     }
 
-    /** Database and collection for the log, never contents (#647): the first value of a user command is the name of a user, not a collection. */
+    /** Database and collection for the log, never contents (#647): the first value of a user or role command is a name, not a collection. */
     private static String loggedNamespace(String cmd, Map<String, Object> doc) {
         String db = String.valueOf(doc.get("$db"));
 
-        if (cmd.toLowerCase(java.util.Locale.ROOT).contains("user")) {
+        String lower = cmd.toLowerCase(java.util.Locale.ROOT);
+
+        if (lower.contains("user") || lower.contains("role")) {
             return db;
         }
 
@@ -2478,7 +2480,7 @@ public class MongoCommandHandler extends ChannelInboundHandlerAdapter {
             }
 
             String errorMsg = getDeepestCauseMessage(e);
-            log.error("Error executing command {} (code {}): {}", cmd, deepestMongoCode(e), LogRedaction.withoutValues(errorMsg), LogRedaction.forLog(e));
+            log.error("Error executing command {} (code {}): {}", cmd, deepestMongoCode(e), LogRedaction.describeRoot(e), LogRedaction.forLog(e));
             Doc response = Doc.of("ok", 0.0, "errmsg", errorMsg != null ? errorMsg : "Command failed: " + cmd);
             // Preserve the MongoDB error code when the failure carries one (#373), so a client can
             // act on it - retry it, classify it, surface it. The fast paths keep the code
@@ -3033,7 +3035,7 @@ public class MongoCommandHandler extends ChannelInboundHandlerAdapter {
             return Doc.of("ok", 1.0, "cursor", initialCursor,
                     "poppyPrimarySequence", primarySequenceAtRegistration);
         } catch (Exception e) {
-            log.error("Error setting up change stream: {}", e.getMessage(), e);
+            log.error("Error setting up change stream: {}", LogRedaction.describe(e), LogRedaction.forLog(e));
             return errorAnswer(e, "");
         }
     }
@@ -3807,7 +3809,7 @@ public class MongoCommandHandler extends ChannelInboundHandlerAdapter {
             // Also check class name for debugging
             sb.append(current.getClass().getSimpleName());
             if (current.getMessage() != null) {
-                sb.append(": ").append(LogRedaction.withoutValues(current.getMessage()));
+                sb.append(": ").append(LogRedaction.messageOf(current));
             }
             sb.append(" -> ");
             current = current.getCause();

@@ -23,6 +23,21 @@ public class LogRedactionTest {
     }
 
     @Test
+    public void valuesOfTheEngineAndTheJdkAreCutOff() {
+        for (String message : new String[] {"$pop expects 1 or -1, found: secret", "$sum requires numeric input values, got: secret", "Duplicate _id! secret",
+                "The 'to' field for $rename must be a string: a: secret", "$where failed: secret", "JavaScript value is cyclic (document _id: secret)",
+                "Unclosed group near index 7\n(secret", "For input string: \"secret\"", "Text 'secret' could not be parsed at index 0"}) {
+            assertThat(LogRedaction.withoutValues(message)).doesNotContain("secret");
+            RuntimeException wrapped = new RuntimeException("x", new IllegalArgumentException(message));
+            assertThat(LogRedaction.forLog(wrapped)).isNotSameAs(wrapped);
+            assertThat(LogRedaction.forLog(wrapped).getCause()).isNull();
+        }
+
+        assertThat(LogRedaction.withoutValues("unknown operator: $foo")).isEqualTo("unknown operator: $foo");
+        assertThat(LogRedaction.withoutValues("Commit failed: no primary")).isEqualTo("Commit failed: no primary");
+    }
+
+    @Test
     public void describeKeepsClassAndCode() {
         MorphiumDriverException e = new MorphiumDriverException("E11000 duplicate key error index: v_1 dup key: [secret]");
         e.setMongoCode(11000);
