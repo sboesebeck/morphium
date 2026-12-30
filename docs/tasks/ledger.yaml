@@ -4022,6 +4022,8 @@ tasks:
   - quarkus-morphium/deployment/src/main/java/de/caluga/morphium/quarkus/deployment/MorphiumProcessor.java
   - morphium-core/src/main/java/de/caluga/morphium/driver/MorphiumId.java
   evidence: 'scripts/native/check-native-image.sh builds quarkus-morphium/native-smoke (one entity, InMemoryDriver) as a native image in the Mandrel builder container (jdk-25: Quarkus 4.0.1 asks for Mandrel 25.0.4; jdk-21 is refused), starts it twice and fails if it does not start, does not store and find its entity, or if two processes create ids that differ in the time only. Green on the current code (image build 7 to 9 minutes on an arm64 laptop in Docker). Red on the MorphiumId from before the fix of #612 (4d3e9fdc0^): FAILED, ids 85b4810001daf4a5 to a9 created by both processes. A first version compared whole ids and stayed green on the old code (the time differs between two starts): found by this red run and corrected. Workflow .github/workflows/native-image.yml: weekly, for a tag v*, by hand, and for a pull request that touches the extension, the script, MorphiumId, Compressors, ZstdCodec or JsSandbox; not run on GitHub yet. GraalJS and zstd-jni, tried with --graaljs and --zstd and written down in docs/howtos/native-image.md: zstd-jni builds but fails at first use with UnsatisfiedLinkError (Zstd.compressBound), GraalJS does not build with Mandrel (Unknown name in option specification: macro:truffle-svm); not tried with a GraalVM that has Truffle. zstd-jni is MOR-230.'
+  commits:
+  - dc8bda1a0
 
 - id: MOR-226
   title: 'DumpGuardTest fails under load: it looks for a gap between two dumps that does not exist'
