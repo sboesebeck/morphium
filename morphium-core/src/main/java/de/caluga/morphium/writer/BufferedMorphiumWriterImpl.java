@@ -1052,11 +1052,13 @@ public class BufferedMorphiumWriterImpl implements MorphiumWriter, ShutdownListe
             // the condition of setUpdate: such an entry is an operator of its own, its members are checked for that operator (GH-652)
             if (kv.getKey().startsWith("$") && kv.getValue() instanceof Map<?, ?> fields) {
                 UpdateFieldGuards.guardOperatorMap(morphium.getARHelper(), query.getType(), kv.getKey(), fields);
-            } else {
-                UpdateFieldGuards.guardWriterUpdate(morphium.getARHelper(), query.getType(), target, kv.getKey(), MorphiumStorageListener.UpdateTypes.SET, kv.getValue());
+                marshalled.put(kv.getKey(), MorphiumWriterImpl.marshallOperatorMap(morphium, query.getType(), fields));
+                continue;
             }
 
-            marshalled.put(kv.getKey(), morphium.getMapper().marshallUpdateValue(kv.getValue(), target));
+            UpdateFieldGuards.guardWriterUpdate(morphium.getARHelper(), query.getType(), target, kv.getKey(), MorphiumStorageListener.UpdateTypes.SET, kv.getValue());
+            final java.lang.reflect.Field enumField = UpdateFieldGuards.enumFieldAt(morphium.getARHelper(), query.getType(), kv.getKey());
+            marshalled.put(kv.getKey(), morphium.getMapper().marshallUpdateValue(kv.getValue(), enumField));
         }
 
         final LastChangeValues lastChange = LastChangeValues.of(morphium, query.getType());
@@ -1371,7 +1373,8 @@ public class BufferedMorphiumWriterImpl implements MorphiumWriter, ShutdownListe
         // MOR-046: marshalled on the calling thread, like MorphiumWriterImpl.pushPull
         final java.lang.reflect.Field target = morphium.getARHelper().getFieldOrNull(q.getType(), field);
         UpdateFieldGuards.guardWriterUpdate(morphium.getARHelper(), q.getType(), target, field, type, value);
-        final Object marshalledValue = type == MorphiumStorageListener.UpdateTypes.PULL ? morphium.getMapper().marshallUpdatePullOperand(value, target) : morphium.getMapper().marshallUpdateElement(value, target);
+        final java.lang.reflect.Field enumField = UpdateFieldGuards.enumFieldAt(morphium.getARHelper(), q.getType(), field);
+        final Object marshalledValue = type == MorphiumStorageListener.UpdateTypes.PULL ? morphium.getMapper().marshallUpdatePullOperand(value, enumField) : morphium.getMapper().marshallUpdateElement(value, enumField);
         final LastChangeValues lastChange = LastChangeValues.of(morphium, q.getType());
         final Target t = target(q, multi, upsert, true, false);
         final Map<String, Object> creationTimes = creationTimes(q.getType(), upsert, lastChange.autoValuesEnabled());
@@ -1428,9 +1431,10 @@ public class BufferedMorphiumWriterImpl implements MorphiumWriter, ShutdownListe
 
         final java.lang.reflect.Field target = morphium.getARHelper().getFieldOrNull(q.getType(), field);
         UpdateFieldGuards.guardWriterUpdate(morphium.getARHelper(), q.getType(), target, field, type, value);
+        final java.lang.reflect.Field enumField = UpdateFieldGuards.enumFieldAt(morphium.getARHelper(), q.getType(), field);
 
         for (Object o : value) {
-            marshalledValues.add(morphium.getMapper().marshallUpdateElement(o, target));
+            marshalledValues.add(morphium.getMapper().marshallUpdateElement(o, enumField));
         }
 
         final LastChangeValues lastChange = LastChangeValues.of(morphium, q.getType());

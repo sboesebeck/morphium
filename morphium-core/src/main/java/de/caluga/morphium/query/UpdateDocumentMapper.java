@@ -127,7 +127,8 @@ final class UpdateDocumentMapper {
         // an update does not know the declared type of the field. The position of a value follows the operator: the elements of $push/$addToSet/$pullAll and the
         // operand of $pull are container members (store() writes them with serialize(): {"value": scalar} for a custom-mapped scalar), every other operator
         // sets a whole field. A positional target (list.$, list.0, list.$[x], list.$[]) addresses one element, whatever the operator is.
-        Field field = fieldOf(key);
+        // GH-654: the field decides the form of an enum, also at the end of a path
+        Field field = UpdateFieldGuards.enumFieldAt(morphium.getARHelper(), type, key);
         value = morphium.getMapper().marshallEnumsIn(value, field);
 
         if (operator.equals("$pull")) {
