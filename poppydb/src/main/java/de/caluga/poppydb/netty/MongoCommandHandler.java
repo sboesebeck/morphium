@@ -2580,8 +2580,8 @@ public class MongoCommandHandler extends ChannelInboundHandlerAdapter {
      * and the generic {@link #processDefaultCommandAsync}). In order:
      * <ol>
      *   <li>reject everything that changes data (see {@code changesData}: the write commands, collMod and an
-     *       aggregation with $out or $merge) on a non-primary, whatever the read preference says — except replication-applied writes, which
-     *       carry {@code $fromPrimary} (in practice these bypass this handler entirely and
+     *       aggregation with $out or $merge) on a non-primary, whatever the read preference says -
+     *       except replication-applied writes, which carry {@code $fromPrimary} (in practice these bypass this handler entirely and
      *       apply straight to the local driver, so the flag is a defensive guard);</li>
      *   <li>reject primary-only reads on a non-primary.</li>
      * </ol>
