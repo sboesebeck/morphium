@@ -617,7 +617,7 @@ public final class JdqlMethodBridge {
         var field = mQuery.f(mongoField);
 
         Class<?> fieldType = fieldType(morphium, entityClass, cond.fieldName());
-        // the literals true and false come from the parser as cond.literal() and have no valueRef: they are the operand of the ordering operators too (MOR-226)
+        // the literals true and false come from the parser as cond.literal() and have no valueRef: they are the operand of the ordering operators too (MOR-227)
         Object value = cond.literal() != null ? cond.literal() : resolveValue(cond.valueRef(), paramValues, fieldType);
 
         // Resolve the effective operator (invert if negated)

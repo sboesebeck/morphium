@@ -135,8 +135,7 @@ public class UniqueIndexRefusalPoppyTest {
             assertThat(answer.get("code")).isEqualTo(11000);
             assertThat(answer.get("codeName")).isEqualTo("DuplicateKey");
             assertThat(answer.get("errorLabels")).isNull();
-            // the DEBUG trace of every incoming command quotes it as it is, whatever it does; this is about what the refusal logs
-            assertThat(messages(log, null)).filteredOn(s -> !s.startsWith("Incoming ")).noneMatch(s -> s.contains(SECRET));
+            assertThat(messages(log, null)).noneMatch(s -> s.contains(SECRET));
         } finally {
             srv.shutdown();
         }

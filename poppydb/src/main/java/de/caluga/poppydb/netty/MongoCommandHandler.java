@@ -7,7 +7,6 @@ import io.netty.util.AttributeKey;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
-import de.caluga.morphium.Utils;
 import de.caluga.morphium.driver.LogRedaction;
 import de.caluga.morphium.driver.Doc;
 import de.caluga.morphium.driver.DriverTailableIterationCallback;
@@ -742,6 +741,19 @@ public class MongoCommandHandler extends ChannelInboundHandlerAdapter {
                 user == null ? "?" : user.name(), user == null ? "?" : user.db(), cmd, namespace);
     }
 
+    /** Database and collection for the log, never contents (#647): the first value of a user or role command is a name, not a collection. */
+    private static String loggedNamespace(String cmd, Map<String, Object> doc) {
+        String db = String.valueOf(doc.get("$db"));
+
+        String lower = cmd.toLowerCase(java.util.Locale.ROOT);
+
+        if (lower.contains("user") || lower.contains("role")) {
+            return db;
+        }
+
+        return namespaceFor("getMore".equals(cmd) ? "collection" : cmd, db, doc);
+    }
+
     private static String namespaceFor(String cmd, String db, Map<String, Object> doc) {
         Object coll = doc.get(cmd);
         if (coll instanceof String s && !s.isEmpty()) {
@@ -1099,9 +1111,9 @@ public class MongoCommandHandler extends ChannelInboundHandlerAdapter {
             }
         }
 
-        if (log.isDebugEnabled()) log.debug("Incoming {}", Utils.toJsonString(doc));
-
         String cmd = doc.keySet().iterator().next(); // first key = command name (no stream overhead)
+
+        if (log.isDebugEnabled()) log.debug("Incoming {} on {}", cmd, loggedNamespace(cmd, doc));
 
         // #380 instrumentation: count change stream registrations HERE, ahead of the middleware,
         // so the ones the RECOVERING gate refuses (13436) are counted too - the open question
@@ -1109,7 +1121,6 @@ public class MongoCommandHandler extends ChannelInboundHandlerAdapter {
         if (cursorManager != null && cmd.equals("aggregate") && isChangeStreamRegistration(doc)) {
             cursorManager.recordChangeStreamRegistration(changeStreamResumeToken(doc) != null);
         }
-        log.debug("Handling command {}", cmd);
 
         // currentOp/killOp visibility: the op is registered for its synchronous dispatch;
         // write-concern waits continuing on the command executor and deferred getMore
@@ -1848,7 +1859,7 @@ public class MongoCommandHandler extends ChannelInboundHandlerAdapter {
                         answer = Doc.of("ok", 0.0, "code", 286, "codeName", "ChangeStreamHistoryLost",
                                         "errmsg", cause.getMessage());
                     } else {
-                        log.error("getMore error for cursor {}: {}", cursorId, error.getMessage());
+                        log.error("getMore error for cursor {}: {}", cursorId, LogRedaction.describe(error));
                         answer = Doc.of("ok", 0.0, "errmsg", cause.getMessage());
                     }
                 } else {
@@ -1899,7 +1910,7 @@ public class MongoCommandHandler extends ChannelInboundHandlerAdapter {
                 if (result != null) answer.putAll(result);
                 sendResponse(ctx, requestId, answer);
             } catch (Exception e) {
-                log.error("getMore error: {}", e.getMessage());
+                log.error("getMore error: {}", LogRedaction.describe(e));
                 sendResponse(ctx, requestId, errorAnswer(e, ""));
             }
         }
@@ -2469,7 +2480,7 @@ public class MongoCommandHandler extends ChannelInboundHandlerAdapter {
             }
 
             String errorMsg = getDeepestCauseMessage(e);
-            log.error("Error executing command {} (code {}): {}", cmd, deepestMongoCode(e), LogRedaction.withoutValues(errorMsg), LogRedaction.forLog(e));
+            log.error("Error executing command {} (code {}): {}", cmd, deepestMongoCode(e), LogRedaction.describeRoot(e), LogRedaction.forLog(e));
             Doc response = Doc.of("ok", 0.0, "errmsg", errorMsg != null ? errorMsg : "Command failed: " + cmd);
             // Preserve the MongoDB error code when the failure carries one (#373), so a client can
             // act on it - retry it, classify it, surface it. The fast paths keep the code
@@ -3024,7 +3035,7 @@ public class MongoCommandHandler extends ChannelInboundHandlerAdapter {
             return Doc.of("ok", 1.0, "cursor", initialCursor,
                     "poppyPrimarySequence", primarySequenceAtRegistration);
         } catch (Exception e) {
-            log.error("Error setting up change stream: {}", e.getMessage(), e);
+            log.error("Error setting up change stream: {}", LogRedaction.describe(e), LogRedaction.forLog(e));
             return errorAnswer(e, "");
         }
     }
@@ -3798,7 +3809,7 @@ public class MongoCommandHandler extends ChannelInboundHandlerAdapter {
             // Also check class name for debugging
             sb.append(current.getClass().getSimpleName());
             if (current.getMessage() != null) {
-                sb.append(": ").append(current.getMessage());
+                sb.append(": ").append(LogRedaction.messageOf(current));
             }
             sb.append(" -> ");
             current = current.getCause();
@@ -4495,7 +4506,7 @@ public class MongoCommandHandler extends ChannelInboundHandlerAdapter {
                 }
             } catch (Exception e) {
                 // the delete was swallowed with a log line and answered ok: a query that mongod refuses looked like a delete of nothing
-                log.warn("Delete error: {}", e.getMessage());
+                log.warn("Delete error: {}", LogRedaction.describe(e));
                 writeErrors.add(Doc.of("index", i, "code", rejectionCode(e), "errmsg", String.valueOf(e.getMessage())));
             }
 

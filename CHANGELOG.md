@@ -49,6 +49,9 @@ Update for CVE-2026-108104. No affected use in Morphium is established; Morphium
 #### No password in the log (#552)
 `createFromJson()` no longer logs secrets at INFO, a JSON syntax error no longer quotes the input, and messages about `atlasUrl` redact the userinfo. Secrets in the query options of a URI are not redacted.
 
+#### PoppyDB: no documents in the log (#647)
+On DEBUG, PoppyDB logged every command with its documents, filters and, for `createUser`, the password; change stream events and `find` filters too. The log names command, database and collection now, on every level; error texts are cut off where they start to quote a value (the client still gets them whole). Look through old DEBUG logs, they can hold personal data and passwords.
+
 #### PoppyDB / InMemoryDriver: a dump never leaves its dump directory (#551)
 Unsafe database names are not dumped (see `getLastDumpSkippedDatabases()`, `dumpStatus`), and one unsafe or failed database no longer ends the pass; a failed write still raises `IOException` afterwards. Restore refuses a dump with an unsafe database name; remove that file before the restore counts as complete.
 
@@ -350,8 +353,11 @@ One atomic conditional update or upsert per repository method (`where`, `set`, `
 
 ### Fixed
 
-#### JDQL: the literals `true` and `false` are operands everywhere (MOR-174, MOR-226)
+#### JDQL: the literals `true` and `false` are operands everywhere (MOR-174, MOR-227)
 `WHERE x >= true` (and `>`, `<`, `<=`) ignored the literal and compared with null, so it matched the rows whose field is null; `x IN (true)` and `x BETWEEN false AND true` were refused with "neither a parameter nor a literal". `true` and `false` are boolean operands in every place that takes an operand now, and a boolean is compared with booleans only, `false` before `true`, as mongod does: a string, number, enum or date field has no match. `x LIKE true` stays what it was (the pattern is the text `true`, as for the parameter `?1` with `true`). Test: `JdqlBooleanLiteralTest`; the version differential against 6.3.17 has no row without a reason.
+
+#### Java serialization blobs are read within limits (MOR-180)
+With `objectSerializationEnabled` on, a blob was read by `JavaSerialization.read`, whose allow list names classes and leaves the length of an array undecided: a blob of a few bytes that declares an `int[Integer.MAX_VALUE - 8]` was allocated (8 GB) before anything refused it. The read now refuses an array longer than `objectMappingSettings().setJavaSerializationMaxArrayLength(...)` (default 10 000 000), objects nested deeper than 200 and a stream of more than 16 MiB, before the allocation, with an `IllegalArgumentException` that names the limit. `SerializedBlobs` uses the same setting. A legitimate blob with a longer array needs the setting raised. Tests: `UntrustedDocumentTest`, `MorphiumConfigPropertyKeysTest`.
 
 #### `CREATE_ON_STARTUP` creates the indexes of collections that do not exist yet (#615)
 Since 6.2.0 an entity whose collection did not exist was skipped, so a new database got no indexes, unique ones included. All entities with `@Index` now have them after the start, and `IndexCheck.CREATE_ON_WRITE_NEW_COL` with `CappedCheck.CREATE_ON_STARTUP` creates the indexes of the capped collections it creates. With `CappedCheck.CREATE_ON_WRITE_NEW_COL` collections with capped, validator, comment or collation settings are created at startup too. One failing index no longer costs the entity its others. See item 53 of the [migration guide](https://github.com/sboesebeck/morphium/blob/v7.0.0/docs/howtos/migration-v6-to-v7.md).
