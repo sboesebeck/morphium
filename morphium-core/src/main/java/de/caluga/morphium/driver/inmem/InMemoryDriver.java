@@ -5031,7 +5031,7 @@ public class InMemoryDriver implements MorphiumDriver, MongoConnection {
     public int runCommand(GenericCommand cmd) {
         Map<String, Object> cmdMap = cmd.asMap();
         var commandName = cmdMap.keySet().stream().findFirst().get();
-        log.debug("InMemoryDriver.runCommand(GenericCommand): commandName={}, filter={}", commandName, cmdMap.get("filter"));
+        log.debug("InMemoryDriver.runCommand(GenericCommand): commandName={}", commandName);
 
         if (cmdMap.get("maxTimeMS") instanceof Number mt) {
             long v = mt.longValue();
@@ -5569,11 +5569,11 @@ public class InMemoryDriver implements MorphiumDriver, MongoConnection {
             Object queryObj = update.get("q");
             Object updateObj = update.get("u");
             if (!(queryObj instanceof Map)) {
-                log.error("update.q is not a Map! Type: {}, value: {}", queryObj != null ? queryObj.getClass() : "null", queryObj);
+                log.error("update.q is not a Map! Type: {}", queryObj != null ? queryObj.getClass() : "null");
                 throw new RuntimeException("Query must be a Map, got: " + (queryObj != null ? queryObj.getClass() : "null"));
             }
             if (!(updateObj instanceof Map)) {
-                log.error("update.u is not a Map! Type: {}, value: {}", updateObj != null ? updateObj.getClass() : "null", updateObj);
+                log.error("update.u is not a Map! Type: {}", updateObj != null ? updateObj.getClass() : "null");
                 throw new RuntimeException("Update document must be a Map, got: " + (updateObj != null ? updateObj.getClass() : "null"));
             }
 
@@ -5895,8 +5895,7 @@ public class InMemoryDriver implements MorphiumDriver, MongoConnection {
     }
 
     public int runCommand(MapReduceCommand cmd) throws MorphiumDriverException {
-        log.info("MapReduce command received: db={}, collection={}, map={}, reduce={}",
-                 cmd.getDb(), cmd.getColl(), cmd.getMap(), cmd.getReduce());
+        log.info("MapReduce command received: db={}, collection={}", cmd.getDb(), cmd.getColl());
         int ret = commandNumber.incrementAndGet();
         try (JsCommandScope __jsScope = JsCommandScope.open(cmd.getMaxTimeMS() == null ? 0 : cmd.getMaxTimeMS(), serverSideJavascriptEnabled, javascriptTimeoutMs, serverSideJavascriptMaxEmitBytes)) {
 
@@ -6265,7 +6264,7 @@ public class InMemoryDriver implements MorphiumDriver, MongoConnection {
         int skip = normalizeSkip(cmd.getSkip());
 
         var filter = cmd.getFilter();
-        log.debug("InMemoryDriver.runFind: db={}, coll={}, filter={}", cmd.getDb(), cmd.getColl(), filter);
+        log.debug("InMemoryDriver.runFind: db={}, coll={}", cmd.getDb(), cmd.getColl());
 
         if (filter == null) {
             filter = Doc.of();

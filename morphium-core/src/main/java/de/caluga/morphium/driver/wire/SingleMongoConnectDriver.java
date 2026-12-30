@@ -15,7 +15,6 @@ import java.util.concurrent.atomic.AtomicReference;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import de.caluga.morphium.Morphium;
-import de.caluga.morphium.Utils;
 import de.caluga.morphium.UtilsMap;
 import de.caluga.morphium.aggregation.Aggregator;
 import de.caluga.morphium.aggregation.AggregatorImpl;
@@ -1158,7 +1157,7 @@ public class SingleMongoConnectDriver extends DriverBase {
 
             if (reply.getResponseTo() != waitingfor) {
                 log.error("Wrong answer - waiting for {} but got {}", waitingfor, reply.getResponseTo());
-                log.error("Document: {}", Utils.toJsonString(reply.getFirstDoc()));
+                log.error("Keys of the document: {}", reply.getFirstDoc() == null ? null : reply.getFirstDoc().keySet());
                 continue;
             }
 

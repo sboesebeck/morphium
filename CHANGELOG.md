@@ -49,6 +49,9 @@ Update for CVE-2026-108104. No affected use in Morphium is established; Morphium
 #### No password in the log (#552)
 `createFromJson()` no longer logs secrets at INFO, a JSON syntax error no longer quotes the input, and messages about `atlasUrl` redact the userinfo. Secrets in the query options of a URI are not redacted.
 
+#### PoppyDB: no documents in the log (#647)
+On DEBUG, PoppyDB logged every command with its documents, filters and, for `createUser`, the password; change stream events and `find` filters too. The log names command, database and collection now, on every level. Look through old DEBUG logs, they can hold personal data and passwords.
+
 #### PoppyDB / InMemoryDriver: a dump never leaves its dump directory (#551)
 Unsafe database names are not dumped (see `getLastDumpSkippedDatabases()`, `dumpStatus`), and one unsafe or failed database no longer ends the pass; a failed write still raises `IOException` afterwards. Restore refuses a dump with an unsafe database name; remove that file before the restore counts as complete.
 

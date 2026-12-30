@@ -550,7 +550,7 @@ public class WatchCursorManager {
         wcmd.setCb(new DriverTailableIterationCallback() {
             @Override
             public void incomingData(Map<String, Object> data, long dur) {
-                log.debug("Watch callback: received event for cursor {} - data: {}", cursorId, data);
+                log.debug("Watch callback: received event for cursor {}", cursorId);
                 onWatchEvent(cursorId, data);
             }
 
