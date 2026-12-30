@@ -31,7 +31,7 @@ MODULE=quarkus-morphium/native-smoke
 TARGET="$MODULE/target"
 
 if [ "$BUILD" = 1 ]; then
-    mvn_args=(-B -nsu install -DskipTests -Dmaven.javadoc.skip=true -pl "$MODULE" -am -Dnative)
+    mvn_args=(-B -nsu install -DskipTests -Dmaven.javadoc.skip=true -pl "$MODULE,quarkus-morphium/deployment" -am -Dnative)
     if [ -n "$PROFILE" ]; then
         mvn_args+=("-P$PROFILE")
     fi
