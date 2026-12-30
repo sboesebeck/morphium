@@ -9063,7 +9063,6 @@ public class InMemoryDriver implements MorphiumDriver, MongoConnection {
             }
 
             query = rewriteTextSearch(db, collection, query);
-            partialHitData = selectIndexCandidates(db, collection, query, collation);
             // Index-backed sort (Phase B1, Task 6): when `sort` is a prefix of some index (in
             // matching or exactly-reversed direction) AND the filter's own plan is either a
             // FullScan or targets that SAME index, the whole filter+sort+skip+limit dance below
@@ -9076,6 +9075,9 @@ public class InMemoryDriver implements MorphiumDriver, MongoConnection {
             // occasionally less selective) choice for this eligibility check - matchesQuery below
             // still re-validates every candidate regardless of how it was reached.
             Iterator<Map<String, Object>> indexSortIterator = null;
+            // MOR-161: the filter's own plan is a lookup or a range on the very index that serves the sort. The iterator reads that range lazily, so the candidates are not
+            // collected into a list first (that read a one-sided range to its end for a limit of ten).
+            boolean planServedBySortIndex = false;
             if (near == null && sort != null && !sort.isEmpty() && !hasCollation(collation)) {
                 CollectionIndexStore indexStore = getIndexStore(db, collection);
                 // planningDefinitions(), not definitions() - see getDataFromIndex (#289).
@@ -9083,7 +9085,12 @@ public class InMemoryDriver implements MorphiumDriver, MongoConnection {
                 if (defs.size() > 1) {
                     IndexPlanner.IndexPlan filterPlan = IndexPlanner.plan(query, defs);
                     indexSortIterator = planIndexOrderedIterator(indexStore, defs, filterPlan, sort);
+                    planServedBySortIndex = indexSortIterator != null && !(filterPlan instanceof IndexPlanner.FullScan);
                 }
+            }
+
+            if (!planServedBySortIndex) {
+                partialHitData = selectIndexCandidates(db, collection, query, collation);
             }
 
             // The single place the null/empty distinction is encoded (see getDataFromIndex's
@@ -9092,7 +9099,7 @@ public class InMemoryDriver implements MorphiumDriver, MongoConnection {
             // set - an empty list here is a genuine "no matches", not "try again with a scan".
             // fullScans/indexHits always reflect the FILTER's own plan (partialHitData), even when
             // indexSortIterator below replaces WHERE the driver actually reads documents from.
-            if (partialHitData == null) {
+            if (partialHitData == null && !planServedBySortIndex) {
                 fullScans++;
             } else {
                 indexHits++;
@@ -9192,8 +9199,11 @@ public class InMemoryDriver implements MorphiumDriver, MongoConnection {
                 sourceIterator = (partialHitData != null ? partialHitData : getCollection(db, collection)).iterator();
             }
 
+            long examined = 0;
+
             while (sourceIterator.hasNext()) {
                 Map<String, Object> o = sourceIterator.next();
+                examined++;
 
                 // Check match FIRST on original document - no copy needed for non-matches
                 if (!preFiltered && !compiledQuery.matches(o)) {
@@ -9304,8 +9314,8 @@ public class InMemoryDriver implements MorphiumDriver, MongoConnection {
             }
 
             long __elapsedMillis = (System.nanoTime() - __slowQueryStartNanos) / 1_000_000;
-            String __stage = partialHitData != null ? "IXSCAN" : "COLLSCAN";
-            long __docsExamined = partialHitData != null ? partialHitData.size() : getCollection(db, collection).size();
+            String __stage = partialHitData != null || planServedBySortIndex ? "IXSCAN" : "COLLSCAN";
+            long __docsExamined = planServedBySortIndex ? examined : partialHitData != null ? partialHitData.size() : getCollection(db, collection).size();
             recordSlowQueryIfNeeded(db, collection, query, __stage, __docsExamined, __elapsedMillis);
 
             return new ArrayList<>(ret);

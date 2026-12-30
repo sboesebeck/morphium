@@ -3028,7 +3028,7 @@ tasks:
 - id: MOR-161
   title: 'InMemoryDriver: a find by _id is a collection scan, and a one-sided range with sort and limit collects the whole index tail'
   type: implementation
-  status: open
+  status: done
   priority: 2
   effort: M
   description: 'Measured in MOR-127 and MOR-151. The InMemoryDriver has no index on _id: every find by id and every upsert of store() scans the collection (about 0.4 ms at 10000 documents). A find with a one-sided range, a sort and a limit collects the whole tail of the index before it cuts. PoppyDB inherits both. Since MOR-181 a plain top-level _id equality uses the _id index (not for a 24-hex String, an operator map or a query with a collation); the rest of this task is open.'
@@ -3038,6 +3038,10 @@ tasks:
   source:
   - morphium-core/src/main/java/de/caluga/morphium/driver/inmem/InMemoryDriver.java
   - morphium-core/src/test/java/de/caluga/morphium/driver/inmem/StoredFormBenchmark.java
+  evidence: 'Measured per call through Morphium on the InMemoryDriver at 2000, 10000 and 40000 documents. Find by id (MorphiumId, _id eq, 24-hex String in the query) and store of an existing entity are flat with only the _id index (find by id 14 us at 10000, 11 us at 40000; store 21 and 19 us), since MOR-181. The one-sided range with sort and limit was not: counter > x, sort counter, limit 10 took 119 us at 2000 and 575 us at 40000 documents, because find collected the whole range into a list (selectIndexCandidates) before the lazy index iterator read it again. Fixed: when the plan is a lookup or range on the index that serves the sort, the candidates are not collected; 107 us at 40000. InMemoryDriverIndexPlanningTest.aOneSidedRangeWithSortAndLimitReadsOnlyAsManyEntriesAsItNeeds was red before (scanned 49911 entries for skip 2, limit 10) and is green (at most 20 entries up, 10 down). InMemoryDriverIndexPlanningTest 28 tests green; related run on the InMemoryDriver (index, InMem, sort, query, explain, limit, slow query, iterator, parity, cursor, aggregation tests) 1185 run, 0 failures, 15 skipped. Not done: _id with an operator map ($in, $eq, a range) still scans when only the _id index exists (549 us for $in of one id at 40000): MOR-229.'
+  commits:
+  - 7c7a8a395
+
 - id: MOR-162
   title: 'BsonEncoder: check the per-class cache of requireEncodable, the length of a MongoJSScript with scope, enum toString() against name()'
   type: verification
@@ -4064,3 +4068,16 @@ tasks:
   - morphium-core/src/main/java/de/caluga/morphium/aggregation/Expr.java
   depends_on:
   - MOR-155
+- id: MOR-229
+  title: 'InMemoryDriver: _id with an operator map ($in, $eq, a range) is a collection scan when only the _id index exists'
+  type: implementation
+  status: open
+  priority: 3
+  effort: S
+  description: 'Left open by MOR-161. planQuery() uses the _id index for a plain top level _id equality only; an operator map or a list keeps scanning, because with one plannable index the candidates would come in index order and not in the order of the collection. Measured on the InMemoryDriver at 40000 documents: {_id: {$in: [one id]}} 549 us per call against 11 us for {_id: id}. mongod answers an _id $in in the order of the index. Decide the order (index order like mongod, or the order of the collection) and then plan $in, $eq and a range on _id.'
+  acceptance:
+  - '{_id: {$in: [ids]}} does not grow with the size of the collection, and the order of the answer is pinned by a test on the InMemoryDriver and on MongoDB'
+  source:
+  - morphium-core/src/main/java/de/caluga/morphium/driver/inmem/InMemoryDriver.java
+  depends_on:
+  - MOR-161
