@@ -392,9 +392,12 @@ chain for a `MorphiumDriverException` works unchanged. Nothing changes on the wi
 - **`objectMappingSettings().objectSerializationEnabled` is `false`** (6.x: `true`), and it applies to reading as well. 6.x stored an object that is neither `@Entity` nor `@Embedded` and has no custom mapper as a Java
   serialization blob (`{_b64data: ...}`) and deserialized every blob it found, whatever the setting said. 7.0 throws an `IllegalArgumentException` in both directions. That includes sets inside lists and maps, which old
   versions wrote as a blob. Two blobs of 6.x are still read with the setting off: a `short` (item 13) and an `ObjectId` (item 14).
-- **A blob is read within limits, with the setting on as well** (MOR-180): an array of more than `objectMappingSettings().setJavaSerializationMaxArrayLength(...)` elements (default 10 000 000), objects
-  nested deeper than 200 and a stream of more than 16 MiB are refused with an `IllegalArgumentException` before the array is allocated. A blob of 60 bytes could declare an `int[Integer.MAX_VALUE - 8]` and use 8 GB.
-  A legitimate blob with a longer array (a `long[]` of 20 million values) needs the setting raised first; `SerializedBlobs` uses the same setting.
+- **A blob is read and written within limits, with the setting on as well** (MOR-180): refused with an `IllegalArgumentException` are a blob whose arrays have more than
+  `objectMappingSettings().setJavaSerializationMaxArrayLength(...)` elements in total (default 16 777 216, all arrays of the blob added up), objects nested deeper than
+  `objectMappingSettings().setJavaSerializationMaxDepth(...)` (default 200) and a stream of more than 16 MiB. The array is refused before it is allocated; a blob of 60 bytes could
+  declare an `int[Integer.MAX_VALUE - 8]` and use 8 GB. Writing checks the same: Morphium reads the new blob back (the `readObject` and `readResolve` methods of the classes run)
+  and stores nothing if that fails. A legitimate blob beyond a limit (a `long[]` of 20 million values, a chain of 300 linked objects) needs the setting raised first;
+  `SerializedBlobs` uses the same settings.
 
   **Migrate the documents** (recommended):
 

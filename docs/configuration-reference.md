@@ -290,7 +290,8 @@ cfg.objectMappingSettings()
 | `setCheckForNew(boolean)` | true | Check if entity is new before store |
 | `setAutoValues(boolean)` | true | Enable automatic value generation (@LastChange, etc.) |
 | `setObjectSerializationEnabled(boolean)` | false | Store and read objects of classes marked with `@JavaSerialized` as Java serialization blob (before 7.0: `true`, and for every class). See item 10 of the [migration guide](howtos/migration-v6-to-v7.md) |
-| `setJavaSerializationMaxArrayLength(int)` | 10000000 | The longest array that a Java serialization blob may declare; a longer one is refused before it is allocated (MOR-180). Depth (200) and stream size (16 MiB) have fixed limits |
+| `setJavaSerializationMaxArrayLength(int)` | 16777216 | The total length of all arrays in one Java serialization blob; a blob that exceeds it is refused before the array is allocated, on reading and on writing (MOR-180). The stream size has a fixed limit of 16 MiB |
+| `setJavaSerializationMaxDepth(int)` | 200 | The deepest nesting of objects in one Java serialization blob, checked on reading and on writing (MOR-180). A chain of linked objects is as deep as it is long |
 | `setCamelCaseConversionEnabled(boolean)` | true | Convert camelCase to snake_case in MongoDB |
 | `setWarnOnNoEntitySerialization(boolean)` | false | Warn if no entity serialization is available |
 | `setUseBsonDateForJavaTime(boolean)` | false | Store `Instant`, `LocalDate`, `LocalTime` and `LocalDateTime` as native BSON Date instead of Morphium's legacy formats. Mapper path only, see below |

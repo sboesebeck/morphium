@@ -13,10 +13,12 @@ public class ObjectMappingSettings extends Settings {
      */
     private boolean objectSerializationEnabled = false;
     /**
-     * The longest array that a Java serialization blob may declare (MOR-180). A blob of a few bytes can declare an array of gigabytes, which would be allocated before anything
-     * looks at it. Depth and stream size have fixed limits, see {@link de.caluga.morphium.objectmapping.JavaSerialization}.
+     * The total length of all arrays in one Java serialization blob (MOR-180). A blob of a few bytes can declare an array of gigabytes, which would be allocated before anything
+     * looks at it. The depth is limited by {@link #javaSerializationMaxDepth}, the stream size has a fixed limit, see {@link de.caluga.morphium.objectmapping.JavaSerialization}.
      */
     private int javaSerializationMaxArrayLength = de.caluga.morphium.objectmapping.JavaSerialization.DEFAULT_MAX_ARRAY_LENGTH;
+    /** The deepest nesting of objects in one Java serialization blob (MOR-180). A chain of linked objects is as deep as it is long. */
+    private int javaSerializationMaxDepth = (int) de.caluga.morphium.objectmapping.JavaSerialization.MAX_DEPTH;
     private boolean camelCaseConversionEnabled = true;
     private boolean warnOnNoEntitySerialization = false;
     private boolean translateAggregationFieldNames = false;
@@ -81,6 +83,17 @@ public class ObjectMappingSettings extends Settings {
         }
 
         this.javaSerializationMaxArrayLength = javaSerializationMaxArrayLength;
+        return this;
+    }
+    public int getJavaSerializationMaxDepth() {
+        return javaSerializationMaxDepth;
+    }
+    public ObjectMappingSettings setJavaSerializationMaxDepth(int javaSerializationMaxDepth) {
+        if (javaSerializationMaxDepth < 0) {
+            throw new IllegalArgumentException("javaSerializationMaxDepth must not be negative: " + javaSerializationMaxDepth);
+        }
+
+        this.javaSerializationMaxDepth = javaSerializationMaxDepth;
         return this;
     }
     public ObjectMappingSettings disableCamelCaseConversion() {

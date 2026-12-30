@@ -62,10 +62,13 @@ public final class JavaSerialization {
         return cls == byte[].class || cls == ObjectId.class || cls.getName().equals(OBJECT_ID_PROXY) ? ObjectInputFilter.Status.ALLOWED : ObjectInputFilter.Status.REJECTED;
     };
 
-    /** The longest array that a blob may declare, unless {@code objectMappingSettings().setJavaSerializationMaxArrayLength(...)} says otherwise (MOR-180). */
-    public static final int DEFAULT_MAX_ARRAY_LENGTH = 10_000_000;
+    /**
+     * The most elements that all arrays of a blob together may declare, unless {@code objectMappingSettings().setJavaSerializationMaxArrayLength(...)} says otherwise (MOR-180).
+     * Every {@code byte[]} that fits into a document of 16 MiB is below this.
+     */
+    public static final int DEFAULT_MAX_ARRAY_LENGTH = 16 * 1024 * 1024;
 
-    /** The deepest nesting of objects that a blob may have (MOR-180). */
+    /** The deepest nesting of objects that a blob may have, unless {@code objectMappingSettings().setJavaSerializationMaxDepth(...)} says otherwise (MOR-180). */
     public static final long MAX_DEPTH = 200;
 
     /** The most bytes that the stream of a blob may have (MOR-180). A document is 16 MiB at most, so a blob of a document is below this. */
@@ -105,9 +108,19 @@ public final class JavaSerialization {
     }
 
     /**
-     * @throws IllegalArgumentException if the object contains a class that is not allowed; what is written can be read again
+     * Like {@link #write(Object, int, int)} with {@link #DEFAULT_MAX_ARRAY_LENGTH} and {@link #MAX_DEPTH}.
      */
     public static String write(Object o) throws IOException {
+        return write(o, DEFAULT_MAX_ARRAY_LENGTH, (int) MAX_DEPTH);
+    }
+
+    /**
+     * Writes the blob and reads it back with the same limits, so that nothing is stored which {@link #read(String, Collection, int, int)} would refuse. The read back runs the
+     * {@code readObject} and {@code readResolve} methods of the classes, and the object exists twice while it runs.
+     *
+     * @throws IllegalArgumentException if the object contains a class that is not allowed, exceeds a limit or cannot be read again
+     */
+    public static String write(Object o, int maxArrayLength, int maxDepth) throws IOException {
         ByteArrayOutputStream bytes = new ByteArrayOutputStream();
 
         try (ObjectOutputStream out = new ObjectOutputStream(bytes) {
@@ -124,9 +137,22 @@ public final class JavaSerialization {
             }
         }) {
             out.writeObject(o);
+        } catch (StackOverflowError e) {
+            throw new IllegalArgumentException("The object is nested too deep to be serialized, the stack of the thread overflows; nothing was stored. The limit of the depth is "
+                + maxDepth + " (objectMappingSettings().setJavaSerializationMaxDepth(...)).", e);
         }
 
-        return Base64.getMimeEncoder().encodeToString(bytes.toByteArray());
+        String b64 = Base64.getMimeEncoder().encodeToString(bytes.toByteArray());
+
+        try {
+            read(b64, Set.of(), maxArrayLength, maxDepth);
+        } catch (Exception e) {
+            // the message of an exception of a class of the application can quote its content
+            String reason = e instanceof IllegalArgumentException ? e.getMessage() : e.getClass().getName();
+            throw new IllegalArgumentException("The object could not be read from its Java serialization blob later, so nothing was stored: " + reason, e);
+        }
+
+        return b64;
     }
 
     /**
@@ -138,26 +164,41 @@ public final class JavaSerialization {
     }
 
     /**
-     * Like {@link #read(String, Collection)}, with the longest array that the blob may declare. The limits (the array length, {@link #MAX_DEPTH}, {@link #MAX_STREAM_BYTES}) are
-     * checked before the class and before an array is allocated: a blob of 60 bytes that declares an {@code int[Integer.MAX_VALUE - 8]} is refused, not read.
-     *
-     * @param maxArrayLength the longest array of any type that the stream may contain, 0 or more
-     * @throws IllegalArgumentException if the blob contains a class that is not allowed, or exceeds a limit
+     * Like {@link #read(String, Collection, int, int)} with {@link #MAX_DEPTH}.
      */
     public static Object read(String b64, Collection<Class<?>> alsoAllowed, int maxArrayLength) throws IOException, ClassNotFoundException {
+        return read(b64, alsoAllowed, maxArrayLength, (int) MAX_DEPTH);
+    }
+
+    /**
+     * Like {@link #read(String, Collection)}, with the limits of the blob. The limits (the total array length, the depth, {@link #MAX_STREAM_BYTES}) are checked before the class
+     * and before an array is allocated: a blob of 60 bytes that declares an {@code int[Integer.MAX_VALUE - 8]} is refused, not read.
+     *
+     * @param maxArrayLength the most elements that all arrays of the stream together may have, of any type, 0 or more
+     * @param maxDepth       the deepest nesting of objects, 0 or more
+     * @throws IllegalArgumentException if the blob contains a class that is not allowed, or exceeds a limit
+     */
+    public static Object read(String b64, Collection<Class<?>> alsoAllowed, int maxArrayLength, int maxDepth) throws IOException, ClassNotFoundException {
+        long[] arrayElements = new long[1];
         String[] refused = new String[1];
         String[] exceeded = new String[1];
 
         try (ObjectInputStream in = new ObjectInputStream(new ByteArrayInputStream(Base64.getMimeDecoder().decode(b64)))) {
             ObjectInputFilter filter = info -> {
                 // the limits come first: nothing that exceeds them is created
-                if (info.arrayLength() > maxArrayLength) {
-                    exceeded[0] = "an array of " + info.arrayLength() + " elements (the limit is " + maxArrayLength + ")";
+                // -1 for everything that is no array
+                if (info.arrayLength() > 0) {
+                    arrayElements[0] += info.arrayLength();
+                }
+
+                if (arrayElements[0] > maxArrayLength) {
+                    exceeded[0] = "arrays with a total length of " + arrayElements[0] + " elements (the limit for all arrays of a blob together is " + maxArrayLength
+                        + ", see objectMappingSettings().setJavaSerializationMaxArrayLength(...))";
                     return ObjectInputFilter.Status.REJECTED;
                 }
 
-                if (info.depth() > MAX_DEPTH) {
-                    exceeded[0] = "objects nested deeper than " + MAX_DEPTH;
+                if (info.depth() > maxDepth) {
+                    exceeded[0] = "objects nested deeper than " + maxDepth + " (see objectMappingSettings().setJavaSerializationMaxDepth(...))";
                     return ObjectInputFilter.Status.REJECTED;
                 }
 
@@ -184,8 +225,7 @@ public final class JavaSerialization {
             return in.readObject();
         } catch (InvalidClassException e) {
             if (exceeded[0] != null) {
-                throw new IllegalArgumentException("The Java serialization blob contains " + exceeded[0] + ", which is more than Morphium reads. The limit of the array length is "
-                    + "objectMappingSettings().setJavaSerializationMaxArrayLength(...).", e);
+                throw new IllegalArgumentException("The Java serialization blob contains " + exceeded[0] + ", which is more than Morphium reads.", e);
             }
 
             if (refused[0] != null) {
@@ -193,6 +233,9 @@ public final class JavaSerialization {
             }
 
             throw e;
+        } catch (StackOverflowError e) {
+            throw new IllegalArgumentException("The Java serialization blob is nested too deep to be read, the stack of the thread overflows. The limit of the depth is " + maxDepth
+                + " (objectMappingSettings().setJavaSerializationMaxDepth(...)).", e);
         }
     }
 
