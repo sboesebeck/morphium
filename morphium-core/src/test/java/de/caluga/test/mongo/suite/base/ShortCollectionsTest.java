@@ -456,8 +456,8 @@ public class ShortCollectionsTest extends MultiDriverTestBase {
             Map<String, Object> doc = m.getMapper().serialize(h);
             AESEncryptionProvider aes = new AESEncryptionProvider();
             aes.setDecryptionKey(key);
-            // the content of a FIELD is what it was before MOR-173; only the members of a container changed
-            assertEquals("{\"value\":7}", new String(aes.decrypt((byte[]) doc.get("field"))).replace(" ", ""));
+            // GH-651: a field holds the number, as 6.x wrote it (7.0 snapshots wrote {"value": 7}, which is still read)
+            assertEquals("7", new String(aes.decrypt((byte[]) doc.get("field"))).replace(" ", ""));
             assertEquals("[8,9]", new String(aes.decrypt((byte[]) doc.get("list"))).replace(" ", ""));
         }
     }
