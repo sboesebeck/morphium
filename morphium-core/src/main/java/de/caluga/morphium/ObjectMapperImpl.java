@@ -941,6 +941,13 @@ public class ObjectMapperImpl implements MorphiumObjectMapper {
                     continue;
                 }
 
+                // MOR-147: Optional is no stored form; the driver would refuse it without a word about class or field
+                if (value instanceof java.util.Optional || value instanceof java.util.OptionalInt
+                        || value instanceof java.util.OptionalLong || value instanceof java.util.OptionalDouble) {
+                    throw new IllegalArgumentException("The field " + cls.getName() + "." + f + " holds a " + value.getClass().getSimpleName()
+                            + ", which Morphium cannot store. Use the plain type (a null field is not stored) instead.");
+                }
+
                 if (dbo.containsKey(fName)) {
                     //already stored, skip it
                     log.warn("Field " + fName + " is shadowed - inherited values?");

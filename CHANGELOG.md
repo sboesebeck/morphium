@@ -356,6 +356,9 @@ One atomic conditional update or upsert per repository method (`where`, `set`, `
 
 ### Fixed
 
+#### An `Optional` field is refused by the mapper with the class and the field (MOR-147)
+`store()` of an entity whose field held an `Optional` failed in the driver with "Error sending Request: Unhandled Data type: java.util.Optional" and named neither class nor field. The mapper refuses `Optional`, `OptionalInt`, `OptionalLong` and `OptionalDouble` values now with an `IllegalArgumentException` that names both. An `Optional` field that is `null` is stored as before (not at all). `Optional` is listed as not supported in the developer guide; supporting it as a stored form is not part of this change.
+
 #### The cache housekeeper no longer stops its expiry pass at an entry it cannot process (MOR-208, MOR-206)
 The pass removes the objects of an expired cached result from the id cache one by one; an element without a readable id threw, the exception left the whole pass, and that entry and all entries after it stayed in the cache until the next pass, which failed at the same entry again. A failing element is logged now and the entry is removed anyway. `asMapList()` of a cached entity (MOR-206) was already served from the database and not from the cache since #579; a test pins that a write is seen.
 

@@ -2809,7 +2809,7 @@ tasks:
 - id: MOR-147
   title: 'An Optional field is refused by the driver with Error sending Request instead of by the mapper with the field'
   type: defect
-  status: open
+  status: done
   priority: 3
   effort: S
   description: 'Executed on mongo:8 and on the InMemoryDriver: store() of an entity with Optional<String> opt = Optional.of("x") throws MorphiumDriverException: Error sending Request: caused by RuntimeException: Unhandled Data type: java.util.Optional, and nothing is stored. The message names neither the entity nor the field, and the value passed the mapper untouched. The same value as a query argument is MOR-139.'
@@ -2820,6 +2820,7 @@ tasks:
   source:
   - 'docs/research/value-parity-handover.md (MOR-147)'
   - 'morphium-core/src/main/java/de/caluga/morphium/ObjectMapperImpl.java'
+  evidence: 'OptionalFieldIsRefusedTest (pooled and inmem): red before (Error sending Request / Unhandled Data type: java.util.Optional, no class or field named), green after; the mapper refuses Optional, OptionalInt, OptionalLong, OptionalDouble with class and field; a null Optional field still stores. Listed as not supported in docs/developer-guide.md.'
 - id: MOR-148
   title: 'driverSettings().setUuidRepresentation(...) has no effect'
   type: defect

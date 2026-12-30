@@ -4,7 +4,7 @@ As of 2026-10-15. Generated from `docs/tasks/ledger.yaml` with `python3 scripts/
 
 Sources: [reproduction](../research/reproduction-results.md), [jakarta-data](../research/jakarta-data-1.1.md), [other-clients](../research/other-clients.md)
 
-Status: open 52, blocked 2, done 173
+Status: open 51, blocked 2, done 174
 
 ## Overview
 
@@ -29,7 +29,6 @@ Status: open 52, blocked 2, done 173
 | MOR-143 | open | 3 | defect | InMemoryDriver: a Decimal128 and a double are not compared by value | S | GitHub #584 |  |
 | MOR-145 | open | 3 | verification | RawJavaTimeFollowsMapperTest: a Set and an array in a raw map are not tested | S |  |  |
 | MOR-146 | open | 3 | verification | Value parity matrix: the buffered writer, the bulk context, the element operators and the Single driver | M |  |  |
-| MOR-147 | open | 3 | defect | An Optional field is refused by the driver with Error sending Request instead of by the mapper with the field | S |  |  |
 | MOR-149 | open | 3 | analysis | Plan: one place that computes the stored form of a value for every way | L |  |  |
 | MOR-153 | open | 3 | defect | PoppyDB: malformed wire messages get no answer, and the InvalidBSON answer may never reach the client | M |  |  |
 | MOR-154 | open | 3 | defect | PoppyDB and the InMemoryDriver accept an unknown collation locale | S | GitHub #584 |  |
@@ -224,6 +223,7 @@ Status: open 52, blocked 2, done 173
 | MOR-127 | done | 3 | defect | InMemoryDriver stores and compares live Java objects where the wire driver stores the encoded form (#336) | L |  | MOR-137, MOR-141 |
 | MOR-142 | done | 3 | defect | InMemoryDriver: a sub-document is equal whatever its key order, and ranges on sub-documents differ from mongod | M | GitHub #584 |  |
 | MOR-144 | done | 3 | defect | InMemoryDriver: a String filter matches a stored ObjectId, and a range on an ObjectId finds nothing | S | GitHub #584 |  |
+| MOR-147 | done | 3 | defect | An Optional field is refused by the driver with Error sending Request instead of by the mapper with the field | S |  |  |
 | MOR-148 | done | 3 | defect | driverSettings().setUuidRepresentation(...) has no effect | S | GitHub #582 |  |
 | MOR-174 | done | 3 | defect | JDQL: the boolean literal true is refused in IN, BETWEEN and LIKE | S |  |  |
 | MOR-178 | done | 3 | defect | @Encrypted: a Short field cannot be read back, a List<Short> comes back as raw JSON values | S |  |  |
@@ -2698,9 +2698,11 @@ Source: docs/research/value-parity-handover.md (MOR-146), morphium-core/src/test
 
 ### MOR-147 An Optional field is refused by the driver with Error sending Request instead of by the mapper with the field
 
-Status **open**, priority 3, type defect, effort S
+Status **done**, priority 3, type defect, effort S
 
 Executed on mongo:8 and on the InMemoryDriver: store() of an entity with Optional<String> opt = Optional.of("x") throws MorphiumDriverException: Error sending Request: caused by RuntimeException: Unhandled Data type: java.util.Optional, and nothing is stored. The message names neither the entity nor the field, and the value passed the mapper untouched. The same value as a query argument is MOR-139.
+
+Evidence: OptionalFieldIsRefusedTest (pooled and inmem): red before (Error sending Request / Unhandled Data type: java.util.Optional, no class or field named), green after; the mapper refuses Optional, OptionalInt, OptionalLong, OptionalDouble with class and field; a null Optional field still stores. Listed as not supported in docs/developer-guide.md.
 
 Acceptance:
 

@@ -37,6 +37,8 @@ cfg.messagingSettings().setUseChangeStream(true);
 - Field‑level encryption: `@Encrypted` (requires an encryption provider/key)
 - Ids and fields can be `MorphiumId` or `org.bson.types.ObjectId`; both are stored as a BSON ObjectId (also in lists, sets, arrays and maps). A hex String is not converted to an `ObjectId`.
 
+- `java.util.Optional` (also `OptionalInt`, `OptionalLong`, `OptionalDouble`) is **not supported** as a field type with a value: storing an entity whose field holds one is refused with an `IllegalArgumentException` that names the class and the field. Use the plain type; a `null` field is not stored.
+
 _hint_: All times and timeout settings are in milliseconds throughout whole Morphium
 
 ### Example
