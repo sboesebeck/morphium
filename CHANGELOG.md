@@ -294,6 +294,9 @@ Only the configured compressor is offered and used if the server accepts it; Pop
 
 ### Added
 
+#### A build checks that a Quarkus application with morphium still builds as a native image (MOR-225)
+`scripts/native/check-native-image.sh` builds the native image of a small application (`quarkus-morphium/native-smoke`), starts it twice and fails if it does not start or if two processes create ids that differ in the time only (#612). The workflow `native-image.yml` runs it weekly, for a release tag and for a change of the extension. What works in a native image and what does not is in `docs/howtos/native-image.md`: zstd-jni and GraalJS do not.
+
 #### `Query.modify()`: a mapper-aware builder for one atomic update (MOR-006, MOR-007, MOR-012, incubating)
 `query.modify().set(...).inc(...).setOnInsert(...).upsert().findOneAndUpdate(ReturnDocument.AFTER)`, plus `updateOne()`, `updateMany()`, `tryFindOneAndUpdate()` (returns `UpdateOutcome`). Operators include `min`, `max`, `mul`, `rename`, `currentDate`, `push`/`addToSet` with `$each` and `PushOptions`; enum and metamodel field names work. Nothing is written before the terminal call; field names and values are mapped, `@Version`, `@LastChange`, `@CreationTime` follow. `FindAndModifyOptions` also works with raw maps; `isDuplicateKey()` tells a lost conditional upsert.
 

@@ -4,14 +4,13 @@ As of 2026-10-15. Generated from `docs/tasks/ledger.yaml` with `python3 scripts/
 
 Sources: [reproduction](../research/reproduction-results.md), [jakarta-data](../research/jakarta-data-1.1.md), [other-clients](../research/other-clients.md)
 
-Status: open 55, blocked 2, done 169
+Status: open 55, blocked 2, done 170
 
 ## Overview
 
 | ID | Status | Prio | Type | Title | Effort | Ticket | Depends on |
 |---|---|---|---|---|---|---|---|
 | MOR-219 | open | 2 | implementation | Server-side JavaScript: run scripts on worker threads with a large stack and give up on a wedged evaluation | L | GitHub #550 |  |
-| MOR-225 | open | 2 | infrastructure | No build checks that a Quarkus application with morphium still builds as a native image | M |  |  |
 | MOR-015 | blocked | 3 | implementation | Option D: opt-in INHERIT mode for @Embedded translateCamelCase | L |  | MOR-001, MOR-014 |
 | MOR-020 | blocked | 3 | implementation | Jakarta Data 1.1: @Is, constraints, @First and attribute-only Restriction | L |  | MOR-019, MOR-023 |
 | MOR-103 | open | 3 | defect | Writer path: guard the numeric operators on an @Encrypted field | S |  |  |
@@ -67,6 +66,7 @@ Status: open 55, blocked 2, done 169
 | MOR-223 | open | 3 | cleanup | Wire protocol: small leftovers of the nesting limit | S | GitHub #585 |  |
 | MOR-228 | open | 3 | defect | InMemoryDriver expressions: $add with a null operand and $arrayElemAt with a negative index | S |  | MOR-155 |
 | MOR-229 | open | 3 | implementation | InMemoryDriver: _id with an operator map ($in, $eq, a range) is a collection scan when only the _id index exists | S |  | MOR-161 |
+| MOR-230 | open | 3 | defect | Native image: zstd-jni builds but cannot be used (UnsatisfiedLinkError at the first call) | M |  | MOR-225 |
 | MOR-001 | done | 1 | analysis | Decide the serialisation approach for update operator maps (options A to E) | S |  |  |
 | MOR-002 | done | 1 | defect | Option B: marshal every operator map in Query.findOneAndUpdate | M |  | MOR-001 |
 | MOR-003 | done | 1 | defect | findOneAndUpdate with a compound filter and upsert collides on _id (code 66) | S |  |  |
@@ -183,6 +183,7 @@ Status: open 55, blocked 2, done 169
 | MOR-212 | done | 2 | defect | PoppyDB election: after a priority takeover the lower-priority node wins the next term 235 ms later | M | GitHub #575 |  |
 | MOR-213 | done | 2 | defect | PoppyDB tests pick a free port by closing a ServerSocket and binding later: "Address already in use" under load | M |  |  |
 | MOR-217 | done | 2 | defect | PoppyDB does not exit on SIGTERM: shutdown() waits forever for the worker event loop group | M | GitHub #574 |  |
+| MOR-225 | done | 2 | infrastructure | No build checks that a Quarkus application with morphium still builds as a native image | M |  |  |
 | MOR-227 | done | 2 | defect | JDQL: >, >=, < and <= with the literal true compare with null | S |  | MOR-174 |
 | MOR-011 | done | 3 | implementation | Typed lease / try-acquire primitive | M |  | MOR-010 |
 | MOR-012 | done | 3 | implementation | Builder accepts type-safe field references | M |  | MOR-006 |
@@ -3937,9 +3938,11 @@ Commits: ced9ff21b, 024cb7688
 
 ### MOR-225 No build checks that a Quarkus application with morphium still builds as a native image
 
-Status **open**, priority 2, type infrastructure, effort M
+Status **done**, priority 2, type infrastructure, effort M
 
 GitHub #612 and #613 were found by hand on 2026-12-29: every test was green while the native build failed and all processes of one image created the same ids. A native build of a small application (quarkus-morphium, one entity) takes about 2 minutes on gandalf. An application that adds GraalJS or zstd-jni to a native image was never tested.
+
+Evidence: scripts/native/check-native-image.sh builds quarkus-morphium/native-smoke (one entity, InMemoryDriver) as a native image in the Mandrel builder container (jdk-25: Quarkus 4.0.1 asks for Mandrel 25.0.4; jdk-21 is refused), starts it twice and fails if it does not start, does not store and find its entity, or if two processes create ids that differ in the time only. Green on the current code (image build 7 to 9 minutes on an arm64 laptop in Docker). Red on the MorphiumId from before the fix of #612 (4d3e9fdc0^): FAILED, ids 85b4810001daf4a5 to a9 created by both processes. A first version compared whole ids and stayed green on the old code (the time differs between two starts): found by this red run and corrected. Workflow .github/workflows/native-image.yml: weekly, for a tag v*, by hand, and for a pull request that touches the extension, the script, MorphiumId, Compressors, ZstdCodec or JsSandbox; not run on GitHub yet. GraalJS and zstd-jni, tried with --graaljs and --zstd and written down in docs/howtos/native-image.md: zstd-jni builds but fails at first use with UnsatisfiedLinkError (Zstd.compressBound), GraalJS does not build with Mandrel (Unknown name in option specification: macro:truffle-svm); not tried with a GraalVM that has Truffle. zstd-jni is MOR-230.
 
 Acceptance:
 
@@ -4010,4 +4013,19 @@ Acceptance:
 Depends on: MOR-161
 
 Source: morphium-core/src/main/java/de/caluga/morphium/driver/inmem/InMemoryDriver.java
+
+### MOR-230 Native image: zstd-jni builds but cannot be used (UnsatisfiedLinkError at the first call)
+
+Status **open**, priority 3, type defect, effort M
+
+Found by MOR-225. A Quarkus native image with zstd-jni on the class path builds, and Compressors.requireAvailable(COMPRESSOR_ZSTD) fails at run time with UnsatisfiedLinkError: com.github.luben.zstd.Zstd.compressBound(J)J: the native library of zstd-jni is not in the image and the JNI methods are not registered. Reproduce: scripts/native/check-native-image.sh --zstd. compressionType ZSTD on a wire driver is unusable in a native image until the extension registers the resource of the library and the JNI access of the zstd classes (or the build says so).
+
+Acceptance:
+
+- scripts/native/check-native-image.sh --zstd is green, and the matrix of .github/workflows/native-image.yml has the variant
+- Or the extension fails the build with a message that names zstd-jni when it is on the class path of a native build
+
+Depends on: MOR-225
+
+Source: quarkus-morphium/deployment/src/main/java/de/caluga/morphium/quarkus/deployment/MorphiumProcessor.java, morphium-core/src/main/java/de/caluga/morphium/driver/wireprotocol/Compressors.java
 

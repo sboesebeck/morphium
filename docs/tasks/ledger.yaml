@@ -4011,7 +4011,7 @@ tasks:
 - id: MOR-225
   title: 'No build checks that a Quarkus application with morphium still builds as a native image'
   type: infrastructure
-  status: open
+  status: done
   priority: 2
   effort: M
   description: 'GitHub #612 and #613 were found by hand on 2026-12-29: every test was green while the native build failed and all processes of one image created the same ids. A native build of a small application (quarkus-morphium, one entity) takes about 2 minutes on gandalf. An application that adds GraalJS or zstd-jni to a native image was never tested.'
@@ -4021,6 +4021,8 @@ tasks:
   source:
   - quarkus-morphium/deployment/src/main/java/de/caluga/morphium/quarkus/deployment/MorphiumProcessor.java
   - morphium-core/src/main/java/de/caluga/morphium/driver/MorphiumId.java
+  evidence: 'scripts/native/check-native-image.sh builds quarkus-morphium/native-smoke (one entity, InMemoryDriver) as a native image in the Mandrel builder container (jdk-25: Quarkus 4.0.1 asks for Mandrel 25.0.4; jdk-21 is refused), starts it twice and fails if it does not start, does not store and find its entity, or if two processes create ids that differ in the time only. Green on the current code (image build 7 to 9 minutes on an arm64 laptop in Docker). Red on the MorphiumId from before the fix of #612 (4d3e9fdc0^): FAILED, ids 85b4810001daf4a5 to a9 created by both processes. A first version compared whole ids and stayed green on the old code (the time differs between two starts): found by this red run and corrected. Workflow .github/workflows/native-image.yml: weekly, for a tag v*, by hand, and for a pull request that touches the extension, the script, MorphiumId, Compressors, ZstdCodec or JsSandbox; not run on GitHub yet. GraalJS and zstd-jni, tried with --graaljs and --zstd and written down in docs/howtos/native-image.md: zstd-jni builds but fails at first use with UnsatisfiedLinkError (Zstd.compressBound), GraalJS does not build with Mandrel (Unknown name in option specification: macro:truffle-svm); not tried with a GraalVM that has Truffle. zstd-jni is MOR-230.'
+
 - id: MOR-226
   title: 'DumpGuardTest fails under load: it looks for a gap between two dumps that does not exist'
   type: defect
@@ -4080,3 +4082,18 @@ tasks:
   - morphium-core/src/main/java/de/caluga/morphium/driver/inmem/InMemoryDriver.java
   depends_on:
   - MOR-161
+- id: MOR-230
+  title: 'Native image: zstd-jni builds but cannot be used (UnsatisfiedLinkError at the first call)'
+  type: defect
+  status: open
+  priority: 3
+  effort: M
+  description: 'Found by MOR-225. A Quarkus native image with zstd-jni on the class path builds, and Compressors.requireAvailable(COMPRESSOR_ZSTD) fails at run time with UnsatisfiedLinkError: com.github.luben.zstd.Zstd.compressBound(J)J: the native library of zstd-jni is not in the image and the JNI methods are not registered. Reproduce: scripts/native/check-native-image.sh --zstd. compressionType ZSTD on a wire driver is unusable in a native image until the extension registers the resource of the library and the JNI access of the zstd classes (or the build says so).'
+  acceptance:
+  - 'scripts/native/check-native-image.sh --zstd is green, and the matrix of .github/workflows/native-image.yml has the variant'
+  - 'Or the extension fails the build with a message that names zstd-jni when it is on the class path of a native build'
+  source:
+  - quarkus-morphium/deployment/src/main/java/de/caluga/morphium/quarkus/deployment/MorphiumProcessor.java
+  - morphium-core/src/main/java/de/caluga/morphium/driver/wireprotocol/Compressors.java
+  depends_on:
+  - MOR-225

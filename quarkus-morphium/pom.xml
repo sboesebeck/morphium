@@ -23,6 +23,7 @@
     <module>deployment</module>
     <module>testing</module>
     <module>integration-tests</module>
+    <module>native-smoke</module>
   </modules>
 
   <!-- quarkus.version is defined in morphium-parent so that a Quarkus
