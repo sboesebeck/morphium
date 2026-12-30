@@ -2962,7 +2962,7 @@ tasks:
 - id: MOR-157
   title: 'Failures that are still swallowed: aggregate with a callback, complexQueryOne, messaging reread, two mappers'
   type: defect
-  status: open
+  status: done
   priority: 2
   effort: M
   description: 'Found while implementing the read error contract (MOR-139) and the exception model (#210). (1) AggregatorImpl.aggregate(callback) swallows the exception of the command. (2) Query.complexQueryOne(Map) raises a NullPointerException without a sort. (3) MultiCollectionMessaging: a failed reread is swallowed since the re-wraps were removed. (4) AtomicBooleanMapper and BsonGeoMapper answer silently for a value they cannot read. (5) On the InMemoryDriver an aggregation $match with a value the encoder refuses answered empty; check after MOR-127.'
@@ -2971,6 +2971,8 @@ tasks:
   source:
   - morphium-core/src/main/java/de/caluga/morphium/aggregation/AggregatorImpl.java
   - morphium-core/src/main/java/de/caluga/morphium/query/Query.java
+  evidence: 'AsyncAggregationFailureTest (pooled and inmem) and SwallowedFailuresTest (inmem): red on the unfixed code: the two callback tests on the pooled driver, and complexQueryOne, AtomicBoolean and geo mapper tests (5 of 9 cases), green with the fixes; related tests (aggregation, mappers, geo, query, exception model) 298 run, 0 failures. Point 3 (MultiCollectionMessaging reread) is correct as it is: the failure is logged at error with its cause and LegacyProcessedByRepair only acts on a null field. Point 5 (InMem aggregation match with a value the encoder refuses) is correct after MOR-127: pooled and inmem both raise MorphiumDriverException (probed, no test needed).'
+
 - id: MOR-158
   title: 'Exception model: the remaining bare RuntimeExceptions and IllegalArgumentExceptions'
   type: cleanup

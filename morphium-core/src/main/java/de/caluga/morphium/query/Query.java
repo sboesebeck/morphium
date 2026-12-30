@@ -1056,7 +1056,8 @@ public class Query<T> implements Cloneable {
         FindCommand settings = getFindCmd();
 
         try {
-            settings.setFilter(query).setSkip(skip).setSort(new LinkedHashMap<>(sort)).setLimit(limit);
+            // complexQueryOne(Map) has no sort: nothing to sort by is an empty sort, not a NullPointerException (MOR-157)
+            settings.setFilter(query).setSkip(skip).setSort(sort == null ? new LinkedHashMap<>() : new LinkedHashMap<>(sort)).setLimit(limit);
 
             if (collation != null) {
                 settings.setCollation(getCollation().toQueryObject());

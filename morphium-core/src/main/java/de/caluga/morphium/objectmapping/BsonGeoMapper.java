@@ -17,9 +17,20 @@ public class BsonGeoMapper implements MorphiumTypeMapper<Geo> {
     @SuppressWarnings({"ConstantConditions", "unchecked", "rawtypes"})
     @Override
     public Geo unmarshall(Object d) {
-        if (!(d instanceof Map)) return null;
+        if (d == null) {
+            return null;
+        }
+
+        // a value that is no GeoJSON document was null before, the field was empty without a word (MOR-157)
+        if (!(d instanceof Map)) {
+            throw new IllegalArgumentException("A geo value cannot be read from " + d.getClass().getName() + " " + d + ": it is stored as a GeoJSON document {type, coordinates}");
+        }
 
         Map data = (Map) d;
+
+        if (data.get("type") == null) {
+            throw new IllegalArgumentException("A geo value needs a type: " + data);
+        }
 
         String type = data.get("type").toString();
 
@@ -30,6 +41,10 @@ public class BsonGeoMapper implements MorphiumTypeMapper<Geo> {
                 break;
             }
         }
+        if (ty == null) {
+            throw new IllegalArgumentException("Unsupported geo type " + type);
+        }
+
         Geo ret = null;
         switch (ty) {
             case POINT:

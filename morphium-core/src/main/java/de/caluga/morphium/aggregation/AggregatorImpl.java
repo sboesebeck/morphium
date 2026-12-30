@@ -394,13 +394,19 @@ public class AggregatorImpl<T, R> implements Aggregator<T, R> {
             }
         } else {
             morphium.queueTask(() -> {
+                long start = System.currentTimeMillis();
+                List<R> result;
+
                 try {
-                    long start = System.currentTimeMillis();
-                    List<R> result = deserializeList();
-                    callback.onOperationSucceeded(AsyncOperationType.READ, null, System.currentTimeMillis() - start, result, null, AggregatorImpl.this);
-                } catch (MorphiumDriverException e) {
+                    result = deserializeList();
+                } catch (RuntimeException e) {
+                    // a failed command (MorphiumDriverException) or a document that cannot be mapped: the callback is told, it waits for one of the two answers (MOR-157)
                     log.error("error in queued task", e);
+                    callback.onOperationError(AsyncOperationType.READ, null, System.currentTimeMillis() - start, e.getMessage(), e, null, AggregatorImpl.this);
+                    return;
                 }
+
+                callback.onOperationSucceeded(AsyncOperationType.READ, null, System.currentTimeMillis() - start, result, null, AggregatorImpl.this);
             });
         }
     }
@@ -453,17 +459,25 @@ public class AggregatorImpl<T, R> implements Aggregator<T, R> {
             }
         } else {
             morphium.queueTask(() -> {
-                AggregateMongoCommand cmd = getAggregateCmd();
+                long start = System.currentTimeMillis();
+                AggregateMongoCommand cmd = null;
+                List<Map<String, Object>> ret;
 
                 try {
-                    long start = System.currentTimeMillis();
-                    List<Map<String, Object>> ret = cmd.execute();
-                    callback.onOperationSucceeded(AsyncOperationType.READ, null, System.currentTimeMillis() - start, ret, null, AggregatorImpl.this);
-                } catch (MorphiumDriverException e) {
+                    cmd = getAggregateCmd();
+                    ret = cmd.execute();
+                } catch (RuntimeException e) {
+                    // the callback waits for an answer (MOR-157)
                     LoggerFactory.getLogger(AggregatorImpl.class).error("error", e);
+                    callback.onOperationError(AsyncOperationType.READ, null, System.currentTimeMillis() - start, e.getMessage(), e, null, AggregatorImpl.this);
+                    return;
                 } finally {
-                    cmd.releaseConnection();
+                    if (cmd != null) {
+                        cmd.releaseConnection();
+                    }
                 }
+
+                callback.onOperationSucceeded(AsyncOperationType.READ, null, System.currentTimeMillis() - start, ret, null, AggregatorImpl.this);
             });
         }
     }

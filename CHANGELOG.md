@@ -350,6 +350,9 @@ One atomic conditional update or upsert per repository method (`where`, `set`, `
 
 ### Fixed
 
+#### Failures that were swallowed now reach the caller (MOR-157)
+`Aggregator.aggregate(callback)` and `aggregateMap(callback)` on the wire drivers logged a failed command and never called the callback, so a caller that waited for the answer waited for ever; `onOperationError` is called now (the InMemoryDriver already did). `Query.complexQueryOne(Map)` raised a `NullPointerException` without a sort. `AtomicBooleanMapper` read anything but a boolean as `false`, `BsonGeoMapper` answered `null` or raised a `NullPointerException` for a value that is no GeoJSON document; both raise an `IllegalArgumentException` that names the value now.
+
 #### JDQL: the literals `true` and `false` are operands everywhere (MOR-174, MOR-226)
 `WHERE x >= true` (and `>`, `<`, `<=`) ignored the literal and compared with null, so it matched the rows whose field is null; `x IN (true)` and `x BETWEEN false AND true` were refused with "neither a parameter nor a literal". `true` and `false` are boolean operands in every place that takes an operand now, and a boolean is compared with booleans only, `false` before `true`, as mongod does: a string, number, enum or date field has no match. `x LIKE true` stays what it was (the pattern is the text `true`, as for the parameter `?1` with `true`). Test: `JdqlBooleanLiteralTest`; the version differential against 6.3.17 has no row without a reason.
 
