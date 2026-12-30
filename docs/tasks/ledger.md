@@ -3118,6 +3118,8 @@ Acceptance:
 
 Source: scripts/compat/accepted-differences.tsv, scripts/compat/version-differential.sh
 
+Commits: ecddfd1cc
+
 ### MOR-176 IdCacheTest is flaky: the buffered writer clears the cache after the test has cached its query
 
 Status **done**, priority 2, type defect, effort S
