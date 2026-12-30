@@ -1669,7 +1669,7 @@ No listener or answer callback is started after `terminate()`; one that is runni
 - [ ] (46) If you use `--compressor` on PoppyDB, set the same compression type on the clients that should get compressed replies; with zstd add `com.github.luben:zstd-jni`.
 - [ ] (53) With `CREATE_ON_STARTUP`, check the log of the first start for index errors and check for duplicates under unique indexes.
 - [ ] (54) Search for `watchAsync` and `watchDbAsync`: check the connection pool size, the driver, the pipeline and the flag.
-- [ ] `atlasUrl`: the server speaks TLS where the URL asks for it, and the credentials of the URL are valid (item 59)
+- [ ] (59) `atlasUrl`: check that the server speaks TLS where the URL asks for it, and that the credentials of the URL are valid.
 
 **Tests with the InMemoryDriver**
 
