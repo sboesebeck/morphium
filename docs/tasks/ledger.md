@@ -4,7 +4,7 @@ As of 2026-10-15. Generated from `docs/tasks/ledger.yaml` with `python3 scripts/
 
 Sources: [reproduction](../research/reproduction-results.md), [jakarta-data](../research/jakarta-data-1.1.md), [other-clients](../research/other-clients.md)
 
-Status: open 51, blocked 2, done 174
+Status: open 51, blocked 2, done 175
 
 ## Overview
 
@@ -23,7 +23,6 @@ Status: open 51, blocked 2, done 174
 | MOR-112 | open | 3 | implementation | hasJournal() reads the journal capability from the handshake instead of the PoppyDB brand | S |  | MOR-111 |
 | MOR-114 | open | 3 | implementation | Showcase module: CI, the docs hub from docs/, the old repository | M |  |  |
 | MOR-123 | open | 3 | defect | Enum: @Enumerated(ORDINAL) and an overridden toString() differ between the mapper and a raw map | M |  |  |
-| MOR-124 | open | 3 | defect | java.sql.Timestamp: the mapper stores a long, a raw map a date | S |  |  |
 | MOR-125 | open | 3 | defect | Custom-mapped values in a list and in a Map<String, Object> cannot be found by their value | M |  |  |
 | MOR-126 | open | 3 | defect | Values that cannot be found by value or read back: @Embedded equality, BigInteger, Calendar | M |  |  |
 | MOR-143 | open | 3 | defect | InMemoryDriver: a Decimal128 and a double are not compared by value | S | GitHub #584 |  |
@@ -63,6 +62,7 @@ Status: open 51, blocked 2, done 174
 | MOR-228 | open | 3 | defect | InMemoryDriver expressions: $add with a null operand and $arrayElemAt with a negative index | S |  | MOR-155 |
 | MOR-229 | open | 3 | implementation | InMemoryDriver: _id with an operator map ($in, $eq, a range) is a collection scan when only the _id index exists | S |  | MOR-161 |
 | MOR-230 | open | 3 | defect | Native image: zstd-jni builds but cannot be used (UnsatisfiedLinkError at the first call) | M |  | MOR-225 |
+| MOR-231 | open | 3 | clarification | Decide the stored form of java.sql.Timestamp: a long (mapper) or a BSON date (raw map) | S |  | MOR-124 |
 | MOR-001 | done | 1 | analysis | Decide the serialisation approach for update operator maps (options A to E) | S |  |  |
 | MOR-002 | done | 1 | defect | Option B: marshal every operator map in Query.findOneAndUpdate | M |  | MOR-001 |
 | MOR-003 | done | 1 | defect | findOneAndUpdate with a compound filter and upsert collides on _id (code 66) | S |  |  |
@@ -220,6 +220,7 @@ Status: open 51, blocked 2, done 174
 | MOR-113 | done | 3 | implementation | The showcase application becomes an optional module of the repository | M |  |  |
 | MOR-115 | done | 3 | documentation | Showcase: the pages say what holds for 7.0, a page for atomic updates, a migration page 6 to 7 | M |  |  |
 | MOR-122 | done | 3 | defect | BigDecimal: the mapper stores a double, a raw map a Decimal128 | M |  | MOR-140 |
+| MOR-124 | done | 3 | defect | java.sql.Timestamp: the mapper stores a long, a raw map a date | S |  |  |
 | MOR-127 | done | 3 | defect | InMemoryDriver stores and compares live Java objects where the wire driver stores the encoded form (#336) | L |  | MOR-137, MOR-141 |
 | MOR-142 | done | 3 | defect | InMemoryDriver: a sub-document is equal whatever its key order, and ranges on sub-documents differ from mongod | M | GitHub #584 |  |
 | MOR-144 | done | 3 | defect | InMemoryDriver: a String filter matches a stored ObjectId, and a range on an ObjectId finds nothing | S | GitHub #584 |  |
@@ -2298,9 +2299,11 @@ Source: docs/research/value-parity-handover.md (the tasks that already existed),
 
 ### MOR-124 java.sql.Timestamp: the mapper stores a long, a raw map a date
 
-Status **open**, priority 3, type defect, effort S
+Status **done**, priority 3, type defect, effort S
 
 TimestampMapper stores a java.sql.Timestamp as a long, BsonEncoder writes it as a date (it is a java.util.Date). Not found across the ways, and a raw-written document cannot be read back (Deserialization failed for field).
+
+Evidence: TimestampReadsBothFormsTest red before (Deserialization failed for field ts, a BSON date), green after on pooled and inmem; the raw-written cells of the value parity matrix read back (back=same, 4 cells per driver). The difference that remains (the mapper writes a long, a raw map a date, so the ways do not find each other) is documented on the migration page and kept as a narrowed gap line in known-gaps.tsv; which form to write is MOR-231.
 
 Acceptance:
 
@@ -4046,4 +4049,18 @@ Acceptance:
 Depends on: MOR-225
 
 Source: quarkus-morphium/deployment/src/main/java/de/caluga/morphium/quarkus/deployment/MorphiumProcessor.java, morphium-core/src/main/java/de/caluga/morphium/driver/wireprotocol/Compressors.java
+
+### MOR-231 Decide the stored form of java.sql.Timestamp: a long (mapper) or a BSON date (raw map)
+
+Status **open**, priority 3, type clarification, effort S
+
+Left open by MOR-124. TimestampMapper writes a java.sql.Timestamp as a long, BsonEncoder writes it as a BSON date, both are read now, but a typed filter does not find a raw-written date and a raw filter does not find a mapper-written long. Writing a date would make the ways agree (and allow date sorting, TTL and date operators on the field), but it changes the stored form: existing documents hold a long, which a typed filter on a date would no longer find, so it needs a decision and a migration note (rule 4 of docs/research/value-parity-handover.md). Keeping the long needs the raw side documented only.
+
+Acceptance:
+
+- A decision: write a date, or keep the long; for a date the migration for existing documents is described and the narrowed MOR-124 line of known-gaps.tsv is removed, for the long the difference stays documented
+
+Depends on: MOR-124
+
+Source: morphium-core/src/main/java/de/caluga/morphium/objectmapping/TimestampMapper.java, morphium-core/src/test/resources/value-parity/known-gaps.tsv
 

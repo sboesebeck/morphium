@@ -2378,7 +2378,7 @@ tasks:
 - id: MOR-124
   title: 'java.sql.Timestamp: the mapper stores a long, a raw map a date'
   type: defect
-  status: open
+  status: done
   priority: 3
   effort: S
   description: 'TimestampMapper stores a java.sql.Timestamp as a long, BsonEncoder writes it as a date (it is a java.util.Date). Not found across the ways, and a raw-written document cannot be read back (Deserialization failed for field).'
@@ -2389,6 +2389,7 @@ tasks:
   - 'docs/research/value-parity-handover.md (the tasks that already existed)'
   - morphium-core/src/test/java/de/caluga/test/mongo/suite/base/ValueParityMatrixTest.java
   - docs/research/value-parity-and-tightening-options.md G5
+  evidence: 'TimestampReadsBothFormsTest red before (Deserialization failed for field ts, a BSON date), green after on pooled and inmem; the raw-written cells of the value parity matrix read back (back=same, 4 cells per driver). The difference that remains (the mapper writes a long, a raw map a date, so the ways do not find each other) is documented on the migration page and kept as a narrowed gap line in known-gaps.tsv; which form to write is MOR-231.'
 - id: MOR-125
   title: 'Custom-mapped values in a list and in a Map<String, Object> cannot be found by their value'
   type: defect
@@ -4111,3 +4112,17 @@ tasks:
   - morphium-core/src/main/java/de/caluga/morphium/driver/wireprotocol/Compressors.java
   depends_on:
   - MOR-225
+- id: MOR-231
+  title: 'Decide the stored form of java.sql.Timestamp: a long (mapper) or a BSON date (raw map)'
+  type: clarification
+  status: open
+  priority: 3
+  effort: S
+  description: 'Left open by MOR-124. TimestampMapper writes a java.sql.Timestamp as a long, BsonEncoder writes it as a BSON date, both are read now, but a typed filter does not find a raw-written date and a raw filter does not find a mapper-written long. Writing a date would make the ways agree (and allow date sorting, TTL and date operators on the field), but it changes the stored form: existing documents hold a long, which a typed filter on a date would no longer find, so it needs a decision and a migration note (rule 4 of docs/research/value-parity-handover.md). Keeping the long needs the raw side documented only.'
+  acceptance:
+  - 'A decision: write a date, or keep the long; for a date the migration for existing documents is described and the narrowed MOR-124 line of known-gaps.tsv is removed, for the long the difference stays documented'
+  depends_on:
+  - MOR-124
+  source:
+  - morphium-core/src/main/java/de/caluga/morphium/objectmapping/TimestampMapper.java
+  - morphium-core/src/test/resources/value-parity/known-gaps.tsv

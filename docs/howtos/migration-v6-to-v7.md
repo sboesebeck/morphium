@@ -432,6 +432,7 @@ chain for a `MorphiumDriverException` works unchanged. Nothing changes on the wi
   number of another type is still converted (`1.0` is 1). A BSON timestamp in such a field counts with its raw 64 bit value (item 17), so it does not fit an `int`.
 - `AtomicInteger`, `AtomicLong` (also as list and map elements), `LocalDate`, `LocalTime` and `java.sql.Timestamp` (#578): any number type is read now. A fraction or a number out of range raises an `IllegalArgumentException`;
   an `AtomicInteger` or `AtomicLong` element of a list or map was truncated or wrapped before.
+- `java.sql.Timestamp` (MOR-124): a BSON date is read as well, so a document written by a raw map (`BsonEncoder` writes a `Timestamp` as a date) can be read back; it raised "Deserialization failed for field" before. The mapper still *writes* a long, so a typed filter does not find the raw-written date and a raw filter does not find the mapper-written long (decision: MOR-231).
 - `float` and `double` round as before, large integers too. A finite number that would become an infinity is refused.
 - `Date`, `Boolean` and `String` fields convert a stored number as before (`Date` drops a fraction, `Boolean` is true for a number whose `int` value is 1).
 - The `SingleValueMapper`, new in 7, refuses a number that does not fit its component.

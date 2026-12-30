@@ -356,6 +356,9 @@ One atomic conditional update or upsert per repository method (`where`, `set`, `
 
 ### Fixed
 
+#### A `java.sql.Timestamp` written as a BSON date is read back (MOR-124)
+The mapper stores a `java.sql.Timestamp` as a long, a raw map (`BsonEncoder`) writes it as a BSON date, and reading the raw-written document failed with "Deserialization failed for field". `TimestampMapper` reads both forms now (a BSON date, and every number type as before); the form the mapper writes does not change. A typed filter still does not find a raw-written date and a raw filter not a mapper-written long; which form to write is the open decision MOR-231, the gap stays in `known-gaps.tsv` for exactly those cells.
+
 #### An `Optional` field is refused by the mapper with the class and the field (MOR-147)
 `store()` of an entity whose field held an `Optional` failed in the driver with "Error sending Request: Unhandled Data type: java.util.Optional" and named neither class nor field. The mapper refuses `Optional`, `OptionalInt`, `OptionalLong` and `OptionalDouble` values now with an `IllegalArgumentException` that names both. An `Optional` field that is `null` is stored as before (not at all). `Optional` is listed as not supported in the developer guide; supporting it as a stored form is not part of this change.
 
