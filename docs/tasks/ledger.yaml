@@ -2821,6 +2821,8 @@ tasks:
   - 'docs/research/value-parity-handover.md (MOR-147)'
   - 'morphium-core/src/main/java/de/caluga/morphium/ObjectMapperImpl.java'
   evidence: 'OptionalFieldIsRefusedTest (pooled and inmem): red before (Error sending Request / Unhandled Data type: java.util.Optional, no class or field named), green after; the mapper refuses Optional, OptionalInt, OptionalLong, OptionalDouble with class and field; a null Optional field still stores. Listed as not supported in docs/developer-guide.md.'
+  commits:
+  - e8ad33279
 - id: MOR-148
   title: 'driverSettings().setUuidRepresentation(...) has no effect'
   type: defect

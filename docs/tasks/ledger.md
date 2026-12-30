@@ -2712,6 +2712,8 @@ Acceptance:
 
 Source: docs/research/value-parity-handover.md (MOR-147), morphium-core/src/main/java/de/caluga/morphium/ObjectMapperImpl.java
 
+Commits: e8ad33279
+
 ### MOR-148 driverSettings().setUuidRepresentation(...) has no effect
 
 Status **done**, priority 3, type defect, effort S
