@@ -3374,6 +3374,9 @@ Note: these test classes are intentionally technical and cover edge cases.</li>
 </span><span id="__span-11-5"><a id="__codelineno-11-5" name="__codelineno-11-5" href="#__codelineno-11-5"></a><span class="n">List</span><span class="o">&lt;</span><span class="n">Map</span><span class="o">&gt;</span><span class="w"> </span><span class="n">results</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="n">agg</span><span class="p">.</span><span class="na">aggregate</span><span class="p">();</span>
 </span></code></pre></div>
 See How‑To: <a href="../howtos/aggregation-examples/">Aggregation Examples</a> for more pipelines.</p>
+<p>A pipeline with <code>$out</code> or <code>$merge</code> writes data, so it is sent to the primary with read preference <code>primary</code>, whatever
+<code>@DefaultReadPreference</code> or the configured default say. PoppyDB refuses such an aggregation on a secondary with
+<code>NotWritablePrimary</code> (10107), like every other write.</p>
 <h2 id="write-safety-writesafety">Write Safety (<code>@WriteSafety</code>)<a class="headerlink" href="#write-safety-writesafety" title="Permanent link">&para;</a></h2>
 <p><code>@WriteSafety</code> on an entity class sets the MongoDB write concern Morphium uses for every write of that type:</p>
 <table>

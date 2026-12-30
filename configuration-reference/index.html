@@ -3582,6 +3582,11 @@ before <code>start()</code>; an unset monitor inherits <code>driverSettings().ge
 <td>Implementation class alias</td>
 </tr>
 <tr>
+<td><code>setMessagingClass(Class)</code></td>
+<td><code>SingleCollectionMessaging</code></td>
+<td>The class <code>createMessaging()</code> returns. Any other class than the default wins over <code>messagingImplementation</code>; with the default the name decides</td>
+</tr>
+<tr>
 <td><code>setThreadPoolMessagingCoreSize(int)</code></td>
 <td>0</td>
 <td>Thread pool core size</td>
@@ -3718,8 +3723,13 @@ before <code>start()</code>; an unset monitor inherits <code>driverSettings().ge
 </tr>
 <tr>
 <td><code>setJavaSerializationMaxArrayLength(int)</code></td>
-<td>10000000</td>
-<td>The longest array that a Java serialization blob may declare; a longer one is refused before it is allocated (MOR-180). Depth (200) and stream size (16 MiB) have fixed limits</td>
+<td>16777216</td>
+<td>The total length of all arrays in one Java serialization blob; a blob that exceeds it is refused before the array is allocated, on reading and on writing (MOR-180). The stream size has a fixed limit of 16 MiB</td>
+</tr>
+<tr>
+<td><code>setJavaSerializationMaxDepth(int)</code></td>
+<td>200</td>
+<td>The deepest nesting of objects in one Java serialization blob, checked on reading and on writing (MOR-180). A chain of linked objects is as deep as it is long</td>
 </tr>
 <tr>
 <td><code>setCamelCaseConversionEnabled(boolean)</code></td>
@@ -3849,6 +3859,8 @@ the documents that were written before keep their form, and a query finds only t
 <div class="language-java highlight"><pre><span></span><code><span id="__span-23-1"><a id="__codelineno-23-1" name="__codelineno-23-1" href="#__codelineno-23-1"></a><span class="n">String</span><span class="w"> </span><span class="n">json</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="n">Files</span><span class="p">.</span><span class="na">readString</span><span class="p">(</span><span class="n">Paths</span><span class="p">.</span><span class="na">get</span><span class="p">(</span><span class="s">"morphium-config.json"</span><span class="p">));</span>
 </span><span id="__span-23-2"><a id="__codelineno-23-2" name="__codelineno-23-2" href="#__codelineno-23-2"></a><span class="n">MorphiumConfig</span><span class="w"> </span><span class="n">cfg</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="n">MorphiumConfig</span><span class="p">.</span><span class="na">createFromJson</span><span class="p">(</span><span class="n">json</span><span class="p">);</span>
 </span></code></pre></div>
+<p><code>createFromJson</code> throws a <code>JsonParseException</code> (a <code>RuntimeException</code>) for a syntax error and for a JSON text that is not an object; it holds the position, never the text. In
+properties and JSON, <code>[]</code> or an empty value for a list such as <code>hostSeed</code> is an empty list, and blank entries between commas are dropped.</p>
 <p>To write such a file from an existing configuration use <code>cfg.toJson()</code>. It contains the password and the userinfo of <code>atlasUrl</code> in clear text, so protect the file.
 <code>cfg.toString()</code> is meant for logs: it shows the password as <code>***</code> and redacts <code>atlasUrl</code>, and is therefore not accepted back as a full configuration.
 Of <code>atlasUrl</code>, the userinfo is replaced with <code>***</code>; without an <code>@</code>, an authority that is not a clean list of hosts with numeric ports is masked as a whole; a URI where the end of the userinfo is ambiguous is masked entirely. Secrets in the query options of the URI are <strong>not</strong> redacted.</p>

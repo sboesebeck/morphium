@@ -4320,6 +4320,9 @@ supports, so clients and tooling can adapt instead of discovering gaps at runtim
   with <code>NotPrimaryNoSecondaryOk</code> (13435) — the same way mongod treats a direct secondary
   connection without <code>secondaryOk</code>. Morphium's own driver always sends a read preference
   (default <code>primaryPreferred</code>) and is unaffected.</li>
+<li><strong>A secondary refuses everything that changes data</strong> with <code>NotWritablePrimary</code> (10107), whatever
+  the read preference says: the write commands, <code>collMod</code> and an aggregation with <code>$out</code> or
+  <code>$merge</code> at any position of the pipeline. Morphium sends such an aggregation to the primary.</li>
 </ul>
 <h3 id="java-morphium">Java (Morphium)<a class="headerlink" href="#java-morphium" title="Permanent link">&para;</a></h3>
 <div class="language-java highlight"><pre><span></span><code><span id="__span-28-1"><a id="__codelineno-28-1" name="__codelineno-28-1" href="#__codelineno-28-1"></a><span class="n">MorphiumConfig</span><span class="w"> </span><span class="n">cfg</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="k">new</span><span class="w"> </span><span class="n">MorphiumConfig</span><span class="p">();</span>

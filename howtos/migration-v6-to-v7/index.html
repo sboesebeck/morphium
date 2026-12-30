@@ -5139,9 +5139,12 @@ chain for a <code>MorphiumDriverException</code> works unchanged. Nothing change
 <li><strong><code>objectMappingSettings().objectSerializationEnabled</code> is <code>false</code></strong> (6.x: <code>true</code>), and it applies to reading as well. 6.x stored an object that is neither <code>@Entity</code> nor <code>@Embedded</code> and has no custom mapper as a Java
   serialization blob (<code>{_b64data: ...}</code>) and deserialized every blob it found, whatever the setting said. 7.0 throws an <code>IllegalArgumentException</code> in both directions. That includes sets inside lists and maps, which old
   versions wrote as a blob. Two blobs of 6.x are still read with the setting off: a <code>short</code> (item 13) and an <code>ObjectId</code> (item 14).</li>
-<li><strong>A blob is read within limits, with the setting on as well</strong> (MOR-180): an array of more than <code>objectMappingSettings().setJavaSerializationMaxArrayLength(...)</code> elements (default 10 000 000), objects
-  nested deeper than 200 and a stream of more than 16 MiB are refused with an <code>IllegalArgumentException</code> before the array is allocated. A blob of 60 bytes could declare an <code>int[Integer.MAX_VALUE - 8]</code> and use 8 GB.
-  A legitimate blob with a longer array (a <code>long[]</code> of 20 million values) needs the setting raised first; <code>SerializedBlobs</code> uses the same setting.</li>
+<li><strong>A blob is read and written within limits, with the setting on as well</strong> (MOR-180): refused with an <code>IllegalArgumentException</code> are a blob whose arrays have more than
+  <code>objectMappingSettings().setJavaSerializationMaxArrayLength(...)</code> elements in total (default 16 777 216, all arrays of the blob added up), objects nested deeper than
+  <code>objectMappingSettings().setJavaSerializationMaxDepth(...)</code> (default 200) and a stream of more than 16 MiB. The array is refused before it is allocated; a blob of 60 bytes could
+  declare an <code>int[Integer.MAX_VALUE - 8]</code> and use 8 GB. Writing checks the same: Morphium reads the new blob back (the <code>readObject</code> and <code>readResolve</code> methods of the classes run)
+  and stores nothing if that fails. A legitimate blob beyond a limit (a <code>long[]</code> of 20 million values, a chain of 300 linked objects) needs the setting raised first;
+  <code>SerializedBlobs</code> uses the same settings.</li>
 </ul>
 <p><strong>Migrate the documents</strong> (recommended):</p>
 <ol>
@@ -5425,7 +5428,8 @@ field and the index or key of the element, as an unreadable field does, instead 
 <ul>
 <li>A <code>String</code> that is not 24 hex digits, given for a <code>MorphiumId</code> or <code>ObjectId</code> <code>_id</code> in the update, is an <code>IllegalArgumentException</code>.</li>
 <li>The values take the form of <code>store()</code>: a <code>BigDecimal</code> is a double (item 15), a <code>Character</code> an int, a <code>java.sql.Timestamp</code> a long, and the elements of a list of such custom-mapped types are wrapped (<code>{value: ...}</code>).
-  <code>$addToSet</code> does not see a flat element that <code>findOneAndUpdate(Map)</code> of 6.x wrote as equal to a wrapped one.</li>
+  <code>$addToSet</code> does not see a flat element that <code>findOneAndUpdate(Map)</code> of 6.x wrote as equal to a wrapped one. An <code>Instant</code> element is the sub-document <code>{type, seconds, nanos, class_name}</code> (setting off) or <code>{value: &lt;date&gt;}</code> (setting on),
+  as <code>store()</code> writes it; <code>findOneAndUpdate(Map)</code> of 6.3.17 pushed it without <code>class_name</code>. <code>f("list").eq(instant)</code> finds the flat form of 6.3.17 and no document that 7.0 wrote, by <code>store()</code> or by an update (MOR-125).</li>
 <li>The translation of the keys can be switched off: <code>objectMappingSettings().setTranslateUpdateFieldNames(false)</code>, or <code>query.setTranslateUpdateFieldNames(false)</code> for one query. The values are mapped all the same.</li>
 </ul>
 <h3 id="23-lastchange-on-updates-583">23. <code>@LastChange</code> on updates (#583)<a class="headerlink" href="#23-lastchange-on-updates-583" title="Permanent link">&para;</a></h3>
@@ -5502,7 +5506,8 @@ otherwise. Writes of <code>@WriteBuffer</code> classes keep their own rule (item
 <h4 id="writes-by-query">Writes by query<a class="headerlink" href="#writes-by-query" title="Permanent link">&para;</a></h4>
 <p><strong>A limit is refused.</strong> A bulk request cannot limit the number of documents. For a class with <code>@WriteBuffer</code> a query with a limit above 1 and <code>multiple</code> (every <code>remove</code>
 without the flag) throws an <code>IllegalArgumentException</code> in <code>set</code>, <code>inc</code>, <code>push</code>, <code>pull</code>, <code>pushAll</code>, <code>addToSet</code>, <code>unset</code> and <code>remove</code>; nothing is queued. Up to 6.x the
-limit was ignored and every match was written. A limit of 1 is the single write.</p>
+limit was ignored and every match was written. A limit of 1 is the single write. A negative limit is refused as by the direct writer
+(item 25), with and without <code>multiple</code>.</p>
 <p><strong>The query is read at the call.</strong> Up to 6.x the filter was taken at the flush, so a query that was changed after the call wrote with the changed filter. In 7 the filter,
 collation, array filters and sort are those of the call. <code>preRemove</code> is fired at the call as well, so a veto is thrown to the caller.</p>
 <p><strong>Do:</strong> build a new query for every write, and remove <code>limit()</code> from queries of buffered writes, or write them directly.</p>
@@ -6112,7 +6117,10 @@ have SHA-1 credentials.</p>
 </tr>
 </tbody>
 </table>
-<p><code>messagingSettings().messagingClass</code> is read from a class name as well. A value for <code>sslContext</code>, <code>cache</code>, a writer or <code>defaultReadPreference</code> that is not an instance of that type (only a resolver can return one) is an <code>IllegalArgumentException</code> that names the key.</p>
+<p><code>messagingSettings().messagingClass</code> is read from a class name as well, and it takes effect now (#657): a class other than the default <code>SingleCollectionMessaging</code>
+is what <code>createMessaging()</code> returns, and it wins over <code>messagingImplementation</code>. 6.x ignored the setting, set in code as well. <code>SingleCollectionMessaging</code> and
+<code>MultiCollectionMessaging</code> nodes do not reach each other, so check an entry that was ignored so far before you upgrade: remove it, or roll the change out to all nodes of the
+queue at once. A value for <code>sslContext</code>, <code>cache</code>, a writer or <code>defaultReadPreference</code> that is not an instance of that type (only a resolver can return one) is an <code>IllegalArgumentException</code> that names the key.</p>
 <p><strong>What to do:</strong> look at your configuration for these keys. An entry that was ignored so far takes effect, for example <code>credentials_encrypted=true</code> makes Morphium decrypt the login, and a class that does not exist or has the wrong type stops the start.</p>
 <p><code>asProperties()</code> and <code>toJson()</code> contain <code>credentialsEncrypted</code> and the provider class names if they are not the default. They never contain the two keys: set them again after reading such an export back. <code>createCopy()</code> carries them, and so does <code>reconnectToDb(String)</code>, which also keeps the <code>SSLContext</code> now.</p>
 <p><strong><code>equals</code> compares all fields (#577).</strong> <code>Settings.equals</code> and with it <code>MorphiumConfig.equals</code> answered <code>true</code> as soon as one field was identical in 6.x, so configurations for different databases or hosts could be equal.
@@ -6553,7 +6561,7 @@ replicate <code>admin.system.roles</code>: create custom roles only after the wh
 <li>[ ] (42) Search for <code>toQueryObject()</code> of a <code>Collation</code> and compare against the wire values.</li>
 <li>[ ] (43) Check the replica set for priority 0 members that must not serve reads, and hide them.</li>
 <li>[ ] (44) Search your settings and connection strings for <code>authMechanism</code>: a value Morphium does not implement stops the start now.</li>
-<li>[ ] (45) Check the configuration for <code>credentials*</code>, <code>*ProviderClass</code>/<code>*_provider_class</code> and <code>messagingClass</code>, and for comparisons of configurations with <code>equals</code>.</li>
+<li>[ ] (45) Check the configuration for <code>credentials*</code>, <code>*ProviderClass</code>/<code>*_provider_class</code> and <code>messagingClass</code> (it takes effect now), and for comparisons of configurations with <code>equals</code>.</li>
 <li>[ ] (46) If you use <code>--compressor</code> on PoppyDB, set the same compression type on the clients that should get compressed replies; with zstd add <code>com.github.luben:zstd-jni</code>.</li>
 <li>[ ] (53) With <code>CREATE_ON_STARTUP</code>, check the log of the first start for index errors and check for duplicates under unique indexes.</li>
 <li>[ ] (54) Search for <code>watchAsync</code> and <code>watchDbAsync</code>: check the connection pool size, the driver, the pipeline and the flag.</li>
