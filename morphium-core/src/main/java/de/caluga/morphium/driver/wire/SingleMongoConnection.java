@@ -1421,7 +1421,7 @@ public class SingleMongoConnection implements MongoConnection {
     }
 
     if (!(msg.getFirstDoc().get("cursor") instanceof Map)) {
-            log.error("Cursor has wrong type: {}", msg.getFirstDoc().get("cursor").toString());
+            log.error("Cursor has wrong type: {}", msg.getFirstDoc().get("cursor").getClass().getName());
             return null;
         }
 

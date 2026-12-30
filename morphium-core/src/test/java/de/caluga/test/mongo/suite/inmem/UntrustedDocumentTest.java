@@ -217,6 +217,80 @@ public class UntrustedDocumentTest extends MorphiumInMemTestBase {
         assertThrows(IllegalArgumentException.class, () -> mapper.unmarshall(Map.of("_b64data", arrayBlob(int[].class, 0))));
     }
 
+    /**
+     * MOR-180: with serialization switched on, the blob is read by {@link JavaSerialization#read}. Its allow list names classes, and a class filter leaves the length of an array
+     * undecided: a blob of a few bytes that declares an {@code int[Integer.MAX_VALUE - 8]} was allocated (8 GB) before anything refused it.
+     */
+    @Test
+    public void aBlobThatDeclaresAHugeArrayIsRefusedWithSerializationSwitchedOn() throws Exception {
+        morphium.getConfig().objectMappingSettings().setObjectSerializationEnabled(true);
+        int huge = Integer.MAX_VALUE - 8;
+
+        for (Class<?> arrayClass : List.of(int[].class, long[].class, byte[].class, Short[].class, Object[].class)) {
+            String blob = arrayBlob(arrayClass, huge);
+            assertEquals(arrayClass.getName(), JavaSerialization.classNameOf(blob));
+
+            IllegalArgumentException direct = assertThrows(IllegalArgumentException.class, () -> JavaSerialization.read(blob, Set.of()), arrayClass.getName());
+            assertTrue(rejectedByTheFilter(direct), arrayClass.getName() + ": refused by the filter, not by running out of memory: " + direct);
+            assertTrue(direct.getMessage().contains("setJavaSerializationMaxArrayLength"), direct.getMessage());
+
+            // the way of a document: a field that holds the blob
+            Map<String, Object> field = new HashMap<>(Map.of("_id", "f", "payload", new HashMap<>(Map.of("a", new HashMap<>(Map.of("_b64data", blob))))));
+            RuntimeException fromDocument = assertThrows(RuntimeException.class, () -> morphium.getMapper().deserialize(ShortOwner.class, field), arrayClass.getName());
+            assertTrue(rejectedByTheFilter(fromDocument), arrayClass.getName() + ": " + fromDocument);
+        }
+    }
+
+    @Test
+    public void theLongestArrayIsConfigurable() throws Exception {
+        long[] atTheLimit = new long[1000];
+        String blob = JavaSerialization.write(atTheLimit);
+
+        assertEquals(1000, ((long[]) JavaSerialization.read(blob, Set.of(), 1000)).length);
+        assertThrows(IllegalArgumentException.class, () -> JavaSerialization.read(blob, Set.of(), 999));
+        // an array inside an object counts like any other: the elements of a list are an array of the list
+        String list = JavaSerialization.write(new ArrayList<>(java.util.Collections.nCopies(500, "x")));
+        assertEquals(500, ((List<?>) JavaSerialization.read(list, Set.of(), 1000)).size());
+        // the setting is the default of the mapper, and it may not be negative
+        assertEquals(JavaSerialization.DEFAULT_MAX_ARRAY_LENGTH, morphium.getConfig().objectMappingSettings().getJavaSerializationMaxArrayLength());
+        assertThrows(IllegalArgumentException.class, () -> morphium.getConfig().objectMappingSettings().setJavaSerializationMaxArrayLength(-1));
+        // the limit of the array reaches the migration and the mapper through the setting
+        morphium.getConfig().objectMappingSettings().setObjectSerializationEnabled(true).setJavaSerializationMaxArrayLength(10);
+        Map<String, Object> doc = new HashMap<>(Map.of("_id", "f", "payload", new HashMap<>(Map.of("a", new HashMap<>(Map.of("_b64data", JavaSerialization.write(new Marked(new long[11]))))))));
+        assertTrue(rejectedByTheFilter(assertThrows(RuntimeException.class, () -> morphium.getMapper().deserialize(ShortOwner.class, doc))));
+    }
+
+    @Test
+    public void objectsNestedTooDeepAndTooLongAStreamAreRefused() throws Exception {
+        // a list in a list in a list ...: refused by the depth, before the stack of the reader is used up
+        List<Object> nested = new ArrayList<>();
+        List<Object> current = nested;
+
+        for (int i = 0; i < JavaSerialization.MAX_DEPTH + 50; i++) {
+            List<Object> next = new ArrayList<>();
+            current.add(next);
+            current = next;
+        }
+
+        String deep = JavaSerialization.write(nested);
+        IllegalArgumentException tooDeep = assertThrows(IllegalArgumentException.class, () -> JavaSerialization.read(deep, Set.of()));
+        assertTrue(tooDeep.getMessage().contains("nested deeper"), tooDeep.getMessage());
+        // a structure of the same kind below the limit is read
+        List<Object> shallow = new ArrayList<>(List.of(new ArrayList<>(List.of(new ArrayList<>(List.of(1))))));
+        assertEquals(shallow, JavaSerialization.read(JavaSerialization.write(shallow), Set.of()));
+
+        // many small objects: no array is long, the stream is
+        List<Object> many = new ArrayList<>();
+
+        for (int i = 0; i < 2_000_000; i++) {
+            many.add(i);
+        }
+
+        String longStream = JavaSerialization.write(many);
+        IllegalArgumentException tooLong = assertThrows(IllegalArgumentException.class, () -> JavaSerialization.read(longStream, Set.of(), Integer.MAX_VALUE));
+        assertTrue(tooLong.getMessage().contains("bytes"), tooLong.getMessage());
+    }
+
     @Test
     public void theBlobOfAShortPassesTheFilter() throws Exception {
         ShortMapper mapper = new ShortMapper();

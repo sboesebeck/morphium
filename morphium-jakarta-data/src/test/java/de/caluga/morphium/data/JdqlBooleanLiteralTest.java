@@ -15,7 +15,7 @@ import java.util.List;
 import static org.assertj.core.api.Assertions.assertThat;
 
 /**
- * MOR-174 and MOR-226: the literals {@code true} and {@code false} are operands like a number or a quoted string, in every place where an operand stands: after {@code =},
+ * MOR-174 and MOR-227: the literals {@code true} and {@code false} are operands like a number or a quoted string, in every place where an operand stands: after {@code =},
  * in {@code IN}, after {@code BETWEEN}, and after the ordering operators. {@code x >= true} was {@code x >= null} (it matched the rows whose field is null), and
  * {@code IN (true)} and {@code BETWEEN false AND true} were refused as a bare name. The answers are those of mongod for a boolean operand: a boolean is compared with
  * booleans only, false before true.

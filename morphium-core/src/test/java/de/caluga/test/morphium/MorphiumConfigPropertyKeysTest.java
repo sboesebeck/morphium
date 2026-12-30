@@ -117,6 +117,7 @@ public class MorphiumConfigPropertyKeysTest {
             "objectMappingSettings.checkForNew",
             "objectMappingSettings.autoValues",
             "objectMappingSettings.objectSerializationEnabled",
+            "objectMappingSettings.javaSerializationMaxArrayLength",
             "objectMappingSettings.camelCaseConversionEnabled",
             "objectMappingSettings.warnOnNoEntitySerialization",
             "objectMappingSettings.translateAggregationFieldNames",
@@ -291,8 +292,8 @@ public class MorphiumConfigPropertyKeysTest {
             }
         }
 
-        // 97 fields; every one has at least its own name as a key. The transient ones of EncryptionSettings are keys too, see EncryptionSettingsConfigTest
-        assertThat(KEYS).hasSize(97);
+        // 98 fields; every one has at least its own name as a key. The transient ones of EncryptionSettings are keys too, see EncryptionSettingsConfigTest
+        assertThat(KEYS).hasSize(98);
         assertThat(checked).isGreaterThanOrEqualTo(2 * KEYS.size());
     }
 
