@@ -4,7 +4,7 @@ As of 2026-10-15. Generated from `docs/tasks/ledger.yaml` with `python3 scripts/
 
 Sources: [reproduction](../research/reproduction-results.md), [jakarta-data](../research/jakarta-data-1.1.md), [other-clients](../research/other-clients.md)
 
-Status: open 55, blocked 2, done 170
+Status: open 54, blocked 2, done 171
 
 ## Overview
 
@@ -48,7 +48,6 @@ Status: open 55, blocked 2, done 170
 | MOR-183 | open | 3 | defect | InMemoryDriver: $pull with a top-level $elemMatch removes document elements, mongod does not | S | GitHub #584 |  |
 | MOR-186 | open | 3 | implementation | Reading a document with a wrong stored form fails without naming the field | M |  |  |
 | MOR-191 | open | 3 | defect | AutoSequenceAnnotationTest.storeList_fasterThanNIndividualStores compares two single wall clock measurements and is flaky under load | S |  |  |
-| MOR-193 | open | 3 | defect | Direct insert(List) reports isNew false for a preset id and calls onOperationSucceeded once per class | S |  |  |
 | MOR-194 | open | 3 | defect | PoppyDB: a replay batch with duplicate ids replays all 100 events per document instead of only the duplicates | M |  | MOR-181 |
 | MOR-195 | open | 3 | defect | PoppyDB flow control measures bytes only: small events reach the event cap of a replication cursor before the writers are braked | M |  | MOR-181 |
 | MOR-198 | open | 3 | implementation | InMemoryDriver: indexes know no collation - a unique index with a collation is binary, and every query with a collation scans | L | GitHub #584 |  |
@@ -232,6 +231,7 @@ Status: open 55, blocked 2, done 170
 | MOR-178 | done | 3 | defect | @Encrypted: a Short field cannot be read back, a List<Short> comes back as raw JSON values | S |  |  |
 | MOR-180 | done | 3 | defect | JavaSerialization.read sets no array or size limits: a blob can declare a huge primitive array | S |  |  |
 | MOR-189 | done | 3 | defect | Buffered writer: set and updateUsingFields do not set @LastChange, the direct writer does | S | GitHub #583 |  |
+| MOR-193 | done | 3 | defect | Direct insert(List) reports isNew false for a preset id and calls onOperationSucceeded once per class | S |  |  |
 | MOR-204 | done | 3 | defect | Read cache: the cache key loses value types, eq("1") and eq(1) share an entry | S | GitHub #579 |  |
 | MOR-205 | done | 3 | defect | Read cache: overrideDB is not part of the cache key, and Query.getFindCmd() ignores it | S | GitHub #580 |  |
 | MOR-210 | done | 3 | defect | An entity field of the type org.bson.types.ObjectId cannot be stored or read | M | GitHub #581 |  |
@@ -3430,9 +3430,11 @@ Commits: e2041811f
 
 ### MOR-193 Direct insert(List) reports isNew false for a preset id and calls onOperationSucceeded once per class
 
-Status **open**, priority 3, type defect, effort S
+Status **done**, priority 3, type defect, effort S
 
 Read from the code during MOR-188, not yet shown by a test of its own. MorphiumWriterImpl.insert(List) takes the isNew of the listener calls from setAutoValues, which is false for an entity with a preset id, although an insert always creates the document; the buffered insert(List) always reports true. The same method calls callback.onOperationSucceeded once per class of the list instead of once per call. It also has a return inside the class loop for an empty group, which cannot be reached.
+
+Evidence: InsertListIsNewTest (direct and buffered writer, pooled and inmem) red before: preset-id entity reported isNew false on both writers; green after; 170 related writer tests green. Found on the way: the buffered insert(List) wrote a list of several classes into the first class collection.
 
 Acceptance:
 

@@ -356,6 +356,9 @@ One atomic conditional update or upsert per repository method (`where`, `set`, `
 
 ### Fixed
 
+#### `insert(List)` reports every entity as new, once per call, and the buffered writer splits a list by class (MOR-193)
+The direct writer took `isNew` of the storage listeners from the id: an entity with a preset id was reported as not new in `preStore` and `postStore`, although an insert always creates. It is `true` for every entity now. `onOperationSucceeded` was called once per class of the list; it is called once per `insert(List)` call with the whole list. The buffered writer routed `insert(List, callback)` through `store` (so the same preset-id entity was reported as changed) and wrote a list of several classes into the collection of the first one; it inserts each class into its own collection now.
+
 #### InMemoryDriver and PoppyDB: a range with a sort and a limit reads only the entries it needs (MOR-161)
 A find whose filter is a lookup or a range on the index that serves the sort first collected the whole range into a list and then read it again lazily: `counter > x`, sorted by `counter`, limit 10 read the tail of the index to its end (575 µs at 40000 documents, growing with the collection). The range is read lazily now (107 µs). A find or store by `_id` does not grow with the collection since MOR-181 (measured again: 11 µs at 40000 documents).
 

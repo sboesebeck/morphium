@@ -624,7 +624,8 @@ public class BufferedMorphiumWriterImpl implements MorphiumWriter, ShutdownListe
             return;
         }
 
-        store(o, null, callback);
+        // MOR-193: an insert is an insert, not a store (store decides new/changed by the id)
+        insert(o, null, callback);
     }
 
     @Override
@@ -637,6 +638,41 @@ public class BufferedMorphiumWriterImpl implements MorphiumWriter, ShutdownListe
         if (lst == null || lst.isEmpty()) {
             if (c != null) {
                 c.onOperationSucceeded(AsyncOperationType.WRITE, null, 0, lst, null);
+            }
+
+            return;
+        }
+
+        // MOR-193: the bulk request goes to one collection, so a list of several classes is split by class;
+        // the caller's callback still fires once, when the last part is queued and done
+        Map<Class<?>, List<T>> byType = new LinkedHashMap<>();
+        for (T o : lst) {
+            byType.computeIfAbsent(o.getClass(), k -> new ArrayList<>()).add(o);
+        }
+
+        if (byType.size() > 1) {
+            final AsyncOperationCallback<T> caller = c;
+            final AtomicInteger open = new AtomicInteger(byType.size());
+            final java.util.concurrent.atomic.AtomicBoolean failed = new java.util.concurrent.atomic.AtomicBoolean();
+            AsyncOperationCallback<T> part = new AsyncOperationCallback<>() {
+                @Override
+                public void onOperationSucceeded(AsyncOperationType type, Query<T> q, long duration, List<T> result, T entity, Object... param) {
+                    if (open.decrementAndGet() == 0 && !failed.get() && caller != null) {
+                        caller.onOperationSucceeded(type, q, duration, null, null, lst);
+                    }
+                }
+
+                @Override
+                public void onOperationError(AsyncOperationType type, Query<T> q, long duration, String error, Throwable t, T entity, Object... param) {
+                    open.decrementAndGet();
+                    if (!failed.getAndSet(true) && caller != null) {
+                        caller.onOperationError(type, q, duration, error, t, entity, param);
+                    }
+                }
+            };
+
+            for (List<T> group : byType.values()) {
+                insert(group, collectionName, part);
             }
 
             return;

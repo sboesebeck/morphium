@@ -3513,7 +3513,7 @@ tasks:
 - id: MOR-193
   title: 'Direct insert(List) reports isNew false for a preset id and calls onOperationSucceeded once per class'
   type: defect
-  status: open
+  status: done
   priority: 3
   effort: S
   description: 'Read from the code during MOR-188, not yet shown by a test of its own. MorphiumWriterImpl.insert(List) takes the isNew of the listener calls from setAutoValues, which is false for an entity with a preset id, although an insert always creates the document; the buffered insert(List) always reports true. The same method calls callback.onOperationSucceeded once per class of the list instead of once per call. It also has a return inside the class loop for an empty group, which cannot be reached.'
@@ -3522,6 +3522,7 @@ tasks:
   - 'Both writers report the same isNew, and the callback is called once per insert(List) call'
   source:
   - morphium-core/src/main/java/de/caluga/morphium/writer/MorphiumWriterImpl.java
+  evidence: 'InsertListIsNewTest (direct and buffered writer, pooled and inmem) red before: preset-id entity reported isNew false on both writers; green after; 170 related writer tests green. Found on the way: the buffered insert(List) wrote a list of several classes into the first class collection.'
 - id: MOR-194
   title: 'PoppyDB: a replay batch with duplicate ids replays all 100 events per document instead of only the duplicates'
   type: defect
