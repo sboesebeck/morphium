@@ -3180,6 +3180,8 @@ Acceptance:
 
 Source: morphium-core/src/main/java/de/caluga/morphium/ObjectMapperImpl.java
 
+Commits: 77a9b737d
+
 ### MOR-179 InMemoryDriver: $pull with an operator condition removes nothing from a list of wrapped elements
 
 Status **done**, priority 2, type defect, effort S
