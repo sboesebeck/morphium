@@ -2271,6 +2271,34 @@
   
   
     <li class="md-nav__item">
+      <a href="../howtos/native-image/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Native Image
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
       <a href="../spring-boot/" class="md-nav__link">
         
   
@@ -3188,7 +3216,12 @@
 <ul>
 <li>Use annotations on POJOs: <code>@Entity</code>, <code>@Embedded</code>, <code>@Id</code>, <code>@Reference(lazyLoading=true)</code>, <code>@Cache</code>, <code>@Index</code></li>
 <li>Field‑level encryption: <code>@Encrypted</code> (requires an encryption provider/key)</li>
-<li>Ids and fields can be <code>MorphiumId</code> or <code>org.bson.types.ObjectId</code>; both are stored as a BSON ObjectId (also in lists, sets, arrays and maps). A hex String is not converted to an <code>ObjectId</code>.</li>
+<li>
+<p>Ids and fields can be <code>MorphiumId</code> or <code>org.bson.types.ObjectId</code>; both are stored as a BSON ObjectId (also in lists, sets, arrays and maps). A hex String is not converted to an <code>ObjectId</code>.</p>
+</li>
+<li>
+<p><code>java.util.Optional</code> (also <code>OptionalInt</code>, <code>OptionalLong</code>, <code>OptionalDouble</code>) is <strong>not supported</strong> as a field type with a value: storing an entity whose field holds one is refused with an <code>IllegalArgumentException</code> that names the class and the field. Use the plain type; a <code>null</code> field is not stored.</p>
+</li>
 </ul>
 <p><em>hint</em>: All times and timeout settings are in milliseconds throughout whole Morphium</p>
 <h3 id="example_1">Example<a class="headerlink" href="#example_1" title="Permanent link">&para;</a></h3>

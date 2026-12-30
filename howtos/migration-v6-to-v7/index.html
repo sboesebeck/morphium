@@ -2901,6 +2901,34 @@
   
   
     <li class="md-nav__item">
+      <a href="../native-image/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Native Image
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
       <a href="../../spring-boot/" class="md-nav__link">
         
   
@@ -5178,6 +5206,7 @@ chain for a <code>MorphiumDriverException</code> works unchanged. Nothing change
   number of another type is still converted (<code>1.0</code> is 1). A BSON timestamp in such a field counts with its raw 64 bit value (item 17), so it does not fit an <code>int</code>.</li>
 <li><code>AtomicInteger</code>, <code>AtomicLong</code> (also as list and map elements), <code>LocalDate</code>, <code>LocalTime</code> and <code>java.sql.Timestamp</code> (#578): any number type is read now. A fraction or a number out of range raises an <code>IllegalArgumentException</code>;
   an <code>AtomicInteger</code> or <code>AtomicLong</code> element of a list or map was truncated or wrapped before.</li>
+<li><code>java.sql.Timestamp</code> (MOR-124): a BSON date is read as well, so a document written by a raw map (<code>BsonEncoder</code> writes a <code>Timestamp</code> as a date) can be read back; it raised "Deserialization failed for field" before. The mapper still <em>writes</em> a long, so a typed filter does not find the raw-written date and a raw filter does not find the mapper-written long (decision: MOR-235).</li>
 <li><code>float</code> and <code>double</code> round as before, large integers too. A finite number that would become an infinity is refused.</li>
 <li><code>Date</code>, <code>Boolean</code> and <code>String</code> fields convert a stored number as before (<code>Date</code> drops a fraction, <code>Boolean</code> is true for a number whose <code>int</code> value is 1).</li>
 <li>The <code>SingleValueMapper</code>, new in 7, refuses a number that does not fit its component.</li>

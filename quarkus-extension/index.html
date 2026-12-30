@@ -18,7 +18,7 @@
         <link rel="prev" href="../jakarta-data/">
       
       
-        <link rel="next" href="../spring-boot/">
+        <link rel="next" href="../howtos/native-image/">
       
       
         
@@ -1992,6 +1992,34 @@
   
   
     <li class="md-nav__item">
+      <a href="../howtos/native-image/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Native Image
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
       <a href="../spring-boot/" class="md-nav__link">
         
   
@@ -2649,7 +2677,8 @@ you are building a Quarkus application against MongoDB via Morphium.</p>
   container ID) at <code>/q/dev-ui/</code>.</li>
 <li><strong>GraalVM native-image support</strong> — every <code>@Entity</code>/<code>@Embedded</code> class (and Morphium's
   own reflection-dependent internals) is registered for reflection at build time; no
-  manual <code>reflect-config.json</code>.</li>
+  manual <code>reflect-config.json</code>. What works and what does not (zstd-jni, GraalJS) is in
+  <a href="../howtos/native-image/">Morphium in a native image</a>.</li>
 <li><strong><code>MorphiumId</code> JSON serialization</strong> — entities with <code>@Id MorphiumId id</code> serialize to
   a plain 24-character hex string over REST (both Jackson and JSON-B), and parse back
   from one — no serializer to write by hand. The Jackson side is a <code>JsonMapperBuilderCustomizer</code>, so it applies to the Jackson 3 <code>JsonMapper</code> of Quarkus 4 only: a
