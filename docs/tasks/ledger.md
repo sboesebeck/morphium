@@ -3195,6 +3195,8 @@ Acceptance:
 
 Source: morphium-core/src/main/java/de/caluga/morphium/objectmapping/JavaSerialization.java, morphium-core/src/test/java/de/caluga/test/mongo/suite/inmem/UntrustedDocumentTest.java
 
+Commits: b19448e26
+
 ### MOR-181 PoppyDB RS: a secondary that loses the resume window replays the bulk load so slowly that writes with w:all time out
 
 Status **done**, priority 2, type defect, effort M
