@@ -9,7 +9,6 @@ import java.lang.reflect.ParameterizedType;
 import java.lang.reflect.Type;
 import java.lang.reflect.WildcardType;
 import java.util.ArrayList;
-import java.util.Collections;
 import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -199,17 +198,7 @@ public class MorphiumConfig {
                     } else if (f.getType().equals(boolean.class) || f.getType().equals(Boolean.class)) {
                         f.set(settingObject, setting.equals("true"));
                     } else if (List.class.isAssignableFrom(f.getType())) {
-                        String lst = (String) setting;
-                        List<String> l = new ArrayList<>();
-                        lst = lst.replaceAll("[\\[\\]]", "");
-                        Collections.addAll(l, lst.split(","));
-                        List<String> ret = new ArrayList<>();
-
-                        for (String n : l) {
-                            ret.add(n.trim());
-                        }
-
-                        f.set(settingObject, ret);
+                        f.set(settingObject, listEntries((String) setting));
                     } else if (f.getType().isInstance(setting)) {
                         f.set(settingObject, setting);
                     } else {
@@ -227,9 +216,7 @@ public class MorphiumConfig {
             String lst = (String) resolver.resolveSetting(prefix + "hosts");
 
             if (lst != null) {
-                lst = lst.replaceAll("[\\[\\]]", "");
-
-                for (String s : lst.split(",")) {
+                for (String s : listEntries(lst)) {
                     clusterSettings.addHostToSeed(s);
                 }
             }
@@ -263,6 +250,21 @@ public class MorphiumConfig {
         rebuildSettingsList();
     }
 
+
+    /**
+     * The entries of a list setting: {@code a, b} or {@code [a, b]}. Blank entries are dropped, so {@code []} and an empty value are an empty list.
+     */
+    private static List<String> listEntries(String value) {
+        List<String> ret = new ArrayList<>();
+
+        for (String entry : value.replaceAll("[\\[\\]]", "").split(",")) {
+            if (!entry.isBlank()) {
+                ret.add(entry.trim());
+            }
+        }
+
+        return ret;
+    }
 
     /**
      * The value of a setting of type {@link Class}: a class object or the name of a class, which has to be of the type
@@ -321,22 +323,30 @@ public class MorphiumConfig {
         return ret;
     }
 
-    @SuppressWarnings("CastCanBeRemovedNarrowingVariableType")
+    /**
+     * Reads a configuration from a JSON object, as {@link #toJson()} writes it.
+     *
+     * @throws JsonParseException if the text is no JSON or no JSON object. The exception holds the position, never the text.
+     */
     public static MorphiumConfig createFromJson(String json)
     throws NoSuchFieldException, ClassNotFoundException, IllegalAccessException, InstantiationException, JsonParseException, NoSuchMethodException, InvocationTargetException {
-        Map<String, Object> obj;
+        Object parsed;
 
         try {
-            @SuppressWarnings("unchecked")
-            Map<String, Object> parsed = (Map<String, Object>) JsonParser.parse(json);
-            obj = parsed;
+            parsed = JsonParser.parse(json);
         } catch (JsonParseException e) {
-            // position only: the configuration holds passwords
-            throw new RuntimeException("Could not parse the configuration JSON: syntax error at position " + e.getPosition());
+            // its message has the position, not the text: the configuration holds passwords
+            throw e;
         } catch (Exception e) {
             throw new RuntimeException("Could not parse the configuration JSON: " + e.getClass().getSimpleName());
         }
 
+        if (!(parsed instanceof Map)) {
+            throw new JsonParseException("The configuration must be a JSON object, unexpected value", 0);
+        }
+
+        @SuppressWarnings("unchecked")
+        Map<String, Object> obj = (Map<String, Object>) parsed;
         Properties p = new Properties();
 
         for (var e : obj.entrySet()) {
@@ -515,7 +525,7 @@ public class MorphiumConfig {
      * <p>
      * The keys of {@link EncryptionSettings} ({@code credentialsEncryptionKey}, {@code credentialsDecryptionKey}) are
      * <b>not</b> exported: a configuration with {@code credentialsEncrypted=true} needs them to be set again after it
-     * has been read back. {@code messagingClass} is not exported either.
+     * has been read back.
      *
      * @return json string including secrets
      */
@@ -532,12 +542,13 @@ public class MorphiumConfig {
                 data.putAll(om.serialize(maskSecrets ? Secrets.masked(s) : s));
             }
 
-            // the provider classes are @Transient, the mapper does not see them
-            Properties encryption = encryptionSettings.asProperties();
+            // the provider classes and the messaging class are @Transient, the mapper does not see them
+            Properties classes = encryptionSettings.asProperties();
+            classes.putAll(messagingSettings.asProperties());
 
-            for (String name : List.of("encryptionKeyProviderClass", "valueEncryptionProviderClass")) {
-                if (encryption.containsKey(name)) {
-                    data.put(om.getARHelper().convertCamelCase(name), encryption.get(name));
+            for (String name : List.of("encryptionKeyProviderClass", "valueEncryptionProviderClass", "messagingClass")) {
+                if (classes.containsKey(name)) {
+                    data.put(om.getARHelper().convertCamelCase(name), classes.get(name));
                 }
             }
             return Utils.toJsonString(data);
@@ -552,7 +563,7 @@ public class MorphiumConfig {
      * <p>
      * The keys of {@link EncryptionSettings} ({@code credentialsEncryptionKey}, {@code credentialsDecryptionKey}) are
      * <b>not</b> exported: a configuration with {@code credentialsEncrypted=true} needs them to be set again after it
-     * has been read back. {@code messagingClass} is not exported either. {@link #createCopy()} carries all of them.
+     * has been read back. {@link #createCopy()} carries them.
      *
      * @return properties
      */

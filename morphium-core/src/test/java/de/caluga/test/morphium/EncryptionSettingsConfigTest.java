@@ -106,13 +106,18 @@ public class EncryptionSettingsConfigTest {
     }
 
     @Test
-    public void messagingClassIsReadFromPropertiesButNotExported() {
+    public void messagingClassIsReadFromPropertiesAndExported() throws Exception {
         Properties p = props("messaging_class", MultiCollectionMessaging.class.getName());
         p.put("database", "x");
         MorphiumConfig cfg = MorphiumConfig.fromProperties(p);
         assertThat(cfg.messagingSettings().getMessagingClass()).isEqualTo(MultiCollectionMessaging.class);
-        assertThat(cfg.asProperties().stringPropertyNames()).doesNotContain("messagingClass");
+        assertThat(MorphiumConfig.fromProperties(cfg.asProperties()).messagingSettings().getMessagingClass()).isEqualTo(MultiCollectionMessaging.class);
+        assertThat(MorphiumConfig.fromProperties("app", cfg.asProperties("app")).messagingSettings().getMessagingClass()).isEqualTo(MultiCollectionMessaging.class);
+        assertThat(MorphiumConfig.createFromJson(cfg.toJson()).messagingSettings().getMessagingClass()).isEqualTo(MultiCollectionMessaging.class);
+        // the default is not named
         assertThat(new MorphiumConfig().messagingSettings().getMessagingClass()).isEqualTo(SingleCollectionMessaging.class);
+        assertThat(new MorphiumConfig().asProperties().stringPropertyNames()).doesNotContain("messagingClass");
+        assertThat(new MorphiumConfig().toJson()).doesNotContain("messaging_class");
     }
 
     @Test

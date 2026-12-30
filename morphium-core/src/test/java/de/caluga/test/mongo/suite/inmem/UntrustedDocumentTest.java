@@ -241,6 +241,146 @@ public class UntrustedDocumentTest extends MorphiumInMemTestBase {
         }
     }
 
+    /** A blob of {@code levels} arrays of 10 million elements, each the first element of the one around it. The stream ends after the innermost length. */
+    private static String nestedArrayBlob(int levels) throws Exception {
+        ByteArrayOutputStream bytes = new ByteArrayOutputStream();
+        DataOutputStream out = new DataOutputStream(bytes);
+        out.writeShort(ObjectStreamConstants.STREAM_MAGIC);
+        out.writeShort(ObjectStreamConstants.STREAM_VERSION);
+
+        for (int i = 0; i < levels; i++) {
+            out.writeByte(ObjectStreamConstants.TC_ARRAY);
+
+            if (i == 0) {
+                out.writeByte(ObjectStreamConstants.TC_CLASSDESC);
+                out.writeUTF(Object[].class.getName());
+                out.writeLong(ObjectStreamClass.lookup(Object[].class).getSerialVersionUID());
+                out.writeByte(ObjectStreamConstants.SC_SERIALIZABLE);
+                out.writeShort(0);
+                out.writeByte(ObjectStreamConstants.TC_ENDBLOCKDATA);
+                out.writeByte(ObjectStreamConstants.TC_NULL);
+            } else {
+                out.writeByte(ObjectStreamConstants.TC_REFERENCE);
+                out.writeInt(ObjectStreamConstants.baseWireHandle);
+            }
+
+            out.writeInt(10_000_000);
+        }
+
+        return Base64.getEncoder().encodeToString(bytes.toByteArray());
+    }
+
+    /** MOR-180: the limit of the array length is the one of all arrays of a blob, or many arrays below it use any amount of memory. */
+    @Test
+    public void manyArraysBelowTheLimitAreRefusedWithoutAllocatingThem() throws Exception {
+        com.sun.management.ThreadMXBean threads = (com.sun.management.ThreadMXBean) java.lang.management.ManagementFactory.getThreadMXBean();
+
+        for (int levels : new int[] {40, 190}) {
+            String blob = nestedArrayBlob(levels);
+            long before = threads.getCurrentThreadAllocatedBytes();
+            Throwable thrown = assertThrows(Throwable.class, () -> JavaSerialization.read(blob, Set.of()), "levels " + levels);
+            long allocated = threads.getCurrentThreadAllocatedBytes() - before;
+
+            assertTrue(allocated < 100_000_000L, levels + " levels allocated " + allocated + " bytes, " + thrown);
+            assertTrue(thrown instanceof IllegalArgumentException && thrown.getMessage().contains("setJavaSerializationMaxArrayLength"), thrown.toString());
+        }
+    }
+
+    @Test
+    public void theLengthsOfAllArraysOfABlobAreAddedUp() throws Exception {
+        String blob = plainBlob(new Object[] {new long[400], new long[400], new long[400]});
+
+        assertEquals(3, ((Object[]) JavaSerialization.read(blob, Set.of(), 1203)).length);
+        assertThrows(IllegalArgumentException.class, () -> JavaSerialization.read(blob, Set.of(), 1202));
+    }
+
+    private static String plainBlob(Object o) throws Exception {
+        ByteArrayOutputStream bytes = new ByteArrayOutputStream();
+
+        try (ObjectOutputStream out = new ObjectOutputStream(bytes)) {
+            out.writeObject(o);
+        }
+
+        return Base64.getEncoder().encodeToString(bytes.toByteArray());
+    }
+
+    @JavaSerialized
+    public static class Link implements Serializable {
+        Link next;
+
+        static Link chain(int length) {
+            Link head = null;
+
+            for (int i = 0; i < length; i++) {
+                Link link = new Link();
+                link.next = head;
+                head = link;
+            }
+
+            return head;
+        }
+    }
+
+    /** MOR-180: what is written can be read, so {@code write} refuses what {@code read} would refuse. */
+    @Test
+    public void writeRefusesWhatReadWouldRefuse() throws Exception {
+        byte[] large = new byte[11_000_000];
+        large[large.length - 1] = 7;
+        assertEquals(7, ((byte[]) JavaSerialization.read(JavaSerialization.write(large), Set.of()))[large.length - 1]);
+    }
+
+    @Test
+    public void writeRefusesAnArrayAboveTheLimit() {
+        IllegalArgumentException tooLong = assertThrows(IllegalArgumentException.class, () -> JavaSerialization.write(new byte[16 * 1024 * 1024 + 1]));
+        assertTrue(tooLong.getMessage().contains("setJavaSerializationMaxArrayLength") && tooLong.getMessage().contains("nothing was stored"), tooLong.getMessage());
+    }
+
+    @Test
+    public void writeRefusesObjectsNestedTooDeep() {
+        IllegalArgumentException tooDeep = assertThrows(IllegalArgumentException.class, () -> JavaSerialization.write(Link.chain(300)));
+        assertTrue(tooDeep.getMessage().contains("setJavaSerializationMaxDepth") && tooDeep.getMessage().contains("nothing was stored"), tooDeep.getMessage());
+    }
+
+    @Test
+    public void theDepthIsConfigurable() throws Exception {
+        String blob = JavaSerialization.write(Link.chain(300), JavaSerialization.DEFAULT_MAX_ARRAY_LENGTH, 1000);
+
+        assertThrows(IllegalArgumentException.class, () -> JavaSerialization.read(blob, Set.of()));
+        assertTrue(JavaSerialization.read(blob, Set.of(), JavaSerialization.DEFAULT_MAX_ARRAY_LENGTH, 1000) instanceof Link);
+
+        var settings = morphium.getConfig().objectMappingSettings();
+        assertEquals(200, settings.getJavaSerializationMaxDepth());
+        assertThrows(IllegalArgumentException.class, () -> settings.setJavaSerializationMaxDepth(-1));
+        // the mapper writes and reads with both settings
+        settings.setObjectSerializationEnabled(true);
+        assertThrows(IllegalArgumentException.class, () -> morphium.getMapper().serialize(Link.chain(300)));
+        settings.setJavaSerializationMaxDepth(1000);
+        Map<String, Object> written = morphium.getMapper().serialize(Link.chain(300));
+        Map<String, Object> doc = new HashMap<>(Map.of("_id", "f", "payload", new HashMap<>(Map.of("a", new HashMap<>(Map.of("_b64data", written.get("_b64data")))))));
+        assertTrue(morphium.getMapper().deserialize(ShortOwner.class, doc).payload.get("a") instanceof Link);
+    }
+
+    @Test
+    public void aStackOverflowIsReportedLikeALimit() {
+        IllegalArgumentException e = assertThrows(IllegalArgumentException.class,
+            () -> JavaSerialization.write(Link.chain(1_000_000), JavaSerialization.DEFAULT_MAX_ARRAY_LENGTH, Integer.MAX_VALUE));
+        assertTrue(e.getMessage().contains("setJavaSerializationMaxDepth") && e.getMessage().contains("nothing was stored"), e.getMessage());
+    }
+
+    @Test
+    public void theUsualCollectionsRoundTrip() throws Exception {
+        List<Object> list = new ArrayList<>();
+        Map<Object, Object> map = new HashMap<>();
+
+        for (int i = 0; i < 100_000; i++) {
+            list.add("v" + i);
+            map.put("k" + i, i);
+        }
+
+        assertEquals(list, JavaSerialization.read(JavaSerialization.write(list), Set.of()));
+        assertEquals(map, JavaSerialization.read(JavaSerialization.write(map), Set.of()));
+    }
+
     @Test
     public void theLongestArrayIsConfigurable() throws Exception {
         long[] atTheLimit = new long[1000];
@@ -272,7 +412,7 @@ public class UntrustedDocumentTest extends MorphiumInMemTestBase {
             current = next;
         }
 
-        String deep = JavaSerialization.write(nested);
+        String deep = plainBlob(nested);
         IllegalArgumentException tooDeep = assertThrows(IllegalArgumentException.class, () -> JavaSerialization.read(deep, Set.of()));
         assertTrue(tooDeep.getMessage().contains("nested deeper"), tooDeep.getMessage());
         // a structure of the same kind below the limit is read
@@ -286,7 +426,7 @@ public class UntrustedDocumentTest extends MorphiumInMemTestBase {
             many.add(i);
         }
 
-        String longStream = JavaSerialization.write(many);
+        String longStream = plainBlob(many);
         IllegalArgumentException tooLong = assertThrows(IllegalArgumentException.class, () -> JavaSerialization.read(longStream, Set.of(), Integer.MAX_VALUE));
         assertTrue(tooLong.getMessage().contains("bytes"), tooLong.getMessage());
     }

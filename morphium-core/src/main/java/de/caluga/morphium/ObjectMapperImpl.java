@@ -310,7 +310,8 @@ public class ObjectMapperImpl implements MorphiumObjectMapper {
                 + "documents with SerializedBlobs, or mark the class with @JavaSerialized and switch on objectMappingSettings().setObjectSerializationEnabled(true).");
         }
 
-        return JavaSerialization.read(b64, Set.of(), morphium.getConfig().objectMappingSettings().getJavaSerializationMaxArrayLength());
+        var settings = morphium.getConfig().objectMappingSettings();
+        return JavaSerialization.read(b64, Set.of(), settings.getJavaSerializationMaxArrayLength(), settings.getJavaSerializationMaxDepth());
     }
 
     /**
@@ -856,7 +857,8 @@ public class ObjectMapperImpl implements MorphiumObjectMapper {
                     try {
                         BinarySerializedObject obj = new BinarySerializedObject();
                         obj.setOriginalClassName(cls.getName());
-                        obj.setB64Data(JavaSerialization.write(o));
+                        var settings = morphium.getConfig().objectMappingSettings();
+                        obj.setB64Data(JavaSerialization.write(o, settings.getJavaSerializationMaxArrayLength(), settings.getJavaSerializationMaxDepth()));
                         return serialize(obj);
                     } catch (IOException ex) {
                         throw new IllegalArgumentException("Binary serialization failed! " + cls.getName(), ex);

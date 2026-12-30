@@ -85,11 +85,12 @@ public final class SerializedBlobs {
      */
     public long apply() {
         Map<Object, Map<String, Object>> planned = new LinkedHashMap<>();
+        var settings = morphium.getConfig().objectMappingSettings();
 
         for (Map<String, Object> doc : documents()) {
             Object id = doc.get("_id");
             Map<?, ?> converted = (Map<?, ?>) replace(doc, entity, true, blob -> JavaSerialization.isObjectId(blob) ? JavaSerialization.readObjectId(blob)
-                : JavaSerialization.read(blob, allowed, morphium.getConfig().objectMappingSettings().getJavaSerializationMaxArrayLength()), id);
+                : JavaSerialization.read(blob, allowed, settings.getJavaSerializationMaxArrayLength(), settings.getJavaSerializationMaxDepth()), id);
             Map<String, Object> changes = new LinkedHashMap<>();
 
             for (Map.Entry<String, Object> e : doc.entrySet()) {

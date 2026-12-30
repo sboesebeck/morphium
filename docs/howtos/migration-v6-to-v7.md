@@ -392,9 +392,12 @@ chain for a `MorphiumDriverException` works unchanged. Nothing changes on the wi
 - **`objectMappingSettings().objectSerializationEnabled` is `false`** (6.x: `true`), and it applies to reading as well. 6.x stored an object that is neither `@Entity` nor `@Embedded` and has no custom mapper as a Java
   serialization blob (`{_b64data: ...}`) and deserialized every blob it found, whatever the setting said. 7.0 throws an `IllegalArgumentException` in both directions. That includes sets inside lists and maps, which old
   versions wrote as a blob. Two blobs of 6.x are still read with the setting off: a `short` (item 13) and an `ObjectId` (item 14).
-- **A blob is read within limits, with the setting on as well** (MOR-180): an array of more than `objectMappingSettings().setJavaSerializationMaxArrayLength(...)` elements (default 10 000 000), objects
-  nested deeper than 200 and a stream of more than 16 MiB are refused with an `IllegalArgumentException` before the array is allocated. A blob of 60 bytes could declare an `int[Integer.MAX_VALUE - 8]` and use 8 GB.
-  A legitimate blob with a longer array (a `long[]` of 20 million values) needs the setting raised first; `SerializedBlobs` uses the same setting.
+- **A blob is read and written within limits, with the setting on as well** (MOR-180): refused with an `IllegalArgumentException` are a blob whose arrays have more than
+  `objectMappingSettings().setJavaSerializationMaxArrayLength(...)` elements in total (default 16 777 216, all arrays of the blob added up), objects nested deeper than
+  `objectMappingSettings().setJavaSerializationMaxDepth(...)` (default 200) and a stream of more than 16 MiB. The array is refused before it is allocated; a blob of 60 bytes could
+  declare an `int[Integer.MAX_VALUE - 8]` and use 8 GB. Writing checks the same: Morphium reads the new blob back (the `readObject` and `readResolve` methods of the classes run)
+  and stores nothing if that fails. A legitimate blob beyond a limit (a `long[]` of 20 million values, a chain of 300 linked objects) needs the setting raised first;
+  `SerializedBlobs` uses the same settings.
 
   **Migrate the documents** (recommended):
 
@@ -1246,7 +1249,10 @@ have SHA-1 credentials.
 | `credentialsEncryptionKey`, `credentialsDecryptionKey` | the key is the UTF-8 bytes of the string |
 | `encryptionKeyProviderClass`, `valueEncryptionProviderClass` | a class name (a resolver may also return the `Class`) |
 
-`messagingSettings().messagingClass` is read from a class name as well. A value for `sslContext`, `cache`, a writer or `defaultReadPreference` that is not an instance of that type (only a resolver can return one) is an `IllegalArgumentException` that names the key.
+`messagingSettings().messagingClass` is read from a class name as well, and it takes effect now (#657): a class other than the default `SingleCollectionMessaging`
+is what `createMessaging()` returns, and it wins over `messagingImplementation`. 6.x ignored the setting, set in code as well. `SingleCollectionMessaging` and
+`MultiCollectionMessaging` nodes do not reach each other, so check an entry that was ignored so far before you upgrade: remove it, or roll the change out to all nodes of the
+queue at once. A value for `sslContext`, `cache`, a writer or `defaultReadPreference` that is not an instance of that type (only a resolver can return one) is an `IllegalArgumentException` that names the key.
 
 **What to do:** look at your configuration for these keys. An entry that was ignored so far takes effect, for example `credentials_encrypted=true` makes Morphium decrypt the login, and a class that does not exist or has the wrong type stops the start.
 
@@ -1636,7 +1642,7 @@ No listener or answer callback is started after `terminate()`; one that is runni
 - [ ] (42) Search for `toQueryObject()` of a `Collation` and compare against the wire values.
 - [ ] (43) Check the replica set for priority 0 members that must not serve reads, and hide them.
 - [ ] (44) Search your settings and connection strings for `authMechanism`: a value Morphium does not implement stops the start now.
-- [ ] (45) Check the configuration for `credentials*`, `*ProviderClass`/`*_provider_class` and `messagingClass`, and for comparisons of configurations with `equals`.
+- [ ] (45) Check the configuration for `credentials*`, `*ProviderClass`/`*_provider_class` and `messagingClass` (it takes effect now), and for comparisons of configurations with `equals`.
 - [ ] (46) If you use `--compressor` on PoppyDB, set the same compression type on the clients that should get compressed replies; with zstd add `com.github.luben:zstd-jni`.
 - [ ] (53) With `CREATE_ON_STARTUP`, check the log of the first start for index errors and check for duplicates under unique indexes.
 - [ ] (54) Search for `watchAsync` and `watchDbAsync`: check the connection pool size, the driver, the pipeline and the flag.
