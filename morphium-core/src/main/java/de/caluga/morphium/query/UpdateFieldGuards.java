@@ -2,6 +2,7 @@ package de.caluga.morphium.query;
 
 import de.caluga.morphium.AnnotationAndReflectionHelper;
 import de.caluga.morphium.MorphiumStorageListener.UpdateTypes;
+import de.caluga.morphium.annotations.Enumerated;
 import de.caluga.morphium.annotations.Reference;
 import de.caluga.morphium.annotations.encryption.Encrypted;
 
@@ -17,6 +18,7 @@ import java.util.HashSet;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Set;
 
 import org.bson.types.Binary;
@@ -27,6 +29,10 @@ import org.bson.types.Binary;
  * {@code @Encrypted} field bypasses the encryption and cannot be read back. Both are an {@link IllegalArgumentException} before anything is written.
  */
 public final class UpdateFieldGuards {
+    private static final Set<String> REFERENCE_CHECKED_OPERATORS = Set.of("$set", "$setOnInsert", "$push", "$addToSet");
+    private static final Set<String> ENCRYPTION_CHECKED_OPERATORS = Set.of("$set", "$setOnInsert", "$push", "$addToSet", "$pull", "$pullAll", "$inc", "$mul", "$min", "$max", "$bit",
+            "$currentDate");
+
     private UpdateFieldGuards() {
     }
 
@@ -219,6 +225,66 @@ public final class UpdateFieldGuards {
         return ret;
     }
 
+    /**
+     * The entity field that decides how an enum at a path is stored (GH-654): the last declared field on the way, so that indexes, positional segments and map keys give the
+     * container they are in. The path goes through embedded documents, lists, arrays, maps and registered subtypes, with Java names, stored names or aliases. For a name
+     * without a dot this is the field of that name.
+     *
+     * @return the field, or null if the path is not known or subtypes declare it with another type or another {@code @Enumerated}
+     */
+    public static Field enumFieldAt(AnnotationAndReflectionHelper helper, Class<?> type, String path) {
+        if (path == null || path.indexOf('.') < 0) {
+            return helper.getFieldOrNull(type, path);
+        }
+
+        return enumFieldAt(helper, type, null, path.split("\\.", -1), 0);
+    }
+
+    private static Field enumFieldAt(AnnotationAndReflectionHelper helper, Type type, Field last, String[] segments, int i) {
+        if (i == segments.length) {
+            return last;
+        }
+
+        Class<?> raw = type == null ? null : rawClass(type);
+
+        if (raw == null) {
+            return null;
+        }
+
+        if (Collection.class.isAssignableFrom(raw) || raw.isArray()) {
+            return enumFieldAt(helper, elementType(type), last, segments, isPositional(segments[i]) ? i + 1 : i);
+        }
+
+        if (Map.class.isAssignableFrom(raw)) {
+            return enumFieldAt(helper, valueType(type), last, segments, i + 1);
+        }
+
+        Field ret = null;
+
+        for (Class<?> c : withSubtypes(helper, raw)) {
+            Field field = fieldOf(helper, c, segments[i]);
+
+            // what is behind a reference or an encrypted field is not stored as it is declared
+            if (field == null || i + 1 < segments.length && (field.isAnnotationPresent(Reference.class) || field.isAnnotationPresent(Encrypted.class))) {
+                continue;
+            }
+
+            Field found = i + 1 == segments.length ? field : enumFieldAt(helper, field.getGenericType(), field, segments, i + 1);
+
+            if (found == null) {
+                continue;
+            }
+
+            if (ret != null && !(ret.getGenericType().equals(found.getGenericType()) && Objects.equals(ret.getAnnotation(Enumerated.class), found.getAnnotation(Enumerated.class)))) {
+                return null;
+            }
+
+            ret = found;
+        }
+
+        return ret;
+    }
+
     /** the path of the first encrypted field that a raw Map in {@code value} sets, null if there is none */
     private static String plainPath(AnnotationAndReflectionHelper helper, Type type, Object value, String path) {
         Class<?> raw = type == null ? null : rawClass(type);
@@ -386,6 +452,29 @@ public final class UpdateFieldGuards {
 
     private static Type valueType(Type type) {
         return type instanceof ParameterizedType p && p.getActualTypeArguments().length == 2 ? p.getActualTypeArguments()[1] : Object.class;
+    }
+
+    /**
+     * The refusals for the members of one operator of an update ({@code $set: {...}}), shared by the update document mapper and by {@code set()} with an operator map
+     * (GH-652). {@code $unset} and every other operator that writes no value pass.
+     *
+     * @param fields field name or path (String or enum) -> value, as the caller gave them
+     */
+    public static void guardOperatorMap(AnnotationAndReflectionHelper helper, Class<?> type, String operator, Map<?, ?> fields) {
+        for (Map.Entry<?, ?> f : fields.entrySet()) {
+            String path = f.getKey() instanceof Enum<?> e ? e.name() : String.valueOf(f.getKey());
+            Object value = f.getValue();
+
+            if (ENCRYPTION_CHECKED_OPERATORS.contains(operator)) {
+                rejectEncrypted(helper, type, path, operator, value);
+            } else if (operator.equals("$rename") && value instanceof String target) {
+                rejectEncryptedRename(helper, type, path, target);
+            }
+
+            if (REFERENCE_CHECKED_OPERATORS.contains(operator)) {
+                rejectEntityForReference(helper, type, helper.getFieldOrNull(type, path), path, operator, value);
+            }
+        }
     }
 
     /** @param target the field that {@code fieldName} names, or {@code null} for an unknown or a nested one: nothing is checked then */

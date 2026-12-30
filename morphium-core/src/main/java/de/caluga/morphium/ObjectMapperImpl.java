@@ -742,8 +742,8 @@ public class ObjectMapperImpl implements MorphiumObjectMapper {
                 return provider.encrypt(s.getBytes());
             }
 
-            // a field keeps what it stored: the Short of marshallIfNecessary is the number in a container only (MOR-173)
-            Object plain = bareInContainer(value) != NOT_BARE ? serialize(value) : marshallIfNecessary(value);
+            // a Short is encrypted as the number, as 6.x did (GH-651)
+            Object plain = marshallIfNecessary(value);
             return provider.encrypt(Utils.toJsonString(EncryptedValues.jsonForm(plain, false)).getBytes());
         } catch (Exception exc) {
             throw new RuntimeException("Ecryption failed. Field: " + fieldName + " class: " + cls.getName(), exc);
@@ -1692,7 +1692,8 @@ public class ObjectMapperImpl implements MorphiumObjectMapper {
                     valueFromDb = decryptField(theClass, f, fld, valueFromDb);
 
                     if (valueFromDb instanceof Map<?, ?> document && !Map.class.isAssignableFrom(fldType)) {
-                        setNamedField(ret, sink, deserialize(fldType, (Map<String, Object>) document), f);
+                        // GH-651: a short is read by the mapper of Short here as below, 7.0 snapshots stored it as {"value": n}
+                        setNamedField(ret, sink, deserialize(fldType == short.class ? Short.class : fldType, (Map<String, Object>) document), f);
                         continue;
                     }
 

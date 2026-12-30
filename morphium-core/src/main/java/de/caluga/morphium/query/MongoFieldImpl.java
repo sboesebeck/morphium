@@ -137,7 +137,8 @@ public class MongoFieldImpl<T> implements MongoField<T> {
             boolean referencedObjectId = val instanceof ObjectId && field != null && field.isAnnotationPresent(Reference.class);
 
             if (mapper.getMorphium().getARHelper().isAnnotationPresentInHierarchy(cls, Entity.class) || val instanceof MorphiumId || referencedObjectId) {
-                if (field.isAnnotationPresent(Reference.class)) {
+                // a path into an embedded object has no top level field: an id is sent as it is
+                if (field != null && field.isAnnotationPresent(Reference.class)) {
                     Object id;
                     if (val instanceof MorphiumId) {
                         id = new ObjectId(val.toString());
@@ -172,6 +173,14 @@ public class MongoFieldImpl<T> implements MongoField<T> {
                 } else if (val instanceof Enum || val instanceof String) {
                     // the name or the ordinal, as the field is stored; the name of a constant for an enum field too (MOR-093)
                     val = mapper.marshallEnumsIn(val, field);
+                }
+            } else if ((val instanceof Enum || val instanceof String) && fldStr.indexOf('.') >= 0) {
+                // GH-654: only an ordinal differs from what is sent anyway (the name); everything else stays as it is
+                Field enumField = UpdateFieldGuards.enumFieldAt(mapper.getMorphium().getARHelper(), query.getType(), fldStr);
+                Object stored = enumField == null ? val : mapper.marshallEnumsIn(val, enumField);
+
+                if (stored instanceof Integer) {
+                    val = stored;
                 }
             }
             // Apply custom type mappers (e.g. LocalDateTime -> BSON Date)

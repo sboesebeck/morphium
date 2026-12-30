@@ -8,8 +8,11 @@ import de.caluga.morphium.annotations.Id;
 import de.caluga.morphium.annotations.caching.NoCache;
 import de.caluga.morphium.annotations.encryption.Encrypted;
 import de.caluga.morphium.driver.MorphiumId;
+import de.caluga.morphium.driver.bson.BinaryData;
+import de.caluga.morphium.encryption.AESEncryptionProvider;
 import de.caluga.morphium.encryption.EncryptionKeyProvider;
 import de.caluga.morphium.objectmapping.EncryptedValues;
+import de.caluga.morphium.objectmapping.MorphiumTypeMapper;
 import org.bson.types.ObjectId;
 import org.junit.jupiter.api.Tag;
 import org.junit.jupiter.api.Test;
@@ -168,6 +171,26 @@ public class EncryptedFieldTypesTest extends MultiDriverTestBase {
         public String open;
     }
 
+    @Embedded
+    public static class ShortsInside {
+        @Encrypted(keyName = "k")
+        public short primitive;
+        @Encrypted(keyName = "k")
+        public Short wrapper;
+    }
+
+    @Entity(collectionName = "encshorts")
+    @NoCache
+    public static class Shorts {
+        @Id
+        public String id;
+        @Encrypted(keyName = "k")
+        public short primitive;
+        @Encrypted(keyName = "k")
+        public Short wrapper;
+        public ShortsInside inside;
+    }
+
     private static void keys(Morphium m) {
         m.getEncryptionKeyProvider().setEncryptionKey("k", KEY);
         m.getEncryptionKeyProvider().setDecryptionKey("k", KEY);
@@ -245,6 +268,105 @@ public class EncryptedFieldTypesTest extends MultiDriverTestBase {
                 m.getConfig().objectMappingSettings().setUseBsonDateForJavaTime(before);
             }
         }
+    }
+
+    /** GH-651: stored as the bare number, as 6.3.18 did, and read into short and Short */
+    @ParameterizedTest
+    @MethodSource("getMorphiumInstances")
+    public void shortIsStoredAsTheNumberAndReadBack(Morphium m) throws Exception {
+        try (m) {
+            keys(m);
+            m.clearCollection(Shorts.class);
+            Shorts s = new Shorts();
+            s.id = "1";
+            s.primitive = 5;
+            s.wrapper = -6;
+            s.inside = new ShortsInside();
+            s.inside.primitive = 7;
+            s.inside.wrapper = 8;
+            m.store(s);
+            Thread.sleep(100);
+
+            Map<String, Object> raw = m.createQueryFor(Shorts.class).asMapList().get(0);
+            assertThat(decrypted(raw.get("primitive"))).isEqualTo("5");
+            assertThat(decrypted(raw.get("wrapper"))).isEqualTo("-6");
+            assertThat(decrypted(((Map<?, ?>) raw.get("inside")).get("primitive"))).isEqualTo("7");
+            assertThat(decrypted(((Map<?, ?>) raw.get("inside")).get("wrapper"))).isEqualTo("8");
+
+            Shorts read = read(m, Shorts.class);
+            assertThat(read.primitive).isEqualTo((short) 5);
+            assertThat(read.wrapper).isEqualTo((short) -6);
+            assertThat(read.inside.primitive).isEqualTo((short) 7);
+            assertThat(read.inside.wrapper).isEqualTo((short) 8);
+        }
+    }
+
+    /** GH-651: 7.0 snapshots wrote {"value": n}; that is read, too */
+    @ParameterizedTest
+    @MethodSource("getMorphiumInstances")
+    public void theWrappedShortOfSnapshotsIsRead(Morphium m) throws Exception {
+        try (m) {
+            keys(m);
+
+            for (String form : List.of("{ \"value\" : 5 } ", "5")) {
+                m.clearCollection(Shorts.class);
+                m.storeMap("encshorts", new LinkedHashMap<>(Map.of("_id", "1", "primitive", encrypted(form), "wrapper", encrypted(form))));
+                Thread.sleep(100);
+                Shorts read = read(m, Shorts.class);
+                assertThat(read.primitive).as(form).isEqualTo((short) 5);
+                assertThat(read.wrapper).as(form).isEqualTo((short) 5);
+            }
+
+            for (String form : List.of("{ \"value\" : 70000 } ", "70000")) {
+                for (String field : List.of("primitive", "wrapper")) {
+                    m.clearCollection(Shorts.class);
+                    m.storeMap("encshorts", new LinkedHashMap<>(Map.of("_id", "1", field, encrypted(form))));
+                    Thread.sleep(100);
+                    assertThatThrownBy(() -> read(m, Shorts.class)).as(field + " " + form).hasStackTraceContaining("70000 is no short");
+                }
+            }
+        }
+    }
+
+    @ParameterizedTest
+    @MethodSource("getMorphiumInstances")
+    public void shortWithACustomMapperKeepsWorking(Morphium m) throws Exception {
+        try (m) {
+            keys(m);
+            m.getMapper().registerCustomMapperFor(Short.class, new MorphiumTypeMapper<Short>() {
+                @Override
+                public Object marshall(Short o) {
+                    return new LinkedHashMap<>(Map.of("text", "s" + o));
+                }
+
+                @Override
+                public Short unmarshall(Object d) {
+                    return Short.valueOf(((String) ((Map<?, ?>) d).get("text")).substring(1));
+                }
+            });
+            m.clearCollection(Shorts.class);
+            Shorts s = new Shorts();
+            s.id = "1";
+            s.primitive = 5;
+            s.wrapper = 6;
+            m.store(s);
+            Thread.sleep(100);
+            Shorts read = read(m, Shorts.class);
+            assertThat(read.primitive).isEqualTo((short) 5);
+            assertThat(read.wrapper).isEqualTo((short) 6);
+        }
+    }
+
+    private static byte[] encrypted(String text) {
+        AESEncryptionProvider p = new AESEncryptionProvider();
+        p.setEncryptionKey(KEY);
+        return p.encrypt(text.getBytes());
+    }
+
+    private static String decrypted(Object stored) {
+        AESEncryptionProvider p = new AESEncryptionProvider();
+        p.setDecryptionKey(KEY);
+        return new String(p.decrypt(BinaryData.bytesOf(stored)));
     }
 
     /** field -> what 6.3.13 stored for it (AES, the key above), taken from a 6.3.13 instance */

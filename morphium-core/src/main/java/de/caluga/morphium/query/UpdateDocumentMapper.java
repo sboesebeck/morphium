@@ -35,10 +35,6 @@ import java.util.Set;
  * Package-private on purpose: the later update builder (MOR-006) calls it from {@code Query}.
  */
 final class UpdateDocumentMapper {
-    private static final Set<String> REFERENCE_CHECKED_OPERATORS = Set.of("$set", "$setOnInsert", "$push", "$addToSet");
-    private static final Set<String> ENCRYPTION_CHECKED_OPERATORS = Set.of("$set", "$setOnInsert", "$push", "$addToSet", "$pull", "$pullAll", "$inc", "$mul", "$min", "$max", "$bit",
-            "$currentDate");
-
     private final Morphium morphium;
     private final Class<?> type;
     private final boolean translateKeys;
@@ -77,13 +73,10 @@ final class UpdateDocumentMapper {
             Map<String, Object> mapped = new LinkedHashMap<>();
             Map<String, String> origin = new LinkedHashMap<>(); // mapped key -> key as given, to name both on a collision
 
+            UpdateFieldGuards.guardOperatorMap(morphium.getARHelper(), type, operator, (Map<?, ?>) fields);
+
             for (Map.Entry<Object, Object> f : ((Map<Object, Object>) fields).entrySet()) {
                 String given = keyOf(operator, f.getKey());
-                rejectEncrypted(operator, given, f.getValue());
-
-                if (REFERENCE_CHECKED_OPERATORS.contains(operator)) {
-                    rejectEntityForReference(operator, given, f.getValue());
-                }
 
                 String key = translateKeys ? morphium.getARHelper().resolveFieldPath(type, given) : given;
                 Object value = operator.equals("$rename") ? renameTarget(f.getValue()) : mapValue(operator, given, f.getValue());
@@ -134,7 +127,8 @@ final class UpdateDocumentMapper {
         // an update does not know the declared type of the field. The position of a value follows the operator: the elements of $push/$addToSet/$pullAll and the
         // operand of $pull are container members (store() writes them with serialize(): {"value": scalar} for a custom-mapped scalar), every other operator
         // sets a whole field. A positional target (list.$, list.0, list.$[x], list.$[]) addresses one element, whatever the operator is.
-        Field field = fieldOf(key);
+        // GH-654: the field decides the form of an enum, also at the end of a path
+        Field field = UpdateFieldGuards.enumFieldAt(morphium.getARHelper(), type, key);
         value = morphium.getMapper().marshallEnumsIn(value, field);
 
         if (operator.equals("$pull")) {
@@ -194,20 +188,6 @@ final class UpdateDocumentMapper {
             return morphium.getARHelper().getField(type, key);
         } catch (RuntimeException e) {
             return null;
-        }
-    }
-
-    private void rejectEncrypted(String operator, String fieldName, Object value) {
-        if (ENCRYPTION_CHECKED_OPERATORS.contains(operator)) {
-            UpdateFieldGuards.rejectEncrypted(morphium.getARHelper(), type, fieldName, operator, value);
-        } else if (operator.equals("$rename") && value instanceof String target) {
-            UpdateFieldGuards.rejectEncryptedRename(morphium.getARHelper(), type, fieldName, target);
-        }
-    }
-
-    private void rejectEntityForReference(String operator, String fieldName, Object value) {
-        if (fieldName != null) {
-            UpdateFieldGuards.rejectEntityForReference(morphium.getARHelper(), type, fieldOf(fieldName), fieldName, operator, value);
         }
     }
 }
