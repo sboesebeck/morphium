@@ -232,6 +232,10 @@ List<Map> results = agg.aggregate();
 ```
 See How‑To: [Aggregation Examples](./howtos/aggregation-examples.md) for more pipelines.
 
+A pipeline with `$out` or `$merge` writes data, so it is sent to the primary with read preference `primary`, whatever
+`@DefaultReadPreference` or the configured default say. PoppyDB refuses such an aggregation on a secondary with
+`NotWritablePrimary` (10107), like every other write.
+
 ## Write Safety (`@WriteSafety`)
 `@WriteSafety` on an entity class sets the MongoDB write concern Morphium uses for every write of that type:
 

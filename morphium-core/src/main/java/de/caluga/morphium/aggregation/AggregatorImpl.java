@@ -472,8 +472,16 @@ public class AggregatorImpl<T, R> implements Aggregator<T, R> {
         MongoConnection readConnection = null;
         AggregateMongoCommand cmd = null;
         try {
-            readConnection = morphium.getDriver().getReadConnection(morphium.getReadPreferenceForClass(getSearchType()));
+            // $out and $merge write data: only the primary runs them, whatever read preference is configured
+            boolean writes = getPipeline().stream().anyMatch(s -> s.containsKey("$out") || s.containsKey("$merge"));
+            readConnection = writes ? morphium.getDriver().getPrimaryConnection(null)
+                             : morphium.getDriver().getReadConnection(morphium.getReadPreferenceForClass(getSearchType()));
             cmd = new AggregateMongoCommand(readConnection);
+
+            if (writes) {
+                cmd.setReadPreference(ReadPreference.primary());
+            }
+
             cmd.setDb(morphium.getDatabase())
             .setColl(getCollectionName())
             .setPipeline(getPipeline())

@@ -48,10 +48,14 @@ public class SecondaryReadPreferenceTest {
     }
 
     private MongoCommandHandler.CheckResult dispatch(MongoCommandHandler h, Map<String, Object> doc) {
+        return dispatch(h, "find", doc);
+    }
+
+    private MongoCommandHandler.CheckResult dispatch(MongoCommandHandler h, String cmd, Map<String, Object> doc) {
         EmbeddedChannel ch = new EmbeddedChannel(h);
         try {
             ChannelHandlerContext hctx = ch.pipeline().context(MongoCommandHandler.class);
-            return h.preDispatch(hctx, "find", doc);
+            return h.preDispatch(hctx, cmd, doc);
         } finally {
             ch.finishAndReleaseAll();
         }
@@ -87,5 +91,53 @@ public class SecondaryReadPreferenceTest {
         MongoCommandHandler.CheckResult res = dispatch(handler(true),
                 Doc.of("$db", "db", "find", "coll"));
         assertFalse(res.rejected());
+    }
+
+    private Map<String, Object> aggregate(List<Map<String, Object>> pipeline, String mode) {
+        return Doc.of("$db", "db", "aggregate", "coll", "pipeline", pipeline,
+                "$readPreference", Doc.of("mode", mode));
+    }
+
+    private void assertNotPrimary(MongoCommandHandler.CheckResult res) {
+        assertTrue(res.rejected(), "a command that changes data must not run on a secondary");
+        assertEquals(10107, ((Number) res.errorResponse.get("code")).intValue());
+        assertEquals("localhost:17018", res.errorResponse.get("primaryHost"));
+    }
+
+    @Test
+    public void secondaryRejectsAggregationWritingData() {
+        for (String mode : List.of("primary", "primaryPreferred", "secondary", "secondaryPreferred", "nearest")) {
+            for (String stage : List.of("$out", "$merge")) {
+                assertNotPrimary(dispatch(handler(false), "aggregate",
+                        aggregate(List.of(Doc.of("$match", Doc.of()), Doc.of(stage, "target")), mode)));
+                assertNotPrimary(dispatch(handler(false), "aggregate",
+                        aggregate(List.of(Doc.of(stage, "target"), Doc.of("$limit", 1)), mode)));
+            }
+        }
+    }
+
+    @Test
+    public void secondaryRejectsCollMod() {
+        assertNotPrimary(dispatch(handler(false), "collMod", Doc.of("$db", "db", "collMod", "coll",
+                "$readPreference", Doc.of("mode", "secondaryPreferred"))));
+    }
+
+    @Test
+    public void secondaryStillRunsPlainAggregationAndExplain() {
+        List<Map<String, Object>> plain = List.of(Doc.of("$match", Doc.of()));
+        assertFalse(dispatch(handler(false), "aggregate", aggregate(plain, "secondaryPreferred")).rejected());
+        Map<String, Object> explain = Doc.of("$db", "db", "explain",
+                Doc.of("aggregate", "coll", "pipeline", List.of(Doc.of("$out", "target"))),
+                "$readPreference", Doc.of("mode", "secondaryPreferred"));
+        assertFalse(dispatch(handler(false), "explain", explain).rejected());
+    }
+
+    @Test
+    public void primaryAndReplicationRunAggregationWritingData() {
+        List<Map<String, Object>> out = List.of(Doc.of("$out", "target"));
+        assertFalse(dispatch(handler(true), "aggregate", aggregate(out, "primary")).rejected());
+        Map<String, Object> replicated = aggregate(out, "primary");
+        replicated.put("$fromPrimary", true);
+        assertFalse(dispatch(handler(false), "aggregate", replicated).rejected());
     }
 }

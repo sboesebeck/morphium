@@ -1466,6 +1466,9 @@ Practical consequences for non-Morphium drivers:
   with `NotPrimaryNoSecondaryOk` (13435) — the same way mongod treats a direct secondary
   connection without `secondaryOk`. Morphium's own driver always sends a read preference
   (default `primaryPreferred`) and is unaffected.
+- **A secondary refuses everything that changes data** with `NotWritablePrimary` (10107), whatever
+  the read preference says: the write commands, `collMod` and an aggregation with `$out` or
+  `$merge` at any position of the pipeline. Morphium sends such an aggregation to the primary.
 
 ### Java (Morphium)
 

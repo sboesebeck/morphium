@@ -2577,7 +2577,8 @@ public class MongoCommandHandler extends ChannelInboundHandlerAdapter {
      * Shared command middleware run before every dispatch variant (the fast-path executors
      * and the generic {@link #processDefaultCommandAsync}). In order:
      * <ol>
-     *   <li>reject client writes on a non-primary — except replication-applied writes, which
+     *   <li>reject everything that changes data (see {@code changesData}: the write commands, collMod and an
+     *       aggregation with $out or $merge) on a non-primary, whatever the read preference says — except replication-applied writes, which
      *       carry {@code $fromPrimary} (in practice these bypass this handler entirely and
      *       apply straight to the local driver, so the flag is a defensive guard);</li>
      *   <li>reject primary-only reads on a non-primary.</li>
@@ -2588,7 +2589,7 @@ public class MongoCommandHandler extends ChannelInboundHandlerAdapter {
     @SuppressWarnings("unchecked")
     // package-private: exercised by SecondaryReadPreferenceTest
     CheckResult preDispatch(ChannelHandlerContext ctx, String cmd, Map<String, Object> doc) {
-        boolean isWriteCommand = WRITE_COMMANDS.contains(cmd.toLowerCase());
+        boolean isWriteCommand = changesData(cmd.toLowerCase(), doc);
         boolean isPrimary = isCurrentPrimary();
 
         // (0) A secondary that is (re-)running its initial sync is RECOVERING: its local database
@@ -2731,9 +2732,10 @@ public class MongoCommandHandler extends ChannelInboundHandlerAdapter {
             return true;
         }
 
-        return lowerCmd.equals("aggregate") && doc.get("pipeline") instanceof List<?> pipeline && !pipeline.isEmpty()
-                && pipeline.get(pipeline.size() - 1) instanceof Map<?, ?> last
-                && (last.containsKey("$out") || last.containsKey("$merge"));
+        // at any position: a wrong position is not refused yet (#660), the stage still writes
+        return lowerCmd.equals("aggregate") && doc.get("pipeline") instanceof List<?> pipeline
+                && pipeline.stream().anyMatch(stage -> stage instanceof Map<?, ?> s
+                        && (s.containsKey("$out") || s.containsKey("$merge")));
     }
 
     /**
