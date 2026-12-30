@@ -4,13 +4,12 @@ As of 2026-10-15. Generated from `docs/tasks/ledger.yaml` with `python3 scripts/
 
 Sources: [reproduction](../research/reproduction-results.md), [jakarta-data](../research/jakarta-data-1.1.md), [other-clients](../research/other-clients.md)
 
-Status: open 55, blocked 2, done 167
+Status: open 55, blocked 2, done 168
 
 ## Overview
 
 | ID | Status | Prio | Type | Title | Effort | Ticket | Depends on |
 |---|---|---|---|---|---|---|---|
-| MOR-155 | open | 2 | defect | InMemoryDriver: commands that answer differently from mongod (createIndexes, distinct, $literal, aggregation $match) | M | GitHub #584 |  |
 | MOR-161 | open | 2 | implementation | InMemoryDriver: a find by _id is a collection scan, and a one-sided range with sort and limit collects the whole index tail | M |  |  |
 | MOR-219 | open | 2 | implementation | Server-side JavaScript: run scripts on worker threads with a large stack and give up on a wedged evaluation | L | GitHub #550 |  |
 | MOR-225 | open | 2 | infrastructure | No build checks that a Quarkus application with morphium still builds as a native image | M |  |  |
@@ -67,6 +66,7 @@ Status: open 55, blocked 2, done 167
 | MOR-221 | open | 3 | defect | Server-side JavaScript: small differences to mongod left after #550 | S | GitHub #550 |  |
 | MOR-222 | open | 3 | infrastructure | Tests: election tests still use fixed ports | S |  |  |
 | MOR-223 | open | 3 | cleanup | Wire protocol: small leftovers of the nesting limit | S | GitHub #585 |  |
+| MOR-228 | open | 3 | defect | InMemoryDriver expressions: $add with a null operand and $arrayElemAt with a negative index | S |  | MOR-155 |
 | MOR-001 | done | 1 | analysis | Decide the serialisation approach for update operator maps (options A to E) | S |  |  |
 | MOR-002 | done | 1 | defect | Option B: marshal every operator map in Query.findOneAndUpdate | M |  | MOR-001 |
 | MOR-003 | done | 1 | defect | findOneAndUpdate with a compound filter and upsert collides on _id (code 66) | S |  |  |
@@ -156,6 +156,7 @@ Status: open 55, blocked 2, done 167
 | MOR-141 | done | 2 | clarification | Decide: may the InMemoryDriver change what it stores inside 7.x (blocks MOR-127) | S |  |  |
 | MOR-151 | done | 2 | defect | InMemoryDriver: a sort over a sub-document and a number raises a ClassCastException | S |  |  |
 | MOR-152 | done | 2 | defect | BsonDecoder returns a BSON timestamp as a Long, so PoppyDB stores and sorts it as a number | M | GitHub #576 |  |
+| MOR-155 | done | 2 | defect | InMemoryDriver: commands that answer differently from mongod (createIndexes, distinct, $literal, aggregation $match) | M | GitHub #584 |  |
 | MOR-157 | done | 2 | defect | Failures that are still swallowed: aggregate with a callback, complexQueryOne, messaging reread, two mappers | M |  |  |
 | MOR-159 | done | 2 | defect | Settings: equals answers true early, encryptionSettings are not read from properties or JSON, documentation names a method that does not exist | M | GitHub #577 |  |
 | MOR-160 | done | 2 | defect | Mappers: a cast to Long fails for an int32 | M | GitHub #578 |  |
@@ -2826,9 +2827,11 @@ Ticket: GitHub #584
 
 ### MOR-155 InMemoryDriver: commands that answer differently from mongod (createIndexes, distinct, $literal, aggregation $match)
 
-Status **open**, priority 2, type defect, effort M
+Status **done**, priority 2, type defect, effort M
 
 Collected in the reviews of the 7.0 waves, each seen in code or in a run, none fixed. (1) createIndexes with unique over existing duplicates is not refused. (2) distinct drops null. (3) InMemAggregator does not know $literal (could not parse operation literal), and a top-level constant in $addFields/$set that is no map, no Expr and no $-string is silently ignored. (4) The expression parser does not accept every literal form mongod accepts. (5) A Character next to numbers and similar cases are covered by MOR-127 and are not part of this task.
+
+Evidence: InMemCommandParityTest (10 cases, pooled and inmem): 4 of the 5 cases were red on the InMemoryDriver before the fixes (distinct without the stored null, $literal of a text with a dollar and of a document, constants in $addFields and $set, a list with a field reference in $project) and are green now, all 10 green on MongoDB 8. Wide related run (aggregation, expression, parity, InMem, query tests; both drivers, standalone MongoDB 8): 1259 run, 4 failures that are the same on the base commit (change stream, transaction and cluster time tests of the pooled driver need a replica set), 0 caused by the change. Point 1 (createIndexes unique over duplicates) was already refused with 11000 by checkUniqueIndexes on both drivers: pinned by a test, no change. Point 4 is narrowed to what was found: $literal and the list elements; two more expression differences found on the way are MOR-228.
 
 Acceptance:
 
@@ -3972,4 +3975,18 @@ Depends on: MOR-174
 Source: morphium-jakarta-data/src/main/java/de/caluga/morphium/data/JdqlMethodBridge.java, scripts/compat/accepted-differences.tsv
 
 Commits: 057570952
+
+### MOR-228 InMemoryDriver expressions: $add with a null operand and $arrayElemAt with a negative index
+
+Status **open**, priority 3, type defect, effort S
+
+Found by the probe of MOR-155. {$add: [1, null]} answers null on mongod and 1.0 on the InMemoryDriver (the null is logged as Cannot evaluate and skipped). {$arrayElemAt: [[1, 2], -1]} answers 2 on mongod (a negative index counts from the end) and fails on the InMemoryDriver with Index -1 out of bounds. Probably more operators skip a null where mongod answers null: check the arithmetic operators in Expr.java.
+
+Acceptance:
+
+- One parity test per operator, green on the InMemoryDriver and on MongoDB
+
+Depends on: MOR-155
+
+Source: morphium-core/src/main/java/de/caluga/morphium/aggregation/Expr.java
 

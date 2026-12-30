@@ -353,6 +353,9 @@ One atomic conditional update or upsert per repository method (`where`, `set`, `
 
 ### Fixed
 
+#### InMemoryDriver: `distinct`, `$literal` and constants in `$addFields` answer like mongod (MOR-155)
+`distinct` dropped a stored `null`; it is a value of its own now, a missing field is still none. `{$literal: v}` evaluated `v` (`"$f"` was read as a field, a document failed with "could not parse operation literal"); it is the value as it is now. A constant in `$addFields` / `$set` (a number, a text, a boolean, `null`, a list) was ignored; it is the value of the field now, and a dotted name writes into a document. The elements of a list in `$project`, `$addFields` and `$group` are expressions (`[1, "$f"]`). `createIndexes` with `unique` over duplicates is refused with code 11000 on both drivers; a test pins it.
+
 #### An `@Encrypted` field of the primitive type `short` can be read (MOR-178)
 Reading a document failed with "Could not instantiate short": the value of an encrypted `short` is a wrapper document, and the mapper of `Short` was looked up for the wrapper type only. `Short`, `List<Short>`, sets, arrays and maps of `Short`, `BigDecimal`, `Instant`, `LocalDate` and `AtomicBoolean` in encrypted fields were already read back as written (checked on both drivers).
 

@@ -164,6 +164,11 @@ public abstract class Expr {
                 return mapExpr((Map<String, Expr>) parseMap((Map) o));
             }
 
+            if (k.equals("$literal")) {
+                // MOR-155: the operand of $literal is a value, never an expression: "$f" is the text $f and a document is a document
+                return literalValue(((Map) o).get("$literal"));
+            }
+
             k = k.replaceAll("\\$", "");
 
             if (k.equals("map") && ((Map) o).get("$map") instanceof Map) {
@@ -2856,6 +2861,23 @@ public abstract class Expr {
                 }
 
                 return cal.get(Calendar.YEAR);
+            }
+        };
+    }
+
+    /**
+     * {@code {$literal: value}}: the value as it is, without looking for a field reference or an operator in it (MOR-155).
+     */
+    public static Expr literalValue(Object value) {
+        return new ValueExpr() {
+            @Override
+            public Object evaluate(Map<String, Object> context) {
+                return value;
+            }
+
+            @Override
+            public Object toQueryObject() {
+                return UtilsMap.of("$literal", value);
             }
         };
     }

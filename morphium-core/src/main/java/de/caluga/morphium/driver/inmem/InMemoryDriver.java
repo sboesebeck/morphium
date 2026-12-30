@@ -15804,35 +15804,34 @@ public class InMemoryDriver implements MorphiumDriver, MongoConnection {
     }
 
     /**
-     * Resolves a (possibly dotted) field path against a document. For a plain field name this is a
-     * simple map lookup; for a dotted path like "meta.source" it walks the nested maps. When an
-     * intermediate value is a list, the remaining path is resolved against each list element.
+     * The values of a field for {@code distinct}: a list at the end of the path is unwound, a list on the way is walked, a stored null is a value, a missing field is none
+     * (MOR-155).
      */
     @SuppressWarnings("unchecked")
-    private static Object resolveNestedFieldValue(Map<String, Object> doc, String field) {
-        if (field == null || !field.contains(".")) {
-            return doc.get(field);
-        }
-        Object current = doc;
-        for (String part : field.split("\\.")) {
-            if (current instanceof Map) {
-                current = ((Map<String, Object>) current).get(part);
-            } else if (current instanceof List) {
-                List<Object> collected = new ArrayList<>();
-                for (Object element : (List<Object>) current) {
-                    if (element instanceof Map) {
-                        Object v = ((Map<String, Object>) element).get(part);
-                        if (v != null) {
-                            collected.add(v);
-                        }
-                    }
-                }
-                current = collected;
+    private static void collectDistinct(Object current, String[] parts, int index, List<Object> into) {
+        if (index == parts.length) {
+            if (current instanceof List) {
+                into.addAll((List<Object>) current);
             } else {
-                return null;
+                into.add(current);
+            }
+
+            return;
+        }
+
+        if (current instanceof Map) {
+            Map<String, Object> map = (Map<String, Object>) current;
+
+            if (map.containsKey(parts[index])) {
+                collectDistinct(map.get(parts[index]), parts, index + 1, into);
+            }
+        } else if (current instanceof List) {
+            for (Object element : (List<Object>) current) {
+                if (element instanceof Map || element instanceof List) {
+                    collectDistinct(element, parts, index, into);
+                }
             }
         }
-        return current;
     }
 
     public List<Object> distinct(String db, String collection, String field, Map<String, Object> filter,
@@ -15850,14 +15849,11 @@ public class InMemoryDriver implements MorphiumDriver, MongoConnection {
                 }
                 // Resolve dotted paths (e.g. "meta.source") into the nested document instead of
                 // doing a flat map lookup that would never find the value. Arrays are unwound like MongoDB.
-                Object value = resolveNestedFieldValue(doc, field);
-                if (value instanceof List) {
-                    for (Object element : (List<?>) value) {
-                        if (element != null) {
-                            distinctValues.putIfAbsent(QueryHelper.collationKey(element, collator), element);
-                        }
-                    }
-                } else if (value != null) {
+                // MOR-155: a null that is stored is a value of its own, only a missing field is no value.
+                List<Object> found = new ArrayList<>();
+                collectDistinct(doc, field == null ? new String[]{null} : field.split("\\."), 0, found);
+
+                for (Object value : found) {
                     distinctValues.putIfAbsent(QueryHelper.collationKey(value, collator), value);
                 }
             }
