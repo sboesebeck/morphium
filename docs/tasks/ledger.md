@@ -3660,6 +3660,8 @@ Acceptance:
 
 Source: morphium-core/src/main/java/de/caluga/morphium/query/Query.java
 
+Commits: 8a8fce755
+
 ### MOR-207 Read cache: isCached() followed by getFromCache() returns null when another thread clears the cache in between
 
 Status **done**, priority 2, type defect, effort M
@@ -3693,6 +3695,8 @@ Acceptance:
 Depends on: MOR-206
 
 Source: morphium-core/src/main/java/de/caluga/morphium/cache/CacheHousekeeper.java, morphium-core/src/main/java/de/caluga/morphium/query/Query.java
+
+Commits: 8a8fce755
 
 ### MOR-209 ObjectMapperImpl: getElementClass/getKeyClass return the reflection class for a wildcard type
 
