@@ -2126,6 +2126,17 @@
   
 </li>
         
+          <li class="md-nav__item">
+  <a href="#58-a-unique-index-on-existing-duplicates-is-refused-616" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        58. A unique index on existing duplicates is refused (#616)
+      
+    </span>
+  </a>
+  
+</li>
+        
       </ul>
     </nav>
   
@@ -4250,6 +4261,17 @@
   
 </li>
         
+          <li class="md-nav__item">
+  <a href="#58-a-unique-index-on-existing-duplicates-is-refused-616" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        58. A unique index on existing duplicates is refused (#616)
+      
+    </span>
+  </a>
+  
+</li>
+        
       </ul>
     </nav>
   
@@ -4823,6 +4845,12 @@ Every item names what changed, how to find the code that is affected, and what t
 <td>Server-side JavaScript in the InMemoryDriver/PoppyDB is sandboxed, time-limited and follows mongod; mapReduce result types are BSON values instead of JSON strings/JSON objects</td>
 <td>you run <code>$where</code>, <code>$function</code> or mapReduce on the in-memory driver or PoppyDB, read field names as <code>$where</code> globals, catch script errors as false/null, or read mapReduce results as <code>JSONObject</code>/<code>JSONArray</code>/strings</td>
 <td>write <code>this.a</code> instead of <code>a</code>; catch the coded <code>MorphiumDriverException</code>; expect <code>Map</code>/<code>List</code>/Date/id types and numeric keys of their real type</td>
+</tr>
+<tr>
+<td><a href="#58-a-unique-index-on-existing-duplicates-is-refused-616">58</a></td>
+<td>A unique index on existing duplicates is refused (InMemoryDriver, PoppyDB)</td>
+<td>you create unique indexes over documents that may hold duplicates</td>
+<td>remove the duplicates, then create the index</td>
 </tr>
 </tbody>
 </table>
@@ -6384,6 +6412,10 @@ in-memory engine.</p>
 <p><strong>Do:</strong> rewrite <code>$where</code> field references to <code>this.field</code>, catch <code>MorphiumDriverException</code>
 for script errors, read mapReduce results as BSON-compatible Java values, and switch
 server-side JavaScript on for the PoppyDB servers whose clients need it (<code>--server-side-javascript true</code>).</p>
+<h3 id="58-a-unique-index-on-existing-duplicates-is-refused-616">58. A unique index on existing duplicates is refused (#616)<a class="headerlink" href="#58-a-unique-index-on-existing-duplicates-is-refused-616" title="Permanent link">&para;</a></h3>
+<p><strong>Affected:</strong> InMemoryDriver and PoppyDB. A unique index over documents with duplicate keys was accepted, and the collection raised <code>E11000</code> on every access after that.
+<code>createIndexes</code> now fails with 11000, as on mongod, and creates none of the indexes of that command.</p>
+<p><strong>Do:</strong> remove the duplicates, then create the index. An index of this kind in an existing dump is not restored.</p>
 <h2 id="poppydb-operators">PoppyDB operators<a class="headerlink" href="#poppydb-operators" title="Permanent link">&para;</a></h2>
 <h3 id="52-poppydb-enforces-user-roles-with-auth">52. PoppyDB enforces user roles with <code>--auth</code><a class="headerlink" href="#52-poppydb-enforces-user-roles-with-auth" title="Permanent link">&para;</a></h3>
 <p>With <code>--auth</code>, users need roles from 7.0 on: PoppyDB evaluates the stored roles
@@ -6530,6 +6562,7 @@ replicate <code>admin.system.roles</code>: create custom roles only after the wh
 <li>[ ] (49) Run the tests on the InMemoryDriver <strong>and</strong> on a real MongoDB; check the ones that use the operators of item 49, and updates the InMemoryDriver now rejects.</li>
 <li>[ ] (50) Check entity collection names with <code>$</code> (nested <code>useFQN</code>), messaging topics with <code>$</code>, names over 255 bytes and user/role commands with an invalid <code>$db</code>; on PoppyDB check the startup WARNs for invalid namespaces.</li>
 <li>[ ] (51) Search <code>$where</code> scripts for bare field names (use <code>this.field</code>), look for code that expects mapReduce JSON objects/strings or treats script errors as false, and start PoppyDB with <code>--server-side-javascript true</code> if its clients need scripts.</li>
+<li>[ ] (58) Check for errors when indexes are created on the InMemoryDriver or PoppyDB, and for duplicates under unique indexes.</li>
 </ul>
 <p><strong>PoppyDB operators</strong></p>
 <ul>
