@@ -4,13 +4,12 @@ As of 2026-10-15. Generated from `docs/tasks/ledger.yaml` with `python3 scripts/
 
 Sources: [reproduction](../research/reproduction-results.md), [jakarta-data](../research/jakarta-data-1.1.md), [other-clients](../research/other-clients.md)
 
-Status: open 55, blocked 2, done 168
+Status: open 55, blocked 2, done 169
 
 ## Overview
 
 | ID | Status | Prio | Type | Title | Effort | Ticket | Depends on |
 |---|---|---|---|---|---|---|---|
-| MOR-161 | open | 2 | implementation | InMemoryDriver: a find by _id is a collection scan, and a one-sided range with sort and limit collects the whole index tail | M |  |  |
 | MOR-219 | open | 2 | implementation | Server-side JavaScript: run scripts on worker threads with a large stack and give up on a wedged evaluation | L | GitHub #550 |  |
 | MOR-225 | open | 2 | infrastructure | No build checks that a Quarkus application with morphium still builds as a native image | M |  |  |
 | MOR-015 | blocked | 3 | implementation | Option D: opt-in INHERIT mode for @Embedded translateCamelCase | L |  | MOR-001, MOR-014 |
@@ -67,6 +66,7 @@ Status: open 55, blocked 2, done 168
 | MOR-222 | open | 3 | infrastructure | Tests: election tests still use fixed ports | S |  |  |
 | MOR-223 | open | 3 | cleanup | Wire protocol: small leftovers of the nesting limit | S | GitHub #585 |  |
 | MOR-228 | open | 3 | defect | InMemoryDriver expressions: $add with a null operand and $arrayElemAt with a negative index | S |  | MOR-155 |
+| MOR-229 | open | 3 | implementation | InMemoryDriver: _id with an operator map ($in, $eq, a range) is a collection scan when only the _id index exists | S |  | MOR-161 |
 | MOR-001 | done | 1 | analysis | Decide the serialisation approach for update operator maps (options A to E) | S |  |  |
 | MOR-002 | done | 1 | defect | Option B: marshal every operator map in Query.findOneAndUpdate | M |  | MOR-001 |
 | MOR-003 | done | 1 | defect | findOneAndUpdate with a compound filter and upsert collides on _id (code 66) | S |  |  |
@@ -160,6 +160,7 @@ Status: open 55, blocked 2, done 168
 | MOR-157 | done | 2 | defect | Failures that are still swallowed: aggregate with a callback, complexQueryOne, messaging reread, two mappers | M |  |  |
 | MOR-159 | done | 2 | defect | Settings: equals answers true early, encryptionSettings are not read from properties or JSON, documentation names a method that does not exist | M | GitHub #577 |  |
 | MOR-160 | done | 2 | defect | Mappers: a cast to Long fails for an int32 | M | GitHub #578 |  |
+| MOR-161 | done | 2 | implementation | InMemoryDriver: a find by _id is a collection scan, and a one-sided range with sort and limit collects the whole index tail | M |  |  |
 | MOR-162 | done | 2 | verification | BsonEncoder: check the per-class cache of requireEncodable, the length of a MongoJSScript with scope, enum toString() against name() | S |  |  |
 | MOR-173 | done | 2 | defect | A Short in a List or in a Map<String, Object> is stored as {value: 7}, and the form 6.x wrote is refused on read | M |  |  |
 | MOR-175 | done | 2 | clarification | Decide the remaining UNREVIEWED rows of the version differential: created >= 2, and the pushed Instant that eq does not find | S |  |  |
@@ -2923,9 +2924,11 @@ Commits: 2c6609c1c, 0e79382f3
 
 ### MOR-161 InMemoryDriver: a find by _id is a collection scan, and a one-sided range with sort and limit collects the whole index tail
 
-Status **open**, priority 2, type implementation, effort M
+Status **done**, priority 2, type implementation, effort M
 
 Measured in MOR-127 and MOR-151. The InMemoryDriver has no index on _id: every find by id and every upsert of store() scans the collection (about 0.4 ms at 10000 documents). A find with a one-sided range, a sort and a limit collects the whole tail of the index before it cuts. PoppyDB inherits both. Since MOR-181 a plain top-level _id equality uses the _id index (not for a 24-hex String, an operator map or a query with a collation); the rest of this task is open.
+
+Evidence: Measured per call through Morphium on the InMemoryDriver at 2000, 10000 and 40000 documents. Find by id (MorphiumId, _id eq, 24-hex String in the query) and store of an existing entity are flat with only the _id index (find by id 14 us at 10000, 11 us at 40000; store 21 and 19 us), since MOR-181. The one-sided range with sort and limit was not: counter > x, sort counter, limit 10 took 119 us at 2000 and 575 us at 40000 documents, because find collected the whole range into a list (selectIndexCandidates) before the lazy index iterator read it again. Fixed: when the plan is a lookup or range on the index that serves the sort, the candidates are not collected; 107 us at 40000. InMemoryDriverIndexPlanningTest.aOneSidedRangeWithSortAndLimitReadsOnlyAsManyEntriesAsItNeeds was red before (scanned 49911 entries for skip 2, limit 10) and is green (at most 20 entries up, 10 down). InMemoryDriverIndexPlanningTest 28 tests green; related run on the InMemoryDriver (index, InMem, sort, query, explain, limit, slow query, iterator, parity, cursor, aggregation tests) 1185 run, 0 failures, 15 skipped. Not done: _id with an operator map ($in, $eq, a range) still scans when only the _id index exists (549 us for $in of one id at 40000): MOR-229.
 
 Acceptance:
 
@@ -3991,4 +3994,18 @@ Acceptance:
 Depends on: MOR-155
 
 Source: morphium-core/src/main/java/de/caluga/morphium/aggregation/Expr.java
+
+### MOR-229 InMemoryDriver: _id with an operator map ($in, $eq, a range) is a collection scan when only the _id index exists
+
+Status **open**, priority 3, type implementation, effort S
+
+Left open by MOR-161. planQuery() uses the _id index for a plain top level _id equality only; an operator map or a list keeps scanning, because with one plannable index the candidates would come in index order and not in the order of the collection. Measured on the InMemoryDriver at 40000 documents: {_id: {$in: [one id]}} 549 us per call against 11 us for {_id: id}. mongod answers an _id $in in the order of the index. Decide the order (index order like mongod, or the order of the collection) and then plan $in, $eq and a range on _id.
+
+Acceptance:
+
+- {_id: {$in: [ids]}} does not grow with the size of the collection, and the order of the answer is pinned by a test on the InMemoryDriver and on MongoDB
+
+Depends on: MOR-161
+
+Source: morphium-core/src/main/java/de/caluga/morphium/driver/inmem/InMemoryDriver.java
 

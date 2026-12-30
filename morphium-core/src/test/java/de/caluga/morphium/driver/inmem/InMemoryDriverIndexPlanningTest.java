@@ -625,4 +625,57 @@ public class InMemoryDriverIndexPlanningTest {
                 "the stored document must not have been modified through the pipeline");
         assertTrue(drv.find(db, coll, Doc.of("counter", 4711), null, null, 0, 0).isEmpty());
     }
+
+    /** MOR-161: the filter plans a range on the very index that serves the sort. The range was read to its end into a list first, and then read again lazily. */
+    @Test
+    void aOneSidedRangeWithSortAndLimitReadsOnlyAsManyEntriesAsItNeeds() throws Exception {
+        InMemoryDriver drv = new InMemoryDriver();
+        drv.connect();
+        new CreateIndexesCommand(drv).setDb(db).setColl(coll)
+                .addIndex(new IndexDescription().setKey(Doc.of("counter", 1)))
+                .execute();
+
+        List<Map<String, Object>> docs = new ArrayList<>();
+        for (int i = 0; i < 50_000; i++) {
+            docs.add(Doc.of("counter", i));
+        }
+        new InsertMongoCommand(drv).setDb(db).setColl(coll).setDocuments(docs).execute();
+
+        CollectionIndexStore store = drv.getIndexStore(db, coll);
+        long indexHitsBefore = drv.indexHits;
+        long scannedBefore = store.scannedEntries;
+
+        List<Map<String, Object>> up = drv.find(db, coll, Doc.of("counter", Doc.of("$gt", 100)), Doc.of("counter", 1), null, 2, 10);
+        assertEquals(List.of(103, 104, 105, 106, 107, 108, 109, 110, 111, 112), up.stream().map(d -> ((Number) d.get("counter")).intValue()).toList());
+        long scannedUp = store.scannedEntries - scannedBefore;
+        assertTrue(scannedUp <= 20, "counter > 100, sort counter, skip 2, limit 10 over 50k entries: about 12 entries are needed, but scanned " + scannedUp);
+
+        scannedBefore = store.scannedEntries;
+        List<Map<String, Object>> down = drv.find(db, coll, Doc.of("counter", Doc.of("$lt", 40_000)), Doc.of("counter", -1), null, 0, 5);
+        assertEquals(List.of(39_999, 39_998, 39_997, 39_996, 39_995), down.stream().map(d -> ((Number) d.get("counter")).intValue()).toList());
+        long scannedDown = store.scannedEntries - scannedBefore;
+        assertTrue(scannedDown <= 10, "counter < 40000, sort counter descending, limit 5: about 5 entries are needed, but scanned " + scannedDown);
+
+        assertEquals(indexHitsBefore + 2, drv.indexHits, "the filter's own plan still counts as an index hit");
+    }
+
+    /** the same with an equality plan on the index of the sort: the documents of one key are read as they come */
+    @Test
+    void aRangeOnAnotherFieldThanTheSortStillAnswersTheSame() throws Exception {
+        InMemoryDriver drv = new InMemoryDriver();
+        drv.connect();
+        new CreateIndexesCommand(drv).setDb(db).setColl(coll)
+                .addIndex(new IndexDescription().setKey(Doc.of("counter", 1)))
+                .addIndex(new IndexDescription().setKey(Doc.of("other", 1)))
+                .execute();
+
+        List<Map<String, Object>> docs = new ArrayList<>();
+        for (int i = 0; i < 1_000; i++) {
+            docs.add(Doc.of("counter", i, "other", 1_000 - i));
+        }
+        new InsertMongoCommand(drv).setDb(db).setColl(coll).setDocuments(docs).execute();
+
+        List<Map<String, Object>> r = drv.find(db, coll, Doc.of("other", Doc.of("$lte", 10)), Doc.of("counter", -1), null, 0, 3);
+        assertEquals(List.of(999, 998, 997), r.stream().map(d -> ((Number) d.get("counter")).intValue()).toList());
+    }
 }

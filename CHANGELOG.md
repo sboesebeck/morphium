@@ -353,6 +353,9 @@ One atomic conditional update or upsert per repository method (`where`, `set`, `
 
 ### Fixed
 
+#### InMemoryDriver and PoppyDB: a range with a sort and a limit reads only the entries it needs (MOR-161)
+A find whose filter is a lookup or a range on the index that serves the sort first collected the whole range into a list and then read it again lazily: `counter > x`, sorted by `counter`, limit 10 read the tail of the index to its end (575 µs at 40000 documents, growing with the collection). The range is read lazily now (107 µs). A find or store by `_id` does not grow with the collection since MOR-181 (measured again: 11 µs at 40000 documents).
+
 #### InMemoryDriver: `distinct`, `$literal` and constants in `$addFields` answer like mongod (MOR-155)
 `distinct` dropped a stored `null`; it is a value of its own now, a missing field is still none. `{$literal: v}` evaluated `v` (`"$f"` was read as a field, a document failed with "could not parse operation literal"); it is the value as it is now. A constant in `$addFields` / `$set` (a number, a text, a boolean, `null`, a list) was ignored; it is the value of the field now, and a dotted name writes into a document. The elements of a list in `$project`, `$addFields` and `$group` are expressions (`[1, "$f"]`). `createIndexes` with `unique` over duplicates is refused with code 11000 on both drivers; a test pins it.
 
