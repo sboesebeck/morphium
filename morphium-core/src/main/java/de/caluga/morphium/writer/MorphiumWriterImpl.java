@@ -2156,7 +2156,7 @@ public class MorphiumWriterImpl implements MorphiumWriter, ShutdownListener {
         return WriteReplyErrors.rejectionOf(getDbName(), coll, reply);
     }
 
-    private static void checkLimit(Query<?> query) {
+    static void checkLimit(Query<?> query) {
         if (query.getLimit() < 0) {
             throw new IllegalArgumentException("The limit of an update or delete must not be negative, got " + query.getLimit());
         }
