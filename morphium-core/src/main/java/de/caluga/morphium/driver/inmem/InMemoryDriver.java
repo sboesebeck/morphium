@@ -16557,14 +16557,17 @@ public class InMemoryDriver implements MorphiumDriver, MongoConnection {
 
     /** whether one of the indexes has exactly these keys; creating it again is a no-op */
     private static boolean hasIndexWithKeys(List<Map<String, Object>> indexes, Map<String, Object> indexDef) {
-        boolean found = false;
+        return findIndexWithKeys(indexes, indexDef) != null;
+    }
+
+    private static Map<String, Object> findIndexWithKeys(List<Map<String, Object>> indexes, Map<String, Object> indexDef) {
 
         for (var i : indexes) {
             if (i.size() - 1 != indexDef.size()) {
                 continue;
             }
 
-            found = true;
+            boolean found = true;
 
             for (var e : indexDef.entrySet()) {
                 if (e.getKey().startsWith("$")) {
@@ -16578,11 +16581,11 @@ public class InMemoryDriver implements MorphiumDriver, MongoConnection {
             }
 
             if (found) {
-                break;
+                return i;
             }
         }
 
-        return found;
+        return null;
     }
 
     /**
@@ -16624,36 +16627,23 @@ public class InMemoryDriver implements MorphiumDriver, MongoConnection {
         }
     }
 
-    @SuppressWarnings("unchecked")
     private void registerIndex(String db, String collection, Map<String, Object> indexDef, Map<String, Object> options,
                                Map<String, Object> index) throws MorphiumDriverException {
         List<Map<String, Object>> indexes = getIndexes(db, collection);
-        boolean found = hasIndexWithKeys(indexes, indexDef);
-        if (!found) {
-            indexes.add(index);
+        Map<String, Object> stored = findIndexWithKeys(indexes, indexDef);
+
+        if (stored != null) {
+            keepExistingIndex(db, collection, stored, options);
+            return;
         }
 
+        indexes.add(index);
+
         // Track TTL index for efficient expiration checking
-        TtlIndexInfo ttlInfo = null;
-        if (options != null && options.containsKey("expireAfterSeconds")) {
-            // Get the field name (should be single field for TTL index)
-            String fieldName = null;
-            for (String k : indexDef.keySet()) {
-                if (!k.startsWith("$")) {
-                    fieldName = k;
-                    break;
-                }
-            }
-            if (fieldName != null) {
-                Object expireVal = options.get("expireAfterSeconds");
-                int expireSeconds = (expireVal instanceof Number) ? ((Number) expireVal).intValue() : 0;
-                Map<String, Object> ttlPartialFilter =
-                        (options.get("partialFilterExpression") instanceof Map
-                                && !((Map<String, Object>) options.get("partialFilterExpression")).isEmpty())
-                        ? (Map<String, Object>) options.get("partialFilterExpression") : null;
-                ttlInfo = new TtlIndexInfo(fieldName, expireSeconds, ttlPartialFilter);
-                collectionsWithTtlIndex.put(db + "." + collection, ttlInfo);
-            }
+        TtlIndexInfo ttlInfo = ttlInfoOf(indexDef, options);
+
+        if (ttlInfo != null) {
+            collectionsWithTtlIndex.put(db + "." + collection, ttlInfo);
         }
 
         // The legacy indexDataByDBCollection bucket structure (and updateIndexData/
@@ -16671,17 +16661,7 @@ public class InMemoryDriver implements MorphiumDriver, MongoConnection {
         invalidateIndexStore(db, collection);
 
         if (ttlInfo != null) {
-            // Bootstrap (Phase B2 Task 4): seed the expiry queue from a range scan of the TTL
-            // field's own secondary index rather than a full collection scan - see
-            // ttlBootstrapQueue. Under the collection's write lock so no concurrent insert/update
-            // (ttlEnqueue, same lock discipline) races the seed.
-            java.util.concurrent.locks.ReadWriteLock ttlBootstrapLock = getCollectionLock(db, collection);
-            ttlBootstrapLock.writeLock().lock();
-            try {
-                ttlBootstrapQueue(db, collection, ttlInfo);
-            } finally {
-                ttlBootstrapLock.writeLock().unlock();
-            }
+            bootstrapTtlUnderLock(db, collection, ttlInfo);
         }
 
         // A NEW index is a replicated event (#386) - like mongod's oplog entry for an index
@@ -16689,15 +16669,94 @@ public class InMemoryDriver implements MorphiumDriver, MongoConnection {
         // the wire shape a createIndexes command carries: key plus every option (name, unique,
         // expireAfterSeconds, partialFilterExpression, ...), so a secondary applying the event
         // builds the identical index.
-        if (!found) {
-            Map<String, Object> spec = new LinkedHashMap<>();
-            spec.put("key", new LinkedHashMap<>(indexDef));
-            for (var e : options.entrySet()) {
-                if (!"key".equals(e.getKey())) {
-                    spec.put(e.getKey(), e.getValue());
-                }
+        Map<String, Object> spec = new LinkedHashMap<>();
+        spec.put("key", new LinkedHashMap<>(indexDef));
+        for (var e : options.entrySet()) {
+            if (!"key".equals(e.getKey())) {
+                spec.put(e.getKey(), e.getValue());
             }
-            notifyIndexDdl(db, collection, "createIndexes", List.of(spec));
+        }
+        notifyIndexDdl(db, collection, "createIndexes", List.of(spec));
+    }
+
+    /**
+     * An index with these keys exists: the request changes nothing about it (#656). A TTL index whose registration for the
+     * sweep is gone (it went with another index of the collection) gets it back, from the stored index.
+     */
+    @SuppressWarnings("unchecked")
+    private void keepExistingIndex(String db, String collection, Map<String, Object> stored, Map<String, Object> options)
+    throws MorphiumDriverException {
+        // creating an index also creates the collection, as on mongod
+        getCollection(db, collection);
+        Map<String, Object> storedOptions = (Map<String, Object>) stored.get("$options");
+        Map<String, Object> keys = new LinkedHashMap<>(stored);
+        keys.remove("$options");
+
+        // mongod ignores the options of the _id index
+        if (!isIdKey(keys) && !comparableIndexOptions(storedOptions).equals(comparableIndexOptions(options))) {
+            log.warn("Index {} on {}.{} exists already with other options - the request changes nothing, drop the index first",
+                     storedOptions == null ? null : storedOptions.get("name"), db, collection);
+        }
+
+        TtlIndexInfo ttlInfo = ttlInfoOf(keys, storedOptions);
+
+        if (ttlInfo != null && collectionsWithTtlIndex.putIfAbsent(db + "." + collection, ttlInfo) == null) {
+            bootstrapTtlUnderLock(db, collection, ttlInfo);
+        }
+    }
+
+    /** the options of an index as far as they say what it does: without key and housekeeping fields, false as absent, numbers by value */
+    private static Map<String, Object> comparableIndexOptions(Map<String, Object> options) {
+        Map<String, Object> ret = new HashMap<>();
+
+        if (options != null) {
+            for (var e : options.entrySet()) {
+                if (List.of("key", "v", "ns", "background").contains(e.getKey()) || Boolean.FALSE.equals(e.getValue())) {
+                    continue;
+                }
+
+                ret.put(e.getKey(), e.getValue() instanceof Number n ? (Object) n.doubleValue() : e.getValue());
+            }
+        }
+
+        return ret;
+    }
+
+    /** what the TTL sweep needs to know about an index, null if it is none */
+    @SuppressWarnings("unchecked")
+    private static TtlIndexInfo ttlInfoOf(Map<String, Object> indexDef, Map<String, Object> options) {
+        if (options == null || !options.containsKey("expireAfterSeconds")) {
+            return null;
+        }
+
+        // Get the field name (should be single field for TTL index)
+        for (String k : indexDef.keySet()) {
+            if (!k.startsWith("$")) {
+                Object expireVal = options.get("expireAfterSeconds");
+                int expireSeconds = (expireVal instanceof Number) ? ((Number) expireVal).intValue() : 0;
+                Map<String, Object> ttlPartialFilter =
+                        (options.get("partialFilterExpression") instanceof Map
+                                && !((Map<String, Object>) options.get("partialFilterExpression")).isEmpty())
+                        ? (Map<String, Object>) options.get("partialFilterExpression") : null;
+                return new TtlIndexInfo(k, expireSeconds, ttlPartialFilter);
+            }
+        }
+
+        return null;
+    }
+
+    /**
+     * Bootstrap (Phase B2 Task 4): seed the expiry queue from a range scan of the TTL field's own secondary index rather
+     * than a full collection scan - see ttlBootstrapQueue. Under the collection's write lock so no concurrent
+     * insert/update (ttlEnqueue, same lock discipline) races the seed.
+     */
+    private void bootstrapTtlUnderLock(String db, String collection, TtlIndexInfo ttlInfo) throws MorphiumDriverException {
+        java.util.concurrent.locks.ReadWriteLock ttlBootstrapLock = getCollectionLock(db, collection);
+        ttlBootstrapLock.writeLock().lock();
+        try {
+            ttlBootstrapQueue(db, collection, ttlInfo);
+        } finally {
+            ttlBootstrapLock.writeLock().unlock();
         }
     }
 

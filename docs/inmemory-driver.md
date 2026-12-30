@@ -73,6 +73,7 @@ mvn test -Dmorphium.driver=inmem
 - ⚠️ **Compound Indexes**: Limited support
 - ✅ **Text Indexes**: Full text search support with MongoDB-compatible `$text` queries (v6.1)
 - **Geo indexes**: `2d` and `2dsphere` decide which geo queries are answered, see [Geo queries](#geo-queries) (they do not speed a query up)
+- **Creating an index on keys that have one already** changes nothing, also with other options (mongod answers error 85 there, this driver answers ok and logs a WARN). To turn an index into a TTL index or to change `expireAfterSeconds`, drop it first
 
 ### Transactions
 - **Transactions**: start, commit, abort (single instance), see [Transaction semantics](#transaction-semantics)

@@ -56,6 +56,17 @@ public class CreateIndexesFastPathTest {
         return (Map<String, Object>) f.get(drv);
     }
 
+    /** #656: the request is ignored, so nothing may expire. */
+    @Test
+    public void createIndexesDirect_ignoredTtlRequestRegistersNoTtl() throws Exception {
+        handler().processCreateIndexesDirect(Doc.of("$db", db, "createIndexes", coll,
+            "indexes", List.of(Doc.of("key", Doc.of("expireAt", 1), "name", "plain"))));
+        handler().processCreateIndexesDirect(Doc.of("$db", db, "createIndexes", coll,
+            "indexes", List.of(Doc.of("key", Doc.of("expireAt", 1), "name", "ttl", "expireAfterSeconds", 0))));
+
+        assertFalse(ttlRegistry().containsKey(db + "." + coll), "an ignored index must not expire documents");
+    }
+
     @Test
     public void createIndexesDirect_forwardsTtlOptionSoTheIndexActuallyExpires() throws Exception {
         handler().processCreateIndexesDirect(Doc.of(
