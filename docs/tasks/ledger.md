@@ -4,7 +4,7 @@ As of 2026-10-15. Generated from `docs/tasks/ledger.yaml` with `python3 scripts/
 
 Sources: [reproduction](../research/reproduction-results.md), [jakarta-data](../research/jakarta-data-1.1.md), [other-clients](../research/other-clients.md)
 
-Status: open 60, blocked 2, done 161
+Status: open 58, blocked 2, done 163
 
 ## Overview
 
@@ -15,7 +15,6 @@ Status: open 60, blocked 2, done 161
 | MOR-161 | open | 2 | implementation | InMemoryDriver: a find by _id is a collection scan, and a one-sided range with sort and limit collects the whole index tail | M |  |  |
 | MOR-219 | open | 2 | implementation | Server-side JavaScript: run scripts on worker threads with a large stack and give up on a wedged evaluation | L | GitHub #550 |  |
 | MOR-225 | open | 2 | infrastructure | No build checks that a Quarkus application with morphium still builds as a native image | M |  |  |
-| MOR-226 | open | 2 | defect | JDQL: >, >=, < and <= with the literal true compare with null | S |  | MOR-174 |
 | MOR-015 | blocked | 3 | implementation | Option D: opt-in INHERIT mode for @Embedded translateCamelCase | L |  | MOR-001, MOR-014 |
 | MOR-020 | blocked | 3 | implementation | Jakarta Data 1.1: @Is, constraints, @First and attribute-only Restriction | L |  | MOR-019, MOR-023 |
 | MOR-103 | open | 3 | defect | Writer path: guard the numeric operators on an @Encrypted field | S |  |  |
@@ -50,7 +49,6 @@ Status: open 60, blocked 2, done 161
 | MOR-170 | open | 3 | defect | JDQL: a fraction literal without a suffix is not brought to the type of a Float field | S |  |  |
 | MOR-171 | open | 3 | defect | JDQL: an enum constant as a literal for a List<Enum> field is refused (bare) or finds nothing (qualified) | S |  |  |
 | MOR-172 | open | 3 | defect | Jakarta Data: a derived method that names a path into an embedded object or a map returns nothing, without an error | M |  |  |
-| MOR-174 | open | 3 | defect | JDQL: the boolean literal true is refused in IN, BETWEEN and LIKE | S |  |  |
 | MOR-178 | open | 3 | defect | @Encrypted: a Short field cannot be read back, a List<Short> comes back as raw JSON values | S |  |  |
 | MOR-180 | open | 3 | defect | JavaSerialization.read sets no array or size limits: a blob can declare a huge primitive array | S |  |  |
 | MOR-183 | open | 3 | defect | InMemoryDriver: $pull with a top-level $elemMatch removes document elements, mongod does not | S | GitHub #584 |  |
@@ -184,6 +182,7 @@ Status: open 60, blocked 2, done 161
 | MOR-212 | done | 2 | defect | PoppyDB election: after a priority takeover the lower-priority node wins the next term 235 ms later | M | GitHub #575 |  |
 | MOR-213 | done | 2 | defect | PoppyDB tests pick a free port by closing a ServerSocket and binding later: "Address already in use" under load | M |  |  |
 | MOR-217 | done | 2 | defect | PoppyDB does not exit on SIGTERM: shutdown() waits forever for the worker event loop group | M | GitHub #574 |  |
+| MOR-226 | done | 2 | defect | JDQL: >, >=, < and <= with the literal true compare with null | S |  | MOR-174 |
 | MOR-011 | done | 3 | implementation | Typed lease / try-acquire primitive | M |  | MOR-010 |
 | MOR-012 | done | 3 | implementation | Builder accepts type-safe field references | M |  | MOR-006 |
 | MOR-013 | done | 3 | implementation | findOneAndUpdate(Map) accepts a plain field map (auto $set) | S |  | MOR-002 |
@@ -227,6 +226,7 @@ Status: open 60, blocked 2, done 161
 | MOR-142 | done | 3 | defect | InMemoryDriver: a sub-document is equal whatever its key order, and ranges on sub-documents differ from mongod | M | GitHub #584 |  |
 | MOR-144 | done | 3 | defect | InMemoryDriver: a String filter matches a stored ObjectId, and a range on an ObjectId finds nothing | S | GitHub #584 |  |
 | MOR-148 | done | 3 | defect | driverSettings().setUuidRepresentation(...) has no effect | S | GitHub #582 |  |
+| MOR-174 | done | 3 | defect | JDQL: the boolean literal true is refused in IN, BETWEEN and LIKE | S |  |  |
 | MOR-189 | done | 3 | defect | Buffered writer: set and updateUsingFields do not set @LastChange, the direct writer does | S | GitHub #583 |  |
 | MOR-204 | done | 3 | defect | Read cache: the cache key loses value types, eq("1") and eq(1) share an entry | S | GitHub #579 |  |
 | MOR-205 | done | 3 | defect | Read cache: overrideDB is not part of the cache key, and Query.getFindCmd() ignores it | S | GitHub #580 |  |
@@ -3092,9 +3092,11 @@ Commits: 9dbe85911, e6eae18c9, dae696a92
 
 ### MOR-174 JDQL: the boolean literal true is refused in IN, BETWEEN and LIKE
 
-Status **open**, priority 3, type defect, effort S
+Status **done**, priority 3, type defect, effort S
 
 Found by the version differential (MOR-135). WHERE active IN (true) is refused on develop with "the operand true is neither a parameter nor a literal", although the migration guide names true as a literal and active = true works. Against the parent of cd9773918 (MOR-119) the same text is accepted, so MOR-119 is the likely cause; not investigated further. BETWEEN true AND true and LIKE true are refused the same way; 6.3.17 accepted them (12 UNREVIEWED rows in scripts/compat/accepted-differences.tsv). For LIKE a refusal may be the right answer, with another message.
+
+Evidence: JdqlBooleanLiteralTest (5 tests) is red on the unfixed code (3 failures, 2 errors: x >= true matched the null rows, IN (true) and BETWEEN false AND true refused as a bare name) and green with the fix; 175 tests of the jakarta data module green on the InMemoryDriver. scripts/compat/version-differential.sh v6.3.17 --mongo: 331 differences, 331 with a reason, 0 UNREVIEWED, 0 NOT ACCEPTED, exit 0 (before: 18 rows that differed after the fix, all decided in accepted-differences.tsv). mongod answers for a boolean operand executed on mongo:8: a string or date field answers nothing for >, >=, <, <= and = true. LIKE true was left as 6.3.17 had it: the text true is the pattern, as for the parameter.
 
 Acceptance:
 
@@ -3923,9 +3925,11 @@ Source: quarkus-morphium/deployment/src/main/java/de/caluga/morphium/quarkus/dep
 
 ### MOR-226 JDQL: >, >=, < and <= with the literal true compare with null
 
-Status **open**, priority 2, type defect, effort S
+Status **done**, priority 2, type defect, effort S
 
 JdqlParser gives the literal true to a condition as cond.literal() (Boolean.TRUE) and no valueRef. JdqlMethodBridge.applyCondition uses cond.literal() for EQ and NE only; GT, GTE, LT and LTE read the value from resolveValue(cond.valueRef(), ...), which is null for the literal true, so WHERE name >= true is {name: {$gte: null}}: it matches the documents whose field is null. Found by the version differential (MOR-175): WHERE name >= true, WHERE status >= true and WHERE created >= true answer j5, the document with null fields, where 6.3.17 answered nothing and mongod answers nothing for a string, enum or date field against true (executed on mongo:8: name >= true, created >= true answer no document; {name: {$gte: null}} answers the documents with a null or missing name). The answer is silent, which is worse than the refusal of MOR-174. Decide with MOR-174: take the literal for the ordering operators too, or refuse a boolean there.
+
+Evidence: JdqlBooleanLiteralTest (5 tests) is red on the unfixed code (3 failures, 2 errors: x >= true matched the null rows, IN (true) and BETWEEN false AND true refused as a bare name) and green with the fix; 175 tests of the jakarta data module green on the InMemoryDriver. scripts/compat/version-differential.sh v6.3.17 --mongo: 331 differences, 331 with a reason, 0 UNREVIEWED, 0 NOT ACCEPTED, exit 0 (before: 18 rows that differed after the fix, all decided in accepted-differences.tsv). mongod answers for a boolean operand executed on mongo:8: a string or date field answers nothing for >, >=, <, <= and = true. LIKE true was left as 6.3.17 had it: the text true is the pattern, as for the parameter.
 
 Acceptance:
 

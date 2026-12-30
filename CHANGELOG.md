@@ -350,6 +350,9 @@ One atomic conditional update or upsert per repository method (`where`, `set`, `
 
 ### Fixed
 
+#### JDQL: the literals `true` and `false` are operands everywhere (MOR-174, MOR-226)
+`WHERE x >= true` (and `>`, `<`, `<=`) ignored the literal and compared with null, so it matched the rows whose field is null; `x IN (true)` and `x BETWEEN false AND true` were refused with "neither a parameter nor a literal". `true` and `false` are boolean operands in every place that takes an operand now, and a boolean is compared with booleans only, `false` before `true`, as mongod does: a string, number, enum or date field has no match. `x LIKE true` stays what it was (the pattern is the text `true`, as for the parameter `?1` with `true`). Test: `JdqlBooleanLiteralTest`; the version differential against 6.3.17 has no row without a reason.
+
 #### `CREATE_ON_STARTUP` creates the indexes of collections that do not exist yet (#615)
 Since 6.2.0 an entity whose collection did not exist was skipped, so a new database got no indexes, unique ones included. All entities with `@Index` now have them after the start, and `IndexCheck.CREATE_ON_WRITE_NEW_COL` with `CappedCheck.CREATE_ON_STARTUP` creates the indexes of the capped collections it creates. With `CappedCheck.CREATE_ON_WRITE_NEW_COL` collections with capped, validator, comment or collation settings are created at startup too. One failing index no longer costs the entity its others. See item 53 of the [migration guide](https://github.com/sboesebeck/morphium/blob/v7.0.0/docs/howtos/migration-v6-to-v7.md).
 
