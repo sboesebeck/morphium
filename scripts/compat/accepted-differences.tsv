@@ -46,23 +46,11 @@ jdql	WHERE active IN (2) []	refused	rows:	MOR-082 (440d21e65, 03ebb57f5): IN tak
 jdql	WHERE active NOT IN (2) []	refused	rows:j1,j2,j3,j4,j5	MOR-082 (440d21e65, 03ebb57f5): IN takes a list of literals and parameters
 jdql	WHERE status IN (2) []	refused	rows:	MOR-082 (440d21e65, 03ebb57f5): IN takes a list of literals and parameters
 jdql	WHERE status NOT IN (2) []	refused	rows:j1,j2,j3,j4,j5	MOR-082 (440d21e65, 03ebb57f5): IN takes a list of literals and parameters
-jdql	WHERE created >= 2 []	rows:j1,j2,j3,j4	rows:	UNREVIEWED
+jdql	WHERE created >= 2 []	rows:j1,j2,j3,j4	rows:	MOR-175, MOR-127: a number against a date field; mongod compares within a type (a mongosh find {created: {$gte: 2}} on a date field answers nothing, executed on mongo:8) and the InMemoryDriver of 6.3.17 answered every row
 jdql	WHERE created IN (2) []	refused	rows:	MOR-082 (440d21e65, 03ebb57f5): IN takes a list of literals and parameters
 jdql	WHERE created NOT IN (2) []	refused	rows:j1,j2,j3,j4,j5	MOR-082 (440d21e65, 03ebb57f5): IN takes a list of literals and parameters
-jdql	WHERE name BETWEEN true AND true []	rows:j4	refused	UNREVIEWED
-jdql	WHERE name LIKE true []	rows:j4	refused	UNREVIEWED
-jdql	WHERE qty BETWEEN true AND true []	rows:	refused	UNREVIEWED
-jdql	WHERE qty LIKE true []	rows:	refused	UNREVIEWED
-jdql	WHERE total BETWEEN true AND true []	rows:	refused	UNREVIEWED
-jdql	WHERE total LIKE true []	rows:	refused	UNREVIEWED
-jdql	WHERE active BETWEEN true AND true []	rows:	refused	UNREVIEWED
-jdql	WHERE active LIKE true []	rows:j1,j3,j5	refused	UNREVIEWED
 jdql	WHERE active = true AND id <> 'j2' OR id = 'j5' []	rows:j5	rows:j1,j3,j5	MOR-082 (440d21e65, 03ebb57f5): AND binds stronger than OR; 6.3.17 split at the OR and the AND part failed
 jdql	WHERE id = 'j5' OR active = true AND id <> 'j2' []	rows:j5	rows:j1,j3,j5	MOR-082 (440d21e65, 03ebb57f5): AND binds stronger than OR; 6.3.17 split at the OR and the AND part failed
-jdql	WHERE status BETWEEN true AND true []	rows:	refused	UNREVIEWED
-jdql	WHERE status LIKE true []	rows:	refused	UNREVIEWED
-jdql	WHERE created BETWEEN true AND true []	rows:	refused	UNREVIEWED
-jdql	WHERE created LIKE true []	rows:	refused	UNREVIEWED
 jdql	WHERE name = alpha []	rows:j2	refused	MOR-075 (181e299c8): an operand that is neither a parameter nor a literal is a parse error; MOR-119 (cd9773918): a bare name for a field that is not an enum is refused, quote the string
 jdql	WHERE name <> alpha []	rows:j1,j3,j4,j5	refused	MOR-075 (181e299c8): an operand that is neither a parameter nor a literal is a parse error; MOR-119 (cd9773918): a bare name for a field that is not an enum is refused, quote the string
 jdql	WHERE name < alpha []	rows:j1,j3	refused	MOR-075 (181e299c8): an operand that is neither a parameter nor a literal is a parse error; MOR-119 (cd9773918): a bare name for a field that is not an enum is refused, quote the string
@@ -324,7 +312,7 @@ data-stored	store.short	Map{_b64data=String:rO0ABXNyAA9qYXZhLmxhbmcuU2hvcnRoTTcT
 data-stored	store.shorts[elem]	List[Map{_b64data=String:rO0ABXNyAA9qYXZhLmxhbmcuU2hvcnRoTTcTNGDaUgIAAVMABXZhbHVleHIAEGphdmEubGFuZy5O  dW1iZXKGrJUdC5TgiwIAAHhwAAc=}]	List[Integer:7]	MOR-173 (9dbe85911), migration guide item 13: a Short in a list is stored as a number like a Short field, 6.x wrote a blob
 data-stored	store.payload.sh	Map{sh=Map{_b64data=String:rO0ABXNyAA9qYXZhLmxhbmcuU2hvcnRoTTcTNGDaUgIAAVMABXZhbHVleHIAEGphdmEubGFuZy5O  dW1iZXKGrJUdC5TgiwIAAHhwAAc=}}	Map{sh=Integer:7}	MOR-173 (9dbe85911), migration guide item 13: a Short in a Map<String, Object> is stored as a number, 6.x wrote a blob
 data-stored	findOneAndUpdate.bd	BigDecimal:0.1	Double:0.1	migration guide item 15 (MOR-130, MOR-122): every update path writes a BigDecimal as a double like store(); findOneAndUpdate(Map) of 6.3.17 wrote a Decimal128
-data-stored	findOneAndUpdate.pushToEmpty.instants[elem]	List[Map{nanos=Integer:123000000, seconds=Long:1600000000, type=String:instant}]	List[Map{class_name=String:java.time.Instant, nanos=Integer:123000000, seconds=Long:1600000000, type=String:instant}]	UNREVIEWED
+data-stored	findOneAndUpdate.pushToEmpty.instants[elem]	List[Map{nanos=Integer:123000000, seconds=Long:1600000000, type=String:instant}]	List[Map{class_name=String:java.time.Instant, nanos=Integer:123000000, seconds=Long:1600000000, type=String:instant}]	CHANGELOG 'Update values take the shape store() writes at their position' (reconciles #335), migration guide item 5: an element takes the form of store(); executed on mongo:8 (pooled) and on the InMemoryDriver: store(), Query.push, findOneAndUpdate(Map) and the update builder write the same element with class_name, with the setting off
 data-own-typed	store.payload.sh	Short:7	Integer:7	MOR-173 (9dbe85911), migration guide item 13: without a declared type the number is read as an Integer (BSON has no short); 6.x read its blob as a Short
 data-own-typed	findOneAndUpdate.bd	BigDecimal:0.1	BigDecimal:0.1000000000000000055511151231257827021181583404541015625	migration guide item 15 (MOR-130): a Decimal128 keeps its digits, the double that 7.x writes does not
 data-own-eq	store.sh	not found	found	migration guide item 13 (MOR-130): a filter does not find the short blob of 6.x, store the documents again
@@ -332,4 +320,20 @@ data-own-eq	store.short	not found	found	migration guide item 13 (MOR-130): a fil
 data-own-eq	store.shorts[elem]	not found	found	MOR-173 (9dbe85911), migration guide item 13: f(...).eq finds the number in a list; it does not find the short blob of 6.x, store the documents again or run SerializedBlobs
 data-own-eq	store.payload.sh	not found	found	MOR-173 (9dbe85911), migration guide item 13: f(...).eq finds the number in a map; it does not find the short blob of 6.x, store the documents again or run SerializedBlobs
 data-own-eq	findOneAndUpdate.bd	not found	found	migration guide item 15 (MOR-130): f(...).eq does not find a document written as a Decimal128, store the documents again
-data-own-eq	findOneAndUpdate.pushToEmpty.instants[elem]	found	not found	UNREVIEWED
+data-own-eq	findOneAndUpdate.pushToEmpty.instants[elem]	found	not found	MOR-125 (open), migration guide item 5: f(list).eq(instant) finds no list element that 7.0 wrote, by store() or by any update (executed, eq hits 0 for all four, both settings); 6.3.17 found only the flat form its own push wrote
+jdql	WHERE name IN (true) []	refused	rows:	MOR-174: IN takes the literals true and false, a boolean compared with booleans only (executed against mongod: a string, number, enum or date field has none); 6.3.17 refused an IN list of literals (MOR-082)
+jdql	WHERE name NOT IN (true) []	refused	rows:j1,j2,j3,j4,j5	MOR-174: IN takes the literals true and false, a boolean compared with booleans only (executed against mongod: a string, number, enum or date field has none); 6.3.17 refused an IN list of literals (MOR-082)
+jdql	WHERE name BETWEEN true AND true []	rows:j4	rows:	MOR-174: true is a boolean operand, as after =, and no longer the text 'true' (j4 has the name 'true'); 6.3.17 compared the text
+jdql	WHERE qty IN (true) []	refused	rows:	MOR-174: IN takes the literals true and false, a boolean compared with booleans only (executed against mongod: a string, number, enum or date field has none); 6.3.17 refused an IN list of literals (MOR-082)
+jdql	WHERE qty NOT IN (true) []	refused	rows:j1,j2,j3,j4,j5	MOR-174: IN takes the literals true and false, a boolean compared with booleans only (executed against mongod: a string, number, enum or date field has none); 6.3.17 refused an IN list of literals (MOR-082)
+jdql	WHERE total IN (true) []	refused	rows:	MOR-174: IN takes the literals true and false, a boolean compared with booleans only (executed against mongod: a string, number, enum or date field has none); 6.3.17 refused an IN list of literals (MOR-082)
+jdql	WHERE total NOT IN (true) []	refused	rows:j1,j2,j3,j4,j5	MOR-174: IN takes the literals true and false, a boolean compared with booleans only (executed against mongod: a string, number, enum or date field has none); 6.3.17 refused an IN list of literals (MOR-082)
+jdql	WHERE active < true []	rows:	rows:j2,j4	MOR-227: the ordering operators take the literal; 6.3.17 compared with null (the rows with a null field matched, here none, and a boolean field answered nothing)
+jdql	WHERE active >= true []	rows:	rows:j1,j3,j5	MOR-227: the ordering operators take the literal; 6.3.17 compared with null (the rows with a null field matched, here none, and a boolean field answered nothing)
+jdql	WHERE active IN (true) []	refused	rows:j1,j3,j5	MOR-174: IN takes the literals true and false, a boolean compared with booleans only (executed against mongod: a string, number, enum or date field has none); 6.3.17 refused an IN list of literals (MOR-082)
+jdql	WHERE active NOT IN (true) []	refused	rows:j2,j4	MOR-174: IN takes the literals true and false, a boolean compared with booleans only (executed against mongod: a string, number, enum or date field has none); 6.3.17 refused an IN list of literals (MOR-082)
+jdql	WHERE active BETWEEN true AND true []	rows:	rows:j1,j3,j5	MOR-174: true is a boolean operand, as after =, and no longer the text 'true' (j4 has the name 'true'); 6.3.17 compared the text
+jdql	WHERE status IN (true) []	refused	rows:	MOR-174: IN takes the literals true and false, a boolean compared with booleans only (executed against mongod: a string, number, enum or date field has none); 6.3.17 refused an IN list of literals (MOR-082)
+jdql	WHERE status NOT IN (true) []	refused	rows:j1,j2,j3,j4,j5	MOR-174: IN takes the literals true and false, a boolean compared with booleans only (executed against mongod: a string, number, enum or date field has none); 6.3.17 refused an IN list of literals (MOR-082)
+jdql	WHERE created IN (true) []	refused	rows:	MOR-174: IN takes the literals true and false, a boolean compared with booleans only (executed against mongod: a string, number, enum or date field has none); 6.3.17 refused an IN list of literals (MOR-082)
+jdql	WHERE created NOT IN (true) []	refused	rows:j1,j2,j3,j4,j5	MOR-174: IN takes the literals true and false, a boolean compared with booleans only (executed against mongod: a string, number, enum or date field has none); 6.3.17 refused an IN list of literals (MOR-082)

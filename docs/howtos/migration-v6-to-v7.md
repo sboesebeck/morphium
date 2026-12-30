@@ -671,7 +671,8 @@ field and the index or key of the element, as an unreadable field does, instead 
 
 - A `String` that is not 24 hex digits, given for a `MorphiumId` or `ObjectId` `_id` in the update, is an `IllegalArgumentException`.
 - The values take the form of `store()`: a `BigDecimal` is a double (item 15), a `Character` an int, a `java.sql.Timestamp` a long, and the elements of a list of such custom-mapped types are wrapped (`{value: ...}`).
-  `$addToSet` does not see a flat element that `findOneAndUpdate(Map)` of 6.x wrote as equal to a wrapped one.
+  `$addToSet` does not see a flat element that `findOneAndUpdate(Map)` of 6.x wrote as equal to a wrapped one. An `Instant` element is the sub-document `{type, seconds, nanos, class_name}` (setting off) or `{value: <date>}` (setting on),
+  as `store()` writes it; `findOneAndUpdate(Map)` of 6.3.17 pushed it without `class_name`. `f("list").eq(instant)` finds the flat form of 6.3.17 and no document that 7.0 wrote, by `store()` or by an update (MOR-125).
 - The translation of the keys can be switched off: `objectMappingSettings().setTranslateUpdateFieldNames(false)`, or `query.setTranslateUpdateFieldNames(false)` for one query. The values are mapped all the same.
 
 ### 23. `@LastChange` on updates (#583)

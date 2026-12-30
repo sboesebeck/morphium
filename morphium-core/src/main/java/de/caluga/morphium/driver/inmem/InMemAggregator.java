@@ -1248,17 +1248,14 @@ public class InMemAggregator<T, R> implements Aggregator<T, R> {
                     Map<String, Object> op = (((Map<String, Object>) step.get(stage)));
 
                     for (String k : op.keySet()) {
-                        Object value = op.get(k);
+                        // MOR-155: a constant (a number, a text, a boolean, null, a list) is the value of the field as well, as in mongod; it was ignored.
+                        // The expressions see the document as it was before the stage.
+                        Object v = projectComputedValue(op.get(k), o);
 
-                        if (value instanceof String && ((String) value).startsWith("$")) {
-                            obj.put(k, obj.get(((String) value).substring(1)));
-                        } else if (value instanceof Expr) {
-                            obj.put(k, ((Expr) value).evaluate(obj));
-                        } else if (value instanceof Map) {
-                            // Convert aggregation expression Map to Expr and evaluate
-                            //noinspection unchecked
-                            Expr expr = Expr.parse(value);
-                            obj.put(k, expr.evaluate(obj));
+                        if (k.contains(".")) {
+                            setNestedValue(obj, k, v);
+                        } else {
+                            obj.put(k, v);
                         }
                     }
                 }
@@ -2997,6 +2994,16 @@ public class InMemAggregator<T, R> implements Aggregator<T, R> {
         }
         if (value instanceof Map) {
             return Expr.parse(value).evaluate(o);
+        }
+        if (value instanceof List) {
+            // MOR-155: the elements of a list are expressions too ([1, "$f"])
+            List<Object> ret = new ArrayList<>();
+
+            for (Object element : (List<?>) value) {
+                ret.add(projectComputedValue(element, o));
+            }
+
+            return ret;
         }
         return value;
     }

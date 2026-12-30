@@ -2936,7 +2936,7 @@ tasks:
 - id: MOR-155
   title: 'InMemoryDriver: commands that answer differently from mongod (createIndexes, distinct, $literal, aggregation $match)'
   type: defect
-  status: open
+  status: done
   priority: 2
   effort: M
   description: 'Collected in the reviews of the 7.0 waves, each seen in code or in a run, none fixed. (1) createIndexes with unique over existing duplicates is not refused. (2) distinct drops null. (3) InMemAggregator does not know $literal (could not parse operation literal), and a top-level constant in $addFields/$set that is no map, no Expr and no $-string is silently ignored. (4) The expression parser does not accept every literal form mongod accepts. (5) A Character next to numbers and similar cases are covered by MOR-127 and are not part of this task.'
@@ -2946,6 +2946,10 @@ tasks:
   - morphium-core/src/main/java/de/caluga/morphium/driver/inmem/InMemoryDriver.java
   - morphium-core/src/main/java/de/caluga/morphium/driver/inmem/InMemAggregator.java
   ticket: 'GitHub #584'
+  evidence: 'InMemCommandParityTest (10 cases, pooled and inmem): 4 of the 5 cases were red on the InMemoryDriver before the fixes (distinct without the stored null, $literal of a text with a dollar and of a document, constants in $addFields and $set, a list with a field reference in $project) and are green now, all 10 green on MongoDB 8. Wide related run (aggregation, expression, parity, InMem, query tests; both drivers, standalone MongoDB 8): 1259 run, 4 failures that are the same on the base commit (change stream, transaction and cluster time tests of the pooled driver need a replica set), 0 caused by the change. Point 1 (createIndexes unique over duplicates) was already refused with 11000 by checkUniqueIndexes on both drivers: pinned by a test, no change. Point 4 is narrowed to what was found: $literal and the list elements; two more expression differences found on the way are MOR-228.'
+  commits:
+  - 9cc97cfeb
+
 - id: MOR-156
   title: 'Regular expressions and array ranges: remaining differences between the InMemoryDriver and mongod'
   type: defect
@@ -2962,7 +2966,7 @@ tasks:
 - id: MOR-157
   title: 'Failures that are still swallowed: aggregate with a callback, complexQueryOne, messaging reread, two mappers'
   type: defect
-  status: open
+  status: done
   priority: 2
   effort: M
   description: 'Found while implementing the read error contract (MOR-139) and the exception model (#210). (1) AggregatorImpl.aggregate(callback) swallows the exception of the command. (2) Query.complexQueryOne(Map) raises a NullPointerException without a sort. (3) MultiCollectionMessaging: a failed reread is swallowed since the re-wraps were removed. (4) AtomicBooleanMapper and BsonGeoMapper answer silently for a value they cannot read. (5) On the InMemoryDriver an aggregation $match with a value the encoder refuses answered empty; check after MOR-127.'
@@ -2971,6 +2975,10 @@ tasks:
   source:
   - morphium-core/src/main/java/de/caluga/morphium/aggregation/AggregatorImpl.java
   - morphium-core/src/main/java/de/caluga/morphium/query/Query.java
+  evidence: 'AsyncAggregationFailureTest (pooled and inmem) and SwallowedFailuresTest (inmem): red on the unfixed code: the two callback tests on the pooled driver, and complexQueryOne, AtomicBoolean and geo mapper tests (5 of 9 cases), green with the fixes; related tests (aggregation, mappers, geo, query, exception model) 298 run, 0 failures. Point 3 (MultiCollectionMessaging reread) is correct as it is: the failure is logged at error with its cause and LegacyProcessedByRepair only acts on a null field. Point 5 (InMem aggregation match with a value the encoder refuses) is correct after MOR-127: pooled and inmem both raise MorphiumDriverException (probed, no test needed).'
+  commits:
+  - c7fc9ab93
+
 - id: MOR-158
   title: 'Exception model: the remaining bare RuntimeExceptions and IllegalArgumentExceptions'
   type: cleanup
@@ -3190,7 +3198,7 @@ tasks:
 - id: MOR-174
   title: 'JDQL: the boolean literal true is refused in IN, BETWEEN and LIKE'
   type: defect
-  status: open
+  status: done
   priority: 3
   effort: S
   description: 'Found by the version differential (MOR-135). WHERE active IN (true) is refused on develop with "the operand true is neither a parameter nor a literal", although the migration guide names true as a literal and active = true works. Against the parent of cd9773918 (MOR-119) the same text is accepted, so MOR-119 is the likely cause; not investigated further. BETWEEN true AND true and LIKE true are refused the same way; 6.3.17 accepted them (12 UNREVIEWED rows in scripts/compat/accepted-differences.tsv). For LIKE a refusal may be the right answer, with another message.'
@@ -3200,10 +3208,14 @@ tasks:
   source:
   - morphium-jakarta-data/src/main/java/de/caluga/morphium/data/JdqlMethodBridge.java
   - scripts/compat/accepted-differences.tsv
+  evidence: 'JdqlBooleanLiteralTest (5 tests) is red on the unfixed code (3 failures, 2 errors: x >= true matched the null rows, IN (true) and BETWEEN false AND true refused as a bare name) and green with the fix; 175 tests of the jakarta data module green on the InMemoryDriver. scripts/compat/version-differential.sh v6.3.17 --mongo: 331 differences, 331 with a reason, 0 UNREVIEWED, 0 NOT ACCEPTED, exit 0 (before: 18 rows that differed after the fix, all decided in accepted-differences.tsv). mongod answers for a boolean operand executed on mongo:8: a string or date field answers nothing for >, >=, <, <= and = true. LIKE true was left as 6.3.17 had it: the text true is the pattern, as for the parameter.'
+  commits:
+  - 057570952
+
 - id: MOR-175
   title: 'Decide the remaining UNREVIEWED rows of the version differential: created >= 2, and the pushed Instant that eq does not find'
   type: clarification
-  status: open
+  status: done
   priority: 2
   effort: S
   description: 'Two differences against v6.3.17 in scripts/compat/accepted-differences.tsv have no proven reason. (1) JDQL WHERE created >= 2 (a date field against a number) returned every row on the InMemoryDriver of 6.3.17 and returns none now; this is probably MOR-127 (mongod compares within a type) and then right, but nobody has proven it. (2) findOneAndUpdate with $push of an Instant onto an empty list: 6.3.17 stored the element without class_name, the candidate stores it with class_name, and eq with the Instant finds the element in the old form but not in the form the candidate writes itself. The second one looks like a regression in what a query finds and belongs next to MOR-125.'
@@ -3213,6 +3225,10 @@ tasks:
   source:
   - scripts/compat/accepted-differences.tsv
   - scripts/compat/version-differential.sh
+  evidence: 'scripts/compat/version-differential.sh v6.3.17 --mongo localhost:27099 on develop: UNREVIEWED rows 16 before and 0 after. (1) WHERE created >= 2: mongod answers nothing for a number against a date field (mongosh on mongo:8: {created: {$gte: 2}} on dates answers [], on mixed types only the number) and the InMemoryDriver of 6.3.17 answered every row: intended (MOR-127). (2) $push of an Instant: executed on mongo:8 (pooled) and the InMemoryDriver, flag off and on: store(), Query.push, findOneAndUpdate(Map) and the update builder write the same element (with class_name, or {value: date} with the flag on) and f(list).eq(instant) finds none of them, so 6.3.17 found only the flat form its own push wrote: the element form is the one of store() (CHANGELOG, reconciles #335), the query side is MOR-125; a sentence on the migration page, item 5. (3) the 12 BETWEEN true and LIKE true rows belong to MOR-174. New: the rerun found three NOT ACCEPTED rows (WHERE name/status/created >= true answer j5 now): the literal true compares with null, MOR-227, executed against the code and mongod.'
+  commits:
+  - ecddfd1cc
+
 - id: MOR-176
   title: 'IdCacheTest is flaky: the buffered writer clears the cache after the test has cached its query'
   type: defect
@@ -3251,7 +3267,7 @@ tasks:
 - id: MOR-178
   title: '@Encrypted: a Short field cannot be read back, a List<Short> comes back as raw JSON values'
   type: defect
-  status: open
+  status: done
   priority: 3
   effort: S
   description: 'Seen while implementing MOR-173, present before it. An @Encrypted Short field is written as the JSON of the mapper wrapper and cannot be read ("custom mapper could not unmarshall value"). An @Encrypted List<Short> is read back as the raw JSON values (Strings of the wrapper before MOR-173, Longs after it), not as Shorts. Probably every custom-mapped type behaves like this in an encrypted field; check before fixing one type.'
@@ -3260,6 +3276,10 @@ tasks:
   - 'Documents written before the fix are still read, or the migration guide says what to do'
   source:
   - morphium-core/src/main/java/de/caluga/morphium/ObjectMapperImpl.java
+  evidence: 'EncryptedCustomMappedTypesTest (pooled and inmem): an @Encrypted field of Short, short, List<Short>, Set<Short>, Short[], Map<String,Short>, BigDecimal, List<BigDecimal>, Map<String,BigDecimal>, Instant, List<Instant>, List<LocalDate>, AtomicBoolean, List<Long> and List<Float> is read back as written. On the unfixed code every case but the primitive short was already green (checked with the short field removed from the test); the primitive short failed with Could not instantiate short, because deserialize(Class, Map) looked up the mapper of short and not of Short. Fixed with the lookup of MOR-150. The report of the task (Short unreadable, List<Short> raw) was fixed by MOR-173 and GH-593 before. Related tests (encryption, custom mappers, short) 195 run, 0 failures, 2 skipped.'
+  commits:
+  - 77a9b737d
+
 - id: MOR-179
   title: 'InMemoryDriver: $pull with an operator condition removes nothing from a list of wrapped elements'
   type: defect
@@ -4013,3 +4033,34 @@ tasks:
   - 'With 150 ms added to every dump the old test fails with the message of the full run (52 started, 51 finished, 21.4 s), the new one passes in 2.5 s; without the delay all 6 tests of the class pass in 3.4 s'
   commits:
   - 4a193c84b
+- id: MOR-227
+  title: 'JDQL: >, >=, < and <= with the literal true compare with null'
+  type: defect
+  status: done
+  priority: 2
+  effort: S
+  description: 'JdqlParser gives the literal true to a condition as cond.literal() (Boolean.TRUE) and no valueRef. JdqlMethodBridge.applyCondition uses cond.literal() for EQ and NE only; GT, GTE, LT and LTE read the value from resolveValue(cond.valueRef(), ...), which is null for the literal true, so WHERE name >= true is {name: {$gte: null}}: it matches the documents whose field is null. Found by the version differential (MOR-175): WHERE name >= true, WHERE status >= true and WHERE created >= true answer j5, the document with null fields, where 6.3.17 answered nothing and mongod answers nothing for a string, enum or date field against true (executed on mongo:8: name >= true, created >= true answer no document; {name: {$gte: null}} answers the documents with a null or missing name). The answer is silent, which is worse than the refusal of MOR-174. Decide with MOR-174: take the literal for the ordering operators too, or refuse a boolean there.'
+  acceptance:
+  - 'WHERE name >= true on a string field answers no row, as mongod does, or is refused with a message that names the operand'
+  - 'The three NOT ACCEPTED rows of the version differential are removed from accepted-differences.tsv'
+  depends_on:
+  - MOR-174
+  source:
+  - morphium-jakarta-data/src/main/java/de/caluga/morphium/data/JdqlMethodBridge.java
+  - scripts/compat/accepted-differences.tsv
+  evidence: 'JdqlBooleanLiteralTest (5 tests) is red on the unfixed code (3 failures, 2 errors: x >= true matched the null rows, IN (true) and BETWEEN false AND true refused as a bare name) and green with the fix; 175 tests of the jakarta data module green on the InMemoryDriver. scripts/compat/version-differential.sh v6.3.17 --mongo: 331 differences, 331 with a reason, 0 UNREVIEWED, 0 NOT ACCEPTED, exit 0 (before: 18 rows that differed after the fix, all decided in accepted-differences.tsv). mongod answers for a boolean operand executed on mongo:8: a string or date field answers nothing for >, >=, <, <= and = true. LIKE true was left as 6.3.17 had it: the text true is the pattern, as for the parameter.'
+  commits:
+  - 057570952
+- id: MOR-228
+  title: 'InMemoryDriver expressions: $add with a null operand and $arrayElemAt with a negative index'
+  type: defect
+  status: open
+  priority: 3
+  effort: S
+  description: 'Found by the probe of MOR-155. {$add: [1, null]} answers null on mongod and 1.0 on the InMemoryDriver (the null is logged as Cannot evaluate and skipped). {$arrayElemAt: [[1, 2], -1]} answers 2 on mongod (a negative index counts from the end) and fails on the InMemoryDriver with Index -1 out of bounds. Probably more operators skip a null where mongod answers null: check the arithmetic operators in Expr.java.'
+  acceptance:
+  - 'One parity test per operator, green on the InMemoryDriver and on MongoDB'
+  source:
+  - morphium-core/src/main/java/de/caluga/morphium/aggregation/Expr.java
+  depends_on:
+  - MOR-155

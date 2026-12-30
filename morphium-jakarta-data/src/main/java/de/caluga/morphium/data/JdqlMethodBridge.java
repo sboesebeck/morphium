@@ -617,7 +617,8 @@ public final class JdqlMethodBridge {
         var field = mQuery.f(mongoField);
 
         Class<?> fieldType = fieldType(morphium, entityClass, cond.fieldName());
-        Object value = resolveValue(cond.valueRef(), paramValues, fieldType);
+        // the literals true and false come from the parser as cond.literal() and have no valueRef: they are the operand of the ordering operators too (MOR-227)
+        Object value = cond.literal() != null ? cond.literal() : resolveValue(cond.valueRef(), paramValues, fieldType);
 
         // Resolve the effective operator (invert if negated)
         JdqlQuery.Operator op = cond.negated() ? invertOperator(cond.operator()) : cond.operator();
@@ -764,6 +765,13 @@ public final class JdqlMethodBridge {
         }
         if (valueRef.startsWith("\"") && valueRef.endsWith("\"") && valueRef.length() >= 2) {
             return valueRef.substring(1, valueRef.length() - 1);
+        }
+        // the boolean literals, inside IN (...) and after BETWEEN; after a comparison operator the parser has taken them already (MOR-174)
+        if ("true".equalsIgnoreCase(valueRef)) {
+            return Boolean.TRUE;
+        }
+        if ("false".equalsIgnoreCase(valueRef)) {
+            return Boolean.FALSE;
         }
         // the constant of an enum is stored by its name
         if (fieldType != null && fieldType.isEnum() && JdqlLiterals.isQualifiedName(valueRef)) {

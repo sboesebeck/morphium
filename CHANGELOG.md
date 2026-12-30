@@ -368,6 +368,18 @@ An aggregation with `$out` or `$merge` goes to the primary, whatever read prefer
 #### Java serialization blobs are read and written within limits (MOR-180)
 With `objectSerializationEnabled` on, a blob of a few bytes could make Morphium allocate gigabytes. A blob is refused with an `IllegalArgumentException` if all its arrays together have more than `objectMappingSettings().setJavaSerializationMaxArrayLength(...)` elements (default 16 777 216), if its objects are nested deeper than `setJavaSerializationMaxDepth(...)` (default 200) or if it is larger than 16 MiB. Writing applies the same limits, so nothing is stored that could not be read again.
 
+#### InMemoryDriver: `distinct`, `$literal` and constants in `$addFields` answer like mongod (MOR-155)
+`distinct` dropped a stored `null`; it is a value of its own now, a missing field is still none. `{$literal: v}` evaluated `v` (`"$f"` was read as a field, a document failed with "could not parse operation literal"); it is the value as it is now. A constant in `$addFields` / `$set` (a number, a text, a boolean, `null`, a list) was ignored; it is the value of the field now, and a dotted name writes into a document. The elements of a list in `$project`, `$addFields` and `$group` are expressions (`[1, "$f"]`). `createIndexes` with `unique` over duplicates is refused with code 11000 on both drivers; a test pins it.
+
+#### `@Encrypted` fields of type `short` and `Short` (MOR-178, #651)
+Such a field holds the encrypted number, as in 6.x. The other form that 7.0 snapshots wrote is still read.
+
+#### Failures that were swallowed now reach the caller (MOR-157)
+`Aggregator.aggregate(callback)` and `aggregateMap(callback)` on the wire drivers logged a failed command and never called the callback, so a caller that waited for the answer waited for ever; `onOperationError` is called now (the InMemoryDriver already did). `Query.complexQueryOne(Map)` raised a `NullPointerException` without a sort. `AtomicBooleanMapper` read anything but a boolean as `false`, `BsonGeoMapper` answered `null` or raised a `NullPointerException` for a value that is no GeoJSON document; both raise an `IllegalArgumentException` that names the value now.
+
+#### JDQL: the literals `true` and `false` are operands everywhere (MOR-174, MOR-227)
+`WHERE x >= true` (and `>`, `<`, `<=`) ignored the literal and compared with null, so it matched the rows whose field is null; `x IN (true)` and `x BETWEEN false AND true` were refused with "neither a parameter nor a literal". `true` and `false` are boolean operands in every place that takes an operand now, and a boolean is compared with booleans only, `false` before `true`, as mongod does: a string, number, enum or date field has no match. `x LIKE true` stays what it was (the pattern is the text `true`, as for the parameter `?1` with `true`). Test: `JdqlBooleanLiteralTest`; the version differential against 6.3.17 has no row without a reason.
+
 #### `CREATE_ON_STARTUP` creates the indexes of collections that do not exist yet (#615)
 Since 6.2.0 an entity whose collection did not exist was skipped, so a new database got no indexes, unique ones included. All entities with `@Index` now have them after the start, and `IndexCheck.CREATE_ON_WRITE_NEW_COL` with `CappedCheck.CREATE_ON_STARTUP` creates the indexes of the capped collections it creates. With `CappedCheck.CREATE_ON_WRITE_NEW_COL` collections with capped, validator, comment or collation settings are created at startup too. One failing index no longer costs the entity its others. See item 53 of the [migration guide](https://github.com/sboesebeck/morphium/blob/v7.0.0/docs/howtos/migration-v6-to-v7.md).
 

@@ -1549,7 +1549,8 @@ public class ObjectMapperImpl implements MorphiumObjectMapper {
 
         Class cls = theClass;
 
-        MorphiumTypeMapper classMapper = customMappers.get(cls);
+        // a primitive short is read by the mapper of Short, as a field of it is (MOR-150); an encrypted one of a 7.0 snapshot is a wrapper document here (MOR-178, GH-651)
+        MorphiumTypeMapper classMapper = customMappers.get(cls == short.class ? Short.class : cls);
 
         if (classMapper != null) {
             // #334: container elements of custom-mapped types whose marshall() returns a bare
@@ -1692,8 +1693,7 @@ public class ObjectMapperImpl implements MorphiumObjectMapper {
                     valueFromDb = decryptField(theClass, f, fld, valueFromDb);
 
                     if (valueFromDb instanceof Map<?, ?> document && !Map.class.isAssignableFrom(fldType)) {
-                        // GH-651: a short is read by the mapper of Short here as below, 7.0 snapshots stored it as {"value": n}
-                        setNamedField(ret, sink, deserialize(fldType == short.class ? Short.class : fldType, (Map<String, Object>) document), f);
+                        setNamedField(ret, sink, deserialize(fldType, (Map<String, Object>) document), f);
                         continue;
                     }
 
