@@ -60,12 +60,48 @@ public class WatchCursorManager {
     // the two-node scenarios of #322) need to shrink it without buffering 10,000 real events.
     private volatile int maxCursorQueueSize = MAX_CURSOR_QUEUE_SIZE;
 
-    // MOR-181: a replication cursor's event capacity is the replay-buffer event count
-    // (replay-buffer-events, default 100000), not the 10000-event client cursor cap: one large
-    // insert command can deliver its events synchronously on the writer thread before the
-    // secondary drains a single one. The byte budget remains the hard memory bound.
+    // MOR-181/MOR-195: a replication cursor is bounded by bytes only (replicationByteLimit): one
+    // large command delivers its events synchronously on the writer thread before the secondary
+    // drains a single one, and the flow control gate measures bytes. The event count cap
+    // (replay-buffer-events) applies only while there is no byte budget.
     static final int DEFAULT_REPLICATION_CURSOR_QUEUE_SIZE = 100_000;
     private volatile int maxReplicationCursorQueueSize = DEFAULT_REPLICATION_CURSOR_QUEUE_SIZE;
+
+    // the replay buffer's byte budget: queued events share their documents with that buffer, so
+    // up to this size they cost little extra
+    static final long DEFAULT_REPLAY_BUFFER_BYTE_BUDGET = 256L * 1024 * 1024;
+    private volatile long replayBufferByteBudget = DEFAULT_REPLAY_BUFFER_BYTE_BUDGET;
+
+    /** The replay buffer's byte budget, one of the two inputs of the replication cursor limit. */
+    public void setReplayBufferByteBudget(long bytes) {
+        if (bytes < 0) {
+            throw new IllegalArgumentException("replayBufferByteBudget must be >= 0 (0 = disabled)");
+        }
+
+        this.replayBufferByteBudget = bytes;
+    }
+
+    /**
+     * Hard byte limit of one replication cursor: the larger of cursor-queue-budget (the flow
+     * control gate's reference size) and the replay-buffer byte budget, or four times
+     * cursor-queue-budget when the replay buffer has no byte budget. 0 when cursor-queue-budget
+     * is 0: then the event count cap is the only bound.
+     */
+    public long replicationByteLimit() {
+        long budget = cursorQueueByteBudget;
+
+        if (budget == 0) {
+            return 0;
+        }
+
+        long replay = replayBufferByteBudget;
+
+        if (replay == 0) {
+            return budget > Long.MAX_VALUE / 4 ? Long.MAX_VALUE : budget * 4;
+        }
+
+        return Math.max(budget, replay);
+    }
 
     /** Per-cursor byte budget for buffered, undelivered events; 0 disables the byte bound. */
     public void setCursorQueueByteBudget(long bytes) {
@@ -538,7 +574,9 @@ public class WatchCursorManager {
     public long createWatchCursor(InMemoryDriver driver, WatchCommand wcmd, boolean replication, String memberAddress,
                                   String clientAddress) {
         long cursorId = nextCursorId();
-        int queueCapacity = replication ? maxReplicationCursorQueueSize : maxCursorQueueSize;
+        // LinkedBlockingQueue is a linked list, an unbounded capacity allocates nothing up front
+        int queueCapacity = !replication ? maxCursorQueueSize
+                : replicationByteLimit() > 0 ? Integer.MAX_VALUE : maxReplicationCursorQueueSize;
         WatchCursorState state = new WatchCursorState(cursorId, wcmd.getDb(), wcmd.getColl(), queueCapacity,
                 replication, memberAddress, clientAddress);
         watchCursors.put(cursorId, state);
@@ -1276,7 +1314,7 @@ public class WatchCursorManager {
         // path (onTailableDocument) carries plain documents and is deliberately untouched.
         event = withWireClusterTime(event);
         long bytes = InMemoryDriver.estimateBsonSize(event);
-        long budget = cursorQueueByteBudget;
+        long budget = state.replication ? replicationByteLimit() : cursorQueueByteBudget;
         long globalBudget = globalCursorByteBudget;
 
         // #321-addendum: the global byte bound. Kill the cursor that actually holds the most

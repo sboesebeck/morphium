@@ -3129,8 +3129,8 @@ public class MongoCommandHandler extends ChannelInboundHandlerAdapter {
      *
      * <p>Two bounds, both have to fit:
      * <ul>
-     *   <li>the count cap (the queue's capacity: {@code replay-buffer-events} for a replication
-     *       cursor, {@code cursor-queue-events} for a client cursor), and</li>
+     *   <li>the count cap ({@code cursor-queue-events} for a client cursor; a replication cursor
+     *       has one, {@code replay-buffer-events}, only without a byte budget), and</li>
      *   <li>the effective byte bound: the tighter of the per-cursor budget and the fleet headroom
      *       under the global budget (see WatchCursorManager). With {@code global-cursor-budget} the
      *       binding constraint is the headroom - a replay that fits this cursor but pushes the fleet
@@ -3146,7 +3146,9 @@ public class MongoCommandHandler extends ChannelInboundHandlerAdapter {
      */
     private Map<String, Object> replayBacklogGate(WatchCommand wcmd, long resumeSeq, boolean replicationResume,
                                                   String clientAddress) {
-        long cursorBudget = cursorManager.getCursorQueueByteBudget();
+        // a replication cursor has its own, larger byte limit and no count cap beside it
+        long cursorBudget = replicationResume ? cursorManager.replicationByteLimit()
+                : cursorManager.getCursorQueueByteBudget();
         long globalBudget = cursorManager.getGlobalCursorByteBudget();
         long effective = cursorBudget;
         String who = replicationResume
@@ -3164,9 +3166,9 @@ public class MongoCommandHandler extends ChannelInboundHandlerAdapter {
             effective = cursorBudget == 0 ? headroom : Math.min(cursorBudget, headroom);
         }
 
-        int maxEvents = replicationResume
-                ? cursorManager.getReplicationCursorQueueSize()
-                : cursorManager.getMaxCursorQueueSize();
+        long maxEvents = !replicationResume ? cursorManager.getMaxCursorQueueSize()
+                : cursorManager.replicationByteLimit() > 0 ? Long.MAX_VALUE
+                : cursorManager.getReplicationCursorQueueSize();
         String eventOption = replicationResume ? "replay-buffer-events" : "cursor-queue-events";
         InMemoryDriver.ReplayBacklog backlog = replicationResume
                 ? driver.estimateReplayBacklog(resumeSeq, null, null, maxEvents, effective)

@@ -129,6 +129,7 @@ public class ReplayBacklogGateTest {
             drv.store(DB, COLL, List.of(Doc.of("_id", i, "payload", "x".repeat(1024))), null);
         }
         cursorManager.setCursorQueueByteBudget(2048);
+        cursorManager.setReplayBufferByteBudget(2048); // the replication limit: the larger of the two
 
         Map<String, Object> reply = sendCommand(markedRegistration(dataOnlyToken(resumeFrom)));
 
@@ -217,6 +218,7 @@ public class ReplayBacklogGateTest {
             drv.store(DB, "busy_neighbour", List.of(Doc.of("_id", i, "payload", "x".repeat(1024))), null);
         }
         cursorManager.setCursorQueueByteBudget(2048);
+        cursorManager.setReplayBufferByteBudget(2048); // the replication limit: the larger of the two
         cursorManager.setMaxCursorQueueSizeForTest(5);
 
         Map<String, Object> reply = sendCommand(changeStreamRegistration(dataOnlyToken(resumeFrom)));
@@ -277,6 +279,7 @@ public class ReplayBacklogGateTest {
             drv.store(DB, COLL, List.of(Doc.of("_id", i, "payload", "x".repeat(1024))), null);
         }
         cursorManager.setCursorQueueByteBudget(2048);
+        cursorManager.setReplayBufferByteBudget(2048); // the replication limit: the larger of the two
 
         Map<String, Object> reply = sendCommand(changeStreamRegistration(token(resumeFrom)));
 
@@ -403,5 +406,33 @@ public class ReplayBacklogGateTest {
                 .as("the replication resume refusal must name replay-buffer-events")
                 .contains("replay-buffer-events")
                 .contains("100000");
+    }
+
+    /** MOR-195: with a byte budget a replication resume has no event count bound. */
+    @Test
+    public void replicationResumeAboveTheFormerCountCapIsServedWhenItFitsTheBytes() throws Exception {
+        long resumeFrom = drv.getChangeStreamSequence();
+        drv.setChangeStreamHistoryLimit(110_000);
+        storeSmallEvents(100_005);
+
+        Map<String, Object> reply = sendCommand(markedRegistration(dataOnlyToken(resumeFrom)));
+
+        assertThat(reply.get("ok")).as("full reply was: " + reply).isEqualTo(1.0);
+        assertThat(reply).containsKey("cursor");
+    }
+
+    /** A replication backlog is judged by the replication limit, not by the client cursor budget. */
+    @Test
+    public void replicationResumeAboveTheCursorBudgetIsServedBelowTheReplicationLimit() throws Exception {
+        long resumeFrom = drv.getChangeStreamSequence();
+        for (int i = 0; i < 20; i++) {
+            drv.store(DB, COLL, List.of(Doc.of("_id", i, "payload", "x".repeat(1024))), null);
+        }
+        cursorManager.setCursorQueueByteBudget(2048);
+        cursorManager.setReplayBufferByteBudget(1024 * 1024);
+
+        Map<String, Object> reply = sendCommand(markedRegistration(dataOnlyToken(resumeFrom)));
+
+        assertThat(reply.get("ok")).as("full reply was: " + reply).isEqualTo(1.0);
     }
 }
