@@ -1155,115 +1155,33 @@ public class InMemAggregator<T, R> implements Aggregator<T, R> {
         List<Map<String, Object>> ret = new ArrayList<>();
 
         switch (stage) {
-            case "$unset":
-                for (Map<String, Object> objm : data) {
-                    Map<String, Object> newO = new HashMap<>(objm);
-
-                    if (step.get(stage) instanceof List) {
-                        @SuppressWarnings("unchecked")
-                        List<String> flds = (List<String>) step.get(stage);
-
-                        for (String f : flds) {
-                            newO.remove(morphium.getARHelper().getMongoFieldName(type, f));
-                        }
-                    } else {
-                        newO.remove(step.get(stage));
-                    }
-
-                    ret.add(newO);
-                }
-
-                break;
-
-            case "$project": {
-                @SuppressWarnings("unchecked")
-                Map<String, Object> op = (((Map<String, Object>) step.get(stage)));
-                // Two modes, decided like mongod does (see isProjectInclusionMode): an inclusion
-                // projection - any {field:1} flag OR any computed field (#240, #377, #378) - starts
-                // from an empty document and copies over _id plus the listed and computed fields;
-                // an exclusion projection (only {field:0} flags) clones the document and removes
-                // the listed fields.
-                boolean strictInclusion = isProjectInclusionMode(op);
+            case "$unset": {
+                boolean list = step.get(stage) instanceof List;
+                ProjectionSpec unset = ProjectionSpec.unset(step.get(stage),
+                        f -> list ? morphium.getARHelper().getMongoFieldName(type, f) : f);
 
                 for (Map<String, Object> o : data) {
-                    Map<String, Object> obj;
-
-                    if (strictInclusion) {
-                        obj = new HashMap<>();
-                        // _id is kept unless explicitly excluded with {_id:0}.
-                        if (!(op.containsKey("_id") && isProjectExclusionFlag(op.get("_id"))) && o.containsKey("_id")) {
-                            obj.put("_id", o.get("_id"));
-                        }
-
-                        for (Map.Entry<String, Object> e : op.entrySet()) {
-                            String k = e.getKey();
-                            Object value = e.getValue();
-
-                            if (k.equals("_id")) {
-                                // Computed _id ({_id:<expr>}/{_id:"$ref"}) still applies; the plain
-                                // 0/1 flag was already handled above.
-                                if (!isProjectInclusionFlag(value) && !isProjectExclusionFlag(value)) {
-                                    obj.remove(k);
-                                    putUnlessMissing(obj, k, computedValueOrMissing(value, o));
-                                }
-                                continue;
-                            }
-
-                            if (isProjectInclusionFlag(value)) {
-                                Object v = getByPath(o, k);
-                                if (v != null || o.containsKey(k)) {
-                                    obj.put(k, v);
-                                }
-                            } else if (isProjectExclusionFlag(value)) {
-                                // {field:0} mixed with inclusions is invalid in MongoDB (except _id);
-                                // ignore the exclusion rather than error.
-                            } else {
-                                putUnlessMissing(obj, k, computedValueOrMissing(value, o));
-                            }
-                        }
-                    } else {
-                        // Exclusion mode: every non-_id value is a {field:0} flag, so the document
-                        // is cloned and the listed fields removed. Computed fields never get here
-                        // any more - they make the spec an inclusion projection (#377, #378).
-                        obj = new HashMap<>(o);
-
-                        for (Map.Entry<String, Object> e : op.entrySet()) {
-                            if (isProjectExclusionFlag(e.getValue())) {
-                                obj.remove(e.getKey());
-                            }
-                        }
-                    }
-
-                    ret.add(obj);
+                    ret.add(unset.apply(o, this::computedValueOrMissing, false));
                 }
 
                 break;
             }
 
+            case "$project":
             case "$set":
-            case "$addFields":
+            case "$addFields": {
+                boolean addFields = !stage.equals("$project");
+                @SuppressWarnings("unchecked")
+                Map<String, Object> op = (Map<String, Object>) step.get(stage);
+                ProjectionSpec projection = addFields ? ProjectionSpec.addFields(op) : ProjectionSpec.project(op);
+
                 for (Map<String, Object> o : data) {
-                    Map<String, Object> obj = new LinkedHashMap<>(o);
-                    ret.add(obj);
-                    @SuppressWarnings("unchecked")
-                    Map<String, Object> op = (((Map<String, Object>) step.get(stage)));
-
-                    for (String k : op.keySet()) {
-                        // MOR-155: a constant (a number, a text, a boolean, null, a list) is the value of the field as well, as in mongod; it was ignored.
-                        // The expressions see the document as it was before the stage.
-                        Object v = computedValueOrMissing(op.get(k), o);
-
-                        if (v == ExprPaths.MISSING) {
-                            removeMissingField(obj, k);
-                        } else if (k.contains(".")) {
-                            setNestedValue(obj, k, v);
-                        } else {
-                            obj.put(k, v);
-                        }
-                    }
+                    // the expressions see the document as it was before the stage
+                    ret.add(projection.apply(o, this::computedValueOrMissing, addFields));
                 }
 
                 break;
+            }
 
             case "$count":
                 // MongoDB emits no document at all when the stage input is empty
@@ -2823,89 +2741,6 @@ public class InMemAggregator<T, R> implements Aggregator<T, R> {
     }
 
     /**
-     * Decides which of {@code $project}'s two modes a spec runs in, the way mongod does: a
-     * projection is an <em>exclusion</em> projection only if every field it names (other than
-     * {@code _id}) is a {@code {field:0}} flag. Anything else - an inclusion flag, a {@code "$field"}
-     * reference, an {@link Expr} or a raw operator Map - makes it an <em>inclusion</em> projection
-     * whose output is {@code _id} plus exactly the listed and computed fields. {@code _id} itself
-     * only tips the balance when it is computed ({@code {_id: "$x"}}) or the sole entry
-     * ({@code {_id: 1}} alone selects just {@code _id}); a plain {@code {_id: 0/1}} next to
-     * exclusions leaves the spec an exclusion projection (#240).
-     *
-     * <p>Computed-only specs used to be classified as lenient/exclusion mode, which kept the whole
-     * document and could not evaluate raw operator Maps at all (#377, #378). Mixing {@code {field:0}}
-     * with a computed field is rejected by mongod; here the exclusion is ignored and the computed
-     * field wins, exactly as {@code {a:1, b:0}} has always been handled - whether that should become
-     * an error is the open side question in #378.
-     */
-    private boolean isProjectInclusionMode(Map<String, Object> op) {
-        boolean sawExclusion = false;
-
-        for (Map.Entry<String, Object> e : op.entrySet()) {
-            Object value = e.getValue();
-
-            if (e.getKey().equals("_id")) {
-                if (!isProjectInclusionFlag(value) && !isProjectExclusionFlag(value)) {
-                    return true; // computed _id
-                }
-
-                continue;
-            }
-
-            if (!isProjectExclusionFlag(value)) {
-                return true; // inclusion flag, "$ref", Expr or raw operator Map
-            }
-
-            sawExclusion = true;
-        }
-
-        // Nothing but _id (or an empty spec): {_id:1} alone is an inclusion of _id only, while
-        // {_id:0} alone and {} stay in exclusion mode.
-        return !sawExclusion && op.containsKey("_id") && isProjectInclusionFlag(op.get("_id"));
-    }
-
-    /**
-     * True if a $project spec value is an inclusion flag (1 / true / a ValueExpr evaluating to 1) -
-     * i.e. "keep this field", as opposed to an exclusion (0) or a computed expression. See #240.
-     */
-    private boolean isProjectInclusionFlag(Object v) {
-        if (v instanceof Boolean) {
-            return (Boolean) v;
-        }
-        if (v instanceof Number) {
-            return ((Number) v).doubleValue() != 0.0;
-        }
-        if (v instanceof Expr.ValueExpr) {
-            Object e = ((Expr) v).evaluate(new HashMap<>());
-            if (e instanceof Boolean) {
-                return (Boolean) e;
-            }
-            return e instanceof Number && ((Number) e).doubleValue() != 0.0;
-        }
-        return false;
-    }
-
-    /**
-     * True if a $project spec value is an exclusion flag (0 / false / a ValueExpr evaluating to 0).
-     */
-    private boolean isProjectExclusionFlag(Object v) {
-        if (v instanceof Boolean) {
-            return !((Boolean) v);
-        }
-        if (v instanceof Number) {
-            return ((Number) v).doubleValue() == 0.0;
-        }
-        if (v instanceof Expr.ValueExpr) {
-            Object e = ((Expr) v).evaluate(new HashMap<>());
-            if (e instanceof Boolean) {
-                return !((Boolean) e);
-            }
-            return e instanceof Number && ((Number) e).doubleValue() == 0.0;
-        }
-        return false;
-    }
-
-    /**
      * Evaluates a non-flag $project value (field reference "$x", an {@link Expr}, or a raw
      * expression map) against a source document, for strict inclusion mode (#240).
      */
@@ -3100,7 +2935,8 @@ public class InMemAggregator<T, R> implements Aggregator<T, R> {
 
             switch (stageName) {
                 case "$set":
-                case "$addFields": {
+                case "$addFields":
+                case "$project": {
                     if (body instanceof Expr) {
                         body = ((Expr) body).toQueryObject();
                     }
@@ -3109,62 +2945,17 @@ public class InMemAggregator<T, R> implements Aggregator<T, R> {
                         throw mongoCommandError(40272, "the " + stageName + " stage specification must be an object");
                     }
 
-                    Map<String, Object> next = new HashMap<>(current);
-
+                    boolean addFields = !stageName.equals("$project");
                     //noinspection unchecked
-                    for (Map.Entry<String, Object> e : ((Map<String, Object>) body).entrySet()) {
-                        Object v = evaluateMergeExpression(e.getValue(), current, vars);
-
-                        if (v == MERGE_REMOVE_SENTINEL) {
-                            next.remove(e.getKey());
-                        } else if (e.getKey().contains(".")) {
-                            setNestedValue(next, e.getKey(), v);
-                        } else {
-                            next.put(e.getKey(), v);
-                        }
-                    }
-
-                    current = next;
+                    Map<String, Object> spec = (Map<String, Object>) body;
+                    ProjectionSpec projection = addFields ? ProjectionSpec.addFields(spec) : ProjectionSpec.project(spec);
+                    current = projection.apply(current, (value, document) -> evaluateMergeExpression(value, document, vars), addFields);
                     break;
                 }
 
-                case "$unset": {
-                    if (body instanceof Expr) {
-                        body = ((Expr) body).toQueryObject();
-                    }
-
-                    List<String> fields = new ArrayList<>();
-
-                    if (body instanceof List) {
-                        for (Object f : (List<?>) body) {
-                            fields.add(String.valueOf(f));
-                        }
-                    } else {
-                        fields.add(String.valueOf(body));
-                    }
-
-                    current = new HashMap<>(current);
-
-                    for (String f : fields) {
-                        removeByPath(current, f);
-                    }
-
+                case "$unset":
+                    current = ProjectionSpec.unset(body, f -> f).apply(current, this::computedValueOrMissing, false);
                     break;
-                }
-
-                case "$project": {
-                    if (body instanceof Expr) {
-                        body = ((Expr) body).toQueryObject();
-                    }
-
-                    if (!(body instanceof Map)) {
-                        throw mongoCommandError(40272, "the $project stage specification must be an object");
-                    }
-
-                    //noinspection unchecked
-                    current = applyMergeProjection((Map<String, Object>) body, current, vars);
-                    break;
-                }
 
                 case "$replaceRoot":
                 case "$replaceWith": {
@@ -3202,64 +2993,6 @@ public class InMemAggregator<T, R> implements Aggregator<T, R> {
         return current;
     }
 
-    /** $project inside a whenMatched pipeline, mirroring the strict/lenient split of the
-     * regular $project stage but evaluating computed values with the pipeline variables. */
-    private Map<String, Object> applyMergeProjection(Map<String, Object> op, Map<String, Object> current,
-        Map<String, Object> vars) {
-        boolean strictInclusion = isProjectInclusionMode(op);
-
-        Map<String, Object> obj;
-
-        if (strictInclusion) {
-            obj = new HashMap<>();
-
-            if (!(op.containsKey("_id") && isProjectExclusionFlag(op.get("_id"))) && current.containsKey("_id")) {
-                obj.put("_id", current.get("_id"));
-            }
-
-            for (Map.Entry<String, Object> e : op.entrySet()) {
-                String k = e.getKey();
-                Object value = e.getValue();
-
-                if (k.equals("_id")) {
-                    if (!isProjectInclusionFlag(value) && !isProjectExclusionFlag(value)) {
-                        obj.put(k, evaluateMergeExpression(value, current, vars));
-                    }
-
-                    continue;
-                }
-
-                if (isProjectInclusionFlag(value)) {
-                    Object v = getByPath(current, k);
-
-                    if (v != null || current.containsKey(k)) {
-                        obj.put(k, v);
-                    }
-                } else if (isProjectExclusionFlag(value)) {
-                    // exclusions mixed into an inclusion projection are ignored (except _id)
-                } else {
-                    Object v = evaluateMergeExpression(value, current, vars);
-
-                    if (v != MERGE_REMOVE_SENTINEL) {
-                        obj.put(k, v);
-                    }
-                }
-            }
-        } else {
-            // Exclusion mode - only {field:0} flags (plus a plain _id flag) get here, computed
-            // fields make the spec an inclusion projection (see isProjectInclusionMode).
-            obj = new HashMap<>(current);
-
-            for (Map.Entry<String, Object> e : op.entrySet()) {
-                if (isProjectExclusionFlag(e.getValue())) {
-                    obj.remove(e.getKey());
-                }
-            }
-        }
-
-        return obj;
-    }
-
     /** Evaluates one expression against the current intermediate document with the pipeline
      * variables bound in both spellings (see Expr.map: "$$x" resolves via the context key "$x"). */
     private Object evaluateMergeExpression(Object value, Map<String, Object> current, Map<String, Object> vars) {
@@ -3274,39 +3007,52 @@ public class InMemAggregator<T, R> implements Aggregator<T, R> {
         ctx.put("$NOW", ctx.get("NOW"));
         ctx.putAll(vars);
 
+        Object ret = value;
+
         if (value instanceof Expr) {
-            return ((Expr) value).evaluate(ctx);
-        }
-
-        if (value instanceof String s && s.startsWith("$")) {
+            ret = ((Expr) value).evaluateOrMissing(ctx);
+        } else if (value instanceof String s && s.startsWith("$")) {
             // handles field paths ("$a.b") and variable references ("$$new.a") alike
-            return Expr.field(s).evaluate(ctx);
+            ret = Expr.field(s).evaluateOrMissing(ctx);
+        } else if (value instanceof Map) {
+            ret = Expr.parse(value).evaluateOrMissing(ctx);
         }
 
-        if (value instanceof Map) {
-            return Expr.parse(value).evaluate(ctx);
-        }
-
-        return value;
+        return ret == MERGE_REMOVE_SENTINEL ? ExprPaths.MISSING : ret;
     }
 
-    /** Removes a (possibly dotted) path from a document, copying nested maps on the way. */
-    private void removeByPath(Map<String, Object> doc, String path) {
-        int dot = path.indexOf('.');
+    /** whether the value at the path, or one on the way to it, is an array */
+    private static boolean hasArrayOnPath(Map<String, Object> doc, String path) {
+        Object current = doc;
 
-        if (dot < 0) {
-            doc.remove(path);
-            return;
+        for (String part : path.split("\\.")) {
+            if (!(current instanceof Map<?, ?> m)) {
+                break;
+            }
+
+            current = m.get(part);
+
+            if (current instanceof List) {
+                return true;
+            }
         }
 
-        String head = path.substring(0, dot);
+        return false;
+    }
 
-        if (doc.get(head) instanceof Map) {
-            //noinspection unchecked
-            Map<String, Object> sub = new HashMap<>((Map<String, Object>) doc.get(head));
-            removeByPath(sub, path.substring(dot + 1));
-            doc.put(head, sub);
+    /** the value at a path that goes through documents only, as $unwind reads it: through an array there is none */
+    private static Object valueInDocuments(Map<String, Object> doc, String path) {
+        Object current = doc;
+
+        for (String part : path.split("\\.")) {
+            if (!(current instanceof Map<?, ?> m)) {
+                return null;
+            }
+
+            current = m.get(part);
         }
+
+        return current;
     }
 
     /**
@@ -3424,69 +3170,6 @@ public class InMemAggregator<T, R> implements Aggregator<T, R> {
 
     private static boolean isAverage(Object accumulator) {
         return accumulator instanceof Map<?, ?> m && m.containsKey("$avg");
-    }
-
-    /** as mongod: the field goes, the documents above it are there afterwards, also where there was a value that is none */
-    @SuppressWarnings("unchecked")
-    private static void removeMissingField(Map<String, Object> doc, String path) {
-        int dot = path.indexOf('.');
-
-        if (dot < 0) {
-            doc.remove(path);
-            return;
-        }
-
-        String head = path.substring(0, dot);
-        Object value = doc.get(head);
-
-        if (value instanceof List) {
-            // arrays are left as they are
-            return;
-        }
-
-        Map<String, Object> sub = value instanceof Map ? new LinkedHashMap<>((Map<String, Object>) value) : new LinkedHashMap<>();
-        removeMissingField(sub, path.substring(dot + 1));
-        doc.put(head, sub);
-    }
-
-    /** the value at a path that goes through documents only, as $unwind reads it: through an array there is none */
-    private static Object valueInDocuments(Map<String, Object> doc, String path) {
-        Object current = doc;
-
-        for (String part : path.split("\\.")) {
-            if (!(current instanceof Map<?, ?> m)) {
-                return null;
-            }
-
-            current = m.get(part);
-        }
-
-        return current;
-    }
-
-    /** whether the value at the path, or one on the way to it, is an array */
-    private static boolean hasArrayOnPath(Map<String, Object> doc, String path) {
-        Object current = doc;
-
-        for (String part : path.split("\\.")) {
-            if (!(current instanceof Map<?, ?> m)) {
-                break;
-            }
-
-            current = m.get(part);
-
-            if (current instanceof List) {
-                return true;
-            }
-        }
-
-        return false;
-    }
-
-    private static void putUnlessMissing(Map<String, Object> target, String key, Object value) {
-        if (value != ExprPaths.MISSING) {
-            target.put(key, value);
-        }
     }
 
     /**
