@@ -351,6 +351,7 @@ and `SingleCollectionMessaging.MessageTimeoutException`/`SystemShutdownException
 | `Morphium.reread(...)` | `RuntimeException` | the exception itself; a checked one (or an `Error`) as the cause of a `MorphiumException` |
 | `Morphium.distinct(String, Class, Collation)`, `distinct(String, String, Collation)` | `RuntimeException` | `MorphiumDriverException` |
 | `Morphium.ensureCapped(...)`, `Morphium.insertList(List, String, callback)`, `MorphiumWriter.remove(List, callback)` without a callback | `RuntimeException` | the exception itself |
+| `Morphium.insert(...)`, `Morphium.insertList(List)` and what calls them (the Jakarta Data `@Insert` and `insertAll`) on a duplicate key | the `MorphiumDriverException` as the cause of a wrapping exception | the `MorphiumDriverException` itself, `isDuplicateKey()` is `true`; code that unwraps with `getCause()` or `rootCause()` must also look at the exception itself |
 | every synchronous write, for an exception that is neither a `MorphiumDriverException` nor a `VersionMismatchException` (an `IllegalArgumentException` of the mapper, a `MorphiumAccessVetoException` of a storage listener, ...) | `RuntimeException` with that exception as the cause | the exception itself |
 | reading a document that cannot be mapped (`ObjectMapper.deserialize`), a lazy reference that cannot be loaded | `RuntimeException` around the cause | a `RuntimeException` of the mapper or the driver itself; a checked cause inside a `MorphiumException` |
 
