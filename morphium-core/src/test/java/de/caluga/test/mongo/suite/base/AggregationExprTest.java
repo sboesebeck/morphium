@@ -1016,7 +1016,7 @@ public class AggregationExprTest  {
         Object result = e.evaluate(UtilsMap.of("testField", 100));
         assertNotNull(result);
         ;
-        assertTrue((result.equals(100.0)));
+        assertTrue(result.equals(100));
     }
 
     @Test

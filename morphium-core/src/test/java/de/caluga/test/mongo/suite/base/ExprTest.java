@@ -332,13 +332,13 @@ public class ExprTest {
     public void map_appliesExpressionToEachElement() {
         Doc ctx = Doc.of("arr", java.util.List.of(1, 2, 3));
         Object res = Expr.map(Expr.field("arr"), Expr.string("x"), Expr.multiply(Expr.field("x"), Expr.intExpr(2))).evaluate(ctx);
-        assertEquals(java.util.List.of(2.0, 4.0, 6.0), res);
+        assertEquals(java.util.List.of(2, 4, 6), res);
     }
 
     @Test
     public void map_parsesFromJson_withDollarDollarVar() {
         Expr e = Expr.parse(Doc.of("$map", Doc.of("input", "$arr", "as", "x", "in", Doc.of("$multiply", java.util.List.of("$$x", 2)))));
-        assertEquals(java.util.List.of(2.0, 4.0, 6.0), e.evaluate(Doc.of("arr", java.util.List.of(1, 2, 3))));
+        assertEquals(java.util.List.of(2, 4, 6), e.evaluate(Doc.of("arr", java.util.List.of(1, 2, 3))));
     }
 
     @Test

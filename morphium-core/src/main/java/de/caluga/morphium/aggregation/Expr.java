@@ -11,6 +11,7 @@ import de.caluga.morphium.driver.bson.BsonEncoder;
 import de.caluga.morphium.driver.inmem.BsonOrder;
 import de.caluga.morphium.driver.inmem.QueryHelper;
 import de.caluga.morphium.driver.inmem.JsSandbox;
+import de.caluga.morphium.driver.inmem.MongoNumbers;
 import org.bson.types.ObjectId;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -19,6 +20,7 @@ import java.lang.reflect.Array;
 import java.lang.reflect.Method;
 import java.lang.reflect.Modifier;
 import java.math.BigDecimal;
+import java.math.MathContext;
 import java.math.RoundingMode;
 import java.nio.charset.StandardCharsets;
 import java.time.DayOfWeek;
@@ -38,6 +40,8 @@ import java.time.temporal.ChronoUnit;
 import java.time.temporal.IsoFields;
 import java.time.temporal.TemporalAdjusters;
 import java.util.*;
+import java.util.function.BiFunction;
+import java.util.function.Function;
 
 @SuppressWarnings("unchecked")
 public abstract class Expr {
@@ -398,12 +402,25 @@ public abstract class Expr {
     }
 
     public static Expr abs(Expr e) {
-        return new OpExprNoList("abs", e) {
-            @Override
-            public Object evaluate(Map<String, Object> context) {
-                return Math.abs(((Number) e.evaluate(context)).doubleValue());
+        return unaryMath("abs", e, n -> {
+            switch (MongoNumbers.kind(n)) {
+                case MongoNumbers.DECIMAL:
+                    BigDecimal d = MongoNumbers.toDecimal(n);
+                    return d == null ? n : d.abs();
+
+                case MongoNumbers.DOUBLE:
+                    return Math.abs(n.doubleValue());
+
+                default:
+                    long v = n.longValue();
+
+                    if (v == Long.MIN_VALUE) {
+                        throw expressionError(28680, "can't take $abs of long long min");
+                    }
+
+                    return MongoNumbers.kind(n) == MongoNumbers.INT ? MongoNumbers.narrow(Math.abs(v)) : (Number) Math.abs(v);
             }
-        };
+        });
     }
 
     public static Expr date(Date d) {
@@ -487,28 +504,38 @@ public abstract class Expr {
         return new OpExpr("add", Arrays.asList(expr)) {
             @Override
             public Object evaluate(Map<String, Object> context) {
-                List<Object> values = new ArrayList<>(expr.length);
-
-                for (Expr f : expr) {
-                    values.add(eval(f, context));
-                }
-
-                if (values.stream().anyMatch(Expr::isDateOrTimestamp)) {
-                    return addToDate(values);
-                }
-
                 Number sum = 0;
+                Date date = null;
+                boolean onlyInts = true;
 
-                for (Object v : values) {
+                // mongod looks at the operands one after the other: null ends the expression, a wrong type is refused
+                for (Expr f : expr) {
+                    Object v = eval(f, context);
 
-                    if (v instanceof Number) {
-                        sum = sum.doubleValue() + ((Number) v).doubleValue();
+                    if (v == null) {
+                        return null;
+                    }
+
+                    if (v instanceof Date d) {
+                        if (date != null) {
+                            throw expressionError(16612, "only one date allowed in an $add expression");
+                        }
+
+                        date = d;
+                    } else if (v instanceof Number n) {
+                        onlyInts &= MongoNumbers.kind(n) == MongoNumbers.INT;
+                        sum = MongoNumbers.add(sum, n);
                     } else {
-                        LoggerFactory.getLogger(Expr.class).error("Cannot evaluate");
+                        throw expressionError(14, "$add only supports numeric or date types, not " + bsonTypeName(v));
                     }
                 }
 
-                return sum;
+                if (date != null) {
+                    return new Date(date.getTime() + roundToMillis(sum));
+                }
+
+                // ints that passed the int range and came back are an int again
+                return onlyInts && sum instanceof Long l ? MongoNumbers.narrow(l) : sum;
             }
         };
     }
@@ -529,33 +556,6 @@ public abstract class Expr {
 
     private static long roundToMillis(Number n) {
         return BigDecimal.valueOf(n.doubleValue()).setScale(0, RoundingMode.HALF_UP).longValue();
-    }
-
-    /** $add with a date: one date and numbers give a date, null gives null */
-    private static Object addToDate(List<Object> values) {
-        Date date = null;
-        double sum = 0;
-
-        for (Object v : values) {
-            if (v == null) {
-                return null;
-            }
-
-            if (v instanceof Date d) {
-                if (date != null) {
-                    throw expressionError(16612, "only one date allowed in an $add expression");
-                }
-
-                date = d;
-            } else if (v instanceof Number n) {
-                sum += n.doubleValue();
-            } else {
-                throw expressionError(14, "$add only supports numeric or date types, not " + bsonTypeName(v));
-            }
-        }
-
-        // a timestamp without a date ends in the loop, so there is a date here
-        return new Date(date.getTime() + roundToMillis(sum));
     }
 
     private static Object subtractDate(Object a, Object b) {
@@ -676,21 +676,26 @@ public abstract class Expr {
     }
 
     public static Expr ceil(Expr e) {
-        return new OpExprNoList("ceil", e) {
-            @Override
-            public Object evaluate(Map<String, Object> context) {
-                return Math.ceil(((Number) e.evaluate(context)).doubleValue());
-            }
-        };
+        return unaryMath("ceil", e, n -> integralOf(n, RoundingMode.CEILING));
     }
 
     public static Expr divide(Expr divident, Expr divisor) {
-        return new OpExpr("divide", Arrays.asList(divident, divisor)) {
-            @Override
-            public Object evaluate(Map<String, Object> context) {
-                return ((Number) eval(divident, context)).doubleValue() / ((Number) eval(divisor, context)).doubleValue();
+        return binaryMath("divide", divident, divisor, 14, 14, (a, b) -> {
+            if (isZero(b)) {
+                throw expressionError(2, "can't $divide by zero");
             }
-        };
+
+            if (MongoNumbers.kind(a) == MongoNumbers.DECIMAL || MongoNumbers.kind(b) == MongoNumbers.DECIMAL) {
+                BigDecimal x = MongoNumbers.toDecimal(a);
+                BigDecimal y = MongoNumbers.toDecimal(b);
+
+                if (x != null && y != null) {
+                    return x.divide(y, MathContext.DECIMAL128);
+                }
+            }
+
+            return a.doubleValue() / b.doubleValue();
+        });
     }
 
     public static Expr exp(Expr e) {
@@ -703,12 +708,7 @@ public abstract class Expr {
     }
 
     public static Expr floor(Expr e) {
-        return new OpExprNoList("floor", e) {
-            @Override
-            public Object evaluate(Map<String, Object> context) {
-                return Math.floor(((Number) eval(e, context)).doubleValue());
-            }
-        };
+        return unaryMath("floor", e, n -> integralOf(n, RoundingMode.FLOOR));
     }
 
     public static Expr ln(Expr e) {
@@ -739,14 +739,29 @@ public abstract class Expr {
     }
 
     public static Expr mod(Expr divident, Expr divisor) {
-        return new OpExpr("mod", Arrays.asList(divident, divisor)) {
-            @Override
-            public Object evaluate(Map<String, Object> context) {
-                Object div = eval(divident, context);
-                Object dis = eval(divisor, context);
-                return ((Number) div).doubleValue() % ((Number) dis).doubleValue();
+        return binaryMath("mod", divident, divisor, 16611, 16611, (a, b) -> {
+            if (isZero(b)) {
+                throw expressionError(16610, "can't $mod by zero");
             }
-        };
+
+            int kind = Math.max(MongoNumbers.kind(a), MongoNumbers.kind(b));
+
+            if (kind == MongoNumbers.DECIMAL) {
+                BigDecimal x = MongoNumbers.toDecimal(a);
+                BigDecimal y = MongoNumbers.toDecimal(b);
+
+                if (x != null && y != null) {
+                    return x.remainder(y, MathContext.DECIMAL128);
+                }
+            }
+
+            if (kind >= MongoNumbers.DOUBLE) {
+                return a.doubleValue() % b.doubleValue();
+            }
+
+            long r = a.longValue() % b.longValue();
+            return kind == MongoNumbers.INT ? MongoNumbers.narrow(r) : (Number) r;
+        });
     }
 
     private static Object eval(Expr e, Map<String, Object> context) {
@@ -764,72 +779,155 @@ public abstract class Expr {
             @Override
             public Object evaluate(Map<String, Object> context) {
                 Object a = eval(e1, context);
-                Object b = eval(e2, context);
 
-                // mongod looks at the operands one after the other: null ends the expression, a date or timestamp is refused
-                for (Object v : Arrays.asList(a, b)) {
-                    if (v == null) {
-                        return null;
-                    }
-
-                    if (isDateOrTimestamp(v)) {
-                        throw expressionError(14, "$multiply only supports numeric types, not " + bsonTypeName(v));
-                    }
+                // mongod looks at the operands one after the other: null ends the expression, a wrong type is refused
+                if (a == null) {
+                    return null;
                 }
 
-                return ((Number) a).doubleValue() * ((Number) b).doubleValue();
+                Number x = numberOperand("multiply", 14, a);
+                Object b = eval(e2, context);
+                return b == null ? null : MongoNumbers.multiply(x, numberOperand("multiply", 14, b));
             }
         };
     }
 
     public static Expr pow(Expr num, Expr exponent) {
-        return new OpExpr("pow", Arrays.asList(num, exponent)) {
-            @Override
-            public Object evaluate(Map<String, Object> context) {
-                return Math.pow(((Number) eval(num, context)).doubleValue(), ((Number) eval(exponent, context)).doubleValue());
+        return binaryMath("pow", num, exponent, 28762, 28763, Expr::powOf);
+    }
+
+    private static Number powOf(Number base, Number exponent) {
+        if (exponent.doubleValue() < 0 && isZero(base)) {
+            throw expressionError(28764, "$pow cannot take a base of 0 and a negative exponent");
+        }
+
+        int kind = Math.max(MongoNumbers.kind(base), MongoNumbers.kind(exponent));
+
+        if (kind == MongoNumbers.DECIMAL) {
+            BigDecimal x = MongoNumbers.toDecimal(base);
+            BigDecimal y = MongoNumbers.toDecimal(exponent);
+
+            if (x != null && y != null && y.stripTrailingZeros().scale() <= 0 && y.abs().compareTo(BigDecimal.valueOf(999_999_999)) <= 0) {
+                return x.pow(y.intValue(), MathContext.DECIMAL128);
             }
-        };
+
+            double r = Math.pow(base.doubleValue(), exponent.doubleValue());
+            return Double.isFinite(r) ? new BigDecimal(r, MathContext.DECIMAL128) : (Number) r;
+        }
+
+        if (kind < MongoNumbers.DOUBLE && exponent.longValue() >= 0) {
+            long b = base.longValue();
+            long e = exponent.longValue();
+            long r = 1;
+
+            if (b >= -1 && b <= 1) {
+                r = e == 0 || b == 1 ? 1 : b == 0 || (e & 1) != 0 ? b : 1;
+            } else {
+                // a base of 2 or more leaves the range of a long after at most 63 steps
+                for (long i = 0; i < e; i++) {
+                    long next = r * b;
+
+                    if (Math.multiplyHigh(r, b) != (next >> 63)) {
+                        return Math.pow(b, e);
+                    }
+
+                    r = next;
+                }
+            }
+
+            return kind == MongoNumbers.INT ? MongoNumbers.narrow(r) : (Number) r;
+        }
+
+        return Math.pow(base.doubleValue(), exponent.doubleValue());
     }
 
     public static Expr round(Expr e) {
-        return new OpExprNoList("round", e) {
-            @Override
-            public Object evaluate(Map<String, Object> context) {
-                return roundHalfEven(eval(e, context), 0);
-            }
-        };
+        return unaryMath("round", e, n -> roundToPlace(n, 0, RoundingMode.HALF_EVEN));
     }
 
     public static Expr round(Expr e, Expr place) {
-        return new OpExpr("round", Arrays.asList(e, place)) {
+        return binaryMath("round", e, place, 51081, 16004, (n, p) -> roundToPlace(n, p.intValue(), RoundingMode.HALF_EVEN));
+    }
+
+    /**
+     * $round (half to even, "banker's rounding") and $trunc (towards zero) to a decimal place; a negative place rounds to
+     * tens, hundreds, ... The result keeps the numeric type of the input.
+     */
+    private static Number roundToPlace(Number v, int place, RoundingMode mode) {
+        switch (MongoNumbers.kind(v)) {
+            case MongoNumbers.DECIMAL:
+                BigDecimal d = MongoNumbers.toDecimal(v);
+                return d == null ? v : d.scale() > place ? d.setScale(place, mode) : d;
+
+            case MongoNumbers.DOUBLE:
+                double x = v.doubleValue();
+                return Double.isFinite(x) ? BigDecimal.valueOf(x).setScale(place, mode).doubleValue() : v;
+
+            default:
+                if (place >= 0) {
+                    return v;
+                }
+
+                long r = BigDecimal.valueOf(v.longValue()).setScale(place, mode).longValue();
+                return MongoNumbers.kind(v) == MongoNumbers.INT ? MongoNumbers.narrow(r) : (Number) r;
+        }
+    }
+
+    /** $ceil and $floor: whole numbers stay what they are */
+    private static Number integralOf(Number n, RoundingMode mode) {
+        switch (MongoNumbers.kind(n)) {
+            case MongoNumbers.DECIMAL:
+                BigDecimal d = MongoNumbers.toDecimal(n);
+                return d == null ? n : d.setScale(0, mode);
+
+            case MongoNumbers.DOUBLE:
+                return mode == RoundingMode.CEILING ? Math.ceil(n.doubleValue()) : Math.floor(n.doubleValue());
+
+            default:
+                return n;
+        }
+    }
+
+    private static boolean isZero(Number n) {
+        return n instanceof BigDecimal d ? d.signum() == 0 : n.doubleValue() == 0;
+    }
+
+    /** A numeric operand; anything else is refused with mongod's code of the operator. */
+    private static Number numberOperand(String op, int code, Object v) {
+        if (v instanceof Number n) {
+            return n;
+        }
+
+        throw expressionError(code, "$" + op + " only supports numeric types, not " + bsonTypeName(v));
+    }
+
+    /** An operator on one number: a null or missing operand gives null. */
+    private static Expr unaryMath(String op, Expr e, Function<Number, Object> function) {
+        return new OpExprNoList(op, e) {
             @Override
             public Object evaluate(Map<String, Object> context) {
-                Object p = eval(place, context);
-                return roundHalfEven(eval(e, context), p == null ? 0 : ((Number) p).intValue());
+                Object v = eval(e, context);
+                return v == null ? null : function.apply(numberOperand(op, 28765, v));
             }
         };
     }
 
-    /**
-     * MongoDB's $round rounds half to even ("banker's rounding"), unlike Math.round; a
-     * negative place rounds to tens/hundreds/... The result keeps the input's numeric type.
-     */
-    private static Number roundHalfEven(Object v, int place) {
-        if (v == null) {
-            return null;
-        }
+    /** An operator on two numbers: a null or missing operand on either side gives null, before the types are looked at. */
+    private static Expr binaryMath(String op, Expr first, Expr second, int firstCode, int secondCode,
+                                   BiFunction<Number, Number, Object> function) {
+        return new OpExpr(op, Arrays.asList(first, second)) {
+            @Override
+            public Object evaluate(Map<String, Object> context) {
+                Object a = eval(first, context);
+                Object b = eval(second, context);
 
-        BigDecimal bd = new BigDecimal(v.toString()).setScale(place, RoundingMode.HALF_EVEN);
+                if (a == null || b == null) {
+                    return null;
+                }
 
-        if (v instanceof Integer) {
-            return bd.intValue();
-        }
-
-        if (v instanceof Long) {
-            return bd.longValue();
-        }
-
-        return bd.doubleValue();
+                return function.apply(numberOperand(op, firstCode, a), numberOperand(op, secondCode, b));
+            }
+        };
     }
 
     public static Expr sqrt(Expr e) {
@@ -856,27 +954,18 @@ public abstract class Expr {
                     return subtractDate(a, b);
                 }
 
-                return ((Number) a).doubleValue() - ((Number) b).doubleValue();
+                return MongoNumbers.subtract(numberOperand("subtract", 14, a), numberOperand("subtract", 14, b));
             }
         };
     }
 
     public static Expr trunc(Expr num, Expr place) {
-        return new OpExpr("trunc", Arrays.asList(num, place)) {
-            @Override
-            public Object evaluate(Map<String, Object> context) {
-                double n = ((Number) eval(num, context)).doubleValue();
-                double m = 1;
+        return binaryMath("trunc", num, place, 51081, 16004, (n, p) -> roundToPlace(n, p.intValue(), RoundingMode.DOWN));
+    }
 
-                if (eval(place, context) != null || !eval(place, context).equals(0)) {
-                    m = Math.pow(10, ((Number) eval(place, context)).intValue());
-                }
-
-                n = (int) (n * m);
-                n = n / m;
-                return n;
-            }
-        };
+    /** $trunc without a place: the whole part, in the type of the input. */
+    public static Expr trunc(Expr num) {
+        return unaryMath("trunc", num, n -> roundToPlace(n, 0, RoundingMode.DOWN));
     }
 
     //Array Expression Operators
@@ -4246,13 +4335,14 @@ public abstract class Expr {
         return new OpExpr("avg", Arrays.asList(e)) {
             @Override
             public Object evaluate(Map<String, Object> context) {
-                double sum = 0;
+                // with several operands only numbers count, an array among them does not
+                MongoNumbers.Sum sum = new MongoNumbers.Sum();
 
                 for (Expr expr : e) {
-                    sum += ((Number) eval(expr, context)).doubleValue();
+                    sum.add(eval(expr, context));
                 }
 
-                return sum / e.length;
+                return sum.average();
             }
         };
     }
@@ -4261,21 +4351,7 @@ public abstract class Expr {
         return new OpExprNoList("avg", e) {
             @Override
             public Object evaluate(Map<String, Object> context) {
-                Object value = eval(e, context);
-                if (value instanceof List) {
-                    // Single-argument form over an array: reduce to the mean of numeric elements
-                    // (mirrors sum(Expr)); returning the array unchanged was a bug (#246).
-                    double sum = 0.0;
-                    int count = 0;
-                    for (Object item : (List<?>) value) {
-                        if (item instanceof Number) {
-                            sum += ((Number) item).doubleValue();
-                            count++;
-                        }
-                    }
-                    return count > 0 ? sum / count : null;
-                }
-                return value;
+                return sumOfOperand(eval(e, context)).average();
             }
         };
     }
@@ -4540,42 +4616,35 @@ public abstract class Expr {
         return new OpExprNoList("sum", e) {
             @Override
             public Object evaluate(Map<String, Object> context) {
-                Object value = e.evaluate(context);
-                if (value instanceof List) {
-                    // Sum array elements
-                    double sum = 0.0;
-                    for (Object item : (List<?>) value) {
-                        if (item instanceof Number) {
-                            sum += ((Number) item).doubleValue();
-                        }
-                    }
-                    return sum;
-                } else if (value instanceof Number) {
-                    return ((Number) value).doubleValue();
-                }
-                return 0;
+                return sumOfOperand(eval(e, context)).total();
             }
         };
+    }
+
+    /** $sum and $avg with one operand walk into an array */
+    private static MongoNumbers.Sum sumOfOperand(Object value) {
+        MongoNumbers.Sum sum = new MongoNumbers.Sum();
+
+        if (value instanceof List<?> l) {
+            l.forEach(sum::add);
+        } else {
+            sum.add(value);
+        }
+
+        return sum;
     }
 
     public static Expr sum(Expr... e) {
         return new OpExpr("sum", Arrays.asList(e)) {
             @Override
             public Object evaluate(Map<String, Object> context) {
-                double sum = 0.0;
-                for (Expr expr : Arrays.asList(e)) {
-                    Object value = expr.evaluate(context);
-                    if (value instanceof Number) {
-                        sum += ((Number) value).doubleValue();
-                    } else if (value instanceof List) {
-                        for (Object item : (List<?>) value) {
-                            if (item instanceof Number) {
-                                sum += ((Number) item).doubleValue();
-                            }
-                        }
-                    }
+                MongoNumbers.Sum sum = new MongoNumbers.Sum();
+
+                for (Expr expr : e) {
+                    sum.add(eval(expr, context));
                 }
-                return sum;
+
+                return sum.total();
             }
         };
     }

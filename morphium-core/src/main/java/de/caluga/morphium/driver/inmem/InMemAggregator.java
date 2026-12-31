@@ -1431,25 +1431,9 @@ public class InMemAggregator<T, R> implements Aggregator<T, R> {
                                     break;
 
                                 case "$avg":
-                                    res.get(id).putIfAbsent("$_calc_" + fld, UtilsMap.of("sum", 0, "count", 0));
-
-                                    //res.get(id).putIfAbsent(fld, UtilsMap.of("sum", 0, "count", 0, "avg", 0));
-                                    Object avgVal = accumulatorOperand(((Map <?, ? >) opValue).get(op), o);
-
                                     // like mongod: non-numeric results neither count nor add up
-                                    if (avgVal instanceof Number) {
-                                        Number count = (Number)((Map) res.get(id).get("$_calc_" + fld)).get("count");
-                                        count = count.intValue() + 1;
-                                        //noinspection unchecked
-                                        ((Map) res.get(id).get("$_calc_" + fld)).put("count", count);
-                                        Number current = (Number)((Map) res.get(id).get("$_calc_" + fld)).get("sum");
-                                        Number sum = current.doubleValue() + ((Number) avgVal).doubleValue();
-                                        //noinspection unchecked
-                                        ((Map) res.get(id).get("$_calc_" + fld)).put("sum", sum);
-                                        //noinspection unchecked
-                                        res.get(id).put(fld, sum.doubleValue() / count.doubleValue());
-                                    }
-
+                                    ((MongoNumbers.Sum) res.get(id).computeIfAbsent(fld, k -> new MongoNumbers.Sum()))
+                                        .add(accumulatorOperand(((Map <?, ? >) opValue).get(op), o));
                                     break;
 
                                 case "$first":
@@ -1493,38 +1477,10 @@ public class InMemAggregator<T, R> implements Aggregator<T, R> {
                                 }
 
                                 case "$sum":
-                                    // Bind the group's result map and the operand once per document:
-                                    // the old code called res.get(id) up to four times and re-derived
-                                    // the operand's String form each time around - for the
-                                    // countDocuments shape ({$sum: 1}) that toString() allocated a
-                                    // fresh String for every single document (#354). Testing
-                                    // instanceof Number BEFORE the "$"-prefix test is
-                                    // semantics-preserving because a Number's toString() can never
-                                    // start with "$"; the relative order of the field-reference and
-                                    // expression branches is unchanged.
-                                    Map<String, Object> sumGroupDoc = res.get(id);
-                                    sumGroupDoc.putIfAbsent(fld, 0);
-                                    Number current = (Number) sumGroupDoc.get(fld);
+                                    // the countDocuments shape {$sum: 1} is a number and skips the operand evaluation (#354)
                                     Object sumSpec = ((Map <?, ? >) opValue).get(op);
-
-                                    if (sumSpec instanceof Number) {
-                                        sumGroupDoc.put(fld, current.doubleValue() + ((Number) sumSpec).doubleValue());
-                                    } else if (sumSpec instanceof String && ((String) sumSpec).startsWith("$")) {
-                                        //field reference; like mongod, missing and non-numeric values do not add up
-                                        Object v = o.get(((String) sumSpec).substring(1));
-
-                                        if (v instanceof Number) {
-                                            sumGroupDoc.put(fld, current.doubleValue() + ((Number) v).doubleValue());
-                                        }
-                                    } else {
-                                        // expression operand (#376); like mongod, non-numeric results do not add up
-                                        Object v = accumulatorOperand(sumSpec, o);
-
-                                        if (v instanceof Number) {
-                                            sumGroupDoc.put(fld, current.doubleValue() + ((Number) v).doubleValue());
-                                        }
-                                    }
-
+                                    ((MongoNumbers.Sum) res.get(id).computeIfAbsent(fld, k -> new MongoNumbers.Sum()))
+                                        .add(sumSpec instanceof Number ? sumSpec : accumulatorOperand(sumSpec, o));
                                     break;
 
                                 case "$setUnion":
@@ -1683,7 +1639,13 @@ public class InMemAggregator<T, R> implements Aggregator<T, R> {
                 }
 
                 for (Map<String, Object> groupResult : res.values()) {
-                    groupResult.replaceAll((k, v) -> v instanceof InMemAggregator<?, ?>.ArrayAccumulator a ? a.result() : v);
+                    groupResult.replaceAll((k, v) -> {
+                        if (v instanceof MongoNumbers.Sum sum) {
+                            return isAverage(group.get(k)) ? sum.average() : sum.total();
+                        }
+
+                        return v instanceof InMemAggregator<?, ?>.ArrayAccumulator a ? a.result() : v;
+                    });
                 }
 
                 // Catch-all: drop any residual "$_calc_" bookkeeping keys before emitting the group
@@ -3460,6 +3422,10 @@ public class InMemAggregator<T, R> implements Aggregator<T, R> {
         }
     }
 
+    private static boolean isAverage(Object accumulator) {
+        return accumulator instanceof Map<?, ?> m && m.containsKey("$avg");
+    }
+
     private static boolean hasPath(Map<String, Object> doc, String path) {
         Object cur = doc;
 
@@ -3512,53 +3478,31 @@ public class InMemAggregator<T, R> implements Aggregator<T, R> {
 
             switch (operation) {
                 case "$sum":
-                    double sum = 0;
-                    for (Map<String, Object> doc : groupDocs) {
-                        Object value = extractValue(operand, doc);
-                        if (value instanceof Number) {
-                            sum += ((Number) value).doubleValue();
-                        } else if (value != null && isNumeric(value.toString())) {
-                            sum += Double.parseDouble(value.toString());
-                        } else if (value == null || value.equals(1)) {
-                            sum += 1; // For counting
-                        }
-                    }
-                    return sum;
+                case "$avg": {
+                    MongoNumbers.Sum sum = new MongoNumbers.Sum();
 
-                case "$avg":
-                    double total = 0;
-                    int count = 0;
                     for (Map<String, Object> doc : groupDocs) {
-                        Object value = extractValue(operand, doc);
-                        if (value instanceof Number) {
-                            total += ((Number) value).doubleValue();
-                            count++;
-                        }
+                        sum.add(accumulatorOperand(operand, doc));
                     }
-                    return count > 0 ? total / count : 0;
 
-                case "$min": {
-                    // #381: the value itself, compared exactly - not a double fold that
-                    // collapses longs past 2^53 and answers a Double for a long field
-                    Number min = null;
-                    for (Map<String, Object> doc : groupDocs) {
-                        Object value = extractValue(operand, doc);
-                        if (value instanceof Number n && (min == null || QueryHelper.compareNumbers(n, min) < 0)) {
-                            min = n;
-                        }
-                    }
-                    return min;
+                    return "$sum".equals(operation) ? sum.total() : sum.average();
                 }
 
+                case "$min":
                 case "$max": {
-                    Number max = null;
+                    // values of all types in the BSON order, null and missing do not compete; the value keeps its type (#381)
+                    int direction = "$min".equals(operation) ? 1 : -1;
+                    Object best = null;
+
                     for (Map<String, Object> doc : groupDocs) {
-                        Object value = extractValue(operand, doc);
-                        if (value instanceof Number n && (max == null || QueryHelper.compareNumbers(n, max) > 0)) {
-                            max = n;
+                        Object value = accumulatorOperand(operand, doc);
+
+                        if (value != null && (best == null || direction * compareAccumulated(best, value) > 0)) {
+                            best = value;
                         }
                     }
-                    return max;
+
+                    return best;
                 }
 
                 case "$first":
@@ -4945,23 +4889,13 @@ public class InMemAggregator<T, R> implements Aggregator<T, R> {
 
             case "$sum":
             case "$avg": {
-                double sum = 0;
-                int count = 0;
+                MongoNumbers.Sum sum = new MongoNumbers.Sum();
 
                 for (int j = lo; j <= hi; j++) {
-                    Object v = projectComputedValue(arg, docs.get(j));
-
-                    if (v instanceof Number) {
-                        sum += ((Number) v).doubleValue();
-                        count++;
-                    }
+                    sum.add(projectComputedValue(arg, docs.get(j)));
                 }
 
-                if ("$sum".equals(fn)) {
-                    return sum;
-                }
-
-                return count == 0 ? null : sum / count;
+                return "$sum".equals(fn) ? sum.total() : sum.average();
             }
 
             case "$min":
