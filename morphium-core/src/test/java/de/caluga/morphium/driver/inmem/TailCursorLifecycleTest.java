@@ -11,6 +11,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.CyclicBarrier;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Consumer;
@@ -282,5 +283,29 @@ public class TailCursorLifecycleTest {
         assertEquals(commandId, ((Number) cursor.get("id")).intValue());
         assertNothingLeft();
         assertNull(drv.readSingleAnswer(commandId), "the answer is stored once");
+    }
+
+    /** the last subscription of a collection goes while a new one comes: the new one must not end up in a list nobody reads any more */
+    @Test
+    public void aCursorOpenedWhileTheLastOneEndsIsSubscribed() throws Exception {
+        MongoConnection[] cons = {drv.getPrimaryConnection(null), drv.getPrimaryConnection(null)};
+        CyclicBarrier together = new CyclicBarrier(2);
+        long old = drv.sendCommand(tailableFind(cons[0]));
+
+        for (int i = 0; i < 50_000; i++) {
+            long ending = old;
+            CompletableFuture<Void> end = CompletableFuture.runAsync(() -> {
+                try {
+                    together.await(10, TimeUnit.SECONDS);
+                    drv.killCursors(DB, COLL, ending);
+                } catch (Exception e) {
+                    throw new IllegalStateException(e);
+                }
+            });
+            together.await(10, TimeUnit.SECONDS);
+            old = drv.sendCommand(tailableFind(cons[1]));
+            end.get(10, TimeUnit.SECONDS);
+            assertEquals(1, drv.subscriptionCount(DB, COLL), "round " + i);
+        }
     }
 }

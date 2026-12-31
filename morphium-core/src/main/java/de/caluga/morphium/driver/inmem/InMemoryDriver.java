@@ -2382,10 +2382,10 @@ public class InMemoryDriver implements MorphiumDriver, MongoConnection {
             encodedFormOf(settings);
         }
 
-        watchInternal(settings, null);
+        watchInternal(settings);
     }
 
-    private long watchInternal(WatchCommand settings, CountDownLatch registrationLatch) throws MorphiumDriverException {
+    private long watchInternal(WatchCommand settings) throws MorphiumDriverException {
         if (settings == null) {
             return 0L;
         }
@@ -2398,9 +2398,6 @@ public class InMemoryDriver implements MorphiumDriver, MongoConnection {
         PathLimit.checkExpression(settings.getPipeline(), PathLimit.OTHER);
 
         if (settings.getCb() == null) {
-            if (registrationLatch != null) {
-                registrationLatch.countDown();
-            }
             return 0L;
         }
 
@@ -2421,9 +2418,6 @@ public class InMemoryDriver implements MorphiumDriver, MongoConnection {
         ChangeStreamSubscription existing = findActiveSubscription(namespaceKey, settings.getCb());
 
         if (existing != null) {
-            if (registrationLatch != null) {
-                registrationLatch.countDown();
-            }
             return existing.getCursorId();
         }
 
@@ -2454,11 +2448,6 @@ public class InMemoryDriver implements MorphiumDriver, MongoConnection {
         }
 
         registerSubscription(subscription, startingToken);
-
-        // Signal that registration is complete before waiting for events
-        if (registrationLatch != null) {
-            registrationLatch.countDown();
-        }
 
         // Call the registration callback if set (used by ChangeStreamMonitor to signal watch started)
         if (settings.getRegistrationCallback() != null) {
@@ -14012,7 +14001,12 @@ public class InMemoryDriver implements MorphiumDriver, MongoConnection {
         try {
             subscription.resumedAfter = resumeAfter == null ? 0 : resumeAfter;
             subscription.liveFloor = resumeAfter == null ? changeStreamSequence.get() : resumeAfter;
-            changeStreamSubscribers.computeIfAbsent(namespaceKey, k -> new CopyOnWriteArrayList<>()).add(subscription);
+            // added inside compute: unregisterSubscription removes an empty list, a subscription added to it afterwards would never get an event
+            changeStreamSubscribers.compute(namespaceKey, (k, subs) -> {
+                CopyOnWriteArrayList<ChangeStreamSubscription> list = subs == null ? new CopyOnWriteArrayList<>() : subs;
+                list.add(subscription);
+                return list;
+            });
         } finally {
             sequenceLock.unlock();
         }
@@ -14023,15 +14017,10 @@ public class InMemoryDriver implements MorphiumDriver, MongoConnection {
             return;
         }
 
-        List<ChangeStreamSubscription> subs = changeStreamSubscribers.get(subscription.namespaceKey);
-
-        if (subs != null) {
+        changeStreamSubscribers.computeIfPresent(subscription.namespaceKey, (k, subs) -> {
             subs.remove(subscription);
-
-            if (subs.isEmpty()) {
-                changeStreamSubscribers.remove(subscription.namespaceKey);
-            }
-        }
+            return subs.isEmpty() ? null : subs;
+        });
 
         subscription.deactivate();
     }
@@ -16578,10 +16567,8 @@ public class InMemoryDriver implements MorphiumDriver, MongoConnection {
             ret.put(e.getKey(), e.getValue().doubleValue());
         }
 
-        // Both stores of unfetched replies count: the legacy queue AND the by-id map. The
-        // by-id map was missing here, which hid the fact that callers discarding their
-        // command id leak their reply into that map forever (see PoppyDB secondary leak).
-        ret.put(DriverStatsKey.REPLY_IN_MEM, (double) (commandResultsById.size()));
+        // Unfetched replies: callers discarding their command id leak their reply into this map (see PoppyDB secondary leak).
+        ret.put(DriverStatsKey.REPLY_IN_MEM, (double) commandResultsById.size());
         return ret;
     }
 
