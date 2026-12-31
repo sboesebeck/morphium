@@ -354,6 +354,15 @@ public abstract class Expr {
         .filter(m -> Modifier.isStatic(m.getModifiers()) && !m.isSynthetic())
         .toArray(Method[]::new);
 
+    /** an error that has mongod's code must not be lost while the builders of an operator are tried */
+    private static void rethrowRefusal(Exception e) {
+        Throwable cause = e instanceof java.lang.reflect.InvocationTargetException i ? i.getCause() : e;
+
+        if (cause instanceof MorphiumDriverException refusal && refusal.getMongoCode() != null) {
+            throw refusal;
+        }
+    }
+
     @SuppressWarnings("ConstantConditions")
     public static Expr parse(Object o) {
         Logger log = LoggerFactory.getLogger(Expr.class);
@@ -506,6 +515,7 @@ public abstract class Expr {
                         m.setAccessible(true);
                         return (Expr) m.invoke(null, p);
                     } catch (Exception e) {
+                        rethrowRefusal(e);
                         log.error("Error during parsing of expr", e);
                     }
                 }
@@ -516,6 +526,7 @@ public abstract class Expr {
                     varargsFallback.setAccessible(true);
                     return (Expr) varargsFallback.invoke(null, (Object) new Expr[] {varargsOperand});
                 } catch (Exception e) {
+                    rethrowRefusal(e);
                     log.error("Error during parsing of expr", e);
                 }
             }
@@ -525,6 +536,10 @@ public abstract class Expr {
                 // no parameters of this operator: a literal document as its one operand, as in {$op: [document]}
                 // parsed here: what the builder loop catches loses its error code
                 return parse(UtilsMap.of("$" + k, Collections.singletonList(parse(operand))));
+            }
+
+            if (Arrays.stream(BUILDERS).noneMatch(m -> m.getName().equals(builder) || m.getName().equals(exprBuilder))) {
+                throw expressionError(168, "Unrecognized expression '$" + k + "'");
             }
 
             throw new IllegalArgumentException("could not parse operation " + k);
@@ -3238,12 +3253,19 @@ public abstract class Expr {
         };
     }
 
+    /** with one operand an array is the documents to merge */
     public static Expr mergeObjects(Expr doc) {
         return new OpExprNoList("mergeObjects", doc) {
             @Override
             public Object evaluate(Map<String, Object> context) {
                 Object v = eval(doc, context);
-                return v == null ? new LinkedHashMap<String, Object>() : v;
+                Map<String, Object> res = new LinkedHashMap<>();
+
+                for (Object item : v instanceof List<?> l ? l : Collections.singletonList(v)) {
+                    mergeInto(res, item);
+                }
+
+                return res;
             }
         };
     }
@@ -3255,23 +3277,20 @@ public abstract class Expr {
                 Map<String, Object> res = new LinkedHashMap<>();
 
                 for (Expr e : docs) {
-                    Object val = eval(e, context);
-
-                    if (val == null) {
-                        continue;
-                    }
-
-                    if (!(val instanceof Map)) {
-                        throw new IllegalArgumentException("cannot merge non documents!");
-                    }
-
-                    //noinspection unchecked
-                    res.putAll((Map <? extends String, ? >) val);
+                    mergeInto(res, eval(e, context));
                 }
 
                 return res;
             }
         };
+    }
+
+    private static void mergeInto(Map<String, Object> target, Object value) {
+        if (value instanceof Map<?, ?> m) {
+            m.forEach((k, v) -> target.put(String.valueOf(k), v));
+        } else if (value != null) {
+            throw expressionError(40400, "$mergeObjects requires object inputs, but an input is of type " + bsonTypeName(value));
+        }
     }
 
     /**
