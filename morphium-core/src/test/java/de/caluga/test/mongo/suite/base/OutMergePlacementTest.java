@@ -1,6 +1,7 @@
 package de.caluga.test.mongo.suite.base;
 
 import de.caluga.morphium.Morphium;
+import de.caluga.morphium.annotations.ReadPreferenceLevel;
 import de.caluga.morphium.aggregation.Aggregator;
 import de.caluga.morphium.driver.Doc;
 import de.caluga.morphium.driver.MorphiumDriverException;
@@ -160,7 +161,8 @@ public class OutMergePlacementTest extends MultiDriverTestBase {
             byType.setCollectionName(SRC);
             byType.out(UncachedObject.class);
             byType.aggregateMap();
-            assertEquals(1, morphium.createQueryFor(UncachedObject.class).countAll());
+            // the class reads from the nearest member, and $out does not wait for the secondaries
+            assertEquals(1, morphium.createQueryFor(UncachedObject.class).setReadPreferenceLevel(ReadPreferenceLevel.PRIMARY).countAll());
         }
     }
 
