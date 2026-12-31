@@ -359,6 +359,23 @@ One atomic conditional update or upsert per repository method (`where`, `set`, `
 
 ### Fixed
 
+#### InMemoryDriver / PoppyDB: `$setUnion` and `$concatArrays` in `$group` kept only the last array (#627)
+As accumulators of `$group`, `$bucket`, `$bucketAuto` and `$setWindowFields` they collect the arrays of all documents now, as MongoDB 8.1 does. A missing field is skipped, `null` or a value that is no array is error 14, the list form is error 40237 in `$group` and `$bucket`.
+
+#### `$$IDX`, `arrayIndexAs` and the names of `$reduce` (#628)
+The expression engine knows the index variables of MongoDB 8.3 in `$map`, `$filter` and `$reduce`, and `as` and `valueAs` of `$reduce`; `Expr.map`, `Expr.filter` and `Expr.reduce` have overloads for them. A loop defines only the names it declares. `$$IDX`, `$$this` and `$$value` that no loop binds are error 17276, raised when the expression is evaluated: over an empty input the InMemoryDriver answers where MongoDB refuses.
+
+#### `Expr.subtract()` and `Expr.anyElementTrue()` could not be used against MongoDB (#691)
+They sent `$substract` and `$anyElementsTrue`.
+
+#### InMemoryDriver / PoppyDB: nested operators and a raw `$filter` could not be parsed (#692)
+`{$abs: {$add: [...]}}`, `{$size: {$setUnion: [...]}}` and every other operator whose only operand is an operator, a `$filter` document (with `limit`) and a `$let` document work now. `Expr.filter` binds `$$name`.
+
+#### InMemoryDriver / PoppyDB: null operands, number types and grouping as on MongoDB (#693)
+**Changed behaviour**, see item 66 of the [migration guide](https://github.com/sboesebeck/morphium/blob/v7.0.0/docs/howtos/migration-v6-to-v7.md): a null or missing operand gives what MongoDB gives instead of a Java exception or a skipped value; arithmetic, `$sum` and the accumulators keep int, long, double and decimal; `$arrayElemAt` counts a negative index from the end; `$allElementsTrue` and `$anyElementTrue` take one array; wrong types raise errors with MongoDB's codes; `$sortByCount` groups numbers by value; `$bucket` no longer counts a missing value as 1 in `$sum`. `$arrayElemAt` out of range answers `null` where MongoDB leaves the field out. `Expr.trunc(Expr)` is new.
+
+`Expr.parse` no longer copies the list of its builder methods for every operator; a `$project` of ten operators runs several times faster in memory.
+
 #### The heartbeat of `PooledDriver` goes on while the connections are borrowed (#679)
 With `minConnections=1` (the default) and one connection held, by a watch for example, no hello was sent: the driver warned about silent heartbeat cycles and reseeded its topology every 30 of them. The heartbeat opens a connection of its own when the pool of a host stays empty, and does not count a host whose connections are all borrowed (`maxConnections`) as silent, for up to 300 cycles. Its connections count towards `maxConnections` now.
 **Changed behaviour:** the last pooled connection of a host is not closed for being idle, so `minConnections=0` keeps one connection per host.

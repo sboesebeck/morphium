@@ -103,6 +103,7 @@ Come from 6.2 or older? Do [6.2 to 6.3](migration-v6_2-to-v6_3.md) first.
 | [50](#50-database-and-collection-names-follow-mongods-namespace-rules-551) | InMemoryDriver and PoppyDB refuse database and collection names that mongod refuses | an entity with `useFQN` is a nested class, a messaging topic contains `$`, or a name is very long | give the entity a `collectionName`, rename the topic |
 | [51](#51-server-side-javascript-sandbox-time-limit-mongod-semantics-and-mapreduce-result-types) | Server-side JavaScript in the InMemoryDriver/PoppyDB is sandboxed, time-limited and follows mongod; mapReduce result types are BSON values instead of JSON strings/JSON objects | you run `$where`, `$function` or mapReduce on the in-memory driver or PoppyDB, read field names as `$where` globals, catch script errors as false/null, or read mapReduce results as `JSONObject`/`JSONArray`/strings | write `this.a` instead of `a`; catch the coded `MorphiumDriverException`; expect `Map`/`List`/Date/id types and numeric keys of their real type |
 | [58](#58-a-unique-index-on-existing-duplicates-is-refused-616) | A unique index on existing duplicates is refused (InMemoryDriver, PoppyDB) | you create unique indexes over documents that may hold duplicates | remove the duplicates, then create the index |
+| [66](#66-aggregation-expressions-answer-as-mongodb-does-693) | Expressions of the InMemoryDriver and PoppyDB: null operands, number types, errors with codes, also in `find` with `$expr`; `Expr.allElementsTrue(a, b)` sends one array | you use aggregation expressions on the InMemoryDriver or PoppyDB, or `allElementsTrue`/`anyElementTrue` with several arguments | correct expectations of types and null results |
 
 **PoppyDB operators**
 
@@ -1603,6 +1604,22 @@ with 72. The newest document of a capped collection stays even if it is larger t
 **Do:** let watchers of a capped collection handle `delete` events. In a replica set the capped collections that existed before the upgrade get their options on the
 secondaries with the next index sync, no action is needed.
 
+### 66. Aggregation expressions answer as MongoDB does (#693)
+
+The expression engine of the InMemoryDriver and PoppyDB (pipelines, `find` with `$expr`, change stream matching, `$merge` and `$lookup`) follows MongoDB where it differed:
+
+- A null or missing operand: `{$add: [1, null]}` is `null` (was 1.0); math, string, date and array operators answer `null`, `""` or the error of MongoDB instead of a Java exception. `$toLower`/`$toUpper`/`$substr` of null are `""`, `$concat` with null is `null`. This changes the result of the same `Expr` builder calls.
+- Numbers keep their type: `$add`, `$subtract`, `$multiply`, `$mod`, `$pow`, `$abs`, `$ceil`, `$floor`, `$trunc`, `$sum` answer int, long, double or decimal as MongoDB does (they answered double); `$avg` answers double or decimal, `null` without a number.
+- Errors carry codes where a value was answered before: wrong types in arithmetic (14) and `$concat` (16702), `$divide` by zero (2), `$mod` by zero (16610). `find` with `$expr` fails now where it matched or did not match.
+- `$allElementsTrue` and `$anyElementTrue` take one array. The builders send several arguments as one array; a pipeline with several operands is refused (16020).
+- `Expr.subtract` and `Expr.anyElementTrue` send `$subtract` and `$anyElementTrue`.
+
+**Affected:** tests that assert `Double` results or the old null results; application code that casts an aggregation result to `Double`, for example the sum of an int field.
+
+**Do:** read numbers as `Number`.
+
+**Still different:** `$arrayElemAt` out of range, `$first`/`$last` of an empty array answer `null` (MongoDB leaves the field out); NaN and `-0` are not equal to their decimal counterparts.
+
 ## PoppyDB operators
 
 ### 52. PoppyDB enforces user roles with `--auth`
@@ -1742,6 +1759,7 @@ No listener or answer callback is started after `terminate()`; one that is runni
 - [ ] (50) Check entity collection names with `$` (nested `useFQN`), messaging topics with `$`, names over 255 bytes and user/role commands with an invalid `$db`; on PoppyDB check the startup WARNs for invalid namespaces.
 - [ ] (51) Search `$where` scripts for bare field names (use `this.field`), look for code that expects mapReduce JSON objects/strings or treats script errors as false, and start PoppyDB with `--server-side-javascript true` if its clients need scripts.
 - [ ] (58) Check for errors when indexes are created on the InMemoryDriver or PoppyDB, and for duplicates under unique indexes.
+- [ ] (66) Search for casts to `Double` on aggregation results and for expressions that relied on null being skipped.
 
 **PoppyDB operators**
 
