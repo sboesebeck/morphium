@@ -766,7 +766,7 @@ public abstract class Expr {
     }
 
     public static Expr subtract(Expr e1, Expr e2) {
-        return new OpExpr("substract", Arrays.asList(e1, e2)) {
+        return new OpExpr("subtract", Arrays.asList(e1, e2)) {
             @Override
             public Object evaluate(Map<String, Object> context) {
                 Object a = eval(e1, context);
@@ -2961,7 +2961,7 @@ public abstract class Expr {
     }
 
     public static Expr anyElementTrue(Expr... e) {
-        return new OpExpr("anyElementsTrue", Arrays.asList(e)) {
+        return new OpExpr("anyElementTrue", Arrays.asList(e)) {
             @Override
             public Object evaluate(Map<String, Object> context) {
                 boolean ret = false;
