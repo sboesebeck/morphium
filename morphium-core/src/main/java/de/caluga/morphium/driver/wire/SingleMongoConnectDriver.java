@@ -76,8 +76,11 @@ public class SingleMongoConnectDriver extends DriverBase {
 
     private volatile ScheduledFuture<?> heartbeat;
     private volatile boolean heartbeatEnabled = true;
-    /** Number of close() calls, so that a connect() they overlap can tell (guarded by this). */
-    private int closeCount = 0;
+    /**
+     * Number of close() calls, so that whatever they overlap - a connect(), a waiting getConnection(), a heartbeat tick -
+     * can tell and does not revive the driver. Changed while holding this.
+     */
+    private volatile int closeCount = 0;
     public static final String driverName = "SingleMongoConnectDriver";
 
     private final Logger log = LoggerFactory.getLogger(SingleMongoConnectDriver.class);
@@ -151,6 +154,8 @@ public class SingleMongoConnectDriver extends DriverBase {
 
     public MongoConnection getConnection() throws MorphiumDriverException {
         long waitUntil = System.currentTimeMillis() + getMaxWaitTime() * 5; //just to be sure - single connection!
+        // a close() from here on ends this call, it must not revive the driver (MOR-216)
+        int closesAtStart = closeCount;
 
         while (true) {
             // atomically claim the single connection - a plain check-then-set here
@@ -169,6 +174,10 @@ public class SingleMongoConnectDriver extends DriverBase {
             boolean handedOut = false;
 
             try {
+                if (closeCount != closesAtStart) {
+                    throw closedWhileWaiting();
+                }
+
                 SingleMongoConnection con = connection;
 
                 if (con != null && con.isConnected()) {
@@ -197,7 +206,7 @@ public class SingleMongoConnectDriver extends DriverBase {
                     // (re)connect while we hold the claim - the heartbeat cannot help here,
                     // it may have been cancelled in exactly this state.
                     try {
-                        connect();
+                        connect(null, closesAtStart);
                     } catch (MorphiumDriverException e) {
                         throw new MorphiumDriverException("could not get connection - no connection and reconnect failed", e);
                     }
@@ -230,13 +239,19 @@ public class SingleMongoConnectDriver extends DriverBase {
             // heartbeat == null means nobody is repairing anything - restart it right away
             // instead of handing out failures for 20 more waits (#310)
             if (waitingCount > 20 || heartbeat == null) {
-                if (heartbeat != null) {
-                    heartbeat.cancel(true);
-                }
+                synchronized (this) {
+                    if (closeCount != closesAtStart) {
+                        throw closedWhileWaiting();
+                    }
 
-                heartbeat = null;
-                waitingForHeartbeatCounter.set(0);
-                startHeartbeat();
+                    if (heartbeat != null) {
+                        heartbeat.cancel(true);
+                    }
+
+                    heartbeat = null;
+                    waitingForHeartbeatCounter.set(0);
+                    startHeartbeat();
+                }
             }
 
             pause(1000); //waiting for heartbeat
@@ -245,6 +260,10 @@ public class SingleMongoConnectDriver extends DriverBase {
                 throw new MorphiumDriverException("could not get connection - not connected after " + getMaxWaitTime());
             }
         }
+    }
+
+    private MorphiumDriverException closedWhileWaiting() {
+        return new MorphiumDriverException("could not get connection - the driver was closed meanwhile");
     }
 
     /** Sleeps while getConnection() waits; an interrupt ends the wait and keeps the interrupt flag. */
@@ -330,11 +349,18 @@ public class SingleMongoConnectDriver extends DriverBase {
 
     @Override
     public void connect(String replSet) throws MorphiumDriverException {
+        connect(replSet, closeCount);
+    }
+
+    /**
+     * @param closesAtStart the number of close() calls when the reason for this connect arose; if close() was called since
+     *                      then, nothing is connected and this fails
+     */
+    private void connect(String replSet, int closesAtStart) throws MorphiumDriverException {
         checkAuthSettings();
         //log.info("Connecting");
         int connectToIdx = 0;
         int retries = 0;
-        int closesAtStart = currentCloseCount();
         // this attempt's connection - the field may be emptied by close() at any time
         SingleMongoConnection con = null;
 
@@ -577,8 +603,8 @@ public class SingleMongoConnectDriver extends DriverBase {
         return heartbeatEnabled;
     }
 
-    private synchronized int currentCloseCount() {
-        return closeCount;
+    /** Test hook: runs between the heartbeat's check that it was not cancelled and its reconnect. */
+    void beforeHeartbeatReconnect() {
     }
 
     /**
@@ -622,6 +648,9 @@ public class SingleMongoConnectDriver extends DriverBase {
 
             // log.debug("Starting heartbeat ");
             heartbeat = executor.scheduleWithFixedDelay(()-> {
+                // first of all: a close() from here on ends this tick without a reconnect (MOR-216)
+                int closesAtStart = closeCount;
+
                 try {
                     // atomically claim the connection - skip this heartbeat if a caller has it
                     Claim own = new Claim();
@@ -642,10 +671,11 @@ public class SingleMongoConnectDriver extends DriverBase {
                             }
 
                             log.info("Heartbeat: no working connection - trying to (re)connect");
+                            beforeHeartbeatReconnect();
                             closeCurrentConnection();
 
                             try {
-                                connect(getReplicaSetName());
+                                connect(getReplicaSetName(), closesAtStart);
                             } catch (MorphiumDriverException e) {
                                 incStat(DriverStatsKey.ERRORS);
                                 log.warn("Reconnect failed - will retry on next heartbeat: {}", e.getMessage());
@@ -654,7 +684,14 @@ public class SingleMongoConnectDriver extends DriverBase {
                             return;
                         }
 
-                        HelloCommand cmd = new HelloCommand(connection).setHelloOk(true).setIncludeClient(false);
+                        // close() empties the field at any time
+                        SingleMongoConnection con = connection;
+
+                        if (con == null) {
+                            return;
+                        }
+
+                        HelloCommand cmd = new HelloCommand(con).setHelloOk(true).setIncludeClient(false);
                         var hello = cmd.execute();
 
                         if (hello == null) {
@@ -665,13 +702,19 @@ public class SingleMongoConnectDriver extends DriverBase {
                         if (connectionType.equals(ConnectionType.PRIMARY) && !Boolean.TRUE.equals(hello.getWritablePrimary())
                                 || (connectionType.equals(ConnectionType.SECONDARY) && !Boolean.TRUE.equals(hello.getSecondary()))) {
                             log.warn("state change -> wanted {}, but changed, retrying", connectionType.name());
-                            connection.close();
-                            connection = null;
+                            con.close();
+
+                            synchronized (this) {
+                                if (connection == con) {
+                                    connection = null;
+                                }
+                            }
+
                             incStat(DriverStatsKey.FAILOVERS);
                             decStat(DriverStatsKey.CONNECTIONS_IN_POOL);
                             incStat(DriverStatsKey.CONNECTIONS_CLOSED);
                             Thread.sleep(200); // fast reconnect on failover
-                            connect(getReplicaSetName());
+                            connect(getReplicaSetName(), closesAtStart);
                         }
                     } catch (MorphiumDriverException e) {
                         incStat(DriverStatsKey.ERRORS);
@@ -693,7 +736,7 @@ public class SingleMongoConnectDriver extends DriverBase {
                             ScheduledFuture<?> hb = heartbeat;
 
                             if (hb != null && !hb.isCancelled()) {
-                                connect();
+                                connect(null, closesAtStart);
                             }
                         } catch (MorphiumDriverException ex) {
                             // heartbeat is still scheduled - it retries on the next tick (#310)
