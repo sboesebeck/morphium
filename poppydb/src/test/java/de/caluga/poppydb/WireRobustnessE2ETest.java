@@ -225,4 +225,26 @@ public class WireRobustnessE2ETest {
         assertThat((String) answer.get("errmsg")).doesNotContain("ecompress").isEqualTo(plain.get("errmsg"));
         assertOpen();
     }
+
+    /** MOR-223: a refused insert leaves no new collection behind, one accepted document creates it. */
+    @Test
+    @SuppressWarnings("unchecked")
+    public void aRefusedInsertCreatesNoCollection() throws Exception {
+        Map<String, Object> deep = Doc.of("x", 1);
+
+        for (int i = 0; i < 197; i++) {
+            deep = Doc.of("a", deep);
+        }
+
+        for (boolean ordered : new boolean[] {true, false}) {
+            Map<String, Object> refused = command(Doc.of("insert", "refused" + ordered, "documents", List.of(deep),
+                    "ordered", ordered, "$db", "bounds"), false);
+            assertThat((List<Object>) refused.get("writeErrors")).hasSize(1);
+        }
+
+        command(Doc.of("insert", "mixed", "documents", List.of(deep, Doc.of("x", 1)), "ordered", false, "$db", "bounds"), false);
+        Map<String, Object> listed = command(Doc.of("listCollections", 1, "$db", "bounds"), false);
+        List<Map<String, Object>> batch = (List<Map<String, Object>>) ((Map<String, Object>) listed.get("cursor")).get("firstBatch");
+        assertThat(batch).extracting(c -> c.get("name")).containsExactly("mixed");
+    }
 }
