@@ -161,10 +161,9 @@ public class ReplicationFlowControlE2ETest {
     public void writersAreBrakedInsteadOfKillingTheReplicationWatch() throws Exception {
         int port = TestPorts.next();
         PoppyDB primary = startFlowControlPrimary(port);
-        // 64KB cursor budget: high water (50% = 32KB) crosses after ~32 blocked 1KB events,
-        // while a kill needs the full 64KB, so a working brake has a wide margin and a dead
-        // brake proves itself by killing the cursor.
-        primary.setCursorQueueByteBudget(64 * 1024);
+        // The replication cursor is killed at max(replay budget, 4 x cursor budget) = 64KB; high water is half the
+        // cursor budget (8KB). The burst is ~100KB, so a dead brake proves itself by killing the cursor.
+        limitReplicationCursor(primary, 16 * 1024);
         primary.getCursorManagerForTest().setReplicationFlowControlSettings(
                 ReplicationFlowControlSettings.defaults());
 
@@ -283,9 +282,9 @@ public class ReplicationFlowControlE2ETest {
     public void aDeadSecondaryReleasesWritersAfterMaxWait() throws Exception {
         int port = TestPorts.next();
         PoppyDB primary = startFlowControlPrimary(port);
-        // 12KB cursor budget: high water (50% = 6KB) is crossed after ~6 blocked 1KB events;
-        // a dozen parked writes expiring together at max-wait re-fill it past 12KB -> kill.
-        primary.setCursorQueueByteBudget(12 * 1024);
+        // 12KB cursor budget: high water (6KB) is crossed after a few events, the cursor is killed at
+        // max(replay budget, 4 x cursor budget) = 48KB, which the stampede below (14 x 4KB) exceeds.
+        limitReplicationCursor(primary, 12 * 1024);
         primary.getCursorManagerForTest().setReplicationFlowControlSettings(
                 ReplicationFlowControlSettings.defaults());
 
@@ -344,7 +343,7 @@ public class ReplicationFlowControlE2ETest {
                 final int id = k;
                 futures.add(pool.submit(() -> {
                     long t0 = System.currentTimeMillis();
-                    c.storeMap(COLL, Doc.of("_id", "b2-" + id, "payload", "x".repeat(1024)));
+                    c.storeMap(COLL, Doc.of("_id", "b2-" + id, "payload", "x".repeat(4096)));
                     return System.currentTimeMillis() - t0;
                 }));
             }
@@ -404,7 +403,7 @@ public class ReplicationFlowControlE2ETest {
     public void defaultSettingsLetAParkedWriteReturnWithoutException() throws Exception {
         int port = TestPorts.next();
         PoppyDB primary = startFlowControlPrimary(port);
-        primary.setCursorQueueByteBudget(64 * 1024);
+        limitReplicationCursor(primary, 12 * 1024); // killed at 48KB, the burst is ~70KB
         // no setReplicationFlowControlSettings: default is on, 50/25, max-wait 1 s
 
         Morphium writer = writerFor(port, DB);
@@ -494,7 +493,7 @@ public class ReplicationFlowControlE2ETest {
     public void disabledFlowControlKeepsTheKillBehaviour() throws Exception {
         int port = TestPorts.next();
         PoppyDB primary = startFlowControlPrimary(port);
-        primary.setCursorQueueByteBudget(64 * 1024);
+        limitReplicationCursor(primary, 16 * 1024); // killed at 64KB
         primary.getCursorManagerForTest().setReplicationFlowControlSettings(
                 new ReplicationFlowControlSettings(false, 50, 25, 1_000));
 
@@ -516,7 +515,7 @@ public class ReplicationFlowControlE2ETest {
             assertTrue(poll(10_000, () -> primaryWatchCursorCount(primary) >= 1),
                     "precondition: the replication watch cursor must be established on the primary");
 
-            // A burst large enough to overflow the 64KB cursor with a blocked reader.
+            // A burst large enough to overflow the 64KB limit with a blocked reader.
             List<Long> durationsMs = new CopyOnWriteArrayList<>();
             for (int i = 0; i < 120; i++) {
                 long t0 = System.currentTimeMillis();
@@ -548,6 +547,12 @@ public class ReplicationFlowControlE2ETest {
         } finally {
             writer.close();
         }
+    }
+
+    /** A replication cursor is killed at max(replay budget, 4 x cursor budget): sets both, so that this is 4 x. */
+    private static void limitReplicationCursor(PoppyDB primary, long cursorBudget) {
+        primary.setCursorQueueByteBudget(cursorBudget);
+        primary.setReplayBufferByteBudget(4 * cursorBudget);
     }
 
     private static double median(List<Long> values) {
