@@ -6,6 +6,7 @@ import de.caluga.morphium.Morphium;
 import de.caluga.morphium.UtilsMap;
 import de.caluga.morphium.ObjectMapperImpl;
 import de.caluga.morphium.driver.MorphiumDriverException;
+import de.caluga.morphium.driver.bson.MongoMinKey;
 import de.caluga.morphium.driver.MorphiumId;
 import de.caluga.morphium.driver.bson.BsonEncoder;
 import de.caluga.morphium.driver.inmem.BsonOrder;
@@ -1111,6 +1112,12 @@ public abstract class Expr {
         return new OpExpr("arrayElemAt", Arrays.asList(array, index)) {
             @Override
             public Object evaluate(Map<String, Object> context) {
+                Object result = evaluateOrMissing(context);
+                return result == ExprPaths.MISSING ? null : result;
+            }
+
+            @Override
+            public Object evaluateOrMissing(Map<String, Object> context) {
                 Object lst = eval(array, context);
                 Object at = eval(index, context);
 
@@ -1130,9 +1137,9 @@ public abstract class Expr {
                     throw expressionError(28691, "$arrayElemAt's second argument must be representable as a 32-bit integer");
                 }
 
-                // a negative index counts from the end; mongod answers a missing value out of range, here it is null
+                // a negative index counts from the end, out of range there is no value
                 long i = n.intValue() < 0 ? (long) l.size() + n.intValue() : n.intValue();
-                return i >= 0 && i < l.size() ? l.get((int) i) : null;
+                return i >= 0 && i < l.size() ? l.get((int) i) : ExprPaths.MISSING;
             }
         };
     }
@@ -1294,8 +1301,14 @@ public abstract class Expr {
         return new OpExprNoList("first", e) {
             @Override
             public Object evaluate(Map<String, Object> context) {
+                Object result = evaluateOrMissing(context);
+                return result == ExprPaths.MISSING ? null : result;
+            }
+
+            @Override
+            public Object evaluateOrMissing(Map<String, Object> context) {
                 // Outside $group, $first is the array operator (MongoDB 4.4+): first element,
-                // null for null/missing input, "missing" (represented as null) for empty arrays.
+                // null for null/missing input, no value for empty arrays.
                 Object v = eval(e, context);
 
                 if (v == null) {
@@ -1303,7 +1316,7 @@ public abstract class Expr {
                 }
 
                 if (v instanceof List) {
-                    return ((List<?>) v).isEmpty() ? null : ((List<?>) v).get(0);
+                    return ((List<?>) v).isEmpty() ? ExprPaths.MISSING : ((List<?>) v).get(0);
                 }
 
                 throw new IllegalArgumentException("$first requires an array outside of $group, got " + v.getClass().getName());
@@ -1315,7 +1328,7 @@ public abstract class Expr {
         return new OpExpr("in", Arrays.asList(elem, array)) {
             @Override
             public Object evaluate(Map<String, Object> context) {
-                Object v = eval(elem, context);
+                Object v = evalOrMissing(elem, context);
                 Object arr = eval(array, context);
 
                 if (!(arr instanceof List) && (arr == null || !arr.getClass().isArray())) {
@@ -1331,7 +1344,7 @@ public abstract class Expr {
                         value = eval((Expr) value, context);
                     }
 
-                    if (valueEquals(value, v)) {
+                    if (equalOrMissing(value, v)) {
                         return true;
                     }
                 }
@@ -1428,6 +1441,12 @@ public abstract class Expr {
         return new OpExprNoList("last", e) {
             @Override
             public Object evaluate(Map<String, Object> context) {
+                Object result = evaluateOrMissing(context);
+                return result == ExprPaths.MISSING ? null : result;
+            }
+
+            @Override
+            public Object evaluateOrMissing(Map<String, Object> context) {
                 // Outside $group, $last is the array operator (MongoDB 4.4+) - see first(Expr).
                 Object v = eval(e, context);
 
@@ -1436,7 +1455,7 @@ public abstract class Expr {
                 }
 
                 if (v instanceof List) {
-                    return ((List<?>) v).isEmpty() ? null : ((List<?>) v).get(((List<?>) v).size() - 1);
+                    return ((List<?>) v).isEmpty() ? ExprPaths.MISSING : ((List<?>) v).get(((List<?>) v).size() - 1);
                 }
 
                 throw new IllegalArgumentException("$last requires an array outside of $group, got " + v.getClass().getName());
@@ -2067,6 +2086,30 @@ public abstract class Expr {
         return BsonOrder.compare(a, b);
     }
 
+    /**
+     * The order of two values of which one may be {@link ExprPaths#MISSING}: a missing value is above MinKey and below everything else,
+     * null included.
+     */
+    public static int compareOrMissing(Object a, Object b) {
+        if (a == ExprPaths.MISSING || b == ExprPaths.MISSING) {
+            if (a == b) {
+                return 0;
+            }
+
+            if (a == ExprPaths.MISSING) {
+                return b instanceof MongoMinKey ? 1 : -1;
+            }
+
+            return a instanceof MongoMinKey ? -1 : 1;
+        }
+
+        return BsonOrder.compare(a, b);
+    }
+
+    private static boolean equalOrMissing(Object a, Object b) {
+        return a == ExprPaths.MISSING || b == ExprPaths.MISSING ? a == b : valueEquals(a, b);
+    }
+
     /** as {@link #compareSameType}: used by $sortArray, $maxN and $minN */
     private static int compareValues(Object a, Object b) {
         return BsonOrder.compare(a, b);
@@ -2202,8 +2245,8 @@ public abstract class Expr {
         return new OpExpr("cmp", Arrays.asList(e1, e2)) {
             @Override
             public Object evaluate(Map<String, Object> context) {
-                //noinspection unchecked
-                return compareSameType(eval(e1, context), eval(e2, context));
+                // MOR-151: values of different types are ordered by the BSON type, as mongod does
+                return compareOrMissing(evalOrMissing(e1, context), evalOrMissing(e2, context));
             }
         };
     }
@@ -2221,18 +2264,7 @@ public abstract class Expr {
         return new OpExpr("eq", Arrays.asList(e1, e2)) {
             @Override
             public Object evaluate(Map<String, Object> context) {
-                var v1 = eval(e1, context);
-                var v2 = eval(e2, context);
-
-                if (v1 == null) {
-                    return v2 == null;
-                }
-
-                if (v2 == null) {
-                    return v1 == null;
-                }
-
-                return valueEquals(v1, v2);
+                return equalOrMissing(evalOrMissing(e1, context), evalOrMissing(e2, context));
             }
         };
     }
@@ -2250,18 +2282,7 @@ public abstract class Expr {
         return new OpExpr("ne", Arrays.asList(e1, e2)) {
             @Override
             public Object evaluate(Map<String, Object> context) {
-                var v1 = eval(e1, context);
-                var v2 = eval(e2, context);
-
-                if (v1 == null) {
-                    return v2 != null;
-                }
-
-                if (v2 == null) {
-                    return v1 != null;
-                }
-
-                return !valueEquals(v1, v2);
+                return !equalOrMissing(evalOrMissing(e1, context), evalOrMissing(e2, context));
             }
         };
     }
@@ -2279,12 +2300,8 @@ public abstract class Expr {
         return new OpExpr("gt", Arrays.asList(e1, e2)) {
             @Override
             public Object evaluate(Map<String, Object> context) {
-                //noinspection unchecked
-                Object eval1 = eval(e1, context);
-                Object eval2 = eval(e2, context);
-
                 // MOR-151: values of different types are ordered by the BSON type, as mongod does
-                return BsonOrder.compare(eval1, eval2) > 0;
+                return compareOrMissing(evalOrMissing(e1, context), evalOrMissing(e2, context)) > 0;
             }
         };
     }
@@ -2302,12 +2319,8 @@ public abstract class Expr {
         return new OpExpr("lt", Arrays.asList(e1, e2)) {
             @Override
             public Object evaluate(Map<String, Object> context) {
-                //noinspection unchecked
-                Object eval1 = eval(e1, context);
-                Object eval2 = eval(e2, context);
-
                 // MOR-151: values of different types are ordered by the BSON type, as mongod does
-                return BsonOrder.compare(eval1, eval2) < 0;
+                return compareOrMissing(evalOrMissing(e1, context), evalOrMissing(e2, context)) < 0;
             }
         };
     }
@@ -2325,12 +2338,8 @@ public abstract class Expr {
         return new OpExpr("gte", Arrays.asList(e1, e2)) {
             @Override
             public Object evaluate(Map<String, Object> context) {
-                //noinspection unchecked
-                Object eval1 = eval(e1, context);
-                Object eval2 = eval(e2, context);
-
                 // MOR-151: values of different types are ordered by the BSON type, as mongod does
-                return BsonOrder.compare(eval1, eval2) >= 0;
+                return compareOrMissing(evalOrMissing(e1, context), evalOrMissing(e2, context)) >= 0;
             }
         };
     }
@@ -2348,12 +2357,8 @@ public abstract class Expr {
         return new OpExpr("lte", Arrays.asList(e1, e2)) {
             @Override
             public Object evaluate(Map<String, Object> context) {
-                //noinspection unchecked
-                Object eval1 = eval(e1, context);
-                Object eval2 = eval(e2, context);
-
                 // MOR-151: values of different types are ordered by the BSON type, as mongod does
-                return BsonOrder.compare(eval1, eval2) <= 0;
+                return compareOrMissing(evalOrMissing(e1, context), evalOrMissing(e2, context)) <= 0;
             }
         };
     }
@@ -2374,16 +2379,29 @@ public abstract class Expr {
     }
 
     public static Expr ifNull(Expr toCheck, Expr resultIfNull) {
-        return new OpExpr("ifNull", Arrays.asList(toCheck, resultIfNull)) {
+        return ifNull(new Expr[] {toCheck, resultIfNull});
+    }
+
+    /** the first operand that is neither null nor missing, the last one as it is if there is none */
+    public static Expr ifNull(Expr... operands) {
+        return new OpExpr("ifNull", Arrays.asList(operands)) {
             @Override
             public Object evaluate(Map<String, Object> context) {
-                Object result = eval(toCheck, context);
+                Object result = evaluateOrMissing(context);
+                return result == ExprPaths.MISSING ? null : result;
+            }
 
-                if (result == null) {
-                    return eval(resultIfNull, context);
+            @Override
+            public Object evaluateOrMissing(Map<String, Object> context) {
+                for (int i = 0; i < operands.length - 1; i++) {
+                    Object result = eval(operands[i], context);
+
+                    if (result != null) {
+                        return result;
+                    }
                 }
 
-                return result;
+                return evalOrMissing(operands[operands.length - 1], context);
             }
         };
     }
@@ -2409,10 +2427,19 @@ public abstract class Expr {
         return new MapOpExpr("switch", branches1) {
             @Override
             public Object evaluate(Map<String, Object> context) {
+                return eval(branch(context), context);
+            }
+
+            @Override
+            public Object evaluateOrMissing(Map<String, Object> context) {
+                return evalOrMissing(branch(context), context);
+            }
+
+            private Expr branch(Map<String, Object> context) {
                 // branches are checked in iteration order - pass a LinkedHashMap to keep mongod's semantics
                 for (Map.Entry<Expr, Expr> branch : branches.entrySet()) {
                     if (MongoNumbers.isTrue(eval(branch.getKey(), context))) {
-                        return eval(branch.getValue(), context);
+                        return branch.getValue();
                     }
                 }
 
@@ -2420,7 +2447,7 @@ public abstract class Expr {
                     throw new IllegalArgumentException("$switch could not find a matching branch for an input, and no default was specified");
                 }
 
-                return eval(defaultCase, context);
+                return defaultCase;
             }
         };
     }
