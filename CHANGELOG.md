@@ -361,7 +361,7 @@ One atomic conditional update or upsert per repository method (`where`, `set`, `
 
 #### Collection validators are enforced by the InMemoryDriver and PoppyDB (#630)
 `create` with `validator`, `validationLevel` (`strict`, `moderate`, `off`, `constraint`) and `validationAction` (`error`, `warn`, `errorAndLog`) was accepted and ignored.
-The rule is now applied to every write: insert, update, upsert, findAndModify, bulkWrite, `$out`, `$merge` and writes in a transaction. A refused document is reported
+`collMod` changes the rule of an existing collection (it was answered with 59). The rule is now applied to every write: insert, update, upsert, findAndModify, bulkWrite, `$out`, `$merge` and writes in a transaction. A refused document is reported
 with code 121 and an `errInfo`, `bypassDocumentValidation` is honoured and, on PoppyDB with `--auth`, needs the right of `dbAdmin`. The rule is listed by
 `listCollections`, moves with a rename, is dumped and restored and reaches every member of a replica set. **Upgrade all members of a replica set before you create a
 validator**: an older member does not keep the rule, and it is lost on a failover to it.

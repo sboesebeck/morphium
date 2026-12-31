@@ -33,7 +33,7 @@ public class CommandAuthorizerTest {
             "insert", "update", "delete", "findandmodify", "bulkwrite", "create", "drop",
             "createindexes", "dropindexes", "renamecollection", "mapreduce",
             "registermessagingcollection", "unregistermessagingsubscriber",
-            "dropdatabase", "validate",
+            "dropdatabase", "validate", "collmod",
             "createuser", "updateuser", "dropuser", "usersinfo",
             "serverstatus", "getlog", "hostinfo", "getparameter", "replsetgetstatus",
             "replsetgetconfig", "getmessagingstats", "dumpstatus", "getcmdlineopts",
@@ -393,6 +393,15 @@ public class CommandAuthorizerTest {
             document.put("bypassDocumentValidation", false);
             assertThat(decide(command, document, writer)).as(command).isEqualTo(Verdict.ALLOWED);
         });
+    }
+
+    @Test
+    void collModNeedsDbAdmin() {
+        Map<String, Object> collMod = doc("collMod", "c", "shop");
+        assertThat(decide("collMod", collMod, grants("readWrite", "shop"))).isEqualTo(Verdict.DENIED);
+        assertThat(decide("collMod", collMod, grants("dbAdmin", "shop"))).isEqualTo(Verdict.ALLOWED);
+        assertThat(decide("collMod", collMod, grants("dbOwner", "shop"))).isEqualTo(Verdict.ALLOWED);
+        assertThat(decide("collMod", collMod, grants("dbAdmin", "other"))).isEqualTo(Verdict.DENIED);
     }
 
     @Test

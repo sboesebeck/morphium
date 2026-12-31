@@ -125,12 +125,17 @@ public class CollectionValidatorReplicationTest {
         await("late has the rules", () -> late.getDriver().hasValidator(DB, "live") && late.getDriver().hasValidator(DB, "empty")
                                           && late.getDriver().hasValidator(DB, "moderate"));
 
+        // collMod reaches the followers as a modify event
+        command(port1, Doc.of("create", "changed", "$db", DB));
+        command(port1, Doc.of("collMod", "changed", "validator", RULE, "$db", DB));
+        await("followers have the changed rule", () -> secondary.getDriver().hasValidator(DB, "changed") && late.getDriver().hasValidator(DB, "changed"));
+
         primary.shutdown();
         nodes.remove(primary);
         await("new primary", () -> secondary.isPrimary() || late.isPrimary());
         int port = secondary.isPrimary() ? port2 : port3;
 
-        for (String coll : new String[] {"live", "empty", "moderate"}) {
+        for (String coll : new String[] {"live", "empty", "moderate", "changed"}) {
             refused(port, coll);
         }
 

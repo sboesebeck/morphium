@@ -29,6 +29,7 @@ public final class CommandAuthorizer {
             // write
             "insert", "update", "delete", "findandmodify", "bulkwrite", "create", "drop",
             "createindexes", "dropindexes", "renamecollection", "mapreduce",
+            "collmod",
             // messaging
             "registermessagingcollection", "unregistermessagingsubscriber",
             // database admin
@@ -281,6 +282,10 @@ public final class CommandAuthorizer {
                     return Verdict.DENIED;
                 }
                 return hasDbAdmin(grants, db) ? Verdict.ALLOWED : Verdict.DENIED;
+            case "collmod": {
+                String coll = collectionArgument(doc, rawCommand);
+                return coll != null && hasDbAdmin(grants, db) ? Verdict.ALLOWED : Verdict.DENIED;
+            }
             case "validate": {
                 String coll = collectionArgument(doc, rawCommand);
                 return coll != null && hasDbAdmin(grants, db) ? Verdict.ALLOWED : Verdict.DENIED;
@@ -1034,6 +1039,7 @@ public final class CommandAuthorizer {
             case "dropDatabase":
                 return !"admin".equals(db) && hasDbAdmin(grants, db);
             case "bypassDocumentValidation":
+            case "collMod":
             case "validate":
                 return hasDbAdmin(grants, db);
             case "createUser":
@@ -1178,6 +1184,10 @@ public final class CommandAuthorizer {
                 }
                 return requirementAllowed("dropDatabase", db, "", grants, rights)
                         ? Verdict.ALLOWED : Verdict.DENIED;
+            case "collmod": {
+                String coll = collectionArgument(doc, rawCommand);
+                return coll != null && requirementAllowed("collMod", db, coll, grants, rights) ? Verdict.ALLOWED : Verdict.DENIED;
+            }
             case "validate": {
                 String coll = collectionArgument(doc, rawCommand);
                 if (coll == null) {

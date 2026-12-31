@@ -25,6 +25,7 @@ import java.util.function.Function;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertNull;
 
 /** #630: the validation rule of a collection is enforced on every write path, with the codes of mongod. The same test runs against mongod and PoppyDB. */
 @Tag("core")
@@ -431,6 +432,56 @@ public class CollectionValidatorTest extends MultiDriverTestBase {
             assertEquals(0, codeOf(run(morphium, invalid)));
         }
     }
+    /** collMod: codes and resulting options as mongod 9.0.4 */
+    @ParameterizedTest
+    @MethodSource("getMorphiumInstances")
+    public void collModChangesTheRule(Morphium morphium) throws Exception {
+        try (morphium) {
+            String c = "v_mod";
+            run(morphium, Doc.of("drop", c));
+            Function<Map<String, Object>, Integer> mod = change -> {
+                Map<String, Object> command = Doc.of("collMod", c);
+                command.putAll(change);
+                return codeOf(run(morphium, command));
+            };
+            Map<String, Object> invalid = Doc.of("insert", c, "documents", List.of(Doc.of("a", -1)));
+            assertEquals(26, mod.apply(Doc.of("validator", RULE)));
+            assertEquals(0, codeOf(run(morphium, Doc.of("insert", c, "documents", List.of(Doc.of("_id", 1, "a", -1))))));
+            assertEquals(0, mod.apply(Doc.of()));
+            assertEquals(40415, mod.apply(Doc.of("bogus", 1)));
+            assertEquals(14, mod.apply(Doc.of("validator", 5)));
+            assertEquals(2, mod.apply(Doc.of("validator", Doc.of("$foo", 1))));
+            assertEquals(2, mod.apply(Doc.of("validationLevel", "bogus")));
+            assertEquals(0, mod.apply(Doc.of("validationLevel", "moderate")));
+            assertEquals(List.of("validationLevel", "validationAction"), new ArrayList<>(optionsOf(morphium, c).keySet()));
+            assertEquals(0, mod.apply(Doc.of("validator", RULE)));
+            assertEquals("moderate", optionsOf(morphium, c).get("validationLevel"));
+            assertEquals(121, codeOf(run(morphium, invalid)));
+            assertEquals(0, mod.apply(Doc.of("validator", Doc.of())));
+            assertEquals(0, codeOf(run(morphium, invalid)));
+            assertNull(optionsOf(morphium, c).get("validator"));
+
+            // to constraint: from strict, prepared, and with valid data only
+            assertEquals(0, mod.apply(Doc.of("validator", RULE, "validationLevel", "strict", "validationAction", "warn")));
+            assertEquals(12370902, mod.apply(Doc.of("validationLevel", "constraint", "validationAction", "error")));
+            run(morphium, Doc.of("delete", c, "deletes", List.of(Doc.of("q", Doc.of(), "limit", 0))));
+            assertEquals(2, mod.apply(Doc.of("validationLevel", "constraint")), "with warn");
+            assertEquals(2, mod.apply(Doc.of("validationLevel", "constraint", "validationAction", "error")), "not prepared");
+            assertEquals(0, mod.apply(Doc.of("validationAction", "error")));
+            assertEquals(0, mod.apply(Doc.of("prepareConstraintValidationLevel", true)));
+            Map<String, Object> bypass = new LinkedHashMap<>(invalid);
+            bypass.put("bypassDocumentValidation", true);
+            assertEquals(2, codeOf(run(morphium, bypass)), "no bypass while prepared");
+            assertEquals(0, mod.apply(Doc.of("validationLevel", "constraint")));
+            assertNull(optionsOf(morphium, c).get("prepareConstraintValidationLevel"));
+            assertEquals(2, mod.apply(Doc.of("validator", Doc.of("a", 1))));
+            assertEquals(2, mod.apply(Doc.of("validationAction", "warn")));
+            assertEquals(0, mod.apply(Doc.of("validationLevel", "strict")));
+            assertEquals(0, mod.apply(Doc.of("validationAction", "warn")));
+            assertEquals(0, codeOf(run(morphium, invalid)));
+        }
+    }
+
     /** T8: what Morphium itself sends for an entity with a schema and a collation is accepted, and the rule applies */
     @ParameterizedTest
     @MethodSource("getMorphiumInstances")

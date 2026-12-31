@@ -3300,8 +3300,9 @@ public class InMemoryDriver implements MorphiumDriver, MongoConnection {
         String level = rule.level();
 
         if (bypassValidation.get()) {
-            return !"constraint".equals(level) ? null
-                   : new ValidationRefusal("bypassDocumentValidation is not permitted with 'constraint' validation level", 2, "BadValue");
+            return !"constraint".equals(level) && !rule.preparedForConstraint() ? null
+                   : new ValidationRefusal("bypassDocumentValidation is not permitted with 'constraint' validation level or "
+                                           + "while prepareConstraintValidationLevel is set", 2, "BadValue");
         }
 
         if (rule.broken() != null) {
@@ -3468,7 +3469,7 @@ public class InMemoryDriver implements MorphiumDriver, MongoConnection {
         names.addAll(Set.of("serverStatus", "bulkWrite", "saslStart", "saslContinue", "createUser", "updateUser",
                 "dropUser", "usersInfo", "createRole", "updateRole", "dropRole", "rolesInfo",
                 "grantRolesToUser", "revokeRolesFromUser", "registerMessagingCollection",
-                "unregisterMessagingSubscriber", "dbHash", "validate"));
+                "unregisterMessagingSubscriber", "dbHash", "validate", "collMod"));
         return names;
     }
 
@@ -5308,6 +5309,10 @@ public class InMemoryDriver implements MorphiumDriver, MongoConnection {
             }
         }
 
+        if (commandName.equals("collMod")) {
+            return handleCollMod(cmdMap);
+        }
+
         if (commandName.equals("dbHash")) {
             return handleDbHash(cmdMap);
         }
@@ -5639,6 +5644,131 @@ public class InMemoryDriver implements MorphiumDriver, MongoConnection {
         m.put("nDeleted", nDeleted);
         addResult(ret, m);
         return ret;
+    }
+
+    /** what collMod changes here: the validation rule of a collection (#630). Everything else is refused, not ignored. */
+    private static final Set<String> COLL_MOD_FIELDS = Set.of("collMod", "validator", "validationLevel", "validationAction",
+            "prepareConstraintValidationLevel", "changeStreamPreAndPostImages", "writeConcern", "comment", "maxTimeMS", "$db", "lsid", "txnNumber",
+            "autocommit", "startTransaction", "$clusterTime", "$readPreference", "readConcern", "apiVersion", "apiStrict", "apiDeprecationErrors");
+
+    /** options of mongod's collMod that this engine does not change */
+    private static final Set<String> COLL_MOD_UNSUPPORTED = Set.of("index", "cappedSize", "cappedMax", "viewOn", "pipeline", "expireAfterSeconds",
+            "timeseries", "dryRun", "recordPreImages");
+
+    private int handleCollMod(Map<String, Object> cmdMap) {
+        for (String key : cmdMap.keySet()) {
+            if (COLL_MOD_UNSUPPORTED.contains(key)) {
+                return errorResult(115, "CommandNotSupported", "collMod: '" + key + "' is not supported by InMemoryDriver/PoppyDB");
+            }
+
+            if (!COLL_MOD_FIELDS.contains(key)) {
+                return errorResult(40415, "Location40415", "BSON field 'collMod." + key + "' is an unknown field.");
+            }
+        }
+
+        Object validator = cmdMap.get("validator");
+        Object level = cmdMap.get("validationLevel");
+        Object action = cmdMap.get("validationAction");
+        Object prepare = cmdMap.get("prepareConstraintValidationLevel");
+
+        if (validator != null && !(validator instanceof Map)) {
+            return errorResult(14, "TypeMismatch", "BSON field 'collMod.validator' is the wrong type, expected type 'object'");
+        }
+
+        if (level != null && !(level instanceof String) || action != null && !(action instanceof String)) {
+            return errorResult(14, "TypeMismatch", "BSON field 'collMod.validationLevel/validationAction' is the wrong type, expected type 'string'");
+        }
+
+        requireNoTransaction("collMod");
+        String db = (String) cmdMap.get("$db");
+        String collection = String.valueOf(cmdMap.get("collMod"));
+        boolean changes = validator != null || level != null || action != null || prepare != null;
+        java.util.concurrent.locks.ReadWriteLock lock = getCollectionLock(db, collection);
+        lock.writeLock().lock();
+
+        try {
+            if (existingCollection(db, collection) == null) {
+                return errorResult(26, "NamespaceNotFound", "namespace does not exist: " + db + "." + collection);
+            }
+
+            if (changes) {
+                if (isInternalDatabase(db) || collection.startsWith("system.")) {
+                    return errorResult(72, "InvalidOptions", "Document validators are not allowed on system collection " + db + "." + collection);
+                }
+
+                Map<String, Object> options = changedRule(db, collection, validator, (String) level, (String) action, prepare);
+                validators.computeIfAbsent(db, k -> new ConcurrentHashMap<>()).put(collection, CollectionValidator.create(options));
+                Map<String, Object> description = new LinkedHashMap<>();
+
+                if (isCapped(db, collection)) {
+                    description.put("capped", true);
+                    description.putAll(cappedCollections.get(db).get(collection));
+                }
+
+                description.putAll(options);
+                notifyWatchers(db, collection, "modify", description);
+            }
+        } catch (MorphiumDriverException e) {
+            return errorResult((Integer) e.getMongoCode(), String.valueOf(e.getMongoReason()), e.getMessage());
+        } finally {
+            lock.writeLock().unlock();
+        }
+
+        int ret = commandNumber.incrementAndGet();
+        addResult(ret, prepareResult());
+        return ret;
+    }
+
+    /** the options of the rule after a collMod, with the checks of mongod. The caller holds the write lock. */
+    @SuppressWarnings("unchecked")
+    private Map<String, Object> changedRule(String db, String collection, Object validator, String level, String action, Object prepare)
+    throws MorphiumDriverException {
+        CollectionValidator present = validator(db, collection);
+        Map<String, Object> before = present == null ? Map.of() : present.options();
+        String levelBefore = (String) before.get("validationLevel");
+
+        if (validator != null && "constraint".equals(levelBefore)) {
+            throw CollectionValidator.refusal(2, "BadValue", "Validator cannot be changed when Validation level is 'constraint'");
+        }
+
+        boolean prepared = prepare == null ? present != null && present.preparedForConstraint() : Boolean.TRUE.equals(prepare);
+        Map<String, Object> options = CollectionValidator.optionsOf(validator != null ? validator : before.get("validator"),
+                level != null ? level : before.getOrDefault("validationLevel", "strict"),
+                action != null ? action : before.getOrDefault("validationAction", "error"), before.get("collation"),
+                // the upgrade to constraint uses the preparation up
+                "constraint".equals(level) ? null : prepared ? true : null);
+
+        if (!"constraint".equals(level)) {
+            return options;
+        }
+
+        if (validator != null) {
+            throw CollectionValidator.refusal(2, "BadValue", "Cannot change the validator in the same collMod that upgrades validationLevel to 'constraint'");
+        }
+
+        if (options.get("validator") != null) {
+            CompiledQuery rule = CompiledQuery.compileValidator((Map<String, Object>) options.get("validator"), (Map<String, Object>) options.get("collation"));
+
+            if (getCollection(db, collection).stream().anyMatch(doc -> !rule.matches(doc))) {
+                throw CollectionValidator.refusal(12370902, "Location12370902",
+                        "Cannot upgrade validationLevel to 'constraint': the collection contains documents that do not satisfy the validator");
+            }
+        }
+
+        if ("warn".equals(options.get("validationAction"))) {
+            throw CollectionValidator.refusal(2, "BadValue", "Validation action of 'warn' is not allowed when Validation level is 'constraint'");
+        }
+
+        if (!"strict".equals(levelBefore)) {
+            throw CollectionValidator.refusal(2, "BadValue", "validationLevel can only be changed to 'constraint' from 'strict'");
+        }
+
+        if (present == null || !present.preparedForConstraint()) {
+            throw CollectionValidator.refusal(2, "BadValue",
+                    "Cannot upgrade validationLevel to 'constraint' without first setting prepareConstraintValidationLevel to true");
+        }
+
+        return options;
     }
 
     private Map<String, Object> bulkWriteErrorOp(int idx, Map<String, Object> writeError) {
@@ -6934,7 +7064,7 @@ public class InMemoryDriver implements MorphiumDriver, MongoConnection {
         // log.info(cmd.getCommandName() + " - incoming (" +
         // cmd.getClass().getSimpleName() + ")");
         int ret = commandNumber.incrementAndGet();
-        Map<String, Object> ruleOptions = CollectionValidator.optionsOf(cmd.getValidator(), cmd.getValidationLevel(), cmd.getValidationAction(), cmd.getCollation());
+        Map<String, Object> ruleOptions = CollectionValidator.optionsOf(cmd.getValidator(), cmd.getValidationLevel(), cmd.getValidationAction(), cmd.getCollation(), null);
         CollectionValidator rule;
 
         try {
@@ -7078,7 +7208,7 @@ public class InMemoryDriver implements MorphiumDriver, MongoConnection {
         try {
             List<Map<String, Object>> docs = getCollection(db, collection);
             applyRule(db, collection, CollectionValidator.optionsOf(source.get("validator"), source.get("validationLevel"),
-                      source.get("validationAction"), source.get("collation")), refuseBrokenRule);
+                      source.get("validationAction"), source.get("collation"), source.get("prepareConstraintValidationLevel")), refuseBrokenRule);
             Map<String, Integer> capped = null;
 
             if (Boolean.TRUE.equals(source.get("capped"))) {
@@ -14271,7 +14401,7 @@ public class InMemoryDriver implements MorphiumDriver, MongoConnection {
      * replicate in order with the data, instead of only through the periodic index diff.
      */
     static boolean isExpandedEvent(String op) {
-        return "create".equals(op) || "createIndexes".equals(op) || "dropIndexes".equals(op);
+        return "create".equals(op) || "modify".equals(op) || "createIndexes".equals(op) || "dropIndexes".equals(op);
     }
 
     /**

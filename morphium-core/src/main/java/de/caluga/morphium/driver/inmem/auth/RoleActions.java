@@ -25,7 +25,7 @@ public final class RoleActions {
             "createRole", "dropRole", "viewRole", "grantRole", "revokeRole",
             "serverStatus", "inprog", "killop", "shutdown", "getLog", "getParameter",
             "setParameter", "replSetGetStatus", "replSetGetConfig", "replSetStateChange",
-            "listDatabases", "hostInfo", "bypassDocumentValidation");
+            "listDatabases", "hostInfo", "bypassDocumentValidation", "collMod");
 
     /** Base action(s) per command; commands with namespace-dependent actions are handled in the authorizer. */
     public static final Map<String, List<String>> COMMAND_ACTIONS = Map.ofEntries(
@@ -66,6 +66,7 @@ public final class RoleActions {
             Map.entry("bulkwrite", List.of()),
             Map.entry("create", List.of("createCollection")),
             Map.entry("drop", List.of("dropCollection")),
+            Map.entry("collmod", List.of("collMod")),
             Map.entry("createindexes", List.of("createIndex")),
             Map.entry("dropindexes", List.of("dropIndex")),
             Map.entry("renamecollection", List.of()),

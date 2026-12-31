@@ -27,7 +27,7 @@ final class CollectionValidator {
     }
 
     /** the options of create that belong to a rule, as far as they are given; {@code {}} and null are not stored, as mongod */
-    static Map<String, Object> optionsOf(Object validator, Object level, Object action, Object collation) {
+    static Map<String, Object> optionsOf(Object validator, Object level, Object action, Object collation, Object prepareConstraint) {
         Map<String, Object> ret = new LinkedHashMap<>();
 
         if (validator instanceof Map<?, ?> map && !map.isEmpty()) {
@@ -45,6 +45,10 @@ final class CollectionValidator {
         // the validator compares under the collation of the collection, so it travels with the rule
         if (collation != null && ret.containsKey("validator")) {
             ret.put("collation", collation);
+        }
+
+        if (Boolean.TRUE.equals(prepareConstraint)) {
+            ret.put("prepareConstraintValidationLevel", true);
         }
 
         return ret;
@@ -127,6 +131,11 @@ final class CollectionValidator {
 
     String action() {
         return (String) options.getOrDefault("validationAction", "error");
+    }
+
+    /** set with collMod before the level can become constraint; it refuses bypassDocumentValidation */
+    boolean preparedForConstraint() {
+        return options.containsKey("prepareConstraintValidationLevel");
     }
 
     boolean hasValidator() {

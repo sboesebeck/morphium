@@ -3454,9 +3454,11 @@ public class ReplicationManager {
                 // ...). Both are idempotent for the resume case (an event can arrive twice
                 // across a reconnect): createIndex on an existing key is a no-op, and a drop is
                 // skipped when the index is already gone.
-                case "create": {
-                    // announced for collections with options only; applied directly, a CreateCommand would refuse what is there already
-                    assertStillCurrentApplier("create of " + db + "." + coll);
+                case "create":
+                case "modify": {
+                    // create is announced for collections with options only, modify (collMod) carries all of them; applied directly,
+                    // a CreateCommand would refuse what is there already
+                    assertStillCurrentApplier(operationType + " of " + db + "." + coll);
                     localDriver.applyCollectionOptions(db, coll, (Map<String, Object>) event.get("operationDescription"));
                     break;
                 }
