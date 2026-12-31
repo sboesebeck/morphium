@@ -106,6 +106,30 @@ public abstract class Expr {
             case "rtrim":
                 return rtrim(parseParam(payload, "input"), parseParam(payload, "chars"));
 
+            case "filter": {
+                requireKeys("filter", payload, Set.of("input", "as", "cond", "limit"));
+
+                if (!payload.containsKey("input")) {
+                    throw expressionError(28648, "Missing 'input' parameter to $filter");
+                }
+
+                if (!payload.containsKey("cond")) {
+                    throw expressionError(28650, "Missing 'cond' parameter to $filter");
+                }
+
+                return filterOf(parse(payload.get("input")), (String) payload.get("as"), parse(payload.get("cond")), parseParam(payload, "limit"));
+            }
+
+            case "let": {
+                Map<String, Expr> vars = new LinkedHashMap<>();
+
+                for (Map.Entry<?, ?> e : ((Map<?, ?>) payload.get("vars")).entrySet()) {
+                    vars.put((String) e.getKey(), parse(e.getValue()));
+                }
+
+                return let(vars, parse(payload.get("in")));
+            }
+
             case "reduce":
                 return reduce(parseParam(payload, "input"), parseParam(payload, "initialValue"), parseParam(payload, "in"));
 
@@ -148,6 +172,23 @@ public abstract class Expr {
             default:
                 return null;
         }
+    }
+
+    private static void requireKeys(String op, Map<?, ?> payload, Set<String> known) {
+        for (Object key : payload.keySet()) {
+            if (!known.contains(key)) {
+                throw expressionError(28647, "Unrecognized parameter to $" + op + ": " + key);
+            }
+        }
+    }
+
+    /**
+     * The document that is the only operand of an operator: another operator ({@code {$abs: {$add: [...]}}}) is an expression as a
+     * whole, everything else is a document of named parameters.
+     */
+    private static Object parseOperandDocument(Map<?, ?> operand) {
+        boolean isOperator = !operand.isEmpty() && operand.keySet().iterator().next().toString().startsWith("$");
+        return isOperator ? parse(operand) : parseMap(operand);
     }
 
     @SuppressWarnings("ConstantConditions")
@@ -236,7 +277,7 @@ public abstract class Expr {
                                     p = l.toArray(new Expr[0]);
                                 }
                             } else if (p instanceof Map) {
-                                p = parseMap((Map) p);
+                                p = parseOperandDocument((Map<?, ?>) p);
                             } else {
                                 p = parse(p);
                             }
@@ -255,6 +296,11 @@ public abstract class Expr {
                                     varargsOperand = (Expr) p;
                                 }
 
+                                continue;
+                            }
+
+                            if (!p.getClass().isArray() && !m.getParameterTypes()[0].isArray() && !m.getParameterTypes()[0].isInstance(p)) {
+                                // e.g. the overload for a document of named parameters, when the operand is an expression
                                 continue;
                             }
 
@@ -873,29 +919,53 @@ public abstract class Expr {
     }
 
     public static Expr filter(Expr inputArray, String as, Expr cond) {
+        return filterOf(inputArray, as, cond, null);
+    }
+
+    private static Expr filterOf(Expr inputArray, String as, Expr cond, Expr limit) {
         Map<String, Expr> input = UtilsMap.of("input", inputArray);
-        input.put("as", string(as));
+
+        if (as != null) {
+            input.put("as", string(as));
+        }
+
         input.put("cond", cond);
+
+        if (limit != null) {
+            input.put("limit", limit);
+        }
+
         return new MapOpExpr("filter", input) {
             @Override
             public Object evaluate(Map<String, Object> context) {
+                Object in = eval(inputArray, context);
+
+                if (in == null) {
+                    return null;
+                }
+
+                if (!(in instanceof List)) {
+                    throw expressionError(28651, "input to $filter must be an array not " + bsonTypeName(in));
+                }
+
+                long max = filterLimit(limit == null ? null : eval(limit, context));
+                String name = as == null ? "this" : as;
+                // Work on a copy so the variable binding never leaks into the caller's context.
+                Map<String, Object> eff = context == null ? new HashMap<>() : new HashMap<>(context);
                 List<Object> ret = new ArrayList<>();
 
-                for (Object el : (List) eval(inputArray, context)) {
+                for (Object el : (List<?>) in) {
+                    if (ret.size() >= max) {
+                        break;
+                    }
+
                     if (el instanceof Expr) {
-                        el = eval(((Expr) el), context);
+                        el = eval((Expr) el, context);
                     }
 
-                    Map<String, Object> ctx = new ObjectMapperImpl().serialize(el);
-                    String fld = as;
+                    bindVariable(eff, name, el);
 
-                    if (fld == null) {
-                        fld = "this";
-                    }
-
-                    context.put(fld, el);
-
-                    if (eval(cond, context).equals(Boolean.TRUE)) {
+                    if (isTruthy(eval(cond, eff))) {
                         ret.add(el);
                     }
                 }
@@ -903,6 +973,22 @@ public abstract class Expr {
                 return ret;
             }
         };
+    }
+
+    private static long filterLimit(Object limit) {
+        if (limit == null) {
+            return Long.MAX_VALUE;
+        }
+
+        if (!(limit instanceof Number n) || n.doubleValue() != Math.rint(n.doubleValue())) {
+            throw expressionError(327391, "$filter: limit must be an integer");
+        }
+
+        if (n.longValue() < 1) {
+            throw expressionError(327392, "$filter: limit must be greater than 0");
+        }
+
+        return n.longValue();
     }
 
     public static Expr first(Expr e) {
@@ -4550,7 +4636,7 @@ public abstract class Expr {
                 Map<String, Object> effectiveContext = new HashMap<>(context);
 
                 for (String k : vars.keySet()) {
-                    effectiveContext.put(k, eval(vars.get(k), context));
+                    bindVariable(effectiveContext, k, eval(vars.get(k), context));
                 }
 
                 return eval(in, effectiveContext);
