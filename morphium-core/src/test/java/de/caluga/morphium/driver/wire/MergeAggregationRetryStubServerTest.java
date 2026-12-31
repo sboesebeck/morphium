@@ -198,4 +198,26 @@ public class MergeAggregationRetryStubServerTest {
         assertThat(catchThrowable(() -> cmd.executeIterable(10))).isInstanceOf(MorphiumDriverException.class);
         assertNothingBorrowed();
     }
+
+    @Test
+    public void aReplyWithoutCursorGivesTheConnectionBack() throws Exception {
+        // the caller has nothing left to release: the command forgets its connection
+        server.answer(Doc.of("ok", 1.0, "queryPlanner", Doc.of()), Doc.of("ok", 1.0, "queryPlanner", Doc.of()));
+        aggregate(driver.getPrimaryConnection(null), MERGE).setExplain(true).execute();
+        assertNothingBorrowed();
+        aggregate(driver.getPrimaryConnection(null), MERGE).setExplain(true).executeIterable(10);
+        assertNothingBorrowed();
+    }
+
+    @Test
+    public void theWriteConcernIsSentUnderItsName() throws Exception {
+        AggregateMongoCommand cmd = aggregate(driver.getPrimaryConnection(null), MERGE).setWriteConern(Doc.of("w", 1));
+
+        try {
+            assertThat(cmd.asMap()).containsEntry("writeConcern", Doc.of("w", 1)).doesNotContainKey("writeConern");
+            assertThat(new AggregateMongoCommand(cmd.getConnection()).fromMap(cmd.asMap()).getWriteConern()).isEqualTo(Doc.of("w", 1));
+        } finally {
+            cmd.releaseConnection();
+        }
+    }
 }

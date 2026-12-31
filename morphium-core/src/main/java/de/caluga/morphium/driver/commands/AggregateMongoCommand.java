@@ -266,6 +266,10 @@ public class AggregateMongoCommand extends ReadMongoCommand<AggregateMongoComman
     public Map<String, Object> asMap() {
         var doc = super.asMap();
         doc.putIfAbsent("cursor", new Doc());
+        // the field is misspelled, and so are its public accessors; mongod refuses the name (40415)
+        if (doc.remove("writeConern") != null) {
+            doc.put("writeConcern", getWriteConern());
+        }
         if (getBatchSize() != null) {
             @SuppressWarnings("unchecked")
             Map<String, Object> cursorBatch = (Map<String, Object>) doc.get("cursor");
@@ -305,6 +309,10 @@ public class AggregateMongoCommand extends ReadMongoCommand<AggregateMongoComman
     @Override
     public AggregateMongoCommand fromMap(Map<String, Object> m) {
         super.fromMap(m);
+        if (m.get("writeConcern") instanceof Map<?, ?>) {
+            //noinspection unchecked
+            setWriteConern((Map<String, Object>) m.get("writeConcern"));
+        }
         if (m.containsKey("cursor")){
             batchSize= (Integer) ((Map)m.get("cursor")).get("batchSize");
         }

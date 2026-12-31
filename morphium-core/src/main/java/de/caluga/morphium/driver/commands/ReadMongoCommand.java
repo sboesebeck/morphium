@@ -1,6 +1,8 @@
 package de.caluga.morphium.driver.commands;
 
 import de.caluga.morphium.annotations.Entity;
+import de.caluga.morphium.driver.SingleBatchCursor;
+import de.caluga.morphium.driver.SingleElementCursor;
 import de.caluga.morphium.driver.*;
 import de.caluga.morphium.driver.wire.MongoConnection;
 import de.caluga.morphium.driver.retry.ErrorCategory;
@@ -71,11 +73,19 @@ public abstract class ReadMongoCommand<T extends MongoCommand> extends MongoComm
                 ret.addAll(batch);
                 crs.ahead(batch.size());
             }
+            if (isWithoutConnection(crs)) {
+                releaseConnection();
+            }
             setConnection(null); //was released!
             long dur = System.currentTimeMillis() - start;
             setMetaData("duration", dur);
             return ret;
         });
+    }
+
+    /** the cursor of a reply that is complete already (explain, for example): it does not give the connection back when it is read */
+    private static boolean isWithoutConnection(MorphiumCursor cursor) {
+        return cursor instanceof SingleElementCursor || cursor instanceof SingleBatchCursor;
     }
 
     /**
@@ -125,6 +135,10 @@ public abstract class ReadMongoCommand<T extends MongoCommand> extends MongoComm
             // there is no cursor which would give the connection back later
             releaseConnection();
             throw e;
+        }
+
+        if (isWithoutConnection(crs)) {
+            releaseConnection();
         }
 
         long dur = System.currentTimeMillis() - start;
