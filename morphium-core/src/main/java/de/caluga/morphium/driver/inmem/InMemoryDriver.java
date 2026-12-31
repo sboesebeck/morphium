@@ -13758,23 +13758,9 @@ public class InMemoryDriver implements MorphiumDriver, MongoConnection {
 
                                     List values = new ArrayList((List) rawArray);
                                     Object condition = entry.getValue();
-                                    // $elemMatch applies its criteria to each array ELEMENT (a sub-document)
-                                    // directly. The old code wrapped each element as a single-field pseudo-
-                                    // document, which made QueryHelper's $elemMatch List-type check fail for
-                                    // every element - so $pull with $elemMatch never removed anything (#249).
-                                    Map<String, Object> elemMatchCriteria = null;
-
-                                    if (condition instanceof Map && ((Map<?, ?>) condition).size() == 1
-                                            && ((Map<?, ?>) condition).containsKey("$elemMatch")
-                                            && ((Map<?, ?>) condition).get("$elemMatch") instanceof Map) {
-                                        elemMatchCriteria = (Map<String, Object>) ((Map<?, ?>) condition).get("$elemMatch");
-                                    }
-
-                                    // A document condition without a top-level operator is a query on the element itself
-                                    // (MOR-179): matching it directly avoids the map-field pre-pass, which would treat
-                                    // its fields as literal equalities and miss operators and dotted keys.
-                                    boolean conditionIsDocumentQuery = condition instanceof Map
-                                                                      && ((Map<?, ?>) condition).keySet().stream().noneMatch(k -> String.valueOf(k).startsWith("$"));
+                                    // MOR-179, MOR-183: a condition that is a document, also one of $and, $or or $nor, is a query on the element itself. A condition
+                                    // of operators, $elemMatch among them, is applied to the element as to the value of a field.
+                                    boolean conditionIsDocumentQuery = condition instanceof Map<?, ?> m && FilterSyntax.isElementQuery(m);
 
                                     // dotted keys (e.g. positional-resolved "items.0.tags") cannot serve as
                                     // the synthetic field name — QueryHelper would interpret the dots as a
@@ -13786,10 +13772,7 @@ public class InMemoryDriver implements MorphiumDriver, MongoConnection {
                                     for (Object value : values) {
                                         boolean matches;
 
-                                        if (elemMatchCriteria != null) {
-                                            matches = value instanceof Map
-                                                      && QueryHelper.matchesQuery(elemMatchCriteria, (Map<String, Object>) value, null);
-                                        } else if (conditionIsDocumentQuery) {
+                                        if (conditionIsDocumentQuery) {
                                             matches = value instanceof Map
                                                       && QueryHelper.matchesQuery((Map<String, Object>) condition, (Map<String, Object>) value, null);
                                         } else {

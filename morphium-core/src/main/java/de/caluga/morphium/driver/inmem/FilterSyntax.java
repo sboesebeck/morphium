@@ -100,15 +100,19 @@ final class FilterSyntax {
         }
     }
 
-    /** the condition of a {@code $pull}: operators on the element, or a filter on its fields */
+    /** whether the condition of a {@code $pull} is a query on the element, and not operators on its value */
+    static boolean isElementQuery(Map<?, ?> condition) {
+        return !QueryHelper.isOperatorMap(condition) || QUERY_KEYS.contains(String.valueOf(condition.keySet().iterator().next()));
+    }
+
     static void checkPull(Map<?, ?> condition) throws MorphiumDriverException {
-        String first = condition.isEmpty() ? "" : String.valueOf(condition.keySet().iterator().next());
         Walk walk = new Walk(Context.PULL);
 
-        if (first.startsWith("$") && !QUERY_KEYS.contains(first) && !"$not".equals(first)) {
-            walk.operators("$pull", condition, false, false, false);
-        } else {
+        // a $not at the top is refused like any unknown operator of a query
+        if (isElementQuery(condition) || condition.containsKey("$not")) {
             walk.query(condition, false, false);
+        } else {
+            walk.operators("$pull", condition, false, false, false);
         }
     }
 
