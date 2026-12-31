@@ -11241,7 +11241,8 @@ public class InMemoryDriver implements MorphiumDriver, MongoConnection {
                 return __size;
             }
 
-            if (GeoMatching.hasNear(query)) {
+            // find() handles what a matcher alone cannot: the order of $near, and $text with its index
+            if (GeoMatching.hasNear(query) || FilterSyntax.containsText(query)) {
                 return find(db, collection, query, null, null, collation, 0, 0, true).size();
             }
 

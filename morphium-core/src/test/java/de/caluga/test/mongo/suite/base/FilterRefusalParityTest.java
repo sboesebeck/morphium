@@ -234,5 +234,9 @@ public class FilterRefusalParityTest extends MultiDriverTestBase {
         assertEquals("2", outcome(m, Doc.of("find", COLL, "filter", Doc.of("$nor", List.of(text)))));
         assertEquals(1, found(m, Doc.of("$and", List.of(text))));
         assertEquals(0, found(m, Doc.of("$text", Doc.of("$search", ""))));
+        // count and distinct have their own path on PoppyDB
+        Map<String, Object> counted = CollectionValidatorTest.run(m, m.getDatabase(), Doc.of("count", COLL, "query", text));
+        assertEquals(1, ((Number) counted.get("n")).intValue());
+        assertEquals("ok", outcome(m, Doc.of("distinct", COLL, "key", "s", "query", text)));
     }
 }
