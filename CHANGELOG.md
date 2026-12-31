@@ -391,6 +391,9 @@ They sent `$substract` and `$anyElementsTrue`.
 #### InMemoryDriver / PoppyDB: nested operators and a raw `$filter` could not be parsed (#692)
 `{$abs: {$add: [...]}}`, `{$size: {$setUnion: [...]}}` and every other operator whose only operand is an operator, a `$filter` document (with `limit`) and a `$let` document work now. `Expr.filter` binds `$$name`.
 
+#### InMemoryDriver / PoppyDB: `$convert` and its short forms as MongoDB does them (#629)
+**Changed behaviour**, see item 70 of the [migration guide](https://github.com/sboesebeck/morphium/blob/v7.0.0/docs/howtos/migration-v6-to-v7.md): `$convert` handed values it did not know on as they were, and `$toInt`, `$toDecimal` and the others had their own rules. Now one conversion covers all types of MongoDB, with `to` as name, number or `{type, subtype}`, `base`, `format`, `byteOrder`, `onError` and `onNull`; an impossible conversion is error 241. `$toUUID`, `$toArray` and `$toObject` are new, as is an `Expr.convert` with all arguments; `JsonParser.parseStrict` refuses missing and surplus commas.
+
 #### InMemoryDriver / PoppyDB: `$range` with step 0 filled the heap, and more wrong or unbounded operators (#696)
 **Changed behaviour**, see item 70 of the [migration guide](https://github.com/sboesebeck/morphium/blob/v7.0.0/docs/howtos/migration-v6-to-v7.md). On PoppyDB one `$range` could stop the server: step 0 is refused now, and a list over MongoDB's limit of 100 MB before it is built; `$round` and `$trunc` take a place from -20 to 100 only. `$range`, `$multiply`, `$split`, `$indexOfArray`, `$objectToArray`, `$sqrt`, the logarithms and `$substr*` answer and refuse as MongoDB does. A compound `_id` of `$group` reports the error of its expression, `$setUnion`/`$concatArrays` as accumulators follow a path through an array, and `$sum`/`$avg` of a decimal and an infinite or NaN double are infinite or NaN. `Expr.multiply(Expr...)` and the shorter forms of `Expr.range` and `Expr.indexOfArray` are new.
 

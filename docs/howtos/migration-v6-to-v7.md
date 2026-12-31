@@ -1442,6 +1442,13 @@ On the InMemoryDriver and PoppyDB:
 - `$substr*` take numbers and dates, `$substr` counts UTF-8 bytes; errors carry MongoDB's codes (a split character was an `IllegalArgumentException`).
 - `$group`: the error of an expression in a compound `_id` is raised; `$setUnion`/`$concatArrays` follow a path through an array; `$sum`/`$avg` of a decimal and an infinite or NaN double are infinite or NaN.
 
+`$convert` and the `$to...` operators (#629):
+
+- A value of another type is converted now, or refused with error 241: `{$convert: {input: "42", to: "int"}}` is `42` (the string before), an int to `date` or `objectId` is an error.
+- `$toInt`, `$toLong`, `$toDouble` answered `0` for a type they did not know and failed with a Java exception for `"1.5"`; `$toDecimal` answered a `Double`, it answers a decimal (`BigDecimal`) now.
+- `$toString` writes numbers as MongoDB does (`1e+20`, `1`), documents and arrays as JSON, binData as UUID or base64 (a Java `toString()` before).
+- `onError: null` answers `null` (the error was raised before).
+
 **Do:** check expectations of these operators and catch `MorphiumDriverException`.
 
 ## Tests with the InMemoryDriver

@@ -127,6 +127,24 @@ public abstract class Expr {
                 // {$year: {date: ..., timezone: ...}}; any other document is an expression that gives the date
                 return payload.containsKey("date") ? datePartOf(name, parse(payload.get("date")), parseParam(payload, "timezone")) : null;
 
+            case "convert": {
+                for (Object key : payload.keySet()) {
+                    if (!CONVERT_ARGUMENTS.contains(key)) {
+                        return refusedExpr("convert", payload, 9, "$convert found an unknown argument: " + key);
+                    }
+                }
+
+                for (String required : List.of("input", "to")) {
+                    if (!payload.containsKey(required)) {
+                        return refusedExpr("convert", payload, 9, "Missing '" + required + "' parameter to $convert");
+                    }
+                }
+
+                return convert(parse(payload.get("input")), parse(payload.get("to")), parseParam(payload, "onError"),
+                               parseParam(payload, "onNull"), parseParam(payload, "base"), parseParam(payload, "format"),
+                               parseParam(payload, "byteOrder"));
+            }
+
             case "filter": {
                 requireKeys("filter", payload, Set.of("input", "as", "cond", "limit", "arrayIndexAs"));
 
@@ -195,6 +213,23 @@ public abstract class Expr {
             default:
                 return null;
         }
+    }
+
+    private static final Set<String> CONVERT_ARGUMENTS = Set.of("input", "to", "onError", "onNull", "base", "format", "byteOrder");
+
+    /** parse() loses the code of an exception a builder throws, so what mongod refuses is refused on evaluation */
+    private static Expr refusedExpr(String op, Object operand, int code, String message) {
+        return new ValueExpr() {
+            @Override
+            public Object toQueryObject() {
+                return UtilsMap.of("$" + op, operand);
+            }
+
+            @Override
+            public Object evaluate(Map<String, Object> context) {
+                throw expressionError(code, message);
+            }
+        };
     }
 
     /** The name a loop declares in a named-parameter document: {@code null} when the key is absent. */
@@ -574,13 +609,13 @@ public abstract class Expr {
 
     // ---- dates and timestamps (GH-401) ------------------------------------------------------------------------------------
 
-    private static final DateTimeFormatter DATE_TO_STRING = DateTimeFormatter.ofPattern("yyyy-MM-dd'T'HH:mm:ss.SSS'Z'").withZone(ZoneOffset.UTC);
+    static final DateTimeFormatter DATE_TO_STRING = DateTimeFormatter.ofPattern("yyyy-MM-dd'T'HH:mm:ss.SSS'Z'").withZone(ZoneOffset.UTC);
 
     private static boolean isDateOrTimestamp(Object v) {
         return v instanceof Date || v instanceof MongoTimestamp;
     }
 
-    private static MorphiumDriverException expressionError(int code, String message) {
+    static MorphiumDriverException expressionError(int code, String message) {
         MorphiumDriverException ex = new MorphiumDriverException(message);
         ex.setMongoCode(code);
         return ex;
@@ -600,71 +635,6 @@ public abstract class Expr {
         }
 
         throw expressionError(14, "can't $subtract " + bsonTypeName(b) + " from " + (a instanceof Date ? "Date" : bsonTypeName(a)));
-    }
-
-    /** the conversion of a date or a timestamp to the type with the given $convert alias */
-    private static Object convertDateOrTimestamp(Object in, String target) {
-        Long millis = in instanceof Date d ? d.getTime() : null;
-
-        switch (target) {
-            case "string":
-                if (in instanceof MongoTimestamp ts) {
-                    return "Timestamp(" + (ts.getTime() & 0xFFFFFFFFL) + ", " + (ts.getInc() & 0xFFFFFFFFL) + ")";
-                }
-
-                return DATE_TO_STRING.format(Instant.ofEpochMilli(millis));
-
-            case "bool":
-                return true;
-
-            case "date":
-                return new Date(millis != null ? millis : ((MongoTimestamp) in).getEpochMillis());
-
-            case "long":
-                if (millis != null) {
-                    return millis;
-                }
-
-                break;
-
-            case "double":
-                if (millis != null) {
-                    return millis.doubleValue();
-                }
-
-                break;
-
-            case "decimal":
-                if (millis != null) {
-                    return BigDecimal.valueOf(millis);
-                }
-
-                break;
-
-            default:
-                break;
-        }
-
-        throw expressionError(241, "Unsupported conversion from " + bsonTypeName(in) + " to " + target + " in $convert with no onError value");
-    }
-
-    /** the alias of a $convert target given as alias or as type number; null for what is not known here */
-    private static String convertTarget(Object to) {
-        if (to instanceof Number n) {
-            return switch (n.intValue()) {
-                case 1 -> "double";
-                case 2 -> "string";
-                case 7 -> "objectId";
-                case 8 -> "bool";
-                case 9 -> "date";
-                case 16 -> "int";
-                case 18 -> "long";
-                case 19 -> "decimal";
-                default -> null;
-            };
-        }
-
-        return to instanceof String s && List.of("double", "string", "objectId", "bool", "date", "int", "long", "decimal").contains(s) ? s : null;
     }
 
     public static Expr doubleExpr(double d) {
@@ -2703,16 +2673,11 @@ public abstract class Expr {
     }
 
     public static Expr toDate(Expr e) {
-        return new OpExprNoList("toDate", e) {
-            @Override
-            public Object evaluate(Map<String, Object> context) {
-                return toDateValue(eval(e, context), "$toDate");
-            }
-        };
+        return shortConversion("toDate", e, "date", null);
     }
 
     /**
-     * Shared date coercion for $toDate and the date arithmetic operators: Date passthrough,
+     * Date coercion of the date arithmetic operators: Date passthrough,
      * epoch millis for numbers, ObjectId timestamp, ISO-8601 strings; null stays null.
      */
     private static Date toDateValue(Object val, String op) {
@@ -2747,7 +2712,7 @@ public abstract class Expr {
         throw new IllegalArgumentException(op + ": cannot convert " + val.getClass().getName() + " to a date");
     }
 
-    private static Date parseDateString(String s, String op) {
+    static Date parseDateString(String s, String op) {
         try {
             return Date.from(Instant.parse(s));
         } catch (Exception ignored) {
@@ -3723,12 +3688,8 @@ public abstract class Expr {
             return s;
         }
 
-        if (v instanceof Number n) {
-            return TypeConversion.numberToString(n);
-        }
-
-        if (isDateOrTimestamp(v)) {
-            return (String) convertDateOrTimestamp(v, "string");
+        if (v instanceof Number || isDateOrTimestamp(v)) {
+            return (String) TypeConversion.convert(v, new TypeConversion.Target("string", 0), TypeConversion.Options.NONE);
         }
 
         throw expressionError(16007, "can't convert from BSON type " + bsonTypeName(v) + " to String");
@@ -3815,16 +3776,19 @@ public abstract class Expr {
     }
 
     public static Expr toStr(Expr e) {
-        return new OpExprNoList("toString", e) {
+        // binData is written as a UUID or in base64
+        return shortConversion("toString", e, "string", "auto");
+    }
+
+    /** The short form of $convert: {@code null} stays {@code null}, everything else converts as $convert does. */
+    private static Expr shortConversion(String op, Expr e, String type, String format) {
+        TypeConversion.Target target = new TypeConversion.Target(type, 0);
+        TypeConversion.Options options = new TypeConversion.Options(null, format, false);
+        return new OpExprNoList(op, e) {
             @Override
             public Object evaluate(Map<String, Object> context) {
                 Object v = eval(e, context);
-
-                if (isDateOrTimestamp(v)) {
-                    return convertDateOrTimestamp(v, "string");
-                }
-
-                return v != null ? v.toString() : null;
+                return v == null ? null : TypeConversion.convert(v, target, options);
             }
         };
     }
@@ -3964,52 +3928,58 @@ public abstract class Expr {
     }
 
     public static Expr convert(Expr input, Expr to, Expr onError, Expr onNull) {
-        return new MapOpExpr("convert", UtilsMap.of("input", input, "to", to, "onError", onError, "onNull", onNull)) {
+        return convert(input, to, onError, onNull, null, null, null);
+    }
+
+    /**
+     * $convert with all its arguments; every one but {@code input} and {@code to} may be {@code null}: not given.
+     *
+     * @param base      2, 8, 10 or 16, for numbers to and from strings
+     * @param format    base64, base64url, utf8, hex, uuid or auto, for binData to and from strings
+     * @param byteOrder little (the default) or big, for numbers to and from binData
+     */
+    public static Expr convert(Expr input, Expr to, Expr onError, Expr onNull, Expr base, Expr format, Expr byteOrder) {
+        Map<String, Expr> params = new LinkedHashMap<>();
+        params.put("input", input);
+        params.put("to", to);
+        params.put("onError", onError);
+        params.put("onNull", onNull);
+        params.put("base", base);
+        params.put("format", format);
+        params.put("byteOrder", byteOrder);
+        return new MapOpExpr("convert", params) {
             @Override
             public Object evaluate(Map<String, Object> context) {
                 Object in = eval(input, context);
+                Object type = eval(to, context);
+                // mongod checks 'to' even when there is no input
+                TypeConversion.Target target = type == null ? null : TypeConversion.target(type);
 
                 if (in == null) {
                     return onNull == null ? null : eval(onNull, context);
                 }
 
-                return convertValue(in, eval(to, context), onError, context);
-            }
-        };
-    }
-
-    /** $convert converts dates and timestamps; any other value is handed on as it is */
-    private static Object convertValue(Object in, Object to, Expr onError, Map<String, Object> context) {
-        String target = convertTarget(to);
-
-        if (!isDateOrTimestamp(in) || target == null) {
-            return in;
-        }
-
-        try {
-            return convertDateOrTimestamp(in, target);
-        } catch (MorphiumDriverException ex) {
-            // a builder call without onError hands in null or a null literal
-            if (onError == null || onError.toQueryObject() == null) {
-                throw ex;
-            }
-
-            return onError.evaluate(context);
-        }
-    }
-
-    private static Expr convert(Map map) {
-        //noinspection unchecked
-        return new MapOpExpr("convert", map) {
-            @Override
-            public Object evaluate(Map<String, Object> context) {
-                Object in = eval((Expr) map.get("input"), context);
-
-                if (in == null) {
-                    return map.get("onNull") == null ? null : eval((Expr) map.get("onNull"), context);
+                if (target == null) {
+                    return null;
                 }
 
-                return convertValue(in, eval((Expr) map.get("to"), context), (Expr) map.get("onError"), context);
+                TypeConversion.Options options = TypeConversion.options(optional(base, context), optional(format, context),
+                                                 optional(byteOrder, context));
+
+                try {
+                    return TypeConversion.convert(in, target, options);
+                } catch (MorphiumDriverException ex) {
+                    // onError is for a conversion that fails, not for wrong arguments
+                    if (onError == null || !Integer.valueOf(241).equals(ex.getMongoCode())) {
+                        throw ex;
+                    }
+
+                    return eval(onError, context);
+                }
+            }
+
+            private Object optional(Expr e, Map<String, Object> context) {
+                return e == null ? null : eval(e, context);
             }
         };
     }
@@ -4034,131 +4004,48 @@ public abstract class Expr {
     }
 
     public static Expr toBool(Expr e) {
-        return new OpExprNoList("toBool", e) {
-            @Override
-            public Object evaluate(Map<String, Object> context) {
-                Object v = eval(e, context);
-
-                if (v == null || v instanceof Boolean) {
-                    return v;
-                }
-
-                // a number is false for zero only, every other value is true
-                return !(v instanceof Number n && n.doubleValue() == 0);
-            }
-        };
+        return shortConversion("toBool", e, "bool", null);
     }
 
     public static Expr toDecimal(Expr e) {
-        return new OpExprNoList("toDecimal", e) {
-            @Override
-            public Object evaluate(Map<String, Object> context) {
-                Object v = eval(e, context);
-
-                if (v == null) {
-                    return null;
-                }
-
-                return isDateOrTimestamp(v) ? convertDateOrTimestamp(v, "decimal") : Double.valueOf(v.toString());
-            }
-        };
+        return shortConversion("toDecimal", e, "decimal", null);
     }
 
     public static Expr toDouble(Expr e) {
-        return new OpExprNoList("toDouble", e) {
-            @Override
-            public Object evaluate(Map<String, Object> context) {
-                //LoggerFactory.getLogger(Expr.class).error("not implemented yet,sorry");
-                var res = eval(e, context);
-
-                if (res == null) {
-                    return null;
-                }
-
-                if (isDateOrTimestamp(res)) {
-                    return convertDateOrTimestamp(res, "double");
-                }
-
-                if (res instanceof Number) {
-                    return ((Number) res).doubleValue();
-                }
-
-                if (res instanceof String) {
-                    return Integer.valueOf((String) res).doubleValue();
-                }
-                return 0;
-            }
-        };
+        return shortConversion("toDouble", e, "double", null);
     }
 
     public static Expr toInt(Expr e) {
-        return new OpExprNoList("toInt", e) {
-            @Override
-            public Object evaluate(Map<String, Object> context) {
-                var res = eval(e, context);
-
-                if (res == null) {
-                    return null;
-                }
-
-                if (isDateOrTimestamp(res)) {
-                    return convertDateOrTimestamp(res, "int");
-                }
-
-                if (res instanceof Number) {
-                    return ((Number) res).intValue();
-                }
-
-                if (res instanceof String) {
-                    return Integer.valueOf((String) res).intValue();
-                }
-                return 0;
-            }
-        };
+        return shortConversion("toInt", e, "int", null);
     }
 
     public static Expr toLong(Expr e) {
-        return new OpExprNoList("toLong", e) {
+        return shortConversion("toLong", e, "long", null);
+    }
+
+    public static Expr toObjectId(Expr e) {
+        return shortConversion("toObjectId", e, "objectId", null);
+    }
+
+    /** a string in the UUID form, or a binData of subtype 4 (MongoDB 8.0) */
+    public static Expr toUUID(Expr e) {
+        return new OpExprNoList("toUUID", e) {
             @Override
             public Object evaluate(Map<String, Object> context) {
-                var res = eval(e, context);
-
-                if (res == null) {
-                    return null;
-                }
-
-                if (isDateOrTimestamp(res)) {
-                    return convertDateOrTimestamp(res, "long");
-                }
-
-                if (res instanceof Number) {
-                    return ((Number) res).longValue();
-                }
-
-                if (res instanceof String) {
-                    return Integer.valueOf((String) res).longValue();
-                }
-                return 0;
+                Object v = eval(e, context);
+                return v == null ? null : TypeConversion.toUuid(v);
             }
         };
     }
 
-    public static Expr toObjectId(Expr e) {
-        return new OpExprNoList("toObjectId", e) {
-            @Override
-            public Object evaluate(Map<String, Object> context) {
-                //LoggerFactory.getLogger(Expr.class).error("not implemented yet,sorry");
-                Object o = eval(e, context);
+    /** a JSON array or a binData vector as array (MongoDB 8.3) */
+    public static Expr toArray(Expr e) {
+        return shortConversion("toArray", e, "array", null);
+    }
 
-                if (o instanceof String) {
-                    o = new MorphiumId((String) o);
-                } else if (o instanceof ObjectId) {
-                    o = new MorphiumId(((ObjectId) o).toHexString());
-                }
-
-                return o;
-            }
-        };
+    /** a JSON object as document (MongoDB 8.3) */
+    public static Expr toObject(Expr e) {
+        return shortConversion("toObject", e, "object", null);
     }
 
     public static Expr type(Expr e) {
@@ -4175,7 +4062,7 @@ public abstract class Expr {
      * cannot be distinguished from an explicit null here, so both report "null" (the server
      * would report "missing" for absent fields).
      */
-    private static String bsonTypeName(Object v) {
+    static String bsonTypeName(Object v) {
         if (v == null) {
             return "null";
         }
@@ -4192,8 +4079,16 @@ public abstract class Expr {
             return "object";
         }
 
-        if (v instanceof byte[] || v instanceof org.bson.types.Binary) {
+        if (v instanceof byte[] || v instanceof org.bson.types.Binary || v instanceof UUID) {
             return "binData";
+        }
+
+        if (v instanceof de.caluga.morphium.driver.bson.MongoMinKey) {
+            return "minKey";
+        }
+
+        if (v instanceof de.caluga.morphium.driver.bson.MongoMaxKey) {
+            return "maxKey";
         }
 
         if (v instanceof List || v.getClass().isArray()) {
@@ -4228,7 +4123,7 @@ public abstract class Expr {
             return "long";
         }
 
-        if (v instanceof BigDecimal) {
+        if (v instanceof BigDecimal || v instanceof org.bson.types.Decimal128) {
             return "decimal";
         }
 
