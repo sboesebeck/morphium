@@ -227,6 +227,11 @@ public class ObjectMapperImpl implements MorphiumObjectMapper {
             && morphium.getConfig().objectMappingSettings().isUseBsonDecimal128();
     }
 
+    /** MOR-126: a calendar in a list or map is the date, as in a field. Before, store() raised for it, with Java serialization and without. */
+    private boolean isStoredAsDate(Object value) {
+        return value.getClass() == GregorianCalendar.class && !customMappers.containsKey(GregorianCalendar.class);
+    }
+
     private boolean objectSerializationEnabled() {
         return morphium != null && morphium.getConfig() != null
             && morphium.getConfig().objectMappingSettings().isObjectSerializationEnabled();
@@ -1231,6 +1236,8 @@ public class ObjectMapperImpl implements MorphiumObjectMapper {
                     lst.add(new ObjectId(((MorphiumId) lo).getBytes()));
                 } else if (lo instanceof Enum) {
                     lst.add(serializeEnum(elementClass, ((Enum) lo), storage));
+                } else if (isStoredAsDate(lo)) {
+                    lst.add(((Calendar) lo).getTime());
                 } else if (loClass.isPrimitive() || isWireType(loClass)) {
                     lst.add(lo);
                 } else if (loClass.isArray()) {
@@ -1342,6 +1349,8 @@ public class ObjectMapperImpl implements MorphiumObjectMapper {
                     }
                 } else if (mval instanceof Enum) {
                     mval = serializeEnum(elementClass, (Enum) mval, storage);
+                } else if (isStoredAsDate(mval)) {
+                    mval = ((Calendar) mval).getTime();
                 } else if (mval instanceof MorphiumId) {
                     mval = new ObjectId(((MorphiumId) mval).getBytes());
                 } else if (!mvalClass.isPrimitive() && !isWireType(mvalClass)) {
