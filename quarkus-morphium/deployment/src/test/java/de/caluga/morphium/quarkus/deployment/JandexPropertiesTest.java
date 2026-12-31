@@ -109,6 +109,14 @@ class JandexPropertiesTest {
     }
 
     @Test
+    void aSortNameTakesADot() throws Exception {
+        JandexProperties p = properties(Person.class);
+
+        assertThat(p.resolveValue("address.city.cityName")).isEqualTo("address.city.cityName");
+        assertThatThrownBy(() -> p.resolveValue("address.nope")).isInstanceOf(IllegalArgumentException.class);
+    }
+
+    @Test
     void refusesWhatTheIndexShowsToBeWrong() throws Exception {
         JandexProperties p = properties(Person.class);
 

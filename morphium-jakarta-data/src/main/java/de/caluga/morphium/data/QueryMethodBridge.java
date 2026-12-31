@@ -128,6 +128,10 @@ public final class QueryMethodBridge {
 
         QueryDescriptor descriptor = describe(repo, methodName, orderBySpec);
 
+        // a Sort names a property as well, in whatever form: refused before any query (GH-695)
+        PropertyResolver resolver = new PropertyResolver(repo.getMorphium().getARHelper(), repo.getMetadata().entityClass());
+        List<SortPlan.Entry> dynamicOrder = SortPlan.dynamic(args).stream().map(e -> new SortPlan.Entry(resolver.property(e.property()).path(), e.ascending())).toList();
+
         // Regression fix (see commit 11f669e77 review, PR #267): this overload used to always
         // fall through to a plain find (query.asList()/asBoolean-from-list-emptiness) further
         // down, no matter what descriptor.prefix() said. That is correct for FIND, but for
@@ -167,8 +171,8 @@ public final class QueryMethodBridge {
         QueryExecutor.applyConditions(query, descriptor, args, morphium, entityClass);
 
         // The static order (method name, @OrderBy) first, then every dynamic Sort / Sort... / Order in the order of the parameters (MOR-081)
-        List<SortPlan.Entry> order = SortPlan.merge(SortPlan.fromOrderSpecs(descriptor.orderBy()), SortPlan.dynamic(args));
-        SortPlan.apply(query, order, morphium, entityClass);
+        List<SortPlan.Entry> order = SortPlan.merge(SortPlan.fromOrderSpecs(descriptor.orderBy()), dynamicOrder);
+        SortPlan.apply(query, order, property -> resolver.property(property).storedPaths().get(0));
 
         // findFirstBy... / findFirst3By... has its own limit: the specification does not combine it with a Limit or PageRequest parameter
         if (descriptor.limit() > 0) {
@@ -403,7 +407,11 @@ public final class QueryMethodBridge {
             // Merge method-name-derived OrderBy with @OrderBy annotation specs
             if (!orderBySpec.isEmpty()) {
                 var mergedOrderBy = new ArrayList<>(parsed.orderBy());
-                mergedOrderBy.addAll(parseOrderBySpec(orderBySpec));
+
+                for (QueryDescriptor.OrderSpec spec : parseOrderBySpec(orderBySpec)) {
+                    mergedOrderBy.add(new QueryDescriptor.OrderSpec(resolver.property(spec.field()).path(), spec.direction()));
+                }
+
                 return parsed.withOrderBy(mergedOrderBy);
             }
 

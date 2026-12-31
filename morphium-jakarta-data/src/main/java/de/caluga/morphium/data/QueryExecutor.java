@@ -187,7 +187,8 @@ public final class QueryExecutor {
                              List<OrderSpec> orderSpecs,
                              Morphium morphium,
                              Class entityClass) {
-        SortPlan.apply(query, SortPlan.fromOrderSpecs(orderSpecs), morphium, entityClass);
+        PropertyResolver resolver = new PropertyResolver(morphium.getARHelper(), entityClass);
+        SortPlan.apply(query, SortPlan.fromOrderSpecs(orderSpecs), property -> resolver.property(property).storedPaths().get(0));
     }
 
     @SuppressWarnings("unchecked")

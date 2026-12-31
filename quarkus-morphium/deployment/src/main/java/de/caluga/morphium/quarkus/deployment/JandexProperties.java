@@ -69,7 +69,7 @@ final class JandexProperties {
         return found.path();
     }
 
-    /** the Java path of the field that a value parameter of an {@code updateBy} method names */
+    /** the Java path of a name as it is written: a value parameter of an {@code updateBy} method, an {@code @OrderBy} */
     String resolveValue(String name) {
         return find(name).path();
     }
@@ -86,8 +86,10 @@ final class JandexProperties {
             return new Found(direct.via().name(), false);
         }
 
-        if (name.indexOf('_') >= 0) {
-            String[] parts = name.split("_", -1);
+        String delimiter = name.indexOf('.') >= 0 ? "\\." : name.indexOf('_') >= 0 ? "_" : null;
+
+        if (delimiter != null) {
+            String[] parts = name.split(delimiter, -1);
             Node node = root;
             List<String> path = new ArrayList<>();
             boolean container = false;

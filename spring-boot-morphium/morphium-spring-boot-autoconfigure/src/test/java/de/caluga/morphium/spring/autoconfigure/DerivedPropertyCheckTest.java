@@ -59,6 +59,15 @@ class DerivedPropertyCheckTest {
         java.util.List<OtherEntity> findByLabel(String label);
     }
 
+    interface TypoOrderByName extends MorphiumRepository<TestEntity, MorphiumId> {
+        java.util.List<TestEntity> findByStatusOrderByNmaeAsc(String status);
+    }
+
+    interface TypoOrderByAnnotation extends MorphiumRepository<TestEntity, MorphiumId> {
+        @jakarta.data.repository.OrderBy("nmae")
+        java.util.List<TestEntity> findByStatus(String status);
+    }
+
     @Autowired
     Morphium morphium;
 
@@ -105,6 +114,12 @@ class DerivedPropertyCheckTest {
     @Test
     void aMethodIsCheckedAgainstTheEntityThatItWorksOn() {
         create(TwoEntities.class);
+    }
+
+    @Test
+    void anUnknownOrderIsRefusedWhenTheRepositoryIsCreated() {
+        assertThrows(IllegalStateException.class, () -> create(TypoOrderByName.class));
+        assertThrows(IllegalStateException.class, () -> create(TypoOrderByAnnotation.class));
     }
 
     @Test

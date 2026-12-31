@@ -981,6 +981,17 @@ public class MorphiumDataProcessor {
                     + "." + methodName + ": " + e.getMessage(), e);
         }
 
+        // the names of @OrderBy, which the runtime resolves (GH-695)
+        if (!orderBySpec.isEmpty()) {
+            for (String part : orderBySpec.split(",")) {
+                try {
+                    properties.resolveValue(part.split(":")[0]);
+                } catch (IllegalArgumentException e) {
+                    throw new IllegalStateException("@OrderBy on " + method.declaringClass().name() + "." + methodName + ": " + e.getMessage(), e);
+                }
+            }
+        }
+
         // Detect dynamic Sort/Order/PageRequest/Limit parameters -- same convention as
         // generateFindAnnotatedMethod: these are matched by type, not by an annotation, so a
         // derived findBy*/countBy*/existsBy*/deleteBy* method can accept them too (Jakarta Data

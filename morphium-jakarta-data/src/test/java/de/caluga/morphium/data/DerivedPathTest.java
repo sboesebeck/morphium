@@ -12,6 +12,9 @@ import de.caluga.morphium.annotations.Property;
 import de.caluga.morphium.annotations.Reference;
 import de.caluga.morphium.driver.MorphiumId;
 import de.caluga.morphium.driver.inmem.InMemoryDriver;
+import jakarta.data.Sort;
+import jakarta.data.page.CursoredPage;
+import jakarta.data.page.PageRequest;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.MethodSource;
@@ -262,6 +265,57 @@ class DerivedPathTest {
         refused.forEach((name, message) -> assertThatThrownBy(() -> call("deleteBy" + name + "IsNull")).as(name).isInstanceOf(IllegalArgumentException.class)
                 .hasMessageContaining(message));
         assertThat(morphium.createQueryFor(Person.class).countAll()).isEqualTo(2L);
+    }
+
+    @SuppressWarnings("unchecked")
+    private List<String> ordered(String method, String orderBySpec, Object... args) {
+        int sort = args.length > 0 && args[0] instanceof Sort<?> ? 0 : -1;
+        return ((List<Person>) QueryMethodBridge.executeQuery(repo, method, args, false, false, false, false, orderBySpec, sort, -1, -1, -1)).stream().map(p -> p.id).toList();
+    }
+
+    @ParameterizedTest
+    @MethodSource("drivers")
+    void everyFormOfSortNamesAPath(String driver) {
+        start(driver);
+
+        assertThat(ordered("findByIdNotOrderByAddress_StreetDesc", "", "x")).containsExactly("p2", "p1");
+        assertThat(ordered("findByIdNotOrderByAddressStreetAsc", "", "x")).containsExactly("p1", "p2");
+        assertThat(ordered("findByIdNot", "address.street:DESC", "x")).containsExactly("p2", "p1");
+        assertThat(ordered("findByIdNot", "address_city_cityName:DESC", "x")).containsExactly("p2", "p1");
+
+        for (String property : new String[] {"address.street", "address_Street", "AddressStreet", "address.str"}) {
+            assertThat((List<?>) QueryMethodBridge.executeQuery(repo, "findByIdNot", new Object[] {"x", Sort.desc(property)}, false, false, false, false, "", 1, -1, -1, -1))
+                    .extracting(p -> ((Person) p).id).as(property).containsExactly("p2", "p1");
+        }
+    }
+
+    @ParameterizedTest
+    @MethodSource("drivers")
+    void aWrongSortIsRefusedBeforeAnyQuery(String driver) {
+        start(driver);
+
+        assertThatThrownBy(() -> call("findByIdNotOrderByNopeAsc", "x")).hasMessageContaining("nope");
+        assertThatThrownBy(() -> ordered("findByIdNot", "nope:ASC", "x")).hasMessageContaining("nope");
+        assertThatThrownBy(() -> QueryMethodBridge.executeQuery(repo, "deleteByIdNot", new Object[] {"x", Sort.asc("nope")}, false, false, false, false, "", 1, -1, -1, -1))
+                .isInstanceOf(IllegalArgumentException.class).hasMessageContaining("nope");
+        assertThat(morphium.createQueryFor(Person.class).countAll()).isEqualTo(2L);
+    }
+
+    @SuppressWarnings("unchecked")
+    @ParameterizedTest
+    @MethodSource("drivers")
+    void aCursoredPageOverAPath(String driver) {
+        start(driver);
+
+        CursoredPage<Person> first = (CursoredPage<Person>) QueryMethodBridge.executeQuery(repo, "findByIdNotOrderByAddress_City_CityNameAsc",
+                new Object[] {"x", PageRequest.ofSize(1)}, false, false, false, false, "", -1, -1, 1, -1, true);
+        assertThat(first.content()).extracting(p -> p.id).containsExactly("p1");
+        CursoredPage<Person> second = (CursoredPage<Person>) QueryMethodBridge.executeQuery(repo, "findByIdNotOrderByAddress_City_CityNameAsc",
+                new Object[] {"x", first.nextPageRequest()}, false, false, false, false, "", -1, -1, 1, -1, true);
+        assertThat(second.content()).extracting(p -> p.id).containsExactly("p2");
+
+        assertThatThrownBy(() -> QueryMethodBridge.executeQuery(repo, "findByIdNotOrderByItems_ProductNameAsc", new Object[] {"x", PageRequest.ofSize(1)}, false, false, false, false,
+                "", -1, -1, 1, -1, true)).hasMessageContaining("list or map");
     }
 
     @ParameterizedTest
