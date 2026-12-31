@@ -291,6 +291,12 @@ public abstract class Expr {
                 }
             }
 
+            if ((k.equals("allElementsTrue") || k.equals("anyElementTrue")) && ((Map) o).get("$" + k) instanceof List<?> args
+                    && args.size() != 1) {
+                // the builder would wrap them into one array, mongod refuses them in a pipeline
+                throw expressionError(16020, "Expression $" + k + " takes exactly 1 arguments. " + args.size() + " were passed in.");
+            }
+
             // An operator with ONE operand ({$max: "$arr"} or {$max: ["$arr"]}) matches both overloads of a builder that has a
             // single-operand form and a varargs form (avg, max, min, sum, stdDevPop, stdDevSamp, mergeObjects). Only the
             // single-operand form walks into an array, which is what mongod does for one operand; the varargs form takes the
@@ -3046,58 +3052,30 @@ public abstract class Expr {
         };
     }
 
+    /**
+     * $allElementsTrue of one array. Several arguments are sent as one array literal, mongod takes one argument only.
+     */
     public static Expr allElementsTrue(Expr... e) {
-        return new OpExpr("allElementsTrue", Arrays.asList(e)) {
-            @Override
-            public Object evaluate(Map<String, Object> context) {
-                boolean ret = true;
-
-                for (Expr el : e) {
-                    if (!Boolean.TRUE.equals(eval(el, context))) {
-                        ret = false;
-                        break;
-                    }
-                }
-
-                return ret;
-            }
-        };
+        return elementsTrue("allElementsTrue", 17040, true, e);
     }
 
-    private static Expr allElementsTrue(List lst) {
-        //noinspection unchecked
-        return new OpExpr("alleElementsTrue", lst) {
-            @Override
-            public Object evaluate(Map<String, Object> context) {
-                boolean ret = true;
-
-                //noinspection unchecked
-                for (Expr el : (List<Expr>) lst) {
-                    if (!Boolean.TRUE.equals(eval(el, context))) {
-                        ret = false;
-                        break;
-                    }
-                }
-
-                return ret;
-            }
-        };
-    }
-
+    /** $anyElementTrue of one array; several arguments are sent as one array literal, see {@link #allElementsTrue}. */
     public static Expr anyElementTrue(Expr... e) {
-        return new OpExpr("anyElementTrue", Arrays.asList(e)) {
+        return elementsTrue("anyElementTrue", 17041, false, e);
+    }
+
+    private static Expr elementsTrue(String op, int code, boolean all, Expr[] args) {
+        Expr array = args.length == 1 ? args[0] : new ArrayExpr(args);
+        return new OpExpr(op, Collections.singletonList(array)) {
             @Override
             public Object evaluate(Map<String, Object> context) {
-                boolean ret = false;
-
-                for (Expr el : e) {
-                    if (Boolean.TRUE.equals(eval(el, context))) {
-                        ret = true;
-                        break;
+                for (Object element : arrayOperand(op, code, eval(array, context))) {
+                    if (isTruthy(element) != all) {
+                        return !all;
                     }
                 }
 
-                return ret;
+                return all;
             }
         };
     }

@@ -352,7 +352,7 @@ public class AggregationExprTest  {
                       anyElementTrue(bool(false), bool(true), field("checker"))
                      );
         log.info(Utils.toJsonString(e.toQueryObject()));
-        assertTrue((Utils.toJsonString( e.toQueryObject()).equals("{ \"$and\" :  [ { \"$gte\" :  [ 12, \"$test\"] } , { \"$lt\" :  [ \"$count\", 12.2] } , { \"$anyElementTrue\" :  [ false, true, \"$checker\"] } ] } ")));
+        assertTrue((Utils.toJsonString( e.toQueryObject()).equals("{ \"$and\" :  [ { \"$gte\" :  [ 12, \"$test\"] } , { \"$lt\" :  [ \"$count\", 12.2] } , { \"$anyElementTrue\" :  [  [ false, true, \"$checker\"]] } ] } ")));
     }
 
     @Test
@@ -362,7 +362,7 @@ public class AggregationExprTest  {
                      anyElementTrue(bool(false), bool(true), field("checker"))
                     );
         log.info(Utils.toJsonString(e.toQueryObject()));
-        assertTrue((Utils.toJsonString( e.toQueryObject()).equals("{ \"$or\" :  [ { \"$gte\" :  [ 12, \"$test\"] } , { \"$lt\" :  [ \"$count\", 12.2] } , { \"$anyElementTrue\" :  [ false, true, \"$checker\"] } ] } ")));
+        assertTrue((Utils.toJsonString( e.toQueryObject()).equals("{ \"$or\" :  [ { \"$gte\" :  [ 12, \"$test\"] } , { \"$lt\" :  [ \"$count\", 12.2] } , { \"$anyElementTrue\" :  [  [ false, true, \"$checker\"]] } ] } ")));
     }
 
     @Test
@@ -621,14 +621,14 @@ public class AggregationExprTest  {
     public void testAllElementsTrue() {
         Expr e = allElementsTrue(field("fld"), bool(true), field("other"));
         log.info(Utils.toJsonString(e.toQueryObject()));
-        assertTrue((Utils.toJsonString(e.toQueryObject()).equals("{ \"$allElementsTrue\" :  [ \"$fld\", true, \"$other\"] } ")));
+        assertTrue((Utils.toJsonString(e.toQueryObject()).equals("{ \"$allElementsTrue\" :  [  [ \"$fld\", true, \"$other\"]] } ")));
     }
 
     @Test
     public void testAnyElementTrue() {
         Expr e = anyElementTrue(field("fld"), bool(true), field("other"));
         log.info(Utils.toJsonString(e.toQueryObject()));
-        assertTrue((Utils.toJsonString(e.toQueryObject()).equals("{ \"$anyElementTrue\" :  [ \"$fld\", true, \"$other\"] } ")));
+        assertTrue((Utils.toJsonString(e.toQueryObject()).equals("{ \"$anyElementTrue\" :  [  [ \"$fld\", true, \"$other\"]] } ")));
     }
 
     @Test
