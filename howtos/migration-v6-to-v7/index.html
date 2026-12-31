@@ -5153,6 +5153,11 @@ and <code>SingleCollectionMessaging.MessageTimeoutException</code>/<code>SystemS
 <td>the exception itself</td>
 </tr>
 <tr>
+<td><code>Morphium.insertList(List)</code>, <code>Morphium.insert(...)</code> with a list and what calls them (the Jakarta Data <code>insertAll</code>) on a duplicate key; <code>insert(...)</code> of a single object already raised the exception itself in 6.3</td>
+<td>the <code>MorphiumDriverException</code> as the cause of a wrapping exception</td>
+<td>the <code>MorphiumDriverException</code> itself, <code>isDuplicateKey()</code> is <code>true</code>; code that unwraps with <code>getCause()</code> or <code>rootCause()</code> must also look at the exception itself</td>
+</tr>
+<tr>
 <td>every synchronous write, for an exception that is neither a <code>MorphiumDriverException</code> nor a <code>VersionMismatchException</code> (an <code>IllegalArgumentException</code> of the mapper, a <code>MorphiumAccessVetoException</code> of a storage listener, ...)</td>
 <td><code>RuntimeException</code> with that exception as the cause</td>
 <td>the exception itself</td>
