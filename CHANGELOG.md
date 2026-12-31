@@ -377,6 +377,9 @@ A write concern set on an `AggregateMongoCommand` is sent under its right name; 
 #### `Morphium.exists(db, collection)` looks for the exact name (#684)
 Against a server it was true when the name of another collection contained the given one (`order` and `orders`). A buffered write into such a new collection created neither its indexes nor its capped options, and `dropCollection` waited 10 seconds for a collection that was gone. `listCollections(pattern)` finds the pattern anywhere in the name with the InMemoryDriver too, as a server does.
 
+#### `listCollections` of the InMemoryDriver and PoppyDB takes any filter (#686)
+Only equality on `name` worked. Regular expressions had to match the whole name, `$in`, `$ne` and `$regex` found nothing, and filters on `type`, `options` or with `$or` were ignored. The filter is now a query on the returned documents, as with mongod. `nameOnly: true` returns only `name` and `type`, the id index is called `_id_`, and `info` holds `readOnly`.
+
 #### Closing Morphium lets a running flush of the write buffer finish (#685)
 `close()` interrupted it, the buffered writes of that flush were lost. It now waits for up to 5 seconds.
 

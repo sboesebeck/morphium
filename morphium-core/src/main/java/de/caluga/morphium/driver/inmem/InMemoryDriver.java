@@ -6089,40 +6089,11 @@ public class InMemoryDriver implements MorphiumDriver, MongoConnection {
         var cursorData = new ArrayList<Map<String, Object>>();
         Map<String, List<Map<String, Object>>> collectionsOfDb = existingDB(cmd.getDb());
 
-        // Get the name filter if specified. MongoDB's listCollections accepts either an exact
-        // string (equality) or a BSON regex for filter.name; the wire protocol decodes a BSON
-        // regex into java.util.regex.Pattern (see BsonDecoder). Stringifying a Pattern via
-        // String.valueOf() yields its regex source (e.g. "\Qfoo\E"), which can never equal a
-        // real collection name - that used to silently make every regex-filtered listCollections
-        // call over the wire (e.g. against PoppyDB) return zero matches.
-        Map<String, Object> filter = cmd.getFilter();
-        String nameFilter = null;
-        Pattern nameFilterPattern = null;
-        if (filter != null && filter.containsKey("name")) {
-            Object filterName = filter.get("name");
-            log.debug("listCollections filter: name={}, type={}", filterName,
-                      filterName != null ? filterName.getClass().getName() : "null");
-            if (filterName instanceof String) {
-                nameFilter = (String) filterName;
-            } else if (filterName instanceof Pattern) {
-                nameFilterPattern = (Pattern) filterName;
-            } else if (filterName != null) {
-                // Handle non-String, non-Pattern types by converting to string
-                nameFilter = String.valueOf(filterName);
-            }
-        }
+        boolean nameOnly = Boolean.TRUE.equals(cmd.getNameOnly());
 
         List<String> collectionKeys = collectionsOfDb == null ? List.of()
                 : new ArrayList<>(collectionsOfDb.keySet());
         for (String coll : collectionKeys) {
-            // Apply name filter if specified
-            if (nameFilter != null && !nameFilter.equals(coll)) {
-                continue;
-            }
-            if (nameFilterPattern != null && !nameFilterPattern.matcher(coll).matches()) {
-                continue;
-            }
-
             // Build options map - include capped status if applicable
             Doc options = new Doc();
             if (cappedCollections.containsKey(cmd.getDb()) && cappedCollections.get(cmd.getDb()).containsKey(coll)) {
@@ -6135,10 +6106,18 @@ public class InMemoryDriver implements MorphiumDriver, MongoConnection {
                     options.put("max", cappedInfo.get("max"));
                 }
             }
-            cursorData.add(Doc.of("name", coll, "type", "collection", "options", options, "info",
-                                  Doc.of("readonly", false, "UUID", UUID.randomUUID())).add("idIndex",
-                                          Doc.of("v", 2.0, "key", Doc.of("_id", 1), "name", "_id_1", "ns",
-                                                 cmd.getDb() + "." + coll)));
+            Doc description = Doc.of("name", coll, "type", "collection");
+
+            if (!nameOnly) {
+                description.add("options", options)
+                           .add("info", Doc.of("readOnly", false, "UUID", UUID.randomUUID()))
+                           .add("idIndex", Doc.of("v", 2, "key", Doc.of("_id", 1), "name", "_id_"));
+            }
+
+            // the filter is a query on what is returned (#686)
+            if (QueryHelper.matchesQuery(cmd.getFilter(), description, null)) {
+                cursorData.add(description);
+            }
         }
         addCursor(cmd.getDb(), "$cmd.listCollections", m, cursorData);
         addResult(ret, m);
