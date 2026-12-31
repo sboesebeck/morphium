@@ -11176,16 +11176,16 @@ public class InMemoryDriver implements MorphiumDriver, MongoConnection {
         }
     }
 
-    /** the tailable command last sent over one connection: the id of the find, or cursor and batch size of the getMore */
-    private record TailReply(int findId, long cursorId, int batchSize) {
+    /** the tailable command last sent over one connection: the id of the find, or cursor, batch size and maxTimeMS of the getMore */
+    private record TailReply(int findId, long cursorId, int batchSize, int maxTimeMs) {
 
         static TailReply of(MongoCommand<?> cmd, int commandId, Map<Long, TailCursor> tailCursors) {
             if (cmd instanceof FindCommand find && Boolean.TRUE.equals(find.isTailable())) {
-                return new TailReply(commandId, 0, 0);
+                return new TailReply(commandId, 0, 0, 0);
             }
 
             if (cmd instanceof GetMoreMongoCommand more && tailCursors.containsKey(more.getCursorId())) {
-                return new TailReply(0, more.getCursorId(), more.getBatchSize() == null ? 0 : more.getBatchSize());
+                return new TailReply(0, more.getCursorId(), more.getBatchSize() == null ? 0 : more.getBatchSize(), more.getMaxTimeMs() == null ? 0 : more.getMaxTimeMs());
             }
 
             return null;
@@ -11227,7 +11227,9 @@ public class InMemoryDriver implements MorphiumDriver, MongoConnection {
             TailCursor cursor = tailCursors.get(reply.cursorId());
 
             if (cursor != null) {
-                result = cursor.nextBatch(reply.batchSize(), timeout);
+                // as a server: the maxTimeMS of the getMore, within the read timeout (none for 0)
+                int wait = reply.maxTimeMs() <= 0 ? timeout : timeout <= 0 ? reply.maxTimeMs() : Math.min(reply.maxTimeMs(), timeout);
+                result = cursor.nextBatch(reply.batchSize(), wait);
             }
         } else {
             try {

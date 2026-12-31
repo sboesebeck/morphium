@@ -1342,6 +1342,20 @@ A value that cannot be used (broken percent escape, `tls=yes`, `tls` against `ss
 **Do:** make sure the server speaks TLS where the URL asks for it (for a certificate with another host name: `tlsAllowInvalidHostnames=true`) and that the credentials
 in the URL are valid; write `%20` where a `+` meant a space. Explicit configuration wins over the URL.
 
+### 60. `Query.tail()` goes on while the collection is quiet and raises errors (#676)
+
+**Affected:** applications that call `Query.tail()` against MongoDB or PoppyDB.
+
+| | 6.x | 7.0 |
+|---|---|---|
+| quiet collection | returned after about `maxWait` of server time (mongod) | goes on; `maxWait` is one wait of the server, at most 10000 ms |
+| error answer (collection not capped, cursor killed, `CappedPositionLost` 136) | a warning, then a normal return | `MorphiumDriverException` with the code |
+| connection lost, no answer in time | a normal return | `MorphiumDriverNoReplyException` |
+| `Morphium.close()` | a normal return | a normal return |
+
+**Do:** end a tail with a `MorphiumAccessVetoException` from the callback or by closing Morphium, not by waiting for `maxWait`; catch the exceptions and start the tail again where
+it has to survive a failover. A tail on an empty capped collection still ends at once on mongod, which closes such a cursor.
+
 ## Tests with the InMemoryDriver
 
 ### 47. The InMemoryDriver stores what a wire driver reads back

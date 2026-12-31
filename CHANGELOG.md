@@ -359,6 +359,9 @@ One atomic conditional update or upsert per repository method (`where`, `set`, `
 
 ### Fixed
 
+#### `Query.tail()` against a server does not end silently (#676)
+**Changed behaviour:** `maxWait` was sent as `maxTimeMS` of the `find`; mongod added up its working time over all `getMore`s, ended the cursor with an error, and `tail()` returned as if nothing had happened, after polling without pause. `maxWait` is now the wait of one `getMore` on the server (at most 10000 ms, 0 or less: 10000), and the tail goes on until the callback vetoes, the server closes the cursor or Morphium is closed. An error answer raises `MorphiumDriverException`, a missing answer `MorphiumDriverNoReplyException`. `GetMoreMongoCommand` sends `maxTimeMS` (it sent `maxTimeMs`, which no server reads); the InMemoryDriver honours it. New: `Morphium.isClosed()`.
+
 #### A tailable cursor of the InMemoryDriver delivers every inserted document (#675)
 Documents written between two `getMore` calls were lost, updates of existing documents were delivered as new ones, and two tails on one driver could read each other's answers. A cursor now keeps one subscription from its `find` until it is killed or its connection is given back; with more than 100000 unread documents it ends with error code 136 (`CappedPositionLost`), see `docs/inmemory-driver.md`.
 A change stream or tail that starts in the moment in which the last one on the same collection ends is registered now; it could get no events at all (InMemoryDriver and PoppyDB).

@@ -55,6 +55,13 @@ public class GetMoreMongoCommand extends MongoCommand<GetMoreMongoCommand> {
         m.put(getCommandName(), cursorId);
         m.put("collection", getColl());
         m.remove("cursorId");
+        // the server reads maxTimeMS, the name of the field would be ignored
+        m.remove("maxTimeMs");
+
+        if (maxTimeMs != null) {
+            m.put("maxTimeMS", maxTimeMs);
+        }
+
         return m;
     }
 
@@ -74,6 +81,11 @@ public class GetMoreMongoCommand extends MongoCommand<GetMoreMongoCommand> {
         }
 
         setColl((String) m.get("collection"));
+
+        if (m.get("maxTimeMS") instanceof Number max) {
+            maxTimeMs = validateMaxTimeMs(max);
+        }
+
         return this;
     }
 

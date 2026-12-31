@@ -49,6 +49,12 @@ import de.caluga.morphium.async.AsyncOperationType;
 import de.caluga.morphium.driver.Doc;
 import de.caluga.morphium.driver.MorphiumCursor;
 import de.caluga.morphium.driver.MorphiumDriverException;
+import de.caluga.morphium.driver.MorphiumDriverNetworkException;
+import de.caluga.morphium.driver.MorphiumDriverNoReplyException;
+import de.caluga.morphium.driver.CommandStatus;
+import de.caluga.morphium.driver.retry.FailurePhase;
+import de.caluga.morphium.driver.commands.MongoCommand;
+import de.caluga.morphium.driver.wireprotocol.OpMsg;
 import de.caluga.morphium.driver.commands.WriteReplyErrors;
 import de.caluga.morphium.driver.MorphiumId;
 import org.bson.types.ObjectId;
@@ -2914,12 +2920,23 @@ public class Query<T> implements Cloneable {
         return this;
     }
 
+    /** the longest one getMore of a tail lets the server wait, so a dead peer is noticed */
+    private static final int MAX_TAIL_SERVER_WAIT_MS = 10000;
+
     /**
-     * do a tail query
+     * Delivers the matching documents of a capped collection and then every matching document that is inserted, on the calling thread.
+     * The call blocks, also while the collection is quiet. It ends
+     * <ul>
+     * <li>when the callback throws a {@link MorphiumAccessVetoException};</li>
+     * <li>when the server closes the cursor (cursor id 0). mongod does that at once for an <em>empty</em> capped collection;</li>
+     * <li>when this Morphium instance is closed, at the latest with the next answer of the server;</li>
+     * <li>with an exception: the one the callback threw, a {@link de.caluga.morphium.driver.MorphiumDriverException} for an error the server
+     * answered (not a capped collection, cursor killed, ...), or a {@link MorphiumDriverNoReplyException} when no answer came.</li>
+     * </ul>
      *
-     * @param batchSize - determins how much data is read in one step
-     * @param maxWait - how long to wait _at most_ for data, throws Exception
-     *        otherwise
+     * @param batchSize - determines how much data is read in one step
+     * @param maxWait - how long the server waits for data in one step, in ms, at most 10000. It does not end the tail. 0 or less: no limit of
+     *        its own, the server waits 10000
      * @param cb - the callback being called for _every single document_ -
      *        the entity field is filled, lists will be null
      */
@@ -2928,52 +2945,68 @@ public class Query<T> implements Cloneable {
     public void tail(int batchSize, int maxWait, AsyncOperationCallback<T> cb) {
         var con = morphium.getDriver().getReadConnection(morphium.getReadPreferenceForClass(type));
 
-        if (maxWait == 0) {
-            maxWait = Integer.MAX_VALUE;
-        }
-
         try {
-            FindCommand cmd = new FindCommand(con).setTailable(true).setFilter(toQueryObject()).setSort(getSort()).setHint(hint).setLimit(getLimit()).setBatchSize(batchSize).setMaxTimeMS(maxWait)
-            .setDb(getDB()).setColl(getCollectionName());
+            // no maxTimeMS: mongod would add up its working time over all getMores and end the cursor with an error
+            FindCommand cmd = new FindCommand(con).setTailable(true).setAwaitData(true).setFilter(toQueryObject()).setSort(getSort()).setHint(hint).setLimit(getLimit())
+            .setBatchSize(batchSize).setDb(getDB()).setColl(getCollectionName());
 
             if (collation != null) {
                 cmd.setCollation(collation.toQueryObject());
             }
 
+            // the client has to wait longer than the server does, 0 is no limit
+            int driverMax = con.getDriver().getMaxWaitTime();
+            int serverWait = maxWait <= 0 ? MAX_TAIL_SERVER_WAIT_MS : Math.min(maxWait, MAX_TAIL_SERVER_WAIT_MS);
+            int getMoreTimeout = driverMax <= 0 ? 0 : (int) Math.min(Integer.MAX_VALUE, (long) serverWait + driverMax);
+            int readTimeout = maxWait <= 0 || driverMax <= 0 ? 0 : Math.max(maxWait, driverMax);
+            MongoCommand<?> next = cmd;
             long start = System.currentTimeMillis();
-            cmd.executeAsync();
             long cursorId = 0;
             // while a reply is outstanding the connection is busy: nothing can be sent over it, and a read that failed has closed it
             boolean replyPending = true;
 
             try {
                 while (true) {
-                    var answer = con.readNextMessage(maxWait); //con.getReplyFor(msgId, maxWait);
+                    OpMsg answer;
 
-                    if (answer == null) {
-                        // readNextMessage returns null (and has closed the connection) when the peer
-                        // went away or the deadline passed: there is no reply to look for a cursor in,
-                        // so end the tailing instead of NPE-ing on answer.getFirstDoc().
-                        log.debug("Tail: no message received - ending tailing");
-                        break;
+                    try {
+                        // not executeAsync(): it retries and may move the command to another connection, the reply is read from this one
+                        con.sendCommand(next);
+                        replyPending = true;
+                        answer = con.readNextMessage(readTimeout);
+
+                        if (answer == null) {
+                            throw (MorphiumDriverException) new MorphiumDriverNoReplyException("Tail: no reply - connection closed by peer or reply timed out")
+                            .setFailurePhase(FailurePhase.AWAITING_REPLY);
+                        }
+                    } catch (RuntimeException e) {
+                        if (morphium.isClosed()) {
+                            log.debug("Tail: ended by the close of Morphium", e);
+                            break;
+                        }
+
+                        // e.g. the heartbeat of the driver closed the connection: that is no reply, too
+                        if (!(e instanceof MorphiumDriverNetworkException) && !con.isConnected()) {
+                            throw (MorphiumDriverException) new MorphiumDriverNoReplyException("Tail: connection closed", e).setFailurePhase(FailurePhase.AWAITING_REPLY);
+                        }
+
+                        throw e;
                     }
 
                     replyPending = false;
-                    List<Map<String, Object>> batch = null;
-                    Map<String, Object> cursor = (Map<String, Object>) answer.getFirstDoc().get("cursor");
+                    Map<String, Object> reply = answer.getFirstDoc();
+
+                    if (reply != null && CommandStatus.of(reply) == CommandStatus.FAILURE) {
+                        throw MorphiumDriverException.ofErrorReply(reply);
+                    }
+
+                    Map<String, Object> cursor = reply == null ? null : (Map<String, Object>) reply.get("cursor");
 
                     if (cursor == null) {
-                        log.warn("No cursor in result");
-                        break;
+                        throw new MorphiumDriverException("Tail: no cursor in the reply").setFailurePhase(FailurePhase.POST_REPLY);
                     }
-                    if (cursor.containsKey("firstBatch")) {
-                        batch = (List<Map<String, Object>>) cursor.get("firstBatch");
-                    }
-                    else if (cursor.containsKey("nextBatch")) {
-                        batch = (List<Map<String, Object>>) cursor.get("nextBatch");
-                    } else {
-                        batch = new ArrayList<>();
-                    }
+
+                    List<Map<String, Object>> batch = (List<Map<String, Object>>) cursor.getOrDefault("firstBatch", cursor.getOrDefault("nextBatch", List.of()));
                     // before the callbacks run: the cursor has to be killed if one of them throws
                     cursorId = ((Number) cursor.get("id")).longValue();
                     boolean vetoed = false;
@@ -2988,15 +3021,16 @@ public class Query<T> implements Cloneable {
                     }
 
                     // id 0: the server has closed the cursor
-                    if (vetoed || cursorId == 0) {
+                    if (vetoed || cursorId == 0 || morphium.isClosed()) {
                         break;
                     }
 
-                    replyPending = true;
-                    new GetMoreMongoCommand(con).setBatchSize(batchSize).setColl(getCollectionName()).setDb(cmd.getDb()).setCursorId(cursorId).executeAsync();
+                    next = new GetMoreMongoCommand(con).setBatchSize(batchSize).setMaxTimeMs(serverWait).setColl(cmd.getColl()).setDb(cmd.getDb()).setCursorId(cursorId);
+                    readTimeout = getMoreTimeout;
                 }
             } finally {
-                if (cursorId != 0 && !replyPending) {
+                // on a closed connection the command would fetch another one
+                if (cursorId != 0 && !replyPending && con.isConnected()) {
                     try {
                         new KillCursorsCommand(con).setCursorIds(cursorId).setColl(cmd.getColl()).setDb(cmd.getDb()).execute();
                     } catch (Exception e) {

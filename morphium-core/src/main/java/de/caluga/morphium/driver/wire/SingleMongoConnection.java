@@ -995,7 +995,7 @@ public class SingleMongoConnection implements MongoConnection {
                 var ex = new MorphiumDocumentTooLargeException(formattedMsg);
                 ex.setMongoCode(codeObj);
                 ex.setFailurePhase(de.caluga.morphium.driver.retry.FailurePhase.POST_REPLY);
-                ex.setErrorLabels(errorLabelsOf(doc));
+                ex.setErrorLabels(MorphiumDriverException.errorLabelsOf(doc));
                 throw ex;
             }
 
@@ -1003,23 +1003,11 @@ public class SingleMongoConnection implements MongoConnection {
             ex.setMongoCode(codeObj);
             // #293: POST_REPLY - a server answer, not a transport problem; its labels are kept
             ex.setFailurePhase(de.caluga.morphium.driver.retry.FailurePhase.POST_REPLY);
-            ex.setErrorLabels(errorLabelsOf(doc));
+            ex.setErrorLabels(MorphiumDriverException.errorLabelsOf(doc));
             throw ex;
         }
 
         return doc;
-    }
-
-    /** #293: the reply's {@code errorLabels}, when it carries any ({@code null} otherwise). */
-    private static java.util.List<String> errorLabelsOf(Map<String, Object> doc) {
-        if (doc.get("errorLabels") instanceof java.util.List<?> l && !l.isEmpty()) {
-            java.util.List<String> labels = new java.util.ArrayList<>(l.size());
-            for (Object o : l) {
-                labels.add(String.valueOf(o));
-            }
-            return labels;
-        }
-        return null;
     }
 
     @SuppressWarnings("unchecked")
@@ -1385,16 +1373,7 @@ public class SingleMongoConnection implements MongoConnection {
         CommandStatus status = CommandStatus.of(doc);
 
         if (status == CommandStatus.FAILURE) {
-            Object codeObj = doc.get("code");
-            int code = codeObj instanceof Number ? ((Number) codeObj).intValue() : -1;
-            String errmsg = "Error: " + codeObj + " - " + doc.get("errmsg");
-
-            var ex = new MorphiumDriverException(errmsg);
-            ex.setMongoCode(codeObj);
-            // #293: POST_REPLY - the transport was fine, the server answered with this error
-            ex.setFailurePhase(de.caluga.morphium.driver.retry.FailurePhase.POST_REPLY);
-            ex.setErrorLabels(errorLabelsOf(doc));
-            throw ex;
+            throw MorphiumDriverException.ofErrorReply(doc);
         }
 
         // OK, or a reply whose "ok" we cannot judge (no field / not a number): the payload is what

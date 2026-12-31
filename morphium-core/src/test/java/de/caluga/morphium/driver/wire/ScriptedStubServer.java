@@ -25,6 +25,13 @@ import de.caluga.morphium.driver.wireprotocol.WireProtocolMessage;
 class ScriptedStubServer implements AutoCloseable {
     /** scripted "answer": the server closes the socket instead */
     static final Map<String, Object> DROP = Doc.of("drop", true);
+    /** scripted "answer": the request is never answered, the socket stays open */
+    static final Map<String, Object> HOLD = Doc.of("hold", true);
+    /** key of a scripted answer: milliseconds to wait before it is sent */
+    static final String DELAY = "stubDelayMs";
+
+    /** the commands received, without the hellos */
+    final List<Map<String, Object>> received = new CopyOnWriteArrayList<>();
 
     final AtomicInteger hellos = new AtomicInteger();
     private final ServerSocket serverSocket;
@@ -104,10 +111,21 @@ class ScriptedStubServer implements AutoCloseable {
                              .add("maxWriteBatchSize", 100000)
                              .add("localTime", new Date());
                 } else {
+                    received.add(doc);
                     answer = script.poll();
 
                     if (answer == DROP) {
                         return;
+                    }
+
+                    if (answer == HOLD) {
+                        continue;
+                    }
+
+                    if (answer != null && answer.get(DELAY) instanceof Number delay) {
+                        Thread.sleep(delay.longValue());
+                        answer = new java.util.LinkedHashMap<>(answer);
+                        answer.remove(DELAY);
                     }
 
                     if (answer == null) {

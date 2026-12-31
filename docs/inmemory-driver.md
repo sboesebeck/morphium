@@ -67,6 +67,7 @@ mvn test -Dmorphium.driver=inmem
 - Documents that are inserted later are matched with the filter and collation of the query. The projection is applied to the first batch only.
 - A cursor holds at most 100000 unread documents (`InMemoryDriver.setTailCursorLimit`). With more it ends, and the `getMore` fails with code 136 (`CappedPositionLost`).
 - A cursor ends with `killCursors`, `resetData`, a shutdown of the driver, or when the connection that opened it is released. A drop or rename does not end it: it goes on with a collection that is created again under the name.
+- A `getMore` waits for documents for its `maxTimeMS`, within the read timeout of the caller; without one for the read timeout.
 - In server mode (PoppyDB) the driver keeps no tailable cursor, the server does.
 
 ### Messaging System (v6.1)

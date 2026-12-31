@@ -459,7 +459,7 @@ public class User {
 
 **Cause (fixed in 6.2.2):** `getMore` for tailable cursors did not send `maxTimeMS`, causing PoppyDB to return immediately instead of waiting for new data.
 
-**Solution:** Upgrade to 6.2.2+. The tailable cursor now sends `maxTimeMS=5000` (5s polling interval) by default.
+**Solution:** Upgrade to 6.2.2+. Since 7.0 every `getMore` of `Query.tail()` carries `maxTimeMS`: the `maxWait` of the call, at most 10000 ms.
 
 ## Getting Help
 

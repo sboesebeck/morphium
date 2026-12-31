@@ -10,6 +10,8 @@ import de.caluga.morphium.annotations.caching.NoCache;
 import de.caluga.morphium.async.AsyncOperationCallback;
 import de.caluga.morphium.async.AsyncOperationType;
 import de.caluga.morphium.driver.Doc;
+import de.caluga.morphium.driver.MorphiumDriver.DriverStatsKey;
+import de.caluga.morphium.driver.MorphiumDriverException;
 import de.caluga.morphium.driver.commands.CreateCommand;
 import de.caluga.morphium.driver.commands.FindCommand;
 import de.caluga.morphium.driver.commands.GenericCommand;
@@ -17,6 +19,7 @@ import de.caluga.morphium.driver.commands.GetMoreMongoCommand;
 import de.caluga.morphium.driver.commands.KillCursorsCommand;
 import de.caluga.morphium.driver.inmem.InMemoryDriver;
 import de.caluga.morphium.driver.wire.MongoConnection;
+import de.caluga.morphium.driver.wire.SingleMongoConnectDriver;
 import de.caluga.morphium.query.Query;
 import org.junit.jupiter.api.Tag;
 import org.junit.jupiter.params.ParameterizedTest;
@@ -107,11 +110,16 @@ public class TailCursorTest extends MultiDriverTestBase {
         return q;
     }
 
-    /** an instance of its own whose pool has one connection: a reply left on it would be read by the next command */
-    private static Morphium singleConnection(Morphium m) {
+    private static MorphiumConfig copy(Morphium m) {
         MorphiumConfig cfg = MorphiumConfig.fromProperties(m.getConfig().asProperties());
         cfg.encryptionSettings().setCredentialsDecryptionKey(m.getConfig().encryptionSettings().getCredentialsDecryptionKey());
         cfg.encryptionSettings().setCredentialsEncryptionKey(m.getConfig().encryptionSettings().getCredentialsEncryptionKey());
+        return cfg;
+    }
+
+    /** an instance of its own whose pool has one connection: a reply left on it would be read by the next command */
+    private static Morphium singleConnection(Morphium m) {
+        MorphiumConfig cfg = copy(m);
         cfg.connectionSettings().setMaxConnections(1).setMinConnections(1);
         return new Morphium(cfg);
     }
@@ -182,6 +190,7 @@ public class TailCursorTest extends MultiDriverTestBase {
     @ParameterizedTest
     @MethodSource("getMorphiumInstances")
     public void cursorIdZeroEndsTheTail(Morphium m) throws Exception {
+        assumeFalse(!(m.getDriver() instanceof InMemoryDriver) && m.getDriver().isPoppyDB(), "PoppyDB keeps the cursor open, the tail goes on");
         onMongo(m, 0, 1, null, List.of());
     }
 
@@ -517,6 +526,169 @@ public class TailCursorTest extends MultiDriverTestBase {
 
             tail.assertDelivered(List.of(1, 5, 8));
             m.dropCollection(Tailed.class, coll, null);
+        }
+    }
+
+    // ---- #676: tail() waits on the server and does not end silently ----
+
+    private static boolean realMongo(Morphium m) {
+        return !(m.getDriver() instanceof InMemoryDriver) && !m.getDriver().isPoppyDB();
+    }
+
+    private static Thread tailing(Query<Tailed> q, int maxWait, Callback cb, AtomicReference<Throwable> failure) {
+        Thread tail = new Thread(() -> {
+            try {
+                q.tail(10, maxWait, cb);
+            } catch (Throwable t) {
+                failure.set(t);
+            }
+        });
+        tail.setDaemon(true);
+        tail.start();
+        return tail;
+    }
+
+    private static Callback vetoAt(int number) {
+        return new Callback(e -> {
+            if (e.number == number) {
+                throw new MorphiumAccessVetoException("enough");
+            }
+        });
+    }
+
+    @ParameterizedTest
+    @MethodSource("getMorphiumInstances")
+    public void maxWaitDoesNotEndTheTailOfAQuietCollection(Morphium m) throws Exception {
+        try (m) {
+            String coll = capped(m, 1);
+            Callback cb = vetoAt(2);
+            AtomicReference<Throwable> failure = new AtomicReference<>();
+            Thread tail = tailing(query(m, coll), 200, cb, failure);
+            tail.join(5000);
+            assertTrue(tail.isAlive(), "tail ended: " + failure.get());
+            m.insert(new Tailed(2), coll, null);
+            tail.join(5000);
+            assertTrue(!tail.isAlive(), "tail did not end: " + cb.seen);
+            assertNull(failure.get());
+            assertEquals(List.of(1, 2), new ArrayList<>(cb.seen));
+            m.dropCollection(Tailed.class, coll, null);
+        }
+    }
+
+    private static long sent(Morphium m) {
+        return m.getDriver().getDriverStats().get(DriverStatsKey.MSG_SENT).longValue();
+    }
+
+    /** the pool does not count what a borrowed connection sends: a server is asked through the single connection driver */
+    @ParameterizedTest
+    @MethodSource("getMorphiumInstances")
+    public void quietTailDoesNotPoll(Morphium m) throws Exception {
+        boolean inMemory = m.getDriver() instanceof InMemoryDriver;
+        MorphiumConfig cfg = copy(m);
+        cfg.driverSettings().setDriverName(inMemory ? InMemoryDriver.driverName : SingleMongoConnectDriver.driverName);
+
+        try (m; Morphium counted = inMemory ? null : new Morphium(cfg)) {
+            Morphium tailer = counted == null ? m : counted;
+            String coll = capped(m, 1);
+            Callback cb = vetoAt(2);
+            AtomicReference<Throwable> failure = new AtomicReference<>();
+            Thread tail = tailing(query(tailer, coll), 1000, cb, failure);
+            TestUtils.waitForConditionToBecomeTrue(5000, "nothing read", () -> !cb.seen.isEmpty());
+            long before = sent(tailer);
+            tail.join(3000);
+            long count = sent(tailer) - before;
+            assertTrue(tail.isAlive(), "tail ended: " + failure.get());
+            // about three getMore and a few heartbeats; a busy poll sends thousands
+            assertTrue(count < 50, "messages sent in 3s: " + count);
+            m.insert(new Tailed(2), coll, null);
+            tail.join(5000);
+            assertNull(failure.get());
+            assertEquals(List.of(1, 2), new ArrayList<>(cb.seen));
+            m.dropCollection(Tailed.class, coll, null);
+        }
+    }
+
+    @ParameterizedTest
+    @MethodSource("getMorphiumInstances")
+    public void tailOnACollectionThatIsNotCappedIsRaised(Morphium m) throws Exception {
+        assumeTrue(realMongo(m), "PoppyDB and the InMemoryDriver accept it");
+
+        try (m) {
+            String coll = "tailed_" + System.nanoTime();
+            m.insert(new Tailed(1), coll, null);
+            AtomicReference<Throwable> failure = new AtomicReference<>();
+            Thread tail = tailing(query(m, coll), 1000, vetoAt(2), failure);
+            tail.join(10000);
+            assertTrue(!tail.isAlive(), "tail still running");
+            assertTrue(failure.get() instanceof MorphiumDriverException, "ended with " + failure.get());
+            assertTrue(((MorphiumDriverException) failure.get()).getMongoCode() != null, "no code");
+            m.dropCollection(Tailed.class, coll, null);
+        }
+    }
+
+    @ParameterizedTest
+    @MethodSource("getMorphiumInstances")
+    public void closeOfMorphiumEndsAWaitingTail(Morphium m) throws Exception {
+        try (m) {
+            String coll = capped(m, 1);
+            Morphium own = new Morphium(copy(m));
+            Callback cb = vetoAt(2);
+            AtomicReference<Throwable> failure = new AtomicReference<>();
+            Thread tail = tailing(query(own, coll), 60000, cb, failure);
+            TestUtils.waitForConditionToBecomeTrue(5000, "nothing read", () -> !cb.seen.isEmpty());
+            Thread.sleep(300);
+            own.close();
+            tail.join(30000);
+            assertTrue(!tail.isAlive(), "tail still running");
+            assertNull(failure.get());
+            m.dropCollection(Tailed.class, coll, null);
+        }
+    }
+
+    /** the driver stays open for the other instance: the tail notices the close with its next answer */
+    @ParameterizedTest
+    @MethodSource("inMemory")
+    public void closeOfOneOfTwoInstancesOnASharedDriverEndsItsTail(Morphium m) throws Exception {
+        assumeTrue(m.getDriver() instanceof InMemoryDriver);
+        MorphiumConfig cfg = copy(m);
+        cfg.driverSettings().setInMemorySharedDatabases(true);
+        cfg.connectionSettings().setDatabase(m.getDatabase() + "_shared");
+
+        try (m; Morphium other = new Morphium(cfg); Morphium closed = new Morphium(cfg)) {
+            assertSame(other.getDriver(), closed.getDriver());
+            String coll = capped(other, 1);
+            Callback cb = vetoAt(2);
+            AtomicReference<Throwable> failure = new AtomicReference<>();
+            Thread tail = tailing(query(closed, coll), 200, cb, failure);
+            TestUtils.waitForConditionToBecomeTrue(5000, "nothing read", () -> !cb.seen.isEmpty());
+            closed.close();
+            tail.join(5000);
+            assertTrue(!tail.isAlive(), "tail still running");
+            assertNull(failure.get());
+        }
+    }
+
+    @ParameterizedTest
+    @MethodSource("inMemory")
+    public void inMemoryGetMoreWaitsItsOwnMaxTime(Morphium m) throws Exception {
+        assumeTrue(m.getDriver() instanceof InMemoryDriver);
+
+        try (m) {
+            String coll = capped(m, 1);
+            MongoConnection con = m.getDriver().getReadConnection(null);
+
+            try {
+                tailableFind(m, con, coll).executeAsync();
+                long cursorId = id(cursorOf(con, 1000));
+                new GetMoreMongoCommand(con).setCursorId(cursorId).setMaxTimeMs(100).setDb(m.getDatabase()).setColl(coll).executeAsync();
+                long start = System.currentTimeMillis();
+                // bounded by the read timeout
+                assertEquals(List.of(), cursorOf(con, 5000).get("nextBatch"));
+                assertTrue(System.currentTimeMillis() - start < 2000, "waited for the read timeout");
+                new KillCursorsCommand(con).setCursorIds(cursorId).setDb(m.getDatabase()).setColl(coll).execute();
+            } finally {
+                m.getDriver().releaseConnection(con);
+            }
         }
     }
 }

@@ -48,6 +48,29 @@ public class MorphiumDriverException extends de.caluga.morphium.MorphiumExceptio
         this.query = q;
     }
 
+    /**
+     * The exception for a command reply that reports a failure ({@link CommandStatus#FAILURE}): code, code name and error labels as far as the reply carries them.
+     */
+    public static MorphiumDriverException ofErrorReply(Map<String, Object> reply) {
+        Object code = reply.get("code");
+        var ex = new MorphiumDriverException("Error: " + code + " - " + reply.get("errmsg"));
+        ex.setMongoCode(code);
+        ex.setMongoReason(reply.get("codeName"));
+        // #293: POST_REPLY - the transport was fine, the server answered with this error
+        ex.setFailurePhase(de.caluga.morphium.driver.retry.FailurePhase.POST_REPLY);
+        ex.setErrorLabels(errorLabelsOf(reply));
+        return ex;
+    }
+
+    /** #293: the reply's {@code errorLabels}, when it carries any ({@code null} otherwise). */
+    public static List<String> errorLabelsOf(Map<String, Object> reply) {
+        if (reply.get("errorLabels") instanceof List<?> l && !l.isEmpty()) {
+            return l.stream().map(String::valueOf).collect(java.util.stream.Collectors.toList());
+        }
+
+        return null;
+    }
+
     public Object getMongoCode() {
         return mongoCode;
     }

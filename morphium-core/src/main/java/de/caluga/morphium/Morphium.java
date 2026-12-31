@@ -3738,6 +3738,11 @@ public class Morphium extends MorphiumBase implements AutoCloseable {
         shutDownListeners.remove(l);
     }
 
+    /** true as soon as {@link #close()} was called on this instance */
+    public boolean isClosed() {
+        return closed;
+    }
+
     @SuppressWarnings("CommentedOutCode")
     public void close() {
         synchronized (this) {
