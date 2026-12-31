@@ -151,6 +151,23 @@ public final class ExprArity {
         return ret;
     }
 
+    /** the 'n' of $firstN, $maxN, $topN and the like, as mongod takes it outside of $group and $bucket */
+    public static int positiveN(Object n) {
+        if (!(n instanceof Number number)) {
+            throw Expr.expressionError(5787902, "Value for 'n' must be of integral type");
+        }
+
+        if (number.doubleValue() != Math.rint(number.doubleValue())) {
+            throw Expr.expressionError(5787903, "Value for 'n' must be of integral type, but found " + number);
+        }
+
+        if (number.longValue() < 1) {
+            throw Expr.expressionError(5787908, "'n' must be greater than 0, found " + number);
+        }
+
+        return (int) Math.min(number.longValue(), Integer.MAX_VALUE);
+    }
+
     /** refuses the operand of an operator as mongod does; an operator without a row is left to the parser */
     static void check(String operator, Object operand) {
         Rule rule = RULES.get(operator);

@@ -1875,12 +1875,8 @@ public abstract class Expr {
 
                 Object nVal = evalParam(params, "n", context);
 
-                if (!(nVal instanceof Number) || ((Number) nVal).intValue() < 1) {
-                    throw new IllegalArgumentException("$" + op + ": n must be a positive integer");
-                }
-
+                int n = ExprArity.positiveN(nVal);
                 List<Object> lst = new ArrayList<>((List<?>) in);
-                int n = ((Number) nVal).intValue();
 
                 switch (op) {
                     case "firstN":

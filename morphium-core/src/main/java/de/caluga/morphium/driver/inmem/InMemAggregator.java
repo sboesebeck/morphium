@@ -2228,6 +2228,7 @@ public class InMemAggregator<T, R> implements Aggregator<T, R> {
                     Object groupByObj = bucketAutoParams.get("groupBy");
                     Integer numBuckets = (Integer) bucketAutoParams.get("buckets");
                     Map<String, Object> outputSpec = (Map<String, Object>) bucketAutoParams.get("output");
+                    checkBucketAutoN(outputSpec);
                     checkAccumulators(outputSpec, null);
                     refuseArrayFormAccumulators(outputSpec);
 
@@ -3313,6 +3314,48 @@ public class InMemAggregator<T, R> implements Aggregator<T, R> {
         if (names.contains("n") && !(n instanceof Map) && !(n instanceof Expr) && !(n instanceof String s && s.startsWith("$"))) {
             positiveN(n, 7548606);
         }
+    }
+
+    /** in $bucketAuto 'n' is a constant, mongod refuses it with other codes than $group and $bucket do */
+    private void checkBucketAutoN(Map<String, Object> output) {
+        if (output == null) {
+            return;
+        }
+
+        for (Object field : output.values()) {
+            Object accumulator = field instanceof Expr e ? e.toQueryObject() : field;
+
+            if (!(accumulator instanceof Map<?, ?> m) || m.size() != 1) {
+                continue;
+            }
+
+            Object operand = m.values().iterator().next();
+
+            if (!COLLECTING_ACCUMULATORS.contains(String.valueOf(m.keySet().iterator().next()))
+                    || !(operand instanceof Map<?, ?> args) || !args.containsKey("n")) {
+                continue;
+            }
+
+            Object n = args.get("n") instanceof Expr e ? e.toQueryObject() : args.get("n");
+
+            if (refersToTheDocument(n)) {
+                throw mongoCommandError(4544714, "Can't refer to the group key in $bucketAuto");
+            }
+
+            ExprArity.positiveN(n instanceof Map ? Expr.parse(n).evaluate(new HashMap<>()) : n);
+        }
+    }
+
+    private static boolean refersToTheDocument(Object expression) {
+        if (expression instanceof String s) {
+            return s.startsWith("$");
+        }
+
+        if (expression instanceof Map<?, ?> m) {
+            return !m.containsKey("$literal") && m.values().stream().anyMatch(InMemAggregator::refersToTheDocument);
+        }
+
+        return expression instanceof List<?> l && l.stream().anyMatch(InMemAggregator::refersToTheDocument);
     }
 
     private static Object constantValue(Object value) {
@@ -4928,7 +4971,7 @@ public class InMemAggregator<T, R> implements Aggregator<T, R> {
             case "$firstN":
             case "$lastN": {
                 Map<String, Object> a = swfMapArg(fn, arg, "n", "input");
-                int count = swfPositiveN(fn, a.get("n"));
+                int count = swfPositiveN(a.get("n"));
                 Object input = a.get("input");
                 List<Object> values = new ArrayList<>();
 
@@ -4959,7 +5002,7 @@ public class InMemAggregator<T, R> implements Aggregator<T, R> {
             case "$minN":
             case "$maxN": {
                 Map<String, Object> a = swfMapArg(fn, arg, "n", "input");
-                int count = swfPositiveN(fn, a.get("n"));
+                int count = swfPositiveN(a.get("n"));
                 Object input = a.get("input");
                 List<Object> values = new ArrayList<>();
 
@@ -5014,7 +5057,7 @@ public class InMemAggregator<T, R> implements Aggregator<T, R> {
                     return projectComputedValue(output, windowDocs.get(idx));
                 }
 
-                int count = swfPositiveN(fn, a.get("n"));
+                int count = swfPositiveN(a.get("n"));
                 List<Object> values = new ArrayList<>();
 
                 if ("$topN".equals(fn)) {
@@ -5299,16 +5342,9 @@ public class InMemAggregator<T, R> implements Aggregator<T, R> {
         }
     }
 
-    /** Validates the 'n' argument of $firstN/$lastN/$minN/$maxN/$topN/$bottomN (mongod code 5787908). */
-    private int swfPositiveN(String fn, Object nSpec) {
-        Object n = nSpec instanceof Number ? nSpec : projectComputedValue(nSpec, new HashMap<>());
-
-        if (!(n instanceof Number) || ((Number) n).doubleValue() != Math.rint(((Number) n).doubleValue())
-                || ((Number) n).longValue() < 1) {
-            throw mongoCommandError(5787908, "'n' must be a positive integer for " + fn + ", got: " + nSpec);
-        }
-
-        return (int) Math.min(((Number) n).longValue(), Integer.MAX_VALUE);
+    /** the 'n' of $firstN/$lastN/$minN/$maxN/$topN/$bottomN in a window */
+    private int swfPositiveN(Object nSpec) {
+        return ExprArity.positiveN(nSpec instanceof Number ? nSpec : projectComputedValue(nSpec, new HashMap<>()));
     }
 
     // ---- shared windowing helpers ---------------------------------------------------------
