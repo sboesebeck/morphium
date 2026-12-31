@@ -359,6 +359,20 @@ One atomic conditional update or upsert per repository method (`where`, `set`, `
 
 ### Fixed
 
+#### InMemoryDriver and PoppyDB: filters, regular expressions, collations, hints and `$pull` answer as MongoDB does (#697, #584)
+- An invalid filter is refused with the code of MongoDB by every command, also for a missing collection. `$comment` is ignored (it matched nothing), `$alwaysTrue`
+  and `$alwaysFalse` work, `$text` needs a text index (error 27) and `count` with `$text` works.
+- A regular expression no longer matches numbers, dates or booleans; a stored one is matched by the same pattern and options. `$gt` and the like with a regex are
+  refused, `$regexMatch` with options in both places is 51107 (MOR-156).
+- `$pull` with `$elemMatch` no longer removes document elements, only arrays among the elements (MOR-183).
+- A collation MongoDB does not accept is refused; `de_AT`, `zh_Hant` and the like no longer sort as the root locale (MOR-154).
+- A `hint` that names no index is refused; `{$natural: -1}` returns a `find` in reverse order (MOR-110).
+- `mapReduce` applies its `limit` (MOR-201).
+- `{_id: {$in/$eq/range}}` uses the `_id` index and answers in the order of the `_id` (MOR-229).
+- `BsonEncoder` encodes `MongoMaxKey`, which could not be sent before.
+
+See item 73 of the [migration guide](https://github.com/sboesebeck/morphium/blob/v7.0.0/docs/howtos/migration-v6-to-v7.md).
+
 #### Collection validators are enforced by the InMemoryDriver and PoppyDB (#630)
 `create` with `validator`, `validationLevel` (`strict`, `moderate`, `off`, `constraint`) and `validationAction` (`error`, `warn`, `errorAndLog`) was accepted and ignored.
 `create` refuses what it used to drop silently: unknown options (40415), `viewOn`, `pipeline`, `clusteredIndex` and `encryptedFields` (115) and

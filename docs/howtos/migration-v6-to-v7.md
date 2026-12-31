@@ -109,6 +109,7 @@ Come from 6.2 or older? Do [6.2 to 6.3](migration-v6_2-to-v6_3.md) first.
 | [67](#67-aggregation-expressions-answer-as-mongodb-does-693) | Expressions of the InMemoryDriver and PoppyDB: null operands, number types, errors with codes, also in `find` with `$expr`; `Expr.allElementsTrue(a, b)` sends one array | you use aggregation expressions on the InMemoryDriver or PoppyDB, or `allElementsTrue`/`anyElementTrue` with several arguments | correct expectations of types and null results |
 | [69](#69-collection-validators-are-enforced-630) | InMemoryDriver and PoppyDB enforce the validator of a collection and refuse unsupported `create` options | you use `schemaDef` or create collections with a `validator` | correct the documents or the rule; upgrade every PoppyDB member before you create a validator |
 | [70](#70-more-operators-and-conversions-answer-as-mongodb-does-696) | InMemoryDriver and PoppyDB: `$range`, `$split`, `$objectToArray`, `$substr*`, roots and logarithms and more answer and refuse as MongoDB does | you use these operators on the InMemoryDriver or PoppyDB | check expectations and error handling |
+| [73](#73-filters-regular-expressions-collations-hints-and-pull-answer-as-mongodb-does-697) | InMemoryDriver and PoppyDB refuse invalid filters, unknown collations and hints; regular expressions, `$pull` with `$elemMatch` and `_id` queries answer as MongoDB does | you use the InMemoryDriver or PoppyDB | run your tests; correct filters, collations and hints |
 
 **PoppyDB operators**
 
@@ -1453,6 +1454,26 @@ On the InMemoryDriver and PoppyDB:
 
 **Do:** check expectations of these operators and catch `MorphiumDriverException`.
 
+### 73. Filters, regular expressions, collations, hints and `$pull` answer as MongoDB does (#697)
+
+**Affected:** InMemoryDriver and PoppyDB. MongoDB behaved like this already.
+
+- A filter that MongoDB refuses is refused with its code, also for a missing collection: among others an empty `$and`/`$or`/`$nor`, `$size: "x"`, `$all: 5`,
+  `$elemMatch: 5` and an unknown operator in a later aggregation stage.
+- `$text` needs a text index (error 27). Without one all string fields were searched.
+- A regular expression matches strings and a stored regular expression with the same pattern and options. It matched the `toString()` of numbers, dates and booleans.
+- `$pull: {results: {$elemMatch: {...}}}` looks into elements that are arrays, so it removes no document element. Write `$pull: {results: {score: 8, item: "B"}}`.
+- An unknown collation locale is refused, `de_DE` and `en-US` among them (MongoDB wants `de`, `de_AT`, `en_US`). The ids `de_AT`, `fr_CA` or `zh_Hant` now sort as
+  their locale, not as the root locale. The JDK has no tailoring for most `@collation=` types (`phonebook` and the like), their order differs from MongoDB.
+- A `hint` has to name an index, by name or by the key in its order. The engine still chooses its plan itself, so a hint of a partial index does not limit the result
+  to the indexed documents, and `{$natural: -1}` reverses only a `find`.
+- A query on `_id` with `$in`, `$eq` or a range answers in the order of the `_id`.
+- `mapReduce` applies its `limit`.
+
+A dump or a replica set member with a validator, partial filter or index collation that is refused now still restores and replicates.
+
+**Do:** run your tests; correct filters, locales and hints.
+
 ### 68. Jakarta Data: unknown property names of derived methods are refused, JDQL literals take the field type (#695)
 
 **Affected:** repositories with derived methods (`findBy...`, `countBy...`, `existsBy...`, `deleteBy...`). Spring Boot passed any name to the database, where `deleteBy<typo>IsNull` or `deleteBy<typo>Not` matched every document. Spring now fails when the repository is created, Quarkus at build time or on the first call; a wrong `Sort` fails on the call.
@@ -1837,6 +1858,7 @@ No listener or answer callback is started after `terminate()`; one that is runni
 - [ ] (69) Search for `schemaDef` and for `validator`: invalid writes are now refused by the InMemoryDriver and PoppyDB.
 - [ ] (58) Check for errors when indexes are created on the InMemoryDriver or PoppyDB, and for duplicates under unique indexes.
 - [ ] (67, 70) Search for casts to `Double` on aggregation results and for expressions that relied on null being skipped.
+- [ ] (73) Search for `hint`, collation locales, `$pull` with `$elemMatch`, `$text` without a text index and regular expressions on values that are no strings.
 
 **PoppyDB operators**
 

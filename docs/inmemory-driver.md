@@ -720,8 +720,14 @@ cfg.driverSettings().setInMemoryStoresEncodedForm(false);   // deprecated, 7.x o
   with a collation is enforced binary ("a" and "A" are two values).
 
 ### Options it accepts and ignores
-`querySettings`, `allowPartialResults`, the `hint` of `distinct` and `aggregate` (also one that names no index, which
-MongoDB refuses) and the write concern of an aggregation with `$out` or `$merge`.
+`querySettings`, `allowPartialResults` and the write concern of an aggregation with `$out` or `$merge`. A `hint` is checked like MongoDB does (MOR-110) but
+chooses no plan: a hint of a partial index does not limit the result, and `{$natural: -1}` reverses only a `find`.
+
+### Known differences in matching
+- The option `l` of a stored regular expression cannot be held by `java.util.regex.Pattern` and is lost when it is read and written back.
+- The `@collation=` types of a locale are accepted, but the JDK has no tailoring for most of them, so the order differs.
+- The default collation of a collection is used by its validator only, not by queries and indexes (MOR-260).
+- `$sampleRate` is refused (MOR-261).
 
 ## Testing Strategies
 
