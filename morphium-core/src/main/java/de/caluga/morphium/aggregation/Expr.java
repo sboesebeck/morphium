@@ -220,6 +220,72 @@ public abstract class Expr {
         }
     }
 
+    private static final Set<String> GET_FIELD_ARGUMENTS = Set.of("field", "input");
+
+    /**
+     * {@code {$getField: "name"}} or {@code {$getField: {field: ..., input: ...}}}: the field of that name, which may contain dots and
+     * dollars. It is no path, so an array as input has no field.
+     */
+    private static Expr getFieldOf(Object spec) {
+        Object fieldSpec = spec;
+        Object inputSpec = "$$CURRENT";
+
+        if (spec instanceof Map<?, ?> m && (m.isEmpty() || !m.keySet().iterator().next().toString().startsWith("$"))) {
+            for (Object key : m.keySet()) {
+                if (!GET_FIELD_ARGUMENTS.contains(key)) {
+                    throw expressionError(3041701, "$getField found an unknown argument: " + key);
+                }
+            }
+
+            if (!m.containsKey("field")) {
+                throw expressionError(3041702, "$getField requires 'field' to be specified");
+            }
+
+            if (!m.containsKey("input")) {
+                throw expressionError(3041703, "$getField requires 'input' to be specified");
+            }
+
+            fieldSpec = m.get("field");
+            inputSpec = m.get("input");
+        }
+
+        Expr field = parse(fieldSpec);
+        Expr input = parse(inputSpec);
+
+        return new ValueExpr() {
+            @Override
+            public Object toQueryObject() {
+                return UtilsMap.of("$getField", spec);
+            }
+
+            @Override
+            public Object evaluate(Map<String, Object> context) {
+                Object ret = evaluateOrMissing(context);
+                return ret == ExprPaths.MISSING ? null : ret;
+            }
+
+            @Override
+            public Object evaluateOrMissing(Map<String, Object> context) {
+                if (!(eval(field, context) instanceof String name)) {
+                    throw expressionError(3041704, "$getField requires 'field' to evaluate to type String");
+                }
+
+                Object document = evalOrMissing(input, context);
+
+                if (document == null) {
+                    return null;
+                }
+
+                if (!(document instanceof Map<?, ?> m)) {
+                    return ExprPaths.MISSING;
+                }
+
+                Object value = m.get(name);
+                return value == null && !m.containsKey(name) ? ExprPaths.MISSING : value;
+            }
+        };
+    }
+
     private static final Set<String> CONVERT_ARGUMENTS = Set.of("input", "to", "onError", "onNull", "base", "format", "byteOrder");
 
     /** parse() loses the code of an exception a builder throws, so what mongod refuses is refused on evaluation */
@@ -291,6 +357,10 @@ public abstract class Expr {
     public static Expr parse(Object o) {
         Logger log = LoggerFactory.getLogger(Expr.class);
 
+        if (o instanceof Expr e) {
+            return e;
+        }
+
         if (o instanceof Map) {
             if (((Map) o).isEmpty()) {
                 // the empty document is a literal, e.g. {a: {}} in a compound _id
@@ -303,6 +373,12 @@ public abstract class Expr {
                 // A map whose first key is not an operator is a document literal in expression
                 // position (e.g. {n: 1} as the sortBy spec of $sortArray) - MongoDB evaluates
                 // each value; failing here made every literal sub-document a parse error.
+                for (Object key : ((Map<?, ?>) o).keySet()) {
+                    if (key.toString().startsWith("$")) {
+                        throw expressionError(16410, "FieldPath field names may not start with '$'");
+                    }
+                }
+
                 return mapExpr((Map<String, Expr>) parseMap((Map) o));
             }
 
@@ -312,6 +388,10 @@ public abstract class Expr {
             }
 
             k = k.replaceAll("\\$", "");
+
+            if (k.equals("getField")) {
+                return getFieldOf(((Map<?, ?>) o).get("$getField"));
+            }
 
             if (k.equals("map") && ((Map) o).get("$map") instanceof Map) {
                 // Dispatch $map explicitly: the reflective k+"Expr" lookup would also match
@@ -398,7 +478,7 @@ public abstract class Expr {
                             log.debug("Wrong method, maybe... method needs more than one param, but we only have one");
                             continue;
                         } else if (m.getParameterCount() == 1 && m.getParameterTypes()[0].isArray() && !p.getClass().isArray()) {
-                            if (varargsFallback == null) {
+                            if (varargsFallback == null && p instanceof Expr) {
                                 varargsFallback = m;
                                 varargsOperand = (Expr) p;
                             }
@@ -437,6 +517,13 @@ public abstract class Expr {
                 } catch (Exception e) {
                     log.error("Error during parsing of expr", e);
                 }
+            }
+
+            if (((Map<?, ?>) o).get("$" + k) instanceof Map<?, ?> operand
+                    && (operand.isEmpty() || !operand.keySet().iterator().next().toString().startsWith("$"))) {
+                // no parameters of this operator: a literal document as its one operand, as in {$op: [document]}
+                // parsed here: what the builder loop catches loses its error code
+                return parse(UtilsMap.of("$" + k, Collections.singletonList(parse(operand))));
             }
 
             throw new IllegalArgumentException("could not parse operation " + k);
