@@ -1,7 +1,9 @@
 package de.caluga.test.mongo.suite.base;
 
 import de.caluga.morphium.Morphium;
-import de.caluga.morphium.driver.Doc;
+import de.caluga.morphium.driver.commands.CreateIndexesCommand;
+import de.caluga.morphium.driver.commands.DropMongoCommand;
+import de.caluga.morphium.IndexDescription;
 import org.junit.jupiter.api.Tag;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.MethodSource;
@@ -186,6 +188,34 @@ public class ExprArrayPathParityTest extends ExprParityTestBase {
                       doc("_id", 3, "a", doc(), "i", null), doc("_id", 4, "i", null), doc("_id", 5, "a", 5, "i", null),
                       doc("_id", 6, "a", doc("b", null), "i", null), doc("_id", 7, "a", doc("b", 6), "i", null),
                       doc("_id", 8, "a", list(), "i", null)), kept, "preserve");
+        }
+    }
+
+    /** $merge refuses an array as value of an "on" field, also one on the way to it */
+    @ParameterizedTest
+    @MethodSource("getMorphiumInstancesNoSingle")
+    public void mergeOnThroughAnArray(Morphium m) throws Exception {
+        try (m) {
+            requireMongo(m, 8, 0);
+            String target = "array_path_merge_target";
+            with(m, con -> new DropMongoCommand(con).setDb(m.getDatabase()).setColl(target).execute());
+            with(m, con -> new CreateIndexesCommand(con).setDb(m.getDatabase()).setColl(target)
+                 .addIndex(IndexDescription.fromMaps(doc("a.b", 1), doc("unique", true))).execute());
+
+            for (Object a : new Object[] {list(doc("b", 1)), list(), doc("b", list(1)), list(doc("c", 1))}) {
+                fill(m, COLL, doc("_id", 1, "a", a));
+                refusedPipeline(m, COLL, 51185, List.of(stage("$merge", doc("into", target, "on", "a.b"))));
+            }
+        }
+    }
+
+    /** $densify generates at most 500000 documents */
+    @ParameterizedTest
+    @MethodSource("getMorphiumInstancesNoSingle")
+    public void densifyLimit(Morphium m) throws Exception {
+        try (m) {
+            fill(m, COLL, doc("_id", 1, "x", 0));
+            refusedPipeline(m, COLL, 5897900, List.of(stage("$densify", doc("field", "x", "range", doc("step", 1, "bounds", list(0, 500002))))));
         }
     }
 }

@@ -2018,6 +2018,10 @@ public class InMemAggregator<T, R> implements Aggregator<T, R> {
                     Map<String, Object> onQuery = new HashMap<>();
 
                     for (String onField : onFields) {
+                        if (hasArrayOnPath(doc, onField)) {
+                            throw mongoCommandError(51185, "$merge write error: 'on' field '" + onField + "' is an array");
+                        }
+
                         Object v = getByPath(doc, onField);
 
                         if (v == null && !doc.containsKey(onField)) {
@@ -3460,6 +3464,25 @@ public class InMemAggregator<T, R> implements Aggregator<T, R> {
         return current;
     }
 
+    /** whether the value at the path, or one on the way to it, is an array */
+    private static boolean hasArrayOnPath(Map<String, Object> doc, String path) {
+        Object current = doc;
+
+        for (String part : path.split("\\.")) {
+            if (!(current instanceof Map<?, ?> m)) {
+                break;
+            }
+
+            current = m.get(part);
+
+            if (current instanceof List) {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
     private static void putUnlessMissing(Map<String, Object> target, String key, Object value) {
         if (value != ExprPaths.MISSING) {
             target.put(key, value);
@@ -4281,7 +4304,7 @@ public class InMemAggregator<T, R> implements Aggregator<T, R> {
 
                     if (!existing.contains(canonPartitionValue(value))) {
                         if (++generatedTotal > DENSIFY_MAX_GENERATED) {
-                            throw mongoCommandError(5733201,
+                            throw mongoCommandError(5897900,
                                 "$densify would generate more than " + DENSIFY_MAX_GENERATED
                                 + " documents - refusing (range too large for the given step)");
                         }
