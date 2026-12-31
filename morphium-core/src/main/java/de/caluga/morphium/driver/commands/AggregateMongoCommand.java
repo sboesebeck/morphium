@@ -254,6 +254,14 @@ public class AggregateMongoCommand extends ReadMongoCommand<AggregateMongoComman
     }
 
 
+    /** {@code $merge} writes, also into existing documents; with explain nothing is written. */
+    @Override
+    protected boolean writesData() {
+        // $out replaces its target, a second run leaves the same result: it stays retried like a read
+        return !Boolean.TRUE.equals(getExplain()) && getPipeline() != null
+               && getPipeline().stream().anyMatch(s -> s != null && s.containsKey("$merge"));
+    }
+
     @Override
     public Map<String, Object> asMap() {
         var doc = super.asMap();

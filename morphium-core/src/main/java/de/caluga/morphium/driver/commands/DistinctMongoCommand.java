@@ -3,6 +3,7 @@ package de.caluga.morphium.driver.commands;
 import de.caluga.morphium.driver.Doc;
 import de.caluga.morphium.driver.MorphiumDriver;
 import de.caluga.morphium.driver.MorphiumDriverException;
+import de.caluga.morphium.driver.ReadPreference;
 import de.caluga.morphium.driver.commands.ExplainCommand.ExplainVerbosity;
 import de.caluga.morphium.driver.wire.MongoConnection;
 import de.caluga.morphium.driver.retry.OpKind;
@@ -77,15 +78,20 @@ public class DistinctMongoCommand extends MongoCommand<DistinctMongoCommand> {
     public List<Object> execute() throws MorphiumDriverException {
         MongoConnection connection = getConnection();
         if (connection == null) throw new IllegalArgumentException("you need to set the connection!");
+        MorphiumDriver driver = connection.getDriver();
+        // a closed connection is replaced by one for the same read preference
+        ReadPreference rp = getReadPreference() != null ? getReadPreference() : connection.getEffectiveReadPreference();
         //noinspection unchecked
         // #293: one retry mechanism - the classified executor replaces NetworkCallHelper
         return RetryExecutor.execute(OpKind.READ, RetryPolicy.forReads(connection.getDriver()),
                 getCommandName() + " (" + getDb() + "." + getColl() + ")", getDb() + "." + getColl(),
                 connection.getDriver().isTransactionInProgress(), () -> {
-            setMetaData("server", connection.getConnectedTo());
+            MongoConnection con = replaceClosedConnection(
+                    () -> driver.getReadConnection(rp != null ? rp : driver.getDefaultReadPreference()));
+            setMetaData("server", con.getConnectedTo());
             long start = System.currentTimeMillis();
-            var msg = connection.sendCommand(this);
-            var res = connection.readSingleAnswer(msg);
+            var msg = con.sendCommand(this);
+            var res = con.readSingleAnswer(msg);
             long dur = System.currentTimeMillis() - start;
             setMetaData("duration", dur);
             @SuppressWarnings("unchecked")

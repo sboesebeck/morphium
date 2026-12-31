@@ -165,6 +165,11 @@ public class PooledDriver extends DriverBase {
     private volatile int consecutiveCyclesWithoutHello = 0;
     private static final int SILENT_CYCLE_WARN_THRESHOLD = 10; // log warning every N silent cycles
     private static final int SILENT_CYCLE_RESEED_THRESHOLD = 30; // force full reseed after N silent cycles
+    // #679: a host whose connections are all borrowed cannot be sent a hello. Such cycles are not silent,
+    // but only this many in a row: a frozen host looks the same until its connections time out
+    private static final int EXHAUSTED_CYCLE_LIMIT = 10 * SILENT_CYCLE_RESEED_THRESHOLD;
+    // only used by the heartbeat cycle
+    private int consecutiveExhaustedCycles = 0;
     // Reset at start of each heartbeatCycle, incremented by handleHelloResult on valid hello
     private final AtomicInteger successfulHellosThisCycle = new AtomicInteger(0);
 
@@ -223,7 +228,7 @@ public class PooledDriver extends DriverBase {
         // during Morphium startup) run before primary discovery, causing intermittent "No primary node found".
         for (String host : new ArrayList<>(getHostSeed())) {
             try {
-                createNewConnection(host);
+                createNewConnection(host, true);
             } catch (Exception e) {
                 // swallow: unreachable seed(s) are handled by the heartbeat/error logic, but remember
                 // the failure so a subsequent "No primary node found" timeout can report the real cause.
@@ -266,7 +271,7 @@ public class PooledDriver extends DriverBase {
             Host primaryHost = hosts.get(normalizedPrimary);
             if (primaryHost != null && primaryHost.getConnectionPool().isEmpty()) {
                 try {
-                    createNewConnection(normalizedPrimary);
+                    createNewConnection(normalizedPrimary, true);
                 } catch (Exception e) {
                     log.warn("Could not create initial connection to discovered primary {}", normalizedPrimary, e);
                 }
@@ -740,6 +745,10 @@ public class PooledDriver extends DriverBase {
 
         reseedIfAllHostsEvicted();
 
+        // seed hosts which could be heard from this cycle, and whether all of them lack a connection for a hello
+        int hostsToHearFrom = 0;
+        boolean allExhausted = true;
+
         for (var entry : hosts.entrySet()) {
             // Cooperative shutdown: close() flips running and then waits for the executor -
             // a cycle that keeps spawning host checks past that point re-populates the
@@ -758,18 +767,20 @@ public class PooledDriver extends DriverBase {
                     var len = connectionPoolForHost.size();
 
                     for (int i = 0; i < len; i++) {
-                        var connection = connectionPoolForHost.poll(1, TimeUnit.MILLISECONDS);
-
-                        if (connection == null)
-                            break;
+                        // counted as in use before it leaves the pool, so it is never missing in the total
                         host.incrementInternalInUseConnections();
 
                         try {
+                            var connection = connectionPoolForHost.poll(1, TimeUnit.MILLISECONDS);
+
+                            if (connection == null)
+                                break;
+
                             long now = System.currentTimeMillis();
 
-                            // The candidate is polled out of the pool, so getTotalConnectionsToHost()
-                            // counts exactly the connections the host keeps if we evict it now.
-                            if (shouldEvictPooledConnection(connection, now, getTotalConnectionsToHost(hst))) {
+                            // the total counts the candidate, the pool does not have it anymore
+                            if (shouldEvictPooledConnection(connection, now, connectionPoolForHost.size(),
+                                    getTotalConnectionsToHost(hst) - 1)) {
                                 log.debug("connection to host:{} too long idle {}ms or just too old {}ms -> remove",
                                           connection.getCon().getConnectedToHost(), getMaxConnectionIdleTime(),
                                           getMaxConnectionLifetime());
@@ -818,22 +829,30 @@ public class PooledDriver extends DriverBase {
                 hostThreads.remove(hst, runningCheck);
             }
 
+            if (getHostSeed().contains(hst)) {
+                hostsToHearFrom++;
+                allExhausted &= host.getBorrowedConnections() >= getMaxConnectionsPerHost()
+                                && connectionPoolForHost.isEmpty();
+            }
+
             Thread t = Thread.ofPlatform().name("HeartbeatCheck-" + hst).unstarted(() -> {
 
                 try {
                     ConnectionContainer container = null;
 
-                    if (host.getConnectionPool() == null) {
-                        log.warn("No connectionPool for host {} creating new ConnectionContainer", hst);
-                        container = new ConnectionContainer(new SingleMongoConnection());
-                    } else {
-                        container = host.getConnectionPool().poll(1, TimeUnit.MILLISECONDS);
-                    }
+                    boolean containerDisposed = false;
+                    // counted as in use before it leaves the pool, so it is never missing in the total
+                    host.incrementInternalInUseConnections();
 
-                    if (container != null) {
-                        host.incrementInternalInUseConnections();
-                        boolean containerDisposed = false;
-                        try {
+                    try {
+                        if (host.getConnectionPool() == null) {
+                            log.warn("No connectionPool for host {} creating new ConnectionContainer", hst);
+                            container = new ConnectionContainer(new SingleMongoConnection());
+                        } else {
+                            container = host.getConnectionPool().poll(1, TimeUnit.MILLISECONDS);
+                        }
+
+                        if (container != null) {
                             long start = System.currentTimeMillis();
                             HelloResult result;
 
@@ -867,8 +886,9 @@ public class PooledDriver extends DriverBase {
                                 // dead. See shouldEvictPooledConnection() for the full rationale.
                                 handleHelloResult(result, String.format("%s:%d", getHost(hst), getPortFromHost(hst)));
 
+                                // the total counts this connection: it goes back, not in addition
                                 if (hosts.containsKey(hst)
-                                        && getTotalConnectionsToHost(hst) < getMaxConnectionsPerHost()) {
+                                        && getTotalConnectionsToHost(hst) <= getMaxConnectionsPerHost()) {
                                     // Use offer() with timeout to prevent lock convoy
                                     try {
                                         if (!host.getConnectionPool().offer(container, 100, TimeUnit.MILLISECONDS)) {
@@ -890,16 +910,16 @@ public class PooledDriver extends DriverBase {
                                 }
                                 containerDisposed = true;
                             }
-                        } finally {
-                            host.decrementInternalInUseConnections();
-                            // If getHelloResult()/connect() threw an exception, the container
-                            // was polled from the pool but never returned or closed — close it
-                            // to prevent connection leak (it's not in borrowedConnections either).
-                            if (!containerDisposed && container.getCon() != null) {
-                                try { container.getCon().close(); } catch (Exception ignored) {}
-                                stats.get(DriverStatsKey.CONNECTIONS_CLOSED).incrementAndGet();
-                                markStatsDirty();
-                            }
+                        }
+                    } finally {
+                        host.decrementInternalInUseConnections();
+                        // If getHelloResult()/connect() threw an exception, the container
+                        // was polled from the pool but never returned or closed - close it
+                        // to prevent connection leak (it's not in borrowedConnections either).
+                        if (!containerDisposed && container != null && container.getCon() != null) {
+                            try { container.getCon().close(); } catch (Exception ignored) {}
+                            stats.get(DriverStatsKey.CONNECTIONS_CLOSED).incrementAndGet();
+                            markStatsDirty();
                         }
                     }
 
@@ -908,23 +928,23 @@ public class PooledDriver extends DriverBase {
                     int wait = host.getWaitCounter();
                     int loopCounter = 0;
 
-                    // Discovery needs one hello, also with minConnections = 0: without a pooled
-                    // connection and without a waiter in borrowConnection nobody would ever send it
-                    // (callers without a primary wait in selectPrimaryConnection). Only the first
-                    // iteration, as createNewConnection does not pool it then.
-                    boolean needsHello = (isReplicaSet() && primaryNode == null) || host.getLastSuccessfulContact() == 0;
+                    // #679: the heartbeat needs a connection which is not borrowed. None at all (discovery, also
+                    // with minConnections = 0), or nothing heard for two beats while all are borrowed - the
+                    // beats keep a busy application, whose pool is empty for a moment, from getting more.
+                    boolean needsPooled = queue != null && queue.isEmpty()
+                            && (getTotalConnectionsToHost(hst) == 0
+                                || System.currentTimeMillis() - host.getLastSuccessfulContact() > 2L * getHeartbeatFrequency());
 
                     while (getHostSeed().contains(hst) && queue != null
                             && loopCounter < getMaxConnectionsPerHost() &&
-                            ((queue.size() < wait
+                            (((queue.size() < wait || (needsPooled && loopCounter == 0))
                               && getTotalConnectionsToHost(hst) < getMaxConnectionsPerHost())
-                             || getTotalConnectionsToHost(hst) < Math.max(getMinConnectionsPerHost(),
-                                     needsHello && loopCounter == 0 ? 1 : 0))) {
+                             || getTotalConnectionsToHost(hst) < getMinConnectionsPerHost())) {
                         // log.info("Creating new connection to {}", hst);
+                        createNewConnection(hst, needsPooled && loopCounter == 0);
                         loopCounter++;
                         // log.debug("Creating connection to {} - totalConnections to host is {}", hst,
                         // getTotalConnectionsToHost(hst));
-                        createNewConnection(hst);
                     }
 
                     // log.info("Finished connection creation");
@@ -966,7 +986,16 @@ public class PooledDriver extends DriverBase {
         // perfectly healthy topology every 30 cycles, tearing down all pools mid-failover
         // (writesRecoverAfterFreeze on both RS backends, 6.3.6 qualification run #2).
         int successful = successfulHellosThisCycle.getAndSet(0);
-        if (successful == 0) {
+        boolean exhausted = hostsToHearFrom > 0 && allExhausted;
+
+        if (successful > 0 || !exhausted) {
+            consecutiveExhaustedCycles = 0;
+        }
+
+        if (successful == 0 && exhausted && consecutiveExhaustedCycles < EXHAUSTED_CYCLE_LIMIT) {
+            consecutiveExhaustedCycles++;
+            consecutiveCyclesWithoutHello = 0;
+        } else if (successful == 0) {
             consecutiveCyclesWithoutHello++;
             if (consecutiveCyclesWithoutHello % SILENT_CYCLE_WARN_THRESHOLD == 0) {
                 log.warn("Heartbeat: {} consecutive cycles with zero successful hellos - topology discovery may be stalled",
@@ -993,6 +1022,7 @@ public class PooledDriver extends DriverBase {
                 hosts.clear();
                 reseedIfAllHostsEvicted();
                 consecutiveCyclesWithoutHello = 0;
+                consecutiveExhaustedCycles = 0;
             }
         } else {
             consecutiveCyclesWithoutHello = 0;
@@ -1018,15 +1048,18 @@ public class PooledDriver extends DriverBase {
      * handshake every ~idleTime per pooled connection, forever (measured in production at up to
      * 4.3 new connections/s per RS node across ~22 long-lived clients). Idle eviction therefore
      * only shrinks the <b>surplus</b> above minConnectionsPerHost; the base stock is recycled via
-     * maxConnectionLifetime alone.
+     * maxConnectionLifetime alone. One connection stays in the pool whatever the minimum says: borrowed
+     * ones cannot carry the heartbeat's hello, and it would be created again at once (#679).
      *
      * @param connection the candidate, already polled out of its host's pool
      * @param now current System.currentTimeMillis()
-     * @param remainingConnectionsToHost connections the host keeps if the candidate is evicted
-     *        (the candidate itself is not part of this count - it is out of the pool)
+     * @param remainingPooled connections left in the pool if the candidate is evicted
+     * @param remainingConnectionsToHost connections the host keeps if the candidate is evicted,
+     *        borrowed ones included
      * @return true if the connection should be closed
      */
-    boolean shouldEvictPooledConnection(ConnectionContainer connection, long now, int remainingConnectionsToHost) {
+    boolean shouldEvictPooledConnection(ConnectionContainer connection, long now, int remainingPooled,
+            int remainingConnectionsToHost) {
         if (connection.getCreated() < now - getMaxConnectionLifetime()) {
             return true; // hard lifetime cap - applies regardless of pool size
         }
@@ -1035,8 +1068,8 @@ public class PooledDriver extends DriverBase {
             return false; // recently used by the application
         }
 
-        // idle - but only evict as long as the host keeps its configured minimum
-        return remainingConnectionsToHost >= getMinConnectionsPerHost();
+        // idle - but only evict as long as the pool keeps one and the host its configured minimum
+        return remainingPooled > 0 && remainingConnectionsToHost >= getMinConnectionsPerHost();
     }
 
     private void startConnectionWaiter() {
@@ -1100,7 +1133,7 @@ public class PooledDriver extends DriverBase {
                                             while (running && hosts.containsKey(host)
                                                     && hosts.get(host).getConnectionPool().size() < getWaitCounterForHost(host)
                                                     && getTotalConnectionsToHost(host) < getMaxConnectionsPerHost()) {
-                                                createNewConnection(host);
+                                                createNewConnection(host, false);
                                             }
                                         } catch (Exception e) {
                                             log.debug("Connection creator finished: {}", e.getMessage());
@@ -1278,7 +1311,11 @@ public class PooledDriver extends DriverBase {
         }
     }
 
-    private void createNewConnection(String hst) throws Exception {
+    /**
+     * @param keepIfPoolEmpty pool the connection if the pool is empty, also without a waiter or a minimum:
+     *        it is the one the heartbeat sends its hello over
+     */
+    private void createNewConnection(String hst, boolean keepIfPoolEmpty) throws Exception {
         if (!running) return;
         // Normalize host key to always include port
         hst = normalizeHostKey(hst);
@@ -1301,6 +1338,7 @@ public class PooledDriver extends DriverBase {
         }
 
         SingleMongoConnection con = null;
+        boolean slotReserved = true;
         try {
             con = new SingleMongoConnection();
 
@@ -1326,13 +1364,17 @@ public class PooledDriver extends DriverBase {
                 // <= as the total still counts the slot reserved above for this connection (#586)
                 if ((host.getConnectionPool().size() < host.getWaitCounter()
                         && getTotalConnectionsToHost(hst) <= getMaxConnectionsPerHost())
-                        || host.getConnectionPool().size() < getMinConnectionsPerHost()) {
+                        || host.getConnectionPool().size() < getMinConnectionsPerHost()
+                        || (keepIfPoolEmpty && host.getConnectionPool().isEmpty())) {
                     var cont = new ConnectionContainer(con);
                     // Use offer() with timeout to prevent lock convoy
                     try {
                         if (host.getConnectionPool().offer(cont, 100, TimeUnit.MILLISECONDS)) {
                             markStatsDirty();
                             con = null; // Don't close, it's now in the pool
+                            // counted in the pool from here on, not also as pending
+                            host.decrementPendingConnectionCreations();
+                            slotReserved = false;
                         } else {
                             log.warn("Could not add connection to pool within timeout - closing");
                             try { con.close(); } catch (Exception ignored) {}
@@ -1358,7 +1400,9 @@ public class PooledDriver extends DriverBase {
             handleHelloResult(result, String.format("%s:%d", getHost(hst), getPortFromHost(hst)));
         } finally {
             // Release our reserved slot
-            host.decrementPendingConnectionCreations();
+            if (slotReserved) {
+                host.decrementPendingConnectionCreations();
+            }
             // Close connection if it wasn't added to pool
             if (con != null) {
                 try {
@@ -1388,14 +1432,21 @@ public class PooledDriver extends DriverBase {
         if (host == null) {
             return 0;
         }
-        // Include pendingConnectionCreations which tracks connections currently being created
-        // This prevents race conditions where multiple threads think they're under the limit
-        return host.getBorrowedConnections() + host.getConnectionPool().size() + host.getPendingConnectionCreations();
+        // Include pendingConnectionCreations which tracks connections currently being created, and
+        // internalInUseConnections, the ones the heartbeat holds for a moment (#679). This prevents race
+        // conditions where multiple threads think they're under the limit
+        return host.getBorrowedConnections() + host.getConnectionPool().size() + host.getPendingConnectionCreations()
+               + host.getInternalInUseConnections();
     }
 
     // package-private (not private) so tests in this package can exercise it directly without
     // a real connect() - same rationale as handleHelloResult's visibility.
     MongoConnection borrowConnection(String host) throws MorphiumDriverException {
+        // computed once, here: see the note on the deadline below
+        return borrowConnection(host, selectionDeadline());
+    }
+
+    private MongoConnection borrowConnection(String host, long deadline) throws MorphiumDriverException {
         if (!running) throw new MorphiumDriverException("Driver is shutting down");
         // log.debug("borrowConnection {}", host);
         if (host == null)
@@ -1438,7 +1489,7 @@ public class PooledDriver extends DriverBase {
                 }
             }
 
-            // Computed once, before the retry loop below - not on every iteration/poll. Found
+            // The deadline is computed once, by the caller - not on every iteration/poll. Found
             // via a real run on mongo1/mongo2.fritz.box: a reader thread got stuck forever in
             // here after a failover, with no exception ever thrown. Root cause was two-fold:
             // (1) the deadline used to live *inside* the retry loop, so every stale
@@ -1451,10 +1502,6 @@ public class PooledDriver extends DriverBase {
             // contract being "give up after serverSelectionTimeout" - fixed by checking the
             // deadline unconditionally at the top of every iteration, regardless of why the
             // previous one didn't produce a usable connection.
-            long deadline = getServerSelectionTimeout() <= 0
-                            ? Long.MAX_VALUE
-                            : System.currentTimeMillis() + getServerSelectionTimeout();
-
             while (true) {
                 if (System.currentTimeMillis() >= deadline) {
                     bc = null;
@@ -1471,7 +1518,7 @@ public class PooledDriver extends DriverBase {
 
                 // Poll in slices (rather than for the full remaining budget) so the deadline/
                 // eviction/shutdown checks above still run promptly even while waiting.
-                bc = queue.poll(100, TimeUnit.MILLISECONDS);
+                bc = queue.poll(Math.max(1, Math.min(100, deadline - System.currentTimeMillis())), TimeUnit.MILLISECONDS);
                 if (bc == null) {
                     continue;
                 }
@@ -1628,100 +1675,7 @@ public class PooledDriver extends DriverBase {
 
                 case SECONDARY_PREFERRED:
                 case SECONDARY:
-                    int retry = 0;
-
-                    while (true) {
-                        // round-robin
-                        String host = null;
-
-                        synchronized (lastSecondaryNode) {
-                            lastSecondaryNode.incrementAndGet();
-                            List<String> hostSeed = getHostSeed();
-
-                            if (lastSecondaryNode.get() >= hostSeed.size()) {
-                                lastSecondaryNode.set(0);
-                                retry++;
-                            }
-
-                            if (hostSeed.get(lastSecondaryNode.get()).equals(primaryNode)) {
-                                lastSecondaryNode.incrementAndGet();
-
-                                if (lastSecondaryNode.get() >= hostSeed.size()) {
-                                    lastSecondaryNode.set(0);
-                                    retry++;
-                                }
-                            }
-
-                            if (getLocalThreshold() > 0) {
-                                Host h = hosts.get(hostSeed.get(lastSecondaryNode.get()));
-                                if (h == null) {
-                                    continue;
-                                }
-                                PingStats stats = h.getPingStats();
-                                // Using pattern matching for records
-                                switch (stats) {
-                                    case null -> host = hostSeed.get(lastSecondaryNode.get());
-                                    case PingStats(var lastPing, var avgPing, var minPing, var maxPing, var count, var updated)
-                                            when avgPing <= fastestTime + getLocalThreshold() ->
-                                            host = hostSeed.get(lastSecondaryNode.get());
-                                        default -> {
-                                            continue; // Skip hosts that don't meet threshold
-                                        }
-                                }
-                            } else {
-                                host = hostSeed.get(lastSecondaryNode.get());
-                            }
-                        }
-
-                        try {
-                            return borrowConnection(host);
-                        } catch (MorphiumDriverException e) {
-                            // "No reachable secondary" must not strand callers whose preference
-                            // allows the primary: SECONDARY_PREFERRED - and the fall-throughs from
-                            // NEAREST / PRIMARY_PREFERRED that land here - semantically mean
-                            // "secondary if available, OTHERWISE primary". Once a full round-robin
-                            // wrap over the candidate secondaries has failed (retry > 0), try the
-                            // primary instead of hammering dead secondaries for up to
-                            // retriesOnNetworkError more wraps (at serverSelectionTimeout each,
-                            // that is over a minute inside ONE read call with typical settings -
-                            // observed live after a failover: a single countAll() spent ~26s in
-                            // this loop retrying the dead ex-primary while the healthy new primary
-                            // sat idle, so reads never recovered although writes did). Only a
-                            // strict SECONDARY preference keeps excluding the primary.
-                            // Same snapshot rationale as the PRIMARY_PREFERRED branch above: the
-                            // heartbeat nulls primaryNode concurrently, and hosts.get(null) NPEs
-                            // past every retry-catch here.
-                            String fallbackPrimary = primaryNode;
-                            if (type != ReadPreferenceType.SECONDARY && retry > 0 && fallbackPrimary != null
-                                    && hosts.get(fallbackPrimary) != null) {
-                                try {
-                                    return borrowConnection(fallbackPrimary);
-                                } catch (MorphiumDriverException pe) {
-                                    stats.get(DriverStatsKey.ERRORS).incrementAndGet();
-                                    log.warn("Primary fallback failed too ({}) - continuing secondary retries",
-                                             fallbackPrimary, pe);
-                                }
-                            }
-
-                            if (retry > getRetriesOnNetworkError()) {
-                                log.error("Could not get Connection - abort");
-                                stats.get(DriverStatsKey.ERRORS).incrementAndGet();
-                                throw (e);
-                            }
-
-                            log.warn("could not get connection to secondary node '{}'- trying other replicaset node",
-                                     host, e);
-                            onConnectionError(host);
-
-                            try {
-                                Thread.sleep(getSleepBetweenErrorRetries());
-                            } catch (InterruptedException e1) {
-                                Thread.currentThread().interrupt(); // Properly handle interruption
-                                throw new MorphiumDriverException("Interrupted while getting read connection");
-                            }
-                        }
-                    }
-                // Note: while(true) loop always returns or throws, so this case never falls through
+                    return selectSecondaryConnection(rp);
 
                 default:
                     throw new IllegalArgumentException("Unhandled ReadPreferenceType " + rp.getType());
@@ -1731,6 +1685,126 @@ public class PooledDriver extends DriverBase {
             stats.get(DriverStatsKey.ERRORS).incrementAndGet();
             throw e;
         }
+    }
+
+    /**
+     * A connection to a secondary, within serverSelectionTimeout. Each round tries every candidate (the
+     * seed hosts in the hosts map but the primary) until one gives a connection: round robin over those
+     * inside the latency window, a failed one left out for the rest of the round, so that the window moves
+     * on to the next ones. Then the primary, unless the preference is strictly SECONDARY, then the next
+     * round. Without any candidate the primary is taken at once; else the selection waits, a set may still
+     * be discovering its members.
+     */
+    private MongoConnection selectSecondaryConnection(ReadPreference rp) throws MorphiumDriverException {
+        boolean primaryAllowed = rp.getType() != ReadPreferenceType.SECONDARY;
+        long deadline = selectionDeadline();
+        MorphiumDriverException lastFailure = null;
+
+        for (int round = 0;; round++) {
+            String primary = primaryNode;
+            List<String> candidates = new ArrayList<>(getHostSeed());
+            candidates.removeIf(h -> h.equals(primary) || !hosts.containsKey(h));
+            boolean anyCandidate = !candidates.isEmpty();
+            // Snapshot above: the heartbeat nulls primaryNode concurrently, and hosts.get(null) throws
+            boolean usePrimary = primaryAllowed && primary != null && hosts.containsKey(primary);
+
+            while (!candidates.isEmpty()) {
+                List<String> window = insideLatencyWindow(candidates);
+                String host = window.get(Math.floorMod(lastSecondaryNode.incrementAndGet(), window.size()));
+                // a fair part of the time for each one still to try, the primary included
+                int parts = candidates.size() + (usePrimary ? 1 : 0);
+
+                try {
+                    return borrowConnection(host, shareOfTime(deadline, parts));
+                } catch (MorphiumDriverException e) {
+                    throwIfSelectionIsOver(e);
+                    // Not onConnectionError(): a borrow fails when no connection is free or the host is
+                    // gone. Hosts which cannot be connected to are the heartbeat's business, and counting
+                    // a busy one removes it and closes the connections in use.
+                    log.warn("Could not get connection to secondary node '{}' - trying other replicaset node: {}",
+                             host, e.getMessage());
+                    lastFailure = e;
+                    candidates.remove(host);
+                }
+            }
+
+            if (usePrimary) {
+                try {
+                    return borrowConnection(primary, deadline);
+                } catch (MorphiumDriverException e) {
+                    throwIfSelectionIsOver(e);
+                    stats.get(DriverStatsKey.ERRORS).incrementAndGet();
+                    log.warn("Primary fallback failed too ({})", primary, e);
+                    lastFailure = e;
+                }
+            }
+
+            long remaining = deadline - System.currentTimeMillis();
+            // while nothing is known only the time counts, if there is a limit
+            boolean roundsUsedUp = round >= getRetriesOnNetworkError() && (anyCandidate || deadline == Long.MAX_VALUE);
+
+            if (remaining <= 0 || roundsUsedUp) {
+                log.error("Could not get Connection - abort");
+                stats.get(DriverStatsKey.ERRORS).incrementAndGet();
+                throw lastFailure != null ? lastFailure
+                      : new MorphiumDriverException("No node available for read preference " + rp.getType().getMode());
+            }
+
+            try {
+                Thread.sleep(Math.min(remaining, Math.max(10, getSleepBetweenErrorRetries())));
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+                throw new MorphiumDriverException("Interrupted while getting read connection");
+            }
+        }
+    }
+
+    private void throwIfSelectionIsOver(MorphiumDriverException e) throws MorphiumDriverException {
+        if (!running || Thread.currentThread().isInterrupted()) {
+            throw e;
+        }
+    }
+
+    /**
+     * With a localThreshold the candidates whose average ping is within it of the fastest one of them; the
+     * ones without a measurement yet count as eligible. Never empty for a non-empty list.
+     */
+    private List<String> insideLatencyWindow(List<String> candidates) {
+        int threshold = getLocalThreshold();
+
+        if (threshold <= 0) {
+            return candidates;
+        }
+
+        Map<String, PingStats> measured = new HashMap<>();
+
+        for (String c : candidates) {
+            Host h = hosts.get(c);
+
+            if (h != null && h.getPingStats().sampleCount() > 0) {
+                measured.put(c, h.getPingStats());
+            }
+        }
+
+        long fastest = measured.values().stream().mapToLong(PingStats::averagePing).min().orElse(0);
+        return candidates.stream()
+               .filter(c -> !measured.containsKey(c) || measured.get(c).averagePing() <= fastest + threshold)
+               .toList();
+    }
+
+    private long selectionDeadline() {
+        return getServerSelectionTimeout() <= 0
+               ? Long.MAX_VALUE
+               : System.currentTimeMillis() + getServerSelectionTimeout();
+    }
+
+    private static long shareOfTime(long deadline, int parts) {
+        if (deadline == Long.MAX_VALUE) {
+            return deadline;
+        }
+
+        long now = System.currentTimeMillis();
+        return now + Math.max(1, (deadline - now) / parts);
     }
 
     @Override

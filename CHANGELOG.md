@@ -359,6 +359,20 @@ One atomic conditional update or upsert per repository method (`where`, `set`, `
 
 ### Fixed
 
+#### The heartbeat of `PooledDriver` goes on while the connections are borrowed (#679)
+With `minConnections=1` (the default) and one connection held, by a watch for example, no hello was sent: the driver warned about silent heartbeat cycles and reseeded its topology every 30 of them. The heartbeat opens a connection of its own when the pool of a host stays empty, and does not count a host whose connections are all borrowed (`maxConnections`) as silent, for up to 300 cycles. Its connections count towards `maxConnections` now.
+**Changed behaviour:** the last pooled connection of a host is not closed for being idle, so `minConnections=0` keeps one connection per host.
+
+#### The choice of a secondary ends, and `localThreshold` works (#625)
+With a `localThreshold` above 0 on the driver, a read with a secondary preference looped forever, at full CPU load, when no secondary was within that time of the fastest node, the primary included. The window starts at the fastest reachable secondary now, the whole selection ends within `serverSelectionTimeout`, a dead or busy secondary does not hide the others, a busy one is no longer counted as failed (which could remove it and close its connections) and a strict `SECONDARY` never gets the primary.
+**Changed behaviour:** `driverSettings().setLocalThreshold(...)` reaches the driver, it had no effect before; its default is -1 (off) instead of 15. See item 62 of the [migration guide](https://github.com/sboesebeck/morphium/blob/v7.0.0/docs/howtos/migration-v6-to-v7.md).
+
+#### An aggregation with `$merge` does not run twice (#667)
+**Changed behaviour:** it was retried like a read. Now only a send that surely did not reach the server is repeated, a lost reply raises `MorphiumWriteStateUnknownException` and an error answer, a step-down among them, comes through with its code. `$out` is retried as before. A failed `executeIterable()` of an aggregation or a `find` gives its connection back now. See item 61 of the [migration guide](https://github.com/sboesebeck/morphium/blob/v7.0.0/docs/howtos/migration-v6-to-v7.md).
+
+#### A command takes a new connection when its own is closed (#661)
+`executeAsync()` of the admin commands (`shutdown` among them), `DistinctMongoCommand.execute()` and `DropDatabaseMongoCommand.execute()` retried on the connection they had lost, so every retry failed. All commands give a closed connection back and borrow a new one now.
+
 #### `Query.tail()` against a server does not end silently (#676)
 **Changed behaviour:** `maxWait` was sent as `maxTimeMS` of the `find`; mongod added up its working time over all `getMore`s, ended the cursor with an error, and `tail()` returned as if nothing had happened, after polling without pause. `maxWait` is now the wait of one `getMore` on the server (at most 10000 ms, 0 or less: 10000), and the tail goes on until the callback vetoes, the server closes the cursor or Morphium is closed. An error answer raises `MorphiumDriverException`, a missing answer `MorphiumDriverNoReplyException`. `GetMoreMongoCommand` sends `maxTimeMS` (it sent `maxTimeMs`, which no server reads); the InMemoryDriver honours it. New: `Morphium.isClosed()`.
 

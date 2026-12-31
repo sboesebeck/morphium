@@ -28,7 +28,7 @@ cfg.connectionSettings()
 |--------|---------|-------------|
 | `setDatabase(String)` | required | Database name to connect to |
 | `setConnectionTimeout(int)` | 0 | Connection timeout in milliseconds |
-| `setMinConnections(int)` | 1 | Minimum connections per host |
+| `setMinConnections(int)` | 1 | Minimum connections per host. `PooledDriver` keeps one pooled connection per host also with 0, for its heartbeat |
 | `setMaxConnections(int)` | 250 | Maximum connections per host |
 | `setMaxWaitTime(int)` | 2000 | Max wait time for connection from pool (ms) |
 | `setRetriesOnNetworkError(int)` | 5 | Number of retries on network error - copied to the driver when it is constructed from this config (#394) |
@@ -104,7 +104,7 @@ cfg.driverSettings()
 | `setHeartbeatFrequency(int)` | 1000 | Heartbeat frequency (ms) |
 | `setRetryReads(boolean)` | true | Retry read operations (7.0) |
 | `setRetryWrites(boolean)` | true | Retry write operations (7.0) |
-| `setLocalThreshold(int)` | 15 | Local threshold for server selection (ms) |
+| `setLocalThreshold(int)` | -1 (off) | Latency window in ms for `SECONDARY` and `SECONDARY_PREFERRED` (also when `NEAREST` or `PRIMARY_PREFERRED` fall back to a secondary): only secondaries whose average ping is within this much of the fastest reachable one are used. 0 or less: off. Before 7.0 the value had no effect |
 | `setMaxConnectionIdleTime(int)` | 30000 | Max connection idle time (ms) |
 | `setMaxConnectionLifeTime(int)` | 600000 | Max connection lifetime (ms) |
 | `setCursorBatchSize(int)` | 1000 | Default batch size for cursors |

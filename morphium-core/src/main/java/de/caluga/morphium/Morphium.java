@@ -623,6 +623,7 @@ public class Morphium extends MorphiumBase implements AutoCloseable {
         morphiumDriver.setCompression(getConfig().driverSettings().getCompressionType().getCode());
         morphiumDriver.setDefaultBatchSize(getConfig().driverSettings().getCursorBatchSize());
         morphiumDriver.setServerSelectionTimeout(getConfig().driverSettings().getServerSelectionTimeout());
+        morphiumDriver.setLocalThreshold(getConfig().driverSettings().getLocalThreshold());
         // a java.time value in a map that is sent by hand goes the way the mappers write it; read live, like they do
         if (usesSharedDriver()) {
             joinSharedJavaTimeRule();

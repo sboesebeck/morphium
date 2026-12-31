@@ -2,9 +2,6 @@ package de.caluga.morphium.driver.commands;
 
 import de.caluga.morphium.driver.MorphiumDriverException;
 import de.caluga.morphium.driver.wire.MongoConnection;
-import de.caluga.morphium.driver.retry.OpKind;
-import de.caluga.morphium.driver.retry.RetryExecutor;
-import de.caluga.morphium.driver.retry.RetryPolicy;
 
 import java.util.Map;
 
@@ -52,22 +49,5 @@ public class ShutdownCommand extends AdminMongoCommand<ShutdownCommand> {
        int msg=executeAsync();
        return getConnection().readSingleAnswer(msg);
 
-    }
-
-    @Override
-    public int executeAsync() throws MorphiumDriverException {
-        //noinspection unchecked
-        // #293: one retry mechanism - the classified executor replaces NetworkCallHelper
-        return RetryExecutor.execute(OpKind.ADMIN, RetryPolicy.forAdmin(getConnection().getDriver()),
-                getCommandName() + " (" + getDb() + ")", getDb(),
-                getConnection().getDriver().isTransactionInProgress(), () -> {
-            MongoConnection connection = getConnection();
-            //noinspection unchecked
-
-            setMetaData("server", connection.getConnectedTo());
-            long start = System.currentTimeMillis();
-            var msg = connection.sendCommand(this);
-            return msg;
-        });
     }
 }

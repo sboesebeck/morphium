@@ -23,7 +23,8 @@ public class DriverSettings extends Settings {
     private boolean retryReads = true;
     private boolean retryWrites = true;
     private int readTimeout = 0;
-    private int localThreshold = 15;
+    // off: the value was not handed to the driver before 7.0, on would change the load distribution (#625)
+    private int localThreshold = -1;
     private int maxConnectionIdleTime = 30000;
     private int maxConnectionLifeTime = 600000;
     private int cursorBatchSize = 1000;
