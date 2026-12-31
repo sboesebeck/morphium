@@ -6,10 +6,12 @@ import org.slf4j.LoggerFactory;
 
 import de.caluga.morphium.driver.Doc;
 import de.caluga.morphium.driver.DriverTailableIterationCallback;
+import de.caluga.morphium.driver.MorphiumDriverException;
 import de.caluga.morphium.driver.bson.MongoTimestamp;
 import de.caluga.morphium.driver.commands.WatchCommand;
 import de.caluga.morphium.driver.inmem.InMemoryDriver;
-import de.caluga.morphium.driver.inmem.QueryHelper;
+import de.caluga.morphium.driver.inmem.InMemoryDriver.ServerTail;
+import de.caluga.morphium.driver.inmem.InMemoryDriver.TailListener;
 
 import java.util.*;
 import java.util.concurrent.*;
@@ -357,7 +359,8 @@ public class WatchCursorManager {
     private volatile int endedWatchCursorCapacity = 10_000;
     private final ConcurrentMap<Long, EndedWatchCursor> endedWatchCursors = new ConcurrentHashMap<>();
 
-    private record EndedWatchCursor(String reason, long endedAt) {}
+    // tailable is null for a change stream, which is answered as history lost
+    private record EndedWatchCursor(String reason, TailableCursorEndedException tailable, long endedAt) {}
 
     void setEndedWatchCursorGraceMs(long graceMs) {
         this.endedWatchCursorGraceMs = graceMs;
@@ -828,21 +831,26 @@ public class WatchCursorManager {
      * @return CompletableFuture that completes with the batch of events
      */
     public CompletableFuture<List<Map<String, Object>>> getMore(long cursorId, int maxTimeMs) {
+        return getMore(cursorId, maxTimeMs, 0);
+    }
+
+    /** @param batchSize the batchSize of the getMore, 0 for none; applied to tailable cursors only */
+    public CompletableFuture<List<Map<String, Object>>> getMore(long cursorId, int maxTimeMs, int batchSize) {
         WatchCursorState state = watchCursors.get(cursorId);
         if (state != null) {
             return getMoreWatch(state, maxTimeMs);
         }
 
-        // #389: the other branch of the race - the stream was ended and removed before this
+        // #389: the other branch of the race - the cursor was ended and removed before this
         // getMore arrived. Same answer as the parked branch, so the client sees one condition.
-        String endedReason = endedWatchCursorReason(cursorId);
-        if (endedReason != null) {
-            return CompletableFuture.failedFuture(new ChangeStreamHistoryLostException(endedReason));
+        EndedWatchCursor ended = endedCursor(cursorId);
+        if (ended != null) {
+            return CompletableFuture.failedFuture(ended.tailable() != null ? ended.tailable() : new ChangeStreamHistoryLostException(ended.reason()));
         }
 
         TailableCursorState tailableState = tailableCursors.get(cursorId);
         if (tailableState != null) {
-            return getMoreTailable(tailableState, maxTimeMs);
+            return getMoreTailable(tailableState, maxTimeMs, batchSize);
         }
 
         // Cursor not found
@@ -938,64 +946,75 @@ public class WatchCursorManager {
         return future;
     }
 
-    private CompletableFuture<List<Map<String, Object>>> getMoreTailable(TailableCursorState state, int maxTimeMs) {
-        // Check if there are already documents available
-        if (!state.documents.isEmpty()) {
-            List<Map<String, Object>> batch = drainEvents(state.documents);
-            return CompletableFuture.completedFuture(batch);
-        }
-
-        // If not running, return empty immediately
-        if (!running) {
-            return CompletableFuture.completedFuture(Collections.emptyList());
-        }
-
-        // No documents available - set up async wait
+    private CompletableFuture<List<Map<String, Object>>> getMoreTailable(TailableCursorState state, int maxTimeMs, int batchSize) {
         CompletableFuture<List<Map<String, Object>>> future = new CompletableFuture<>();
-        PendingGetMore pending = new PendingGetMore(future);
+        PendingGetMore pending = new PendingGetMore(future, batchSize);
+
+        if (state.end != null || !state.documents.isEmpty() || !running) {
+            answer(state, pending);
+            return future;
+        }
+
         state.pendingGetMores.offer(pending);
 
-        // CRITICAL: Re-check documents after adding to pendingGetMores to avoid race condition
-        if (!state.documents.isEmpty()) {
+        // a document may have arrived, or the cursor may have ended, between the check above and the offer
+        if (state.end != null || !state.documents.isEmpty()) {
             if (state.pendingGetMores.remove(pending)) {
-                List<Map<String, Object>> batch = drainEvents(state.documents);
-                future.complete(batch);
-                return future;
+                answer(state, pending);
             }
+
+            return future;
         }
 
         // Schedule timeout - handle rejected execution during shutdown
         try {
             scheduler.schedule(() -> {
                 if (state.pendingGetMores.remove(pending)) {
-                    List<Map<String, Object>> batch = drainEvents(state.documents);
-                    future.complete(batch);
+                    answer(state, pending);
                 }
             }, maxTimeMs, TimeUnit.MILLISECONDS);
         } catch (RejectedExecutionException e) {
             // Scheduler is shutting down - complete immediately
-            state.pendingGetMores.remove(pending);
-            future.complete(Collections.emptyList());
+            if (state.pendingGetMores.remove(pending)) {
+                answer(state, pending);
+            }
         }
 
         return future;
     }
 
-    private List<Map<String, Object>> drainEvents(Queue<Map<String, Object>> queue) {
+    /** answers a tailable getMore with what waits, or with the error the cursor ended with */
+    private void answer(TailableCursorState state, PendingGetMore pending) {
         List<Map<String, Object>> batch = new ArrayList<>();
-        Map<String, Object> event;
-        int count = 0;
-        // The count bound MUST be checked BEFORE polling: with the conditions the other way
-        // round, the batch-capping drain polled a 101st event off the queue and then dropped
-        // it on the floor when the count check short-circuited the loop - silently losing one
-        // event per full batch. Under a bulk-insert burst (queue depth > 100 between getMores)
-        // that lost ~1% of all change stream events per cursor, which is exactly how the
-        // bulk100 messaging benchmark lost ~46 of 5000 messages.
-        while (count < 100 && (event = queue.poll()) != null) {
-            batch.add(event);
-            count++;
+        TailableCursorEndedException end;
+
+        // one drain at a time: two getMores of a cursor must not mix their documents
+        synchronized (state) {
+            end = state.end;
+
+            if (end == null && !state.documents.isEmpty()) {
+                int max = pending.batchSize > 0 ? pending.batchSize : 100;
+
+                for (Iterator<Map<String, Object>> it = state.documents.iterator(); it.hasNext() && batch.size() < max;) {
+                    batch.add(it.next());
+                }
+
+                // counted and capped first, so that what does not fit stays in the queue
+                int count = state.driver.byteCappedCount(batch, batch.size());
+                batch.subList(count, batch.size()).clear();
+
+                for (int i = 0; i < count; i++) {
+                    state.documents.poll();
+                }
+            }
         }
-        return batch;
+
+        // completed outside of the monitor: what hangs on the future runs on this thread
+        if (end != null) {
+            pending.future.completeExceptionally(end);
+        } else {
+            pending.future.complete(batch);
+        }
     }
 
     /**
@@ -1090,12 +1109,13 @@ public class WatchCursorManager {
      * Whether this id belongs to a change stream that was ended and removed within the grace
      * (#389): such a getMore has to take the watch path, where it is answered 286, and not the
      * generic one, where it would be answered as an exhausted cursor.
+     * A tailable cursor that the server ended is remembered the same way.
      */
     public boolean isEndedWatchCursor(long cursorId) {
-        return endedWatchCursorReason(cursorId) != null;
+        return endedCursor(cursorId) != null;
     }
 
-    private String endedWatchCursorReason(long cursorId) {
+    private EndedWatchCursor endedCursor(long cursorId) {
         EndedWatchCursor ended = endedWatchCursors.get(cursorId);
 
         if (ended == null) {
@@ -1107,10 +1127,14 @@ public class WatchCursorManager {
             return null;
         }
 
-        return ended.reason();
+        return ended;
     }
 
     private void rememberEnded(long cursorId, String reason) {
+        rememberEnded(cursorId, reason, null);
+    }
+
+    private void rememberEnded(long cursorId, String reason, TailableCursorEndedException tailable) {
         if (endedWatchCursors.size() >= endedWatchCursorCapacity) {
             long now = System.currentTimeMillis();
             endedWatchCursors.values().removeIf(e -> now - e.endedAt() > endedWatchCursorGraceMs);
@@ -1131,7 +1155,7 @@ public class WatchCursorManager {
             }
         }
 
-        endedWatchCursors.put(cursorId, new EndedWatchCursor(reason, System.currentTimeMillis()));
+        endedWatchCursors.put(cursorId, new EndedWatchCursor(reason, tailable, System.currentTimeMillis()));
     }
 
     /**
@@ -1150,13 +1174,10 @@ public class WatchCursorManager {
             return true;
         }
 
-        TailableCursorState tailableState = tailableCursors.remove(cursorId);
+        TailableCursorState tailableState = tailableCursors.get(cursorId);
         if (tailableState != null) {
-            tailableState.active = false;
-            PendingGetMore pending;
-            while ((pending = tailableState.pendingGetMores.poll()) != null) {
-                pending.future.complete(Collections.emptyList());
-            }
+            // not remembered: a later getMore goes the way of any unknown cursor
+            endTailableCursor(tailableState, new TailableCursorEndedException(237, "CursorKilled", "cursor " + cursorId + " was killed"), false);
             log.debug("Killed tailable cursor {}", cursorId);
             return true;
         }
@@ -1232,7 +1253,7 @@ public class WatchCursorManager {
         // Wire boundary for change stream events: everything a client receives is queued here
         // (driver subscription and messaging fast-path alike) and leaves via getMore/nextBatch,
         // so this single spot fixes the clusterTime BSON type for all of them. The tailable
-        // path (offerTailableDocument) carries plain documents and is deliberately untouched.
+        // path (onTailableDocument) carries plain documents and is deliberately untouched.
         event = withWireClusterTime(event);
         long bytes = InMemoryDriver.estimateBsonSize(event);
         long budget = cursorQueueByteBudget;
@@ -1348,25 +1369,60 @@ public class WatchCursorManager {
     }
 
     /**
-     * Enqueue a tailable document, killing the cursor if its buffer is full.
+     * The end of a tailable cursor: the subscription goes, what waits is discarded and a parked getMore gets the error. Callable from inside
+     * the listener of the cursor.
      *
-     * @return true if the document was buffered, false if the cursor overflowed and was killed.
+     * @param remember answer later getMores with the same error too, for the time and up to the number of ended change streams
      */
-    private boolean offerTailableDocument(TailableCursorState state, Map<String, Object> document) {
-        if (state.documents.offer(document)) {
-            return true;
+    private void endTailableCursor(TailableCursorState state, TailableCursorEndedException end, boolean remember) {
+        ServerTail tail;
+
+        synchronized (state) {
+            if (state.end != null) {
+                return;
+            }
+
+            state.end = end;
+            tail = state.tail;
+            state.tail = null;
+            state.documents.clear();
         }
-        log.warn("Tailable cursor {} exceeded max buffer size {} — killing cursor (slow/absent consumer)",
-                state.cursorId, MAX_CURSOR_QUEUE_SIZE);
-        endTailableCursor(state, "cursor killed: event buffer overflow (max " + MAX_CURSOR_QUEUE_SIZE + " buffered events)");
-        return false;
+
+        // remembered before it is removed, so that a getMore never finds neither
+        if (remember) {
+            rememberEnded(state.cursorId, end.getMessage(), end);
+        }
+
+        tailableCursors.remove(state.cursorId);
+
+        if (tail != null) {
+            tail.close();
+        }
+
+        PendingGetMore pending;
+
+        while ((pending = state.pendingGetMores.poll()) != null) {
+            pending.future.completeExceptionally(end);
+        }
     }
 
-    private void endTailableCursor(TailableCursorState state, String reason) {
-        TailableCursorState removed = tailableCursors.remove(state.cursorId);
-        if (removed != null) {
-            removed.active = false;
-            failPending(removed.pendingGetMores, reason);
+    /** A tailable cursor that the server ended: the getMore is answered ok:0 with this code. */
+    public static class TailableCursorEndedException extends RuntimeException {
+        private final int code;
+        private final String codeName;
+
+        TailableCursorEndedException(int code, String codeName, String message) {
+            super(codeName + ": " + message);
+            this.code = code;
+            this.codeName = codeName;
+        }
+
+        public int getCode() {
+            return code;
+        }
+
+        public String getCodeName() {
+            return codeName;
         }
     }
 
@@ -1428,6 +1484,7 @@ public class WatchCursorManager {
      * <p>Goes through {@link WatchCommand#setTerminalError} rather than {@link #failUnservable}
      * directly, so the stream is ended the way the driver ends one: the terminal error is set on
      * the command for the later-getMore check, and the hook wakes whatever is parked right now.
+     * Tailable cursors end here too, with QueryPlanKilled.
      */
     public void failAllUnservable(String reason) {
         for (WatchCursorState state : new ArrayList<>(watchCursors.values())) {
@@ -1436,6 +1493,12 @@ public class WatchCursorManager {
             } else {
                 killCursor(state.cursorId);
             }
+        }
+
+        // the refill is invisible to a tailable cursor, and it would get the documents it has had already
+        for (TailableCursorState state : new ArrayList<>(tailableCursors.values())) {
+            endTailableCursor(state, new TailableCursorEndedException(175, "QueryPlanKilled",
+                    "the node is re-syncing its data, the tailable cursor on " + state.db + "." + state.collection + " cannot go on"), true);
         }
     }
 
@@ -1447,103 +1510,87 @@ public class WatchCursorManager {
         }
     }
 
+    /** an open tailable cursor: its id and the first batch */
+    public record TailableCursor(long id, List<Map<String, Object>> firstBatch) {}
+
     /**
-     * Create a tailable cursor for a capped collection.
+     * Runs a tailable find and keeps the cursor. The driver subscribes to the later inserts together with the find, so none is missed, and
+     * only what was written is delivered.
+     *
+     * @param find the find command as it arrived
      */
-    public long createTailableCursor(String db, String collection, Map<String, Object> filter) {
+    public TailableCursor openTailableCursor(InMemoryDriver driver, Map<String, Object> find) throws MorphiumDriverException {
         long cursorId = nextCursorId();
-        TailableCursorState state = new TailableCursorState(cursorId, db, collection, filter, null);
+        TailableCursorState state = new TailableCursorState(cursorId, (String) find.get("$db"), String.valueOf(find.get("find")), driver,
+                MAX_CURSOR_QUEUE_SIZE);
+        // known before the find runs: the listener, a resync and the shutdown can end it from then on
         tailableCursors.put(cursorId, state);
-        log.debug("Created tailable cursor {} for {}.{}", cursorId, db, collection);
-        return cursorId;
-    }
 
-    /**
-     * Register an external cursor ID as a tailable cursor.
-     * Used when the driver creates the cursor but we need to track it for notifications.
-     */
-    public void registerTailableCursor(long cursorId, String db, String collection, Map<String, Object> filter) {
-        registerTailableCursor(cursorId, db, collection, filter, null);
-    }
-
-    /** @param collation the collation of the find, null for none */
-    public void registerTailableCursor(long cursorId, String db, String collection, Map<String, Object> filter, Map<String, Object> collation) {
-        if (tailableCursors.containsKey(cursorId)) {
-            return; // Already registered
+        if (!running) {
+            // the shutdown may have gone through the cursors already
+            endTailableCursor(state, new TailableCursorEndedException(11600, "InterruptedAtShutdown", "the server is shutting down"), false);
         }
-        TailableCursorState state = new TailableCursorState(cursorId, db, collection, filter, collation);
-        tailableCursors.put(cursorId, state);
-        log.debug("Registered external tailable cursor {} for {}.{}", cursorId, db, collection);
+
+        ServerTail tail = null;
+
+        try {
+            tail = driver.openServerTail(find, new TailListener() {
+                @Override
+                public void inserted(Map<String, Object> document) {
+                    onTailableDocument(state, document);
+                }
+
+                @Override
+                public void failed(Throwable cause) {
+                    // no message, it can hold values
+                    log.warn("Tailable cursor {} on {}.{} ended: it failed with {}", cursorId, state.db, state.collection,
+                            cause.getClass().getSimpleName());
+                    endTailableCursor(state, new TailableCursorEndedException(175, "QueryPlanKilled",
+                            "the tailable cursor on " + state.db + "." + state.collection + " could not be continued"), true);
+                }
+            });
+        } finally {
+            if (tail == null) {
+                tailableCursors.remove(cursorId);
+            }
+        }
+
+        boolean ended;
+
+        synchronized (state) {
+            ended = state.end != null;
+
+            if (!ended) {
+                state.tail = tail;
+            }
+        }
+
+        if (ended) {
+            tail.close();
+        }
+
+        log.debug("Created tailable cursor {} for {}.{}", cursorId, state.db, state.collection);
+        return new TailableCursor(cursorId, tail.firstBatch());
     }
 
-    /**
-     * Add a document to a tailable cursor (called when new documents are inserted).
-     */
-    public void onTailableDocument(long cursorId, Map<String, Object> document) {
-        TailableCursorState state = tailableCursors.get(cursorId);
-        if (state == null || !state.active) {
+    /** runs on a writer thread with locks of the driver held: queue and wake, nothing that blocks */
+    private void onTailableDocument(TailableCursorState state, Map<String, Object> document) {
+        if (state.end != null) {
             return;
         }
 
-        if (!offerTailableDocument(state, document)) {
-            return; // cursor overflowed and was killed
+        if (!state.documents.offer(document)) {
+            log.warn("Tailable cursor {} on {}.{} ended: more than {} documents were waiting to be read", state.cursorId, state.db,
+                    state.collection, state.queueCapacity);
+            endTailableCursor(state, new TailableCursorEndedException(136, "CappedPositionLost", "more than " + state.queueCapacity
+                    + " documents were waiting in the tailable cursor on " + state.db + "." + state.collection), true);
+            return;
         }
 
-        // Complete any pending getMore request
         PendingGetMore pending;
-        while ((pending = state.pendingGetMores.poll()) != null) {
-            List<Map<String, Object>> batch = drainEvents(state.documents);
-            pending.future.complete(batch);
-        }
-    }
 
-    /**
-     * Notify all tailable cursors watching a specific collection about new documents.
-     * Called when documents are inserted into a capped collection.
-     */
-    public void notifyTailableCursors(String db, String collection, List<Map<String, Object>> documents) {
-        for (TailableCursorState state : tailableCursors.values()) {
-            if (!state.active) {
-                continue;
-            }
-            if (!db.equals(state.db) || !collection.equals(state.collection)) {
-                continue;
-            }
-
-            // Add all documents to the cursor's queue
-            boolean alive = true;
-            for (Map<String, Object> doc : documents) {
-                // Check if document matches the cursor's filter (if any)
-                boolean matches;
-
-                try {
-                    // the matcher of the find itself: comparing for equality here lost every document of a filter with an operator (#675)
-                    matches = QueryHelper.matchesQuery(state.filter, doc, state.collation);
-                } catch (RuntimeException e) {
-                    // must not keep the other cursors from their documents; no message, it can hold values
-                    log.warn("Tailable cursor {} on {}.{} ended: its filter failed with {}", state.cursorId, db, collection, e.getClass().getSimpleName());
-                    endTailableCursor(state, "cursor killed: its filter could not be applied");
-                    alive = false;
-                    break;
-                }
-
-                if (matches) {
-                    if (!offerTailableDocument(state, doc)) {
-                        alive = false; // cursor overflowed and was killed
-                        break;
-                    }
-                }
-            }
-            if (!alive) {
-                continue;
-            }
-
-            // Complete any pending getMore requests
-            PendingGetMore pending;
-            while ((pending = state.pendingGetMores.poll()) != null) {
-                List<Map<String, Object>> batch = drainEvents(state.documents);
-                pending.future.complete(batch);
-            }
+        while (!state.documents.isEmpty() && (pending = state.pendingGetMores.poll()) != null) {
+            answer(state, pending);
         }
     }
 
@@ -1557,8 +1604,8 @@ public class WatchCursorManager {
         for (Long cursorId : new ArrayList<>(watchCursors.keySet())) {
             killCursor(cursorId);
         }
-        for (Long cursorId : new ArrayList<>(tailableCursors.keySet())) {
-            killCursor(cursorId);
+        for (TailableCursorState state : new ArrayList<>(tailableCursors.values())) {
+            endTailableCursor(state, new TailableCursorEndedException(11600, "InterruptedAtShutdown", "the server is shutting down"), false);
         }
 
         scheduler.shutdown();
@@ -1647,27 +1694,38 @@ public class WatchCursorManager {
         final long cursorId;
         final String db;
         final String collection;
-        final Map<String, Object> filter;
-        final Map<String, Object> collation;
-        // Bounded — see WatchCursorState.events.
-        final Queue<Map<String, Object>> documents = new LinkedBlockingQueue<>(MAX_CURSOR_QUEUE_SIZE);
+        // for the byte cap of a batch
+        final InMemoryDriver driver;
+        // Bounded - see WatchCursorState.events.
+        final int queueCapacity;
+        final Queue<Map<String, Object>> documents;
         final Queue<PendingGetMore> pendingGetMores = new ConcurrentLinkedQueue<>();
-        volatile boolean active = true;
+        // why the cursor ended, null while it lives
+        volatile TailableCursorEndedException end;
+        // the subscription in the driver, guarded by the state
+        ServerTail tail;
 
-        TailableCursorState(long cursorId, String db, String collection, Map<String, Object> filter, Map<String, Object> collation) {
+        TailableCursorState(long cursorId, String db, String collection, InMemoryDriver driver, int queueCapacity) {
             this.cursorId = cursorId;
             this.db = db;
             this.collection = collection;
-            this.filter = filter;
-            this.collation = collation;
+            this.driver = driver;
+            this.queueCapacity = queueCapacity;
+            this.documents = new LinkedBlockingQueue<>(queueCapacity);
         }
     }
 
     private static class PendingGetMore {
         final CompletableFuture<List<Map<String, Object>>> future;
+        final int batchSize;
 
         PendingGetMore(CompletableFuture<List<Map<String, Object>>> future) {
+            this(future, 0);
+        }
+
+        PendingGetMore(CompletableFuture<List<Map<String, Object>>> future, int batchSize) {
             this.future = future;
+            this.batchSize = batchSize;
         }
     }
 }

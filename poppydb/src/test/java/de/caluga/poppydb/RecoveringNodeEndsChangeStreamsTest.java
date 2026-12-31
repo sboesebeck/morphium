@@ -1,11 +1,15 @@
 package de.caluga.poppydb;
 
+import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import java.util.List;
+import java.util.concurrent.ExecutionException;
+import java.util.concurrent.TimeUnit;
 
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
@@ -66,6 +70,22 @@ public class RecoveringNodeEndsChangeStreamsTest {
                 "the reason carries the marker the clients key their restart on: " + first.getTerminalError());
         assertFalse(cursors.hasCursor(firstId), "an ended stream leaves no cursor behind");
         assertFalse(cursors.hasCursor(secondId), "an ended stream leaves no cursor behind");
+    }
+
+    @Test
+    public void clearedStoreNoticeEndsTailableCursors() throws Exception {
+        db = new PoppyDB(27017, "127.0.0.1", 100, 10);
+        db.getDriver().insert(DB, COLL, List.of(Doc.of("_id", 1)), null, true);
+        ReplicationManager rm = new ReplicationManager(null, "localhost", 12345);
+        db.installReplicationManagerForTest(rm);
+        WatchCursorManager cursors = db.getCursorManagerForTest();
+        long cursorId = cursors.openTailableCursor(db.getDriver(), Doc.of("find", COLL, "$db", DB, "tailable", true)).id();
+
+        db.onLocalDataClearedForSyncForTest(rm);
+
+        assertFalse(cursors.hasCursor(cursorId));
+        ExecutionException error = assertThrows(ExecutionException.class, () -> cursors.getMore(cursorId, 50).get(5, TimeUnit.SECONDS));
+        assertEquals(175, ((WatchCursorManager.TailableCursorEndedException) error.getCause()).getCode());
     }
 
     @Test

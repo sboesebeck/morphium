@@ -3006,12 +3006,13 @@ public class PoppyDB {
         // clearLocalDatabases() because the notice is the node-level transition; the manager
         // does not know about the wire side.
         int ended = cursorManager.getStats().get("watchCursors") instanceof Number n ? n.intValue() : 0;
+        int endedTails = cursorManager.getStats().get("tailableCursors") instanceof Number t ? t.intValue() : 0;
         cursorManager.failAllUnservable("ChangeStreamHistoryLost: this node is re-syncing its data from "
                 + "the primary - the resume window is gone; restart the stream");
 
-        if (ended > 0) {
-            log.info("Ended {} client change stream(s): this node is re-syncing (RECOVERING) and cannot "
-                    + "serve them - clients re-establish their streams once the sync is complete", ended);
+        if (ended > 0 || endedTails > 0) {
+            log.info("Ended {} client change stream(s) and {} tailable cursor(s): this node is re-syncing (RECOVERING) and cannot "
+                    + "serve them - clients re-establish them once the sync is complete", ended, endedTails);
         }
     }
 

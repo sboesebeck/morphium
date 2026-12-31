@@ -6198,9 +6198,7 @@ public class InMemoryDriver implements MorphiumDriver, MongoConnection {
         try {
             List<Map<String, Object>> result = runFindInScope(cmd);
             TailCursor cursor = new TailCursor(cursorId, cmd);
-            cursor.subscription = new ChangeStreamSubscription(cmd.getDb(), cmd.getColl(), cursor, null,
-                            WatchCommand.FullDocumentEnum.defaultValue, WatchCommand.FullDocumentBeforeChangeEnum.off, false,
-                            new WatchMonitor(), cursorIdSequence.incrementAndGet(), false);
+            cursor.subscription = tailSubscription(cmd, cursor);
             tailCursors.put(cursorId, cursor);
             registerSubscription(cursor.subscription, null);
             return result;
@@ -7201,8 +7199,9 @@ public class InMemoryDriver implements MorphiumDriver, MongoConnection {
      * within the reply byte cap - always at least one, an oversized single document is
      * the document size limit's business. Embedded mode returns {@code maxCount}
      * untouched: replies never become wire messages there, so no byte walk is spent.
+     * Public because PoppyDB caps the batches of its tailable cursors with it.
      */
-    private int byteCappedCount(List<Map<String, Object>> docs, int maxCount) {
+    public int byteCappedCount(List<Map<String, Object>> docs, int maxCount) {
         if (!serverMode) {
             return maxCount;
         }
@@ -10990,6 +10989,146 @@ public class InMemoryDriver implements MorphiumDriver, MongoConnection {
     public void closeIteration(MorphiumCursor crs) {
     }
 
+    private ChangeStreamSubscription tailSubscription(FindCommand cmd, DriverTailableIterationCallback callback) {
+        return new ChangeStreamSubscription(cmd.getDb(), cmd.getColl(), callback, null, WatchCommand.FullDocumentEnum.defaultValue,
+                        WatchCommand.FullDocumentBeforeChangeEnum.off, false, new WatchMonitor(), cursorIdSequence.incrementAndGet(), false);
+    }
+
+    /**
+     * What a server is told about its tailable cursor. Both methods run on a writer or dispatcher thread, partly with locks of this driver
+     * held: they must not block.
+     */
+    public interface TailListener {
+
+        /** a matching document was inserted; the calls come in the order of the writes */
+        void inserted(Map<String, Object> document);
+
+        /** no further document will be delivered, the subscription is gone already; called once */
+        void failed(Throwable cause);
+    }
+
+    /** the tail of a server: the result of its find and the subscription to the later inserts, which lives until close() */
+    public record ServerTail(List<Map<String, Object>> firstBatch, Runnable unsubscribe) implements AutoCloseable {
+
+        /** may be called more than once, and from inside the listener */
+        @Override
+        public void close() {
+            unsubscribe.run();
+        }
+    }
+
+    /**
+     * For a server that serves the getMores of a tailable cursor itself: runs the find and subscribes to the inserts that follow it, without
+     * a gap and without a duplicate (see openTailCursor). Nothing else is kept in this driver.
+     *
+     * @param findCommand the find command as it arrived
+     */
+    public ServerTail openServerTail(Map<String, Object> findCommand, TailListener listener) throws MorphiumDriverException {
+        if (findCommand.get("maxTimeMS") instanceof Number max && (max.longValue() < 0 || max.longValue() > Integer.MAX_VALUE)) {
+            MorphiumDriverException ex = new MorphiumDriverException("BSON field 'maxTimeMS' value must be between 0 and 2147483647, got " + max);
+            ex.setMongoCode(2);
+            ex.setMongoReason("BadValue");
+            throw ex;
+        }
+
+        FindCommand cmd = new FindCommand(this);
+        cmd.fromMap(findCommand);
+        requireEncodableCommand(cmd.getFilter(), cmd.getSort(), cmd.getProjection());
+        java.util.concurrent.locks.Lock lock = getCollectionLock(cmd.getDb(), cmd.getColl()).readLock();
+        lock.lock();
+
+        try {
+            List<Map<String, Object>> result = runFindInScope(cmd);
+            ServerTailCallback callback = new ServerTailCallback(new TailMatcher(cmd), listener);
+            ChangeStreamSubscription subscription = tailSubscription(cmd, callback);
+            callback.subscription = subscription;
+            registerSubscription(subscription, null);
+            return new ServerTail(result, () -> unregisterSubscription(subscription));
+        } finally {
+            lock.unlock();
+        }
+    }
+
+    /** the filter of a tailable find as it applies to the documents inserted after it; the same steps find() takes */
+    private final class TailMatcher {
+        private final CompiledQuery filter;
+        private final GeoMatching.Near near;
+        private final Map<String, Object> wholeQuery;
+        private final List<Map<String, Object>> nearIndexes;
+
+        private TailMatcher(FindCommand find) throws MorphiumDriverException {
+            wholeQuery = find.getFilter() == null ? Doc.of() : find.getFilter();
+            near = GeoMatching.extractNear(wholeQuery);
+            filter = CompiledQuery.compile(rewriteTextSearch(find.getDb(), find.getColl(), near == null ? wholeQuery : near.rest()), find.getCollation());
+            nearIndexes = near == null ? null : new ArrayList<>(indexesForRead(find.getDb(), find.getColl()));
+        }
+
+        /** the document of an insert event that the filter matches, null for every other event */
+        @SuppressWarnings("unchecked")
+        private Map<String, Object> match(Map<String, Object> event) throws MorphiumDriverException {
+            if (!"insert".equals(event.get("operationType")) || !(event.get("fullDocument") instanceof Map)) {
+                return null;
+            }
+
+            Map<String, Object> document = (Map<String, Object>) event.get("fullDocument");
+
+            try (JsCommandScope __jsScope = JsCommandScope.open(0, serverSideJavascriptEnabled, javascriptTimeoutMs, serverSideJavascriptMaxEmitBytes)) {
+                if (!filter.matches(document) || near != null && near.order(List.of(document), nearIndexes, wholeQuery).isEmpty()) {
+                    return null;
+                }
+            }
+
+            return document;
+        }
+    }
+
+    /**
+     * The callback of a server's tail. No exception leaves it: in server mode the subscription would take that for a subscriber that lost an
+     * event, end as ChangeStreamHistoryLost and leave the cursor of the server waiting for ever.
+     */
+    private final class ServerTailCallback implements DriverTailableIterationCallback {
+        private final TailMatcher matcher;
+        private final TailListener listener;
+        private final java.util.concurrent.atomic.AtomicBoolean failed = new java.util.concurrent.atomic.AtomicBoolean();
+        private ChangeStreamSubscription subscription;
+
+        private ServerTailCallback(TailMatcher matcher, TailListener listener) {
+            this.matcher = matcher;
+            this.listener = listener;
+        }
+
+        @Override
+        public void incomingData(Map<String, Object> event, long dur) {
+            try {
+                Map<String, Object> document = matcher.match(event);
+
+                if (document != null) {
+                    listener.inserted(document);
+                }
+            } catch (Exception | StackOverflowError e) {
+                fail(e);
+            }
+        }
+
+        private void fail(Throwable cause) {
+            if (failed.compareAndSet(false, true)) {
+                unregisterSubscription(subscription);
+
+                try {
+                    listener.failed(cause);
+                } catch (RuntimeException e) {
+                    // no message, it can hold values
+                    log.warn("The listener of a tailable cursor on {}.{} failed with {}", subscription.db, subscription.collection, e.getClass().getSimpleName());
+                }
+            }
+        }
+
+        @Override
+        public boolean isContinued() {
+            return true;
+        }
+    }
+
     /** the end of a tailable cursor: the subscription goes, what waits is discarded and a waiting reader is woken */
     private void endTailCursor(long cursorId) {
         TailCursor cursor = tailCursors.remove(cursorId);
@@ -11036,10 +11175,7 @@ public class InMemoryDriver implements MorphiumDriver, MongoConnection {
     private final class TailCursor implements DriverTailableIterationCallback {
         private final long id;
         private final FindCommand find;
-        private final CompiledQuery filter;
-        private final GeoMatching.Near near;
-        private final Map<String, Object> wholeQuery;
-        private final List<Map<String, Object>> nearIndexes;
+        private final TailMatcher matcher;
         private final ReentrantLock lock = new ReentrantLock();
         private final Condition changed = lock.newCondition();
         private final ArrayDeque<Map<String, Object>> waiting = new ArrayDeque<>();
@@ -11050,11 +11186,7 @@ public class InMemoryDriver implements MorphiumDriver, MongoConnection {
         private TailCursor(long id, FindCommand find) throws MorphiumDriverException {
             this.id = id;
             this.find = find;
-            // the same filter the find has compiled, see find()
-            wholeQuery = find.getFilter() == null ? Doc.of() : find.getFilter();
-            near = GeoMatching.extractNear(wholeQuery);
-            filter = CompiledQuery.compile(rewriteTextSearch(find.getDb(), find.getColl(), near == null ? wholeQuery : near.rest()), find.getCollation());
-            nearIndexes = near == null ? null : new ArrayList<>(indexesForRead(find.getDb(), find.getColl()));
+            matcher = new TailMatcher(find);
         }
 
         private String namespace() {
@@ -11063,20 +11195,17 @@ public class InMemoryDriver implements MorphiumDriver, MongoConnection {
 
         /** runs on the event dispatcher thread: it must never wait */
         @Override
-        @SuppressWarnings("unchecked")
         public void incomingData(Map<String, Object> event, long dur) {
-            if (!"insert".equals(event.get("operationType")) || !(event.get("fullDocument") instanceof Map)) {
-                return;
-            }
+            Map<String, Object> document;
 
-            Map<String, Object> document = (Map<String, Object>) event.get("fullDocument");
-
-            try (JsCommandScope __jsScope = JsCommandScope.open(0, serverSideJavascriptEnabled, javascriptTimeoutMs, serverSideJavascriptMaxEmitBytes)) {
-                if (!filter.matches(document) || near != null && near.order(List.of(document), nearIndexes, wholeQuery).isEmpty()) {
-                    return;
-                }
+            try {
+                document = matcher.match(event);
             } catch (MorphiumDriverException e) {
                 throw new MorphiumException(e);
+            }
+
+            if (document == null) {
+                return;
             }
 
             int overflow = 0;
@@ -15141,6 +15270,10 @@ public class InMemoryDriver implements MorphiumDriver, MongoConnection {
             }
 
             deactivate();
+
+            if (callback instanceof ServerTailCallback tail) {
+                tail.fail(new MorphiumDriverException(terminalError));
+            }
         }
 
         /** true if this token has not been delivered before (and marks it delivered) */

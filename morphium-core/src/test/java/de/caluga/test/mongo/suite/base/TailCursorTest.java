@@ -437,8 +437,6 @@ public class TailCursorTest extends MultiDriverTestBase {
     @ParameterizedTest
     @MethodSource("getMorphiumInstances")
     public void writerWhileTailStartsWithExistingDocuments(Morphium m) throws Exception {
-        assumeFalse(!(m.getDriver() instanceof InMemoryDriver) && m.getDriver().isPoppyDB(), "PoppyDB registers a tailable cursor only after its find, see #677");
-
         try (m) {
             writerWhileTailStarts(m, 100);
         }

@@ -364,6 +364,10 @@ Documents written between two `getMore` calls were lost, updates of existing doc
 A change stream or tail that starts in the moment in which the last one on the same collection ends is registered now; it could get no events at all (InMemoryDriver and PoppyDB).
 PoppyDB applies the whole filter and the collation of a tailable `find` to documents that are inserted later. It compared for equality only, so a filter with an operator (`$gt`, `$in`, `$or`, ...) got nothing after the first batch.
 
+#### A tailable cursor of PoppyDB delivers exactly what was inserted (#677)
+Documents inserted while the cursor was opened were lost; refused documents were delivered, and documents written by upsert, `findAndModify`, `bulkWrite`, `$merge` or replication were not. The cursor now subscribes to the inserts together with its `find`. A `getMore` honours `batchSize` and the maximum BSON size.
+**Breaking:** a cursor the server ends (overflow 136, failed filter or re-sync 175) fails its `getMore` instead of looking exhausted; a waiting `getMore` fails with 237 after `killCursors` and with 11600 at the shutdown. `WatchCursorManager.createTailableCursor`, `registerTailableCursor`, `onTailableDocument` and `notifyTailableCursors` are gone; `openTailableCursor` replaces them.
+
 #### `$out` and `$merge` run on the primary only (#655)
 An aggregation with `$out` or `$merge` goes to the primary, whatever read preference is configured. A PoppyDB secondary refuses it and `collMod` with `NotWritablePrimary` (10107); it used to write the result into its own data only.
 

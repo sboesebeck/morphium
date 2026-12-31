@@ -442,6 +442,22 @@ This is particularly useful for testing scenarios where you want to:
 2. Store initial test data
 3. Start secondary nodes and verify data replication
 
+### Tailable Cursors
+
+A tailable `find` returns the matching documents that exist, and the `getMore`s then every matching document that is inserted, once and in the order of
+the writes, no matter which command wrote it (`insert`, an upsert, `findAndModify`, `bulkWrite`, `$merge`, a committed transaction, replication on a
+secondary). Updates, replaces and deletes are not delivered, refused documents neither. A `getMore` returns at most `batchSize` documents (100 without
+one) and stays below the maximum BSON size. A drop or rename does not end the cursor: it goes on with a collection created again under the name.
+
+A cursor that the server cannot continue ends, and its `getMore` fails (kept for 10 seconds) instead of looking exhausted:
+
+| Code | Name | When |
+|------|------|------|
+| 136 | `CappedPositionLost` | more than 10000 documents were waiting to be read |
+| 175 | `QueryPlanKilled` | the filter failed on a document, or the node is re-syncing its data |
+| 237 | `CursorKilled` | a waiting `getMore` whose cursor was killed |
+| 11600 | `InterruptedAtShutdown` | a waiting `getMore` at the shutdown of the server |
+
 ### Transactions
 
 A transaction belongs to the logical session (`lsid`, per authenticated user) and its `txnNumber`, so a pooled client
