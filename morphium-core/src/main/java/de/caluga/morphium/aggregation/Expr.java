@@ -252,6 +252,11 @@ public abstract class Expr {
         Logger log = LoggerFactory.getLogger(Expr.class);
 
         if (o instanceof Map) {
+            if (((Map) o).isEmpty()) {
+                // the empty document is a literal, e.g. {a: {}} in a compound _id
+                return mapExpr(new LinkedHashMap<>());
+            }
+
             String k = (String)((Map) o).keySet().stream().findFirst().get();
 
             if (!k.startsWith("$")) {
@@ -734,15 +739,23 @@ public abstract class Expr {
     }
 
     public static Expr ln(Expr e) {
-        return unaryMath("ln", e, n -> Math.log(n.doubleValue()));
+        return unaryMath("ln", e, n -> Math.log(positive("ln", 28766, n)));
     }
 
     public static Expr log(Expr num, Expr base) {
-        return binaryMath("log", num, base, 28756, 28757, (n, b) -> Math.log(n.doubleValue()) / Math.log(b.doubleValue()));
+        return binaryMath("log", num, base, 28756, 28757, (n, b) -> {
+            double argument = positive("log", 28758, n);
+
+            if (b.doubleValue() <= 0 || b.doubleValue() == 1) {
+                throw expressionError(28759, "$log's base must be a positive number not equal to 1");
+            }
+
+            return Math.log(argument) / Math.log(b.doubleValue());
+        });
     }
 
     public static Expr log10(Expr e) {
-        return unaryMath("log10", e, n -> Math.log10(n.doubleValue()));
+        return unaryMath("log10", e, n -> Math.log10(positive("log10", 28761, n)));
     }
 
     public static Expr mod(Expr divident, Expr divisor) {
@@ -782,19 +795,28 @@ public abstract class Expr {
     }
 
     public static Expr multiply(Expr e1, Expr e2) {
-        return new OpExpr("multiply", Arrays.asList(e1, e2)) {
+        return multiply(new Expr[] {e1, e2});
+    }
+
+    /** $multiply takes any number of operands, the product of none is 1 */
+    public static Expr multiply(Expr... expr) {
+        return new OpExpr("multiply", Arrays.asList(expr)) {
             @Override
             public Object evaluate(Map<String, Object> context) {
-                Object a = eval(e1, context);
+                Number product = 1;
 
                 // mongod looks at the operands one after the other: null ends the expression, a wrong type is refused
-                if (a == null) {
-                    return null;
+                for (Expr f : expr) {
+                    Object v = eval(f, context);
+
+                    if (v == null) {
+                        return null;
+                    }
+
+                    product = MongoNumbers.multiply(product, numberOperand("multiply", 14, v));
                 }
 
-                Number x = numberOperand("multiply", 14, a);
-                Object b = eval(e2, context);
-                return b == null ? null : MongoNumbers.multiply(x, numberOperand("multiply", 14, b));
+                return product;
             }
         };
     }
@@ -853,7 +875,7 @@ public abstract class Expr {
     }
 
     public static Expr round(Expr e, Expr place) {
-        return binaryMath("round", e, place, 51081, 16004, (n, p) -> roundToPlace(n, p.intValue(), RoundingMode.HALF_EVEN));
+        return binaryMath("round", e, place, 51081, 16004, (n, p) -> roundToPlace(n, placeOf("round", p), RoundingMode.HALF_EVEN));
     }
 
     /**
@@ -875,9 +897,37 @@ public abstract class Expr {
                     return v;
                 }
 
-                long r = BigDecimal.valueOf(v.longValue()).setScale(place, mode).longValue();
+                long r;
+
+                try {
+                    r = BigDecimal.valueOf(v.longValue()).setScale(place, mode).longValueExact();
+                } catch (ArithmeticException e) {
+                    throw expressionError(51080, "the rounded value does not fit into a long");
+                }
+
                 return MongoNumbers.kind(v) == MongoNumbers.INT ? MongoNumbers.narrow(r) : (Number) r;
         }
+    }
+
+    /** the decimal place of $round and $trunc: a whole number from -20 to 100, an unbounded one needs unlimited memory */
+    private static int placeOf(String op, Number place) {
+        double p = place.doubleValue();
+
+        if (p != Math.rint(p)) {
+            throw expressionError(51082, "precision argument to $" + op + " must be a integral value");
+        }
+
+        if (p < -20 || p > 100) {
+            throw expressionError(51083, "cannot apply $" + op + " with a precision outside of -20 to 100");
+        }
+
+        return (int) p;
+    }
+
+    /** whether a number is a whole one in the range of an int */
+    private static boolean isInt32(Number n) {
+        double d = n.doubleValue();
+        return d == Math.rint(d) && d >= Integer.MIN_VALUE && d <= Integer.MAX_VALUE;
     }
 
     /** $ceil and $floor: whole numbers stay what they are */
@@ -906,6 +956,15 @@ public abstract class Expr {
         }
 
         throw expressionError(code, "$" + op + " only supports numeric types, not " + bsonTypeName(v));
+    }
+
+    /** the argument of a logarithm; NaN passes, it gives NaN */
+    private static double positive(String op, int code, Number n) {
+        if (n.doubleValue() <= 0) {
+            throw expressionError(code, "$" + op + "'s argument must be a positive number");
+        }
+
+        return n.doubleValue();
     }
 
     /** An operator on one number: a null or missing operand gives null. */
@@ -938,7 +997,13 @@ public abstract class Expr {
     }
 
     public static Expr sqrt(Expr e) {
-        return unaryMath("sqrt", e, n -> Math.sqrt(n.doubleValue()));
+        return unaryMath("sqrt", e, n -> {
+            if (n.doubleValue() < 0) {
+                throw expressionError(28714, "$sqrt's argument must be greater than or equal to 0");
+            }
+
+            return Math.sqrt(n.doubleValue());
+        });
     }
 
     public static Expr subtract(Expr e1, Expr e2) {
@@ -962,7 +1027,7 @@ public abstract class Expr {
     }
 
     public static Expr trunc(Expr num, Expr place) {
-        return binaryMath("trunc", num, place, 51081, 16004, (n, p) -> roundToPlace(n, p.intValue(), RoundingMode.DOWN));
+        return binaryMath("trunc", num, place, 51081, 16004, (n, p) -> roundToPlace(n, placeOf("trunc", p), RoundingMode.DOWN));
     }
 
     /** $trunc without a place: the whole part, in the type of the input. */
@@ -1205,6 +1270,15 @@ public abstract class Expr {
         };
     }
 
+    public static Expr indexOfArray(Expr array, Expr search) {
+        return indexOfArray(array, search, null, null);
+    }
+
+    public static Expr indexOfArray(Expr array, Expr search, Expr start) {
+        return indexOfArray(array, search, start, null);
+    }
+
+    /** {@code start} (inclusive) and {@code end} (exclusive) may be {@code null}: the whole array */
     public static Expr indexOfArray(Expr array, Expr search, Expr start, Expr end) {
         return new OpExpr("indexOfArray", Arrays.asList(array, search, start, end)) {
             @Override
@@ -1217,25 +1291,55 @@ public abstract class Expr {
 
                 List<?> lst = arrayOperand("indexOfArray", 40090, lst0);
                 Object o = eval(search, context);
+                int from = bound(start, "starting", 0, context);
+                int to = Math.min(bound(end, "ending", lst.size(), context), lst.size());
 
-                for (Expr bound : Arrays.asList(start, end)) {
-                    if (!(eval(bound, context) instanceof Number)) {
-                        throw expressionError(9711600, "$indexOfArray requires a numeric start and end index");
+                for (int i = from; i < to; i++) {
+                    // by value, as mongod compares: 2 is 2.0, equal byte[] are equal (MOR-137)
+                    if (valueEquals(lst.get(i), o)) {
+                        return i;
                     }
                 }
 
-                if (o instanceof byte[] || o instanceof org.bson.types.Binary) {
-                    // MOR-137: List.indexOf compares a byte[] by identity
-                    for (int i = 0; i < lst.size(); i++) {
-                        if (valueEquals(lst.get(i), o)) {
-                            return i;
-                        }
-                    }
+                return -1;
+            }
 
-                    return -1;
+            private int bound(Expr e, String which, int absent, Map<String, Object> context) {
+                if (e == null) {
+                    return absent;
                 }
 
-                return lst.indexOf(o);
+                Object v = eval(e, context);
+
+                if (!(v instanceof Number n) || !isInt32(n)) {
+                    throw expressionError(9711600, "$indexOfArray requires an integral " + which + " index, found " + bsonTypeName(v));
+                }
+
+                if (n.intValue() < 0) {
+                    throw expressionError(9711601, "$indexOfArray requires a nonnegative " + which + " index");
+                }
+
+                return n.intValue();
+            }
+        };
+    }
+
+    private static Expr indexOfArray(List lst) {
+        if (lst.size() < 2 || lst.size() > 4) {
+            return wrongArity("indexOfArray", 2, 4, lst);
+        }
+
+        return indexOfArray((Expr) lst.get(0), (Expr) lst.get(1), lst.size() > 2 ? (Expr) lst.get(2) : null,
+                            lst.size() > 3 ? (Expr) lst.get(3) : null);
+    }
+
+    /** parse() loses the code of an exception a builder throws, so a wrong number of arguments is refused on evaluation */
+    private static Expr wrongArity(String op, int min, int max, List<Expr> args) {
+        return new OpExpr(op, args) {
+            @Override
+            public Object evaluate(Map<String, Object> context) {
+                throw expressionError(28667, "Expression $" + op + " takes at least " + min + " arguments, and at most " + max + ", but "
+                                      + args.size() + " were passed in.");
             }
         };
     }
@@ -1349,21 +1453,23 @@ public abstract class Expr {
         return new OpExprNoList("objectToArray", obj) {
             @Override
             public Object evaluate(Map<String, Object> context) {
-                List ret = new ArrayList();
-
-                //noinspection unchecked
                 Object value = eval(obj, context);
 
                 if (value == null) {
                     return null;
                 }
 
-                //noinspection unchecked
-                for (Map.Entry e : ((Map<String, Object>) value).entrySet()) {
-                    //noinspection unchecked
-                    ret.add(e.getKey());
-                    //noinspection unchecked
-                    ret.add(e.getValue());
+                if (!(value instanceof Map<?, ?> document)) {
+                    throw expressionError(40390, "$objectToArray requires a document input, found: " + bsonTypeName(value));
+                }
+
+                List<Object> ret = new ArrayList<>(document.size());
+
+                for (Map.Entry<?, ?> e : document.entrySet()) {
+                    Map<String, Object> pair = new LinkedHashMap<>();
+                    pair.put("k", e.getKey());
+                    pair.put("v", e.getValue());
+                    ret.add(pair);
                 }
 
                 return ret;
@@ -1371,35 +1477,62 @@ public abstract class Expr {
         };
     }
 
+    public static Expr range(Expr start, Expr end) {
+        return range(start, end, null);
+    }
+
+    /** {@code step} may be {@code null}: 1 */
     public static Expr range(Expr start, Expr end, Expr step) {
         return new OpExpr("range", Arrays.asList(start, end, step)) {
             @Override
             public Object evaluate(Map<String, Object> context) {
-                int startNum = numberOperand("range", 34443, eval(start, context)).intValue();
-                int endNum = numberOperand("range", 34445, eval(end, context)).intValue();
-                int stepNum = numberOperand("range", 34447, eval(step, context)).intValue();
-                List<Number> lst = new ArrayList<>();
+                long from = int32(start, "starting", 34443, 34444, context);
+                long to = int32(end, "ending", 34445, 34446, context);
+                long by = step == null ? 1 : int32(step, "step", 34447, 34448, context);
 
-                if (endNum < startNum) {
-                    if (stepNum > 0) {
-                        stepNum = -stepNum;
-                    }
-                } else if (endNum > startNum) {
-                    if (stepNum < 0) {
-                        stepNum = -stepNum;
-                    }
+                if (by == 0) {
+                    throw expressionError(34449, "$range requires a non-zero step value");
                 }
 
-                // Loop must honour the direction: ascending stops at i >= end, descending stops at
-                // i <= end. The old condition (i < end) was always false on the first check for a
-                // descending range, so $range(5,1,-1) wrongly returned an empty list.
-                for (int i = startNum; stepNum > 0 ? i < endNum : i > endNum; i = i + stepNum) {
-                    lst.add(i);
+                // a step that points away from the end gives nothing
+                long count = Math.max(0, (to - from + by - Long.signum(by)) / by);
+
+                // refused before the list is built: mongod's estimate and its limit of 100 MB
+                if (40 + 16 * count > 100 * 1024 * 1024) {
+                    throw expressionError(146, "$range would use too much memory (" + (40 + 16 * count) + " bytes)");
+                }
+
+                List<Number> lst = new ArrayList<>((int) count);
+
+                for (long i = 0; i < count; i++) {
+                    lst.add((int) (from + i * by));
                 }
 
                 return lst;
             }
+
+            private int int32(Expr e, String which, int typeCode, int valueCode, Map<String, Object> context) {
+                Object v = eval(e, context);
+
+                if (!(v instanceof Number n)) {
+                    throw expressionError(typeCode, "$range requires a numeric " + which + " value, found value of type: " + bsonTypeName(v));
+                }
+
+                if (!isInt32(n)) {
+                    throw expressionError(valueCode, "$range requires a " + which + " value that can be represented as a 32-bit integer");
+                }
+
+                return n.intValue();
+            }
         };
+    }
+
+    private static Expr range(List lst) {
+        if (lst.size() < 2 || lst.size() > 3) {
+            return wrongArity("range", 2, 3, lst);
+        }
+
+        return range((Expr) lst.get(0), (Expr) lst.get(1), lst.size() > 2 ? (Expr) lst.get(2) : null);
     }
 
     public static Expr reverseArray(Expr array) {
@@ -3473,7 +3606,24 @@ public abstract class Expr {
                     return null;
                 }
 
-                return Arrays.asList(stringOperand("split", 40085, s).split(stringOperand("split", 40086, d)));
+                String text = stringOperand("split", 40085, s);
+                String separator = stringOperand("split", 40086, d);
+
+                if (separator.isEmpty()) {
+                    throw expressionError(40087, "$split requires a non-empty separator");
+                }
+
+                // not String.split: the separator is a text, and empty parts at the end count
+                List<String> parts = new ArrayList<>();
+                int from = 0;
+
+                for (int at = text.indexOf(separator); at >= 0; at = text.indexOf(separator, from)) {
+                    parts.add(text.substring(from, at));
+                    from = at + separator.length();
+                }
+
+                parts.add(text.substring(from));
+                return parts;
             }
         };
     }
@@ -3544,20 +3694,12 @@ public abstract class Expr {
         };
     }
 
+    /** $substr is the old name of $substrBytes */
     public static Expr substr(Expr str, Expr start, Expr len) {
         return new OpExpr("substr", Arrays.asList(str, start, len)) {
             @Override
             public Object evaluate(Map<String, Object> context) {
-                Object v = eval(str, context);
-                int st = numberOperand("substr", 16034, eval(start, context)).intValue();
-                int l = numberOperand("substr", 16035, eval(len, context)).intValue();
-
-                if (v == null) {
-                    return "";
-                }
-
-                String s = (String) v;
-                return s.substring(st, st + l);
+                return byteSubstring("$substrBytes", str, start, len, context);
             }
         };
     }
@@ -3566,37 +3708,60 @@ public abstract class Expr {
         return new OpExpr("substrBytes", Arrays.asList(str, index, count)) {
             @Override
             public Object evaluate(Map<String, Object> context) {
-                Object v = eval(str, context);
-                int st = numberOperand("substrBytes", 16034, eval(index, context)).intValue();
-                int cnt = numberOperand("substrBytes", 16035, eval(count, context)).intValue();
-
-                if (v == null) {
-                    return "";
-                }
-
-                String s = stringArg("$substrBytes", v);
-
-                if (st < 0 || cnt < 0) {
-                    throw new IllegalArgumentException("$substrBytes: index and count must be non-negative");
-                }
-
-                byte[] b = s.getBytes(StandardCharsets.UTF_8);
-
-                if (st >= b.length) {
-                    return "";
-                }
-
-                int end = Math.min(b.length, st + cnt);
-
-                // UTF-8 continuation bytes are 10xxxxxx; landing on one means the range splits a
-                // multi-byte character, which MongoDB rejects
-                if ((b[st] & 0xC0) == 0x80 || (end < b.length && (b[end] & 0xC0) == 0x80)) {
-                    throw new IllegalArgumentException("$substrBytes: byte range splits a UTF-8 character");
-                }
-
-                return new String(b, st, end - st, StandardCharsets.UTF_8);
+                return byteSubstring("$substrBytes", str, index, count, context);
             }
         };
+    }
+
+    /** the string $substr* works on: mongod takes numbers and dates as well */
+    private static String substringText(Object v) {
+        if (v == null) {
+            return "";
+        }
+
+        if (v instanceof String s) {
+            return s;
+        }
+
+        if (v instanceof Number n) {
+            return TypeConversion.numberToString(n);
+        }
+
+        if (isDateOrTimestamp(v)) {
+            return (String) convertDateOrTimestamp(v, "string");
+        }
+
+        throw expressionError(16007, "can't convert from BSON type " + bsonTypeName(v) + " to String");
+    }
+
+    /** start and length in UTF-8 bytes; a negative length means up to the end */
+    private static String byteSubstring(String op, Expr str, Expr index, Expr count, Map<String, Object> context) {
+        Object v = eval(str, context);
+        long st = numberOperand(op.substring(1), 16034, eval(index, context)).longValue();
+        long cnt = numberOperand(op.substring(1), 16035, eval(count, context)).longValue();
+        byte[] b = substringText(v).getBytes(StandardCharsets.UTF_8);
+
+        if (st < 0) {
+            throw expressionError(50752, op + ": starting index must be non-negative");
+        }
+
+        if (st >= b.length) {
+            return "";
+        }
+
+        int from = (int) st;
+        int end = cnt < 0 || cnt >= b.length - from ? b.length : from + (int) cnt;
+
+        // UTF-8 continuation bytes are 10xxxxxx; landing on one means the range splits a multi-byte character
+        if ((b[from] & 0xC0) == 0x80) {
+            throw expressionError(28656, op + ": invalid range, starting index is a UTF-8 continuation byte");
+        }
+
+        if (end < b.length && (b[end] & 0xC0) == 0x80) {
+            throw expressionError(28657, op + ": invalid range, ending index is in the middle of a UTF-8 character");
+        }
+
+        return new String(b, from, end - from, StandardCharsets.UTF_8);
     }
 
     public static Expr substrCP(Expr str, Expr cpIdx, Expr cpCount) {
@@ -3604,17 +3769,16 @@ public abstract class Expr {
             @Override
             public Object evaluate(Map<String, Object> context) {
                 Object v = eval(str, context);
-                int st = numberOperand("substrCP", 34450, eval(cpIdx, context)).intValue();
-                int cnt = numberOperand("substrCP", 34452, eval(cpCount, context)).intValue();
+                int st = codePoints(cpIdx, "starting index", 34450, 34451, context);
+                int cnt = codePoints(cpCount, "length", 34452, 34453, context);
+                String s = substringText(v);
 
-                if (v == null) {
-                    return "";
+                if (cnt < 0) {
+                    throw expressionError(34454, "$substrCP: length must be a nonnegative integer");
                 }
 
-                String s = stringArg("$substrCP", v);
-
-                if (st < 0 || cnt < 0) {
-                    throw new IllegalArgumentException("$substrCP: index and count must be non-negative");
+                if (st < 0) {
+                    throw expressionError(34455, "$substrCP: the starting index must be a nonnegative integer");
                 }
 
                 int n = s.codePointCount(0, s.length());
@@ -3626,6 +3790,16 @@ public abstract class Expr {
                 int startChar = s.offsetByCodePoints(0, st);
                 int endChar = s.offsetByCodePoints(startChar, Math.min(cnt, n - st));
                 return s.substring(startChar, endChar);
+            }
+
+            private int codePoints(Expr e, String which, int typeCode, int valueCode, Map<String, Object> context) {
+                Number n = numberOperand("substrCP", typeCode, eval(e, context));
+
+                if (!isInt32(n)) {
+                    throw expressionError(valueCode, "$substrCP: " + which + " cannot be represented as a 32-bit integral value");
+                }
+
+                return n.intValue();
             }
         };
     }
