@@ -86,6 +86,7 @@ Come from 6.2 or older? Do [6.2 to 6.3](migration-v6_2-to-v6_3.md) first.
 | [61](#61-an-aggregation-with-merge-is-retried-like-a-write-667) | An aggregation with `$merge` is retried like a write; a lost reply raises `MorphiumWriteStateUnknownException` | you run aggregations with `$merge` | reconcile, or make the `$merge` idempotent, before you run it again |
 | [62](#62-localthreshold-takes-effect-625) | `driverSettings().setLocalThreshold(...)` reaches the driver; the default is -1 (off) instead of 15 | your configuration sets `localThreshold` | check the value, or remove it to keep the load distribution of 6.x |
 | [64](#64-async-operations-run-in-parallel-644) | Async reads and `queueTask` run in parallel, up to a quarter of `maxConnections` | your callbacks rely on running one at a time | synchronize, or set `threadPoolAsyncOpMaxSize` to 1 |
+| [65](#65-distinct-sends-the-hint-of-the-query-631) | `distinct` sends the hint of the query | you set a hint on queries that call `distinct` | the hint has to name an index |
 
 **Messaging**
 
@@ -1394,6 +1395,14 @@ Reads with a callback (`Query` and aggregation) and `Morphium.queueTask` ran one
 
 **Do:** `threadPoolSettings().setThreadPoolAsyncOpMaxSize(1)` for the old serial behaviour.
 
+### 65. `distinct` sends the hint of the query (#631)
+
+`Query.distinct`, `explainDistinct` and `Morphium.distinct(key, query)` dropped `setHintString`/`setHintMap`. From MongoDB 7.1 on the server applies the hint, and a hint that names no
+index fails with code 2 where it was ignored before. Before 7.1 the server refuses the field; Morphium repeats the command without the hint and logs one warning per instance. A
+`DistinctMongoCommand` with `setHint` that you build yourself is never repeated.
+
+**Do:** check the hints of queries that are used for `distinct`.
+
 ## Tests with the InMemoryDriver
 
 ### 47. The InMemoryDriver stores what a wire driver reads back
@@ -1733,6 +1742,7 @@ No listener or answer callback is started after `terminate()`; one that is runni
 - [ ] (53) With `CREATE_ON_STARTUP`, check the log of the first start for index errors and check for duplicates under unique indexes.
 - [ ] (54) Search for `watchAsync` and `watchDbAsync`: check the connection pool size, the driver, the pipeline and the flag.
 - [ ] (59) `atlasUrl`: check that the server speaks TLS where the URL asks for it, and that the credentials of the URL are valid.
+- [ ] (65) Search for `setHintString(`/`setHintMap(` on queries that call `distinct`: the hint has to name an existing index.
 
 **Tests with the InMemoryDriver**
 

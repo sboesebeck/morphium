@@ -68,6 +68,14 @@ public abstract class MorphiumCursor implements Iterable<Map<String, Object>>, I
         this.batch = batch;
     }
 
+    /**
+     * Whether the server left results out ({@code partialResultsReturned}, only behind a mongos with
+     * {@code allowPartialResults}): true once any batch of this cursor said so.
+     */
+    public boolean isPartialResultsReturned() {
+        return false;
+    }
+
     public abstract boolean hasNext();
 
     public abstract Map<String, Object> next();

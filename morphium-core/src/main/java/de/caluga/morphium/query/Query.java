@@ -1181,7 +1181,9 @@ public class Query<T> implements Cloneable {
                 cmd.setCollation(getCollation().toQueryObject());
             }
 
-            var result = cmd.explain(verbosity);
+            cmd.setHint(getHint());
+            DistinctMongoCommand explained = cmd;
+            var result = morphium.runDistinctWithHint(explained, () -> explained.explain(verbosity));
             cmd.releaseConnection();
             cmd = null;
             con = null;
@@ -1208,7 +1210,9 @@ public class Query<T> implements Cloneable {
                 cmd.setCollation(getCollation().toQueryObject());
             }
 
-            var result = cmd.execute();
+            cmd.setHint(getHint());
+            DistinctMongoCommand executed = cmd;
+            var result = morphium.runDistinctWithHint(executed, () -> executed.execute());
             cmd.releaseConnection();
             cmd = null;
             con = null;

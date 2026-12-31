@@ -104,6 +104,7 @@ public class Morphium extends MorphiumBase implements AutoCloseable {
 
     /** one warning per instance when a {@code waitForJournalCommit} requirement is dropped for a backend without journal (MOR-111) */
     private final AtomicBoolean journalDowngradeLogged = new AtomicBoolean(false);
+    private final AtomicBoolean distinctHintDroppedLogged = new AtomicBoolean(false);
 
     private final ThreadLocal<Boolean> enableAutoValues = new ThreadLocal<>();
     private final ThreadLocal<Boolean> enableReadCache = new ThreadLocal<>();
@@ -2594,13 +2595,38 @@ public class Morphium extends MorphiumBase implements AutoCloseable {
                 settings.setCollation(Doc.of(q.getCollation().toQueryObject()));
             }
 
-            return getARHelper().binariesAsDeclared(q.getType(), key, settings.execute());
+            settings.setHint(q.getHint());
+            DistinctMongoCommand cmd = settings;
+            return getARHelper().binariesAsDeclared(q.getType(), key, runDistinctWithHint(cmd, () -> cmd.execute()));
         } finally {
             if (settings != null) {
                 settings.releaseConnection();
             } else if (con != null) {
                 getDriver().releaseConnection(con);
             }
+        }
+    }
+
+    /**
+     * Runs a distinct or its explain for a {@link Query} with the query's hint. MongoDB knows distinct.hint
+     * from 7.1 on; an older server refuses the field, then the command goes out once more without it, as
+     * before 7.0. Internal, used by Query and by distinct(); the typed command keeps the error.
+     */
+    public <R> R runDistinctWithHint(DistinctMongoCommand cmd, java.util.function.Supplier<R> run) {
+        try {
+            return run.get();
+        } catch (MorphiumDriverException e) {
+            if (cmd.getHint() == null || !(e.getMongoCode() instanceof Number code) || code.intValue() != 40415
+                    || e.getMessage() == null || !e.getMessage().contains("distinct.hint")) {
+                throw e;
+            }
+
+            if (distinctHintDroppedLogged.compareAndSet(false, true)) {
+                log.warn("The server does not know distinct.hint (MongoDB before 7.1), distinct runs without the hint of the query (logged once per Morphium instance)");
+            }
+
+            cmd.setHint(null);
+            return run.get();
         }
     }
 

@@ -238,6 +238,23 @@ A pipeline with `$out` or `$merge` writes data, so it is sent to the primary wit
 `@DefaultReadPreference` or the configured default say. PoppyDB refuses such an aggregation on a secondary with
 `NotWritablePrimary` (10107), like every other write.
 
+The typed commands carry `querySettings` (MongoDB 9.0: `find`, `distinct`, `aggregate`), the `hint` of `distinct`
+(MongoDB 7.1) and `allowPartialResults` (`find`, `aggregate`, only behind a mongos, not with `$out`/`$merge` there).
+`aggregate()` builds its own command, so partial results need the typed one:
+
+```java
+var cmd = agg.getAggregateCmd().setAllowPartialResults(true);
+try {
+    var result = cmd.execute();
+    boolean partial = cmd.getMetaData().containsKey("partialResultsReturned");
+} finally {
+    cmd.releaseConnection();
+}
+```
+
+A cursor of `executeIterable` answers `isPartialResultsReturned()`; it stays true once any batch said so. The
+InMemoryDriver and PoppyDB ignore these options, also a hint that names no index.
+
 ## Write Safety (`@WriteSafety`)
 `@WriteSafety` on an entity class sets the MongoDB write concern Morphium uses for every write of that type:
 

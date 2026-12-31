@@ -28,6 +28,8 @@ public class AggregateMongoCommand extends ReadMongoCommand<AggregateMongoComman
     private Map<String, Object> let;
     private Integer batchSize;
     private Map<String, Object> cursor;
+    private Map<String, Object> querySettings;
+    private Boolean allowPartialResults;
 
     /**
      * Creates a new AggregateMongoCommand with the given connection.
@@ -253,6 +255,30 @@ public class AggregateMongoCommand extends ReadMongoCommand<AggregateMongoComman
         return this;
     }
 
+
+    /**
+     * MongoDB 9.0 query settings of this execution (indexHints, reject, maxTimeMS, ...), sent as they are; older servers refuse the field.
+     */
+    public Map<String, Object> getQuerySettings() {
+        return querySettings;
+    }
+
+    public AggregateMongoCommand setQuerySettings(Map<String, Object> querySettings) {
+        this.querySettings = querySettings;
+        return this;
+    }
+
+    /**
+     * Behind a mongos: return what the reachable shards have, see {@code MorphiumCursor.isPartialResultsReturned()}. Not sent while null.
+     */
+    public Boolean getAllowPartialResults() {
+        return allowPartialResults;
+    }
+
+    public AggregateMongoCommand setAllowPartialResults(Boolean allowPartialResults) {
+        this.allowPartialResults = allowPartialResults;
+        return this;
+    }
 
     /** {@code $merge} writes, also into existing documents; with explain nothing is written. */
     @Override

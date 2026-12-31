@@ -25,6 +25,7 @@ public class SingleMongoConnectionCursor extends MorphiumCursor {
     private Logger log = LoggerFactory.getLogger(SingleMongoConnectionCursor.class);
     private int internalIndex = 0;
     private int index = 0;
+    private boolean partialResultsReturned;
 
     public SingleMongoConnectionCursor(MongoConnection drv, int batchSize, boolean multithreaddedAccess, OpMsg reply) throws MorphiumDriverException {
         this.connection = drv;
@@ -69,6 +70,7 @@ public class SingleMongoConnectionCursor extends MorphiumCursor {
             setBatch(Collections.emptyList());
         }
 
+        partialResultsReturned = Boolean.TRUE.equals(cursor.get("partialResultsReturned"));
         setBatchSize(batchSize);
     }
 
@@ -81,6 +83,11 @@ public class SingleMongoConnectionCursor extends MorphiumCursor {
     //        setCollection(collection);
     //        setDb(db);
     //    }
+
+    @Override
+    public boolean isPartialResultsReturned() {
+        return partialResultsReturned;
+    }
 
     @Override
     public Iterator<Map<String, Object >> iterator() {
@@ -200,6 +207,7 @@ public class SingleMongoConnectionCursor extends MorphiumCursor {
 
         try {
             reply = more.execute();
+            partialResultsReturned |= reply.isPartialResultsReturned();
             setCursorId(reply.getCursorId()); //setting 0 if end of iteration
             return reply.getBatch();
         } finally {

@@ -43,6 +43,11 @@ public abstract class ReadMongoCommand<T extends MongoCommand> extends MongoComm
         // a command that writes gets the budget and the gate of the writes, and is sent again only if it
         // surely did not reach the server: no answer of the server, and no lost reply (#667)
         boolean writes = writesData();
+
+        if (getMetaData() != null) {
+            getMetaData().remove("partialResultsReturned");
+        }
+
         AtomicBoolean answered = new AtomicBoolean();
         //noinspection unchecked
         // #293: one retry mechanism - the classified executor replaces NetworkCallHelper
@@ -72,6 +77,9 @@ public abstract class ReadMongoCommand<T extends MongoCommand> extends MongoComm
                 }
                 ret.addAll(batch);
                 crs.ahead(batch.size());
+            }
+            if (crs.isPartialResultsReturned()) {
+                setMetaData("partialResultsReturned", true);
             }
             if (isWithoutConnection(crs)) {
                 releaseConnection();
