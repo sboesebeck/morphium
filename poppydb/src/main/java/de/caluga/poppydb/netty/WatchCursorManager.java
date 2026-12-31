@@ -9,6 +9,7 @@ import de.caluga.morphium.driver.DriverTailableIterationCallback;
 import de.caluga.morphium.driver.bson.MongoTimestamp;
 import de.caluga.morphium.driver.commands.WatchCommand;
 import de.caluga.morphium.driver.inmem.InMemoryDriver;
+import de.caluga.morphium.driver.inmem.QueryHelper;
 
 import java.util.*;
 import java.util.concurrent.*;
@@ -1357,13 +1358,16 @@ public class WatchCursorManager {
         }
         log.warn("Tailable cursor {} exceeded max buffer size {} — killing cursor (slow/absent consumer)",
                 state.cursorId, MAX_CURSOR_QUEUE_SIZE);
+        endTailableCursor(state, "cursor killed: event buffer overflow (max " + MAX_CURSOR_QUEUE_SIZE + " buffered events)");
+        return false;
+    }
+
+    private void endTailableCursor(TailableCursorState state, String reason) {
         TailableCursorState removed = tailableCursors.remove(state.cursorId);
         if (removed != null) {
             removed.active = false;
-            failPending(removed.pendingGetMores,
-                    "cursor killed: event buffer overflow (max " + MAX_CURSOR_QUEUE_SIZE + " buffered events)");
+            failPending(removed.pendingGetMores, reason);
         }
-        return false;
     }
 
     /**
@@ -1448,7 +1452,7 @@ public class WatchCursorManager {
      */
     public long createTailableCursor(String db, String collection, Map<String, Object> filter) {
         long cursorId = nextCursorId();
-        TailableCursorState state = new TailableCursorState(cursorId, db, collection, filter);
+        TailableCursorState state = new TailableCursorState(cursorId, db, collection, filter, null);
         tailableCursors.put(cursorId, state);
         log.debug("Created tailable cursor {} for {}.{}", cursorId, db, collection);
         return cursorId;
@@ -1459,10 +1463,15 @@ public class WatchCursorManager {
      * Used when the driver creates the cursor but we need to track it for notifications.
      */
     public void registerTailableCursor(long cursorId, String db, String collection, Map<String, Object> filter) {
+        registerTailableCursor(cursorId, db, collection, filter, null);
+    }
+
+    /** @param collation the collation of the find, null for none */
+    public void registerTailableCursor(long cursorId, String db, String collection, Map<String, Object> filter, Map<String, Object> collation) {
         if (tailableCursors.containsKey(cursorId)) {
             return; // Already registered
         }
-        TailableCursorState state = new TailableCursorState(cursorId, db, collection, filter);
+        TailableCursorState state = new TailableCursorState(cursorId, db, collection, filter, collation);
         tailableCursors.put(cursorId, state);
         log.debug("Registered external tailable cursor {} for {}.{}", cursorId, db, collection);
     }
@@ -1505,7 +1514,20 @@ public class WatchCursorManager {
             boolean alive = true;
             for (Map<String, Object> doc : documents) {
                 // Check if document matches the cursor's filter (if any)
-                if (state.filter == null || state.filter.isEmpty() || matchesFilter(doc, state.filter)) {
+                boolean matches;
+
+                try {
+                    // the matcher of the find itself: comparing for equality here lost every document of a filter with an operator (#675)
+                    matches = QueryHelper.matchesQuery(state.filter, doc, state.collation);
+                } catch (RuntimeException e) {
+                    // must not keep the other cursors from their documents; no message, it can hold values
+                    log.warn("Tailable cursor {} on {}.{} ended: its filter failed with {}", state.cursorId, db, collection, e.getClass().getSimpleName());
+                    endTailableCursor(state, "cursor killed: its filter could not be applied");
+                    alive = false;
+                    break;
+                }
+
+                if (matches) {
                     if (!offerTailableDocument(state, doc)) {
                         alive = false; // cursor overflowed and was killed
                         break;
@@ -1523,28 +1545,6 @@ public class WatchCursorManager {
                 pending.future.complete(batch);
             }
         }
-    }
-
-    /**
-     * Simple filter matching for tailable cursor queries.
-     */
-    @SuppressWarnings("unchecked")
-    private boolean matchesFilter(Map<String, Object> doc, Map<String, Object> filter) {
-        if (filter == null || filter.isEmpty()) {
-            return true;
-        }
-        for (Map.Entry<String, Object> entry : filter.entrySet()) {
-            String key = entry.getKey();
-            Object filterValue = entry.getValue();
-            Object docValue = doc.get(key);
-
-            if (filterValue == null) {
-                if (docValue != null) return false;
-            } else if (!filterValue.equals(docValue)) {
-                return false;
-            }
-        }
-        return true;
     }
 
     /**
@@ -1648,16 +1648,18 @@ public class WatchCursorManager {
         final String db;
         final String collection;
         final Map<String, Object> filter;
+        final Map<String, Object> collation;
         // Bounded — see WatchCursorState.events.
         final Queue<Map<String, Object>> documents = new LinkedBlockingQueue<>(MAX_CURSOR_QUEUE_SIZE);
         final Queue<PendingGetMore> pendingGetMores = new ConcurrentLinkedQueue<>();
         volatile boolean active = true;
 
-        TailableCursorState(long cursorId, String db, String collection, Map<String, Object> filter) {
+        TailableCursorState(long cursorId, String db, String collection, Map<String, Object> filter, Map<String, Object> collation) {
             this.cursorId = cursorId;
             this.db = db;
             this.collection = collection;
             this.filter = filter;
+            this.collation = collation;
         }
     }
 

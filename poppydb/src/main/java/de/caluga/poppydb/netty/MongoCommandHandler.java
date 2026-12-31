@@ -3187,7 +3187,7 @@ public class MongoCommandHandler extends ChannelInboundHandlerAdapter {
                 Map<String, Object> filter = (Map<String, Object>) doc.get("filter");
                 log.info("Setting up tailable cursor {} for {}.{}", tailCursorId, db, coll);
                 // Register the driver's cursor with our cursor manager for notification handling
-                cursorManager.registerTailableCursor(tailCursorId, db, coll, filter);
+                cursorManager.registerTailableCursor(tailCursorId, db, coll, filter, (Map<String, Object>) doc.get("collation"));
                 cursorOwners.record(tailCursorId, authenticatedUser);
                 channelCursors.add(tailCursorId);
             }
