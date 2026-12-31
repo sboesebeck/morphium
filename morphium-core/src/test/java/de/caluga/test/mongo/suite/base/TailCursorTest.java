@@ -4,6 +4,8 @@ import de.caluga.morphium.Collation;
 import de.caluga.morphium.Morphium;
 import de.caluga.morphium.MorphiumAccessVetoException;
 import de.caluga.morphium.MorphiumConfig;
+import de.caluga.morphium.annotations.SafetyLevel;
+import de.caluga.morphium.annotations.WriteSafety;
 import de.caluga.morphium.annotations.Entity;
 import de.caluga.morphium.annotations.Id;
 import de.caluga.morphium.annotations.caching.NoCache;
@@ -50,6 +52,8 @@ public class TailCursorTest extends MultiDriverTestBase {
 
     @Entity
     @NoCache
+    // thousands of single inserts: with the default (majority, journal) each one waits for the disk
+    @WriteSafety(level = SafetyLevel.BASIC)
     public static class Tailed {
         @Id
         public String id;
