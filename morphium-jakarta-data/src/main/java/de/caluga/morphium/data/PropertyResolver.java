@@ -40,8 +40,9 @@ public final class PropertyResolver {
      * @param storedPaths      the paths it is stored under: the current one first, then the ones with {@code @Aliases}
      * @param leaf             the last declared field on the way, which decides how an enum or an id is stored; null behind an untyped value
      * @param throughContainer whether the path goes through a list, array or map
+     * @param valueClass       the class of the value at the end of the path, of its elements for a list or array; null if not known
      */
-    public record Property(String path, List<String> storedPaths, Field leaf, boolean throughContainer) {
+    public record Property(String path, List<String> storedPaths, Field leaf, boolean throughContainer, Class<?> valueClass) {
     }
 
     /** where the walk stands: the type of the value and the bindings of the type variables that it uses */
@@ -92,7 +93,7 @@ public final class PropertyResolver {
         Walk root = new Walk(entity, new HashMap<>(), List.of(), List.of(""), null, false);
         // $natural and the like are no property
         if (name.startsWith("$")) {
-            return new Property(name, List.of(name), null, false);
+            return new Property(name, List.of(name), null, false, null);
         }
 
         Walk direct = step(root, name, methodName);
@@ -141,7 +142,7 @@ public final class PropertyResolver {
         }
 
         if (helper.hasAdditionalData(entity)) {
-            return new Property(name, List.of(name), null, false);
+            return new Property(name, List.of(name), null, false, null);
         }
 
         if (delimiter != null && !readings(name.split(delimiter, -1)).isEmpty()) {
@@ -211,8 +212,9 @@ public final class PropertyResolver {
         return words;
     }
 
-    private static Property property(Walk walk) {
-        return new Property(String.join(".", walk.path()), walk.stored(), walk.leaf(), walk.container());
+    private Property property(Walk walk) {
+        Walk value = elements(walk);
+        return new Property(String.join(".", walk.path()), walk.stored(), walk.leaf(), walk.container(), value.type() == null ? null : rawClass(value.type(), value.bindings()));
     }
 
     private Property asWritten(Walk walk, String[] parts, int from, boolean methodName) {

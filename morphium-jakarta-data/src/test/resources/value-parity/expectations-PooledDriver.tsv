@@ -258,7 +258,7 @@ false	bi	jdql.param.IN	answer=found ref=found
 false	bi	jdql.param.BETWEEN	answer=found ref=found
 false	bi	jdql.param.GTE	answer=found ref=found
 false	bi	jdql.named.EQ	answer=found ref=found
-false	bi	jdql.literal.EQ	answer=refused:NumberFormatException ref=found
+false	bi	jdql.literal.EQ	answer=found ref=found
 false	bytes	derived.EQ	answer=found ref=found
 false	bytes	derived.NE	answer=none ref=none
 false	bytes	derived.IN	answer=found ref=found
@@ -317,7 +317,7 @@ false	fl	jdql.param.IN	answer=found ref=found
 false	fl	jdql.param.BETWEEN	answer=found ref=found
 false	fl	jdql.param.GTE	answer=found ref=found
 false	fl	jdql.named.EQ	answer=found ref=found
-false	fl	jdql.literal.EQ	answer=none ref=found
+false	fl	jdql.literal.EQ	answer=found ref=found
 false	fl	jdql.literal.suffix.EQ	answer=found ref=found
 false	date	derived.EQ	answer=found ref=found
 false	date	derived.NE	answer=none ref=none
@@ -392,8 +392,8 @@ false	ens[elem]	jdql.param.EQ	answer=found ref=found
 false	ens[elem]	jdql.param.NE	answer=none ref=none
 false	ens[elem]	jdql.param.IN	answer=found ref=found
 false	ens[elem]	jdql.named.EQ	answer=found ref=found
-false	ens[elem]	jdql.literal.bare.EQ	answer=refused:IllegalArgumentException ref=found
-false	ens[elem]	jdql.literal.qualified.EQ	answer=none ref=found
+false	ens[elem]	jdql.literal.bare.EQ	answer=found ref=found
+false	ens[elem]	jdql.literal.qualified.EQ	answer=found ref=found
 false	ens[elem]	jdql.literal.quoted.EQ	answer=found ref=found
 false	bds[elem]	derived.EQ	answer=none ref=none
 false	bds[elem]	derived.NE	answer=found ref=found
@@ -712,7 +712,7 @@ true	bi	jdql.param.IN	answer=found ref=found
 true	bi	jdql.param.BETWEEN	answer=found ref=found
 true	bi	jdql.param.GTE	answer=found ref=found
 true	bi	jdql.named.EQ	answer=found ref=found
-true	bi	jdql.literal.EQ	answer=refused:NumberFormatException ref=found
+true	bi	jdql.literal.EQ	answer=found ref=found
 true	bytes	derived.EQ	answer=found ref=found
 true	bytes	derived.NE	answer=none ref=none
 true	bytes	derived.IN	answer=found ref=found
@@ -771,7 +771,7 @@ true	fl	jdql.param.IN	answer=found ref=found
 true	fl	jdql.param.BETWEEN	answer=found ref=found
 true	fl	jdql.param.GTE	answer=found ref=found
 true	fl	jdql.named.EQ	answer=found ref=found
-true	fl	jdql.literal.EQ	answer=none ref=found
+true	fl	jdql.literal.EQ	answer=found ref=found
 true	fl	jdql.literal.suffix.EQ	answer=found ref=found
 true	date	derived.EQ	answer=found ref=found
 true	date	derived.NE	answer=none ref=none
@@ -846,8 +846,8 @@ true	ens[elem]	jdql.param.EQ	answer=found ref=found
 true	ens[elem]	jdql.param.NE	answer=none ref=none
 true	ens[elem]	jdql.param.IN	answer=found ref=found
 true	ens[elem]	jdql.named.EQ	answer=found ref=found
-true	ens[elem]	jdql.literal.bare.EQ	answer=refused:IllegalArgumentException ref=found
-true	ens[elem]	jdql.literal.qualified.EQ	answer=none ref=found
+true	ens[elem]	jdql.literal.bare.EQ	answer=found ref=found
+true	ens[elem]	jdql.literal.qualified.EQ	answer=found ref=found
 true	ens[elem]	jdql.literal.quoted.EQ	answer=found ref=found
 true	bds[elem]	derived.EQ	answer=none ref=none
 true	bds[elem]	derived.NE	answer=found ref=found
