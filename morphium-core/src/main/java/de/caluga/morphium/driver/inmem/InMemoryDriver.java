@@ -1043,7 +1043,7 @@ public class InMemoryDriver implements MorphiumDriver, MongoConnection {
         return byDb == null ? null : byDb.get(coll);
     }
 
-    private List<Map<String, Object>> indexesForRead(String db, String coll) {
+    List<Map<String, Object>> indexesForRead(String db, String coll) {
         List<Map<String, Object>> idx = existingIndexes(db, coll);
         if (idx != null) {
             return idx;

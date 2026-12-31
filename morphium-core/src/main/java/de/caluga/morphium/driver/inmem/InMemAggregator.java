@@ -1958,7 +1958,7 @@ public class InMemAggregator<T, R> implements Aggregator<T, R> {
                 List<MorphiumDriverException> invalid = new ArrayList<>();
 
                 // a missing "on" field is null, but not for an index that leaves such documents out
-                boolean sparse = isOnlySparse(mergeDriver, mergeDb, mergeColl, onFields);
+                boolean sparse = checkMergeIndex(mergeDriver, mergeDb, mergeColl, onFields);
 
                 for (Map<String, Object> doc : data) {
                     Map<String, Object> onQuery = new HashMap<>();
@@ -3088,25 +3088,45 @@ public class InMemAggregator<T, R> implements Aggregator<T, R> {
         return current;
     }
 
-    /** whether there is a unique index on exactly these fields and every such index is sparse */
-    private static boolean isOnlySparse(InMemoryDriver driver, String db, String collection, List<String> fields) {
-        boolean sparse = false;
+    /**
+     * $merge needs a unique index on exactly its "on" fields: no hashed or partial one, and one with the collation of the pipeline.
+     * The index on _id is always there.
+     *
+     * @return whether every index that serves is sparse
+     */
+    private boolean checkMergeIndex(InMemoryDriver driver, String db, String collection, Collection<String> fields) {
+        Set<String> on = new HashSet<>(fields);
 
-        for (Map<String, Object> index : driver.getIndexes(db, collection)) {
+        if (on.equals(Set.of("_id"))) {
+            return false;
+        }
+
+        boolean found = false;
+        boolean sparse = true;
+
+        for (Map<String, Object> index : driver.indexesForRead(db, collection)) {
             Set<String> keys = new HashSet<>(index.keySet());
             keys.remove("$options");
 
-            if (keys.equals(new HashSet<>(fields)) && index.get("$options") instanceof Map<?, ?> options
-                    && MongoNumbers.isTrue(options.get("unique"))) {
-                if (!MongoNumbers.isTrue(options.get("sparse"))) {
-                    return false;
-                }
-
-                sparse = true;
+            if (keys.equals(on) && keys.stream().allMatch(k -> index.get(k) instanceof Number)
+                    && index.get("$options") instanceof Map<?, ?> options && MongoNumbers.isTrue(options.get("unique"))
+                    && options.get("partialFilterExpression") == null
+                    && localeOf(options.get("collation")).equals(localeOf(collationMap()))) {
+                found = true;
+                sparse &= MongoNumbers.isTrue(options.get("sparse"));
             }
         }
 
+        if (!found) {
+            throw mongoCommandError(51183, "Cannot find index to verify that join fields will be unique");
+        }
+
         return sparse;
+    }
+
+    private static String localeOf(Object collation) {
+        Object locale = collation instanceof Map<?, ?> m ? m.get("locale") : null;
+        return locale == null ? "simple" : locale.toString();
     }
 
     /**
