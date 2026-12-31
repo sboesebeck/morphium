@@ -1282,6 +1282,8 @@ public class InMemAggregator<T, R> implements Aggregator<T, R> {
                 String idSpecFieldRef = (!(idSpec instanceof Map) && idSpec != null && idSpec.toString().startsWith("$"))
                         ? idSpec.toString().substring(1) : null;
 
+                refuseArrayFormAccumulators(group);
+
                 for (Map<String, Object> obj : data) {
                     // No per-document copy here (#354): this block only ever READS from the
                     // document (o.get / Expr.evaluate), it never writes to it, and the incoming
@@ -1525,6 +1527,13 @@ public class InMemAggregator<T, R> implements Aggregator<T, R> {
 
                                     break;
 
+                                case "$setUnion":
+                                case "$concatArrays":
+                                    ArrayAccumulator arrays = (ArrayAccumulator) res.get(id)
+                                        .computeIfAbsent(fld, k -> new ArrayAccumulator("$setUnion".equals(op)));
+                                    arrays.add(op, ((Map <?, ? >) opValue).get(op), o);
+                                    break;
+
                                 case "$mergeObjects":
                                     // $mergeObjects: Merges multiple documents into a single document
                                     // Can be used to merge objects from an array or multiple field references
@@ -1671,6 +1680,10 @@ public class InMemAggregator<T, R> implements Aggregator<T, R> {
                         Double stdDev = "$stdDevPop".equals(op) ? Expr.computeStdDevPop(rawValues) : Expr.computeStdDevSamp(rawValues);
                         groupResult.put(fld, stdDev);
                     }
+                }
+
+                for (Map<String, Object> groupResult : res.values()) {
+                    groupResult.replaceAll((k, v) -> v instanceof InMemAggregator<?, ?>.ArrayAccumulator a ? a.result() : v);
                 }
 
                 // Catch-all: drop any residual "$_calc_" bookkeeping keys before emitting the group
@@ -2265,6 +2278,7 @@ public class InMemAggregator<T, R> implements Aggregator<T, R> {
                     List<Object> boundaries = (List<Object>) bucketParams.get("boundaries");
                     Object defaultBucket = bucketParams.get("default");
                     Map<String, Object> outputSpec = (Map<String, Object>) bucketParams.get("output");
+                    refuseArrayFormAccumulators(outputSpec);
 
                     // Evaluate boundary values if they are Expr objects
                     List<Object> evaluatedBoundaries = new ArrayList<>();
@@ -2363,6 +2377,7 @@ public class InMemAggregator<T, R> implements Aggregator<T, R> {
                     Object groupByObj = bucketAutoParams.get("groupBy");
                     Integer numBuckets = (Integer) bucketAutoParams.get("buckets");
                     Map<String, Object> outputSpec = (Map<String, Object>) bucketAutoParams.get("output");
+                    refuseArrayFormAccumulators(outputSpec);
 
                     if (numBuckets == null) numBuckets = 5; // Default
 
@@ -3386,6 +3401,75 @@ public class InMemAggregator<T, R> implements Aggregator<T, R> {
     }
 
     /**
+     * $setUnion and $concatArrays as accumulators (MongoDB 8.1) of $group, $bucket, $bucketAuto and $setWindowFields: they take the
+     * arrays of all documents. A missing field is skipped, null and every other value that is no array are refused.
+     */
+    private final class ArrayAccumulator {
+        private final List<Object> elements = new ArrayList<>();
+        private final Set<Object> seen;
+
+        private ArrayAccumulator(boolean distinct) {
+            seen = distinct ? new HashSet<>() : null;
+        }
+
+        private void add(String op, Object operand, Map<String, Object> doc) {
+            // only a field reference tells a missing value from null here
+            if (operand instanceof String path && path.startsWith("$") && !path.startsWith("$$") && !hasPath(doc, path.substring(1))) {
+                return;
+            }
+
+            Object value = accumulatorOperand(operand, doc);
+
+            if (!(value instanceof List)) {
+                throw mongoCommandError(14, op + " requires array inputs, but got " + (value == null ? "null" : value.getClass().getSimpleName()));
+            }
+
+            for (Object element : (List<?>) value) {
+                if (seen == null || seen.add(QueryHelper.valueKey(element))) {
+                    elements.add(element);
+                }
+            }
+        }
+
+        private List<Object> result() {
+            return elements;
+        }
+    }
+
+    /** $group and $bucket take one expression for these accumulators, not the list of arguments of the expression operators */
+    private void refuseArrayFormAccumulators(Map<String, Object> spec) {
+        if (spec == null) {
+            return;
+        }
+
+        for (Object value : spec.values()) {
+            Object accumulator = value instanceof Expr e ? e.toQueryObject() : value;
+
+            if (accumulator instanceof Map<?, ?> m) {
+                for (String op : List.of("$setUnion", "$concatArrays")) {
+                    if (m.get(op) instanceof List) {
+                        throw mongoCommandError(40237, "The " + op + " accumulator is a unary operator");
+                    }
+                }
+            }
+        }
+    }
+
+    private static boolean hasPath(Map<String, Object> doc, String path) {
+        Object cur = doc;
+
+        for (String part : path.split("\\.")) {
+            if (!(cur instanceof Map<?, ?> m) || !m.containsKey(part)) {
+                return false;
+            }
+
+            cur = m.get(part);
+        }
+
+        return true;
+    }
+
+    /**
      * Helper method to compute group values for aggregation operations like $sum, $avg, etc.
      */
     @SuppressWarnings("unchecked")
@@ -3499,6 +3583,16 @@ public class InMemAggregator<T, R> implements Aggregator<T, R> {
                         uniqueSet.putIfAbsent(QueryHelper.valueKey(value), value);
                     }
                     return new ArrayList<>(uniqueSet.values());
+
+                case "$setUnion":
+                case "$concatArrays":
+                    ArrayAccumulator arrays = new ArrayAccumulator("$setUnion".equals(operation));
+
+                    for (Map<String, Object> doc : groupDocs) {
+                        arrays.add(operation, operand, doc);
+                    }
+
+                    return arrays.result();
 
                 default:
                     // An unrecognized accumulator operator in a $bucket/$bucketAuto output spec used to
@@ -4460,7 +4554,7 @@ public class InMemAggregator<T, R> implements Aggregator<T, R> {
     private static final Set<String> SWF_ACCUMULATORS =
         Set.of("$sum", "$avg", "$min", "$max", "$count", "$push", "$first", "$last",
                "$stdDevPop", "$stdDevSamp", "$covariancePop", "$covarianceSamp",
-               "$firstN", "$lastN", "$minN", "$maxN", "$top", "$bottom", "$topN", "$bottomN");
+               "$firstN", "$lastN", "$minN", "$maxN", "$top", "$bottom", "$topN", "$bottomN", "$setUnion", "$concatArrays");
     private static final Set<String> SWF_RANK_FAMILY = Set.of("$rank", "$denseRank", "$documentNumber");
 
     /**
@@ -4966,6 +5060,17 @@ public class InMemAggregator<T, R> implements Aggregator<T, R> {
                 }
 
                 return values;
+            }
+
+            case "$setUnion":
+            case "$concatArrays": {
+                ArrayAccumulator arrays = new ArrayAccumulator("$setUnion".equals(fn));
+
+                for (int j = lo; j <= hi; j++) {
+                    arrays.add(fn, arg, docs.get(j));
+                }
+
+                return arrays.result();
             }
 
             case "$minN":
