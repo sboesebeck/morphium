@@ -107,7 +107,7 @@ public abstract class Expr {
                 return rtrim(parseParam(payload, "input"), parseParam(payload, "chars"));
 
             case "filter": {
-                requireKeys("filter", payload, Set.of("input", "as", "cond", "limit"));
+                requireKeys("filter", payload, Set.of("input", "as", "cond", "limit", "arrayIndexAs"));
 
                 if (!payload.containsKey("input")) {
                     throw expressionError(28648, "Missing 'input' parameter to $filter");
@@ -117,7 +117,8 @@ public abstract class Expr {
                     throw expressionError(28650, "Missing 'cond' parameter to $filter");
                 }
 
-                return filterOf(parse(payload.get("input")), (String) payload.get("as"), parse(payload.get("cond")), parseParam(payload, "limit"));
+                return filterOf(parse(payload.get("input")), declaredName(payload, "as"), declaredName(payload, "arrayIndexAs"),
+                                parse(payload.get("cond")), parseParam(payload, "limit"));
             }
 
             case "let": {
@@ -131,7 +132,8 @@ public abstract class Expr {
             }
 
             case "reduce":
-                return reduce(parseParam(payload, "input"), parseParam(payload, "initialValue"), parseParam(payload, "in"));
+                return reduce(parseParam(payload, "input"), parseParam(payload, "initialValue"), parseParam(payload, "in"),
+                              declaredName(payload, "as"), declaredName(payload, "valueAs"), declaredName(payload, "arrayIndexAs"));
 
             case "dateToString":
                 return dateToString(parseParam(payload, "date"), parseParam(payload, "format"), parseParam(payload, "timezone"),
@@ -171,6 +173,34 @@ public abstract class Expr {
 
             default:
                 return null;
+        }
+    }
+
+    /** The name a loop declares in a named-parameter document: {@code null} when the key is absent. */
+    private static String declaredName(Map<?, ?> payload, String key) {
+        return payload.containsKey(key) ? variableName(payload.get(key)) : null;
+    }
+
+    /** The name of a user variable: mongod wants a lowercase first letter (or one outside of ASCII), then letters, digits and "_". */
+    private static String variableName(Object name) {
+        String n = name instanceof String s ? s : "";
+        boolean valid = !n.isEmpty() && (n.charAt(0) >= 'a' && n.charAt(0) <= 'z' || n.charAt(0) > 127)
+                        && n.chars().allMatch(c -> c > 127 || c == '_' || Character.isLetterOrDigit(c));
+
+        if (!valid) {
+            throw expressionError(9, "'" + n + "' is not a valid user variable name");
+        }
+
+        return n;
+    }
+
+    private static void requireDistinctNames(int code, String op, String... names) {
+        Set<String> seen = new HashSet<>();
+
+        for (String name : names) {
+            if (name != null && !seen.add(name)) {
+                throw expressionError(code, op + ": the variable name " + name + " is used twice");
+            }
         }
     }
 
@@ -919,14 +949,26 @@ public abstract class Expr {
     }
 
     public static Expr filter(Expr inputArray, String as, Expr cond) {
-        return filterOf(inputArray, as, cond, null);
+        return filterOf(inputArray, as, null, cond, null);
     }
 
-    private static Expr filterOf(Expr inputArray, String as, Expr cond, Expr limit) {
+    /**
+     * $filter with the name of the element index (MongoDB 8.3) and a limit; {@code as}, {@code arrayIndexAs} and {@code limit} may
+     * be {@code null}. Without names the element is {@code $$this} and its index {@code $$IDX}.
+     */
+    public static Expr filter(Expr inputArray, String as, String arrayIndexAs, Expr cond, Expr limit) {
+        return filterOf(inputArray, as, arrayIndexAs, cond, limit);
+    }
+
+    private static Expr filterOf(Expr inputArray, String as, String arrayIndexAs, Expr cond, Expr limit) {
         Map<String, Expr> input = UtilsMap.of("input", inputArray);
 
         if (as != null) {
             input.put("as", string(as));
+        }
+
+        if (arrayIndexAs != null) {
+            input.put("arrayIndexAs", string(arrayIndexAs));
         }
 
         input.put("cond", cond);
@@ -949,10 +991,13 @@ public abstract class Expr {
                 }
 
                 long max = filterLimit(limit == null ? null : eval(limit, context));
+                requireDistinctNames(9375801, "$filter", as, arrayIndexAs);
                 String name = as == null ? "this" : as;
+                String indexName = arrayIndexAs == null ? "IDX" : arrayIndexAs;
                 // Work on a copy so the variable binding never leaks into the caller's context.
                 Map<String, Object> eff = context == null ? new HashMap<>() : new HashMap<>(context);
                 List<Object> ret = new ArrayList<>();
+                int index = 0;
 
                 for (Object el : (List<?>) in) {
                     if (ret.size() >= max) {
@@ -964,6 +1009,7 @@ public abstract class Expr {
                     }
 
                     bindVariable(eff, name, el);
+                    bindVariable(eff, indexName, index++);
 
                     if (isTruthy(eval(cond, eff))) {
                         ret.add(el);
@@ -1108,6 +1154,23 @@ public abstract class Expr {
         return map(m);
     }
 
+    /** $map with the name of the element index (MongoDB 8.3); {@code as} and {@code arrayIndexAs} may be {@code null}. */
+    public static Expr map(Expr inputArray, Expr as, Expr arrayIndexAs, Expr in) {
+        Map<String, Expr> m = new LinkedHashMap<>();
+        m.put("input", inputArray);
+
+        if (as != null) {
+            m.put("as", as);
+        }
+
+        if (arrayIndexAs != null) {
+            m.put("arrayIndexAs", arrayIndexAs);
+        }
+
+        m.put("in", in);
+        return map(m);
+    }
+
     private static Expr map(Map m) {
         @SuppressWarnings("unchecked")
         Map<String, Expr> params = (Map<String, Expr>) m;
@@ -1124,29 +1187,33 @@ public abstract class Expr {
                     throw new IllegalArgumentException("$map: input must resolve to an array, got " + input.getClass().getName());
                 }
 
-                String varName = "this";
-
-                if (params.get("as") != null) {
-                    Object as = eval(params.get("as"), context);
-
-                    if (as != null) {
-                        varName = as.toString().replaceFirst("^\\$\\$", "");
-                    }
-                }
+                String as = loopName("as", context);
+                String arrayIndexAs = loopName("arrayIndexAs", context);
+                requireDistinctNames(9375801, "$map", as, arrayIndexAs);
+                String varName = as == null ? "this" : as;
+                String indexName = arrayIndexAs == null ? "IDX" : arrayIndexAs;
 
                 // Work on a copy so the variable binding never leaks into the caller's context.
                 Map<String, Object> eff = new HashMap<>(context);
                 List<Object> out = new ArrayList<>();
+                int index = 0;
 
                 for (Object el : (List<?>) input) {
-                    // Bind both spellings: programmatic Expr.field("x") resolves "x", the JSON
-                    // variable reference "$$x" resolves via FieldExpr to the key "$x".
-                    eff.put(varName, el);
-                    eff.put("$" + varName, el);
+                    bindVariable(eff, varName, el);
+                    bindVariable(eff, indexName, index++);
                     out.add(eval(params.get("in"), eff));
                 }
 
                 return out;
+            }
+
+            private String loopName(String key, Map<String, Object> context) {
+                if (!params.containsKey(key)) {
+                    return null;
+                }
+
+                Object name = eval(params.get(key), context);
+                return variableName(name instanceof String s ? s.replaceFirst("^\\$\\$", "") : name);
             }
         };
     }
@@ -1225,7 +1292,29 @@ public abstract class Expr {
     }
 
     public static Expr reduce(Expr inputArray, Expr initValue, Expr in) {
-        return new MapOpExpr("reduce", UtilsMap.of("input", inputArray, "initialValue", initValue, "in", in)) {
+        return reduce(inputArray, initValue, in, null, null, null);
+    }
+
+    /**
+     * $reduce with own names for the element, the accumulated value (MongoDB 8.3) and the element index; each name may be
+     * {@code null}, the defaults are {@code $$this}, {@code $$value} and {@code $$IDX}.
+     */
+    public static Expr reduce(Expr inputArray, Expr initValue, Expr in, String as, String valueAs, String arrayIndexAs) {
+        Map<String, Expr> spec = UtilsMap.of("input", inputArray, "initialValue", initValue, "in", in);
+
+        if (as != null) {
+            spec.put("as", string(as));
+        }
+
+        if (valueAs != null) {
+            spec.put("valueAs", string(valueAs));
+        }
+
+        if (arrayIndexAs != null) {
+            spec.put("arrayIndexAs", string(arrayIndexAs));
+        }
+
+        return new MapOpExpr("reduce", spec) {
             @Override
             public Object evaluate(Map<String, Object> context) {
                 Object input = inputArray == null ? null : eval(inputArray, context);
@@ -1238,13 +1327,20 @@ public abstract class Expr {
                     throw new IllegalArgumentException("$reduce: input must resolve to an array, got " + input.getClass().getName());
                 }
 
-                // Work on a copy so $$value/$$this never leak into the caller's context.
+                requireDistinctNames(9298401, "$reduce", as, valueAs, arrayIndexAs);
+                String elementName = as == null ? "this" : as;
+                String valueName = valueAs == null ? "value" : valueAs;
+                String indexName = arrayIndexAs == null ? "IDX" : arrayIndexAs;
+                // Work on a copy so the variables never leak into the caller's context.
                 Map<String, Object> eff = context == null ? new HashMap<>() : new HashMap<>(context);
                 Object value = initValue == null ? null : eval(initValue, context);
 
+                int index = 0;
+
                 for (Object el : (List<?>) input) {
-                    bindVariable(eff, "this", el);
-                    bindVariable(eff, "value", value);
+                    bindVariable(eff, elementName, el);
+                    bindVariable(eff, valueName, value);
+                    bindVariable(eff, indexName, index++);
                     value = eval(in, eff);
                 }
 
@@ -4636,6 +4732,10 @@ public abstract class Expr {
                 Map<String, Object> effectiveContext = new HashMap<>(context);
 
                 for (String k : vars.keySet()) {
+                    if (!"CURRENT".equals(k)) {
+                        variableName(k);
+                    }
+
                     bindVariable(effectiveContext, k, eval(vars.get(k), context));
                 }
 
@@ -4955,6 +5055,8 @@ public abstract class Expr {
 
     private static class FieldExpr extends Expr {
 
+        private static final Set<String> LOOP_VARIABLES = Set.of("$IDX", "$this", "$value");
+
         private final String fieldRef;
 
         public FieldExpr(String fieldRef) {
@@ -4967,12 +5069,17 @@ public abstract class Expr {
 
         @Override
         public Object evaluate(Map<String, Object> context) {
+            String p = fieldRef.substring(1);
+            String[] pth = p.split("\\.");
+
+            // the variables of $map, $filter and $reduce: without a loop that binds them mongod refuses the expression
+            if (p.startsWith("$") && LOOP_VARIABLES.contains(pth[0]) && (context == null || !context.containsKey(pth[0]))) {
+                throw expressionError(17276, "Use of undefined variable: " + pth[0].substring(1));
+            }
+
             if (context == null) {
                 return null;
             }
-
-            String p = fieldRef.substring(1);
-            String[] pth = p.split("\\.");
 
             if (context.containsKey(pth[0])) {
                 Object val = context.get(pth[0]);

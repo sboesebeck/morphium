@@ -3013,6 +3013,11 @@ public class InMemAggregator<T, R> implements Aggregator<T, R> {
      */
     private Object projectComputedValue(Object value, Map<String, Object> o) {
         if (value instanceof String && ((String) value).startsWith("$")) {
+            if (((String) value).startsWith("$$")) {
+                // a variable, not a field: unbound loop variables are refused
+                return Expr.field((String) value).evaluate(o);
+            }
+
             return getByPath(o, ((String) value).substring(1));
         }
         if (value instanceof Expr) {
