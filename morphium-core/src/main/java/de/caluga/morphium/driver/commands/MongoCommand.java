@@ -506,6 +506,30 @@ public abstract class MongoCommand<T extends MongoCommand> {
      */
     public abstract String getCommandName();
 
+    /** where a command gets a new connection from when its own is closed */
+    @FunctionalInterface
+    protected interface ConnectionSource {
+        MongoConnection borrow() throws MorphiumDriverException;
+    }
+
+    /**
+     * The connection of this command; a closed one is replaced by one from {@code source}. The old one is
+     * given back first: its borrowed counter has to go, and if no new one can be had, the command must not
+     * keep a connection that the caller would give back a second time (#617, #661).
+     */
+    protected MongoConnection replaceClosedConnection(ConnectionSource source) throws MorphiumDriverException {
+        MongoConnection con = getConnection();
+
+        if (con != null && con.isConnected()) {
+            return con;
+        }
+
+        releaseConnection();
+        con = source.borrow();
+        setConnection(con);
+        return con;
+    }
+
     /**
      * executes the command asynchronously
      * @return message id
@@ -516,16 +540,15 @@ public abstract class MongoCommand<T extends MongoCommand> {
 
         if (con == null) throw new IllegalArgumentException("you need to set the driver!");
 
+        MorphiumDriver driver = con.getDriver();
+        // admin commands have no collection
+        String namespace = getColl() == null ? getDb() : getDb() + "." + getColl();
         // #293: one retry mechanism - the classified executor replaces NetworkCallHelper
-        return RetryExecutor.execute(OpKind.ADMIN, RetryPolicy.forAdmin(con.getDriver()),
-                getCommandName() + " (" + getDb() + "." + getColl() + ")", getDb() + "." + getColl(),
-                con.getDriver().isTransactionInProgress(), () -> {
+        return RetryExecutor.execute(OpKind.ADMIN, RetryPolicy.forAdmin(driver),
+                getCommandName() + " (" + namespace + ")", namespace,
+                driver.isTransactionInProgress(), () -> {
             // If the connection was closed (e.g. corrupt stream), get a fresh one from the pool
-            MongoConnection c = getConnection();
-            if (!c.isConnected()) {
-                c = c.getDriver().getPrimaryConnection(null);
-                setConnection(c);
-            }
+            MongoConnection c = replaceClosedConnection(() -> driver.getPrimaryConnection(null));
             var result = c.sendCommand(this);
             setMetaData("duration", 0); //not waiting!
             setMetaData("server", c.getConnectedTo() + ":" + c.getConnectedToPort());

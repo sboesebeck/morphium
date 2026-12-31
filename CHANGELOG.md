@@ -359,6 +359,9 @@ One atomic conditional update or upsert per repository method (`where`, `set`, `
 
 ### Fixed
 
+#### A command takes a new connection when its own is closed (#661)
+`executeAsync()` of the admin commands (`shutdown` among them), `DistinctMongoCommand.execute()` and `DropDatabaseMongoCommand.execute()` retried on the connection they had lost, so every retry failed. All commands give a closed connection back and borrow a new one now.
+
 #### `Query.tail()` against a server does not end silently (#676)
 **Changed behaviour:** `maxWait` was sent as `maxTimeMS` of the `find`; mongod added up its working time over all `getMore`s, ended the cursor with an error, and `tail()` returned as if nothing had happened, after polling without pause. `maxWait` is now the wait of one `getMore` on the server (at most 10000 ms, 0 or less: 10000), and the tail goes on until the callback vetoes, the server closes the cursor or Morphium is closed. An error answer raises `MorphiumDriverException`, a missing answer `MorphiumDriverNoReplyException`. `GetMoreMongoCommand` sends `maxTimeMS` (it sent `maxTimeMs`, which no server reads); the InMemoryDriver honours it. New: `Morphium.isClosed()`.
 

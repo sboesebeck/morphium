@@ -33,6 +33,8 @@ public abstract class ReadMongoCommand<T extends MongoCommand> extends MongoComm
         MongoConnection connection = getConnection();
         if (connection == null) throw new IllegalArgumentException("you need to set the connection!");
         MorphiumDriver driver = connection.getDriver();
+        // taken now: a closed connection is given back before its successor is borrowed
+        ReadPreference borrowedFor = readPreferenceForReconnect(connection);
         //noinspection unchecked
         // #293: one retry mechanism - the classified executor replaces NetworkCallHelper
         return RetryExecutor.execute(OpKind.READ, RetryPolicy.forReads(driver),
@@ -40,20 +42,7 @@ public abstract class ReadMongoCommand<T extends MongoCommand> extends MongoComm
                 driver.isTransactionInProgress(), () -> {
             // If the connection was closed (e.g. due to a transient transaction error on
             // a previous attempt), acquire a fresh connection from the pool.
-            MongoConnection activeCon = getConnection();
-            if (activeCon == null || !activeCon.isConnected()) {
-                // re-borrow for what this read asked for, not for the driver default - behind a
-                // mongos the retry would otherwise be routed differently than the first attempt
-                ReadPreference rp = getReadPreference();
-                if (rp == null && activeCon != null) {
-                    rp = activeCon.getEffectiveReadPreference();
-                }
-                if (rp == null) {
-                    rp = driver.getDefaultReadPreference();
-                }
-                activeCon = driver.getReadConnection(rp);
-                setConnection(activeCon);
-            }
+            MongoConnection activeCon = replaceClosedConnection(() -> driver.getReadConnection(borrowedFor));
             List<Map<String, Object>> ret = new ArrayList<>();
             long start = System.currentTimeMillis();
             MorphiumCursor crs = openCursor(activeCon, driver.getDefaultBatchSize());
@@ -76,6 +65,20 @@ public abstract class ReadMongoCommand<T extends MongoCommand> extends MongoComm
             setMetaData("duration", dur);
             return ret;
         });
+    }
+
+    /**
+     * What a replacement connection is borrowed for: what this read asked for, not the driver default -
+     * behind a mongos the retry would otherwise be routed differently than the first attempt.
+     */
+    private ReadPreference readPreferenceForReconnect(MongoConnection connection) {
+        ReadPreference rp = getReadPreference();
+
+        if (rp == null) {
+            rp = connection.getEffectiveReadPreference();
+        }
+
+        return rp != null ? rp : connection.getDriver().getDefaultReadPreference();
     }
 
     @Override

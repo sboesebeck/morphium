@@ -191,12 +191,8 @@ public abstract class WriteMongoCommand<T extends MongoCommand> extends MongoCom
         // command: if no new one can be had, the caller must not release the old one a second time - the
         // pool may have handed it to somebody else by then (#617).
         while (true) {
-            MongoConnection con = getConnection();
             // If the connection was closed (e.g. corrupt stream on previous attempt), get a fresh one
-            if (!con.isConnected()) {
-                con = drv.getPrimaryConnection(null);
-                setConnection(con);
-            }
+            MongoConnection con = replaceClosedConnection(() -> drv.getPrimaryConnection(null));
             //noinspection unchecked
             setMetaData("server", con.getConnectedTo());
             long start = System.currentTimeMillis();
