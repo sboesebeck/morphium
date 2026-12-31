@@ -203,7 +203,7 @@ public class AggregationExprTest  {
     public void testSubtract() {
         Expr e = subtract(doubleExpr(42), doubleExpr(12));
         log.info(Utils.toJsonString(e.toQueryObject()));
-        assertTrue((Utils.toJsonString(e.toQueryObject()).equals("{ \"$substract\" :  [ 42.0, 12.0] } ")));
+        assertTrue((Utils.toJsonString(e.toQueryObject()).equals("{ \"$subtract\" :  [ 42.0, 12.0] } ")));
     }
 
     @Test
@@ -352,7 +352,7 @@ public class AggregationExprTest  {
                       anyElementTrue(bool(false), bool(true), field("checker"))
                      );
         log.info(Utils.toJsonString(e.toQueryObject()));
-        assertTrue((Utils.toJsonString( e.toQueryObject()).equals("{ \"$and\" :  [ { \"$gte\" :  [ 12, \"$test\"] } , { \"$lt\" :  [ \"$count\", 12.2] } , { \"$anyElementsTrue\" :  [ false, true, \"$checker\"] } ] } ")));
+        assertTrue((Utils.toJsonString( e.toQueryObject()).equals("{ \"$and\" :  [ { \"$gte\" :  [ 12, \"$test\"] } , { \"$lt\" :  [ \"$count\", 12.2] } , { \"$anyElementTrue\" :  [  [ false, true, \"$checker\"]] } ] } ")));
     }
 
     @Test
@@ -362,7 +362,7 @@ public class AggregationExprTest  {
                      anyElementTrue(bool(false), bool(true), field("checker"))
                     );
         log.info(Utils.toJsonString(e.toQueryObject()));
-        assertTrue((Utils.toJsonString( e.toQueryObject()).equals("{ \"$or\" :  [ { \"$gte\" :  [ 12, \"$test\"] } , { \"$lt\" :  [ \"$count\", 12.2] } , { \"$anyElementsTrue\" :  [ false, true, \"$checker\"] } ] } ")));
+        assertTrue((Utils.toJsonString( e.toQueryObject()).equals("{ \"$or\" :  [ { \"$gte\" :  [ 12, \"$test\"] } , { \"$lt\" :  [ \"$count\", 12.2] } , { \"$anyElementTrue\" :  [  [ false, true, \"$checker\"]] } ] } ")));
     }
 
     @Test
@@ -621,14 +621,14 @@ public class AggregationExprTest  {
     public void testAllElementsTrue() {
         Expr e = allElementsTrue(field("fld"), bool(true), field("other"));
         log.info(Utils.toJsonString(e.toQueryObject()));
-        assertTrue((Utils.toJsonString(e.toQueryObject()).equals("{ \"$allElementsTrue\" :  [ \"$fld\", true, \"$other\"] } ")));
+        assertTrue((Utils.toJsonString(e.toQueryObject()).equals("{ \"$allElementsTrue\" :  [  [ \"$fld\", true, \"$other\"]] } ")));
     }
 
     @Test
     public void testAnyElementTrue() {
         Expr e = anyElementTrue(field("fld"), bool(true), field("other"));
         log.info(Utils.toJsonString(e.toQueryObject()));
-        assertTrue((Utils.toJsonString(e.toQueryObject()).equals("{ \"$anyElementsTrue\" :  [ \"$fld\", true, \"$other\"] } ")));
+        assertTrue((Utils.toJsonString(e.toQueryObject()).equals("{ \"$anyElementTrue\" :  [  [ \"$fld\", true, \"$other\"]] } ")));
     }
 
     @Test
@@ -1016,7 +1016,7 @@ public class AggregationExprTest  {
         Object result = e.evaluate(UtilsMap.of("testField", 100));
         assertNotNull(result);
         ;
-        assertTrue((result.equals(100.0)));
+        assertTrue(result.equals(100));
     }
 
     @Test

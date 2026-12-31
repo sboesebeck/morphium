@@ -1282,6 +1282,8 @@ public class InMemAggregator<T, R> implements Aggregator<T, R> {
                 String idSpecFieldRef = (!(idSpec instanceof Map) && idSpec != null && idSpec.toString().startsWith("$"))
                         ? idSpec.toString().substring(1) : null;
 
+                refuseArrayFormAccumulators(group);
+
                 for (Map<String, Object> obj : data) {
                     // No per-document copy here (#354): this block only ever READS from the
                     // document (o.get / Expr.evaluate), it never writes to it, and the incoming
@@ -1429,25 +1431,9 @@ public class InMemAggregator<T, R> implements Aggregator<T, R> {
                                     break;
 
                                 case "$avg":
-                                    res.get(id).putIfAbsent("$_calc_" + fld, UtilsMap.of("sum", 0, "count", 0));
-
-                                    //res.get(id).putIfAbsent(fld, UtilsMap.of("sum", 0, "count", 0, "avg", 0));
-                                    Object avgVal = accumulatorOperand(((Map <?, ? >) opValue).get(op), o);
-
                                     // like mongod: non-numeric results neither count nor add up
-                                    if (avgVal instanceof Number) {
-                                        Number count = (Number)((Map) res.get(id).get("$_calc_" + fld)).get("count");
-                                        count = count.intValue() + 1;
-                                        //noinspection unchecked
-                                        ((Map) res.get(id).get("$_calc_" + fld)).put("count", count);
-                                        Number current = (Number)((Map) res.get(id).get("$_calc_" + fld)).get("sum");
-                                        Number sum = current.doubleValue() + ((Number) avgVal).doubleValue();
-                                        //noinspection unchecked
-                                        ((Map) res.get(id).get("$_calc_" + fld)).put("sum", sum);
-                                        //noinspection unchecked
-                                        res.get(id).put(fld, sum.doubleValue() / count.doubleValue());
-                                    }
-
+                                    ((MongoNumbers.Sum) res.get(id).computeIfAbsent(fld, k -> new MongoNumbers.Sum()))
+                                        .add(accumulatorOperand(((Map <?, ? >) opValue).get(op), o));
                                     break;
 
                                 case "$first":
@@ -1491,38 +1477,17 @@ public class InMemAggregator<T, R> implements Aggregator<T, R> {
                                 }
 
                                 case "$sum":
-                                    // Bind the group's result map and the operand once per document:
-                                    // the old code called res.get(id) up to four times and re-derived
-                                    // the operand's String form each time around - for the
-                                    // countDocuments shape ({$sum: 1}) that toString() allocated a
-                                    // fresh String for every single document (#354). Testing
-                                    // instanceof Number BEFORE the "$"-prefix test is
-                                    // semantics-preserving because a Number's toString() can never
-                                    // start with "$"; the relative order of the field-reference and
-                                    // expression branches is unchanged.
-                                    Map<String, Object> sumGroupDoc = res.get(id);
-                                    sumGroupDoc.putIfAbsent(fld, 0);
-                                    Number current = (Number) sumGroupDoc.get(fld);
+                                    // the countDocuments shape {$sum: 1} is a number and skips the operand evaluation (#354)
                                     Object sumSpec = ((Map <?, ? >) opValue).get(op);
+                                    ((MongoNumbers.Sum) res.get(id).computeIfAbsent(fld, k -> new MongoNumbers.Sum()))
+                                        .add(sumSpec instanceof Number ? sumSpec : accumulatorOperand(sumSpec, o));
+                                    break;
 
-                                    if (sumSpec instanceof Number) {
-                                        sumGroupDoc.put(fld, current.doubleValue() + ((Number) sumSpec).doubleValue());
-                                    } else if (sumSpec instanceof String && ((String) sumSpec).startsWith("$")) {
-                                        //field reference; like mongod, missing and non-numeric values do not add up
-                                        Object v = o.get(((String) sumSpec).substring(1));
-
-                                        if (v instanceof Number) {
-                                            sumGroupDoc.put(fld, current.doubleValue() + ((Number) v).doubleValue());
-                                        }
-                                    } else {
-                                        // expression operand (#376); like mongod, non-numeric results do not add up
-                                        Object v = accumulatorOperand(sumSpec, o);
-
-                                        if (v instanceof Number) {
-                                            sumGroupDoc.put(fld, current.doubleValue() + ((Number) v).doubleValue());
-                                        }
-                                    }
-
+                                case "$setUnion":
+                                case "$concatArrays":
+                                    ArrayAccumulator arrays = (ArrayAccumulator) res.get(id)
+                                        .computeIfAbsent(fld, k -> new ArrayAccumulator("$setUnion".equals(op)));
+                                    arrays.add(op, ((Map <?, ? >) opValue).get(op), o);
                                     break;
 
                                 case "$mergeObjects":
@@ -1671,6 +1636,16 @@ public class InMemAggregator<T, R> implements Aggregator<T, R> {
                         Double stdDev = "$stdDevPop".equals(op) ? Expr.computeStdDevPop(rawValues) : Expr.computeStdDevSamp(rawValues);
                         groupResult.put(fld, stdDev);
                     }
+                }
+
+                for (Map<String, Object> groupResult : res.values()) {
+                    groupResult.replaceAll((k, v) -> {
+                        if (v instanceof MongoNumbers.Sum sum) {
+                            return isAverage(group.get(k)) ? sum.average() : sum.total();
+                        }
+
+                        return v instanceof InMemAggregator<?, ?>.ArrayAccumulator a ? a.result() : v;
+                    });
                 }
 
                 // Catch-all: drop any residual "$_calc_" bookkeeping keys before emitting the group
@@ -2265,6 +2240,7 @@ public class InMemAggregator<T, R> implements Aggregator<T, R> {
                     List<Object> boundaries = (List<Object>) bucketParams.get("boundaries");
                     Object defaultBucket = bucketParams.get("default");
                     Map<String, Object> outputSpec = (Map<String, Object>) bucketParams.get("output");
+                    refuseArrayFormAccumulators(outputSpec);
 
                     // Evaluate boundary values if they are Expr objects
                     List<Object> evaluatedBoundaries = new ArrayList<>();
@@ -2363,6 +2339,7 @@ public class InMemAggregator<T, R> implements Aggregator<T, R> {
                     Object groupByObj = bucketAutoParams.get("groupBy");
                     Integer numBuckets = (Integer) bucketAutoParams.get("buckets");
                     Map<String, Object> outputSpec = (Map<String, Object>) bucketAutoParams.get("output");
+                    refuseArrayFormAccumulators(outputSpec);
 
                     if (numBuckets == null) numBuckets = 5; // Default
 
@@ -2452,7 +2429,9 @@ public class InMemAggregator<T, R> implements Aggregator<T, R> {
 
             case "$sortByCount":
                 op = step.get(stage);
+                // grouped by value as $group does it (1, 1L and 1.0 are one group); the _id is the first value seen
                 Map<Object, Integer> counts = new HashMap<>();
+                Map<Object, Object> firstValues = new HashMap<>();
 
                 // Count occurrences
                 for (Map<String, Object> doc : data) {
@@ -2469,7 +2448,9 @@ public class InMemAggregator<T, R> implements Aggregator<T, R> {
                         value = op;
                     }
 
-                    counts.put(value, counts.getOrDefault(value, 0) + 1);
+                    Object key = QueryHelper.valueKey(value);
+                    firstValues.putIfAbsent(key, value);
+                    counts.merge(key, 1, Integer::sum);
                 }
 
                 // Sort by count (descending)
@@ -2478,7 +2459,7 @@ public class InMemAggregator<T, R> implements Aggregator<T, R> {
                       .sorted((a, b) -> b.getValue().compareTo(a.getValue()))
                 .forEach(entry -> {
                     Map<String, Object> result = new HashMap<>();
-                    result.put("_id", entry.getKey());
+                    result.put("_id", firstValues.get(entry.getKey()));
                     result.put("count", entry.getValue());
                     sortByCountResult.add(result);
                 });
@@ -2998,6 +2979,11 @@ public class InMemAggregator<T, R> implements Aggregator<T, R> {
      */
     private Object projectComputedValue(Object value, Map<String, Object> o) {
         if (value instanceof String && ((String) value).startsWith("$")) {
+            if (((String) value).startsWith("$$")) {
+                // a variable, not a field: unbound loop variables are refused
+                return Expr.field((String) value).evaluate(o);
+            }
+
             return getByPath(o, ((String) value).substring(1));
         }
         if (value instanceof Expr) {
@@ -3386,6 +3372,79 @@ public class InMemAggregator<T, R> implements Aggregator<T, R> {
     }
 
     /**
+     * $setUnion and $concatArrays as accumulators (MongoDB 8.1) of $group, $bucket, $bucketAuto and $setWindowFields: they take the
+     * arrays of all documents. A missing field is skipped, null and every other value that is no array are refused.
+     */
+    private final class ArrayAccumulator {
+        private final List<Object> elements = new ArrayList<>();
+        private final Set<Object> seen;
+
+        private ArrayAccumulator(boolean distinct) {
+            seen = distinct ? new HashSet<>() : null;
+        }
+
+        private void add(String op, Object operand, Map<String, Object> doc) {
+            // only a field reference tells a missing value from null here
+            if (operand instanceof String path && path.startsWith("$") && !path.startsWith("$$") && !hasPath(doc, path.substring(1))) {
+                return;
+            }
+
+            Object value = accumulatorOperand(operand, doc);
+
+            if (!(value instanceof List)) {
+                throw mongoCommandError(14, op + " requires array inputs, but got " + (value == null ? "null" : value.getClass().getSimpleName()));
+            }
+
+            for (Object element : (List<?>) value) {
+                if (seen == null || seen.add(QueryHelper.valueKey(element))) {
+                    elements.add(element);
+                }
+            }
+        }
+
+        private List<Object> result() {
+            return elements;
+        }
+    }
+
+    /** $group and $bucket take one expression for these accumulators, not the list of arguments of the expression operators */
+    private void refuseArrayFormAccumulators(Map<String, Object> spec) {
+        if (spec == null) {
+            return;
+        }
+
+        for (Object value : spec.values()) {
+            Object accumulator = value instanceof Expr e ? e.toQueryObject() : value;
+
+            if (accumulator instanceof Map<?, ?> m) {
+                for (String op : List.of("$setUnion", "$concatArrays")) {
+                    if (m.get(op) instanceof List) {
+                        throw mongoCommandError(40237, "The " + op + " accumulator is a unary operator");
+                    }
+                }
+            }
+        }
+    }
+
+    private static boolean isAverage(Object accumulator) {
+        return accumulator instanceof Map<?, ?> m && m.containsKey("$avg");
+    }
+
+    private static boolean hasPath(Map<String, Object> doc, String path) {
+        Object cur = doc;
+
+        for (String part : path.split("\\.")) {
+            if (!(cur instanceof Map<?, ?> m) || !m.containsKey(part)) {
+                return false;
+            }
+
+            cur = m.get(part);
+        }
+
+        return true;
+    }
+
+    /**
      * Helper method to compute group values for aggregation operations like $sum, $avg, etc.
      */
     @SuppressWarnings("unchecked")
@@ -3423,53 +3482,31 @@ public class InMemAggregator<T, R> implements Aggregator<T, R> {
 
             switch (operation) {
                 case "$sum":
-                    double sum = 0;
-                    for (Map<String, Object> doc : groupDocs) {
-                        Object value = extractValue(operand, doc);
-                        if (value instanceof Number) {
-                            sum += ((Number) value).doubleValue();
-                        } else if (value != null && isNumeric(value.toString())) {
-                            sum += Double.parseDouble(value.toString());
-                        } else if (value == null || value.equals(1)) {
-                            sum += 1; // For counting
-                        }
-                    }
-                    return sum;
+                case "$avg": {
+                    MongoNumbers.Sum sum = new MongoNumbers.Sum();
 
-                case "$avg":
-                    double total = 0;
-                    int count = 0;
                     for (Map<String, Object> doc : groupDocs) {
-                        Object value = extractValue(operand, doc);
-                        if (value instanceof Number) {
-                            total += ((Number) value).doubleValue();
-                            count++;
-                        }
+                        sum.add(accumulatorOperand(operand, doc));
                     }
-                    return count > 0 ? total / count : 0;
 
-                case "$min": {
-                    // #381: the value itself, compared exactly - not a double fold that
-                    // collapses longs past 2^53 and answers a Double for a long field
-                    Number min = null;
-                    for (Map<String, Object> doc : groupDocs) {
-                        Object value = extractValue(operand, doc);
-                        if (value instanceof Number n && (min == null || QueryHelper.compareNumbers(n, min) < 0)) {
-                            min = n;
-                        }
-                    }
-                    return min;
+                    return "$sum".equals(operation) ? sum.total() : sum.average();
                 }
 
+                case "$min":
                 case "$max": {
-                    Number max = null;
+                    // values of all types in the BSON order, null and missing do not compete; the value keeps its type (#381)
+                    int direction = "$min".equals(operation) ? 1 : -1;
+                    Object best = null;
+
                     for (Map<String, Object> doc : groupDocs) {
-                        Object value = extractValue(operand, doc);
-                        if (value instanceof Number n && (max == null || QueryHelper.compareNumbers(n, max) > 0)) {
-                            max = n;
+                        Object value = accumulatorOperand(operand, doc);
+
+                        if (value != null && (best == null || direction * compareAccumulated(best, value) > 0)) {
+                            best = value;
                         }
                     }
-                    return max;
+
+                    return best;
                 }
 
                 case "$first":
@@ -3499,6 +3536,16 @@ public class InMemAggregator<T, R> implements Aggregator<T, R> {
                         uniqueSet.putIfAbsent(QueryHelper.valueKey(value), value);
                     }
                     return new ArrayList<>(uniqueSet.values());
+
+                case "$setUnion":
+                case "$concatArrays":
+                    ArrayAccumulator arrays = new ArrayAccumulator("$setUnion".equals(operation));
+
+                    for (Map<String, Object> doc : groupDocs) {
+                        arrays.add(operation, operand, doc);
+                    }
+
+                    return arrays.result();
 
                 default:
                     // An unrecognized accumulator operator in a $bucket/$bucketAuto output spec used to
@@ -4460,7 +4507,7 @@ public class InMemAggregator<T, R> implements Aggregator<T, R> {
     private static final Set<String> SWF_ACCUMULATORS =
         Set.of("$sum", "$avg", "$min", "$max", "$count", "$push", "$first", "$last",
                "$stdDevPop", "$stdDevSamp", "$covariancePop", "$covarianceSamp",
-               "$firstN", "$lastN", "$minN", "$maxN", "$top", "$bottom", "$topN", "$bottomN");
+               "$firstN", "$lastN", "$minN", "$maxN", "$top", "$bottom", "$topN", "$bottomN", "$setUnion", "$concatArrays");
     private static final Set<String> SWF_RANK_FAMILY = Set.of("$rank", "$denseRank", "$documentNumber");
 
     /**
@@ -4846,23 +4893,13 @@ public class InMemAggregator<T, R> implements Aggregator<T, R> {
 
             case "$sum":
             case "$avg": {
-                double sum = 0;
-                int count = 0;
+                MongoNumbers.Sum sum = new MongoNumbers.Sum();
 
                 for (int j = lo; j <= hi; j++) {
-                    Object v = projectComputedValue(arg, docs.get(j));
-
-                    if (v instanceof Number) {
-                        sum += ((Number) v).doubleValue();
-                        count++;
-                    }
+                    sum.add(projectComputedValue(arg, docs.get(j)));
                 }
 
-                if ("$sum".equals(fn)) {
-                    return sum;
-                }
-
-                return count == 0 ? null : sum / count;
+                return "$sum".equals(fn) ? sum.total() : sum.average();
             }
 
             case "$min":
@@ -4966,6 +5003,17 @@ public class InMemAggregator<T, R> implements Aggregator<T, R> {
                 }
 
                 return values;
+            }
+
+            case "$setUnion":
+            case "$concatArrays": {
+                ArrayAccumulator arrays = new ArrayAccumulator("$setUnion".equals(fn));
+
+                for (int j = lo; j <= hi; j++) {
+                    arrays.add(fn, arg, docs.get(j));
+                }
+
+                return arrays.result();
             }
 
             case "$minN":

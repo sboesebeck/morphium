@@ -4,7 +4,7 @@ As of 2026-10-15. Generated from `docs/tasks/ledger.yaml` with `python3 scripts/
 
 Sources: [reproduction](../research/reproduction-results.md), [jakarta-data](../research/jakarta-data-1.1.md), [other-clients](../research/other-clients.md)
 
-Status: open 55, blocked 2, done 175
+Status: open 51, blocked 2, done 179
 
 ## Overview
 
@@ -26,7 +26,6 @@ Status: open 55, blocked 2, done 175
 | MOR-123 | open | 3 | defect | Enum: @Enumerated(ORDINAL) and an overridden toString() differ between the mapper and a raw map | M |  |  |
 | MOR-125 | open | 3 | defect | Custom-mapped values in a list and in a Map<String, Object> cannot be found by their value | M |  |  |
 | MOR-126 | open | 3 | defect | Values that cannot be found by value or read back: @Embedded equality, BigInteger, Calendar | M |  |  |
-| MOR-143 | open | 3 | defect | InMemoryDriver: a Decimal128 and a double are not compared by value | S | GitHub #584 |  |
 | MOR-145 | open | 3 | verification | RawJavaTimeFollowsMapperTest: a Set and an array in a raw map are not tested | S |  |  |
 | MOR-146 | open | 3 | verification | Value parity matrix: the buffered writer, the bulk context, the element operators and the Single driver | M |  |  |
 | MOR-149 | open | 3 | analysis | Plan: one place that computes the stored form of a value for every way | L |  |  |
@@ -38,8 +37,6 @@ Status: open 55, blocked 2, done 175
 | MOR-164 | open | 3 | infrastructure | Test runner: it kills every surefire of the user at start, the module suite counts 147 of 155 classes | S |  |  |
 | MOR-165 | open | 3 | cleanup | InMemoryDriver stored form: follow-ups of MOR-127 | M |  |  |
 | MOR-166 | open | 3 | defect | PoppyDB error answers: no codeName, and an uncoded engine failure from a compressing client is labelled as a decompression failure | S |  |  |
-| MOR-167 | open | 3 | defect | Expr.allElementsTrue treats its one array argument as a single boolean operand | S | GitHub #584 |  |
-| MOR-168 | open | 3 | defect | Expr.avg and Expr.sum with one operand answer another type than mongod | S | GitHub #584 |  |
 | MOR-169 | open | 3 | defect | JDQL: an integer literal beyond the range of a long is refused, also for a BigInteger field | S |  |  |
 | MOR-170 | open | 3 | defect | JDQL: a fraction literal without a suffix is not brought to the type of a Float field | S |  |  |
 | MOR-171 | open | 3 | defect | JDQL: an enum constant as a literal for a List<Enum> field is refused (bare) or finds nothing (qualified) | S |  |  |
@@ -60,7 +57,6 @@ Status: open 55, blocked 2, done 175
 | MOR-221 | open | 3 | defect | Server-side JavaScript: small differences to mongod left after #550 | S | GitHub #550 |  |
 | MOR-222 | open | 3 | infrastructure | Tests: election tests still use fixed ports | S |  |  |
 | MOR-223 | open | 3 | cleanup | Wire protocol: small leftovers of the nesting limit | S | GitHub #585 |  |
-| MOR-228 | open | 3 | defect | InMemoryDriver expressions: $add with a null operand and $arrayElemAt with a negative index | S |  | MOR-155 |
 | MOR-229 | open | 3 | implementation | InMemoryDriver: _id with an operator map ($in, $eq, a range) is a collection scan when only the _id index exists | S |  | MOR-161 |
 | MOR-230 | open | 3 | defect | Native image: zstd-jni builds but cannot be used (UnsatisfiedLinkError at the first call) | M |  | MOR-225 |
 | MOR-231 | open | 3 | cleanup | Tests: replace the remaining sleep and assert pairs with condition waits | M |  |  |
@@ -227,9 +223,12 @@ Status: open 55, blocked 2, done 175
 | MOR-124 | done | 3 | defect | java.sql.Timestamp: the mapper stores a long, a raw map a date | S |  |  |
 | MOR-127 | done | 3 | defect | InMemoryDriver stores and compares live Java objects where the wire driver stores the encoded form (#336) | L |  | MOR-137, MOR-141 |
 | MOR-142 | done | 3 | defect | InMemoryDriver: a sub-document is equal whatever its key order, and ranges on sub-documents differ from mongod | M | GitHub #584 |  |
+| MOR-143 | done | 3 | defect | InMemoryDriver: a Decimal128 and a double are not compared by value | S | GitHub #584 |  |
 | MOR-144 | done | 3 | defect | InMemoryDriver: a String filter matches a stored ObjectId, and a range on an ObjectId finds nothing | S | GitHub #584 |  |
 | MOR-147 | done | 3 | defect | An Optional field is refused by the driver with Error sending Request instead of by the mapper with the field | S |  |  |
 | MOR-148 | done | 3 | defect | driverSettings().setUuidRepresentation(...) has no effect | S | GitHub #582 |  |
+| MOR-167 | done | 3 | defect | Expr.allElementsTrue treats its one array argument as a single boolean operand | S | GitHub #584 |  |
+| MOR-168 | done | 3 | defect | Expr.avg and Expr.sum with one operand answer another type than mongod | S | GitHub #584 |  |
 | MOR-174 | done | 3 | defect | JDQL: the boolean literal true is refused in IN, BETWEEN and LIKE | S |  |  |
 | MOR-178 | done | 3 | defect | @Encrypted: a Short field cannot be read back, a List<Short> comes back as raw JSON values | S |  |  |
 | MOR-180 | done | 3 | defect | JavaSerialization.read sets no array or size limits: a blob can declare a huge primitive array | S |  |  |
@@ -242,6 +241,7 @@ Status: open 55, blocked 2, done 175
 | MOR-210 | done | 3 | defect | An entity field of the type org.bson.types.ObjectId cannot be stored or read | M | GitHub #581 |  |
 | MOR-215 | done | 3 | defect | Wire compression: hello advertises snappy and zlib whatever is configured, and the driver compresses without looking at what the server accepted | M |  |  |
 | MOR-218 | done | 3 | defect | JMS adapter: sends with a Map, byte[] or Serializable body send nothing, most setProperty overloads drop the value, setJMSExpiration looks reversed | M | GitHub #573 |  |
+| MOR-228 | done | 3 | defect | InMemoryDriver expressions: $add with a null operand and $arrayElemAt with a negative index | S |  | MOR-155 |
 
 ## Details
 
@@ -2645,9 +2645,11 @@ Commits: 50d0f2731, 08cc324c5
 
 ### MOR-143 InMemoryDriver: a Decimal128 and a double are not compared by value
 
-Status **open**, priority 3, type defect, effort S
+Status **done**, priority 3, type defect, effort S
 
 mongod compares numbers of different BSON types by their exact value. Executed: a stored double 2.5 and a raw filter with BigDecimal 2.5: 0 hits on the InMemoryDriver, 1 on mongo:8. A stored Decimal128 0.1 and a typed range with the double 0.1: 1 hit on the InMemoryDriver, 0 on mongo:8 (0.1 has no exact double). Equality never crosses the two types, a range compares through doubleValue(). #342 and #344 fixed the same family for int, long and double.
+
+Evidence: Values fixed by 8d296648b, no bdExact line is left in known-gaps.tsv; DecimalExactValueParityTest (find, $in, ranges, sort, index, distinct, $group) passed before and after on InMemoryDriver, MongoDB 9.0.4, InMemoryDriver and PoppyDB, 31 tests with TimestampAndDateParityTest, 0 failures on each; in-memory run of the aggregation, expression, query and change stream classes 1470 tests, 0 failures, 17 skipped. NaN and -0 stay different, they are not about exactness.
 
 Acceptance:
 
@@ -2657,6 +2659,8 @@ Acceptance:
 Source: docs/research/value-parity-handover.md (MOR-142, MOR-143, MOR-144), docs/research/value-parity-and-tightening-options.md G9, morphium-core/src/main/java/de/caluga/morphium/driver/inmem/QueryHelper.java
 
 Ticket: GitHub #584
+
+Commits: 8d296648b, a359a617f
 
 ### MOR-144 InMemoryDriver: a String filter matches a stored ObjectId, and a range on an ObjectId finds nothing
 
@@ -3023,9 +3027,11 @@ Source: poppydb/src/main/java/de/caluga/poppydb/netty/MongoCommandHandler.java
 
 ### MOR-167 Expr.allElementsTrue treats its one array argument as a single boolean operand
 
-Status **open**, priority 3, type defect, effort S
+Status **done**, priority 3, type defect, effort S
 
 {$allElementsTrue: ["$arr"]} evaluates to false for arr = [2, 4, 9] on the InMemoryDriver and on PoppyDB: the varargs builder treats the array as one boolean operand. mongod takes one array argument and answers true. Seen while writing the parser test for the varargs fallback in Expr.parse; $anyElementTrue is built the same way and has to be checked with it.
+
+Evidence: ExprElementsAndElemAtParityTest (red before: false for an array of true values), MongoDB 9.0.4, InMemoryDriver and PoppyDB, 31 tests with TimestampAndDateParityTest, 0 failures on each; in-memory run of the aggregation, expression, query and change stream classes 1470 tests, 0 failures, 17 skipped.
 
 Acceptance:
 
@@ -3035,11 +3041,15 @@ Source: morphium-core/src/main/java/de/caluga/morphium/aggregation/Expr.java
 
 Ticket: GitHub #584
 
+Commits: 408d6a642
+
 ### MOR-168 Expr.avg and Expr.sum with one operand answer another type than mongod
 
-Status **open**, priority 3, type defect, effort S
+Status **done**, priority 3, type defect, effort S
 
 Expr.avg(Expr) on an operand that is not an array returns the value itself: an int stays an int, a string stays a string; mongod answers a double, or null for a value that is not a number. Expr.sum(Expr) answers a double for an array of ints where mongod answers an int. Since the fix of the overload choice in Expr.parse both are reached deterministically; before, it depended on the order in which the JVM listed the methods.
+
+Evidence: ExprNumberTypesParityTest (red before: double for int sums, int returned by $avg), MongoDB 9.0.4, InMemoryDriver and PoppyDB, 31 tests with TimestampAndDateParityTest, 0 failures on each; in-memory run of the aggregation, expression, query and change stream classes 1470 tests, 0 failures, 17 skipped.
 
 Acceptance:
 
@@ -3048,6 +3058,8 @@ Acceptance:
 Source: morphium-core/src/main/java/de/caluga/morphium/aggregation/Expr.java
 
 Ticket: GitHub #584
+
+Commits: 5c4a2a6fe
 
 ### MOR-169 JDQL: an integer literal beyond the range of a long is refused, also for a BigInteger field
 
@@ -4015,9 +4027,11 @@ Commits: 057570952
 
 ### MOR-228 InMemoryDriver expressions: $add with a null operand and $arrayElemAt with a negative index
 
-Status **open**, priority 3, type defect, effort S
+Status **done**, priority 3, type defect, effort S
 
 Found by the probe of MOR-155. {$add: [1, null]} answers null on mongod and 1.0 on the InMemoryDriver (the null is logged as Cannot evaluate and skipped). {$arrayElemAt: [[1, 2], -1]} answers 2 on mongod (a negative index counts from the end) and fails on the InMemoryDriver with Index -1 out of bounds. Probably more operators skip a null where mongod answers null: check the arithmetic operators in Expr.java.
+
+Evidence: ExprNullOperandParityTest and ExprElementsAndElemAtParityTest (red before: Java exceptions, 1.0 for $add with null), MongoDB 9.0.4, InMemoryDriver and PoppyDB, 31 tests with TimestampAndDateParityTest, 0 failures on each; in-memory run of the aggregation, expression, query and change stream classes 1470 tests, 0 failures, 17 skipped.
 
 Acceptance:
 
@@ -4026,6 +4040,8 @@ Acceptance:
 Depends on: MOR-155
 
 Source: morphium-core/src/main/java/de/caluga/morphium/aggregation/Expr.java
+
+Commits: ff2e7ba1a
 
 ### MOR-229 InMemoryDriver: _id with an operator map ($in, $eq, a range) is a collection scan when only the _id index exists
 

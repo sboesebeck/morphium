@@ -11,6 +11,7 @@ import de.caluga.morphium.driver.bson.BsonEncoder;
 import de.caluga.morphium.driver.inmem.BsonOrder;
 import de.caluga.morphium.driver.inmem.QueryHelper;
 import de.caluga.morphium.driver.inmem.JsSandbox;
+import de.caluga.morphium.driver.inmem.MongoNumbers;
 import org.bson.types.ObjectId;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -19,6 +20,7 @@ import java.lang.reflect.Array;
 import java.lang.reflect.Method;
 import java.lang.reflect.Modifier;
 import java.math.BigDecimal;
+import java.math.MathContext;
 import java.math.RoundingMode;
 import java.nio.charset.StandardCharsets;
 import java.time.DayOfWeek;
@@ -38,6 +40,9 @@ import java.time.temporal.ChronoUnit;
 import java.time.temporal.IsoFields;
 import java.time.temporal.TemporalAdjusters;
 import java.util.*;
+import java.util.function.BiFunction;
+import java.util.function.Function;
+import java.util.function.ToIntFunction;
 
 @SuppressWarnings("unchecked")
 public abstract class Expr {
@@ -106,8 +111,50 @@ public abstract class Expr {
             case "rtrim":
                 return rtrim(parseParam(payload, "input"), parseParam(payload, "chars"));
 
+            case "dayOfMonth":
+            case "dayOfWeek":
+            case "dayOfYear":
+            case "hour":
+            case "isoDayOfWeek":
+            case "isoWeek":
+            case "isoWeekYear":
+            case "millisecond":
+            case "minute":
+            case "month":
+            case "second":
+            case "week":
+            case "year":
+                // {$year: {date: ..., timezone: ...}}; any other document is an expression that gives the date
+                return payload.containsKey("date") ? datePartOf(name, parse(payload.get("date")), parseParam(payload, "timezone")) : null;
+
+            case "filter": {
+                requireKeys("filter", payload, Set.of("input", "as", "cond", "limit", "arrayIndexAs"));
+
+                if (!payload.containsKey("input")) {
+                    throw expressionError(28648, "Missing 'input' parameter to $filter");
+                }
+
+                if (!payload.containsKey("cond")) {
+                    throw expressionError(28650, "Missing 'cond' parameter to $filter");
+                }
+
+                return filterOf(parse(payload.get("input")), declaredName(payload, "as"), declaredName(payload, "arrayIndexAs"),
+                                parse(payload.get("cond")), parseParam(payload, "limit"));
+            }
+
+            case "let": {
+                Map<String, Expr> vars = new LinkedHashMap<>();
+
+                for (Map.Entry<?, ?> e : ((Map<?, ?>) payload.get("vars")).entrySet()) {
+                    vars.put((String) e.getKey(), parse(e.getValue()));
+                }
+
+                return let(vars, parse(payload.get("in")));
+            }
+
             case "reduce":
-                return reduce(parseParam(payload, "input"), parseParam(payload, "initialValue"), parseParam(payload, "in"));
+                return reduce(parseParam(payload, "input"), parseParam(payload, "initialValue"), parseParam(payload, "in"),
+                              declaredName(payload, "as"), declaredName(payload, "valueAs"), declaredName(payload, "arrayIndexAs"));
 
             case "dateToString":
                 return dateToString(parseParam(payload, "date"), parseParam(payload, "format"), parseParam(payload, "timezone"),
@@ -149,6 +196,56 @@ public abstract class Expr {
                 return null;
         }
     }
+
+    /** The name a loop declares in a named-parameter document: {@code null} when the key is absent. */
+    private static String declaredName(Map<?, ?> payload, String key) {
+        return payload.containsKey(key) ? variableName(payload.get(key)) : null;
+    }
+
+    /** The name of a user variable: mongod wants a lowercase first letter (or one outside of ASCII), then letters, digits and "_". */
+    private static String variableName(Object name) {
+        String n = name instanceof String s ? s : "";
+        boolean valid = !n.isEmpty() && (n.charAt(0) >= 'a' && n.charAt(0) <= 'z' || n.charAt(0) > 127)
+                        && n.chars().allMatch(c -> c > 127 || c == '_' || Character.isLetterOrDigit(c));
+
+        if (!valid) {
+            throw expressionError(9, "'" + n + "' is not a valid user variable name");
+        }
+
+        return n;
+    }
+
+    private static void requireDistinctNames(int code, String op, String... names) {
+        Set<String> seen = new HashSet<>();
+
+        for (String name : names) {
+            if (name != null && !seen.add(name)) {
+                throw expressionError(code, op + ": the variable name " + name + " is used twice");
+            }
+        }
+    }
+
+    private static void requireKeys(String op, Map<?, ?> payload, Set<String> known) {
+        for (Object key : payload.keySet()) {
+            if (!known.contains(key)) {
+                throw expressionError(28647, "Unrecognized parameter to $" + op + ": " + key);
+            }
+        }
+    }
+
+    /**
+     * The document that is the only operand of an operator: another operator ({@code {$abs: {$add: [...]}}}) is an expression as a
+     * whole, everything else is a document of named parameters.
+     */
+    private static Object parseOperandDocument(Map<?, ?> operand) {
+        boolean isOperator = !operand.isEmpty() && operand.keySet().iterator().next().toString().startsWith("$");
+        return isOperator ? parse(operand) : parseMap(operand);
+    }
+
+    /** the static methods parse() looks the builders up in; read once, getDeclaredMethods() copies every method on each call */
+    private static final Method[] BUILDERS = Arrays.stream(Expr.class.getDeclaredMethods())
+        .filter(m -> Modifier.isStatic(m.getModifiers()) && !m.isSynthetic())
+        .toArray(Method[]::new);
 
     @SuppressWarnings("ConstantConditions")
     public static Expr parse(Object o) {
@@ -199,6 +296,12 @@ public abstract class Expr {
                 }
             }
 
+            if ((k.equals("allElementsTrue") || k.equals("anyElementTrue")) && ((Map) o).get("$" + k) instanceof List<?> args
+                    && args.size() != 1) {
+                // the builder would wrap them into one array, mongod refuses them in a pipeline
+                throw expressionError(16020, "Expression $" + k + " takes exactly 1 arguments. " + args.size() + " were passed in.");
+            }
+
             // An operator with ONE operand ({$max: "$arr"} or {$max: ["$arr"]}) matches both overloads of a builder that has a
             // single-operand form and a varargs form (avg, max, min, sum, stdDevPop, stdDevSamp, mergeObjects). Only the
             // single-operand form walks into an array, which is what mongod does for one operand; the varargs form takes the
@@ -207,73 +310,77 @@ public abstract class Expr {
             Method varargsFallback = null;
             Expr varargsOperand = null;
 
-            for (Method m : Expr.class.getDeclaredMethods()) {
-                if (Modifier.isStatic(m.getModifiers())) {
-                    // the builder of $toString is called toStr; the key of the document stays
-                    String builder = k.equals("toString") ? "toStr" : k;
+            // the builder of $toString is called toStr; the key of the document stays
+            String builder = k.equals("toString") ? "toStr" : k;
+            String exprBuilder = builder + "Expr";
 
-                    if (m.getName().equals(builder) || m.getName().equals(builder + "Expr")) {
-                        // log.info("Got method for op: " + k + "  method: " + m.getName());
-                        try {
-                            Object p = ((Map) o).get("$" + k);
+            for (Method m : BUILDERS) {
+                if (m.getName().equals(builder) || m.getName().equals(exprBuilder)) {
+                    // log.info("Got method for op: " + k + "  method: " + m.getName());
+                    try {
+                        Object p = ((Map) o).get("$" + k);
 
-                            if (p instanceof List) {
-                                @SuppressWarnings("unchecked")
-                                List<Expr> l = new ArrayList();
+                        if (p instanceof List) {
+                            @SuppressWarnings("unchecked")
+                            List<Expr> l = new ArrayList();
 
-                                for (Object param : (List) p) {
-                                    l.add(parse(param));
-                                }
+                            for (Object param : (List) p) {
+                                l.add(parse(param));
+                            }
 
-                                if (m.getParameterCount() == 1 && m.getParameterTypes()[0].equals(List.class)) {
-                                    p = l;
-                                } else if (l.size() != m.getParameterCount() && !m.getParameterTypes()[0].isArray()) {
-                                    //log.warn("wrong number of method params, maybe overloaded?");
-                                    continue;
-                                } else if (l.size() == 1) {
-                                    p = l.get(0);
-                                } else {
-                                    p = l.toArray(new Expr[0]);
-                                }
-                            } else if (p instanceof Map) {
-                                p = parseMap((Map) p);
+                            if (m.getParameterCount() == 1 && m.getParameterTypes()[0].equals(List.class)) {
+                                p = l;
+                            } else if (l.size() != m.getParameterCount() && !m.getParameterTypes()[0].isArray()) {
+                                //log.warn("wrong number of method params, maybe overloaded?");
+                                continue;
+                            } else if (l.size() == 1) {
+                                p = l.get(0);
                             } else {
-                                p = parse(p);
+                                p = l.toArray(new Expr[0]);
                             }
-
-                            if (p.getClass().isArray()) {
-                                if (!m.getParameterTypes()[0].isArray() && m.getParameterCount() != ((Object[]) p).length) {
-                                    log.debug("Wrong method, maybe... parameter count mismatch");
-                                    continue;
-                                }
-                            } else if (m.getParameterCount() > 1) {
-                                log.debug("Wrong method, maybe... method needs more than one param, but we only have one");
-                                continue;
-                            } else if (m.getParameterCount() == 1 && m.getParameterTypes()[0].isArray() && !p.getClass().isArray()) {
-                                if (varargsFallback == null) {
-                                    varargsFallback = m;
-                                    varargsOperand = (Expr) p;
-                                }
-
-                                continue;
-                            }
-
-                            if (m.getParameterCount() > 1 && p.getClass().isArray()) {
-                                m.setAccessible(true);
-                                Object[] prm = new Object[m.getParameterCount()];
-
-                                for (int i = 0; i < prm.length; i++) {
-                                    prm[i] = ((Object[]) p)[i];
-                                }
-
-                                return (Expr) m.invoke(null, prm);
-                            }
-
-                            m.setAccessible(true);
-                            return (Expr) m.invoke(null, p);
-                        } catch (Exception e) {
-                            log.error("Error during parsing of expr", e);
+                        } else if (p instanceof Map) {
+                            p = parseOperandDocument((Map<?, ?>) p);
+                        } else {
+                            p = parse(p);
                         }
+
+                        if (p.getClass().isArray()) {
+                            if (!m.getParameterTypes()[0].isArray() && m.getParameterCount() != ((Object[]) p).length) {
+                                log.debug("Wrong method, maybe... parameter count mismatch");
+                                continue;
+                            }
+                        } else if (m.getParameterCount() > 1) {
+                            log.debug("Wrong method, maybe... method needs more than one param, but we only have one");
+                            continue;
+                        } else if (m.getParameterCount() == 1 && m.getParameterTypes()[0].isArray() && !p.getClass().isArray()) {
+                            if (varargsFallback == null) {
+                                varargsFallback = m;
+                                varargsOperand = (Expr) p;
+                            }
+
+                            continue;
+                        }
+
+                        if (!p.getClass().isArray() && !m.getParameterTypes()[0].isArray() && !m.getParameterTypes()[0].isInstance(p)) {
+                            // e.g. the overload for a document of named parameters, when the operand is an expression
+                            continue;
+                        }
+
+                        if (m.getParameterCount() > 1 && p.getClass().isArray()) {
+                            m.setAccessible(true);
+                            Object[] prm = new Object[m.getParameterCount()];
+
+                            for (int i = 0; i < prm.length; i++) {
+                                prm[i] = ((Object[]) p)[i];
+                            }
+
+                            return (Expr) m.invoke(null, prm);
+                        }
+
+                        m.setAccessible(true);
+                        return (Expr) m.invoke(null, p);
+                    } catch (Exception e) {
+                        log.error("Error during parsing of expr", e);
                     }
                 }
             }
@@ -322,12 +429,25 @@ public abstract class Expr {
     }
 
     public static Expr abs(Expr e) {
-        return new OpExprNoList("abs", e) {
-            @Override
-            public Object evaluate(Map<String, Object> context) {
-                return Math.abs(((Number) e.evaluate(context)).doubleValue());
+        return unaryMath("abs", e, n -> {
+            switch (MongoNumbers.kind(n)) {
+                case MongoNumbers.DECIMAL:
+                    BigDecimal d = MongoNumbers.toDecimal(n);
+                    return d == null ? n : d.abs();
+
+                case MongoNumbers.DOUBLE:
+                    return Math.abs(n.doubleValue());
+
+                default:
+                    long v = n.longValue();
+
+                    if (v == Long.MIN_VALUE) {
+                        throw expressionError(28680, "can't take $abs of long long min");
+                    }
+
+                    return MongoNumbers.kind(n) == MongoNumbers.INT ? MongoNumbers.narrow(Math.abs(v)) : (Number) Math.abs(v);
             }
-        };
+        });
     }
 
     public static Expr date(Date d) {
@@ -411,28 +531,38 @@ public abstract class Expr {
         return new OpExpr("add", Arrays.asList(expr)) {
             @Override
             public Object evaluate(Map<String, Object> context) {
-                List<Object> values = new ArrayList<>(expr.length);
-
-                for (Expr f : expr) {
-                    values.add(eval(f, context));
-                }
-
-                if (values.stream().anyMatch(Expr::isDateOrTimestamp)) {
-                    return addToDate(values);
-                }
-
                 Number sum = 0;
+                Date date = null;
+                boolean onlyInts = true;
 
-                for (Object v : values) {
+                // mongod looks at the operands one after the other: null ends the expression, a wrong type is refused
+                for (Expr f : expr) {
+                    Object v = eval(f, context);
 
-                    if (v instanceof Number) {
-                        sum = sum.doubleValue() + ((Number) v).doubleValue();
+                    if (v == null) {
+                        return null;
+                    }
+
+                    if (v instanceof Date d) {
+                        if (date != null) {
+                            throw expressionError(16612, "only one date allowed in an $add expression");
+                        }
+
+                        date = d;
+                    } else if (v instanceof Number n) {
+                        onlyInts &= MongoNumbers.kind(n) == MongoNumbers.INT;
+                        sum = MongoNumbers.add(sum, n);
                     } else {
-                        LoggerFactory.getLogger(Expr.class).error("Cannot evaluate");
+                        throw expressionError(14, "$add only supports numeric or date types, not " + bsonTypeName(v));
                     }
                 }
 
-                return sum;
+                if (date != null) {
+                    return new Date(date.getTime() + roundToMillis(sum));
+                }
+
+                // ints that passed the int range and came back are an int again
+                return onlyInts && sum instanceof Long l ? MongoNumbers.narrow(l) : sum;
             }
         };
     }
@@ -453,33 +583,6 @@ public abstract class Expr {
 
     private static long roundToMillis(Number n) {
         return BigDecimal.valueOf(n.doubleValue()).setScale(0, RoundingMode.HALF_UP).longValue();
-    }
-
-    /** $add with a date: one date and numbers give a date, null gives null */
-    private static Object addToDate(List<Object> values) {
-        Date date = null;
-        double sum = 0;
-
-        for (Object v : values) {
-            if (v == null) {
-                return null;
-            }
-
-            if (v instanceof Date d) {
-                if (date != null) {
-                    throw expressionError(16612, "only one date allowed in an $add expression");
-                }
-
-                date = d;
-            } else if (v instanceof Number n) {
-                sum += n.doubleValue();
-            } else {
-                throw expressionError(14, "$add only supports numeric or date types, not " + bsonTypeName(v));
-            }
-        }
-
-        // a timestamp without a date ends in the loop, so there is a date here
-        return new Date(date.getTime() + roundToMillis(sum));
     }
 
     private static Object subtractDate(Object a, Object b) {
@@ -600,77 +703,72 @@ public abstract class Expr {
     }
 
     public static Expr ceil(Expr e) {
-        return new OpExprNoList("ceil", e) {
-            @Override
-            public Object evaluate(Map<String, Object> context) {
-                return Math.ceil(((Number) e.evaluate(context)).doubleValue());
-            }
-        };
+        return unaryMath("ceil", e, n -> integralOf(n, RoundingMode.CEILING));
     }
 
     public static Expr divide(Expr divident, Expr divisor) {
-        return new OpExpr("divide", Arrays.asList(divident, divisor)) {
-            @Override
-            public Object evaluate(Map<String, Object> context) {
-                return ((Number) eval(divident, context)).doubleValue() / ((Number) eval(divisor, context)).doubleValue();
+        return binaryMath("divide", divident, divisor, 14, 14, (a, b) -> {
+            if (isZero(b)) {
+                throw expressionError(2, "can't $divide by zero");
             }
-        };
+
+            if (MongoNumbers.kind(a) == MongoNumbers.DECIMAL || MongoNumbers.kind(b) == MongoNumbers.DECIMAL) {
+                BigDecimal x = MongoNumbers.toDecimal(a);
+                BigDecimal y = MongoNumbers.toDecimal(b);
+
+                if (x != null && y != null) {
+                    return x.divide(y, MathContext.DECIMAL128);
+                }
+            }
+
+            return a.doubleValue() / b.doubleValue();
+        });
     }
 
     public static Expr exp(Expr e) {
-        return new OpExprNoList("exp", e) {
-            @Override
-            public Object evaluate(Map<String, Object> context) {
-                return Math.exp(((Number) eval(e, context)).doubleValue());
-            }
-        };
+        return unaryMath("exp", e, n -> Math.exp(n.doubleValue()));
     }
 
     public static Expr floor(Expr e) {
-        return new OpExprNoList("floor", e) {
-            @Override
-            public Object evaluate(Map<String, Object> context) {
-                return Math.floor(((Number) eval(e, context)).doubleValue());
-            }
-        };
+        return unaryMath("floor", e, n -> integralOf(n, RoundingMode.FLOOR));
     }
 
     public static Expr ln(Expr e) {
-        return new OpExprNoList("ln", e) {
-            @Override
-            public Object evaluate(Map<String, Object> context) {
-                return Math.log(((Number) eval(e, context)).doubleValue());
-            }
-        };
+        return unaryMath("ln", e, n -> Math.log(n.doubleValue()));
     }
 
     public static Expr log(Expr num, Expr base) {
-        return new OpExpr("log", Arrays.asList(num, base)) {
-            @Override
-            public Object evaluate(Map<String, Object> context) {
-                return Math.log(((Number) eval(num, context)).doubleValue()) / Math.log(((Number) eval(base, context)).doubleValue());
-            }
-        };
+        return binaryMath("log", num, base, 28756, 28757, (n, b) -> Math.log(n.doubleValue()) / Math.log(b.doubleValue()));
     }
 
     public static Expr log10(Expr e) {
-        return new OpExprNoList("log10", e) {
-            @Override
-            public Object evaluate(Map<String, Object> context) {
-                return Math.log10(((Number) eval(e, context)).doubleValue());
-            }
-        };
+        return unaryMath("log10", e, n -> Math.log10(n.doubleValue()));
     }
 
     public static Expr mod(Expr divident, Expr divisor) {
-        return new OpExpr("mod", Arrays.asList(divident, divisor)) {
-            @Override
-            public Object evaluate(Map<String, Object> context) {
-                Object div = eval(divident, context);
-                Object dis = eval(divisor, context);
-                return ((Number) div).doubleValue() % ((Number) dis).doubleValue();
+        return binaryMath("mod", divident, divisor, 16611, 16611, (a, b) -> {
+            if (isZero(b)) {
+                throw expressionError(16610, "can't $mod by zero");
             }
-        };
+
+            int kind = Math.max(MongoNumbers.kind(a), MongoNumbers.kind(b));
+
+            if (kind == MongoNumbers.DECIMAL) {
+                BigDecimal x = MongoNumbers.toDecimal(a);
+                BigDecimal y = MongoNumbers.toDecimal(b);
+
+                if (x != null && y != null) {
+                    return x.remainder(y, MathContext.DECIMAL128);
+                }
+            }
+
+            if (kind >= MongoNumbers.DOUBLE) {
+                return a.doubleValue() % b.doubleValue();
+            }
+
+            long r = a.longValue() % b.longValue();
+            return kind == MongoNumbers.INT ? MongoNumbers.narrow(r) : (Number) r;
+        });
     }
 
     private static Object eval(Expr e, Map<String, Object> context) {
@@ -688,85 +786,163 @@ public abstract class Expr {
             @Override
             public Object evaluate(Map<String, Object> context) {
                 Object a = eval(e1, context);
-                Object b = eval(e2, context);
 
-                // mongod looks at the operands one after the other: null ends the expression, a date or timestamp is refused
-                for (Object v : Arrays.asList(a, b)) {
-                    if (v == null) {
-                        return null;
-                    }
-
-                    if (isDateOrTimestamp(v)) {
-                        throw expressionError(14, "$multiply only supports numeric types, not " + bsonTypeName(v));
-                    }
+                // mongod looks at the operands one after the other: null ends the expression, a wrong type is refused
+                if (a == null) {
+                    return null;
                 }
 
-                return ((Number) a).doubleValue() * ((Number) b).doubleValue();
+                Number x = numberOperand("multiply", 14, a);
+                Object b = eval(e2, context);
+                return b == null ? null : MongoNumbers.multiply(x, numberOperand("multiply", 14, b));
             }
         };
     }
 
     public static Expr pow(Expr num, Expr exponent) {
-        return new OpExpr("pow", Arrays.asList(num, exponent)) {
-            @Override
-            public Object evaluate(Map<String, Object> context) {
-                return Math.pow(((Number) eval(num, context)).doubleValue(), ((Number) eval(exponent, context)).doubleValue());
+        return binaryMath("pow", num, exponent, 28762, 28763, Expr::powOf);
+    }
+
+    private static Number powOf(Number base, Number exponent) {
+        if (exponent.doubleValue() < 0 && isZero(base)) {
+            throw expressionError(28764, "$pow cannot take a base of 0 and a negative exponent");
+        }
+
+        int kind = Math.max(MongoNumbers.kind(base), MongoNumbers.kind(exponent));
+
+        if (kind == MongoNumbers.DECIMAL) {
+            BigDecimal x = MongoNumbers.toDecimal(base);
+            BigDecimal y = MongoNumbers.toDecimal(exponent);
+
+            if (x != null && y != null && y.stripTrailingZeros().scale() <= 0 && y.abs().compareTo(BigDecimal.valueOf(999_999_999)) <= 0) {
+                return x.pow(y.intValue(), MathContext.DECIMAL128);
             }
-        };
+
+            double r = Math.pow(base.doubleValue(), exponent.doubleValue());
+            return Double.isFinite(r) ? new BigDecimal(r, MathContext.DECIMAL128) : (Number) r;
+        }
+
+        if (kind < MongoNumbers.DOUBLE && exponent.longValue() >= 0) {
+            long b = base.longValue();
+            long e = exponent.longValue();
+            long r = 1;
+
+            if (b >= -1 && b <= 1) {
+                r = e == 0 || b == 1 ? 1 : b == 0 || (e & 1) != 0 ? b : 1;
+            } else {
+                // a base of 2 or more leaves the range of a long after at most 63 steps
+                for (long i = 0; i < e; i++) {
+                    long next = r * b;
+
+                    if (Math.multiplyHigh(r, b) != (next >> 63)) {
+                        return Math.pow(b, e);
+                    }
+
+                    r = next;
+                }
+            }
+
+            return kind == MongoNumbers.INT ? MongoNumbers.narrow(r) : (Number) r;
+        }
+
+        return Math.pow(base.doubleValue(), exponent.doubleValue());
     }
 
     public static Expr round(Expr e) {
-        return new OpExprNoList("round", e) {
-            @Override
-            public Object evaluate(Map<String, Object> context) {
-                return roundHalfEven(eval(e, context), 0);
-            }
-        };
+        return unaryMath("round", e, n -> roundToPlace(n, 0, RoundingMode.HALF_EVEN));
     }
 
     public static Expr round(Expr e, Expr place) {
-        return new OpExpr("round", Arrays.asList(e, place)) {
-            @Override
-            public Object evaluate(Map<String, Object> context) {
-                Object p = eval(place, context);
-                return roundHalfEven(eval(e, context), p == null ? 0 : ((Number) p).intValue());
-            }
-        };
+        return binaryMath("round", e, place, 51081, 16004, (n, p) -> roundToPlace(n, p.intValue(), RoundingMode.HALF_EVEN));
     }
 
     /**
-     * MongoDB's $round rounds half to even ("banker's rounding"), unlike Math.round; a
-     * negative place rounds to tens/hundreds/... The result keeps the input's numeric type.
+     * $round (half to even, "banker's rounding") and $trunc (towards zero) to a decimal place; a negative place rounds to
+     * tens, hundreds, ... The result keeps the numeric type of the input.
      */
-    private static Number roundHalfEven(Object v, int place) {
-        if (v == null) {
-            return null;
+    private static Number roundToPlace(Number v, int place, RoundingMode mode) {
+        switch (MongoNumbers.kind(v)) {
+            case MongoNumbers.DECIMAL:
+                BigDecimal d = MongoNumbers.toDecimal(v);
+                return d == null ? v : d.scale() > place ? d.setScale(place, mode) : d;
+
+            case MongoNumbers.DOUBLE:
+                double x = v.doubleValue();
+                return Double.isFinite(x) ? BigDecimal.valueOf(x).setScale(place, mode).doubleValue() : v;
+
+            default:
+                if (place >= 0) {
+                    return v;
+                }
+
+                long r = BigDecimal.valueOf(v.longValue()).setScale(place, mode).longValue();
+                return MongoNumbers.kind(v) == MongoNumbers.INT ? MongoNumbers.narrow(r) : (Number) r;
         }
-
-        BigDecimal bd = new BigDecimal(v.toString()).setScale(place, RoundingMode.HALF_EVEN);
-
-        if (v instanceof Integer) {
-            return bd.intValue();
-        }
-
-        if (v instanceof Long) {
-            return bd.longValue();
-        }
-
-        return bd.doubleValue();
     }
 
-    public static Expr sqrt(Expr e) {
-        return new OpExprNoList("sqrt", e) {
+    /** $ceil and $floor: whole numbers stay what they are */
+    private static Number integralOf(Number n, RoundingMode mode) {
+        switch (MongoNumbers.kind(n)) {
+            case MongoNumbers.DECIMAL:
+                BigDecimal d = MongoNumbers.toDecimal(n);
+                return d == null ? n : d.setScale(0, mode);
+
+            case MongoNumbers.DOUBLE:
+                return mode == RoundingMode.CEILING ? Math.ceil(n.doubleValue()) : Math.floor(n.doubleValue());
+
+            default:
+                return n;
+        }
+    }
+
+    private static boolean isZero(Number n) {
+        return n instanceof BigDecimal d ? d.signum() == 0 : n.doubleValue() == 0;
+    }
+
+    /** A numeric operand; anything else is refused with mongod's code of the operator. */
+    private static Number numberOperand(String op, int code, Object v) {
+        if (v instanceof Number n) {
+            return n;
+        }
+
+        throw expressionError(code, "$" + op + " only supports numeric types, not " + bsonTypeName(v));
+    }
+
+    /** An operator on one number: a null or missing operand gives null. */
+    private static Expr unaryMath(String op, Expr e, Function<Number, Object> function) {
+        return new OpExprNoList(op, e) {
             @Override
             public Object evaluate(Map<String, Object> context) {
-                return Math.sqrt(((Number) eval(e, context)).doubleValue());
+                Object v = eval(e, context);
+                return v == null ? null : function.apply(numberOperand(op, 28765, v));
             }
         };
     }
 
+    /** An operator on two numbers: a null or missing operand on either side gives null, before the types are looked at. */
+    private static Expr binaryMath(String op, Expr first, Expr second, int firstCode, int secondCode,
+                                   BiFunction<Number, Number, Object> function) {
+        return new OpExpr(op, Arrays.asList(first, second)) {
+            @Override
+            public Object evaluate(Map<String, Object> context) {
+                Object a = eval(first, context);
+                Object b = eval(second, context);
+
+                if (a == null || b == null) {
+                    return null;
+                }
+
+                return function.apply(numberOperand(op, firstCode, a), numberOperand(op, secondCode, b));
+            }
+        };
+    }
+
+    public static Expr sqrt(Expr e) {
+        return unaryMath("sqrt", e, n -> Math.sqrt(n.doubleValue()));
+    }
+
     public static Expr subtract(Expr e1, Expr e2) {
-        return new OpExpr("substract", Arrays.asList(e1, e2)) {
+        return new OpExpr("subtract", Arrays.asList(e1, e2)) {
             @Override
             public Object evaluate(Map<String, Object> context) {
                 Object a = eval(e1, context);
@@ -780,27 +956,18 @@ public abstract class Expr {
                     return subtractDate(a, b);
                 }
 
-                return ((Number) a).doubleValue() - ((Number) b).doubleValue();
+                return MongoNumbers.subtract(numberOperand("subtract", 14, a), numberOperand("subtract", 14, b));
             }
         };
     }
 
     public static Expr trunc(Expr num, Expr place) {
-        return new OpExpr("trunc", Arrays.asList(num, place)) {
-            @Override
-            public Object evaluate(Map<String, Object> context) {
-                double n = ((Number) eval(num, context)).doubleValue();
-                double m = 1;
+        return binaryMath("trunc", num, place, 51081, 16004, (n, p) -> roundToPlace(n, p.intValue(), RoundingMode.DOWN));
+    }
 
-                if (eval(place, context) != null || !eval(place, context).equals(0)) {
-                    m = Math.pow(10, ((Number) eval(place, context)).intValue());
-                }
-
-                n = (int) (n * m);
-                n = n / m;
-                return n;
-            }
-        };
+    /** $trunc without a place: the whole part, in the type of the input. */
+    public static Expr trunc(Expr num) {
+        return unaryMath("trunc", num, n -> roundToPlace(n, 0, RoundingMode.DOWN));
     }
 
     //Array Expression Operators
@@ -808,20 +975,32 @@ public abstract class Expr {
         return new OpExpr("arrayElemAt", Arrays.asList(array, index)) {
             @Override
             public Object evaluate(Map<String, Object> context) {
-                return ((List) eval(array, context)).get(((Number) eval(index, context)).intValue());
+                Object lst = eval(array, context);
+                Object at = eval(index, context);
+
+                if (lst == null || at == null) {
+                    return null;
+                }
+
+                if (!(lst instanceof List<?> l)) {
+                    throw expressionError(28689, "$arrayElemAt's first argument must be an array, but is " + bsonTypeName(lst));
+                }
+
+                if (!(at instanceof Number n)) {
+                    throw expressionError(28690, "$arrayElemAt's second argument must be a numeric value, but is " + bsonTypeName(at));
+                }
+
+                if (n.doubleValue() != (int) n.doubleValue()) {
+                    throw expressionError(28691, "$arrayElemAt's second argument must be representable as a 32-bit integer");
+                }
+
+                // a negative index counts from the end; mongod answers a missing value out of range, here it is null
+                long i = n.intValue() < 0 ? (long) l.size() + n.intValue() : n.intValue();
+                return i >= 0 && i < l.size() ? l.get((int) i) : null;
             }
         };
     }
 
-    private static Expr arrayElemAt(List lst) {
-        //noinspection unchecked
-        return new OpExpr("arrayElemAt", lst) {
-            @Override
-            public Object evaluate(Map<String, Object> context) {
-                return ((List) (eval((Expr) lst.get(0), context))).get(((Number) (eval((Expr) lst.get(1), context))).intValue());
-            }
-        };
-    }
 
     public static Expr arrayToObject(Expr array) {
         return new OpExpr("arrayToObject", Collections.singletonList(array)) {
@@ -860,11 +1039,17 @@ public abstract class Expr {
         return new OpExpr("concatArrays", Arrays.asList(arrays)) {
             @Override
             public Object evaluate(Map<String, Object> context) {
-                List<?> ret = new ArrayList<>();
+                List<Object> ret = new ArrayList<>();
 
+                // one after the other: null ends the expression, what is no array is refused
                 for (Expr e : arrays) {
-                    //noinspection unchecked
-                    ret.addAll(((List) eval(e, context)));
+                    Object v = eval(e, context);
+
+                    if (v == null) {
+                        return null;
+                    }
+
+                    ret.addAll(arrayOperand("concatArrays", 28664, v));
                 }
 
                 return ret;
@@ -872,30 +1057,78 @@ public abstract class Expr {
         };
     }
 
+    private static List<?> arrayOperand(String op, int code, Object v) {
+        if (v instanceof List<?> l) {
+            return l;
+        }
+
+        throw expressionError(code, "$" + op + " requires an array, not " + bsonTypeName(v));
+    }
+
     public static Expr filter(Expr inputArray, String as, Expr cond) {
+        return filterOf(inputArray, as, null, cond, null);
+    }
+
+    /**
+     * $filter with the name of the element index (MongoDB 8.3) and a limit; {@code as}, {@code arrayIndexAs} and {@code limit} may
+     * be {@code null}. Without names the element is {@code $$this} and its index {@code $$IDX}.
+     */
+    public static Expr filter(Expr inputArray, String as, String arrayIndexAs, Expr cond, Expr limit) {
+        return filterOf(inputArray, as, arrayIndexAs, cond, limit);
+    }
+
+    private static Expr filterOf(Expr inputArray, String as, String arrayIndexAs, Expr cond, Expr limit) {
         Map<String, Expr> input = UtilsMap.of("input", inputArray);
-        input.put("as", string(as));
+
+        if (as != null) {
+            input.put("as", string(as));
+        }
+
+        if (arrayIndexAs != null) {
+            input.put("arrayIndexAs", string(arrayIndexAs));
+        }
+
         input.put("cond", cond);
+
+        if (limit != null) {
+            input.put("limit", limit);
+        }
+
         return new MapOpExpr("filter", input) {
             @Override
             public Object evaluate(Map<String, Object> context) {
+                Object in = eval(inputArray, context);
+
+                if (in == null) {
+                    return null;
+                }
+
+                if (!(in instanceof List)) {
+                    throw expressionError(28651, "input to $filter must be an array not " + bsonTypeName(in));
+                }
+
+                long max = filterLimit(limit == null ? null : eval(limit, context));
+                requireDistinctNames(9375801, "$filter", as, arrayIndexAs);
+                String name = as == null ? "this" : as;
+                String indexName = arrayIndexAs == null ? "IDX" : arrayIndexAs;
+                // Work on a copy so the variable binding never leaks into the caller's context.
+                Map<String, Object> eff = context == null ? new HashMap<>() : new HashMap<>(context);
                 List<Object> ret = new ArrayList<>();
+                int index = 0;
 
-                for (Object el : (List) eval(inputArray, context)) {
+                for (Object el : (List<?>) in) {
+                    if (ret.size() >= max) {
+                        break;
+                    }
+
                     if (el instanceof Expr) {
-                        el = eval(((Expr) el), context);
+                        el = eval((Expr) el, context);
                     }
 
-                    Map<String, Object> ctx = new ObjectMapperImpl().serialize(el);
-                    String fld = as;
+                    bindVariable(eff, name, el);
+                    bindVariable(eff, indexName, index++);
 
-                    if (fld == null) {
-                        fld = "this";
-                    }
-
-                    context.put(fld, el);
-
-                    if (eval(cond, context).equals(Boolean.TRUE)) {
+                    if (isTruthy(eval(cond, eff))) {
                         ret.add(el);
                     }
                 }
@@ -903,6 +1136,22 @@ public abstract class Expr {
                 return ret;
             }
         };
+    }
+
+    private static long filterLimit(Object limit) {
+        if (limit == null) {
+            return Long.MAX_VALUE;
+        }
+
+        if (!(limit instanceof Number n) || n.doubleValue() != Math.rint(n.doubleValue())) {
+            throw expressionError(327391, "$filter: limit must be an integer");
+        }
+
+        if (n.longValue() < 1) {
+            throw expressionError(327392, "$filter: limit must be greater than 0");
+        }
+
+        return n.longValue();
     }
 
     public static Expr first(Expr e) {
@@ -934,7 +1183,7 @@ public abstract class Expr {
                 Object arr = eval(array, context);
 
                 if (!(arr instanceof List) && (arr == null || !arr.getClass().isArray())) {
-                    throw new IllegalArgumentException("$in requires an array as its second operand");
+                    throw expressionError(40081, "$in requires an array as a second argument, not " + bsonTypeName(arr));
                 }
 
                 int size = arr instanceof List ? ((List<?>) arr).size() : Array.getLength(arr);
@@ -960,10 +1209,20 @@ public abstract class Expr {
         return new OpExpr("indexOfArray", Arrays.asList(array, search, start, end)) {
             @Override
             public Object evaluate(Map<String, Object> context) {
-                int startNum = ((Number) eval(start, context)).intValue();
-                int endNum = ((Number) eval(end, context)).intValue();
-                List lst = (List) eval(array, context);
+                Object lst0 = eval(array, context);
+
+                if (lst0 == null) {
+                    return null;
+                }
+
+                List<?> lst = arrayOperand("indexOfArray", 40090, lst0);
                 Object o = eval(search, context);
+
+                for (Expr bound : Arrays.asList(start, end)) {
+                    if (!(eval(bound, context) instanceof Number)) {
+                        throw expressionError(9711600, "$indexOfArray requires a numeric start and end index");
+                    }
+                }
 
                 if (o instanceof byte[] || o instanceof org.bson.types.Binary) {
                     // MOR-137: List.indexOf compares a byte[] by identity
@@ -1022,6 +1281,23 @@ public abstract class Expr {
         return map(m);
     }
 
+    /** $map with the name of the element index (MongoDB 8.3); {@code as} and {@code arrayIndexAs} may be {@code null}. */
+    public static Expr map(Expr inputArray, Expr as, Expr arrayIndexAs, Expr in) {
+        Map<String, Expr> m = new LinkedHashMap<>();
+        m.put("input", inputArray);
+
+        if (as != null) {
+            m.put("as", as);
+        }
+
+        if (arrayIndexAs != null) {
+            m.put("arrayIndexAs", arrayIndexAs);
+        }
+
+        m.put("in", in);
+        return map(m);
+    }
+
     private static Expr map(Map m) {
         @SuppressWarnings("unchecked")
         Map<String, Expr> params = (Map<String, Expr>) m;
@@ -1038,29 +1314,33 @@ public abstract class Expr {
                     throw new IllegalArgumentException("$map: input must resolve to an array, got " + input.getClass().getName());
                 }
 
-                String varName = "this";
-
-                if (params.get("as") != null) {
-                    Object as = eval(params.get("as"), context);
-
-                    if (as != null) {
-                        varName = as.toString().replaceFirst("^\\$\\$", "");
-                    }
-                }
+                String as = loopName("as", context);
+                String arrayIndexAs = loopName("arrayIndexAs", context);
+                requireDistinctNames(9375801, "$map", as, arrayIndexAs);
+                String varName = as == null ? "this" : as;
+                String indexName = arrayIndexAs == null ? "IDX" : arrayIndexAs;
 
                 // Work on a copy so the variable binding never leaks into the caller's context.
                 Map<String, Object> eff = new HashMap<>(context);
                 List<Object> out = new ArrayList<>();
+                int index = 0;
 
                 for (Object el : (List<?>) input) {
-                    // Bind both spellings: programmatic Expr.field("x") resolves "x", the JSON
-                    // variable reference "$$x" resolves via FieldExpr to the key "$x".
-                    eff.put(varName, el);
-                    eff.put("$" + varName, el);
+                    bindVariable(eff, varName, el);
+                    bindVariable(eff, indexName, index++);
                     out.add(eval(params.get("in"), eff));
                 }
 
                 return out;
+            }
+
+            private String loopName(String key, Map<String, Object> context) {
+                if (!params.containsKey(key)) {
+                    return null;
+                }
+
+                Object name = eval(params.get(key), context);
+                return variableName(name instanceof String s ? s.replaceFirst("^\\$\\$", "") : name);
             }
         };
     }
@@ -1072,7 +1352,14 @@ public abstract class Expr {
                 List ret = new ArrayList();
 
                 //noinspection unchecked
-                for (Map.Entry e : ((Map<String, Object>) eval(obj, context)).entrySet()) {
+                Object value = eval(obj, context);
+
+                if (value == null) {
+                    return null;
+                }
+
+                //noinspection unchecked
+                for (Map.Entry e : ((Map<String, Object>) value).entrySet()) {
                     //noinspection unchecked
                     ret.add(e.getKey());
                     //noinspection unchecked
@@ -1088,9 +1375,9 @@ public abstract class Expr {
         return new OpExpr("range", Arrays.asList(start, end, step)) {
             @Override
             public Object evaluate(Map<String, Object> context) {
-                int startNum = ((Number) eval(start, context)).intValue();
-                int endNum = ((Number) eval(end, context)).intValue();
-                int stepNum = ((Number) eval(step, context)).intValue();
+                int startNum = numberOperand("range", 34443, eval(start, context)).intValue();
+                int endNum = numberOperand("range", 34445, eval(end, context)).intValue();
+                int stepNum = numberOperand("range", 34447, eval(step, context)).intValue();
                 List<Number> lst = new ArrayList<>();
 
                 if (endNum < startNum) {
@@ -1122,7 +1409,13 @@ public abstract class Expr {
                 // Copy before reversing: $reverseArray is a pure read and must not mutate the
                 // source list (which may be a live reference into the source document, shared with
                 // other pipeline stages).
-                List lst = new ArrayList((List) eval(array, context));
+                Object v = eval(array, context);
+
+                if (v == null) {
+                    return null;
+                }
+
+                List<Object> lst = new ArrayList<>(arrayOperand("reverseArray", 34435, v));
                 Collections.reverse(lst);
                 return lst;
             }
@@ -1133,13 +1426,35 @@ public abstract class Expr {
         return new OpExprNoList("size", array) {
             @Override
             public Object evaluate(Map<String, Object> context) {
-                return ((List) eval(array, context)).size();
+                return arrayOperand("size", 17124, eval(array, context)).size();
             }
         };
     }
 
     public static Expr reduce(Expr inputArray, Expr initValue, Expr in) {
-        return new MapOpExpr("reduce", UtilsMap.of("input", inputArray, "initialValue", initValue, "in", in)) {
+        return reduce(inputArray, initValue, in, null, null, null);
+    }
+
+    /**
+     * $reduce with own names for the element, the accumulated value (MongoDB 8.3) and the element index; each name may be
+     * {@code null}, the defaults are {@code $$this}, {@code $$value} and {@code $$IDX}.
+     */
+    public static Expr reduce(Expr inputArray, Expr initValue, Expr in, String as, String valueAs, String arrayIndexAs) {
+        Map<String, Expr> spec = UtilsMap.of("input", inputArray, "initialValue", initValue, "in", in);
+
+        if (as != null) {
+            spec.put("as", string(as));
+        }
+
+        if (valueAs != null) {
+            spec.put("valueAs", string(valueAs));
+        }
+
+        if (arrayIndexAs != null) {
+            spec.put("arrayIndexAs", string(arrayIndexAs));
+        }
+
+        return new MapOpExpr("reduce", spec) {
             @Override
             public Object evaluate(Map<String, Object> context) {
                 Object input = inputArray == null ? null : eval(inputArray, context);
@@ -1152,13 +1467,20 @@ public abstract class Expr {
                     throw new IllegalArgumentException("$reduce: input must resolve to an array, got " + input.getClass().getName());
                 }
 
-                // Work on a copy so $$value/$$this never leak into the caller's context.
+                requireDistinctNames(9298401, "$reduce", as, valueAs, arrayIndexAs);
+                String elementName = as == null ? "this" : as;
+                String valueName = valueAs == null ? "value" : valueAs;
+                String indexName = arrayIndexAs == null ? "IDX" : arrayIndexAs;
+                // Work on a copy so the variables never leak into the caller's context.
                 Map<String, Object> eff = context == null ? new HashMap<>() : new HashMap<>(context);
                 Object value = initValue == null ? null : eval(initValue, context);
 
+                int index = 0;
+
                 for (Object el : (List<?>) input) {
-                    bindVariable(eff, "this", el);
-                    bindVariable(eff, "value", value);
+                    bindVariable(eff, elementName, el);
+                    bindVariable(eff, valueName, value);
+                    bindVariable(eff, indexName, index++);
                     value = eval(in, eff);
                 }
 
@@ -1171,9 +1493,17 @@ public abstract class Expr {
         return new OpExpr("slice", Arrays.asList(array, pos, n)) {
             @Override
             public Object evaluate(Map<String, Object> context) {
-                List lst = (List) eval(array, context);
-                int posN = ((Number) eval(pos, context)).intValue();
-                int len = ((Number) eval(n, context)).intValue();
+                Object v = eval(array, context);
+                Object p = eval(pos, context);
+                Object count = eval(n, context);
+
+                if (v == null || p == null || count == null) {
+                    return null;
+                }
+
+                List<?> lst = arrayOperand("slice", 28724, v);
+                int posN = numberOperand("slice", 28725, p).intValue();
+                int len = numberOperand("slice", 28727, count).intValue();
                 return lst.subList(posN, posN + len);
             }
         };
@@ -1183,8 +1513,15 @@ public abstract class Expr {
         return new OpExpr("slice", Arrays.asList(array, n)) {
             @Override
             public Object evaluate(Map<String, Object> context) {
-                List lst = (List) eval(array, context);
-                int len = ((Number) eval(n, context)).intValue();
+                Object v = eval(array, context);
+                Object count = eval(n, context);
+
+                if (v == null || count == null) {
+                    return null;
+                }
+
+                List<?> lst = arrayOperand("slice", 28724, v);
+                int len = numberOperand("slice", 28725, count).intValue();
                 return lst.subList(0, len);
             }
         };
@@ -1291,12 +1628,8 @@ public abstract class Expr {
             public Object evaluate(Map<String, Object> context) {
                 Object in = evalParam(params, "input", context);
 
-                if (in == null) {
-                    return null;
-                }
-
                 if (!(in instanceof List)) {
-                    throw new IllegalArgumentException("$" + op + ": input must resolve to an array, got " + in.getClass().getName());
+                    throw expressionError(5788200, "Input must be an array for $" + op);
                 }
 
                 Object nVal = evalParam(params, "n", context);
@@ -1572,7 +1905,7 @@ public abstract class Expr {
                 int idx = 0;
 
                 while (result && idx < expressions.length) {
-                    result = result && ((Boolean) eval(expressions[idx], context));
+                    result = isTruthy(eval(expressions[idx], context));
                     idx++;
                 }
 
@@ -1590,7 +1923,7 @@ public abstract class Expr {
                 int idx = 0;
 
                 while (!result && idx < expressions.length) {
-                    result = result || ((Boolean) eval(expressions[idx], context));
+                    result = isTruthy(eval(expressions[idx], context));
                     idx++;
                 }
 
@@ -1662,17 +1995,9 @@ public abstract class Expr {
         return new OpExprNoList("not", expression) {
             @Override
             public Object evaluate(Map<String, Object> context) {
-                Object evaluate = eval(expression, context);
+                Object v = eval(expression, context);
 
-                if (evaluate instanceof Boolean) {
-                    return !((Boolean) evaluate);
-                } else if (evaluate instanceof Number) {
-                    return ((Number) evaluate).intValue() != 0;
-                } else if (evaluate instanceof String) {
-                    return "true".equalsIgnoreCase((String) evaluate);
-                } else {
-                    throw new IllegalArgumentException("Wrong type for not: expr is " + evaluate);
-                }
+                return !isTruthy(v);
             }
         };
     }
@@ -1995,52 +2320,86 @@ public abstract class Expr {
         return new MapOpExpr("accumulator", map);
     }
 
-    public static Expr dayOfMonth(Expr date) {
-        return new OpExprNoList("dayOfMonth", date) {
+    /**
+     * The date part operators, {@code {$year: date}} or {@code {$year: {date: ..., timezone: ...}}}. UTC without a timezone, never
+     * the zone of the JVM (#250). A null or missing date or timezone gives null.
+     */
+    private static Expr datePartOf(String op, Expr date, Expr timezone) {
+        ToIntFunction<ZonedDateTime> part = switch (op) {
+            case "dayOfMonth" -> z -> z.getDayOfMonth();
+            case "dayOfWeek" -> z -> z.getDayOfWeek().getValue() % 7 + 1;
+            case "dayOfYear" -> z -> z.getDayOfYear();
+            case "hour" -> z -> z.getHour();
+            case "isoDayOfWeek" -> z -> z.getDayOfWeek().getValue();
+            case "isoWeek" -> z -> z.get(IsoFields.WEEK_OF_WEEK_BASED_YEAR);
+            case "isoWeekYear" -> z -> z.get(IsoFields.WEEK_BASED_YEAR);
+            case "millisecond" -> z -> z.get(ChronoField.MILLI_OF_SECOND);
+            case "minute" -> z -> z.getMinute();
+            case "month" -> z -> z.getMonthValue();
+            case "second" -> z -> z.getSecond();
+            case "week" -> z -> sundayWeek(z.toLocalDate());
+            case "year" -> z -> z.getYear();
+            default -> throw new IllegalArgumentException("unknown date operator $" + op);
+        };
+        return new Expr() {
             @Override
-            public Object evaluate(Map<String, Object> context) {
-                // MongoDB's date operators default to UTC; the JVM default zone made results depend
-                // on the deployment environment (#250).
-                GregorianCalendar cal = new GregorianCalendar(TimeZone.getTimeZone("UTC"));
-                Object val = eval(date, context);
-
-                if (val instanceof Date) {
-                    cal.setTime((Date) val);
-                } else if (val instanceof MongoTimestamp ts) {
-                    cal.setTimeInMillis(ts.getEpochMillis());
-                } else if (val instanceof Number) {
-                    cal.setTimeInMillis(((Number) val).longValue());
-                } else {
-                    throw new IllegalArgumentException("second expr got wrong type: " + val.getClass());
+            public Object toQueryObject() {
+                if (timezone == null) {
+                    return UtilsMap.of("$" + op, date.toQueryObject());
                 }
 
-                return cal.get(Calendar.DAY_OF_MONTH);
+                return UtilsMap.of("$" + op, UtilsMap.of("date", date.toQueryObject(), "timezone", timezone.toQueryObject()));
+            }
+
+            @Override
+            public Object evaluate(Map<String, Object> context) {
+                Object val = eval(date, context);
+                Object zone = timezone == null ? null : eval(timezone, context);
+
+                if (val == null || timezone != null && zone == null) {
+                    return null;
+                }
+
+                Instant instant;
+
+                if (val instanceof Date d) {
+                    instant = d.toInstant();
+                } else if (val instanceof MongoTimestamp ts) {
+                    instant = Instant.ofEpochMilli(ts.getEpochMillis());
+                } else if (val instanceof Number n) {
+                    instant = Instant.ofEpochMilli(n.longValue());
+                } else {
+                    throw expressionError(16006, "can't convert from BSON type " + bsonTypeName(val) + " to Date");
+                }
+
+                return part.applyAsInt(instant.atZone(toZone(zone)));
             }
         };
     }
 
-    public static Expr dayOfWeek(Expr date) {
-        return new OpExprNoList("dayOfWeek", date) {
-            @Override
-            public Object evaluate(Map<String, Object> context) {
-                // MongoDB's date operators default to UTC; the JVM default zone made results depend
-                // on the deployment environment (#250).
-                GregorianCalendar cal = new GregorianCalendar(TimeZone.getTimeZone("UTC"));
-                Object val = eval(date, context);
+    /** $week is Sunday-based and 0-53: week 1 starts on the first Sunday of the year, the days before it are week 0. */
+    private static int sundayWeek(LocalDate day) {
+        int firstSunday = 1 + (7 - day.withDayOfYear(1).getDayOfWeek().getValue()) % 7;
+        return day.getDayOfYear() < firstSunday ? 0 : (day.getDayOfYear() - firstSunday) / 7 + 1;
+    }
 
-                if (val instanceof Date) {
-                    cal.setTime((Date) val);
-                } else if (val instanceof MongoTimestamp ts) {
-                    cal.setTimeInMillis(ts.getEpochMillis());
-                } else if (val instanceof Number) {
-                    cal.setTimeInMillis(((Number) val).longValue());
-                } else {
-                    throw new IllegalArgumentException("second expr got wrong type: " + val.getClass());
-                }
-
-                return cal.get(Calendar.DAY_OF_WEEK);
+    /** an optional parameter that is given and null makes the whole date operator null */
+    private static boolean hasNullParameter(Map<String, Expr> params, Map<String, Object> context, String... names) {
+        for (String name : names) {
+            if (params.get(name) != null && eval(params.get(name), context) == null) {
+                return true;
             }
-        };
+        }
+
+        return false;
+    }
+
+    public static Expr dayOfMonth(Expr date) {
+        return datePartOf("dayOfMonth", date, null);
+    }
+
+    public static Expr dayOfWeek(Expr date) {
+        return datePartOf("dayOfWeek", date, null);
     }
 
     public static Expr dateFromParts(Expr year) {
@@ -2117,7 +2476,7 @@ public abstract class Expr {
             public Object evaluate(Map<String, Object> context) {
                 Object d = date == null ? null : eval(date, context);
 
-                if (d == null) {
+                if (d == null || timezone != null && eval(timezone, context) == null) {
                     return null;
                 }
 
@@ -2155,8 +2514,13 @@ public abstract class Expr {
                 }
 
                 Object tz = timezone == null ? null : eval(timezone, context);
-                ZonedDateTime z = toInstant("$dateToString", d).atZone(toZone(tz));
                 Object fmt = format == null ? null : eval(format, context);
+
+                if (timezone != null && tz == null || format != null && fmt == null) {
+                    return null;
+                }
+
+                ZonedDateTime z = toInstant("$dateToString", d).atZone(toZone(tz));
 
                 if (fmt == null) {
                     // mongod's default; the trailing Z only when the result is in UTC
@@ -2170,226 +2534,39 @@ public abstract class Expr {
     }
 
     public static Expr dayOfYear(Expr date) {
-        return new OpExprNoList("dayOfYear", date) {
-            @Override
-            public Object evaluate(Map<String, Object> context) {
-                // MongoDB's date operators default to UTC; the JVM default zone made results depend
-                // on the deployment environment (#250).
-                GregorianCalendar cal = new GregorianCalendar(TimeZone.getTimeZone("UTC"));
-                Object val = eval(date, context);
-
-                if (val instanceof Date) {
-                    cal.setTime((Date) val);
-                } else if (val instanceof MongoTimestamp ts) {
-                    cal.setTimeInMillis(ts.getEpochMillis());
-                } else if (val instanceof Number) {
-                    cal.setTimeInMillis(((Number) val).longValue());
-                } else {
-                    throw new IllegalArgumentException("second expr got wrong type: " + val.getClass());
-                }
-
-                return cal.get(Calendar.DAY_OF_YEAR);
-            }
-        };
+        return datePartOf("dayOfYear", date, null);
     }
 
     public static Expr hour(Expr date) {
-        return new OpExprNoList("hour", date) {
-            @Override
-            public Object evaluate(Map<String, Object> context) {
-                // MongoDB's date operators default to UTC; the JVM default zone made results depend
-                // on the deployment environment (#250).
-                GregorianCalendar cal = new GregorianCalendar(TimeZone.getTimeZone("UTC"));
-                Object val = eval(date, context);
-
-                if (val instanceof Date) {
-                    cal.setTime((Date) val);
-                } else if (val instanceof MongoTimestamp ts) {
-                    cal.setTimeInMillis(ts.getEpochMillis());
-                } else if (val instanceof Number) {
-                    cal.setTimeInMillis(((Number) val).longValue());
-                } else {
-                    throw new IllegalArgumentException("second expr got wrong type: " + val.getClass());
-                }
-
-                return cal.get(Calendar.HOUR_OF_DAY);
-            }
-        };
+        return datePartOf("hour", date, null);
     }
 
     public static Expr isoDayOfWeek(Expr date) {
-        return new OpExprNoList("isoDayOfWeek", date) {
-            @Override
-            public Object evaluate(Map<String, Object> context) {
-                // MongoDB's date operators default to UTC; the JVM default zone made results depend
-                // on the deployment environment (#250).
-                GregorianCalendar cal = new GregorianCalendar(TimeZone.getTimeZone("UTC"));
-                Object val = eval(date, context);
-
-                if (val instanceof Date) {
-                    cal.setTime((Date) val);
-                } else if (val instanceof MongoTimestamp ts) {
-                    cal.setTimeInMillis(ts.getEpochMillis());
-                } else if (val instanceof Number) {
-                    cal.setTimeInMillis(((Number) val).longValue());
-                } else {
-                    throw new IllegalArgumentException("second expr got wrong type: " + val.getClass());
-                }
-
-                // Calendar.DAY_OF_WEEK is Sunday=1..Saturday=7 (identical to the non-ISO $dayOfWeek).
-                // MongoDB's $isoDayOfWeek is ISO-8601: Monday=1..Sunday=7 (#250).
-                return LocalDate.ofInstant(cal.toInstant(), ZoneOffset.UTC).getDayOfWeek().getValue();
-            }
-        };
+        return datePartOf("isoDayOfWeek", date, null);
     }
 
     public static Expr isoWeek(Expr date) {
-        return new OpExprNoList("isoWeek", date) {
-            @Override
-            public Object evaluate(Map<String, Object> context) {
-                // MongoDB's date operators default to UTC; the JVM default zone made results depend
-                // on the deployment environment (#250).
-                GregorianCalendar cal = new GregorianCalendar(TimeZone.getTimeZone("UTC"));
-                Object val = eval(date, context);
-
-                if (val instanceof Date) {
-                    cal.setTime((Date) val);
-                } else if (val instanceof MongoTimestamp ts) {
-                    cal.setTimeInMillis(ts.getEpochMillis());
-                } else if (val instanceof Number) {
-                    cal.setTimeInMillis(((Number) val).longValue());
-                } else {
-                    throw new IllegalArgumentException("second expr got wrong type: " + val.getClass());
-                }
-
-                // Was Calendar.WEEK_OF_MONTH (1-5), a structurally different value from the ISO-8601
-                // week-of-year (1-53) that $isoWeek is documented to return (#250).
-                return LocalDate.ofInstant(cal.toInstant(), ZoneOffset.UTC).get(IsoFields.WEEK_OF_WEEK_BASED_YEAR);
-            }
-        };
+        return datePartOf("isoWeek", date, null);
     }
 
     public static Expr isoWeekYear(Expr date) {
-        return new OpExprNoList("isoWeekYear", date) {
-            @Override
-            public Object evaluate(Map<String, Object> context) {
-                // MongoDB's date operators default to UTC; the JVM default zone made results depend
-                // on the deployment environment (#250).
-                GregorianCalendar cal = new GregorianCalendar(TimeZone.getTimeZone("UTC"));
-                Object val = eval(date, context);
-
-                if (val instanceof Date) {
-                    cal.setTime((Date) val);
-                } else if (val instanceof MongoTimestamp ts) {
-                    cal.setTimeInMillis(ts.getEpochMillis());
-                } else if (val instanceof Number) {
-                    cal.setTimeInMillis(((Number) val).longValue());
-                } else {
-                    throw new IllegalArgumentException("second expr got wrong type: " + val.getClass());
-                }
-
-                // Was Calendar.WEEK_OF_YEAR, i.e. a week number (1-53) where $isoWeekYear is
-                // documented to return a 4-digit ISO week-based year, e.g. 2026 (#250).
-                return LocalDate.ofInstant(cal.toInstant(), ZoneOffset.UTC).get(IsoFields.WEEK_BASED_YEAR);
-            }
-        };
+        return datePartOf("isoWeekYear", date, null);
     }
 
     public static Expr millisecond(Expr date) {
-        return new OpExprNoList("millisecond", date) {
-            @Override
-            public Object evaluate(Map<String, Object> context) {
-                // MongoDB's date operators default to UTC; the JVM default zone made results depend
-                // on the deployment environment (#250).
-                GregorianCalendar cal = new GregorianCalendar(TimeZone.getTimeZone("UTC"));
-                Object val = eval(date, context);
-
-                if (val instanceof Date) {
-                    cal.setTime((Date) val);
-                } else if (val instanceof MongoTimestamp ts) {
-                    cal.setTimeInMillis(ts.getEpochMillis());
-                } else if (val instanceof Number) {
-                    cal.setTimeInMillis(((Number) val).longValue());
-                } else {
-                    throw new IllegalArgumentException("second expr got wrong type: " + val.getClass());
-                }
-
-                return cal.get(Calendar.MILLISECOND);
-            }
-        };
+        return datePartOf("millisecond", date, null);
     }
 
     public static Expr minute(Expr date) {
-        return new OpExprNoList("minute", date) {
-            @Override
-            public Object evaluate(Map<String, Object> context) {
-                // MongoDB's date operators default to UTC; the JVM default zone made results depend
-                // on the deployment environment (#250).
-                GregorianCalendar cal = new GregorianCalendar(TimeZone.getTimeZone("UTC"));
-                Object val = eval(date, context);
-
-                if (val instanceof Date) {
-                    cal.setTime((Date) val);
-                } else if (val instanceof MongoTimestamp ts) {
-                    cal.setTimeInMillis(ts.getEpochMillis());
-                } else if (val instanceof Number) {
-                    cal.setTimeInMillis(((Number) val).longValue());
-                } else {
-                    throw new IllegalArgumentException("second expr got wrong type: " + val.getClass());
-                }
-
-                return cal.get(Calendar.MINUTE);
-            }
-        };
+        return datePartOf("minute", date, null);
     }
 
     public static Expr month(Expr date) {
-        return new OpExprNoList("month", date) {
-            @Override
-            public Object evaluate(Map<String, Object> context) {
-                // MongoDB's date operators default to UTC; the JVM default zone made results depend
-                // on the deployment environment (#250).
-                GregorianCalendar cal = new GregorianCalendar(TimeZone.getTimeZone("UTC"));
-                Object val = eval(date, context);
-
-                if (val instanceof Date) {
-                    cal.setTime((Date) val);
-                } else if (val instanceof MongoTimestamp ts) {
-                    cal.setTimeInMillis(ts.getEpochMillis());
-                } else if (val instanceof Number) {
-                    cal.setTimeInMillis(((Number) val).longValue());
-                } else {
-                    throw new IllegalArgumentException("second expr got wrong type: " + val.getClass());
-                }
-
-                // Calendar.MONTH is 0-based; MongoDB's $month is 1-12 (#250).
-                return cal.get(Calendar.MONTH) + 1;
-            }
-        };
+        return datePartOf("month", date, null);
     }
 
     public static Expr second(Expr date) {
-        return new OpExprNoList("second", date) {
-            @Override
-            public Object evaluate(Map<String, Object> context) {
-                // MongoDB's date operators default to UTC; the JVM default zone made results depend
-                // on the deployment environment (#250).
-                GregorianCalendar cal = new GregorianCalendar(TimeZone.getTimeZone("UTC"));
-                Object val = eval(date, context);
-
-                if (val instanceof Date) {
-                    cal.setTime((Date) val);
-                } else if (val instanceof MongoTimestamp ts) {
-                    cal.setTimeInMillis(ts.getEpochMillis());
-                } else if (val instanceof Number) {
-                    cal.setTimeInMillis(((Number) val).longValue());
-                } else {
-                    throw new IllegalArgumentException("second expr got wrong type: " + val.getClass());
-                }
-
-                return cal.get(Calendar.SECOND);
-            }
-        };
+        return datePartOf("second", date, null);
     }
 
     public static Expr toDate(Expr e) {
@@ -2508,7 +2685,7 @@ public abstract class Expr {
                 Object unitV = evalParam(params, "unit", context);
                 Object amountV = evalParam(params, "amount", context);
 
-                if (start == null || unitV == null || amountV == null) {
+                if (start == null || unitV == null || amountV == null || hasNullParameter(params, context, "timezone")) {
                     return null;
                 }
 
@@ -2593,7 +2770,7 @@ public abstract class Expr {
                 Object ev = evalParam(params, "endDate", context);
                 Object uv = evalParam(params, "unit", context);
 
-                if (sv == null || ev == null || uv == null) {
+                if (sv == null || ev == null || uv == null || hasNullParameter(params, context, "timezone", "startOfWeek")) {
                     return null;
                 }
 
@@ -2673,7 +2850,7 @@ public abstract class Expr {
                 Object dv = evalParam(params, "date", context);
                 Object uv = evalParam(params, "unit", context);
 
-                if (dv == null || uv == null) {
+                if (dv == null || uv == null || hasNullParameter(params, context, "binSize", "timezone", "startOfWeek")) {
                     return null;
                 }
 
@@ -2810,59 +2987,11 @@ public abstract class Expr {
     }
 
     public static Expr week(Expr date) {
-        return new OpExprNoList("week", date) {
-            @Override
-            public Object evaluate(Map<String, Object> context) {
-                // MongoDB's date operators default to UTC; the JVM default zone made results depend
-                // on the deployment environment (#250).
-                GregorianCalendar cal = new GregorianCalendar(TimeZone.getTimeZone("UTC"));
-                Object val = eval(date, context);
-
-                if (val instanceof Date) {
-                    cal.setTime((Date) val);
-                } else if (val instanceof MongoTimestamp ts) {
-                    cal.setTimeInMillis(ts.getEpochMillis());
-                } else if (val instanceof Number) {
-                    cal.setTimeInMillis(((Number) val).longValue());
-                } else {
-                    throw new IllegalArgumentException("second expr got wrong type: " + val.getClass());
-                }
-
-                // MongoDB's $week is Sunday-based and 0-53: week 1 starts on the year's first Sunday,
-                // and the days before it are week 0. Calendar.WEEK_OF_YEAR follows the JVM locale's
-                // week rules instead, so this was both wrong and locale-dependent.
-                LocalDate day = LocalDate.ofInstant(cal.toInstant(), ZoneOffset.UTC);
-                int dayOfYear = day.getDayOfYear();
-                // getDayOfWeek(): Monday=1..Sunday=7 -> days from Jan 1 to the first Sunday
-                int jan1Dow = day.withDayOfYear(1).getDayOfWeek().getValue();
-                int firstSundayDayOfYear = 1 + ((7 - jan1Dow) % 7);
-                return dayOfYear < firstSundayDayOfYear ? 0 : ((dayOfYear - firstSundayDayOfYear) / 7) + 1;
-            }
-        };
+        return datePartOf("week", date, null);
     }
 
     public static Expr year(Expr date) {
-        return new OpExprNoList("year", date) {
-            @Override
-            public Object evaluate(Map<String, Object> context) {
-                // MongoDB's date operators default to UTC; the JVM default zone made results depend
-                // on the deployment environment (#250).
-                GregorianCalendar cal = new GregorianCalendar(TimeZone.getTimeZone("UTC"));
-                Object val = eval(date, context);
-
-                if (val instanceof Date) {
-                    cal.setTime((Date) val);
-                } else if (val instanceof MongoTimestamp ts) {
-                    cal.setTimeInMillis(ts.getEpochMillis());
-                } else if (val instanceof Number) {
-                    cal.setTimeInMillis(((Number) val).longValue());
-                } else {
-                    throw new IllegalArgumentException("second expr got wrong type: " + val.getClass());
-                }
-
-                return cal.get(Calendar.YEAR);
-            }
-        };
+        return datePartOf("year", date, null);
     }
 
     /**
@@ -2895,7 +3024,8 @@ public abstract class Expr {
         return new OpExprNoList("mergeObjects", doc) {
             @Override
             public Object evaluate(Map<String, Object> context) {
-                return eval(doc, context);
+                Object v = eval(doc, context);
+                return v == null ? new LinkedHashMap<String, Object>() : v;
             }
         };
     }
@@ -2908,6 +3038,10 @@ public abstract class Expr {
 
                 for (Expr e : docs) {
                     Object val = eval(e, context);
+
+                    if (val == null) {
+                        continue;
+                    }
 
                     if (!(val instanceof Map)) {
                         throw new IllegalArgumentException("cannot merge non documents!");
@@ -2922,58 +3056,30 @@ public abstract class Expr {
         };
     }
 
+    /**
+     * $allElementsTrue of one array. Several arguments are sent as one array literal, mongod takes one argument only.
+     */
     public static Expr allElementsTrue(Expr... e) {
-        return new OpExpr("allElementsTrue", Arrays.asList(e)) {
-            @Override
-            public Object evaluate(Map<String, Object> context) {
-                boolean ret = true;
-
-                for (Expr el : e) {
-                    if (!Boolean.TRUE.equals(eval(el, context))) {
-                        ret = false;
-                        break;
-                    }
-                }
-
-                return ret;
-            }
-        };
+        return elementsTrue("allElementsTrue", 17040, true, e);
     }
 
-    private static Expr allElementsTrue(List lst) {
-        //noinspection unchecked
-        return new OpExpr("alleElementsTrue", lst) {
-            @Override
-            public Object evaluate(Map<String, Object> context) {
-                boolean ret = true;
-
-                //noinspection unchecked
-                for (Expr el : (List<Expr>) lst) {
-                    if (!Boolean.TRUE.equals(eval(el, context))) {
-                        ret = false;
-                        break;
-                    }
-                }
-
-                return ret;
-            }
-        };
-    }
-
+    /** $anyElementTrue of one array; several arguments are sent as one array literal, see {@link #allElementsTrue}. */
     public static Expr anyElementTrue(Expr... e) {
-        return new OpExpr("anyElementsTrue", Arrays.asList(e)) {
+        return elementsTrue("anyElementTrue", 17041, false, e);
+    }
+
+    private static Expr elementsTrue(String op, int code, boolean all, Expr[] args) {
+        Expr array = args.length == 1 ? args[0] : new ArrayExpr(args);
+        return new OpExpr(op, Collections.singletonList(array)) {
             @Override
             public Object evaluate(Map<String, Object> context) {
-                boolean ret = false;
-
-                for (Expr el : e) {
-                    if (Boolean.TRUE.equals(eval(el, context))) {
-                        ret = true;
-                        break;
+                for (Object element : arrayOperand(op, code, eval(array, context))) {
+                    if (isTruthy(element) != all) {
+                        return !all;
                     }
                 }
 
-                return ret;
+                return all;
             }
         };
     }
@@ -3005,13 +3111,7 @@ public abstract class Expr {
                 List<List<Object>> sets = new ArrayList<>();
 
                 for (Expr el : e) {
-                    List<Object> cur = setOperand(eval(el, context), "$setEquals");
-
-                    if (cur == null) {
-                        throw new IllegalArgumentException("$setEquals requires array arguments");
-                    }
-
-                    sets.add(distinctList(cur));
+                    sets.add(distinctList(arrayOperand("setEquals", 17044, eval(el, context))));
                 }
 
                 List<Object> first = sets.get(0);
@@ -3057,13 +3157,8 @@ public abstract class Expr {
         return new OpExpr("setIsSubset", Arrays.asList(e1, e2)) {
             @Override
             public Object evaluate(Map<String, Object> context) {
-                List<Object> a = setOperand(eval(e1, context), "$setIsSubset");
-                List<Object> b = setOperand(eval(e2, context), "$setIsSubset");
-
-                if (a == null || b == null) {
-                    throw new IllegalArgumentException("$setIsSubset requires array arguments");
-                }
-
+                List<?> a = arrayOperand("setIsSubset", 17046, eval(e1, context));
+                List<?> b = arrayOperand("setIsSubset", 17042, eval(e2, context));
                 return a.stream().allMatch(v -> containsVal(b, v));
             }
         };
@@ -3144,12 +3239,15 @@ public abstract class Expr {
             public Object evaluate(Map<String, Object> context) {
                 StringBuilder b = new StringBuilder();
 
+                // one after the other: null ends the expression, what is no string is refused
                 for (Expr ex : e) {
-                    Object evaluate = eval(ex, context);
+                    Object v = eval(ex, context);
 
-                    if (evaluate != null) {
-                        b.append(evaluate);
+                    if (v == null) {
+                        return null;
                     }
+
+                    b.append(stringOperand("concat", 16702, v));
                 }
 
                 return b.toString();
@@ -3208,7 +3306,7 @@ public abstract class Expr {
         }
 
         String s = stringArg(op, sv);
-        String sub = stringArg(op, eval(args.get(1), context));
+        String sub = stringOperand(op.substring(1), bytes ? 40092 : 40094, eval(args.get(1), context));
         int start = args.size() > 2 && args.get(2) != null ? ((Number) eval(args.get(2), context)).intValue() : 0;
         Integer endArg = args.size() > 3 && args.get(3) != null ? ((Number) eval(args.get(3), context)).intValue() : null;
 
@@ -3248,6 +3346,14 @@ public abstract class Expr {
         return -1;
     }
 
+    private static String stringOperand(String op, int code, Object v) {
+        if (v instanceof String s) {
+            return s;
+        }
+
+        throw expressionError(code, "$" + op + " requires a string, not " + bsonTypeName(v));
+    }
+
     private static String stringArg(String op, Object v) {
         if (v instanceof String) {
             return (String) v;
@@ -3281,7 +3387,8 @@ public abstract class Expr {
         return new MapOpExpr("ltrim", UtilsMap.of("input", str, "chars", charsToTrim)) {
             @Override
             public Object evaluate(Map<String, Object> context) {
-                return trimString("$ltrim", eval(str, context), charsToTrim == null ? null : eval(charsToTrim, context), true, false);
+                Object chars = charsToTrim == null ? null : eval(charsToTrim, context);
+                return charsToTrim != null && chars == null ? null : trimString("$ltrim", eval(str, context), chars, true, false);
             }
         };
     }
@@ -3359,8 +3466,14 @@ public abstract class Expr {
         return new OpExpr("split", Arrays.asList(str, delimiter)) {
             @Override
             public Object evaluate(Map<String, Object> context) {
-                String s = eval(str, context).toString();
-                return Arrays.asList(s.split(eval(delimiter, context).toString()));
+                Object s = eval(str, context);
+                Object d = eval(delimiter, context);
+
+                if (s == null || d == null) {
+                    return null;
+                }
+
+                return Arrays.asList(stringOperand("split", 40085, s).split(stringOperand("split", 40086, d)));
             }
         };
     }
@@ -3370,7 +3483,7 @@ public abstract class Expr {
             @Override
             public Object evaluate(Map<String, Object> context) {
                 // MongoDB errors (does not return null) when the argument is not a string
-                return stringArg("$strLenBytes", eval(str, context)).getBytes(StandardCharsets.UTF_8).length;
+                return stringOperand("strLenBytes", 34473, eval(str, context)).getBytes(StandardCharsets.UTF_8).length;
             }
         };
     }
@@ -3401,7 +3514,8 @@ public abstract class Expr {
         return new MapOpExpr("rtrim", UtilsMap.of("input", str, "chars", charsToTrim)) {
             @Override
             public Object evaluate(Map<String, Object> context) {
-                return trimString("$rtrim", eval(str, context), charsToTrim == null ? null : eval(charsToTrim, context), false, true);
+                Object chars = charsToTrim == null ? null : eval(charsToTrim, context);
+                return charsToTrim != null && chars == null ? null : trimString("$rtrim", eval(str, context), chars, false, true);
             }
         };
     }
@@ -3410,7 +3524,7 @@ public abstract class Expr {
         return new OpExpr("strLenCP", Collections.singletonList(str)) {
             @Override
             public Object evaluate(Map<String, Object> context) {
-                String s = stringArg("$strLenCP", eval(str, context));
+                String s = stringOperand("strLenCP", 34471, eval(str, context));
                 return s.codePointCount(0, s.length());
             }
         };
@@ -3434,9 +3548,15 @@ public abstract class Expr {
         return new OpExpr("substr", Arrays.asList(str, start, len)) {
             @Override
             public Object evaluate(Map<String, Object> context) {
-                String s = (String) eval(str, context);
-                int st = ((Number) eval(start, context)).intValue();
-                int l = ((Number) eval(len, context)).intValue();
+                Object v = eval(str, context);
+                int st = numberOperand("substr", 16034, eval(start, context)).intValue();
+                int l = numberOperand("substr", 16035, eval(len, context)).intValue();
+
+                if (v == null) {
+                    return "";
+                }
+
+                String s = (String) v;
                 return s.substring(st, st + l);
             }
         };
@@ -3446,9 +3566,15 @@ public abstract class Expr {
         return new OpExpr("substrBytes", Arrays.asList(str, index, count)) {
             @Override
             public Object evaluate(Map<String, Object> context) {
-                String s = stringArg("$substrBytes", eval(str, context));
-                int st = ((Number) eval(index, context)).intValue();
-                int cnt = ((Number) eval(count, context)).intValue();
+                Object v = eval(str, context);
+                int st = numberOperand("substrBytes", 16034, eval(index, context)).intValue();
+                int cnt = numberOperand("substrBytes", 16035, eval(count, context)).intValue();
+
+                if (v == null) {
+                    return "";
+                }
+
+                String s = stringArg("$substrBytes", v);
 
                 if (st < 0 || cnt < 0) {
                     throw new IllegalArgumentException("$substrBytes: index and count must be non-negative");
@@ -3477,9 +3603,15 @@ public abstract class Expr {
         return new OpExpr("substrCP", Arrays.asList(str, cpIdx, cpCount)) {
             @Override
             public Object evaluate(Map<String, Object> context) {
-                String s = stringArg("$substrCP", eval(str, context));
-                int st = ((Number) eval(cpIdx, context)).intValue();
-                int cnt = ((Number) eval(cpCount, context)).intValue();
+                Object v = eval(str, context);
+                int st = numberOperand("substrCP", 34450, eval(cpIdx, context)).intValue();
+                int cnt = numberOperand("substrCP", 34452, eval(cpCount, context)).intValue();
+
+                if (v == null) {
+                    return "";
+                }
+
+                String s = stringArg("$substrCP", v);
 
                 if (st < 0 || cnt < 0) {
                     throw new IllegalArgumentException("$substrCP: index and count must be non-negative");
@@ -3502,11 +3634,8 @@ public abstract class Expr {
         return new OpExprNoList("toLower", e) {
             @Override
             public Object evaluate(Map<String, Object> context) {
-                if (eval(e, context) == null) {
-                    return null;
-                }
-
-                return ((String) eval(e, context)).toLowerCase(Locale.ROOT);
+                Object v = eval(e, context);
+                return v == null ? "" : v.toString().toLowerCase(Locale.ROOT);
             }
         };
     }
@@ -3530,11 +3659,8 @@ public abstract class Expr {
         return new OpExprNoList("toUpper", e) {
             @Override
             public Object evaluate(Map<String, Object> context) {
-                if (eval(e, context) == null) {
-                    return null;
-                }
-
-                return eval(e, context).toString().toUpperCase();
+                Object v = eval(e, context);
+                return v == null ? "" : v.toString().toUpperCase(Locale.ROOT);
             }
         };
     }
@@ -3552,163 +3678,69 @@ public abstract class Expr {
         return new MapOpExpr("trim", UtilsMap.of("input", str, "chars", charsToTrim)) {
             @Override
             public Object evaluate(Map<String, Object> context) {
-                return trimString("$trim", eval(str, context), charsToTrim == null ? null : eval(charsToTrim, context), true, true);
+                Object chars = charsToTrim == null ? null : eval(charsToTrim, context);
+                return charsToTrim != null && chars == null ? null : trimString("$trim", eval(str, context), chars, true, true);
             }
         };
     }
 
     public static Expr sin(Expr e) {
-        return new OpExprNoList("sin", e) {
-            @Override
-            public Object evaluate(Map<String, Object> context) {
-                return Math.sin(((Number) eval(e, context)).doubleValue());
-            }
-        };
+        return unaryMath("sin", e, n -> Math.sin(n.doubleValue()));
     }
 
     public static Expr cos(Expr e) {
-        return new OpExprNoList("cos", e) {
-            @Override
-            public Object evaluate(Map<String, Object> context) {
-                return Math.cos(((Number) eval(e, context)).doubleValue());
-            }
-        };
+        return unaryMath("cos", e, n -> Math.cos(n.doubleValue()));
     }
 
     public static Expr tan(Expr e) {
-        return new OpExprNoList("tan", e) {
-            @Override
-            public Object evaluate(Map<String, Object> context) {
-                return Math.tan(((Number) eval(e, context)).doubleValue());
-            }
-        };
+        return unaryMath("tan", e, n -> Math.tan(n.doubleValue()));
     }
 
     //Trigonometry Expression Operators
 
     public static Expr asin(Expr e) {
-        return new OpExprNoList("asin", e) {
-            @Override
-            public Object evaluate(Map<String, Object> context) {
-                return Math.asin(((Number) eval(e, context)).doubleValue());
-            }
-        };
+        return unaryMath("asin", e, n -> Math.asin(n.doubleValue()));
     }
 
     public static Expr acos(Expr e) {
-        return new OpExprNoList("acos", e) {
-            @Override
-            public Object evaluate(Map<String, Object> context) {
-                return Math.acos(((Number) eval(e, context)).doubleValue());
-            }
-        };
+        return unaryMath("acos", e, n -> Math.acos(n.doubleValue()));
     }
 
     public static Expr atan(Expr e) {
-        return new OpExprNoList("atan", e) {
-            @Override
-            public Object evaluate(Map<String, Object> context) {
-                return Math.atan(((Number) eval(e, context)).doubleValue());
-            }
-        };
+        return unaryMath("atan", e, n -> Math.atan(n.doubleValue()));
     }
 
     public static Expr atan2(Expr e, Expr e2) {
-        return new OpExpr("atan2", Arrays.asList(e, e2)) {
-            @Override
-            public Object evaluate(Map<String, Object> context) {
-                return Math.atan2(((Number) eval(e, context)).doubleValue(), ((Number) eval(e2, context)).doubleValue());
-            }
-        };
+        return binaryMath("atan2", e, e2, 28765, 28765, (y, x) -> Math.atan2(y.doubleValue(), x.doubleValue()));
     }
 
     private static Expr atan2(List lst) {
-        //noinspection unchecked
-        return new OpExpr("atan2", lst) {
-            @Override
-            public Object evaluate(Map<String, Object> context) {
-                return Math.atan2(((Number) (eval((Expr) lst.get(0), context))).doubleValue(), ((Number) (eval((Expr) lst.get(1), context))).doubleValue());
-            }
-        };
+        return atan2((Expr) lst.get(0), (Expr) lst.get(1));
     }
 
     public static Expr sinh(Expr e) {
-        return new OpExprNoList("sinh", e) {
-            @Override
-            public Object evaluate(Map<String, Object> context) {
-                Object v = eval(e, context);
-                return v == null ? null : Math.sinh(((Number) v).doubleValue());
-            }
-        };
+        return unaryMath("sinh", e, n -> Math.sinh(n.doubleValue()));
     }
 
     public static Expr cosh(Expr e) {
-        return new OpExprNoList("cosh", e) {
-            @Override
-            public Object evaluate(Map<String, Object> context) {
-                Object v = eval(e, context);
-                return v == null ? null : Math.cosh(((Number) v).doubleValue());
-            }
-        };
+        return unaryMath("cosh", e, n -> Math.cosh(n.doubleValue()));
     }
 
     public static Expr tanh(Expr e) {
-        return new OpExprNoList("tanh", e) {
-            @Override
-            public Object evaluate(Map<String, Object> context) {
-                Object v = eval(e, context);
-                return v == null ? null : Math.tanh(((Number) v).doubleValue());
-            }
-        };
+        return unaryMath("tanh", e, n -> Math.tanh(n.doubleValue()));
     }
 
     public static Expr asinh(Expr e) {
-        return new OpExprNoList("asinh", e) {
-            @Override
-            public Object evaluate(Map<String, Object> context) {
-                Object v = eval(e, context);
-
-                if (v == null) {
-                    return null;
-                }
-
-                // inverse hyperbolic sine; the old implementation computed sinh instead
-                double x = ((Number) v).doubleValue();
-                return Math.log(x + Math.sqrt(x * x + 1));
-            }
-        };
+        // inverse hyperbolic sine; the old implementation computed sinh instead
+        return unaryMath("asinh", e, n -> Math.log(n.doubleValue() + Math.sqrt(n.doubleValue() * n.doubleValue() + 1)));
     }
 
     public static Expr acosh(Expr e) {
-        return new OpExprNoList("acosh", e) {
-            @Override
-            public Object evaluate(Map<String, Object> context) {
-                Object v = eval(e, context);
-
-                if (v == null) {
-                    return null;
-                }
-
-                double x = ((Number) v).doubleValue();
-                return Math.log(x + Math.sqrt(x * x - 1));
-            }
-        };
+        return unaryMath("acosh", e, n -> Math.log(n.doubleValue() + Math.sqrt(n.doubleValue() * n.doubleValue() - 1)));
     }
 
     public static Expr atanh(Expr e) {
-        return new OpExprNoList("atanh", e) {
-            @Override
-            public Object evaluate(Map<String, Object> context) {
-                Object v = eval(e, context);
-
-                if (v == null) {
-                    return null;
-                }
-
-                double x = ((Number) v).doubleValue();
-                return 0.5 * Math.log((1 + x) / (1 - x));
-            }
-        };
+        return unaryMath("atanh", e, n -> 0.5 * Math.log((1 + n.doubleValue()) / (1 - n.doubleValue())));
     }
 
     /**
@@ -3750,22 +3782,11 @@ public abstract class Expr {
     }
 
     public static Expr degreesToRadians(Expr e) {
-        return new OpExprNoList("degreesToRadians", e) {
-            @Override
-            public Object evaluate(Map<String, Object> context) {
-                Object v = eval(e, context);
-                return v == null ? null : Math.toRadians(((Number) v).doubleValue());
-            }
-        };
+        return unaryMath("degreesToRadians", e, n -> Math.toRadians(n.doubleValue()));
     }
 
     public static Expr radiansToDegrees(Expr e) {
-        return new OpExprNoList("radiansToDegrees", e) {
-            @Override
-            public Object evaluate(Map<String, Object> context) {
-                return Math.toDegrees(((Number) eval(e, context)).doubleValue());
-            }
-        };
+        return unaryMath("radiansToDegrees", e, n -> Math.toDegrees(n.doubleValue()));
     }
 
     public static Expr convert(Expr input, Expr to, Expr onError, Expr onNull) {
@@ -3775,7 +3796,7 @@ public abstract class Expr {
                 Object in = eval(input, context);
 
                 if (in == null) {
-                    return eval(onNull, context);
+                    return onNull == null ? null : eval(onNull, context);
                 }
 
                 return convertValue(in, eval(to, context), onError, context);
@@ -3811,7 +3832,7 @@ public abstract class Expr {
                 Object in = eval((Expr) map.get("input"), context);
 
                 if (in == null) {
-                    return eval((Expr) map.get("onNull"), context);
+                    return map.get("onNull") == null ? null : eval((Expr) map.get("onNull"), context);
                 }
 
                 return convertValue(in, eval((Expr) map.get("to"), context), (Expr) map.get("onError"), context);
@@ -4064,13 +4085,14 @@ public abstract class Expr {
         return new OpExpr("avg", Arrays.asList(e)) {
             @Override
             public Object evaluate(Map<String, Object> context) {
-                double sum = 0;
+                // with several operands only numbers count, an array among them does not
+                MongoNumbers.Sum sum = new MongoNumbers.Sum();
 
                 for (Expr expr : e) {
-                    sum += ((Number) eval(expr, context)).doubleValue();
+                    sum.add(eval(expr, context));
                 }
 
-                return sum / e.length;
+                return sum.average();
             }
         };
     }
@@ -4079,21 +4101,7 @@ public abstract class Expr {
         return new OpExprNoList("avg", e) {
             @Override
             public Object evaluate(Map<String, Object> context) {
-                Object value = eval(e, context);
-                if (value instanceof List) {
-                    // Single-argument form over an array: reduce to the mean of numeric elements
-                    // (mirrors sum(Expr)); returning the array unchanged was a bug (#246).
-                    double sum = 0.0;
-                    int count = 0;
-                    for (Object item : (List<?>) value) {
-                        if (item instanceof Number) {
-                            sum += ((Number) item).doubleValue();
-                            count++;
-                        }
-                    }
-                    return count > 0 ? sum / count : null;
-                }
-                return value;
+                return sumOfOperand(eval(e, context)).average();
             }
         };
     }
@@ -4108,6 +4116,11 @@ public abstract class Expr {
 
                 for (Expr expr : e) {
                     Object v = eval(expr, context);
+
+                    // null and missing do not compete
+                    if (v == null) {
+                        continue;
+                    }
 
                     if (max == null) {
                         max = v;
@@ -4155,6 +4168,10 @@ public abstract class Expr {
 
                 for (Expr expr : e) {
                     Object v = eval(expr, context);
+
+                    if (v == null) {
+                        continue;
+                    }
 
                     if (min == null) {
                         min = v;
@@ -4358,42 +4375,35 @@ public abstract class Expr {
         return new OpExprNoList("sum", e) {
             @Override
             public Object evaluate(Map<String, Object> context) {
-                Object value = e.evaluate(context);
-                if (value instanceof List) {
-                    // Sum array elements
-                    double sum = 0.0;
-                    for (Object item : (List<?>) value) {
-                        if (item instanceof Number) {
-                            sum += ((Number) item).doubleValue();
-                        }
-                    }
-                    return sum;
-                } else if (value instanceof Number) {
-                    return ((Number) value).doubleValue();
-                }
-                return 0;
+                return sumOfOperand(eval(e, context)).total();
             }
         };
+    }
+
+    /** $sum and $avg with one operand walk into an array */
+    private static MongoNumbers.Sum sumOfOperand(Object value) {
+        MongoNumbers.Sum sum = new MongoNumbers.Sum();
+
+        if (value instanceof List<?> l) {
+            l.forEach(sum::add);
+        } else {
+            sum.add(value);
+        }
+
+        return sum;
     }
 
     public static Expr sum(Expr... e) {
         return new OpExpr("sum", Arrays.asList(e)) {
             @Override
             public Object evaluate(Map<String, Object> context) {
-                double sum = 0.0;
-                for (Expr expr : Arrays.asList(e)) {
-                    Object value = expr.evaluate(context);
-                    if (value instanceof Number) {
-                        sum += ((Number) value).doubleValue();
-                    } else if (value instanceof List) {
-                        for (Object item : (List<?>) value) {
-                            if (item instanceof Number) {
-                                sum += ((Number) item).doubleValue();
-                            }
-                        }
-                    }
+                MongoNumbers.Sum sum = new MongoNumbers.Sum();
+
+                for (Expr expr : e) {
+                    sum.add(eval(expr, context));
                 }
-                return sum;
+
+                return sum.total();
             }
         };
     }
@@ -4470,12 +4480,17 @@ public abstract class Expr {
                 List<Double> nums = numericList(evalParam(params, "input", context));
                 Object ps = evalParam(params, "p", context);
 
-                if (nums == null || nums.isEmpty() || ps == null) {
+                if (ps == null) {
                     return null;
                 }
 
                 if (!(ps instanceof List)) {
                     throw new IllegalArgumentException("$percentile: p must be an array of numbers");
+                }
+
+                if (nums == null || nums.isEmpty()) {
+                    // one null per requested percentile
+                    return new ArrayList<>(Collections.nCopies(((List<?>) ps).size(), null));
                 }
 
                 Collections.sort(nums);
@@ -4550,7 +4565,11 @@ public abstract class Expr {
                 Map<String, Object> effectiveContext = new HashMap<>(context);
 
                 for (String k : vars.keySet()) {
-                    effectiveContext.put(k, eval(vars.get(k), context));
+                    if (!"CURRENT".equals(k)) {
+                        variableName(k);
+                    }
+
+                    bindVariable(effectiveContext, k, eval(vars.get(k), context));
                 }
 
                 return eval(in, effectiveContext);
@@ -4781,6 +4800,10 @@ public abstract class Expr {
         }
 
         private Object evaluateDateFromParts(Map<String, Object> context, boolean iso) {
+            if (hasNullParameter(params, context, params.keySet().toArray(new String[0]))) {
+                return null;
+            }
+
             // Defaults to UTC, honouring an explicit "timezone" part like real MongoDB.
             ZoneId zone = ZoneOffset.UTC;
             Expr tz = params.get("timezone");
@@ -4869,6 +4892,8 @@ public abstract class Expr {
 
     private static class FieldExpr extends Expr {
 
+        private static final Set<String> LOOP_VARIABLES = Set.of("$IDX", "$this", "$value");
+
         private final String fieldRef;
 
         public FieldExpr(String fieldRef) {
@@ -4881,12 +4906,17 @@ public abstract class Expr {
 
         @Override
         public Object evaluate(Map<String, Object> context) {
+            String p = fieldRef.substring(1);
+            String[] pth = p.split("\\.");
+
+            // the variables of $map, $filter and $reduce: without a loop that binds them mongod refuses the expression
+            if (p.startsWith("$") && LOOP_VARIABLES.contains(pth[0]) && (context == null || !context.containsKey(pth[0]))) {
+                throw expressionError(17276, "Use of undefined variable: " + pth[0].substring(1));
+            }
+
             if (context == null) {
                 return null;
             }
-
-            String p = fieldRef.substring(1);
-            String[] pth = p.split("\\.");
 
             if (context.containsKey(pth[0])) {
                 Object val = context.get(pth[0]);

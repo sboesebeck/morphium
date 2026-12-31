@@ -2749,7 +2749,7 @@ tasks:
 - id: MOR-143
   title: 'InMemoryDriver: a Decimal128 and a double are not compared by value'
   type: defect
-  status: open
+  status: done
   priority: 3
   effort: S
   description: 'mongod compares numbers of different BSON types by their exact value. Executed: a stored double 2.5 and a raw filter with BigDecimal 2.5: 0 hits on the InMemoryDriver, 1 on mongo:8. A stored Decimal128 0.1 and a typed range with the double 0.1: 1 hit on the InMemoryDriver, 0 on mongo:8 (0.1 has no exact double). Equality never crosses the two types, a range compares through doubleValue(). #342 and #344 fixed the same family for int, long and double.'
@@ -2761,6 +2761,10 @@ tasks:
   - 'docs/research/value-parity-and-tightening-options.md G9'
   - 'morphium-core/src/main/java/de/caluga/morphium/driver/inmem/QueryHelper.java'
   ticket: 'GitHub #584'
+  evidence: 'Values fixed by 8d296648b, no bdExact line is left in known-gaps.tsv; DecimalExactValueParityTest (find, $in, ranges, sort, index, distinct, $group) passed before and after on InMemoryDriver, MongoDB 9.0.4, InMemoryDriver and PoppyDB, 31 tests with TimestampAndDateParityTest, 0 failures on each; in-memory run of the aggregation, expression, query and change stream classes 1470 tests, 0 failures, 17 skipped. NaN and -0 stay different, they are not about exactness.'
+  commits:
+  - 8d296648b
+  - a359a617f
 - id: MOR-144
   title: 'InMemoryDriver: a String filter matches a stored ObjectId, and a range on an ObjectId finds nothing'
   type: defect
@@ -3115,7 +3119,7 @@ tasks:
 - id: MOR-167
   title: 'Expr.allElementsTrue treats its one array argument as a single boolean operand'
   type: defect
-  status: open
+  status: done
   priority: 3
   effort: S
   description: '{$allElementsTrue: ["$arr"]} evaluates to false for arr = [2, 4, 9] on the InMemoryDriver and on PoppyDB: the varargs builder treats the array as one boolean operand. mongod takes one array argument and answers true. Seen while writing the parser test for the varargs fallback in Expr.parse; $anyElementTrue is built the same way and has to be checked with it.'
@@ -3124,10 +3128,13 @@ tasks:
   source:
   - morphium-core/src/main/java/de/caluga/morphium/aggregation/Expr.java
   ticket: 'GitHub #584'
+  evidence: 'ExprElementsAndElemAtParityTest (red before: false for an array of true values), MongoDB 9.0.4, InMemoryDriver and PoppyDB, 31 tests with TimestampAndDateParityTest, 0 failures on each; in-memory run of the aggregation, expression, query and change stream classes 1470 tests, 0 failures, 17 skipped.'
+  commits:
+  - 408d6a642
 - id: MOR-168
   title: 'Expr.avg and Expr.sum with one operand answer another type than mongod'
   type: defect
-  status: open
+  status: done
   priority: 3
   effort: S
   description: 'Expr.avg(Expr) on an operand that is not an array returns the value itself: an int stays an int, a string stays a string; mongod answers a double, or null for a value that is not a number. Expr.sum(Expr) answers a double for an array of ints where mongod answers an int. Since the fix of the overload choice in Expr.parse both are reached deterministically; before, it depended on the order in which the JVM listed the methods.'
@@ -3136,6 +3143,9 @@ tasks:
   source:
   - morphium-core/src/main/java/de/caluga/morphium/aggregation/Expr.java
   ticket: 'GitHub #584'
+  evidence: 'ExprNumberTypesParityTest (red before: double for int sums, int returned by $avg), MongoDB 9.0.4, InMemoryDriver and PoppyDB, 31 tests with TimestampAndDateParityTest, 0 failures on each; in-memory run of the aggregation, expression, query and change stream classes 1470 tests, 0 failures, 17 skipped.'
+  commits:
+  - 5c4a2a6fe
 - id: MOR-169
   title: 'JDQL: an integer literal beyond the range of a long is refused, also for a BigInteger field'
   type: defect
@@ -4077,7 +4087,7 @@ tasks:
 - id: MOR-228
   title: 'InMemoryDriver expressions: $add with a null operand and $arrayElemAt with a negative index'
   type: defect
-  status: open
+  status: done
   priority: 3
   effort: S
   description: 'Found by the probe of MOR-155. {$add: [1, null]} answers null on mongod and 1.0 on the InMemoryDriver (the null is logged as Cannot evaluate and skipped). {$arrayElemAt: [[1, 2], -1]} answers 2 on mongod (a negative index counts from the end) and fails on the InMemoryDriver with Index -1 out of bounds. Probably more operators skip a null where mongod answers null: check the arithmetic operators in Expr.java.'
@@ -4087,6 +4097,9 @@ tasks:
   - morphium-core/src/main/java/de/caluga/morphium/aggregation/Expr.java
   depends_on:
   - MOR-155
+  evidence: 'ExprNullOperandParityTest and ExprElementsAndElemAtParityTest (red before: Java exceptions, 1.0 for $add with null), MongoDB 9.0.4, InMemoryDriver and PoppyDB, 31 tests with TimestampAndDateParityTest, 0 failures on each; in-memory run of the aggregation, expression, query and change stream classes 1470 tests, 0 failures, 17 skipped.'
+  commits:
+  - ff2e7ba1a
 - id: MOR-229
   title: 'InMemoryDriver: _id with an operator map ($in, $eq, a range) is a collection scan when only the _id index exists'
   type: implementation
