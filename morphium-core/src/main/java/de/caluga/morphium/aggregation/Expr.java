@@ -3242,7 +3242,7 @@ public abstract class Expr {
         return new OpExpr("mergeObjects", Arrays.asList(docs)) {
             @Override
             public Object evaluate(Map<String, Object> context) {
-                Map<String, Object> res = new HashMap<>();
+                Map<String, Object> res = new LinkedHashMap<>();
 
                 for (Expr e : docs) {
                     Object val = eval(e, context);

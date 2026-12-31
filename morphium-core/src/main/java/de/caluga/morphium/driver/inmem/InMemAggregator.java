@@ -1243,7 +1243,7 @@ public class InMemAggregator<T, R> implements Aggregator<T, R> {
             case "$set":
             case "$addFields":
                 for (Map<String, Object> o : data) {
-                    Map<String, Object> obj = new HashMap<>(o);
+                    Map<String, Object> obj = new LinkedHashMap<>(o);
                     ret.add(obj);
                     @SuppressWarnings("unchecked")
                     Map<String, Object> op = (((Map<String, Object>) step.get(stage)));
@@ -1313,7 +1313,7 @@ public class InMemAggregator<T, R> implements Aggregator<T, R> {
                             var result = expr.evaluate(obj);
                             // the group is keyed by content (MOR-137): equal byte[] values are one group
                             id = QueryHelper.valueKey(result);
-                            res.putIfAbsent(id, new HashMap<>());
+                            res.putIfAbsent(id, new LinkedHashMap<>());
                             res.get(id).putIfAbsent("_id", result);
                         } else {
                             log.info("ID is combined...");
@@ -1334,7 +1334,7 @@ public class InMemAggregator<T, R> implements Aggregator<T, R> {
                             }
 
                             id = QueryHelper.valueKey(newIdMap);
-                            res.putIfAbsent(id, new HashMap<>());
+                            res.putIfAbsent(id, new LinkedHashMap<>());
                             res.get(id).putIfAbsent("_id", newIdMap);
                         }
                     } else {
@@ -1351,7 +1351,7 @@ public class InMemAggregator<T, R> implements Aggregator<T, R> {
                         // byte[] are one group, as on mongod. The _id of the group stays the value.
                         final Object gid = id;
                         id = QueryHelper.valueKey(gid);
-                        res.computeIfAbsent(id, k -> new HashMap<>()).putIfAbsent("_id", gid);
+                        res.computeIfAbsent(id, k -> new LinkedHashMap<>()).putIfAbsent("_id", gid);
                     }
 
                     for (String fld : group.keySet()) {
@@ -1467,7 +1467,7 @@ public class InMemAggregator<T, R> implements Aggregator<T, R> {
                                     // $mergeObjects: Merges multiple documents into a single document
                                     // Can be used to merge objects from an array or multiple field references
                                     Object mergeValue = ((Map<?, ?>) opValue).get(op);
-                                    Map<String, Object> mergedDoc = new HashMap<>();
+                                    Map<String, Object> mergedDoc = new LinkedHashMap<>();
                                     // a list is the engine's own form: several documents at once
                                     Object merged = computedValueOrMissing(mergeValue, o);
 
@@ -1479,7 +1479,7 @@ public class InMemAggregator<T, R> implements Aggregator<T, R> {
 
                                     // Merge into existing result for this group
                                     if (!res.get(id).containsKey(fld)) {
-                                        res.get(id).put(fld, new HashMap<String, Object>());
+                                        res.get(id).put(fld, new LinkedHashMap<String, Object>());
                                     }
 
                                     if (res.get(id).get(fld) instanceof Map) {
@@ -3444,7 +3444,7 @@ public class InMemAggregator<T, R> implements Aggregator<T, R> {
             return;
         }
 
-        Map<String, Object> sub = value instanceof Map ? new HashMap<>((Map<String, Object>) value) : new HashMap<>();
+        Map<String, Object> sub = value instanceof Map ? new LinkedHashMap<>((Map<String, Object>) value) : new LinkedHashMap<>();
         removeMissingField(sub, path.substring(dot + 1));
         doc.put(head, sub);
     }
