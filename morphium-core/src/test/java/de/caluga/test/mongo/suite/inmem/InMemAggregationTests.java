@@ -185,7 +185,8 @@ public class InMemAggregationTests extends MorphiumInMemTestBase {
             morphium.store(u);
         }
         Aggregator<UncachedObject, Map> agg = morphium.createAggregator(UncachedObject.class, Map.class);
-        agg.group("all").push("mods", "$value");
+        // the field has to exist: $push leaves a missing value out, as mongod does (#697)
+        agg.group("all").push("mods", "$counter");
         List<Map<String, Object>> lst = agg.aggregateMap();
         log.info(Utils.toJsonString(lst.get(0)));
         assertTrue((lst.size() == 1));

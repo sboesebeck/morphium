@@ -324,7 +324,8 @@ public class ExprTest {
         assertEquals("date", Expr.type(Expr.field("d")).evaluate(Doc.of("d", refInstant())));
         assertEquals("array", Expr.type(Expr.field("a")).evaluate(Doc.of("a", java.util.List.of(1))));
         assertEquals("object", Expr.type(Expr.field("o")).evaluate(Doc.of("o", Doc.of("x", 1))));
-        assertEquals("null", Expr.type(Expr.field("missing")).evaluate(Doc.of()));
+        assertEquals("missing", Expr.type(Expr.field("missing")).evaluate(Doc.of()));
+        assertEquals("null", Expr.type(Expr.field("n")).evaluate(Doc.of("n", null)));
         assertEquals("objectId", Expr.type(Expr.field("id")).evaluate(Doc.of("id", new de.caluga.morphium.driver.MorphiumId())));
     }
 

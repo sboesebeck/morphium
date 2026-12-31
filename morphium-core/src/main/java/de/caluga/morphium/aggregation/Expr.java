@@ -51,6 +51,11 @@ public abstract class Expr {
 
     public abstract Object evaluate(Map<String, Object> context);
 
+    /** as {@link #evaluate}, but {@link ExprPaths#MISSING} where this expression has no value instead of null */
+    public Object evaluateOrMissing(Map<String, Object> context) {
+        return evaluate(context);
+    }
+
     private static Map parseMap(Map <?, ? > o) {
         // LinkedHashMap: key order carries meaning for some operator documents
         // (e.g. a multi-field sortBy spec of $sortArray)
@@ -559,7 +564,11 @@ public abstract class Expr {
                 Map<String, Object> ret = new LinkedHashMap<>();
 
                 for (Map.Entry<String, Expr> e : map.entrySet()) {
-                    ret.put(e.getKey(), e.getValue().evaluate(context));
+                    Object value = e.getValue().evaluateOrMissing(context);
+
+                    if (value != ExprPaths.MISSING) {
+                        ret.put(e.getKey(), value);
+                    }
                 }
 
                 return ret;
@@ -762,6 +771,11 @@ public abstract class Expr {
         }
 
         return r;
+    }
+
+    private static Object evalOrMissing(Expr e, Map<String, Object> context) {
+        Object r = e.evaluateOrMissing(context);
+        return r instanceof Expr nested ? evalOrMissing(nested, context) : r;
     }
 
     public static Expr multiply(Expr e1, Expr e2) {
@@ -2276,6 +2290,15 @@ public abstract class Expr {
                         && !Boolean.FALSE.equals(condResult)
                         && !Integer.valueOf(0).equals(condResult);
                 return isTrue ? eval(caseTrue, context) : eval(caseFalse, context);
+            }
+
+            @Override
+            public Object evaluateOrMissing(Map<String, Object> context) {
+                Object condResult = eval(condition, context);
+                boolean isTrue = condResult != null
+                        && !Boolean.FALSE.equals(condResult)
+                        && !Integer.valueOf(0).equals(condResult);
+                return evalOrMissing(isTrue ? caseTrue : caseFalse, context);
             }
         };
     }
@@ -4052,16 +4075,13 @@ public abstract class Expr {
         return new OpExprNoList("type", e) {
             @Override
             public Object evaluate(Map<String, Object> context) {
-                return bsonTypeName(eval(e, context));
+                Object value = evalOrMissing(e, context);
+                return value == ExprPaths.MISSING ? "missing" : bsonTypeName(value);
             }
         };
     }
 
-    /**
-     * BSON type name as returned by MongoDB's $type expression operator. A missing field
-     * cannot be distinguished from an explicit null here, so both report "null" (the server
-     * would report "missing" for absent fields).
-     */
+    /** BSON type name as returned by MongoDB's $type expression operator; "missing" is up to the caller */
     static String bsonTypeName(Object v) {
         if (v == null) {
             return "null";
@@ -4631,6 +4651,15 @@ public abstract class Expr {
 
             @Override
             public Object evaluate(Map<String, Object> context) {
+                return eval(in, bind(context));
+            }
+
+            @Override
+            public Object evaluateOrMissing(Map<String, Object> context) {
+                return evalOrMissing(in, bind(context));
+            }
+
+            private Map<String, Object> bind(Map<String, Object> context) {
                 Map<String, Object> effectiveContext = new HashMap<>(context);
 
                 for (String k : vars.keySet()) {
@@ -4638,10 +4667,17 @@ public abstract class Expr {
                         variableName(k);
                     }
 
-                    bindVariable(effectiveContext, k, eval(vars.get(k), context));
+                    Object value = evalOrMissing(vars.get(k), context);
+
+                    if (value == ExprPaths.MISSING) {
+                        // an unbound variable resolves to a missing value
+                        effectiveContext.remove("$" + k);
+                    } else {
+                        bindVariable(effectiveContext, k, value);
+                    }
                 }
 
-                return eval(in, effectiveContext);
+                return effectiveContext;
             }
         };
     }
@@ -4975,8 +5011,14 @@ public abstract class Expr {
 
         @Override
         public Object evaluate(Map<String, Object> context) {
+            Object ret = evaluateOrMissing(context);
+            return ret == ExprPaths.MISSING ? null : ret;
+        }
+
+        @Override
+        public Object evaluateOrMissing(Map<String, Object> context) {
             String p = fieldRef.substring(1);
-            String[] pth = p.split("\\.");
+            String[] pth = p.indexOf('.') < 0 ? new String[] {p} : p.split("\\.");
 
             // the variables of $map, $filter and $reduce: without a loop that binds them mongod refuses the expression
             if (p.startsWith("$") && LOOP_VARIABLES.contains(pth[0]) && (context == null || !context.containsKey(pth[0]))) {
@@ -4988,33 +5030,29 @@ public abstract class Expr {
             }
 
             if (context.containsKey(pth[0])) {
-                Object val = context.get(pth[0]);
-
-                for (int i = 1; i < pth.length; i++) {
-                    if (val == null) {
-                        return null;
-                    }
-
-                    if (i < pth.length) {
-                        if (val instanceof Map) {
-                            val = ((Map) val).get(pth[i]);
-                        } else if (val instanceof List) {
-                            try {
-                                int idx = Integer.parseInt(pth[i]);
-                                val = ((List) val).get(idx);
-                            } catch (Exception e) {
-                                //wrong index
-                            }
-                        }
-                    }
-                }
-
-                return val;
+                return ExprPaths.resolve(context.get(pth[0]), pth, 1);
             }
 
-            AnnotationAndReflectionHelper an = new AnnotationAndReflectionHelper(true);
-            String n = an.convertCamelCase(fieldRef.substring(1));
-            return context.get(n);
+            if ("$ROOT".equals(pth[0]) || "$CURRENT".equals(pth[0])) {
+                return ExprPaths.resolve(withoutVariables(context), pth, 1);
+            }
+
+            String n = new AnnotationAndReflectionHelper(true).convertCamelCase(p);
+            Object ret = context.get(n);
+            return ret == null && !context.containsKey(n) ? ExprPaths.MISSING : ret;
+        }
+
+        /** the context is the document plus the variables, which are no fields of it */
+        private static Map<String, Object> withoutVariables(Map<String, Object> context) {
+            for (String key : context.keySet()) {
+                if (key.startsWith("$")) {
+                    Map<String, Object> ret = new LinkedHashMap<>(context);
+                    ret.keySet().removeIf(k -> k.startsWith("$"));
+                    return ret;
+                }
+            }
+
+            return context;
         }
 
         @Override
