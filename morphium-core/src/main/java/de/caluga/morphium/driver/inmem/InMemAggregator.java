@@ -1957,8 +1957,16 @@ public class InMemAggregator<T, R> implements Aggregator<T, R> {
                 // as mongod: the valid documents are written, the command fails at the end
                 List<MorphiumDriverException> invalid = new ArrayList<>();
 
+                // a missing "on" field is null, but not for an index that leaves such documents out
+                boolean sparse = isOnlySparse(mergeDriver, mergeDb, mergeColl, onFields);
+
                 for (Map<String, Object> doc : data) {
                     Map<String, Object> onQuery = new HashMap<>();
+
+                    if (onFields.contains("_id") && !doc.containsKey("_id")) {
+                        doc = new LinkedHashMap<>(doc);
+                        doc.put("_id", new MorphiumId());
+                    }
 
                     for (String onField : onFields) {
                         if (hasArrayOnPath(doc, onField)) {
@@ -1967,9 +1975,9 @@ public class InMemAggregator<T, R> implements Aggregator<T, R> {
 
                         Object v = getByPath(doc, onField);
 
-                        if (v == null && !doc.containsKey(onField)) {
-                            throw mongoCommandError(51132,
-                                "$merge document is missing the 'on' field '" + onField + "'");
+                        if (v == null && sparse) {
+                            throw mongoCommandError(51132, "$merge write error: 'on' field '" + onField
+                                    + "' cannot be missing, null or undefined if supporting index is sparse");
                         }
 
                         onQuery.put(onField, v);
@@ -3078,6 +3086,27 @@ public class InMemAggregator<T, R> implements Aggregator<T, R> {
         }
 
         return current;
+    }
+
+    /** whether there is a unique index on exactly these fields and every such index is sparse */
+    private static boolean isOnlySparse(InMemoryDriver driver, String db, String collection, List<String> fields) {
+        boolean sparse = false;
+
+        for (Map<String, Object> index : driver.getIndexes(db, collection)) {
+            Set<String> keys = new HashSet<>(index.keySet());
+            keys.remove("$options");
+
+            if (keys.equals(new HashSet<>(fields)) && index.get("$options") instanceof Map<?, ?> options
+                    && MongoNumbers.isTrue(options.get("unique"))) {
+                if (!MongoNumbers.isTrue(options.get("sparse"))) {
+                    return false;
+                }
+
+                sparse = true;
+            }
+        }
+
+        return sparse;
     }
 
     /**

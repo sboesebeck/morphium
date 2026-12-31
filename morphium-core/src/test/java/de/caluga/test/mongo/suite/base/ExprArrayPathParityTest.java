@@ -1,5 +1,7 @@
 package de.caluga.test.mongo.suite.base;
 
+import static org.junit.jupiter.api.Assertions.assertNotNull;
+import de.caluga.morphium.driver.commands.FindCommand;
 import de.caluga.morphium.Morphium;
 import de.caluga.morphium.driver.commands.CreateIndexesCommand;
 import de.caluga.morphium.driver.commands.DropMongoCommand;
@@ -206,6 +208,44 @@ public class ExprArrayPathParityTest extends ExprParityTestBase {
                 fill(m, COLL, doc("_id", 1, "a", a));
                 refusedPipeline(m, COLL, 51185, List.of(stage("$merge", doc("into", target, "on", "a.b"))));
             }
+        }
+    }
+
+    /** #698: a missing "on" field is null, unless the unique index is sparse */
+    @ParameterizedTest
+    @MethodSource("getMorphiumInstancesNoSingle")
+    public void mergeOnAMissingField(Morphium m) throws Exception {
+        try (m) {
+            requireMongo(m, 8, 0);
+            String target = "missing_on_merge_target";
+            Map<String, Object> intoTarget = stage("$merge", doc("into", target, "on", "a.b"));
+
+            for (boolean sparse : new boolean[] {false, true}) {
+                with(m, con -> new DropMongoCommand(con).setDb(m.getDatabase()).setColl(target).execute());
+                with(m, con -> new CreateIndexesCommand(con).setDb(m.getDatabase()).setColl(target)
+                     .addIndex(IndexDescription.fromMaps(doc("a.b", 1), doc("unique", true, "sparse", sparse))).execute());
+
+                for (Object a : new Object[] {doc(), doc("b", null)}) {
+                    fill(m, COLL, doc("_id", 1, "a", a));
+
+                    if (sparse) {
+                        refusedPipeline(m, COLL, 51132, List.of(intoTarget));
+                    } else {
+                        aggregate(m, COLL, List.of(intoTarget));
+                    }
+                }
+
+                var written = with(m, con -> new FindCommand(con).setDb(m.getDatabase()).setColl(target).setFilter(doc()).execute());
+                assertEquals(sparse ? 0 : 1, written.size(), "sparse " + sparse);
+            }
+
+            // a document without _id gets one
+            with(m, con -> new DropMongoCommand(con).setDb(m.getDatabase()).setColl(target).execute());
+            fill(m, COLL, doc("_id", 1, "v", 1));
+            aggregate(m, COLL, List.of(stage("$project", doc("_id", 0, "v", 1)), stage("$merge", doc("into", target))));
+            var written = with(m, con -> new FindCommand(con).setDb(m.getDatabase()).setColl(target).setFilter(doc()).execute());
+            assertEquals(1, written.size());
+            assertNotNull(written.get(0).get("_id"));
         }
     }
 
