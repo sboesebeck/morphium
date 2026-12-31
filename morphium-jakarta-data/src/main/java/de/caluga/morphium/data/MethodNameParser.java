@@ -298,7 +298,7 @@ public final class MethodNameParser {
      * Converts a PascalCase field segment from a method name to a Java field name.
      * E.g. "Status" → "status", "CustomerName" → "customerName".
      */
-    private static String resolveFieldName(String part, java.util.Set<String> entityFields) {
+    static String resolveFieldName(String part, java.util.Set<String> entityFields) {
         String camelCase = decapitalize(part);
         if (entityFields != null && !entityFields.isEmpty()) {
             // Try exact match first

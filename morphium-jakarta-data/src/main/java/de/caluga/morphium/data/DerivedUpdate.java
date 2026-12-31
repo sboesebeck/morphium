@@ -8,6 +8,7 @@ import java.util.ArrayList;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Set;
+import java.util.function.UnaryOperator;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
@@ -50,6 +51,15 @@ public final class DerivedUpdate {
      * @throws IllegalStateException with a message that names the method
      */
     public static AtomicUpdateSpec derive(String methodName, String paramMapSpec, boolean countForm, Set<String> entityFields) {
+        return deriveWith(methodName, paramMapSpec, countForm, part -> MethodNameParser.resolveFieldName(part, entityFields),
+                UnaryOperator.identity());
+    }
+
+    /**
+     * {@link #derive} with resolvers for the property names (GH-695): one for the names in the condition, one for the names of the value parameters. Each answers the Java path or
+     * throws an {@link IllegalArgumentException}.
+     */
+    public static AtomicUpdateSpec deriveWith(String methodName, String paramMapSpec, boolean countForm, UnaryOperator<String> condition, UnaryOperator<String> value) {
         Matcher m = NAME.matcher(methodName);
 
         if (!m.matches()) {
@@ -60,7 +70,7 @@ public final class DerivedUpdate {
         QueryDescriptor criteria;
 
         try {
-            criteria = MethodNameParser.parse("deleteBy" + m.group(1), entityFields);
+            criteria = MethodNameParser.parseWith("deleteBy" + m.group(1), condition);
         } catch (IllegalArgumentException e) {
             throw new IllegalStateException(methodName + ": " + e.getMessage(), e);
         }
@@ -93,11 +103,19 @@ public final class DerivedUpdate {
                         + "compile with -parameters or name it with @Param");
             }
 
-            if (!seen.add(field)) {
-                throw new IllegalStateException(methodName + ": the field " + field + " is set twice");
+            String target;
+
+            try {
+                target = value.apply(field);
+            } catch (IllegalArgumentException e) {
+                throw new IllegalStateException(methodName + ": " + e.getMessage(), e);
             }
 
-            set.add(AtomicUpdateSpec.assignment(field, field, null));
+            if (!seen.add(target)) {
+                throw new IllegalStateException(methodName + ": the field " + target + " is set twice");
+            }
+
+            set.add(AtomicUpdateSpec.assignment(target, field, null));
         }
 
         String where = String.join(criteria.combinator() == Combinator.OR ? " OR " : " AND ", terms);

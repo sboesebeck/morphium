@@ -619,6 +619,9 @@ public final class JdqlMethodBridge {
         Class<?> fieldType = fieldType(morphium, entityClass, cond.fieldName());
         // the literals true and false come from the parser as cond.literal() and have no valueRef: they are the operand of the ordering operators too (MOR-227)
         Object value = cond.literal() != null ? cond.literal() : resolveValue(cond.valueRef(), paramValues, fieldType);
+        // Query.f() converts an id for a field of the entity, not behind a path: "owner <> :id" with the String form matched every document (GH-695)
+        java.lang.reflect.Field pathLeaf = cond.fieldName().indexOf('.') < 0 ? null : leafField(morphium, entityClass, cond.fieldName());
+        value = convertIds(morphium, value, pathLeaf);
 
         // Resolve the effective operator (invert if negated)
         JdqlQuery.Operator op = cond.negated() ? invertOperator(cond.operator()) : cond.operator();
@@ -643,7 +646,7 @@ public final class JdqlMethodBridge {
             case LT -> field.lt(value);
             case LTE -> field.lte(value);
             case BETWEEN -> {
-                Object value2 = resolveValue(cond.valueRef2(), paramValues, fieldType);
+                Object value2 = convertIds(morphium, resolveValue(cond.valueRef2(), paramValues, fieldType), pathLeaf);
                 if (cond.negated()) {
                     // NOT BETWEEN a AND b → field < a OR field > b
                     List<Query> orQueries = new ArrayList<>();
@@ -674,6 +677,27 @@ public final class JdqlMethodBridge {
             case IS_NULL -> field.eq(null);
             case IS_NOT_NULL -> field.ne(null);
         }
+    }
+
+    /** the field at a path, null if it cannot be told */
+    private static java.lang.reflect.Field leafField(Morphium morphium, Class<?> entityClass, String path) {
+        try {
+            return new PropertyResolver(morphium.getARHelper(), entityClass).property(path).leaf();
+        } catch (IllegalArgumentException e) {
+            return null;
+        }
+    }
+
+    private static Object convertIds(Morphium morphium, Object value, java.lang.reflect.Field field) {
+        if (field == null || value == null) {
+            return value;
+        }
+
+        if (value instanceof Collection<?> collection) {
+            return collection.stream().map(element -> morphium.getMapper().convertIdValue(element, field)).collect(java.util.stream.Collectors.toList());
+        }
+
+        return morphium.getMapper().convertIdValue(value, field);
     }
 
     /**

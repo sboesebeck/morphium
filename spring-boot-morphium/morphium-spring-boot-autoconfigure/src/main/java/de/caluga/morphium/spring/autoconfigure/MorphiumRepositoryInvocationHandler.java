@@ -366,7 +366,7 @@ class MorphiumRepositoryInvocationHandler implements InvocationHandler {
         AtomicUpdateSpec spec = au != null
                 ? new AtomicUpdateSpec(au.where(), assignments(au.set(), where), assignments(au.setOnInsert(), where), assignments(au.inc(), where), au.upsert(), au.many(),
                         au.returns(), getOrderBySpec(method), paramMapSpec)
-                : DerivedUpdate.derive(method.getName(), paramMapSpec, countForm, entityFieldsOf(delegate, entityClass));
+                : derivedUpdate(delegate, method, paramMapSpec, countForm, where);
         java.util.Set<String> entityFields = entityFieldsOf(delegate, entityClass);
 
         spec.validate(where, countForm ? AtomicUpdateSpec.Form.COUNT : AtomicUpdateSpec.Form.DOCUMENT, paramNames, entityFields);
@@ -388,6 +388,16 @@ class MorphiumRepositoryInvocationHandler implements InvocationHandler {
         }
 
         return args -> JdqlMethodBridge.executeAtomicDocument(delegate, encoded, args != null ? args : new Object[0]);
+    }
+
+    private static AtomicUpdateSpec derivedUpdate(AbstractMorphiumRepository<?, ?> delegate, Method method, String paramMapSpec, boolean countForm, String where) {
+        PropertyResolver resolver = new PropertyResolver(delegate.getMorphium().getARHelper(), delegate.getMetadata().entityClass());
+
+        try {
+            return DerivedUpdate.deriveWith(method.getName(), paramMapSpec, countForm, resolver::resolveUpdateCondition, name -> resolver.property(name).path());
+        } catch (IllegalStateException e) {
+            throw new IllegalStateException(where.substring(0, where.lastIndexOf('.') + 1) + e.getMessage(), e);
+        }
     }
 
     private static java.util.Set<String> entityFieldsOf(AbstractMorphiumRepository<?, ?> delegate, Class<?> entityClass) {
