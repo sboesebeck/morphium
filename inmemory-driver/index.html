@@ -934,6 +934,17 @@
 </li>
         
           <li class="md-nav__item">
+  <a href="#tailable-cursors" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Tailable Cursors
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
   <a href="#messaging-system-v61" class="md-nav__link">
     <span class="md-ellipsis">
       
@@ -2988,6 +2999,17 @@
 </li>
         
           <li class="md-nav__item">
+  <a href="#tailable-cursors" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Tailable Cursors
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
   <a href="#messaging-system-v61" class="md-nav__link">
     <span class="md-ellipsis">
       
@@ -3590,6 +3612,13 @@
 <li>✅ <strong>PoppyDB Integration</strong>: Full change stream support via wire protocol (v6.1.0)</li>
 <li><strong>Order</strong>: the sequence of the events is the order of the writes, and events are delivered in that order (#607). A watch gets the events from its registration (or resume token) on</li>
 </ul>
+<h3 id="tailable-cursors">Tailable Cursors<a class="headerlink" href="#tailable-cursors" title="Permanent link">&para;</a></h3>
+<p><code>Query.tail()</code> and a tailable <code>find</code> deliver the matching documents that exist and then every matching document that is inserted, in the order of the writes.
+- Only inserts are delivered (an upsert that inserts is one). Updates, replaces and deletes are not.
+- Documents that are inserted later are matched with the filter and collation of the query. The projection is applied to the first batch only.
+- A cursor holds at most 100000 unread documents (<code>InMemoryDriver.setTailCursorLimit</code>). With more it ends, and the <code>getMore</code> fails with code 136 (<code>CappedPositionLost</code>).
+- A cursor ends with <code>killCursors</code>, <code>resetData</code>, a shutdown of the driver, or when the connection that opened it is released. A drop or rename does not end it: it goes on with a collection that is created again under the name.
+- In server mode (PoppyDB) the driver keeps no tailable cursor, the server does.</p>
 <h3 id="messaging-system-v61">Messaging System (v6.1)<a class="headerlink" href="#messaging-system-v61" title="Permanent link">&para;</a></h3>
 <ul>
 <li>✅ <strong>StandardMessaging</strong>: Single-collection messaging with change streams</li>
