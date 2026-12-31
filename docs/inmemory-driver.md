@@ -61,6 +61,14 @@ mvn test -Dmorphium.driver=inmem
 - ✅ **PoppyDB Integration**: Full change stream support via wire protocol (v6.1.0)
 - **Order**: the sequence of the events is the order of the writes, and events are delivered in that order (#607). A watch gets the events from its registration (or resume token) on
 
+### Tailable Cursors
+`Query.tail()` and a tailable `find` deliver the matching documents that exist and then every matching document that is inserted, in the order of the writes.
+- Only inserts are delivered (an upsert that inserts is one). Updates, replaces and deletes are not.
+- Documents that are inserted later are matched with the filter and collation of the query. The projection is applied to the first batch only.
+- A cursor holds at most 100000 unread documents (`InMemoryDriver.setTailCursorLimit`). With more it ends, and the `getMore` fails with code 136 (`CappedPositionLost`).
+- A cursor ends with `killCursors`, `resetData`, a shutdown of the driver, or when the connection that opened it is released. A drop or rename does not end it: it goes on with a collection that is created again under the name.
+- In server mode (PoppyDB) the driver keeps no tailable cursor, the server does.
+
 ### Messaging System (v6.1)
 - ✅ **StandardMessaging**: Single-collection messaging with change streams
 - ✅ **MultiCollectionMessaging**: Multi-collection messaging

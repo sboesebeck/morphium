@@ -359,6 +359,9 @@ One atomic conditional update or upsert per repository method (`where`, `set`, `
 
 ### Fixed
 
+#### A tailable cursor of the InMemoryDriver delivers every inserted document (#675)
+Documents written between two `getMore` calls were lost, updates of existing documents were delivered as new ones, and two tails on one driver could read each other's answers. A cursor now keeps one subscription from its `find` until it is killed or its connection is given back; with more than 100000 unread documents it ends with error code 136 (`CappedPositionLost`), see `docs/inmemory-driver.md`.
+
 #### `$out` and `$merge` run on the primary only (#655)
 An aggregation with `$out` or `$merge` goes to the primary, whatever read preference is configured. A PoppyDB secondary refuses it and `collMod` with `NotWritablePrimary` (10107); it used to write the result into its own data only.
 

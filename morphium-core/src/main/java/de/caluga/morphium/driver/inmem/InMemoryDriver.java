@@ -784,7 +784,6 @@ public class InMemoryDriver implements MorphiumDriver, MongoConnection {
     private final Map<String, AtomicLong> cappedCurrentBytesByCollection = new ConcurrentHashMap<>();
     private final List<WatchMonitor> monitors = new CopyOnWriteArrayList<>();
     private final BlockingQueue<Runnable> eventQueue = new LinkedBlockingDeque<>();
-    private final java.util.concurrent.ConcurrentLinkedQueue<Map<String, Object>> commandResults = new java.util.concurrent.ConcurrentLinkedQueue<>();
     private final java.util.concurrent.ConcurrentHashMap<Integer, Map<String, Object>> commandResultsById = new java.util.concurrent.ConcurrentHashMap<>();
     // Method cache for lock-free command dispatch
     private final java.util.concurrent.ConcurrentHashMap < Class<?>, Method> commandMethodCache = new java.util.concurrent.ConcurrentHashMap<>();
@@ -845,15 +844,6 @@ public class InMemoryDriver implements MorphiumDriver, MongoConnection {
         }
     }
 
-    private void addQueuedResult(Map<String, Object> res) {
-        Map<String, Object> toStore = res == null ? prepareResult(Doc.of("ok", 0.0, "errmsg", "null result")) : res;
-        commandResults.offer(toStore);
-    }
-
-    private void addResultAndQueue(int id, Map<String, Object> res) {
-        addResult(id, res);
-        addQueuedResult(res);
-    }
     private final Map < String, Class <? extends MongoCommand>> commandsCache = new HashMap<>();
     // Cache reflected Method and Constructor lookups to avoid per-call reflection overhead
     private final Map < Class<?>, java.lang.reflect.Method> runCommandMethodCache = new ConcurrentHashMap<>();
@@ -861,12 +851,11 @@ public class InMemoryDriver implements MorphiumDriver, MongoConnection {
     private final AtomicInteger commandNumber = new AtomicInteger(0);
     private final AtomicInteger connectionId = new AtomicInteger(0);
     private final Map<DriverStatsKey, AtomicDecimal> stats = new ConcurrentHashMap<>();
-    private final Map<Long, FindCommand> cursors = new ConcurrentHashMap<>();
-    /** the watch behind the last getMore of a tailable cursor; its monitor guards the queued answers of these watches */
-    private final Map<Long, TailWatch> tailWatches = new HashMap<>();
-
-    private record TailWatch(String namespace, DriverTailableIterationCallback cb) {
-    }
+    /** the tailable cursors of client mode, in server mode the driver keeps no state for them (#675) */
+    private final Map<Long, TailCursor> tailCursors = new ConcurrentHashMap<>();
+    private volatile int tailCursorLimit = 100_000;
+    /** what the next readNextMessage answers with, for a caller that uses the driver itself as the connection */
+    private final ThreadLocal<TailReply> directTailReply = new ThreadLocal<>();
     // state for MorphiumCursor-based iterations
     private final Map<Long, InMemoryCursor> iterationCursors = new ConcurrentHashMap<>();
     // command-level cursor buffers (simulate MongoDB batches)
@@ -2354,6 +2343,7 @@ public class InMemoryDriver implements MorphiumDriver, MongoConnection {
         }
 
         monitors.clear();
+        endAllTailCursors();
         changeStreamSubscribers.clear();
         changeStreamHistory.clear();
         changeStreamHistorySize.set(0);
@@ -2368,13 +2358,6 @@ public class InMemoryDriver implements MorphiumDriver, MongoConnection {
         lastGlobalDropSequence.set(0);
         lastLostSequence.set(0);
         eventQueue.clear();
-        cursors.clear();
-
-        synchronized (tailWatches) {
-            tailWatches.clear();
-        }
-
-        commandResults.clear();
         // The by-id result store holds replies for commands issued BEFORE the reset - after a
         // reset nobody can meaningfully consume them anymore, and leaving them in place made
         // resetData() the one cleanup path that missed this map entirely.
@@ -2400,41 +2383,6 @@ public class InMemoryDriver implements MorphiumDriver, MongoConnection {
         }
 
         watchInternal(settings, null);
-    }
-
-    /**
-     * Starts a watch asynchronously but waits for the subscription to be registered before returning.
-     * This prevents race conditions where events could be missed if they occur between
-     * starting the async watch and registering the subscription.
-     */
-    private void watchAsync(WatchCommand settings) {
-        CountDownLatch registrationLatch = new CountDownLatch(1);
-        watchExec.execute(() -> {
-            try {
-                watchInternal(settings, registrationLatch);
-            } catch (MorphiumDriverException e) {
-                log.error("Error in async watch", e);
-            } finally {
-                settings.releaseConnection();
-            }
-        });
-
-        // Wait for the subscription to be registered before returning
-        try {
-            if (!registrationLatch.await(5, TimeUnit.SECONDS)) {
-                // Returning here hands back a watch that was never registered and has therefore
-                // missed everything since - the caller has no way to tell that from a healthy
-                // stream, so at least say so. The latch is counted down as soon as the
-                // subscription is registered, before any replay, so getting here means the task
-                // either never got a thread or threw on its way to registerSubscription - and the
-                // catch above logs that without ever counting the latch down.
-                log.warn("watch on {}.{} was not registered within 5s - the stream may have missed "
-                    + "events; continuing without it being confirmed",
-                    settings.getDb(), settings.getColl());
-            }
-        } catch (InterruptedException e) {
-            Thread.currentThread().interrupt();
-        }
     }
 
     private long watchInternal(WatchCommand settings, CountDownLatch registrationLatch) throws MorphiumDriverException {
@@ -2619,9 +2567,6 @@ public class InMemoryDriver implements MorphiumDriver, MongoConnection {
         stats.get(DriverStatsKey.REPLY_PROCESSED).incrementAndGet();
         Map<String, Object> data = commandResultsById.remove(queryId);
         if (data == null) {
-            data = commandResults.poll();
-        }
-        if (data == null) {
             return List.of();
         }
 
@@ -2649,9 +2594,6 @@ public class InMemoryDriver implements MorphiumDriver, MongoConnection {
     public MorphiumCursor getAnswerFor(int queryId, int batchsize) throws MorphiumDriverException {
         stats.get(DriverStatsKey.REPLY_PROCESSED).incrementAndGet();
         Map<String, Object> data = commandResultsById.remove(queryId);
-        if (data == null) {
-            data = commandResults.poll();
-        }
         if (data == null) {
             return new SingleBatchCursor(List.of());
         }
@@ -2826,6 +2768,14 @@ public class InMemoryDriver implements MorphiumDriver, MongoConnection {
             stats.get(DriverStatsKey.REPLY_RECEIVED);
 
             if (o instanceof Integer) {
+                TailReply reply = TailReply.of(cmd, (Integer) o, tailCursors);
+
+                if (reply == null) {
+                    directTailReply.remove();
+                } else {
+                    directTailReply.set(reply);
+                }
+
                 return (Integer) o;
             }
         } catch (IllegalAccessException e) {
@@ -6152,7 +6102,7 @@ public class InMemoryDriver implements MorphiumDriver, MongoConnection {
         int ret = commandNumber.incrementAndGet();
 
         for (Long id : cmd.getCursors()) {
-            dropCursor(id);
+            endTailCursor(id);
         }
 
         addResult(ret, prepareResult());
@@ -6184,50 +6134,24 @@ public class InMemoryDriver implements MorphiumDriver, MongoConnection {
         int ret = commandNumber.incrementAndGet();
         // MOR-139: a filter the wire encoder refuses is not a filter that matches nothing
         requireEncodableCommand(cmd.getFilter(), cmd.getSort(), cmd.getProjection());
-        List<Map<String, Object>> result;
-        try (JsCommandScope __jsScope = JsCommandScope.open(cmd.getMaxTimeMS() == null ? 0 : cmd.getMaxTimeMS(), serverSideJavascriptEnabled, javascriptTimeoutMs, serverSideJavascriptMaxEmitBytes)) {
-            result = runFind(cmd);
-        }
+        List<Map<String, Object>> result = null;
 
-        if (result == null) {
-            result = new ArrayList<>();
+        if (serverMode || cmd.isTailable() == null || !cmd.isTailable()) {
+            result = runFindInScope(cmd);
         }
 
         if (cmd.isTailable() != null && cmd.isTailable()) {
             long cursorId = ret;
-            cursors.put(cursorId, cmd);
-            final List<Map<String, Object>> tailableResult = result;
 
-            if (result.isEmpty()) {
-                // Transform the query to match against fullDocument fields in change stream events
-                Map<String, Object> watchQuery = prefixQueryWithFullDocument(cmd.getFilter());
-                WatchCommand watchCmd = new WatchCommand(this)
-                .setDb(cmd.getDb())
-                .setColl(cmd.getColl())
-                .setMaxTimeMS(cmd.getMaxTimeMS())
-                .setFullDocument(WatchCommand.FullDocumentEnum.updateLookup)
-                .setPipeline(Arrays.asList(Doc.of("$match", watchQuery)))
-                .setCb(new DriverTailableIterationCallback() {
-                    @Override
-                    public void incomingData(Map<String, Object> data, long dur) {
-                        tailableResult.add(data);
-                    }
-
-                    @Override
-                    public boolean isContinued() {
-                        return false;
-                    }
-                });
-
-                // Start watch asynchronously but wait for subscription to be registered
-                // to avoid race conditions where events could be missed
-                watchAsync(watchCmd);
+            // server mode: whoever serves the getMores owns the cursor (PoppyDB), nothing is kept here
+            if (!serverMode) {
+                result = openTailCursor(cursorId, cmd);
             }
 
             Map<String, Object> response = prepareResult();
             addCursor(cmd.getDb(), cmd.getColl(), response, result);
             ((Map) response.get("cursor")).put("id", cursorId);
-            addResultAndQueue(ret, response);
+            addResult(ret, response);
             return ret;
         }
 
@@ -6261,6 +6185,39 @@ public class InMemoryDriver implements MorphiumDriver, MongoConnection {
         response.put("cursor", cursorDoc);
         addResult(ret, response);
         return ret;
+    }
+
+    private List<Map<String, Object>> runFindInScope(FindCommand cmd) throws MorphiumDriverException {
+        List<Map<String, Object>> result;
+
+        try (JsCommandScope __jsScope = JsCommandScope.open(cmd.getMaxTimeMS() == null ? 0 : cmd.getMaxTimeMS(), serverSideJavascriptEnabled, javascriptTimeoutMs, serverSideJavascriptMaxEmitBytes)) {
+            result = runFind(cmd);
+        }
+
+        return result == null ? new ArrayList<>() : result;
+    }
+
+    /**
+     * Runs the first find of a tailable cursor and subscribes to the inserts that follow it, both under the read lock of the collection: writers
+     * assign the sequence of an event under the write lock, so no insert falls between the two. The subscription takes the current sequence as its
+     * floor: an event up to it, which the dispatcher may hand over only later, is in the first batch already and is dropped.
+     */
+    private List<Map<String, Object>> openTailCursor(long cursorId, FindCommand cmd) throws MorphiumDriverException {
+        java.util.concurrent.locks.Lock lock = getCollectionLock(cmd.getDb(), cmd.getColl()).readLock();
+        lock.lock();
+
+        try {
+            List<Map<String, Object>> result = runFindInScope(cmd);
+            TailCursor cursor = new TailCursor(cursorId, cmd);
+            cursor.subscription = new ChangeStreamSubscription(cmd.getDb(), cmd.getColl(), cursor, null,
+                            WatchCommand.FullDocumentEnum.defaultValue, WatchCommand.FullDocumentBeforeChangeEnum.off, false,
+                            new WatchMonitor(), cursorIdSequence.incrementAndGet(), false);
+            tailCursors.put(cursorId, cursor);
+            registerSubscription(cursor.subscription, null);
+            return result;
+        } finally {
+            lock.unlock();
+        }
     }
 
     private List<Map<String, Object>> runFind(FindCommand cmd) throws MorphiumDriverException {
@@ -6305,54 +6262,8 @@ public class InMemoryDriver implements MorphiumDriver, MongoConnection {
         // cmd.getClass().getSimpleName() + ") - should not be used inMem!");
         int ret = commandNumber.incrementAndGet();
 
-        if (cursors.containsKey(cmd.getCursorId())) {
-            FindCommand fnd = cursors.get(cmd.getCursorId());
-            final long cursorId = cmd.getCursorId();
-            final String db = cmd.getDb();
-            final String coll = cmd.getColl();
-
-            // Transform the query to match against fullDocument fields in change stream events
-            Map<String, Object> watchQuery = prefixQueryWithFullDocument(fnd.getFilter());
-            WatchCommand watchCmd = new WatchCommand(this)
-            .setDb(fnd.getDb())
-            .setColl(fnd.getColl())
-            .setMaxTimeMS(fnd.getMaxTimeMS())
-            .setFullDocument(WatchCommand.FullDocumentEnum.updateLookup)
-            .setPipeline(Arrays.asList(Doc.of("$match", watchQuery)))
-            .setCb(new DriverTailableIterationCallback() {
-                @Override
-                public void incomingData(Map<String, Object> data, long dur) {
-                    // Add incoming data as a new command result that readNextMessage can pick up
-                    Map<String, Object> fullDoc = (Map<String, Object>) data.get("fullDocument");
-                    if (fullDoc != null) {
-                        Map<String, Object> response = prepareResult();
-                        response.put("cursor",
-                                     Doc.of("nextBatch", Arrays.asList(fullDoc), "ns", db + "." + coll, "id", cursorId));
-
-                        synchronized (tailWatches) {
-                            // a watch that was replaced by the one of a later getMore, or whose cursor was killed, stays silent
-                            TailWatch current = tailWatches.get(cursorId);
-
-                            if (current != null && current.cb() == this) {
-                                addQueuedResult(response);
-                            }
-                        }
-                    }
-                }
-
-                @Override
-                public boolean isContinued() {
-                    return false;
-                }
-            });
-
-            // Start watch asynchronously - the watch callback will add results
-            // to commandResults queue when data arrives. Do NOT add an empty
-            // immediate response, otherwise Query.tail() busy-loops with
-            // GetMore → empty → GetMore and misses actual watch events.
-            // The watch of the previous getMore may still be running (it timed out on the reading side): it is ended, else a document would be delivered twice.
-            endTailWatch(cursorId, new TailWatch(fnd.getColl() == null ? fnd.getDb() : fnd.getDb() + "." + fnd.getColl(), watchCmd.getCb()));
-            watchAsync(watchCmd);
+        if (tailCursors.containsKey(cmd.getCursorId())) {
+            // no answer is stored: readNextMessage takes the documents from the cursor, when there are some
             return ret;
         }
 
@@ -7439,11 +7350,20 @@ public class InMemoryDriver implements MorphiumDriver, MongoConnection {
     @Override
     public void releaseConnection(MongoConnection con) {
         activeConnections.decrementAndGet();
+        endTailCursorsOf(con);
     }
 
     @Override
     public void closeConnection(MongoConnection con) {
         activeConnections.decrementAndGet();
+        endTailCursorsOf(con);
+    }
+
+    /** a cursor nobody has killed must not go on collecting once its connection is given back */
+    private void endTailCursorsOf(MongoConnection con) {
+        if (con instanceof InMemConnectionWrapper wrapper) {
+            wrapper.endTailCursors();
+        }
     }
 
     @Override
@@ -8670,6 +8590,8 @@ public class InMemoryDriver implements MorphiumDriver, MongoConnection {
         }
         running = false;
         initialized.set(false);
+        // before the check for active subscriptions below
+        endAllTailCursors();
 
         // Shutdown the schedulers - this is driver-level, not connection-level. Interrupting the
         // watch executor is what ends the parked watch loops: monitor.await() throws
@@ -11079,77 +11001,257 @@ public class InMemoryDriver implements MorphiumDriver, MongoConnection {
     public void closeIteration(MorphiumCursor crs) {
     }
 
-    /** forgets the cursor and ends the watch behind it, no late answer of it is left for the next command */
-    private void dropCursor(long cursorId) {
-        cursors.remove(cursorId);
-        endTailWatch(cursorId, null);
+    /** the end of a tailable cursor: the subscription goes, what waits is discarded and a waiting reader is woken */
+    private void endTailCursor(long cursorId) {
+        TailCursor cursor = tailCursors.remove(cursorId);
+
+        if (cursor != null) {
+            cursor.end();
+            unregisterSubscription(cursor.subscription);
+        }
     }
 
-    /** ends the watch behind a tailable cursor, if there is one, and registers its successor, or discards what was queued for a cursor that is gone */
-    @SuppressWarnings("unchecked")
-    private void endTailWatch(long cursorId, TailWatch successor) {
-        TailWatch old;
+    private void endAllTailCursors() {
+        for (Long id : tailCursors.keySet()) {
+            endTailCursor(id);
+        }
+    }
 
-        synchronized (tailWatches) {
-            old = successor == null ? tailWatches.remove(cursorId) : tailWatches.put(cursorId, successor);
+    /**
+     * How many documents may wait in one tailable cursor until a getMore takes them. A cursor with more ends, its reader gets the error code 136
+     * (CappedPositionLost).
+     */
+    public void setTailCursorLimit(int tailCursorLimit) {
+        this.tailCursorLimit = tailCursorLimit;
+    }
 
-            if (successor == null && old != null) {
-                commandResults.removeIf(r -> r.get("cursor") instanceof Map<?, ?> c && Long.valueOf(cursorId).equals(c.get("id")));
+    public int getTailCursorLimit() {
+        return tailCursorLimit;
+    }
+
+    /** for the tests: the number of subscriptions of a collection */
+    int subscriptionCount(String db, String collection) {
+        List<ChangeStreamSubscription> subs = changeStreamSubscribers.get(db + "." + collection);
+        return subs == null ? 0 : subs.size();
+    }
+
+    /** for the tests */
+    int tailCursorCount() {
+        return tailCursors.size();
+    }
+
+    /**
+     * A tailable cursor of client mode. It is the callback of its own change stream subscription, which lives as long as the cursor; the documents of
+     * the inserts wait here until a getMore takes them. Its lock is a leaf: nothing else is locked while it is held.
+     */
+    private final class TailCursor implements DriverTailableIterationCallback {
+        private final long id;
+        private final FindCommand find;
+        private final CompiledQuery filter;
+        private final GeoMatching.Near near;
+        private final Map<String, Object> wholeQuery;
+        private final List<Map<String, Object>> nearIndexes;
+        private final ReentrantLock lock = new ReentrantLock();
+        private final Condition changed = lock.newCondition();
+        private final ArrayDeque<Map<String, Object>> waiting = new ArrayDeque<>();
+        private ChangeStreamSubscription subscription;
+        private boolean ended;
+        private boolean overflowed;
+
+        private TailCursor(long id, FindCommand find) throws MorphiumDriverException {
+            this.id = id;
+            this.find = find;
+            // the same filter the find has compiled, see find()
+            wholeQuery = find.getFilter() == null ? Doc.of() : find.getFilter();
+            near = GeoMatching.extractNear(wholeQuery);
+            filter = CompiledQuery.compile(rewriteTextSearch(find.getDb(), find.getColl(), near == null ? wholeQuery : near.rest()), find.getCollation());
+            nearIndexes = near == null ? null : new ArrayList<>(indexesForRead(find.getDb(), find.getColl()));
+        }
+
+        private String namespace() {
+            return find.getDb() + "." + find.getColl();
+        }
+
+        /** runs on the event dispatcher thread: it must never wait */
+        @Override
+        @SuppressWarnings("unchecked")
+        public void incomingData(Map<String, Object> event, long dur) {
+            if (!"insert".equals(event.get("operationType")) || !(event.get("fullDocument") instanceof Map)) {
+                return;
+            }
+
+            Map<String, Object> document = (Map<String, Object>) event.get("fullDocument");
+
+            try (JsCommandScope __jsScope = JsCommandScope.open(0, serverSideJavascriptEnabled, javascriptTimeoutMs, serverSideJavascriptMaxEmitBytes)) {
+                if (!filter.matches(document) || near != null && near.order(List.of(document), nearIndexes, wholeQuery).isEmpty()) {
+                    return;
+                }
+            } catch (MorphiumDriverException e) {
+                throw new MorphiumException(e);
+            }
+
+            int overflow = 0;
+            lock.lock();
+
+            try {
+                if (ended) {
+                    return;
+                }
+
+                waiting.add(document);
+
+                if (waiting.size() > tailCursorLimit) {
+                    overflow = waiting.size();
+                    overflowed = true;
+                    ended = true;
+                    waiting.clear();
+                }
+
+                changed.signalAll();
+            } finally {
+                lock.unlock();
+            }
+
+            if (overflow > 0) {
+                // the cursor stays known until a getMore has been told
+                log.warn("Tailable cursor on {} ended: {} documents were waiting to be read", namespace(), overflow);
+                unregisterSubscription(subscription);
             }
         }
 
-        if (old != null) {
-            ChangeStreamSubscription subscription = findActiveSubscription(old.namespace(), old.cb());
+        @Override
+        public boolean isContinued() {
+            return true;
+        }
 
-            if (subscription != null) {
-                subscription.deactivate();
+        private void end() {
+            lock.lock();
+
+            try {
+                ended = true;
+                waiting.clear();
+                changed.signalAll();
+            } finally {
+                lock.unlock();
             }
+        }
+
+        /** waits for documents and takes up to batchSize of them; an empty batch after the timeout, with id 0 once the cursor is gone */
+        private Map<String, Object> nextBatch(int batchSize, int timeout) throws MorphiumDriverException {
+            List<Map<String, Object>> batch = new ArrayList<>();
+            long cursorId;
+            boolean lost = false;
+            lock.lock();
+
+            try {
+                long nanos = TimeUnit.MILLISECONDS.toNanos(timeout > 0 ? timeout : 500);
+
+                while (waiting.isEmpty() && !ended && nanos > 0) {
+                    nanos = changed.awaitNanos(nanos);
+                }
+
+                lost = overflowed;
+                int count = batchSize <= 0 ? waiting.size() : Math.min(batchSize, waiting.size());
+
+                for (Iterator<Map<String, Object>> it = waiting.iterator(); batch.size() < count;) {
+                    batch.add(it.next());
+                }
+
+                count = byteCappedCount(batch, batch.size());
+                batch.subList(count, batch.size()).clear();
+
+                for (int i = 0; i < count; i++) {
+                    waiting.poll();
+                }
+
+                cursorId = ended ? 0L : id;
+            } catch (InterruptedException e) {
+                // an interrupted read ends the tailing
+                cursorId = 0L;
+            } finally {
+                lock.unlock();
+            }
+
+            if (lost) {
+                // also unregisters: the dispatcher thread may not have got there yet
+                endTailCursor(id);
+                MorphiumDriverException ex = new MorphiumDriverException("CappedPositionLost: more than " + tailCursorLimit
+                    + " documents were waiting in the tailable cursor on " + namespace());
+                ex.setMongoCode(136);
+                throw ex;
+            }
+
+            Map<String, Object> response = prepareResult();
+            response.put("cursor", Doc.of("nextBatch", batch, "ns", namespace(), "id", cursorId));
+            return response;
+        }
+    }
+
+    /** the tailable command last sent over one connection: the id of the find, or cursor and batch size of the getMore */
+    private record TailReply(int findId, long cursorId, int batchSize) {
+
+        static TailReply of(MongoCommand<?> cmd, int commandId, Map<Long, TailCursor> tailCursors) {
+            if (cmd instanceof FindCommand find && Boolean.TRUE.equals(find.isTailable())) {
+                return new TailReply(commandId, 0, 0);
+            }
+
+            if (cmd instanceof GetMoreMongoCommand more && tailCursors.containsKey(more.getCursorId())) {
+                return new TailReply(0, more.getCursorId(), more.getBatchSize() == null ? 0 : more.getBatchSize());
+            }
+
+            return null;
         }
     }
 
     @Override
     public Map<String, Object> killCursors(String db, String coll, long... ids) throws MorphiumDriverException {
         for (long i : ids) {
-            dropCursor(i);
+            endTailCursor(i);
         }
 
         return prepareResult();
     }
 
     public OpMsg readNextMessage(int timeout) throws MorphiumDriverException {
+        TailReply reply = directTailReply.get();
+
+        if (reply != null && reply.findId() != 0) {
+            // the answer of a find is read once
+            directTailReply.remove();
+        }
+
+        return readReply(reply, timeout);
+    }
+
+    /**
+     * The answer of a tailable find or getMore. A reply is pushed by the server only for these, after any other command there is nothing to read and
+     * the answer is an empty one when the timeout is over.
+     */
+    private OpMsg readReply(TailReply reply, int timeout) throws MorphiumDriverException {
         OpMsg msg = new OpMsg();
         msg.setMessageId(0);
-
-        // Wait for data with timeout for tailable cursors
-        // Use shorter default timeout to avoid blocking normal operations
-        long deadline = System.currentTimeMillis() + (timeout > 0 ? timeout : 500);
         Map<String, Object> result = null;
 
-        while (result == null) {
-            // Lock-free poll from ConcurrentLinkedQueue
-            result = commandResults.poll();
+        if (reply != null && reply.findId() != 0) {
+            result = commandResultsById.remove(reply.findId());
+        } else if (reply != null) {
+            TailCursor cursor = tailCursors.get(reply.cursorId());
 
-            if (result == null) {
-                if (System.currentTimeMillis() >= deadline) {
-                    // Return empty response on timeout for tailable cursors
-                    Map<String, Object> emptyResponse = prepareResult();
-                    emptyResponse.put("cursor", Doc.of("nextBatch", new ArrayList<>(), "ns", "", "id", 0L));
-                    msg.setFirstDoc(emptyResponse);
-                    return msg;
-                }
-                // Use LockSupport.parkNanos for virtual thread compatibility (doesn't pin carrier thread)
-                java.util.concurrent.locks.LockSupport.parkNanos(10_000_000L); // 10ms
-                if (Thread.interrupted()) {
-                    break;
-                }
+            if (cursor != null) {
+                result = cursor.nextBatch(reply.batchSize(), timeout);
+            }
+        } else {
+            try {
+                Thread.sleep(timeout > 0 ? timeout : 500);
+            } catch (InterruptedException e) {
+                // as for a tail: the interrupted read answers at once
+                log.debug("readNextMessage interrupted");
             }
         }
 
         if (result == null) {
-            Map<String, Object> emptyResponse = prepareResult();
-            emptyResponse.put("cursor", Doc.of("nextBatch", new ArrayList<>(), "ns", "", "id", 0L));
-            msg.setFirstDoc(emptyResponse);
-            return msg;
+            result = prepareResult();
+            result.put("cursor", Doc.of("nextBatch", new ArrayList<>(), "ns", "", "id", 0L));
         }
 
         msg.setFirstDoc(new HashMap<>(result));
@@ -16479,7 +16581,7 @@ public class InMemoryDriver implements MorphiumDriver, MongoConnection {
         // Both stores of unfetched replies count: the legacy queue AND the by-id map. The
         // by-id map was missing here, which hid the fact that callers discarding their
         // command id leak their reply into that map forever (see PoppyDB secondary leak).
-        ret.put(DriverStatsKey.REPLY_IN_MEM, (double) (commandResults.size() + commandResultsById.size()));
+        ret.put(DriverStatsKey.REPLY_IN_MEM, (double) (commandResultsById.size()));
         return ret;
     }
 
@@ -17754,8 +17856,15 @@ public class InMemoryDriver implements MorphiumDriver, MongoConnection {
         private final InMemoryDriver driver;
         private boolean closed = false;
 
-        /** the tailable cursor of the last getMore sent over this connection, 0 if the last command was another one */
-        private volatile long tailGetMore;
+        /** the tailable command of the last send over this connection, null if it was another one */
+        private volatile TailReply tailReply;
+        /** the tailable cursors opened over this connection */
+        private final Set<Long> openedTails = ConcurrentHashMap.newKeySet();
+
+        private void endTailCursors() {
+            openedTails.forEach(driver::endTailCursor);
+            openedTails.clear();
+        }
 
         InMemConnectionWrapper(InMemoryDriver driver) {
             this.driver = driver;
@@ -17766,6 +17875,7 @@ public class InMemoryDriver implements MorphiumDriver, MongoConnection {
             if (closed)
                 return;
             closed = true;
+            endTailCursors();
 
             int remaining = driver.activeConnections.decrementAndGet();
             // log.debug("Connection closed, remaining connections: {}", remaining);
@@ -17779,8 +17889,16 @@ public class InMemoryDriver implements MorphiumDriver, MongoConnection {
         public int sendCommand(MongoCommand cmd) throws MorphiumDriverException {
             if (closed)
                 throw new IllegalStateException("Connection closed");
-            tailGetMore = cmd instanceof GetMoreMongoCommand more && driver.cursors.containsKey(more.getCursorId()) ? more.getCursorId() : 0;
-            return driver.sendCommand(cmd);
+            tailReply = null;
+            int id = driver.sendCommand(cmd);
+            tailReply = TailReply.of(cmd, id, driver.tailCursors);
+
+            if (tailReply != null && tailReply.findId() != 0 && driver.tailCursors.containsKey((long) id)) {
+                openedTails.removeIf(cursor -> !driver.tailCursors.containsKey(cursor));
+                openedTails.add((long) id);
+            }
+
+            return id;
         }
 
         @Override
@@ -17847,20 +17965,14 @@ public class InMemoryDriver implements MorphiumDriver, MongoConnection {
         }
 
         @Override
-        @SuppressWarnings("unchecked")
         public OpMsg readNextMessage(int timeout) throws MorphiumDriverException {
-            long start = System.currentTimeMillis();
-            OpMsg msg = driver.readNextMessage(timeout);
-            long waitingFor = tailGetMore;
+            TailReply reply = tailReply;
 
-            // as mongod: a getMore that times out is answered with an empty batch and the id of the cursor, which stays open. The driver does not know the cursor and
-            // answers 0. An answer that came before the timeout (an interrupt) stays as it is.
-            if (waitingFor != 0 && driver.cursors.containsKey(waitingFor) && System.currentTimeMillis() - start >= (timeout > 0 ? timeout : 500)
-                    && msg.getFirstDoc().get("cursor") instanceof Map<?, ?> cursor && Long.valueOf(0).equals(cursor.get("id"))) {
-                ((Map<String, Object>) cursor).put("id", waitingFor);
+            if (reply != null && reply.findId() != 0) {
+                tailReply = null;
             }
 
-            return msg;
+            return driver.readReply(reply, timeout);
         }
 
         @Override
