@@ -931,7 +931,7 @@ public class AggregatorImpl<T, R> implements Aggregator<T, R> {
 
     @Override
     public Aggregator<T, R> out(String collectionName) {
-        addOperator(UtilsMap.of("$out", UtilsMap.of("coll", collectionName)));
+        addOperator(UtilsMap.of("$out", collectionName)); // the document form needs a db (#681)
         return this;
     }
 

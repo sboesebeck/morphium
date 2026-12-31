@@ -144,6 +144,26 @@ public class OutMergePlacementTest extends MultiDriverTestBase {
         }
     }
 
+    /** #681: the collection name alone, the output goes into the database of the aggregation */
+    @ParameterizedTest
+    @MethodSource("getMorphiumInstances")
+    public void outWithTheCollectionNameOnly(Morphium morphium) throws Exception {
+        try (morphium) {
+            seed(morphium);
+            Aggregator<UncachedObject, Map> agg = morphium.createAggregator(UncachedObject.class, Map.class);
+            agg.setCollectionName(SRC);
+            agg.out(TARGET);
+            agg.aggregateMap();
+            assertEquals(List.of(Doc.of("_id", 1)), target(morphium));
+
+            Aggregator<UncachedObject, Map> byType = morphium.createAggregator(UncachedObject.class, Map.class);
+            byType.setCollectionName(SRC);
+            byType.out(UncachedObject.class);
+            byType.aggregateMap();
+            assertEquals(1, morphium.createQueryFor(UncachedObject.class).countAll());
+        }
+    }
+
     /** the placement rule does not depend on the namespace checks, and the explain command of the driver validates, too */
     @ParameterizedTest
     @MethodSource("getMorphiumInstanceForOfflineTests")

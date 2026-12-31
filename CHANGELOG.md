@@ -399,6 +399,9 @@ Documents inserted while the cursor was opened were lost; refused documents were
 **Breaking:** a cursor the server ends (overflow 136, failed filter or re-sync 175) fails its `getMore` instead of looking exhausted; a waiting `getMore` fails with 237 after `killCursors` and with 11600 at the shutdown. `WatchCursorManager.createTailableCursor`, `registerTailableCursor`, `onTailableDocument` and `notifyTailableCursors` are gone; `openTailableCursor` replaces them.
 The shutdown of a node no longer takes 5 seconds longer when a `getMore` with a long wait was open (change streams too).
 
+#### `Aggregator.out(String)` and `out(Class)` work against MongoDB (#681)
+They sent `{$out: {coll: "name"}}`; mongod requires a `db` in that form and refused every such aggregation (40414). They send `{$out: "name"}` now, the output goes into the database of the aggregation.
+
 #### InMemoryDriver / PoppyDB: `$out` and `$merge` are only accepted as the last stage (#660)
 A pipeline with one of them in the middle ran, and the later stages saw no documents. It is refused before the first stage now, `explain` too, with mongod's codes: 40601 (not the last stage), 40600 (in `$facet`), 51047 (in `$lookup`), 31441 (in `$unionWith`).
 
@@ -412,7 +415,7 @@ It held every matching document, above `maxMessageSizeBytes` for a large collect
 
 A secondary of a PoppyDB replica set held a plain collection, which grew without limit. The options are replicated now (expanded `create` event, initial sync, index
 sync) and are part of a dump. Evictions are `delete` events, as on mongod; secondaries apply them instead of evicting on their own. Eviction happens after the insert,
-so documents of a batch that do not fit are reported as inserted and deleted. `create` answers as mongod: `capped` without `size` fails with 72 (it failed with a
+so documents of a batch that do not fit are reported as inserted and deleted. An upsert evicts too, it did not before. `create` answers as mongod: `capped` without `size` fails with 72 (it failed with a
 `NullPointerException` on insert), another collection of the name with 48, the same capped collection is ok. `max` can be left out.
 
 #### `$out` and `$merge` run on the primary only (#655)
