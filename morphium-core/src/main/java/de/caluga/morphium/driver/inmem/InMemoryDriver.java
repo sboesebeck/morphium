@@ -4813,6 +4813,13 @@ public class InMemoryDriver implements MorphiumDriver, MongoConnection {
         // MOR-139: the explained command is encoded as a part of the explain command
         requireEncodableCommand(innerCmd);
 
+        if (innerCmd != null && innerCmd.containsKey("aggregate") && innerCmd.get("pipeline") instanceof List<?> stages) {
+            NamespaceRules.Refusal refusal = NamespaceRules.checkStagePlacement(stages);
+            if (refusal != null) {
+                throw namespaceException(refusal);
+            }
+        }
+
         String innerName = null;
         Map<String, Object> query = Doc.of();
         Map<String, Object> sort = null;

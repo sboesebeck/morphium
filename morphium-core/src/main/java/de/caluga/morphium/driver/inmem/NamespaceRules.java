@@ -745,6 +745,13 @@ public final class NamespaceRules {
         if (!(pipelineValue instanceof List<?> pipeline)) {
             return null;
         }
+        if (depth == 0) {
+            // before the names of the targets are looked at, as mongod
+            Refusal r = checkSubPipelineStages(pipeline, null, 0);
+            if (r != null) {
+                return r;
+            }
+        }
         for (Object stageValue : pipeline) {
             if (!(stageValue instanceof Map<?, ?> stage)) {
                 continue;
@@ -831,6 +838,66 @@ public final class NamespaceRules {
                         break;
                     default:
                         break;
+                }
+            }
+        }
+        return null;
+    }
+
+    /**
+     * {@code $out} and {@code $merge} are only allowed as the last stage of the outermost pipeline
+     * (#660). Codes and texts as mongod; they depend on where the stage is. Independent of the
+     * namespace checks.
+     */
+    public static Refusal checkStagePlacement(List<?> pipeline) {
+        Refusal r = checkSubPipelineStages(pipeline, null, 0);
+        if (r != null) {
+            return r;
+        }
+        for (int i = 0; i < pipeline.size() - 1; i++) {
+            if (pipeline.get(i) instanceof Map<?, ?> stage) {
+                String name = stage.containsKey("$out") ? "$out" : stage.containsKey("$merge") ? "$merge" : null;
+                if (name != null) {
+                    return refusal(40601, name + " can only be the final stage in the pipeline");
+                }
+            }
+        }
+        return null;
+    }
+
+    /** @param container the stage whose sub-pipeline this is, null for the outermost pipeline */
+    private static Refusal checkSubPipelineStages(Object pipelineValue, String container, int depth) {
+        if (depth > MAX_NESTING_DEPTH || !(pipelineValue instanceof List<?> pipeline)) {
+            return null; // too deep is refused by checkPipeline
+        }
+        for (Object stageValue : pipeline) {
+            if (!(stageValue instanceof Map<?, ?> stage)) {
+                continue;
+            }
+            for (Map.Entry<?, ?> entry : stage.entrySet()) {
+                if (!(entry.getKey() instanceof String name)) {
+                    continue;
+                }
+                if (container != null && ("$out".equals(name) || "$merge".equals(name))) {
+                    return switch (container) {
+                        case "$facet" -> refusal(40600, name + " is not allowed to be used within a $facet stage");
+                        case "$lookup" -> refusal(51047, name + " is not allowed within a $lookup's sub-pipeline");
+                        default -> refusal(31441, name + " is not allowed within a $unionWith's sub-pipeline");
+                    };
+                }
+                Refusal r = null;
+                if (("$lookup".equals(name) || "$unionWith".equals(name)) && entry.getValue() instanceof Map<?, ?> map) {
+                    r = checkSubPipelineStages(map.get("pipeline"), name, depth + 1);
+                } else if ("$facet".equals(name) && entry.getValue() instanceof Map<?, ?> facets) {
+                    for (Object sub : facets.values()) {
+                        r = checkSubPipelineStages(sub, name, depth + 1);
+                        if (r != null) {
+                            break;
+                        }
+                    }
+                }
+                if (r != null) {
+                    return r;
                 }
             }
         }

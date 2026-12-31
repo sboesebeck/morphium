@@ -419,6 +419,8 @@ answer mongod's type/parse errors (`$out: 5` 16990, `$out: {}` 40414, `$merge: {
 `$merge: {into: 5}` 51178, `$merge: {into: {coll missing}}` 5786801, `$lookup.from: 5` 9,
 `$unionWith.coll: 5` 14, `getMore.collection: 5` 14) instead of 73 or a cast error.
 The string form `{$merge: "coll"}` is accepted and executed like `{into: "coll"}`.
+`$out` and `$merge` are only accepted as the last stage, with mongod's codes (40601; inside
+`$facet` 40600, `$lookup` 51047, `$unionWith` 31441), also with the namespace checks off.
 `mapReduce.out` checks `replace`/`merge`/`reduce` and a `db` override; a `system.*` rename
 source is refused with 20 even when it exists. Deeply nested pipelines and `explain` of an
 `explain` are refused with mongod's codes (15 and 20) without overflowing the stack. Refusals

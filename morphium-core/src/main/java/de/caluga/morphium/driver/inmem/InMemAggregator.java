@@ -2697,6 +2697,14 @@ public class InMemAggregator<T, R> implements Aggregator<T, R> {
             }
         }
 
+        // also without namespace checks, and before the first stage writes anything (#660)
+        if (getMorphium().getDriver() instanceof InMemoryDriver drv) {
+            NamespaceRules.Refusal placement = NamespaceRules.checkStagePlacement(stages);
+            if (placement != null) {
+                throw drv.namespaceException(placement);
+            }
+        }
+
         List<Map<String, Object>> pipeline = stages;
         QueryHelper.rejectWhereInContext(pipeline);
         List<Map<String, Object>> result;

@@ -159,7 +159,7 @@ public class NamespaceRulesTest {
         assertEquals(31319, code(parse("{\"mapReduce\":\"src\",\"out\":{\"reduce\":\"system.foo\"},\"$db\":\"w22_ns\"}")));
         assertEquals(31319, code(parse("{\"mapReduce\":\"src\",\"out\":{\"merge\":\"system.foo\"},\"$db\":\"w22_ns\"}")));
         assertEquals(73, code(parse("{\"mapReduce\":\"src\",\"out\":\"c\",\"$db\":\"a$b\"}")));
-        assertEquals(20, code(parse("{\"aggregate\":\"src\",\"pipeline\":[{\"$lookup\":{\"from\":\"ok\",\"pipeline\":[{\"$facet\":{\"f\":[{\"$out\":{\"db\":\"x\",\"coll\":\"a$b\"}}]}}],\"as\":\"z\"}}],\"$db\":\"w22_ns\"}")));
+        assertEquals(40600, code(parse("{\"aggregate\":\"src\",\"pipeline\":[{\"$lookup\":{\"from\":\"ok\",\"pipeline\":[{\"$facet\":{\"f\":[{\"$out\":{\"db\":\"x\",\"coll\":\"a$b\"}}]}}],\"as\":\"z\"}}],\"$db\":\"w22_ns\"}")));
         assertEquals(0, code(parse("{\"aggregate\":\"src\",\"pipeline\":[{\"$lookup\":{\"from\":\"a$b\",\"pipeline\":[],\"as\":\"z\"}},{\"$graphLookup\":{\"from\":\"$x\",\"as\":\"g\"}},{\"$unionWith\":\"$u\"}],\"$db\":\"w22_ns\"}")));
         assertEquals(73, code(parse("{\"aggregate\":\"src\",\"pipeline\":[{\"$graphLookup\":{\"from\":\"\",\"as\":\"g\"}}],\"$db\":\"w22_ns\"}")));
         assertEquals(73, code(parse("{\"aggregate\":\"src\",\"pipeline\":[{\"$unionWith\":{\"coll\":\"\",\"pipeline\":[]}}],\"$db\":\"w22_ns\"}")));

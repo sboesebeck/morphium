@@ -399,6 +399,9 @@ Documents inserted while the cursor was opened were lost; refused documents were
 **Breaking:** a cursor the server ends (overflow 136, failed filter or re-sync 175) fails its `getMore` instead of looking exhausted; a waiting `getMore` fails with 237 after `killCursors` and with 11600 at the shutdown. `WatchCursorManager.createTailableCursor`, `registerTailableCursor`, `onTailableDocument` and `notifyTailableCursors` are gone; `openTailableCursor` replaces them.
 The shutdown of a node no longer takes 5 seconds longer when a `getMore` with a long wait was open (change streams too).
 
+#### InMemoryDriver / PoppyDB: `$out` and `$merge` are only accepted as the last stage (#660)
+A pipeline with one of them in the middle ran, and the later stages saw no documents. It is refused before the first stage now, `explain` too, with mongod's codes: 40601 (not the last stage), 40600 (in `$facet`), 51047 (in `$lookup`), 31441 (in `$unionWith`).
+
 #### `$out` and `$merge` run on the primary only (#655)
 An aggregation with `$out` or `$merge` goes to the primary, whatever read preference is configured. A PoppyDB secondary refuses it and `collMod` with `NotWritablePrimary` (10107); it used to write the result into its own data only.
 
