@@ -164,4 +164,28 @@ public class ExprArrayPathParityTest extends ExprParityTestBase {
             v(m, true, op("$eq", list(op("$literal", list(1, 2)), "$arr.b")));
         }
     }
+
+    /** $unwind goes through documents only: an array on the way means there is nothing to unwind */
+    @ParameterizedTest
+    @MethodSource("getMorphiumInstancesNoSingle")
+    public void unwindDoesNotEnterArrays(Morphium m) throws Exception {
+        try (m) {
+            fill(m, COLL,
+                 doc("_id", 1, "a", list(doc("b", list(1, 2)), doc("b", 3))),
+                 doc("_id", 2, "a", doc("b", list(4))),
+                 doc("_id", 3, "a", doc("b", list())),
+                 doc("_id", 4),
+                 doc("_id", 5, "a", 5),
+                 doc("_id", 6, "a", doc("b", null)),
+                 doc("_id", 7, "a", doc("b", 6)),
+                 doc("_id", 8, "a", list()));
+            same(list(doc("_id", 2, "a", doc("b", 4)), doc("_id", 7, "a", doc("b", 6))),
+                 run(m, stage("$unwind", "$a.b"), sortById()), "unwind");
+            var kept = run(m, stage("$unwind", doc("path", "$a.b", "preserveNullAndEmptyArrays", true, "includeArrayIndex", "i")), sortById());
+            same(list(doc("_id", 1, "a", list(doc("b", list(1, 2)), doc("b", 3)), "i", null), doc("_id", 2, "a", doc("b", 4), "i", 0L),
+                      doc("_id", 3, "a", doc(), "i", null), doc("_id", 4, "i", null), doc("_id", 5, "a", 5, "i", null),
+                      doc("_id", 6, "a", doc("b", null), "i", null), doc("_id", 7, "a", doc("b", 6), "i", null),
+                      doc("_id", 8, "a", list(), "i", null)), kept, "preserve");
+        }
+    }
 }

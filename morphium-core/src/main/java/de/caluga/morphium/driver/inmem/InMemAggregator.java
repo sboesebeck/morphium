@@ -1658,13 +1658,22 @@ public class InMemAggregator<T, R> implements Aggregator<T, R> {
                     Object value;
                     String path;
 
-                    if (exprPath) {
-                        Expr pathExpr = (Expr) pathSpec;
-                        value = pathExpr.evaluate(o);
-                        path = String.valueOf(pathExpr.toQueryObject());
+                    Object field = exprPath ? ((Expr) pathSpec).toQueryObject() : pathSpec;
+
+                    if (exprPath && !(field instanceof String)) {
+                        // not a field path but an expression of the Java API
+                        value = ((Expr) pathSpec).evaluate(o);
+                        path = String.valueOf(field);
                     } else {
-                        path = pathSpec.toString();
-                        value = extractValueByPath(o, path.startsWith("$") ? path.substring(1) : path);
+                        path = String.valueOf(field);
+                        String name = path.startsWith("$") ? path.substring(1) : path;
+
+                        // the Java API names the property: Expr.field(Enum) of a camel case property
+                        if (exprPath && !name.contains(".") && !o.containsKey(name)) {
+                            name = new AnnotationAndReflectionHelper(true).convertCamelCase(name);
+                        }
+
+                        value = valueInDocuments(o, name);
                     }
 
                     if (path.startsWith("$")) {
@@ -3364,6 +3373,21 @@ public class InMemAggregator<T, R> implements Aggregator<T, R> {
         Map<String, Object> sub = value instanceof Map ? new HashMap<>((Map<String, Object>) value) : new HashMap<>();
         removeMissingField(sub, path.substring(dot + 1));
         doc.put(head, sub);
+    }
+
+    /** the value at a path that goes through documents only, as $unwind reads it: through an array there is none */
+    private static Object valueInDocuments(Map<String, Object> doc, String path) {
+        Object current = doc;
+
+        for (String part : path.split("\\.")) {
+            if (!(current instanceof Map<?, ?> m)) {
+                return null;
+            }
+
+            current = m.get(part);
+        }
+
+        return current;
     }
 
     private static void putUnlessMissing(Map<String, Object> target, String key, Object value) {
