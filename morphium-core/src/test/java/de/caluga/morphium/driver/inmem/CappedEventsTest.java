@@ -157,6 +157,22 @@ public class CappedEventsTest {
         assertEquals(List.of("5", "6"), ids(drv));
     }
 
+    /** entities with an id of their own are written as upserts */
+    @Test
+    public void anUpsertEvictsAsAnInsertDoes() throws Exception {
+        create(100_000, 2);
+        List<Map<String, Object>> events = watch(false);
+
+        for (int i = 1; i <= 3; i++) {
+            drv.update(DB, COLL, Doc.of("_id", i), null, Doc.of("$set", Doc.of("v", i)), false, true, null, null);
+        }
+
+        drv.store(DB, COLL, new ArrayList<>(List.of(Doc.of("_id", 4))), null);
+        awaitSize(events, 6);
+        assertEquals(List.of("insert:1", "insert:2", "insert:3", "delete:1", "insert:4", "delete:2"), describe(events));
+        assertEquals(List.of("3", "4"), ids(drv));
+    }
+
     @Test
     public void dataThatIsStoredAsReceivedIsNotEvicted() throws Exception {
         create(100_000, 2);

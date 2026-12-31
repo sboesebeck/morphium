@@ -23,7 +23,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
  *
  * <p>A new public method that takes a Map, a Collection or a MongoCommand fails this test until somebody decides which of the two it is and writes it down here. A method
  * that is listed and no longer exists fails it too, so the lists do not rot. The public {@code aggregate*} methods of the InMemAggregator are the typed aggregation and
- * are listed the same way. Two public methods take a List that holds no documents; they are named in a third list, so that the test stays complete.
+ * are listed the same way. A few public methods take a List or Map that holds no documents; they are named in a third list, so that the test stays complete.
  *
  * <p>Not a method and therefore not on a list: the bulk context of {@code createBulkContext(...)} normalises each request in {@code execute()}
  * (StoredFormEntryPointsTest covers it).
@@ -97,8 +97,10 @@ public class StoredFormEntryGuardTest {
         "InMemoryDriver.update(String, String, Map, Map, Map, boolean, boolean, Map, Map, List)"
     );
 
-    /** takes a List that holds no documents of a caller: nothing to decide */
+    /** takes a List or Map that holds no documents of a caller: nothing to decide */
     private static final Set<String> NO_DOCUMENTS = Set.of(
+        // the capped options of a collection
+        "InMemoryDriver.applyCappedOptions(String, String, Map)",
         "InMemoryDriver.insertedCountFromWriteErrors(int, boolean, List)",
         "InMemoryDriver.setHostSeed(List)"
     );

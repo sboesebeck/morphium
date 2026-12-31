@@ -6174,7 +6174,6 @@ public class InMemoryDriver implements MorphiumDriver, MongoConnection {
         return ret;
     }
 
-    @SuppressWarnings("unchecked")
     /** as mongod, also for the server, which keeps its tailable cursors itself */
     private static void refuseTailableSingleBatch(FindCommand cmd) throws MorphiumDriverException {
         if (Boolean.TRUE.equals(cmd.isTailable()) && Boolean.TRUE.equals(cmd.isSingleBatch())) {
@@ -6185,6 +6184,7 @@ public class InMemoryDriver implements MorphiumDriver, MongoConnection {
         }
     }
 
+    @SuppressWarnings("unchecked")
     public int runCommand(FindCommand cmd) throws MorphiumDriverException {
         // log.info(cmd.getCommandName() + " - incoming (" +
         // cmd.getClass().getSimpleName() + ")");
@@ -11069,6 +11069,13 @@ public class InMemoryDriver implements MorphiumDriver, MongoConnection {
             getCollection(db, collection).add(o);
             cappedOnInsert(db, collection, o);
             ttlEnqueue(db, collection, o);
+        }
+
+        // as mongod: an inserted document evicts, one that grows by an update does not
+        if (inserted > 0) {
+            for (Map<String, Object> ev : evictCapped(db, collection, getCollection(db, collection), indexStore)) {
+                queueChange(pendingNotifications, new PendingNotification(db, collection, "delete", ev, null, null, ev));
+            }
         }
 
         ret.put("matched", upd);
