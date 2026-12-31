@@ -28,7 +28,7 @@ cfg.connectionSettings()
 |--------|---------|-------------|
 | `setDatabase(String)` | required | Database name to connect to |
 | `setConnectionTimeout(int)` | 0 | Connection timeout in milliseconds |
-| `setMinConnections(int)` | 1 | Minimum connections per host |
+| `setMinConnections(int)` | 1 | Minimum connections per host. `PooledDriver` keeps one pooled connection per host also with 0, for its heartbeat |
 | `setMaxConnections(int)` | 250 | Maximum connections per host |
 | `setMaxWaitTime(int)` | 2000 | Max wait time for connection from pool (ms) |
 | `setRetriesOnNetworkError(int)` | 5 | Number of retries on network error - copied to the driver when it is constructed from this config (#394) |

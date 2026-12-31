@@ -359,6 +359,10 @@ One atomic conditional update or upsert per repository method (`where`, `set`, `
 
 ### Fixed
 
+#### The heartbeat of `PooledDriver` goes on while the connections are borrowed (#679)
+With `minConnections=1` (the default) and one connection held, by a watch for example, no hello was sent: the driver warned about silent heartbeat cycles and reseeded its topology every 30 of them. The heartbeat opens a connection of its own when the pool of a host stays empty, and does not count a host whose connections are all borrowed (`maxConnections`) as silent, for up to 300 cycles. Its connections count towards `maxConnections` now.
+**Changed behaviour:** the last pooled connection of a host is not closed for being idle, so `minConnections=0` keeps one connection per host.
+
 #### The choice of a secondary ends, and `localThreshold` works (#625)
 With a `localThreshold` above 0 on the driver, a read with a secondary preference looped forever, at full CPU load, when no secondary was within that time of the fastest node, the primary included. The window starts at the fastest reachable secondary now, the whole selection ends within `serverSelectionTimeout`, a dead or busy secondary does not hide the others, a busy one is no longer counted as failed (which could remove it and close its connections) and a strict `SECONDARY` never gets the primary.
 **Changed behaviour:** `driverSettings().setLocalThreshold(...)` reaches the driver, it had no effect before; its default is -1 (off) instead of 15. See item 62 of the [migration guide](https://github.com/sboesebeck/morphium/blob/v7.0.0/docs/howtos/migration-v6-to-v7.md).

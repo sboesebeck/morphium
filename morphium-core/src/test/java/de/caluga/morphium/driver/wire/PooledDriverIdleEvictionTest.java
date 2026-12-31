@@ -50,7 +50,7 @@ public class PooledDriverIdleEvictionTest {
         PooledDriver drv = driver();
         ConnectionContainer c = connection(1_000, 60_000);
 
-        assertThat(drv.shouldEvictPooledConnection(c, NOW, 10))
+        assertThat(drv.shouldEvictPooledConnection(c, NOW, 9, 10))
                 .as("a connection the application used moments ago must never be evicted")
                 .isFalse();
     }
@@ -60,7 +60,7 @@ public class PooledDriverIdleEvictionTest {
         PooledDriver drv = driver();
         ConnectionContainer c = connection(31_000, 60_000);
 
-        assertThat(drv.shouldEvictPooledConnection(c, NOW, 5))
+        assertThat(drv.shouldEvictPooledConnection(c, NOW, 4, 5))
                 .as("after a burst the pool must shrink: idle connections above "
                         + "minConnectionsPerHost have to go")
                 .isTrue();
@@ -72,7 +72,7 @@ public class PooledDriverIdleEvictionTest {
         ConnectionContainer c = connection(31_000, 60_000);
 
         // 2 connections remain if we evict - exactly minConnectionsPerHost. Allowed.
-        assertThat(drv.shouldEvictPooledConnection(c, NOW, 2)).isTrue();
+        assertThat(drv.shouldEvictPooledConnection(c, NOW, 2, 2)).isTrue();
     }
 
     @Test
@@ -83,10 +83,22 @@ public class PooledDriverIdleEvictionTest {
         // Evicting would drop the host below minConnectionsPerHost - the refill loop would
         // re-create the connection immediately. That close-and-reopen cycle was the
         // production churn (up to 4.3 new connections/s per RS node with zero load).
-        assertThat(drv.shouldEvictPooledConnection(c, NOW, 1))
+        assertThat(drv.shouldEvictPooledConnection(c, NOW, 1, 1))
                 .as("an idle connection must not be evicted when the host would fall below "
                         + "minConnectionsPerHost - it would be re-created immediately (churn)")
                 .isFalse();
+    }
+
+    @Test
+    public void theLastPooledConnectionIsKeptForTheHeartbeat() {
+        PooledDriver drv = driver();
+        drv.setMinConnectionsPerHost(0);
+        ConnectionContainer c = connection(31_000, 60_000);
+
+        // borrowed connections keep the minimum, but there is no hello over them (#679)
+        assertThat(drv.shouldEvictPooledConnection(c, NOW, 0, 5)).isFalse();
+        assertThat(drv.shouldEvictPooledConnection(c, NOW, 0, 0)).isFalse();
+        assertThat(drv.shouldEvictPooledConnection(c, NOW, 1, 1)).isTrue();
     }
 
     @Test
@@ -95,7 +107,7 @@ public class PooledDriverIdleEvictionTest {
         // recently used, but past maxConnectionLifetime
         ConnectionContainer c = connection(1_000, 601_000);
 
-        assertThat(drv.shouldEvictPooledConnection(c, NOW, 0))
+        assertThat(drv.shouldEvictPooledConnection(c, NOW, 0, 0))
                 .as("maxConnectionLifetime is the hard recycling bound and beats the "
                         + "minConnectionsPerHost floor - the refill loop replaces it")
                 .isTrue();

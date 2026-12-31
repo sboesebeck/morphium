@@ -622,7 +622,7 @@ public class PooledDriverPrimaryReturnsTest {
     }
 
     @Test
-    public void noMinimumConnectionsStillMeansNoneWhenHealthy() throws Exception {
+    public void noMinimumConnectionsStillKeepsOneForTheHeartbeat() throws Exception {
         Backend server = backend(true);
         connect(server, 200, 10_000, 0);
         Thread.sleep(1000);
@@ -630,7 +630,8 @@ public class PooledDriverPrimaryReturnsTest {
 
         Thread.sleep(3000); // about 15 heartbeats
 
-        assertThat(server.accepted.get() - acceptedBefore).isLessThanOrEqualTo(2);
-        await(() -> server.openConnections() == 0, 5000, "a connection is kept open");
+        // #679: one pooled connection carries the hellos, it is not closed and opened again
+        assertThat(server.accepted.get()).isEqualTo(acceptedBefore);
+        assertThat(server.openConnections()).isEqualTo(1);
     }
 }
