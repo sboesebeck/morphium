@@ -126,6 +126,11 @@ final class ProjectionSpec {
                 checkMode(prefix + name, leaf);
             }
 
+            // an operator is parsed once for the stage, not for each document, and refused even if there is none
+            if (leaf instanceof Computed && value instanceof Map) {
+                leaf = new Computed(Expr.parse(value));
+            }
+
             put(node, "", prefix + name, leaf, addFields);
         }
     }

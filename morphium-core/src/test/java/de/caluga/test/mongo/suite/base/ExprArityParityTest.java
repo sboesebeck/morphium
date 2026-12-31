@@ -182,6 +182,18 @@ public class ExprArityParityTest extends ExprParityTestBase {
         }
     }
 
+    /** the stages that build documents parse their expressions once, before they read a document */
+    @ParameterizedTest
+    @MethodSource("getMorphiumInstancesNoSingle")
+    public void refusedWithoutADocument(Morphium m) throws Exception {
+        try (m) {
+            fill(m, COLL, doc("_id", 1));
+            var none = op("$match", doc("_id", 99));
+            refusedPipeline(m, COLL, 16020, List.of(none, op("$project", doc("r", op("$eq", list(1))))));
+            refusedPipeline(m, COLL, 16020, List.of(none, op("$addFields", doc("r", op("$abs", list())))));
+        }
+    }
+
     private static void expect(Morphium m, List<String> wrong, int expected, String operator, Object operand) throws Exception {
         Integer code = code(m, operator, operand);
 
