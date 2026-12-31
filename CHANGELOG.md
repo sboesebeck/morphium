@@ -359,6 +359,9 @@ One atomic conditional update or upsert per repository method (`where`, `set`, `
 
 ### Fixed
 
+#### `Aggregator.getCount()` does not change the aggregator (#665)
+It appended its `$count` stage to the pipeline of the aggregator: a second `getCount()` against a server returned 1, and `aggregate()` afterwards returned the count document. The InMemoryDriver kept the stage after a failed run.
+
 #### A bulk update translates the names inside a dotted path (#664)
 `MorphiumBulkContext` translated single names only: `child.plainColor` was written as a new key `plainColor` beside the stored `plain_color`. The typed `add...Request` methods now resolve dotted paths as `Query.set()` does, and `addRenameRequest` translates the new name too. `addCustomUpdateRequest` stays raw.
 

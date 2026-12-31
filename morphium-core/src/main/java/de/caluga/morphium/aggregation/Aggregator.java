@@ -564,7 +564,7 @@ public interface Aggregator<T, R> {
      * @return list of results */
     List<R> aggregate();
 
-    /** Returns the number of result documents from the aggregation.
+    /** Returns the number of result documents from the aggregation. Does not change the aggregator: it can be called again and followed by {@link #aggregate()}.
      * @return the document count */
     long getCount();
 
