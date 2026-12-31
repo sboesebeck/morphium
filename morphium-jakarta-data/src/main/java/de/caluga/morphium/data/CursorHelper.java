@@ -187,6 +187,13 @@ public final class CursorHelper {
         boolean isForward = pageRequest.mode() != PageRequest.Mode.CURSOR_PREVIOUS;
         int requestedSize = pageRequest.size();
 
+        // a cursor holds one value per key: a path through a list or map has none
+        for (SortSpec spec : sortSpecs == null ? List.<SortSpec>of() : sortSpecs) {
+            if (spec.javaField().indexOf('.') >= 0 && new PropertyResolver(morphium.getARHelper(), entityClass).property(spec.javaField()).throughContainer()) {
+                throw new IllegalArgumentException("A CursoredPage cannot be sorted by '" + spec.javaField() + "', a path through a list or map");
+            }
+        }
+
         if (pageRequest.mode() != PageRequest.Mode.OFFSET) {
             PageRequest.Cursor cursor = pageRequest.cursor()
                     .orElseThrow(() -> new IllegalArgumentException("PageRequest mode is " + pageRequest.mode() + " but no cursor provided"));
@@ -236,11 +243,26 @@ public final class CursorHelper {
     private static Object getFieldValue(Object entity, String javaFieldName,
                                          Morphium morphium, Class<?> entityClass) {
         try {
-            Field field = morphium.getARHelper().getField(entityClass, javaFieldName);
-            if (field != null) {
+            Object value = entity;
+            Class<?> type = entityClass;
+
+            for (String segment : javaFieldName.split("\\.")) {
+                if (value == null) {
+                    return null;
+                }
+
+                Field field = morphium.getARHelper().getField(type, segment);
+
+                if (field == null) {
+                    throw new IllegalStateException();
+                }
+
                 field.setAccessible(true);
-                return field.get(entity);
+                value = field.get(value);
+                type = value == null ? type : value.getClass();
             }
+
+            return value;
         } catch (Exception e) {
             // fallback below
         }
@@ -259,6 +281,10 @@ public final class CursorHelper {
     @SuppressWarnings("unchecked")
     static String resolveMongoField(Morphium morphium, Class<?> entityClass, String javaFieldName) {
         try {
+            if (javaFieldName.indexOf('.') >= 0) {
+                return new PropertyResolver(morphium.getARHelper(), entityClass).property(javaFieldName).storedPaths().get(0);
+            }
+
             return morphium.getARHelper().getMongoFieldName(entityClass, javaFieldName);
         } catch (Exception e) {
             return javaFieldName;

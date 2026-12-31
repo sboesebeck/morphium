@@ -147,11 +147,11 @@ public final class JdqlMethodBridge {
         for (JdqlUpdate.Item item : statement.items()) {
             switch (item.op()) {
                 case UNSET -> builder.unset(item.field());
-                case SET -> builder.set(item.field(), forField(morphium, entityClass, item.field(), updateValue(item, paramValues)));
-                case INC -> builder.inc(item.field(), updateNumber(item, paramValues, false));
-                case DEC -> builder.inc(item.field(), updateNumber(item, paramValues, true));
-                case MUL -> builder.mul(item.field(), updateNumber(item, paramValues, false));
-                case DIV -> builder.mul(item.field(), inverse(item, updateNumber(item, paramValues, false)));
+                case SET -> builder.set(item.field(), forField(morphium, entityClass, item.field(), updateValue(morphium, entityClass, item, paramValues)));
+                case INC -> builder.inc(item.field(), updateNumber(morphium, entityClass, item, paramValues, false));
+                case DEC -> builder.inc(item.field(), updateNumber(morphium, entityClass, item, paramValues, true));
+                case MUL -> builder.mul(item.field(), updateNumber(morphium, entityClass, item, paramValues, false));
+                case DIV -> builder.mul(item.field(), inverse(item, updateNumber(morphium, entityClass, item, paramValues, false)));
             }
         }
 
@@ -168,7 +168,7 @@ public final class JdqlMethodBridge {
         return type != null && type.isEnum() ? enumConstant(type, name) : value;
     }
 
-    private static Object updateValue(JdqlUpdate.Item item, Map<String, Object> paramValues) {
+    private static Object updateValue(Morphium morphium, Class<?> entityClass, JdqlUpdate.Item item, Map<String, Object> paramValues) {
         if (item.value().startsWith(":")) {
             String name = item.value().substring(1);
 
@@ -179,7 +179,14 @@ public final class JdqlMethodBridge {
             return paramValues.get(name);
         }
 
-        return JdqlUpdate.literal(item.value());
+        if (!JdqlLiterals.isNumber(item.value())) {
+            return JdqlUpdate.literal(item.value());
+        }
+
+        PropertyResolver.Property property = property(morphium, entityClass, item.field());
+        Number number = JdqlLiterals.number(item.value(), property == null ? null : property.valueClass(), true);
+        // an integer literal of an integer field stays the int or long that it was
+        return number instanceof Long ? JdqlUpdate.literal(item.value()) : number;
     }
 
     /**
@@ -211,8 +218,8 @@ public final class JdqlMethodBridge {
         return 1.0 / d;
     }
 
-    private static Number updateNumber(JdqlUpdate.Item item, Map<String, Object> paramValues, boolean negate) {
-        Object value = updateValue(item, paramValues);
+    private static Number updateNumber(Morphium morphium, Class<?> entityClass, JdqlUpdate.Item item, Map<String, Object> paramValues, boolean negate) {
+        Object value = updateValue(morphium, entityClass, item, paramValues);
 
         if (!(value instanceof Number number)) {
             throw new IllegalArgumentException("The SET item for " + item.field() + " needs a number, but " + item.value() + " is " + (value == null ? "null" : value.getClass().getName()));
@@ -324,17 +331,17 @@ public final class JdqlMethodBridge {
 
         for (String item : spec.set()) {
             int eq = item.indexOf('=');
-            builder.set(item.substring(0, eq), forField(morphium, entityClass, item.substring(0, eq), updateValue(new JdqlUpdate.Item(item.substring(0, eq), JdqlUpdate.Op.SET, item.substring(eq + 1)), paramValues)));
+            builder.set(item.substring(0, eq), forField(morphium, entityClass, item.substring(0, eq), updateValue(morphium, entityClass, new JdqlUpdate.Item(item.substring(0, eq), JdqlUpdate.Op.SET, item.substring(eq + 1)), paramValues)));
         }
 
         for (String item : spec.setOnInsert()) {
             int eq = item.indexOf('=');
-            builder.setOnInsert(item.substring(0, eq), forField(morphium, entityClass, item.substring(0, eq), updateValue(new JdqlUpdate.Item(item.substring(0, eq), JdqlUpdate.Op.SET, item.substring(eq + 1)), paramValues)));
+            builder.setOnInsert(item.substring(0, eq), forField(morphium, entityClass, item.substring(0, eq), updateValue(morphium, entityClass, new JdqlUpdate.Item(item.substring(0, eq), JdqlUpdate.Op.SET, item.substring(eq + 1)), paramValues)));
         }
 
         for (String item : spec.inc()) {
             int eq = item.indexOf('=');
-            builder.inc(item.substring(0, eq), updateNumber(new JdqlUpdate.Item(item.substring(0, eq), JdqlUpdate.Op.INC, item.substring(eq + 1)), paramValues, false));
+            builder.inc(item.substring(0, eq), updateNumber(morphium, entityClass, new JdqlUpdate.Item(item.substring(0, eq), JdqlUpdate.Op.INC, item.substring(eq + 1)), paramValues, false));
         }
 
         return spec.upsert() ? builder.upsert() : builder;
@@ -616,9 +623,17 @@ public final class JdqlMethodBridge {
         String mongoField = resolveMongoField(morphium, entityClass, cond.fieldName());
         var field = mQuery.f(mongoField);
 
-        Class<?> fieldType = fieldType(morphium, entityClass, cond.fieldName());
+        PropertyResolver.Property property = property(morphium, entityClass, cond.fieldName());
+        Class<?> fieldType = literalType(morphium, entityClass, cond.fieldName(), property);
+        boolean exact = switch (cond.operator()) {
+            case EQ, NE, IN, NOT_IN -> true;
+            default -> false;
+        };
         // the literals true and false come from the parser as cond.literal() and have no valueRef: they are the operand of the ordering operators too (MOR-227)
-        Object value = cond.literal() != null ? cond.literal() : resolveValue(cond.valueRef(), paramValues, fieldType);
+        Object value = cond.literal() != null ? cond.literal() : resolveValue(cond.valueRef(), paramValues, fieldType, exact);
+        // Query.f() converts an id for a field of the entity, not behind a path: "owner <> :id" with the String form matched every document (GH-695)
+        java.lang.reflect.Field pathLeaf = cond.fieldName().indexOf('.') < 0 || property == null ? null : property.leaf();
+        value = convertIds(morphium, value, pathLeaf);
 
         // Resolve the effective operator (invert if negated)
         JdqlQuery.Operator op = cond.negated() ? invertOperator(cond.operator()) : cond.operator();
@@ -643,7 +658,7 @@ public final class JdqlMethodBridge {
             case LT -> field.lt(value);
             case LTE -> field.lte(value);
             case BETWEEN -> {
-                Object value2 = resolveValue(cond.valueRef2(), paramValues, fieldType);
+                Object value2 = convertIds(morphium, resolveValue(cond.valueRef2(), paramValues, fieldType, exact), pathLeaf);
                 if (cond.negated()) {
                     // NOT BETWEEN a AND b → field < a OR field > b
                     List<Query> orQueries = new ArrayList<>();
@@ -674,6 +689,36 @@ public final class JdqlMethodBridge {
             case IS_NULL -> field.eq(null);
             case IS_NOT_NULL -> field.ne(null);
         }
+    }
+
+    /** the property that a statement names, null if it cannot be told */
+    private static PropertyResolver.Property property(Morphium morphium, Class<?> entityClass, String path) {
+        try {
+            return new PropertyResolver(morphium.getARHelper(), entityClass).property(path);
+        } catch (IllegalArgumentException e) {
+            return null;
+        }
+    }
+
+    /**
+     * The type that a literal of a condition is for: the one of the value at the end of the path, of the elements for a list or array (MOR-171). A string literal of one character is
+     * a {@code char} only for a field declared as such.
+     */
+    private static Class<?> literalType(Morphium morphium, Class<?> entityClass, String path, PropertyResolver.Property property) {
+        Class<?> type = property == null ? null : property.valueClass();
+        return type == null || type == Character.class || type == char.class ? fieldType(morphium, entityClass, path) : type;
+    }
+
+    private static Object convertIds(Morphium morphium, Object value, java.lang.reflect.Field field) {
+        if (field == null || value == null) {
+            return value;
+        }
+
+        if (value instanceof Collection<?> collection) {
+            return collection.stream().map(element -> morphium.getMapper().convertIdValue(element, field)).collect(java.util.stream.Collectors.toList());
+        }
+
+        return morphium.getMapper().convertIdValue(value, field);
     }
 
     /**
@@ -719,15 +764,12 @@ public final class JdqlMethodBridge {
         };
     }
 
-    private static Object resolveValue(String valueRef, Map<String, Object> paramValues) {
-        return resolveValue(valueRef, paramValues, null);
-    }
-
     /**
      * @param fieldType the type of the field of the condition, null if unknown: only for an enum is a qualified name ({@code com.example.Kind.PRIME}) the constant of that
-     *                  enum, and only for a {@code char} is a string literal of one character that character; otherwise a literal stays what it is
+     *                  enum, and only for a {@code char} is a string literal of one character that character; a number takes the type of the field (see {@link JdqlLiterals#number})
+     * @param exact     whether a number has to fit the field, see {@link JdqlLiterals#number}
      */
-    private static Object resolveValue(String valueRef, Map<String, Object> paramValues, Class<?> fieldType) {
+    private static Object resolveValue(String valueRef, Map<String, Object> paramValues, Class<?> fieldType, boolean exact) {
         if (valueRef == null) return null;
         if (valueRef.startsWith(":")) {
             String paramName = valueRef.substring(1);
@@ -741,7 +783,7 @@ public final class JdqlMethodBridge {
         if (JdqlLiterals.isList(valueRef)) {
             List<Object> items = new ArrayList<>();
             for (String item : JdqlLiterals.splitList(valueRef)) {
-                Object value = resolveValue(item, paramValues, fieldType);
+                Object value = resolveValue(item, paramValues, fieldType, exact);
                 // a parameter inside the list that holds a collection contributes its elements
                 if (item.startsWith(":") && value instanceof Collection<?> c) {
                     items.addAll(c);
@@ -761,7 +803,7 @@ public final class JdqlMethodBridge {
             return (fieldType == char.class || fieldType == Character.class) && text.length() == 1 ? (Object) text.charAt(0) : text;
         }
         if (JdqlLiterals.isNumber(valueRef)) {
-            return JdqlLiterals.number(valueRef);
+            return JdqlLiterals.number(valueRef, fieldType, exact);
         }
         if (valueRef.startsWith("\"") && valueRef.endsWith("\"") && valueRef.length() >= 2) {
             return valueRef.substring(1, valueRef.length() - 1);
@@ -894,7 +936,7 @@ public final class JdqlMethodBridge {
                 List<Map<String, Object>> orConditions = new ArrayList<>();
                 for (JdqlQuery.HavingCondition hc : query.havingConditions()) {
                     String aggField = resolveAggFieldForHaving(hc.aggregateFunction(), query);
-                    Object value = resolveValue(hc.valueRef(), paramValues);
+                    Object value = havingValue(morphium, entityClass, hc, query, paramValues);
                     orConditions.add(Map.of(aggField, Map.of(toMongoOperator(hc.operator()), value)));
                 }
                 agg.addOperator(Map.of("$match", Map.of("$or", orConditions)));
@@ -902,7 +944,7 @@ public final class JdqlMethodBridge {
                 // AND: separate $match stages (InMemory multi-field workaround)
                 for (JdqlQuery.HavingCondition hc : query.havingConditions()) {
                     String aggField = resolveAggFieldForHaving(hc.aggregateFunction(), query);
-                    Object value = resolveValue(hc.valueRef(), paramValues);
+                    Object value = havingValue(morphium, entityClass, hc, query, paramValues);
                     agg.addOperator(Map.of("$match",
                             Map.of(aggField, Map.of(toMongoOperator(hc.operator()), value))));
                 }
@@ -996,6 +1038,26 @@ public final class JdqlMethodBridge {
             case LTE -> "$lte";
             default -> throw new IllegalArgumentException("Unsupported HAVING operator: " + op);
         };
+    }
+
+    /**
+     * The value that a HAVING condition compares with: MIN and MAX have the type of the field, and as the pipeline is raw, it is marshalled here; COUNT is a long.
+     */
+    private static Object havingValue(Morphium morphium, Class<?> entityClass, JdqlQuery.HavingCondition condition, JdqlQuery query, Map<String, Object> paramValues) {
+        int index = Integer.parseInt(resolveAggFieldForHaving(condition.aggregateFunction(), query).substring("agg_".length()));
+        JdqlQuery.AggregateFunction function = query.aggregateFunctions().get(index);
+        boolean extremum = function.type() == JdqlQuery.AggregateType.MIN || function.type() == JdqlQuery.AggregateType.MAX;
+        PropertyResolver.Property property = extremum ? property(morphium, entityClass, function.field()) : null;
+        Class<?> type = function.type() == JdqlQuery.AggregateType.COUNT ? Long.class : property == null ? null : property.valueClass();
+        boolean exact = condition.operator() == JdqlQuery.Operator.EQ || condition.operator() == JdqlQuery.Operator.NE;
+        Object value = resolveValue(condition.valueRef(), paramValues, type, exact);
+
+        if (property == null || property.leaf() == null || value == null) {
+            return value;
+        }
+
+        Object stored = morphium.getMapper().marshallEnumsIn(value, property.leaf());
+        return stored instanceof Enum<?> constant ? constant.name() : morphium.getMapper().marshallIfCustomMapped(stored);
     }
 
     private static String resolveAggFieldForHaving(String aggFuncStr, JdqlQuery query) {

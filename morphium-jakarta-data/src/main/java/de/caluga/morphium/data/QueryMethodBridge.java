@@ -126,17 +126,11 @@ public final class QueryMethodBridge {
                     returnsBoolean, returnsStream, orderBySpec);
         }
 
-        String cacheKey = repo.getMetadata().entityClass().getName() + "#" + methodName
-                + (orderBySpec.isEmpty() ? "" : "#" + orderBySpec);
-        QueryDescriptor descriptor = CACHE.computeIfAbsent(cacheKey, k -> {
-            QueryDescriptor parsed = MethodNameParser.parse(methodName, null);
-            if (!orderBySpec.isEmpty()) {
-                var mergedOrderBy = new ArrayList<>(parsed.orderBy());
-                mergedOrderBy.addAll(parseOrderBySpec(orderBySpec));
-                return parsed.withOrderBy(mergedOrderBy);
-            }
-            return parsed;
-        });
+        QueryDescriptor descriptor = describe(repo, methodName, orderBySpec);
+
+        // a Sort names a property as well, in whatever form: refused before any query (GH-695)
+        PropertyResolver resolver = new PropertyResolver(repo.getMorphium().getARHelper(), repo.getMetadata().entityClass());
+        List<SortPlan.Entry> dynamicOrder = SortPlan.dynamic(args).stream().map(e -> new SortPlan.Entry(resolver.property(e.property()).path(), e.ascending())).toList();
 
         // Regression fix (see commit 11f669e77 review, PR #267): this overload used to always
         // fall through to a plain find (query.asList()/asBoolean-from-list-emptiness) further
@@ -177,8 +171,8 @@ public final class QueryMethodBridge {
         QueryExecutor.applyConditions(query, descriptor, args, morphium, entityClass);
 
         // The static order (method name, @OrderBy) first, then every dynamic Sort / Sort... / Order in the order of the parameters (MOR-081)
-        List<SortPlan.Entry> order = SortPlan.merge(SortPlan.fromOrderSpecs(descriptor.orderBy()), SortPlan.dynamic(args));
-        SortPlan.apply(query, order, morphium, entityClass);
+        List<SortPlan.Entry> order = SortPlan.merge(SortPlan.fromOrderSpecs(descriptor.orderBy()), dynamicOrder);
+        SortPlan.apply(query, order, property -> resolver.property(property).storedPaths().get(0));
 
         // findFirstBy... / findFirst3By... has its own limit: the specification does not combine it with a Limit or PageRequest parameter
         if (descriptor.limit() > 0) {
@@ -260,20 +254,7 @@ public final class QueryMethodBridge {
                                       boolean returnsBoolean,
                                       boolean returnsStream,
                                       String orderBySpec) {
-        String cacheKey = repo.getMetadata().entityClass().getName() + "#" + methodName
-                + (orderBySpec.isEmpty() ? "" : "#" + orderBySpec);
-
-        QueryDescriptor descriptor = CACHE.computeIfAbsent(cacheKey, k -> {
-            QueryDescriptor parsed = MethodNameParser.parse(methodName, null);
-
-            // Merge method-name-derived OrderBy with @OrderBy annotation specs
-            if (!orderBySpec.isEmpty()) {
-                var mergedOrderBy = new ArrayList<>(parsed.orderBy());
-                mergedOrderBy.addAll(parseOrderBySpec(orderBySpec));
-                return parsed.withOrderBy(mergedOrderBy);
-            }
-            return parsed;
-        });
+        QueryDescriptor descriptor = describe(repo, methodName, orderBySpec);
 
         // Override return type if caller expects single, optional, or stream result
         if (descriptor.prefix() == QueryDescriptor.Prefix.FIND) {
@@ -404,6 +385,38 @@ public final class QueryMethodBridge {
                 () -> executeQuery(repo, methodName, args, returnsSingle, returnsOptional, returnsBoolean, returnsStream,
                         orderBySpec, sortParamIndex, orderParamIndex, pageRequestParamIndex, limitParamIndex, returnsCursoredPage),
                 repo.getAsyncExecutor());
+    }
+
+    /**
+     * Parses a derived method and checks the properties that it names, without running it (GH-695): the Spring proxy does this when the repository is created.
+     *
+     * @throws IllegalArgumentException if the name cannot be parsed or names a property that the entity does not have
+     */
+    public static void validate(AbstractMorphiumRepository<?, ?> repo, String methodName, String orderBySpec) {
+        describe(repo, methodName, orderBySpec);
+    }
+
+    private static QueryDescriptor describe(AbstractMorphiumRepository<?, ?> repo, String methodName, String orderBySpec) {
+        Class<?> entityClass = repo.getMetadata().entityClass();
+        String cacheKey = entityClass.getName() + "#" + methodName + (orderBySpec.isEmpty() ? "" : "#" + orderBySpec);
+
+        return CACHE.computeIfAbsent(cacheKey, k -> {
+            PropertyResolver resolver = new PropertyResolver(repo.getMorphium().getARHelper(), entityClass);
+            QueryDescriptor parsed = MethodNameParser.parseWith(methodName, resolver::resolve);
+
+            // Merge method-name-derived OrderBy with @OrderBy annotation specs
+            if (!orderBySpec.isEmpty()) {
+                var mergedOrderBy = new ArrayList<>(parsed.orderBy());
+
+                for (QueryDescriptor.OrderSpec spec : parseOrderBySpec(orderBySpec)) {
+                    mergedOrderBy.add(new QueryDescriptor.OrderSpec(resolver.property(spec.field()).path(), spec.direction()));
+                }
+
+                return parsed.withOrderBy(mergedOrderBy);
+            }
+
+            return parsed;
+        });
     }
 
     /**

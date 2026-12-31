@@ -134,7 +134,7 @@ public final class JdqlUpdate {
         if (isOperand(rhs)) {
             if (NUMBER.matcher(rhs).matches()) {
                 try {
-                    JdqlLiterals.number(rhs);
+                    JdqlLiterals.checkSyntax(rhs);
                 } catch (IllegalArgumentException e) {
                     throw new IllegalArgumentException("SET item \"" + raw + "\": " + e.getMessage());
                 }
@@ -158,7 +158,7 @@ public final class JdqlUpdate {
                 throw new IllegalArgumentException("SET item \"" + raw + "\" is not supported: the operand of " + operator + " has to be a parameter or a number");
             }
 
-            if (operator.equals("/") && NUMBER.matcher(operand).matches() && JdqlLiterals.number(operand).doubleValue() == 0) {
+            if (operator.equals("/") && JdqlLiterals.isZero(operand)) {
                 throw new IllegalArgumentException("SET item \"" + raw + "\" divides by zero");
             }
 
@@ -184,7 +184,14 @@ public final class JdqlUpdate {
                 return JdqlLiterals.number(token);
             }
 
-            long l = Long.parseLong(token.startsWith("+") ? token.substring(1) : token);
+            java.math.BigInteger big = new java.math.BigInteger(token);
+
+            // only a BigInteger or BigDecimal field can hold it, which the execution knows (MOR-169)
+            if (big.bitLength() > 63) {
+                return big;
+            }
+
+            long l = big.longValue();
             return l >= Integer.MIN_VALUE && l <= Integer.MAX_VALUE ? (Object) (int) l : (Object) l;
         }
 

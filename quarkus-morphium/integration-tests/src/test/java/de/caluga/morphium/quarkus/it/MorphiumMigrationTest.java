@@ -32,6 +32,8 @@ import org.junit.jupiter.api.TestMethodOrder;
 
 import java.util.Date;
 import java.util.List;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicReference;
 
 import static org.assertj.core.api.Assertions.assertThat;
@@ -231,44 +233,48 @@ class MorphiumMigrationTest {
         morphium.dropCollection(MorphiumMigrationEntry.class, CHANGELOG_COLLECTION, null);
         morphium.dropCollection(MorphiumMigrationLock.class, LOCK_COLLECTION, null);
 
-        // Long (10s) TTL relative to the unit sleeps below: the in-flight heartbeat's tick
-        // interval (~TTL/3, here ~3.3s, floored at 200ms) is far longer than either unit's
-        // 600ms sleep, so it cannot fire during either one. The only thing that can move
-        // expires_at forward between this test's two measurements is the renewLock() call
-        // between units.
+        // A TTL so long that the in-flight heartbeat (every TTL/3) cannot tick during this test: only the renewLock() call between the units can move expires_at.
         var config = new TestMigrationConfig() {
-            @Override public int lockTtlSeconds() { return 10; }
+            @Override public int lockTtlSeconds() { return 600; }
         };
         var slowRunner = new MorphiumMigrationRunner(morphium, config);
+        var entered1 = new CountDownLatch(1);
+        var release1 = new CountDownLatch(1);
+        var entered2 = new CountDownLatch(1);
+        var release2 = new CountDownLatch(1);
+        SlowMigration.ENTERED = entered1;
+        SlowMigration.RELEASE = release1;
+        SlowMigration2.ENTERED = entered2;
+        SlowMigration2.RELEASE = release2;
+        AtomicReference<Throwable> workerFailure = new AtomicReference<>();
+        Thread worker = new Thread(() -> {
+            try {
+                slowRunner.execute(List.of(SlowMigration.class.getName(), SlowMigration2.class.getName(),
+                        AddCategoryMigration.class.getName()));
+            } catch (Throwable t) {
+                workerFailure.set(t);
+            }
+        });
 
-        SlowMigration.SLEEP_MS = 600L;
-        SlowMigration2.SLEEP_MS = 600L;
         try {
-            AtomicReference<Throwable> workerFailure = new AtomicReference<>();
-            Thread worker = new Thread(() -> {
-                try {
-                    slowRunner.execute(List.of(SlowMigration.class.getName(), SlowMigration2.class.getName(),
-                            AddCategoryMigration.class.getName()));
-                } catch (Throwable t) {
-                    workerFailure.set(t);
-                }
-            });
             worker.start();
 
-            // t=300ms: comfortably inside the first unit (600ms total), well before it returns
-            // and therefore well before the renewLock() call that only happens once it does.
-            Thread.sleep(300L);
+            assertThat(entered1.await(30, TimeUnit.SECONDS)).as("the first unit must have started").isTrue();
             MorphiumMigrationLock during1 = readLockDocument();
             assertThat(during1).as("lock document must exist while migrations are running").isNotNull();
 
-            // t=900ms: 300ms into the second unit (which started at ~600ms) -- comfortably
-            // AFTER the renewLock() call that ran between the two units (~600ms) and
-            // comfortably BEFORE the second unit itself finishes (~1200ms).
-            Thread.sleep(600L);
+            // the renewed expiry has millisecond precision: let the clock pass the moment of the last renewal
+            while (System.currentTimeMillis() <= during1.getExpiresAt().getTime() - 600_000L) {
+                Thread.sleep(1L);
+            }
+
+            release1.countDown();
+            assertThat(entered2.await(30, TimeUnit.SECONDS)).as("the second unit must have started").isTrue();
             MorphiumMigrationLock during2 = readLockDocument();
             assertThat(during2).as("lock document must still exist while migrations are running").isNotNull();
 
-            worker.join(5000L);
+            release2.countDown();
+            worker.join(30_000L);
             assertThat(worker.isAlive()).as("migration worker thread should have finished").isFalse();
             assertThat(workerFailure.get()).as("migration run must have completed without error").isNull();
 
@@ -289,8 +295,13 @@ class MorphiumMigrationTest {
             lockQ.setCollectionName(LOCK_COLLECTION);
             assertThat(lockQ.countAll()).isZero();
         } finally {
-            SlowMigration.SLEEP_MS = 1500L;
-            SlowMigration2.SLEEP_MS = 1500L;
+            release1.countDown();
+            release2.countDown();
+            worker.join(30_000L);
+            SlowMigration.ENTERED = null;
+            SlowMigration.RELEASE = null;
+            SlowMigration2.ENTERED = null;
+            SlowMigration2.RELEASE = null;
         }
     }
 
@@ -301,46 +312,41 @@ class MorphiumMigrationTest {
         morphium.dropCollection(MorphiumMigrationEntry.class, CHANGELOG_COLLECTION, null);
         morphium.dropCollection(MorphiumMigrationLock.class, LOCK_COLLECTION, null);
 
-        // Short (1s) TTL: the in-flight heartbeat's tick interval (~333ms with this TTL) is far
-        // shorter than the single unit's 2s sleep below, so it ticks several times while that
-        // one unit is still running. Both measurements are taken WHILE this single unit is
-        // executing, so renewLock() in the execute() loop cannot be responsible for anything
-        // observed here -- there is no "between units" until this one unit returns.
+        // Short (1s) TTL: the in-flight heartbeat ticks every ~333ms. The measurements are taken while the single unit is held, so renewLock() between
+        // units cannot be responsible for anything observed here.
         var config = new TestMigrationConfig() {
             @Override public int lockTtlSeconds() { return 1; }
         };
         var slowRunner = new MorphiumMigrationRunner(morphium, config);
+        var entered = new CountDownLatch(1);
+        var release = new CountDownLatch(1);
+        SlowMigration2.ENTERED = entered;
+        SlowMigration2.RELEASE = release;
+        AtomicReference<Throwable> workerFailure = new AtomicReference<>();
+        Thread worker = new Thread(() -> {
+            try {
+                slowRunner.execute(List.of(SlowMigration2.class.getName(), AddCategoryMigration.class.getName()));
+            } catch (Throwable t) {
+                workerFailure.set(t);
+            }
+        });
 
-        SlowMigration2.SLEEP_MS = 2000L;
         try {
-            AtomicReference<Throwable> workerFailure = new AtomicReference<>();
-            Thread worker = new Thread(() -> {
-                try {
-                    slowRunner.execute(List.of(SlowMigration2.class.getName(), AddCategoryMigration.class.getName()));
-                } catch (Throwable t) {
-                    workerFailure.set(t);
-                }
-            });
             worker.start();
 
-            // t=600ms: well after the heartbeat's first tick (fires ~333ms after the unit
-            // starts, given the 1s TTL and its floor-adjusted ~333ms interval), well before the
-            // unit itself finishes at ~2000ms.
-            Thread.sleep(600L);
+            assertThat(entered.await(30, TimeUnit.SECONDS)).as("the unit must have started").isTrue();
             MorphiumMigrationLock during1 = readLockDocument();
             assertThat(during1).as("lock document must exist while the unit is still running").isNotNull();
 
-            // t=1600ms: a full second later -- several more heartbeat ticks have had the chance
-            // to fire in between (~333ms interval), still comfortably before the unit finishes
-            // (~2000ms).
-            Thread.sleep(1000L);
             MorphiumMigrationLock during2 = readLockDocument();
+            long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(30);
+
+            while (during2 != null && !during2.getExpiresAt().after(during1.getExpiresAt()) && System.nanoTime() < deadline) {
+                Thread.sleep(50L);
+                during2 = readLockDocument();
+            }
+
             assertThat(during2).as("lock document must still exist while the unit is still running").isNotNull();
-
-            worker.join(5000L);
-            assertThat(worker.isAlive()).as("migration worker thread should have finished").isFalse();
-            assertThat(workerFailure.get()).as("migration run must have completed without error").isNull();
-
             assertThat(during2.getOwner())
                     .as("owner must be unchanged between the two measurements -- no takeover happened")
                     .isEqualTo(during1.getOwner());
@@ -348,6 +354,11 @@ class MorphiumMigrationTest {
                     .as("expires_at must have been pushed forward by the in-flight heartbeat while the unit "
                             + "was still executing")
                     .isAfter(during1.getExpiresAt());
+
+            release.countDown();
+            worker.join(30_000L);
+            assertThat(worker.isAlive()).as("migration worker thread should have finished").isFalse();
+            assertThat(workerFailure.get()).as("migration run must have completed without error").isNull();
 
             Query<MorphiumMigrationEntry> q = morphium.createQueryFor(MorphiumMigrationEntry.class);
             q.setCollectionName(CHANGELOG_COLLECTION);
@@ -358,7 +369,10 @@ class MorphiumMigrationTest {
             lockQ.setCollectionName(LOCK_COLLECTION);
             assertThat(lockQ.countAll()).isZero();
         } finally {
-            SlowMigration2.SLEEP_MS = 1500L;
+            release.countDown();
+            worker.join(30_000L);
+            SlowMigration2.ENTERED = null;
+            SlowMigration2.RELEASE = null;
         }
     }
 

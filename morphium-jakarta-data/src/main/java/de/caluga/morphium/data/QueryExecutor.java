@@ -2,12 +2,9 @@ package de.caluga.morphium.data;
 
 import de.caluga.morphium.FilterExpression;
 import de.caluga.morphium.Morphium;
-import de.caluga.morphium.annotations.Aliases;
 import de.caluga.morphium.query.Query;
 import de.caluga.morphium.data.QueryDescriptor.*;
 
-import org.slf4j.Logger;
-import org.slf4j.LoggerFactory;
 
 import java.lang.reflect.Field;
 import java.util.*;
@@ -26,8 +23,6 @@ import java.util.regex.Pattern;
  * does for {@code @Find} methods.
  */
 public final class QueryExecutor {
-
-    private static final Logger log = LoggerFactory.getLogger(QueryExecutor.class);
 
     private QueryExecutor() {}
 
@@ -125,15 +120,13 @@ public final class QueryExecutor {
                                Object[] args,
                                Morphium morphium,
                                Class entityClass) {
-        args = marshallEnums(args, cond, morphium, entityClass);
-        args = convertIds(args, cond, morphium, entityClass);
-        String mongoField = resolveMongoField(morphium, entityClass, cond.field());
-        List<String> aliases = resolveAliases(morphium, entityClass, cond.field());
+        PropertyResolver.Property property = new PropertyResolver(morphium.getARHelper(), entityClass).property(cond.field());
+        args = marshallEnums(args, cond, morphium, property.leaf());
+        args = convertIds(args, cond, morphium, property.leaf());
 
-        if (!aliases.isEmpty()) {
+        if (property.storedPaths().size() > 1) {
             // Field has @Aliases — build a boolean combination over the current mongo
-            // name + all aliases. LinkedHashSet deduplicates in case an alias equals the
-            // current mongo name.
+            // name + all aliases.
             //
             // For POSITIVE operators (EQ, LIKE, CONTAINS, ...) we need "matches under
             // ANY of the names", i.e. $or.
@@ -145,10 +138,7 @@ public final class QueryExecutor {
             // document (e.g. one that has X under the current name but no value at all
             // under the alias name), defeating the negation entirely.
             List<Map<String, Object>> aliasBranches = new ArrayList<>();
-            Set<String> uniqueFields = new LinkedHashSet<>();
-            uniqueFields.add(mongoField);
-            uniqueFields.addAll(aliases);
-            for (String f : uniqueFields) {
+            for (String f : property.storedPaths()) {
                 aliasBranches.add(buildRawCondition(f, cond, args, morphium));
             }
             FilterExpression fe = new FilterExpression();
@@ -159,7 +149,7 @@ public final class QueryExecutor {
             // No aliases — build raw condition and add as FilterExpression.
             // Uses the same buildRawCondition() as the alias path, keeping
             // operator handling in a single place.
-            addRawConditionToQuery(query, buildRawCondition(mongoField, cond, args, morphium));
+            addRawConditionToQuery(query, buildRawCondition(property.storedPaths().get(0), cond, args, morphium));
         }
     }
 
@@ -197,7 +187,8 @@ public final class QueryExecutor {
                              List<OrderSpec> orderSpecs,
                              Morphium morphium,
                              Class entityClass) {
-        SortPlan.apply(query, SortPlan.fromOrderSpecs(orderSpecs), morphium, entityClass);
+        PropertyResolver resolver = new PropertyResolver(morphium.getARHelper(), entityClass);
+        SortPlan.apply(query, SortPlan.fromOrderSpecs(orderSpecs), property -> resolver.property(property).storedPaths().get(0));
     }
 
     @SuppressWarnings("unchecked")
@@ -290,9 +281,7 @@ public final class QueryExecutor {
     /**
      * The arguments of the condition with the enums in them as the field stores them: the name or the ordinal (MOR-093). The array of the caller is not changed.
      */
-    private static Object[] marshallEnums(Object[] args, Condition cond, Morphium morphium, Class<?> entityClass) {
-        java.lang.reflect.Field field = morphium.getARHelper().getFieldOrNull(entityClass, cond.field());
-
+    private static Object[] marshallEnums(Object[] args, Condition cond, Morphium morphium, Field field) {
         if (field == null) {
             return args;
         }
@@ -322,12 +311,12 @@ public final class QueryExecutor {
      * String went to MongoDB as a String: {@code findByOwner(String)} found nothing and {@code deleteByOwnerNot(String)} matched every document. Applies to the equality, {@code In},
      * {@code NotIn} and the ranges, not to the text operators and not with {@code IgnoreCase}. The array of the caller is not changed.
      */
-    private static Object[] convertIds(Object[] args, Condition cond, Morphium morphium, Class<?> entityClass) {
+    private static Object[] convertIds(Object[] args, Condition cond, Morphium morphium, Field declared) {
         boolean applies = switch (cond.operator()) {
             case EQ, NE, GT, GTE, LT, LTE, BETWEEN, IN, NIN -> !cond.ignoreCase();
             default -> false;
         };
-        java.lang.reflect.Field field = applies ? morphium.getARHelper().getFieldOrNull(entityClass, cond.field()) : null;
+        Field field = applies ? declared : null;
 
         if (field == null) {
             return args;
@@ -470,24 +459,6 @@ public final class QueryExecutor {
             mapped.add(mapValue(morphium, element));
         }
         return mapped;
-    }
-
-    /**
-     * Returns the @Aliases values for the given Java field, or an empty list if none.
-     */
-    private static List<String> resolveAliases(Morphium morphium,
-                                                Class entityClass,
-                                                String javaFieldName) {
-        try {
-            Field javaField = morphium.getARHelper().getField(entityClass, javaFieldName);
-            if (javaField != null && javaField.isAnnotationPresent(Aliases.class)) {
-                return List.of(javaField.getAnnotation(Aliases.class).value());
-            }
-        } catch (Exception e) {
-            log.trace("Could not resolve aliases for field '{}' on {}",
-                    javaFieldName, entityClass.getSimpleName(), e);
-        }
-        return List.of();
     }
 
     /**

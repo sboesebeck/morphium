@@ -177,6 +177,12 @@ accordingly (`QueryMethodBridge.java:84-108`).
 condition only. Equality, `Not`, `In`, `NotIn`, `Like`, `Contains`, `StartsWith`, `EndsWith` and `Matches` use a regular expression with the option `i`; the ranges compare the lower-cased values
 (`$expr` with `$toLower`, so only ASCII letters are folded). `findByNameIgnoreCase` alone still means "equals, ignoring case".
 
+### Property names
+
+A name in a derived method is the Java name of a field, ignoring case (`id` is the `@Id` field); the names `Query.f()` accepts work too. A name that no persistent field has is refused, for conditions, `OrderBy`, `@OrderBy` and `Sort`: Spring when the repository is created (a `Sort` on the call), Quarkus at build time or on the first call. The exception is a value whose fields are not known (an `@AdditionalData` class, `Object`, an interface): there the rest of the name is passed as written, also in a delete.
+
+Paths go through embedded objects, lists, arrays and maps with `String` keys: `findByAddress_City` or `findByAddressCity`. `_` (in a `Sort` or `@OrderBy` also `.`) stands between every pair of names or between none; a map key always needs it. A field of the whole name wins over a path, and a name with two readings is refused. A path cannot go through a `@Reference` or `@Encrypted` field.
+
 ## JDQL via `@Query`
 
 For queries that don't fit the method-name convention, annotate a method with

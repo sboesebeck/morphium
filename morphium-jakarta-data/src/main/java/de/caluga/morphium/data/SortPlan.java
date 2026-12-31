@@ -96,8 +96,14 @@ final class SortPlan {
     }
 
     /** sets the order on the query; nothing is set for an empty list */
-    @SuppressWarnings({"unchecked", "rawtypes"})
+    @SuppressWarnings("unchecked")
     static void apply(Query query, List<Entry> entries, Morphium morphium, Class entityClass) {
+        apply(query, entries, property -> QueryExecutor.resolveMongoField(morphium, entityClass, property));
+    }
+
+    /** {@link #apply} with the stored names told by {@code storedName} */
+    @SuppressWarnings({"unchecked", "rawtypes"})
+    static void apply(Query query, List<Entry> entries, java.util.function.UnaryOperator<String> storedName) {
         if (entries.isEmpty()) {
             return;
         }
@@ -105,7 +111,7 @@ final class SortPlan {
         Map<String, Integer> sortMap = new LinkedHashMap<>();
 
         for (Entry e : entries) {
-            sortMap.put(QueryExecutor.resolveMongoField(morphium, entityClass, e.property()), e.ascending() ? 1 : -1);
+            sortMap.put(storedName.apply(e.property()), e.ascending() ? 1 : -1);
         }
 
         query.sort(sortMap);

@@ -2102,7 +2102,7 @@ tasks:
 - id: MOR-105
   title: 'Derived update: the messages of the spec check name the method, not @AtomicUpdate'
   type: cleanup
-  status: open
+  status: done
   priority: 3
   effort: S
   description: 'AtomicUpdateSpec.validate prefixes every message with ''@AtomicUpdate on <method>''; for a derived updateBy... method (MOR-022) that names an annotation the user never wrote. Pass the kind of method to validate, or let DerivedUpdate catch and reword.'
@@ -2110,6 +2110,10 @@ tasks:
   - 'An unknown field in a derived update fails with a message that starts with the method name and says ''derived update'''
   source:
   - morphium-jakarta-data/src/main/java/de/caluga/morphium/data/AtomicUpdateSpec.java
+  evidence:
+  - 'DerivedPropertyCheckTest.theMessagesOfADerivedUpdateSaySo: unknown condition field, unknown value field and wrong return type start with the class and method and say derived update'
+  commits:
+  - c39eccf8f
 - id: MOR-106
   title: 'PooledDriver: re-check the write that fails after stop/start of the only replica set member'
   type: verification
@@ -2141,7 +2145,7 @@ tasks:
 - id: MOR-108
   title: 'Quarkus: MorphiumMigrationTest heartbeat tests are timing sensitive'
   type: defect
-  status: open
+  status: done
   priority: 3
   effort: S
   description: 'inFlightHeartbeatAdvancesExpiryDuringSingleUnit and renewLockBetweenChangeUnitsAdvancesExpiry failed in two full runs of the Quarkus modules, on the unchanged base as well, and passed in a later full run. Make the expiry assertions independent of the wall clock or the load.'
@@ -2149,6 +2153,10 @@ tasks:
   - 'Both tests pass ten times in a row under load on the InMemDriver'
   source:
   - quarkus-morphium/integration-tests/src/test/java/de/caluga/morphium/quarkus/it/MorphiumMigrationTest.java
+  evidence:
+  - 'MorphiumMigrationTest, InMemDriver, four busy threads of load: ten runs in a row, 9 tests each, 0 failures'
+  commits:
+  - c0bd57757
 - id: MOR-109
   title: 'Quarkus named instances: real MongoDB, native image and dev mode'
   type: verification
@@ -3149,7 +3157,7 @@ tasks:
 - id: MOR-169
   title: 'JDQL: an integer literal beyond the range of a long is refused, also for a BigInteger field'
   type: defect
-  status: open
+  status: done
   priority: 3
   effort: S
   description: 'JdqlLiterals.number() parses an integer literal with Long.parseLong, so WHERE bi = 12345678901234567890 is refused with a NumberFormatException although the field is a BigInteger and Query.f() finds the value. Pinned by JakartaValueParityMatrixTest (case bi, jdql.literal.EQ) on both drivers.'
@@ -3159,10 +3167,14 @@ tasks:
   source:
   - morphium-jakarta-data/src/main/java/de/caluga/morphium/data/JdqlMethodBridge.java
   - morphium-jakarta-data/src/test/java/de/caluga/morphium/data/JakartaValueParityMatrixTest.java
+  evidence:
+  - 'JdqlLiteralTypeTest on InMemoryDriver and MongoDB; the known-gaps line is removed and JakartaValueParityMatrixTest is green'
+  commits:
+  - ea6c95439
 - id: MOR-170
   title: 'JDQL: a fraction literal without a suffix is not brought to the type of a Float field'
   type: defect
-  status: open
+  status: done
   priority: 3
   effort: S
   description: 'A fraction literal without a suffix becomes a Double; JdqlMethodBridge.resolveValue coerces a literal only for enum and char fields. WHERE fl = 0.1 on a Float field finds nothing, WHERE fl = 0.1f finds the document, and so does Query.f(). Pinned by JakartaValueParityMatrixTest (case fl, jdql.literal.EQ) on both drivers.'
@@ -3171,10 +3183,14 @@ tasks:
   - 'The line of this task in known-gaps.tsv of the Jakarta matrix is removed'
   source:
   - morphium-jakarta-data/src/main/java/de/caluga/morphium/data/JdqlMethodBridge.java
+  evidence:
+  - 'JdqlLiteralTypeTest on InMemoryDriver and MongoDB; the known-gaps line is removed and JakartaValueParityMatrixTest is green'
+  commits:
+  - ea6c95439
 - id: MOR-171
   title: 'JDQL: an enum constant as a literal for a List<Enum> field is refused (bare) or finds nothing (qualified)'
   type: defect
-  status: open
+  status: done
   priority: 3
   effort: S
   description: 'JdqlMethodBridge.resolveValue and bareEnumConstant test fieldType.isEnum(); for a List<Enum> field the type is the list. The bare constant is refused with an IllegalArgumentException, the qualified constant finds nothing, only the quoted name finds the document. Why the qualified name finds nothing is not traced yet. Pinned by JakartaValueParityMatrixTest (case ens[elem]) on both drivers.'
@@ -3183,10 +3199,14 @@ tasks:
   - 'The two lines of this task in known-gaps.tsv of the Jakarta matrix are removed'
   source:
   - morphium-jakarta-data/src/main/java/de/caluga/morphium/data/JdqlMethodBridge.java
+  evidence:
+  - 'JdqlLiteralTypeTest on InMemoryDriver and MongoDB; the two known-gaps lines are removed and JakartaValueParityMatrixTest is green'
+  commits:
+  - ea6c95439
 - id: MOR-172
   title: 'Jakarta Data: a derived method that names a path into an embedded object or a map returns nothing, without an error'
   type: defect
-  status: open
+  status: done
   priority: 3
   effort: M
   description: 'Seen in a throwaway probe while building the Jakarta matrix (MOR-136), not pinned by a test: findByCellAndEmb_Name, findByCellAndEmbName and findByCellAndPayload_U return 0 rows and raise nothing, where the JDQL path emb.name finds the document. A method name that cannot be resolved to a field should be refused, and the underscore form of the Jakarta Data specification should resolve.'
@@ -3195,6 +3215,15 @@ tasks:
   - 'A derived method whose property cannot be resolved is refused with a message that names the property'
   source:
   - morphium-jakarta-data/src/main/java/de/caluga/morphium/data/QueryMethodBridge.java
+  evidence:
+  - 'Red: three Spring derived deletes with a typo deleted all 3 documents (DerivedPropertyCheckTest); green since the refusal'
+  - 'DerivedPathTest on InMemoryDriver and MongoDB: underscore and camel case paths find the document, unknown names are refused with the property'
+  commits:
+  - 4ebd45d9b
+  - 63226f3bf
+  - 570f4296d
+  - 369acad86
+  ticket: 'GitHub #695'
 - id: MOR-173
   title: 'A Short in a List or in a Map<String, Object> is stored as {value: 7}, and the form 6.x wrote is refused on read'
   type: defect
@@ -4178,3 +4207,37 @@ tasks:
   source:
   - morphium-core/src/main/java/de/caluga/morphium/objectmapping/TimestampMapper.java
   - morphium-core/src/test/resources/value-parity/known-gaps.tsv
+- id: MOR-236
+  title: 'Jakarta Data: @Find/@Delete parameter names and @By with _ do not resolve a path'
+  type: defect
+  status: open
+  priority: 3
+  effort: S
+  description: 'Left out of GitHub #695. Derived methods resolve address_City through PropertyResolver; a parameter name or @By value of @Find and @Delete with _ goes to Query.f(), which throws Field not found. Not destructive, the call fails.'
+  acceptance:
+  - '@By("address_City") on @Find and @Delete finds the document, in a test on both drivers'
+  source:
+  - morphium-jakarta-data/src/main/java/de/caluga/morphium/data/FindMethodBridge.java
+- id: MOR-237
+  title: 'JDQL: a path behind a list or map is sent untranslated and finds nothing'
+  type: defect
+  status: open
+  priority: 3
+  effort: S
+  description: 'Left out of GitHub #695. Query.f() stops translating names behind a List or Map, so a JDQL path such as items.productName is sent as written although it is stored as items.product_name under camel case translation. Derived methods translate each segment through PropertyResolver; JDQL does not use it for the path yet.'
+  acceptance:
+  - 'A JDQL condition and ORDER BY on a path through a list or map of embedded objects use the stored names, in a test on both drivers'
+  source:
+  - morphium-jakarta-data/src/main/java/de/caluga/morphium/data/JdqlMethodBridge.java
+  - morphium-jakarta-data/src/main/java/de/caluga/morphium/data/PropertyResolver.java
+- id: MOR-238
+  title: 'JDQL: refuse a literal that the field can never equal'
+  type: defect
+  status: open
+  priority: 3
+  effort: S
+  description: 'Left out of GitHub #695. A string or number literal compared with a Date, Instant, LocalDate, LocalDateTime or UUID field is sent as written and finds nothing, without an error.'
+  acceptance:
+  - 'Such a comparison is refused with a message that names the field and the literal, or converts it'
+  source:
+  - morphium-jakarta-data/src/main/java/de/caluga/morphium/data/JdqlMethodBridge.java

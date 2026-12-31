@@ -74,7 +74,43 @@ class MorphiumRepositoryInvocationHandler implements InvocationHandler {
             if (!method.isDefault() && !method.isAnnotationPresent(AtomicUpdate.class) && DerivedUpdate.isDerivedUpdateName(method.getName())) {
                 handlers.put(method, buildAtomicUpdateHandler(method, null));
             }
+
+            // and a derived query that names a property the entity does not have (GH-695): as a delete it could remove every document
+            if (isDerivedQuery(method)) {
+                checkDerivedQuery(method);
+            }
         }
+    }
+
+    /** whether analyzeMethod() gives this method to the derived-query code: the same order of decisions */
+    private static boolean isDerivedQuery(Method method) {
+        String name = method.getName();
+        boolean standard = (name.equals("findById") || name.equals("deleteById")) && method.getParameterCount() == 1;
+
+        return !method.isDefault() && !method.isBridge() && !java.lang.reflect.Modifier.isStatic(method.getModifiers()) && !standard
+                && MethodNameParser.isDerivedQueryName(name) && !DerivedUpdate.isDerivedUpdateName(name) && !RepositoryEntities.isLifecycle(method)
+                && !method.isAnnotationPresent(AtomicUpdate.class) && !method.isAnnotationPresent(Query.class) && !method.isAnnotationPresent(Find.class)
+                && !method.isAnnotationPresent(Delete.class);
+    }
+
+    private void checkDerivedQuery(Method method) {
+        // a method that says no entity fails at the call, as before
+        if (RepositoryEntities.forMethod(method, primaryEntity, knownEntities) == null) {
+            return;
+        }
+
+        try {
+            QueryMethodBridge.validate(delegateFor(method), derivedName(method), getOrderBySpec(method));
+        } catch (IllegalArgumentException e) {
+            throw new IllegalStateException(repositoryInterface.getName() + "." + method.getName() + ": " + e.getMessage(), e);
+        }
+    }
+
+    /** the name that is parsed: without the "Async" suffix of a method with a CompletionStage result, as in quarkus-morphium */
+    private static String derivedName(Method method) {
+        String name = method.getName();
+        boolean async = CompletionStage.class.isAssignableFrom(method.getReturnType());
+        return async && name.endsWith("Async") ? name.substring(0, name.length() - 5) : name;
     }
 
     @Override
@@ -237,12 +273,7 @@ class MorphiumRepositoryInvocationHandler implements InvocationHandler {
         int pageRequestIdx = findParamIndex(method, PageRequest.class);
         int limitIdx = findParamIndex(method, Limit.class);
 
-        // Strip the "Async" suffix for parsing (e.g. "findByStatusAsync" -> "findByStatus"),
-        // matching quarkus-morphium's MorphiumDataProcessor convention for derived-query
-        // methods with a CompletionStage return type.
-        String methodName = method.getName();
-        String parseableName = returnsAsync && methodName.endsWith("Async")
-                ? methodName.substring(0, methodName.length() - 5) : methodName;
+        String parseableName = derivedName(method);
 
         boolean returnsCursoredPage = CursoredPage.class.isAssignableFrom(method.getReturnType());
 
@@ -304,13 +335,14 @@ class MorphiumRepositoryInvocationHandler implements InvocationHandler {
         var delegate = delegateFor(method);
         String where = method.getDeclaringClass().getName() + "." + method.getName();
         Class<?> returnType = method.getReturnType();
+        String prefix = au != null ? "@AtomicUpdate on " + where + ": " : where + " (derived update): ";
         List<String> parameterNames = new ArrayList<>();
 
         for (java.lang.reflect.Parameter p : method.getParameters()) {
             Class<?> t = p.getType();
 
             if (isSpecialParam(t)) {
-                throw new IllegalStateException("@AtomicUpdate on " + where + ": takes no Sort, Order, PageRequest or Limit parameter (use @OrderBy for the order)");
+                throw new IllegalStateException(prefix + "takes no Sort, Order, PageRequest or Limit parameter (use @OrderBy for the order)");
             }
         }
 
@@ -319,7 +351,7 @@ class MorphiumRepositoryInvocationHandler implements InvocationHandler {
         boolean optional = returnType == Optional.class;
 
         if (!countForm && !optional && returnType != entityClass) {
-            throw new IllegalStateException("@AtomicUpdate on " + where + ": the return type " + returnType.getName() + " is not supported. void, boolean, int or long give the count form "
+            throw new IllegalStateException(prefix + "the return type " + returnType.getName() + " is not supported. void, boolean, int or long give the count form "
                     + "(an update command), " + entityClass.getName() + " or Optional<" + entityClass.getName() + "> the find-and-modify form; collections, streams and everything else are refused");
         }
 
@@ -335,10 +367,17 @@ class MorphiumRepositoryInvocationHandler implements InvocationHandler {
         AtomicUpdateSpec spec = au != null
                 ? new AtomicUpdateSpec(au.where(), assignments(au.set(), where), assignments(au.setOnInsert(), where), assignments(au.inc(), where), au.upsert(), au.many(),
                         au.returns(), getOrderBySpec(method), paramMapSpec)
-                : DerivedUpdate.derive(method.getName(), paramMapSpec, countForm, entityFieldsOf(delegate, entityClass));
+                : derivedUpdate(delegate, method, paramMapSpec, countForm, where);
         java.util.Set<String> entityFields = entityFieldsOf(delegate, entityClass);
 
-        spec.validate(where, countForm ? AtomicUpdateSpec.Form.COUNT : AtomicUpdateSpec.Form.DOCUMENT, paramNames, entityFields);
+        AtomicUpdateSpec.Form form = countForm ? AtomicUpdateSpec.Form.COUNT : AtomicUpdateSpec.Form.DOCUMENT;
+
+        if (au != null) {
+            spec.validate(where, form, paramNames, entityFields);
+        } else {
+            spec.validateDerived(where, form, paramNames, entityFields);
+        }
+
         String encoded = spec.encode();
 
         if (returnType == void.class) {
@@ -359,11 +398,23 @@ class MorphiumRepositoryInvocationHandler implements InvocationHandler {
         return args -> JdqlMethodBridge.executeAtomicDocument(delegate, encoded, args != null ? args : new Object[0]);
     }
 
+    private static AtomicUpdateSpec derivedUpdate(AbstractMorphiumRepository<?, ?> delegate, Method method, String paramMapSpec, boolean countForm, String where) {
+        PropertyResolver resolver = new PropertyResolver(delegate.getMorphium().getARHelper(), delegate.getMetadata().entityClass());
+
+        try {
+            return DerivedUpdate.deriveWith(method.getName(), paramMapSpec, countForm, resolver::resolveUpdateCondition, name -> resolver.property(name).path());
+        } catch (IllegalStateException e) {
+            throw new IllegalStateException(where.substring(0, where.lastIndexOf('.') + 1) + e.getMessage(), e);
+        }
+    }
+
     private static java.util.Set<String> entityFieldsOf(AbstractMorphiumRepository<?, ?> delegate, Class<?> entityClass) {
         java.util.Set<String> entityFields = new java.util.HashSet<>();
 
         for (java.lang.reflect.Field f : delegate.getMorphium().getARHelper().getAllFields(entityClass)) {
-            entityFields.add(f.getName());
+            if (PropertyResolver.isPersistent(f)) {
+                entityFields.add(f.getName());
+            }
         }
 
         return entityFields;

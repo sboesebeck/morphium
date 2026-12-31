@@ -839,7 +839,7 @@ public class MorphiumDataProcessor {
 
             // Morphium extension (MOR-021): one atomic update with structured assignments
             if (method.hasAnnotation(ATOMIC_UPDATE_ANNOTATION)) {
-                generateAtomicUpdateMethod(cc, method, methodEntity, methodFields);
+                generateAtomicUpdateMethod(cc, method, methodEntity, methodFields, properties(index, methodEntity));
                 continue;
             }
 
@@ -861,13 +861,13 @@ public class MorphiumDataProcessor {
 
             // Morphium extension (MOR-022): updateBy... is an atomic update that the name and the parameters describe
             if (DerivedUpdate.isDerivedUpdateName(name)) {
-                generateAtomicUpdateMethod(cc, method, methodEntity, methodFields);
+                generateAtomicUpdateMethod(cc, method, methodEntity, methodFields, properties(index, methodEntity));
                 continue;
             }
 
             // Phase 2: Try to parse as query derivation method
             if (MethodNameParser.isDerivedQueryName(name)) {
-                generateQueryMethod(cc, method, methodEntity, methodFields);
+                generateQueryMethod(cc, method, methodEntity, methodFields, properties(index, methodEntity));
                 continue;
             }
 
@@ -955,7 +955,8 @@ public class MorphiumDataProcessor {
     private void generateQueryMethod(ClassCreator cc,
                                      MethodInfo method,
                                      String entityClassName,
-                                     Set<String> entityFields) {
+                                     Set<String> entityFields,
+                                     JandexProperties properties) {
         String methodName = method.name();
 
         // Build orderBy spec from @OrderBy annotations
@@ -973,11 +974,22 @@ public class MorphiumDataProcessor {
         // Parse method name at build time to validate it
         QueryDescriptor descriptor;
         try {
-            descriptor = MethodNameParser.parse(parseableName, entityFields);
+            descriptor = MethodNameParser.parseWith(parseableName, properties::resolve);
         } catch (IllegalArgumentException e) {
             throw new IllegalStateException(
                     "Failed to parse repository method " + method.declaringClass().name()
                     + "." + methodName + ": " + e.getMessage(), e);
+        }
+
+        // the names of @OrderBy, which the runtime resolves (GH-695)
+        if (!orderBySpec.isEmpty()) {
+            for (String part : orderBySpec.split(",")) {
+                try {
+                    properties.resolveValue(part.split(":")[0]);
+                } catch (IllegalArgumentException e) {
+                    throw new IllegalStateException("@OrderBy on " + method.declaringClass().name() + "." + methodName + ": " + e.getMessage(), e);
+                }
+            }
         }
 
         // Detect dynamic Sort/Order/PageRequest/Limit parameters -- same convention as
@@ -1849,10 +1861,11 @@ public class MorphiumDataProcessor {
      * parameter, an assignment that is not exactly one of param and value, an increment by a non-number, no assignment at all, {@code many} or an
      * order in the wrong form, and a condition that is not valid JDQL.
      */
-    private void generateAtomicUpdateMethod(ClassCreator cc, MethodInfo method, String entityClassName, Set<String> entityFields) {
+    private void generateAtomicUpdateMethod(ClassCreator cc, MethodInfo method, String entityClassName, Set<String> entityFields, JandexProperties properties) {
         String where = method.declaringClass().name() + "." + method.name();
         // null for a derived update (MOR-022): the name and the parameters are the spec
         AnnotationInstance ann = method.annotation(ATOMIC_UPDATE_ANNOTATION);
+        String prefix = ann != null ? "@AtomicUpdate on " + where + ": " : where + " (derived update): ";
         String condition = ann != null && ann.value("where") != null ? ann.value("where").asString() : "";
         boolean upsert = ann != null && ann.value("upsert") != null && ann.value("upsert").asBoolean();
         boolean many = ann != null && ann.value("many") != null && ann.value("many").asBoolean();
@@ -1867,7 +1880,7 @@ public class MorphiumDataProcessor {
             DotName type = method.parameterType(i).name();
 
             if (isSortParameter(method.parameterType(i)) || type.equals(ORDER_TYPE) || type.equals(PAGE_REQUEST_TYPE) || type.equals(LIMIT_TYPE)) {
-                throw new IllegalStateException("@AtomicUpdate on " + where + ": takes no Sort, Order, PageRequest or Limit parameter (use @OrderBy for the order)");
+                throw new IllegalStateException(prefix + "takes no Sort, Order, PageRequest or Limit parameter (use @OrderBy for the order)");
             }
 
             AnnotationInstance paramAnn = params.get(i).annotation(PARAM_ANNOTATION);
@@ -1901,7 +1914,7 @@ public class MorphiumDataProcessor {
         boolean returnsEntity = returnType.name().toString().equals(entityClassName);
 
         if (!countForm && !returnsOptional && !returnsEntity) {
-            throw new IllegalStateException("@AtomicUpdate on " + where + ": the return type " + returnType + " is not supported. void, boolean, int or long give the count form "
+            throw new IllegalStateException(prefix + "the return type " + returnType + " is not supported. void, boolean, int or long give the count form "
                     + "(an update command), " + entityClassName + " or Optional<" + entityClassName + "> the find-and-modify form; collections, streams and everything else are refused");
         }
 
@@ -1909,8 +1922,15 @@ public class MorphiumDataProcessor {
 
         AtomicUpdateSpec spec = ann != null
                 ? new AtomicUpdateSpec(condition, set, setOnInsert, inc, upsert, many, de.caluga.morphium.query.ReturnDocument.valueOf(returns), orderBySpec, paramMapSpec.toString())
-                : DerivedUpdate.derive(method.name(), paramMapSpec.toString(), countForm, entityFields);
-        spec.validate(where, countForm ? AtomicUpdateSpec.Form.COUNT : AtomicUpdateSpec.Form.DOCUMENT, paramNames, entityFields);
+                : derivedUpdate(method, paramMapSpec.toString(), countForm, properties);
+        AtomicUpdateSpec.Form form = countForm ? AtomicUpdateSpec.Form.COUNT : AtomicUpdateSpec.Form.DOCUMENT;
+
+        if (ann != null) {
+            spec.validate(where, form, paramNames, entityFields);
+        } else {
+            spec.validateDerived(where, form, paramNames, entityFields);
+        }
+
         String encoded = spec.encode();
 
         String[] paramTypeNames = new String[method.parametersCount()];
@@ -2276,13 +2296,24 @@ public class MorphiumDataProcessor {
         return false;
     }
 
+    private static JandexProperties properties(IndexView index, String entityClassName) {
+        return new JandexProperties(index, index.getClassByName(DotName.createSimple(entityClassName)));
+    }
+
+    private static AtomicUpdateSpec derivedUpdate(MethodInfo method, String paramMapSpec, boolean countForm, JandexProperties properties) {
+        try {
+            return DerivedUpdate.deriveWith(method.name(), paramMapSpec, countForm, properties::resolveUpdateCondition, properties::resolveValue);
+        } catch (IllegalStateException e) {
+            throw new IllegalStateException(method.declaringClass().name() + "." + e.getMessage(), e);
+        }
+    }
+
     private Set<String> collectEntityFields(ClassInfo entityClass, IndexView index) {
         Set<String> fields = new LinkedHashSet<>();
         ClassInfo current = entityClass;
         while (current != null) {
             for (FieldInfo field : current.fields()) {
-                if (!Modifier.isStatic(field.flags())
-                        && !Modifier.isTransient(field.flags())) {
+                if (JandexProperties.isPersistent(field)) {
                     fields.add(field.name());
                 }
             }

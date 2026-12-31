@@ -80,8 +80,6 @@ import static org.junit.jupiter.api.Assertions.fail;
  *   <li>{@code Optional}: the mapper refuses to store such a field (pinned by the core matrix), there is no document to ask for.</li>
  *   <li>BETWEEN and {@code >=} for {@code boolean} and for the list fields: a range over a truth value or over a list asks nothing a repository would ask. A list field is asked with
  *       one element (EQ, NE) and with a list of elements (IN).</li>
- *   <li>A derived query for a path ({@code emb.name}, {@code payload.when}): a method name has no syntax for a path, {@code findByEmb_Name} is not parsed. The paths are asked by JDQL
- *       only.</li>
  *   <li>A JDQL literal for a date, a UUID or a {@code byte[]}: JDQL has none.</li>
  * </ul>
  */
@@ -200,9 +198,9 @@ class JakartaValueParityMatrixTest {
             return new Case(field + "[elem]", field, field, () -> new ArrayList<>(List.of(element.get())), id -> element.get(), true, false, List.of(literals));
         }
 
-        /** a path into a field: JDQL only */
+        /** a path into a field: a derived query writes it with {@code _} */
         static Case path(String field, String suffix, Supplier<Object> write, Supplier<Object> match) {
-            return new Case(field + suffix, field, field + suffix, write, id -> match.get(), false, true, List.of());
+            return new Case(field + suffix, field, field + suffix, write, id -> match.get(), true, true, List.of());
         }
 
         Case noRange() {
@@ -364,7 +362,8 @@ class JakartaValueParityMatrixTest {
 
     /** {@code findByCellAndXBetween(cell, a, b)}: the method name is parsed, as the generated repository method hands it over */
     private static Object derived(ProbeRepo repo, String cell, Case c, Op op, MorphiumId id) {
-        String method = "findByCellAnd" + Character.toUpperCase(c.field().charAt(0)) + c.field().substring(1) + op.suffix;
+        String property = c.path().contains(".") ? c.path().replace('.', '_') : c.field();
+        String method = "findByCellAnd" + Character.toUpperCase(property.charAt(0)) + property.substring(1) + op.suffix;
         return QueryMethodBridge.executeQuery(repo, method, arguments(cell, c, op, id), false, false, false, false);
     }
 

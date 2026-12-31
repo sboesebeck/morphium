@@ -57,6 +57,92 @@ final class JdqlLiterals {
     }
 
     /**
+     * {@link #number(String)} for a literal that is compared with or written to a field of the given type: without a suffix it takes that type for a {@code BigInteger},
+     * {@code BigDecimal} or (fraction only) {@code Float} field. A suffix keeps its meaning.
+     *
+     * @param target the class of the value of the field, null if not known
+     * @param exact  whether the value itself counts (equality, {@code IN}, a value to write), not just the order: then it has to fit an integer field
+     * @throws IllegalArgumentException with the literal, if the field cannot hold it
+     */
+    static Number number(String token, Class<?> target, boolean exact) {
+        Matcher m = NUMBER.matcher(token);
+
+        if (!m.matches() || !m.group(2).isEmpty()) {
+            return number(token);
+        }
+
+        String digits = m.group(1);
+
+        if (digits.contains(".") || digits.contains("e") || digits.contains("E")) {
+            if (target == java.math.BigDecimal.class) {
+                return new java.math.BigDecimal(digits);
+            }
+
+            if (target == Float.class || target == float.class) {
+                float f = Float.parseFloat(digits);
+
+                if (Float.isInfinite(f)) {
+                    throw doesNotFit(token, target);
+                }
+
+                return f;
+            }
+
+            return Double.parseDouble(digits);
+        }
+
+        java.math.BigInteger big = new java.math.BigInteger(digits);
+
+        if (target == java.math.BigInteger.class) {
+            return big;
+        }
+
+        if (target == java.math.BigDecimal.class) {
+            return new java.math.BigDecimal(big);
+        }
+
+        if (big.bitLength() > 63 || exact && !fits(big.longValue(), target)) {
+            throw doesNotFit(token, target);
+        }
+
+        return big.longValue();
+    }
+
+    private static boolean fits(long value, Class<?> target) {
+        if (target == int.class || target == Integer.class) {
+            return value >= Integer.MIN_VALUE && value <= Integer.MAX_VALUE;
+        }
+
+        if (target == short.class || target == Short.class) {
+            return value >= Short.MIN_VALUE && value <= Short.MAX_VALUE;
+        }
+
+        if (target == byte.class || target == Byte.class) {
+            return value >= Byte.MIN_VALUE && value <= Byte.MAX_VALUE;
+        }
+
+        return true;
+    }
+
+    private static IllegalArgumentException doesNotFit(String token, Class<?> target) {
+        return new IllegalArgumentException("The literal " + token + " is out of range for " + (target == null ? "a long" : "a " + target.getSimpleName()));
+    }
+
+    /** what is wrong with a number whatever field it is for: the range is checked where the type of the field is known */
+    static void checkSyntax(String token) {
+        Matcher m = NUMBER.matcher(token);
+
+        if (m.matches() && m.group(2).equalsIgnoreCase("l")) {
+            number(token);
+        }
+    }
+
+    static boolean isZero(String token) {
+        Matcher m = NUMBER.matcher(token);
+        return m.matches() && new java.math.BigDecimal(m.group(1)).signum() == 0;
+    }
+
+    /**
      * The text with the content of every string literal replaced by one placeholder character each, the quotes stay. The result has the length of the input, so an
      * index that is found in it is an index in the input: this is how keywords, operators, commas and parentheses are searched without hitting one inside a literal.
      */

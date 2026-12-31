@@ -8,6 +8,7 @@ import java.util.ArrayList;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Set;
+import java.util.function.UnaryOperator;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
@@ -50,35 +51,46 @@ public final class DerivedUpdate {
      * @throws IllegalStateException with a message that names the method
      */
     public static AtomicUpdateSpec derive(String methodName, String paramMapSpec, boolean countForm, Set<String> entityFields) {
+        return deriveWith(methodName, paramMapSpec, countForm, part -> MethodNameParser.resolveFieldName(part, entityFields),
+                UnaryOperator.identity());
+    }
+
+    /**
+     * {@link #derive} with resolvers for the property names (GH-695): one for the names in the condition, one for the names of the value parameters. Each answers the Java path or
+     * throws an {@link IllegalArgumentException}.
+     */
+    public static AtomicUpdateSpec deriveWith(String methodName, String paramMapSpec, boolean countForm, UnaryOperator<String> condition, UnaryOperator<String> value) {
         Matcher m = NAME.matcher(methodName);
 
         if (!m.matches()) {
             throw new IllegalStateException(methodName + " is not a derived update method (updateBy...)");
         }
 
+        // what the messages name; the caller puts the class in front
+        String where = methodName + " (derived update)";
         List<String> names = parameterNames(paramMapSpec);
         QueryDescriptor criteria;
 
         try {
-            criteria = MethodNameParser.parse("deleteBy" + m.group(1), entityFields);
+            criteria = MethodNameParser.parseWith("deleteBy" + m.group(1), condition);
         } catch (IllegalArgumentException e) {
-            throw new IllegalStateException(methodName + ": " + e.getMessage(), e);
+            throw new IllegalStateException(where + ": " + e.getMessage(), e);
         }
 
         if (!criteria.orderBy().isEmpty()) {
-            throw new IllegalStateException(methodName + ": OrderBy does not belong in the name of an updateBy method; use @AtomicUpdate with @OrderBy for the find-and-modify form");
+            throw new IllegalStateException(where + ": OrderBy does not belong in the name of an updateBy method; use @AtomicUpdate with @OrderBy for the find-and-modify form");
         }
 
         int used = 0;
         List<String> terms = new ArrayList<>();
 
         for (Condition c : criteria.conditions()) {
-            terms.add(term(methodName, c, names));
+            terms.add(term(where, c, names));
             used = Math.max(used, Math.max(c.paramIndex(), c.paramIndex2()) + 1);
         }
 
         if (used >= names.size()) {
-            throw new IllegalStateException(methodName + ": no parameter is left to set. The conditions of the name take the first " + used + " parameter(s); every parameter after them is a value "
+            throw new IllegalStateException(where + ": no parameter is left to set. The conditions of the name take the first " + used + " parameter(s); every parameter after them is a value "
                     + "to set, and its name is the field it sets (updateByStatus(String status, int priority))");
         }
 
@@ -89,19 +101,27 @@ public final class DerivedUpdate {
             String field = names.get(i);
 
             if (field == null || field.matches("arg\\d+")) {
-                throw new IllegalStateException(methodName + ": parameter " + (i + 1) + " has no usable name (" + field + "), and the name of a value parameter is the field it sets; "
+                throw new IllegalStateException(where + ": parameter " + (i + 1) + " has no usable name (" + field + "), and the name of a value parameter is the field it sets; "
                         + "compile with -parameters or name it with @Param");
             }
 
-            if (!seen.add(field)) {
-                throw new IllegalStateException(methodName + ": the field " + field + " is set twice");
+            String target;
+
+            try {
+                target = value.apply(field);
+            } catch (IllegalArgumentException e) {
+                throw new IllegalStateException(where + ": " + e.getMessage(), e);
             }
 
-            set.add(AtomicUpdateSpec.assignment(field, field, null));
+            if (!seen.add(target)) {
+                throw new IllegalStateException(where + ": the field " + target + " is set twice");
+            }
+
+            set.add(AtomicUpdateSpec.assignment(target, field, null));
         }
 
-        String where = String.join(criteria.combinator() == Combinator.OR ? " OR " : " AND ", terms);
-        return new AtomicUpdateSpec(where, set, List.of(), List.of(), false, countForm, ReturnDocument.AFTER, "", paramMapSpec);
+        String clause = String.join(criteria.combinator() == Combinator.OR ? " OR " : " AND ", terms);
+        return new AtomicUpdateSpec(clause, set, List.of(), List.of(), false, countForm, ReturnDocument.AFTER, "", paramMapSpec);
     }
 
     private static List<String> parameterNames(String paramMapSpec) {
@@ -123,36 +143,36 @@ public final class DerivedUpdate {
         return names;
     }
 
-    private static String term(String methodName, Condition c, List<String> names) {
+    private static String term(String where, Condition c, List<String> names) {
         if (c.ignoreCase()) {
-            throw new IllegalStateException(methodName + ": IgnoreCase is not supported in an updateBy method; use @AtomicUpdate or @Query(\"UPDATE ...\")");
+            throw new IllegalStateException(where + ": IgnoreCase is not supported in an updateBy method; use @AtomicUpdate or @Query(\"UPDATE ...\")");
         }
 
         String f = c.field();
 
         return switch (c.operator()) {
-            case EQ -> f + " = " + param(methodName, c.paramIndex(), names);
-            case NE -> f + " <> " + param(methodName, c.paramIndex(), names);
-            case GT -> f + " > " + param(methodName, c.paramIndex(), names);
-            case GTE -> f + " >= " + param(methodName, c.paramIndex(), names);
-            case LT -> f + " < " + param(methodName, c.paramIndex(), names);
-            case LTE -> f + " <= " + param(methodName, c.paramIndex(), names);
-            case BETWEEN -> f + " BETWEEN " + param(methodName, c.paramIndex(), names) + " AND " + param(methodName, c.paramIndex2(), names);
-            case IN -> f + " IN " + param(methodName, c.paramIndex(), names);
-            case NIN -> f + " NOT IN " + param(methodName, c.paramIndex(), names);
-            case LIKE -> f + " LIKE " + param(methodName, c.paramIndex(), names);
+            case EQ -> f + " = " + param(where, c.paramIndex(), names);
+            case NE -> f + " <> " + param(where, c.paramIndex(), names);
+            case GT -> f + " > " + param(where, c.paramIndex(), names);
+            case GTE -> f + " >= " + param(where, c.paramIndex(), names);
+            case LT -> f + " < " + param(where, c.paramIndex(), names);
+            case LTE -> f + " <= " + param(where, c.paramIndex(), names);
+            case BETWEEN -> f + " BETWEEN " + param(where, c.paramIndex(), names) + " AND " + param(where, c.paramIndex2(), names);
+            case IN -> f + " IN " + param(where, c.paramIndex(), names);
+            case NIN -> f + " NOT IN " + param(where, c.paramIndex(), names);
+            case LIKE -> f + " LIKE " + param(where, c.paramIndex(), names);
             case IS_NULL -> f + " IS NULL";
             case IS_NOT_NULL -> f + " IS NOT NULL";
             case IS_TRUE -> f + " = TRUE";
             case IS_FALSE -> f + " = FALSE";
-            default -> throw new IllegalStateException(methodName + ": the condition " + c.operator() + " on " + f + " is not supported in an updateBy method (equality, comparison, Between, In, NotIn, "
+            default -> throw new IllegalStateException(where + ": the condition " + c.operator() + " on " + f + " is not supported in an updateBy method (equality, comparison, Between, In, NotIn, "
                     + "Like, Null, NotNull, True and False are); use @AtomicUpdate or @Query(\"UPDATE ...\")");
         };
     }
 
-    private static String param(String methodName, int index, List<String> names) {
+    private static String param(String where, int index, List<String> names) {
         if (index < 0 || index >= names.size() || names.get(index) == null) {
-            throw new IllegalStateException(methodName + ": parameter " + (index + 1) + " is named by the condition but the method has no (named) parameter there; compile with -parameters or name it with @Param");
+            throw new IllegalStateException(where + ": parameter " + (index + 1) + " is named by the condition but the method has no (named) parameter there; compile with -parameters or name it with @Param");
         }
 
         return ":" + names.get(index);

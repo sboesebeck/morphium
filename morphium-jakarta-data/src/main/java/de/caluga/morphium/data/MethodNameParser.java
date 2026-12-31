@@ -66,6 +66,19 @@ public final class MethodNameParser {
      * @throws IllegalArgumentException if the method name cannot be parsed
      */
     public static QueryDescriptor parse(String methodName, java.util.Set<String> entityFields) {
+        // the names after OrderBy were never checked against a set of field names
+        return parse(methodName, part -> resolveFieldName(part, entityFields), java.util.function.UnaryOperator.identity());
+    }
+
+    /**
+     * {@link #parse} with a resolver for the property names (GH-695): it gets a name as the method writes it ({@code CustomerName}) and answers the Java name, or throws an
+     * {@link IllegalArgumentException}.
+     */
+    public static QueryDescriptor parseWith(String methodName, java.util.function.UnaryOperator<String> resolver) {
+        return parse(methodName, resolver, resolver);
+    }
+
+    private static QueryDescriptor parse(String methodName, java.util.function.UnaryOperator<String> resolver, java.util.function.UnaryOperator<String> orderResolver) {
         // countAll() has no condition and no By: it counts every entity (the Jakarta Data TCK declares it on its repositories)
         if (methodName.equals("countAll")) {
             return new QueryDescriptor(Prefix.COUNT, List.of(), Combinator.AND, List.of(), ReturnType.COUNT);
@@ -121,7 +134,9 @@ public final class MethodNameParser {
         if (orderMatcher.matches()) {
             rest = orderMatcher.group(1);
             String orderPart = orderMatcher.group(2);
-            orderSpecs = parseOrderBy(orderPart);
+            for (OrderSpec spec : parseOrderBy(orderPart)) {
+                orderSpecs.add(new OrderSpec(orderResolver.apply(spec.field()), spec.direction()));
+            }
         }
 
         // Determine combinator: check for "Or" or "And"
@@ -154,7 +169,7 @@ public final class MethodNameParser {
         List<Condition> conditions = new ArrayList<>();
         int paramIndex = 0;
         for (String part : parts) {
-            ParsedCondition pc = parseCondition(part, paramIndex, entityFields);
+            ParsedCondition pc = parseCondition(part, paramIndex, resolver);
             conditions.add(pc.condition);
             paramIndex = pc.nextParamIndex;
         }
@@ -202,7 +217,7 @@ public final class MethodNameParser {
     private record ParsedCondition(Condition condition, int nextParamIndex) {}
 
     private static ParsedCondition parseCondition(String part, int paramIndex,
-                                                   java.util.Set<String> entityFields) {
+                                                   java.util.function.UnaryOperator<String> resolver) {
         // Try to match operators from longest to shortest
         for (OperatorMatch om : OPERATOR_MATCHES) {
             if (part.endsWith(om.suffix)) {
@@ -214,7 +229,7 @@ public final class MethodNameParser {
                     fieldPart = fieldPart.substring(0, fieldPart.length() - IGNORE_CASE.length());
                 }
 
-                String field = resolveFieldName(fieldPart, entityFields);
+                String field = resolve(resolver, fieldPart, om.operator);
                 if (om.operator == Operator.BETWEEN) {
                     return new ParsedCondition(
                             new Condition(field, om.operator, paramIndex, paramIndex + 1, ignoreCase),
@@ -232,7 +247,7 @@ public final class MethodNameParser {
         }
 
         // No operator suffix found → implicit Equals
-        String field = resolveFieldName(part, entityFields);
+        String field = resolve(resolver, part, Operator.EQ);
         return new ParsedCondition(
                 new Condition(field, Operator.EQ, paramIndex),
                 paramIndex + 1);
@@ -277,11 +292,20 @@ public final class MethodNameParser {
 
     // -- Field name resolution --
 
+    /** a refusal says how the condition was read: a field like {@code checkIn} ends in an operator word */
+    private static String resolve(java.util.function.UnaryOperator<String> resolver, String property, Operator operator) {
+        try {
+            return resolver.apply(property);
+        } catch (IllegalArgumentException e) {
+            throw new IllegalArgumentException(e.getMessage() + " [read as property '" + decapitalize(property) + "' with operator " + operator + "]", e);
+        }
+    }
+
     /**
      * Converts a PascalCase field segment from a method name to a Java field name.
      * E.g. "Status" → "status", "CustomerName" → "customerName".
      */
-    private static String resolveFieldName(String part, java.util.Set<String> entityFields) {
+    static String resolveFieldName(String part, java.util.Set<String> entityFields) {
         String camelCase = decapitalize(part);
         if (entityFields != null && !entityFields.isEmpty()) {
             // Try exact match first
@@ -352,7 +376,7 @@ public final class MethodNameParser {
         return tokens;
     }
 
-    private static String decapitalize(String s) {
+    static String decapitalize(String s) {
         if (s == null || s.isEmpty()) return s;
         if (s.length() > 1 && Character.isUpperCase(s.charAt(1))) {
             return s; // e.g. "URL" stays "URL"
