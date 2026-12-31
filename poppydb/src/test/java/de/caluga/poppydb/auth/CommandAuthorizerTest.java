@@ -369,6 +369,33 @@ public class CommandAuthorizerTest {
     }
 
     @Test
+    void bypassDocumentValidationNeedsItsOwnRight() {
+        List<Grant> writer = grants("readWrite", "shop");
+        List<Grant> both = List.of(new Grant("readWrite", "shop"), new Grant("dbAdmin", "shop"));
+        Map<String, Map<String, Object>> writes = new HashMap<>();
+        writes.put("insert", doc("insert", "c", "shop"));
+        writes.put("update", doc("update", "c", "shop"));
+        writes.put("findAndModify", doc("findAndModify", "c", "shop"));
+        Map<String, Object> bulk = doc("bulkWrite", 1, "admin");
+        bulk.put("nsInfo", List.of(Map.of("ns", "shop.c")));
+        bulk.put("ops", List.of(Map.of("insert", 0, "document", Map.of())));
+        writes.put("bulkWrite", bulk);
+        Map<String, Object> out = doc("aggregate", "c", "shop");
+        out.put("pipeline", List.of(Map.of("$out", "t")));
+        writes.put("aggregate", out);
+
+        writes.forEach((command, document) -> {
+            assertThat(decide(command, document, writer)).as(command).isEqualTo(Verdict.ALLOWED);
+            document.put("bypassDocumentValidation", true);
+            assertThat(decide(command, document, writer)).as(command).isEqualTo(Verdict.DENIED);
+            assertThat(decide(command, document, both)).as(command).isEqualTo(Verdict.ALLOWED);
+            assertThat(decide(command, document, grants("root", "admin"))).as(command).isEqualTo(Verdict.ALLOWED);
+            document.put("bypassDocumentValidation", false);
+            assertThat(decide(command, document, writer)).as(command).isEqualTo(Verdict.ALLOWED);
+        });
+    }
+
+    @Test
     void bulkWriteChecksEveryNsInfoEntry() {
         Map<String, Object> bulk = doc("bulkWrite", 1, "admin");
         bulk.put("ops", List.of());

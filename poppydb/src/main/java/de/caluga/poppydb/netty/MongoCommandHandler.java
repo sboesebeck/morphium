@@ -2528,6 +2528,7 @@ public class MongoCommandHandler extends ChannelInboundHandlerAdapter {
 
                 putCodeName(response, e);
             }
+            putErrInfo(response, e);
             sendResponse(ctx, requestId, response);
         }
     }
@@ -2586,7 +2587,17 @@ public class MongoCommandHandler extends ChannelInboundHandlerAdapter {
 
         Map<String, Object> answer = Doc.of("ok", 0.0, "errmsg", String.valueOf(coded.getMessage()), "code", code);
         putCodeName(answer, e);
+        putErrInfo(answer, e);
         return answer;
+    }
+
+    /** the errInfo of a failed document validation (#630), for the reply only: it holds the _id */
+    private static void putErrInfo(Map<String, Object> answer, Throwable e) {
+        for (Throwable current = e; current != null; current = current.getCause()) {
+            if (current instanceof MorphiumDriverException mde && mde.getErrInfo() != null) {
+                answer.put("errInfo", mde.getErrInfo());
+            }
+        }
     }
 
     /** the codeName of the deepest coded exception of the chain, if the engine gave it one (#616) */
@@ -4277,7 +4288,7 @@ public class MongoCommandHandler extends ChannelInboundHandlerAdapter {
         // The fast path used the 4-arg overload, which hardcodes ordered=true - a client's
         // ordered:false (continue past individual failures) was silently ignored (#252).
         boolean ordered = !(Boolean.FALSE.equals(doc.get("ordered")));
-        try {
+        try (var bypass = driver.bypassDocumentValidation(Boolean.TRUE.equals(doc.get("bypassDocumentValidation")))) {
             var writeErrors = driver.insert(db, coll, docs, null, ordered);
             Map<String, Object> answer = Doc.of("ok", 1.0, "n", docs.size());
             if (writeErrors != null && !writeErrors.isEmpty()) {
@@ -4404,6 +4415,7 @@ public class MongoCommandHandler extends ChannelInboundHandlerAdapter {
         int totalN = 0, totalModified = 0;
         List<Map<String, Object>> writeErrors = new ArrayList<>();
         List<Map<String, Object>> upserted = new ArrayList<>();
+        boolean bypassValidation = Boolean.TRUE.equals(doc.get("bypassDocumentValidation"));
         for (int i = 0; i < updates.size(); i++) {
             var upd = updates.get(i);
             Map<String, Object> q = (Map<String, Object>) upd.get("q");
@@ -4416,7 +4428,7 @@ public class MongoCommandHandler extends ChannelInboundHandlerAdapter {
                 return Doc.of("ok", 0.0, "errmsg", "Cannot specify sort with multi=true", "code", 9, "codeName", "FailedToParse");
             }
 
-            try {
+            try (var bypass = driver.bypassDocumentValidation(bypassValidation)) {
                 // The per-update collation was hardcoded to null here (#252); arrayFilters
                 // were dropped entirely, breaking $[<identifier>] updates over the wire (#256).
                 var result = driver.update(db, coll, q, (Map<String, Object>) upd.get("sort"), u, multi, upsert,
@@ -4443,7 +4455,9 @@ public class MongoCommandHandler extends ChannelInboundHandlerAdapter {
                     }
                 }
             } catch (Exception e) {
-                writeErrors.add(Doc.of("index", i, "code", rejectionCode(e), "errmsg", e.getMessage()));
+                Map<String, Object> writeError = Doc.of("index", i, "code", rejectionCode(e), "errmsg", e.getMessage());
+                putErrInfo(writeError, e);
+                writeErrors.add(writeError);
             }
 
             if (ordered && !writeErrors.isEmpty()) {

@@ -2477,7 +2477,7 @@ public class ReplicationManager {
 
         for (String dbName : source.listDatabases()) {
             // here as well for the consistency shortcut, which compares documents only
-            syncCappedOptions(source, dbName);
+            syncCollectionOptions(source, dbName);
 
             for (String collName : source.listCollections(dbName, null)) {
                 // Same namespace set as the data plane: only replicated collections get their
@@ -2497,8 +2497,8 @@ public class ReplicationManager {
         refusedIndexes.removeIf(r -> !namespaces.contains(r.namespace()));
     }
 
-    /** gives the local collections of one database the capped options of the source (#659) */
-    private void syncCappedOptions(MorphiumDriver source, String db) throws Exception {
+    /** gives the local collections of one database the capped options (#659) and the validation rule (#630) of the source */
+    private void syncCollectionOptions(MorphiumDriver source, String db) throws Exception {
         ListCollectionsCommand cmd = new ListCollectionsCommand(source.getPrimaryConnection(null)).setDb(db);
         List<Map<String, Object>> collections;
 
@@ -2511,11 +2511,12 @@ public class ReplicationManager {
         for (Map<String, Object> collection : collections) {
             String name = (String) collection.get("name");
             Map<String, Object> options = (Map<String, Object>) collection.get("options");
-            boolean capped = options != null && Boolean.TRUE.equals(options.get("capped"));
+            // an empty option document takes away what only the local node has
+            boolean hasOptions = options != null && !options.isEmpty();
 
-            if (isReplicated(db, name) && (capped || localDriver.isCapped(db, name))) {
-                assertStillCurrentApplier("capped options of " + db + "." + name);
-                localDriver.applyCappedOptions(db, name, options);
+            if (isReplicated(db, name) && (hasOptions || localDriver.isCapped(db, name) || localDriver.hasValidator(db, name))) {
+                assertStillCurrentApplier("options of " + db + "." + name);
+                localDriver.applyCollectionOptions(db, name, options);
             }
         }
     }
@@ -2797,7 +2798,7 @@ public class ReplicationManager {
         // List collections in database
         List<String> collections = primaryMorphium.getDriver().listCollections(dbName, null);
         // before the documents, and for a capped collection that has none
-        syncCappedOptions(primaryMorphium.getDriver(), dbName);
+        syncCollectionOptions(primaryMorphium.getDriver(), dbName);
 
         int totalDocs = 0;
         for (String collName : collections) {
@@ -3454,9 +3455,9 @@ public class ReplicationManager {
                 // across a reconnect): createIndex on an existing key is a no-op, and a drop is
                 // skipped when the index is already gone.
                 case "create": {
-                    // announced for capped collections only; applied directly, a CreateCommand would refuse what is there already
+                    // announced for collections with options only; applied directly, a CreateCommand would refuse what is there already
                     assertStillCurrentApplier("create of " + db + "." + coll);
-                    localDriver.applyCappedOptions(db, coll, (Map<String, Object>) event.get("operationDescription"));
+                    localDriver.applyCollectionOptions(db, coll, (Map<String, Object>) event.get("operationDescription"));
                     break;
                 }
 

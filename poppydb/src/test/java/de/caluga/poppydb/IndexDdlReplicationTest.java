@@ -257,7 +257,7 @@ public class IndexDdlReplicationTest {
     /** #659: the consistency shortcut compares documents only, the diff that follows it brings the capped options */
     @Test
     public void theIndexSyncBringsTheCappedOptions() throws Exception {
-        source.applyCappedOptions(DB, COLL, Doc.of("capped", true, "size", 1000, "max", 2));
+        source.applyCollectionOptions(DB, COLL, Doc.of("capped", true, "size", 1000, "max", 2));
         insertDoc(local);
 
         rm.syncIndexesFrom(source);

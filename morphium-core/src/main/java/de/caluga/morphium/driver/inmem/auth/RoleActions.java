@@ -25,7 +25,7 @@ public final class RoleActions {
             "createRole", "dropRole", "viewRole", "grantRole", "revokeRole",
             "serverStatus", "inprog", "killop", "shutdown", "getLog", "getParameter",
             "setParameter", "replSetGetStatus", "replSetGetConfig", "replSetStateChange",
-            "listDatabases", "hostInfo");
+            "listDatabases", "hostInfo", "bypassDocumentValidation");
 
     /** Base action(s) per command; commands with namespace-dependent actions are handled in the authorizer. */
     public static final Map<String, List<String>> COMMAND_ACTIONS = Map.ofEntries(

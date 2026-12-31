@@ -1157,6 +1157,14 @@ public class QueryHelper {
         }
     }
 
+    static boolean matchesJsonSchemaValue(Map<String, Object> schema, Object value) {
+        try {
+            return validateJsonSchema(schema, value);
+        } catch (ClassCastException e) {
+            return false;
+        }
+    }
+
     private interface Geometry {
         boolean intersects(Geometry other);
     }
@@ -1905,7 +1913,6 @@ public class QueryHelper {
                                             ? (Map<String, Object>) schema.get("properties")
                                             : Collections.emptyMap();
             Set<String> allowedKeys = new HashSet<>(properties.keySet());
-            allowedKeys.add("_id");
 
             for (Map.Entry<String, Object> entry : properties.entrySet()) {
                 if (!(entry.getValue() instanceof Map)) {
@@ -1987,7 +1994,8 @@ public class QueryHelper {
 
         if (specification instanceof String typeName) {
             String normalized = typeName.toLowerCase(Locale.ROOT);
-            MongoType mongoType = MongoType.findByTxt(normalized);
+            // the aliases are case sensitive ("binData", "objectId"), the lower case one is what older callers wrote
+            MongoType mongoType = MongoType.findByTxt(typeName) != null ? MongoType.findByTxt(typeName) : MongoType.findByTxt(normalized);
 
             if (mongoType != null) {
                 return matchesType(value, mongoType);

@@ -769,6 +769,8 @@ public class InMemoryDriver implements MorphiumDriver, MongoConnection {
     // Sequence of the last write whose event could not be built (see eventLost): no resume from before it is complete.
     private final AtomicLong lastLostSequence = new AtomicLong(0);
     private final Map<String, Map<String, Map<String, Integer>>> cappedCollections = new ConcurrentHashMap<>();
+    /** validation rules per database and collection (#630), kept wherever cappedCollections is */
+    private final Map<String, Map<String, CollectionValidator>> validators = new ConcurrentHashMap<>();
     // size/max
     // Phase B2 Task 4: running byte counter per capped collection, fed by cappedOnInsert/
     // cappedOnRemove so eviction compares against a counter instead of re-measuring the whole
@@ -1156,6 +1158,7 @@ public class InMemoryDriver implements MorphiumDriver, MongoConnection {
         database.put(dbn, db instanceof ConcurrentMap ? db : new ConcurrentHashMap<>(db));
         indicesByDbCollection.remove(dbn);
         cappedCollections.remove(dbn);
+        validators.remove(dbn);
         String dbPrefix = dbn + ".";
         collectionsWithTtlIndex.keySet().removeIf(key -> key.db().equals(dbn));
         ttlQueueByCollection.keySet().removeIf(key -> key.startsWith(dbPrefix));
@@ -1344,14 +1347,24 @@ public class InMemoryDriver implements MorphiumDriver, MongoConnection {
 
         setDatabase(db, data);
 
-        // Capped options (#659), absent in older dumps. setDatabase stores the documents as they are, nothing is evicted.
-        if (root.get("capped") instanceof Map<?, ?> capped) {
-            for (Map.Entry<?, ?> entry : capped.entrySet()) {
-                try {
-                    applyCappedOptions(db, entry.getKey().toString(), (Map<String, Object>) entry.getValue());
-                } catch (MorphiumDriverException e) {
-                    throw new RuntimeException("Dump restore failed: could not restore the capped options of " + db + "." + entry.getKey(), e);
+        // Capped options (#659) and validation rules (#630), absent in older dumps. setDatabase stores the documents as they are, nothing is evicted or checked.
+        Map<String, Map<String, Object>> collectionOptions = new LinkedHashMap<>();
+
+        for (String section : new String[] {"capped", "options"}) {
+            if (root.get(section) instanceof Map<?, ?> byCollection) {
+                for (Map.Entry<?, ?> entry : byCollection.entrySet()) {
+                    collectionOptions.computeIfAbsent(entry.getKey().toString(), k -> new LinkedHashMap<>()).putAll((Map<String, Object>) entry.getValue());
                 }
+            }
+        }
+
+        for (Map.Entry<String, Map<String, Object>> entry : collectionOptions.entrySet()) {
+            try {
+                // the values of a validator are converted like those of documents; a rule is never dropped silently
+                applyCollectionOptions(db, entry.getKey(), (Map<String, Object>) restoreDumpValue(entry.getValue(), entry.getKey() + "/options"), true);
+            } catch (Exception e) {
+                throw new RuntimeException("Dump restore failed: could not restore the options of " + db + "." + entry.getKey() + ": "
+                                           + LogRedaction.describe(e), e);
             }
         }
 
@@ -1676,6 +1689,13 @@ public class InMemoryDriver implements MorphiumDriver, MongoConnection {
 
             if (!capped.isEmpty()) {
                 ser.put("capped", capped);
+            }
+
+            Map<String, Map<String, Object>> rules = new LinkedHashMap<>();
+            validators.getOrDefault(db, Map.of()).forEach((coll, rule) -> rules.put(coll, rule.options()));
+
+            if (!rules.isEmpty()) {
+                ser.put("options", rules);
             }
 
             writeDumpMeasured(db, ser, wr);
@@ -2358,6 +2378,7 @@ public class InMemoryDriver implements MorphiumDriver, MongoConnection {
         database.clear();
         indicesByDbCollection.clear();
         cappedCollections.clear();
+        validators.clear();
         cappedDocSizesByCollection.clear();
         cappedCurrentBytesByCollection.clear();
         collectionsWithTtlIndex.clear();
@@ -3210,6 +3231,119 @@ public class InMemoryDriver implements MorphiumDriver, MongoConnection {
         public void close() {
             nestingLimitBypass.set(previous);
         }
+    }
+
+    private final ThreadLocal<Boolean> bypassValidation = ThreadLocal.withInitial(() -> Boolean.FALSE);
+
+    /**
+     * try-with-resources scope for the writes of one command that carries {@code bypassDocumentValidation}. With {@code false} it changes nothing, so that a
+     * nested command cannot take the flag of the outer one away. Whoever opens it has checked that the caller may.
+     */
+    public BypassValidationScope bypassDocumentValidation(boolean bypass) {
+        boolean previous = bypassValidation.get();
+        bypassValidation.set(previous || bypass);
+        return new BypassValidationScope(previous);
+    }
+
+    public final class BypassValidationScope implements AutoCloseable {
+        private final boolean previous;
+
+        private BypassValidationScope(boolean previous) {
+            this.previous = previous;
+        }
+
+        @Override
+        public void close() {
+            bypassValidation.set(previous);
+        }
+    }
+
+    CollectionValidator validator(String db, String collection) {
+        Map<String, CollectionValidator> ofDb = validators.get(db);
+        return ofDb == null ? null : ofDb.get(collection);
+    }
+
+    public boolean hasValidator(String db, String collection) {
+        return validator(db, collection) != null;
+    }
+
+    private void removeValidator(String db, String collection) {
+        Map<String, CollectionValidator> ofDb = validators.get(db);
+
+        if (ofDb != null) {
+            ofDb.remove(collection);
+        }
+    }
+
+    /** a write that is refused per statement: it goes into writeErrors also for an ordered command */
+    private static final class ValidationRefusal extends MorphiumDriverException {
+        ValidationRefusal(String message, int code, String codeName) {
+            super(message);
+            setMongoCode(code);
+            setMongoReason(codeName);
+        }
+    }
+
+    /**
+     * The one check of the validation rule of a collection, for every path that writes a document (#630). It runs on the document as it would be stored, before
+     * anything is changed. Data that is stored as received is not checked: the node it comes from has done that.
+     *
+     * @param rule   of the collection, null if it has none
+     * @param before the stored document that is changed, null for a new one
+     * @return the error to report, null if the document may be written
+     */
+    MorphiumDriverException validationError(CollectionValidator rule, String db, String collection, Map<String, Object> before, Map<String, Object> after) {
+        if (rule == null || asReceived.get()) {
+            return null;
+        }
+
+        String level = rule.level();
+
+        if (bypassValidation.get()) {
+            return !"constraint".equals(level) ? null
+                   : new ValidationRefusal("bypassDocumentValidation is not permitted with 'constraint' validation level", 2, "BadValue");
+        }
+
+        if (rule.broken() != null) {
+            return new ValidationRefusal("Document failed validation: the validator of " + db + "." + collection + " cannot be enforced on this node: "
+                                         + rule.broken(), 121, "DocumentValidationFailure");
+        }
+
+        if (!rule.hasValidator() || "off".equals(level) || rule.matches(after)) {
+            return null;
+        }
+
+        // moderate: a document that was invalid already may be changed
+        if ("moderate".equals(level) && before != null && !rule.matches(before)) {
+            return null;
+        }
+
+        if (!"error".equals(rule.action())) {
+            // no contents and no _id in a log line
+            log.warn("Document failed validation in {}.{} (validationAction {})", db, collection, rule.action());
+
+            if ("warn".equals(rule.action())) {
+                return null;
+            }
+        }
+
+        MorphiumDriverException ex = new ValidationRefusal("Document failed validation", 121, "DocumentValidationFailure");
+        Map<String, Object> info = new LinkedHashMap<>();
+        info.put("failingDocumentId", after.get("_id"));
+        info.put("details", rule.details(after));
+        ex.setErrInfo(info);
+        return ex;
+    }
+
+    /** the write error of a refused document, with the errInfo of mongod */
+    private static Map<String, Object> writeErrorOf(int index, MorphiumDriverException e) {
+        Map<String, Object> ret = Doc.of("index", index, "code", e.getMongoCode(), "errmsg", e.getMessage());
+
+        if (e.getErrInfo() != null) {
+            ret.put("errInfo", e.getErrInfo());
+        }
+
+        return ret;
     }
 
     private final ThreadLocal<Boolean> asReceived = ThreadLocal.withInitial(() -> Boolean.FALSE);
@@ -5159,6 +5293,21 @@ public class InMemoryDriver implements MorphiumDriver, MongoConnection {
             return handleBulkWrite(cmdMap);
         }
 
+        // the typed command cannot hold a validator that is no document, mongod answers TypeMismatch
+        if (commandName.equals("create")) {
+            Object validator = cmdMap.get("validator");
+
+            if (validator != null && !(validator instanceof Map)) {
+                return errorResult(14, "TypeMismatch", "BSON field 'create.validator' is the wrong type, expected type 'object'");
+            }
+
+            for (String key : new String[] {"validationLevel", "validationAction"}) {
+                if (cmdMap.get(key) != null && !(cmdMap.get(key) instanceof String)) {
+                    return errorResult(14, "TypeMismatch", "BSON field 'create." + key + "' is the wrong type, expected type 'string'");
+                }
+            }
+        }
+
         if (commandName.equals("dbHash")) {
             return handleDbHash(cmdMap);
         }
@@ -5334,6 +5483,7 @@ public class InMemoryDriver implements MorphiumDriver, MongoConnection {
         List<Object> nsInfo = (List<Object>) cmdMap.get("nsInfo");
         boolean ordered = !Boolean.FALSE.equals(cmdMap.get("ordered"));
         boolean errorsOnly = Boolean.TRUE.equals(cmdMap.get("errorsOnly"));
+        boolean bypass = Boolean.TRUE.equals(cmdMap.get("bypassDocumentValidation"));
         // parse all namespaces up front - a broken nsInfo entry fails the command before any
         // op runs, like mongod
         List<String[]> namespaces = new ArrayList<>();
@@ -5377,7 +5527,7 @@ public class InMemoryDriver implements MorphiumDriver, MongoConnection {
                 ? (Map<String, Object>) op.get("collation") : null;
             Map<String, Object> opResult;
 
-            try {
+            try (var scope = bypassDocumentValidation(bypass)) {
                 switch (opType) {
                     case "insert": {
                         if (!(op.get("document") instanceof Map)) {
@@ -5455,6 +5605,10 @@ public class InMemoryDriver implements MorphiumDriver, MongoConnection {
                     ? mc.intValue() : 8; // 8 = UnknownError
                 opResult = Doc.of("ok", 0.0, "idx", idx, "n", 0, "code", code,
                         "errmsg", e.getMessage() == null ? e.toString() : e.getMessage());
+
+                if (e instanceof MorphiumDriverException mde && mde.getErrInfo() != null) {
+                    opResult.put("errInfo", mde.getErrInfo());
+                }
             }
 
             // CommandStatus, not a literal equals(0.0): the same helper the wire paths use, so the
@@ -5488,9 +5642,15 @@ public class InMemoryDriver implements MorphiumDriver, MongoConnection {
     }
 
     private Map<String, Object> bulkWriteErrorOp(int idx, Map<String, Object> writeError) {
-        return Doc.of("ok", 0.0, "idx", idx, "n", 0,
+        Map<String, Object> ret = Doc.of("ok", 0.0, "idx", idx, "n", 0,
                 "code", writeError.getOrDefault("code", 8),
                 "errmsg", writeError.getOrDefault("errmsg", "write error"));
+
+        if (writeError.get("errInfo") != null) {
+            ret.put("errInfo", writeError.get("errInfo"));
+        }
+
+        return ret;
     }
 
     private int runCommand(StepDownCommand cmd) {
@@ -5533,7 +5693,8 @@ public class InMemoryDriver implements MorphiumDriver, MongoConnection {
             log.debug("First update element type: {}", cmd.getUpdates().get(0).getClass());
         }
         int ret = commandNumber.incrementAndGet();
-        try (JsCommandScope __jsScope = JsCommandScope.open(cmd.getMaxTimeMS() == null ? 0 : cmd.getMaxTimeMS(), serverSideJavascriptEnabled, javascriptTimeoutMs, serverSideJavascriptMaxEmitBytes)) {
+        try (var bypass = bypassDocumentValidation(Boolean.TRUE.equals(cmd.getBypassDocumentValidation()));
+             JsCommandScope __jsScope = JsCommandScope.open(cmd.getMaxTimeMS() == null ? 0 : cmd.getMaxTimeMS(), serverSideJavascriptEnabled, javascriptTimeoutMs, serverSideJavascriptMaxEmitBytes)) {
 
         if (cmd.getUpdates() != null) {
             for (var statement : cmd.getUpdates()) {
@@ -5598,8 +5759,9 @@ public class InMemoryDriver implements MorphiumDriver, MongoConnection {
                              (Map<String, Object>) updateObj, multi, upsert, collation, cmd.getWriteConcern(),
                              arrayFilters);
             } catch (MorphiumDriverException e) {
-                if (e.getMongoCode() instanceof Number n && (n.intValue() == 139 || PathLimit.isPathError(n))) {
-                    // mongod reports these per statement, also for an ordered update
+                if (e instanceof ValidationRefusal) {
+                    res = Doc.of("n", 0, "nModified", 0, "writeErrors", List.of(writeErrorOf(0, e)));
+                } else if (e.getMongoCode() instanceof Number n && (n.intValue() == 139 || PathLimit.isPathError(n))) {
                     res = Doc.of("n", 0, "nModified", 0, "writeErrors", List.of(Doc.of("code", n, "errmsg", e.getMessage())));
                 } else {
                     if (cmd.getOrdered() == null || cmd.getOrdered() || e.getMongoCode() == null) {
@@ -5772,7 +5934,12 @@ public class InMemoryDriver implements MorphiumDriver, MongoConnection {
         // cmd.getClass().getSimpleName() + ")");
         int ret = commandNumber.incrementAndGet();
         requireEncodableCommand(cmd.getDocs());
-        var stats = store(cmd.getDb(), cmd.getColl(), cmd.getDocs(), null);
+        Map<String, Integer> stats;
+
+        try (var bypass = bypassDocumentValidation(Boolean.TRUE.equals(cmd.getBypassDocumentValidation()))) {
+            stats = store(cmd.getDb(), cmd.getColl(), cmd.getDocs(), null);
+        }
+
         Map<String, Object> result = new HashMap<>();
         result.put("ok", 1.0);
         result.putAll(stats);
@@ -5900,7 +6067,8 @@ public class InMemoryDriver implements MorphiumDriver, MongoConnection {
         Map<String, Map<String, Integer>> capped = cappedCollections.get(db);
         return docs != null && !docs.isEmpty()
                 || indexes != null && indexes.size() > 1
-                || capped != null && capped.containsKey(collection);
+                || capped != null && capped.containsKey(collection)
+                || validator(db, collection) != null;
     }
 
     public int runCommand(MapReduceCommand cmd) throws MorphiumDriverException {
@@ -6106,6 +6274,12 @@ public class InMemoryDriver implements MorphiumDriver, MongoConnection {
                     options.put("max", cappedInfo.get("max"));
                 }
             }
+            CollectionValidator rule = validator(cmd.getDb(), coll);
+
+            if (rule != null) {
+                options.putAll(rule.options());
+            }
+
             Doc description = Doc.of("name", coll, "type", "collection");
 
             if (!nameOnly) {
@@ -6144,8 +6318,12 @@ public class InMemoryDriver implements MorphiumDriver, MongoConnection {
         int ret = commandNumber.incrementAndGet();
         boolean ordered = cmd.getOrdered() == null || cmd.getOrdered();
         requireEncodableCommand(cmd.getDocuments());
-        List<Map<String, Object>> writeErrors = insert(cmd.getDb(), cmd.getColl(), cmd.getDocuments(),
-            cmd.getWriteConcern(), ordered);
+        List<Map<String, Object>> writeErrors;
+
+        try (var bypass = bypassDocumentValidation(Boolean.TRUE.equals(cmd.getBypassDocumentValidation()))) {
+            writeErrors = insert(cmd.getDb(), cmd.getColl(), cmd.getDocuments(), cmd.getWriteConcern(), ordered);
+        }
+
         var m = prepareResult();
         m.put("n", insertedCountFromWriteErrors(cmd.getDocuments().size(), ordered, writeErrors));
         if (writeErrors.size() != 0) {
@@ -6335,7 +6513,8 @@ public class InMemoryDriver implements MorphiumDriver, MongoConnection {
         // the projection is applied after the write, so it is checked before
         PathLimit.checkExpression(cmd.getFields(), PathLimit.OTHER);
 
-        try (JsCommandScope __jsScope = JsCommandScope.open(cmd.getMaxTimeMS() == null ? 0 : cmd.getMaxTimeMS(), serverSideJavascriptEnabled, javascriptTimeoutMs, serverSideJavascriptMaxEmitBytes)) {
+        try (var bypass = bypassDocumentValidation(cmd.isBypassDocumentValidation());
+             JsCommandScope __jsScope = JsCommandScope.open(cmd.getMaxTimeMS() == null ? 0 : cmd.getMaxTimeMS(), serverSideJavascriptEnabled, javascriptTimeoutMs, serverSideJavascriptMaxEmitBytes)) {
         if (cmd.isRemove()) {
             // MOR-196: the query is matched under the collation of the command
             var deleted = findAndOneAndDelete(cmd.getDb(), cmd.getColl(), cmd.getQuery(), cmd.getSort(), cmd.getCollation());
@@ -6755,8 +6934,23 @@ public class InMemoryDriver implements MorphiumDriver, MongoConnection {
         // log.info(cmd.getCommandName() + " - incoming (" +
         // cmd.getClass().getSimpleName() + ")");
         int ret = commandNumber.incrementAndGet();
-        if (cmd.getValidator() != null) {
-            QueryHelper.rejectWhereInContext(cmd.getValidator());
+        Map<String, Object> ruleOptions = CollectionValidator.optionsOf(cmd.getValidator(), cmd.getValidationLevel(), cmd.getValidationAction(), cmd.getCollation());
+        CollectionValidator rule;
+
+        try {
+            rule = CollectionValidator.create(ruleOptions);
+        } catch (MorphiumDriverException e) {
+            return errorResult((Integer) e.getMongoCode(), String.valueOf(e.getMongoReason()), e.getMessage());
+        }
+
+        if (rule != null) {
+            if ("admin".equals(cmd.getDb()) || "local".equals(cmd.getDb()) || "config".equals(cmd.getDb())) {
+                return errorResult(72, "InvalidOptions", "Document validators are not allowed on collections of the " + cmd.getDb() + " database");
+            }
+
+            if (cmd.getColl().startsWith("system.")) {
+                return errorResult(73, "InvalidNamespace", "Document validators are not allowed on system collections");
+            }
         }
 
         if (cmd.getTimeseries() != null) {
@@ -6774,8 +6968,8 @@ public class InMemoryDriver implements MorphiumDriver, MongoConnection {
 
         boolean capped = cmd.getCapped() != null && cmd.getCapped();
 
-        if (capped || isCapped(cmd.getDb(), cmd.getColl())) {
-            return createCapped(ret, cmd, capped);
+        if (capped || rule != null || isCapped(cmd.getDb(), cmd.getColl()) || hasValidator(cmd.getDb(), cmd.getColl())) {
+            return createWithOptions(ret, cmd, capped, rule);
         }
 
         // concurrent like in getDB(), and one atomic step: a plain put could replace the list that
@@ -6797,8 +6991,8 @@ public class InMemoryDriver implements MorphiumDriver, MongoConnection {
         return ret;
     }
 
-    /** create of a capped collection, or of one that already is capped: codes and texts as mongod (#659) */
-    private int createCapped(int ret, CreateCommand cmd, boolean capped) {
+    /** create with a cap or a validation rule, or of a collection that has one already: codes as mongod (#659, #630) */
+    private int createWithOptions(int ret, CreateCommand cmd, boolean capped, CollectionValidator rule) {
         Map<String, Integer> requested = new LinkedHashMap<>();
 
         if (capped) {
@@ -6819,23 +7013,39 @@ public class InMemoryDriver implements MorphiumDriver, MongoConnection {
             }
         }
 
+        if (rule != null) {
+            requireNoTransaction("create of a collection with a validator");
+        }
+
         java.util.concurrent.locks.ReadWriteLock lock = getCollectionLock(cmd.getDb(), cmd.getColl());
         lock.writeLock().lock();
 
         try {
-            boolean isCapped = isCapped(cmd.getDb(), cmd.getColl());
+            Map<String, Integer> cap = isCapped(cmd.getDb(), cmd.getColl()) ? cappedCollections.get(cmd.getDb()).get(cmd.getColl()) : null;
+            CollectionValidator present = validator(cmd.getDb(), cmd.getColl());
+            boolean same = Objects.equals(cap, capped ? requested : null)
+                           && (present == null ? rule == null : rule != null && present.sameAs(rule.options()));
+            boolean exists = cap != null || present != null;
 
-            if (isCapped ? !requested.equals(cappedCollections.get(cmd.getDb()).get(cmd.getColl())) : hasContent(cmd.getDb(), cmd.getColl())) {
-                return errorResult(48, "NamespaceExists", "namespace '" + cmd.getDb() + "." + cmd.getColl() + "' already exists, but with different options: "
-                                   + (isCapped ? "{capped: true, " + cappedCollections.get(cmd.getDb()).get(cmd.getColl()) + "}" : "{}") + ", requested: " + requested);
+            if (exists ? !same : hasContent(cmd.getDb(), cmd.getColl())) {
+                return errorResult(48, "NamespaceExists", "namespace '" + cmd.getDb() + "." + cmd.getColl() + "' already exists, but with different options");
             }
 
-            if (!isCapped) {
+            if (!exists) {
                 database.computeIfAbsent(cmd.getDb(), k -> new ConcurrentHashMap<>()).putIfAbsent(cmd.getColl(), new ArrayList<>());
-                cappedCollections.computeIfAbsent(cmd.getDb(), k -> new ConcurrentHashMap<>()).put(cmd.getColl(), requested);
                 Map<String, Object> description = new LinkedHashMap<>();
-                description.put("capped", true);
-                description.putAll(requested);
+
+                if (capped) {
+                    cappedCollections.computeIfAbsent(cmd.getDb(), k -> new ConcurrentHashMap<>()).put(cmd.getColl(), requested);
+                    description.put("capped", true);
+                    description.putAll(requested);
+                }
+
+                if (rule != null) {
+                    validators.computeIfAbsent(cmd.getDb(), k -> new ConcurrentHashMap<>()).put(cmd.getColl(), rule);
+                    description.putAll(rule.options());
+                }
+
                 description.put("idIndex", Doc.of("v", 2, "key", Doc.of("_id", 1), "name", "_id_"));
                 notifyWatchers(cmd.getDb(), cmd.getColl(), "create", description);
             }
@@ -6850,29 +7060,36 @@ public class InMemoryDriver implements MorphiumDriver, MongoConnection {
     }
 
     /**
-     * Gives a collection the capped options that another node or a dump reports, or takes them away. The collection is created if it is not there, no document
-     * is evicted and no event is emitted.
+     * Gives a collection the capped options and the validation rule that another node reports, or takes them away. The collection is created if it is not
+     * there, no document is evicted or checked and no event is emitted. A rule that cannot be compiled here is kept and refuses writes (#630).
      *
-     * @param options {@code {capped: true, size: n, max: n}} as listCollections reports it; anything without capped makes the collection a plain one
+     * @param options {@code {capped: true, size: n, max: n, validator: ..., validationLevel: ..., validationAction: ...}} as listCollections reports it;
+     *                what is not there is taken away
      */
-    public void applyCappedOptions(String db, String collection, Map<String, Object> options) throws MorphiumDriverException {
+    public void applyCollectionOptions(String db, String collection, Map<String, Object> options) throws MorphiumDriverException {
+        applyCollectionOptions(db, collection, options, false);
+    }
+
+    private void applyCollectionOptions(String db, String collection, Map<String, Object> options, boolean refuseBrokenRule) throws MorphiumDriverException {
+        Map<String, Object> source = options == null ? Map.of() : options;
         java.util.concurrent.locks.ReadWriteLock lock = getCollectionLock(db, collection);
         lock.writeLock().lock();
 
         try {
+            List<Map<String, Object>> docs = getCollection(db, collection);
+            applyRule(db, collection, CollectionValidator.optionsOf(source.get("validator"), source.get("validationLevel"),
+                      source.get("validationAction"), source.get("collation")), refuseBrokenRule);
             Map<String, Integer> capped = null;
 
-            if (options != null && Boolean.TRUE.equals(options.get("capped"))) {
+            if (Boolean.TRUE.equals(source.get("capped"))) {
                 capped = new LinkedHashMap<>();
 
                 for (String key : new String[] {"size", "max"}) {
-                    if (options.get(key) instanceof Number n) {
+                    if (source.get(key) instanceof Number n) {
                         capped.put(key, (int) Math.min(n.longValue(), Integer.MAX_VALUE));
                     }
                 }
             }
-
-            List<Map<String, Object>> docs = getCollection(db, collection);
 
             if (Objects.equals(capped, cappedCollections.getOrDefault(db, Map.of()).get(collection))) {
                 return; // the periodic sync calls this again and again
@@ -6890,6 +7107,27 @@ public class InMemoryDriver implements MorphiumDriver, MongoConnection {
         } finally {
             lock.writeLock().unlock();
         }
+    }
+
+    private void applyRule(String db, String collection, Map<String, Object> options, boolean refuseBroken) throws MorphiumDriverException {
+        CollectionValidator present = validator(db, collection);
+
+        if (options.isEmpty()) {
+            removeValidator(db, collection);
+            return;
+        }
+
+        if (present != null && present.sameAs(options)) {
+            return;
+        }
+
+        CollectionValidator rule = refuseBroken ? CollectionValidator.create(options) : CollectionValidator.createOrBroken(options);
+
+        if (rule.broken() != null) {
+            log.error("The validator of {}.{} cannot be enforced on this node, writes to it are refused: {}", db, collection, rule.broken());
+        }
+
+        validators.computeIfAbsent(db, k -> new ConcurrentHashMap<>()).put(collection, rule);
     }
 
     private int runCommand(CountMongoCommand cmd) throws MorphiumDriverException {
@@ -7200,7 +7438,7 @@ public class InMemoryDriver implements MorphiumDriver, MongoConnection {
             return ret;
         }
 
-        try {
+        try (var bypass = bypassDocumentValidation(Boolean.TRUE.equals(cmd.getBypassDocumentValidation()))) {
             Morphium m = getAggregationMorphium(cmd.getDb());
             @SuppressWarnings({ "rawtypes", "unchecked" })
             InMemAggregator<Map<String, Object>, Map<String, Object>> agg = new InMemAggregator(m, (Class) Map.class, (Class) Map.class);
@@ -7268,6 +7506,11 @@ public class InMemoryDriver implements MorphiumDriver, MongoConnection {
 
                 if (Integer.valueOf(15).equals(mde.getMongoCode())) {
                     errDoc.put("codeName", "Overflow");
+                }
+
+                if (mde.getErrInfo() != null) {
+                    errDoc.put("codeName", "DocumentValidationFailure");
+                    errDoc.put("errInfo", mde.getErrInfo());
                 }
             }
 
@@ -8246,6 +8489,7 @@ public class InMemoryDriver implements MorphiumDriver, MongoConnection {
     private void moveCollectionBookkeepingOnRename(String db, String origin, String targetDb, String target) {
         moveBetweenDatabases(indicesByDbCollection, db, origin, targetDb, target);
         moveBetweenDatabases(cappedCollections, db, origin, targetDb, target);
+        moveBetweenDatabases(validators, db, origin, targetDb, target);
         String originKey = db + "." + origin;
         String targetKey = targetDb + "." + target;
         moveKey(cappedDocSizesByCollection, originKey, targetKey);
@@ -10699,8 +10943,34 @@ public class InMemoryDriver implements MorphiumDriver, MongoConnection {
             // BETWEEN documents of this same batch still only surface at onInsert below,
             // exactly as with the old snapshot-based check.
             List<Integer> idDuplicatePos = new ArrayList<>();
+            CollectionValidator rule = validator(db, collection);
+
             for (int objIdx = 0; objIdx < objs.size(); objIdx++) {
                 Map<String, Object> o = objs.get(objIdx);
+
+                if (rule != null) {
+                    // before the duplicate check: mongod reports an invalid duplicate as invalid
+                    o.putIfAbsent("_id", new MorphiumId());
+                    MorphiumDriverException invalid = validationError(rule, db, collection, null, o);
+
+                    if (invalid != null) {
+                        Map<String, Object> error = writeErrorOf(origIdx.get(objIdx), invalid);
+
+                        if (ordered) {
+                            // nothing from here on is inserted; reported like the too deep one, after an error of an earlier document
+                            tooDeep.clear();
+                            tooDeep.add(error);
+                            objs.subList(objIdx, objs.size()).clear();
+                            origIdx.subList(objIdx, origIdx.size()).clear();
+                            break;
+                        }
+
+                        writeErrors.add(error);
+                        idDuplicatePos.add(objIdx);
+                        continue;
+                    }
+                }
+
                 if (o.get("_id") != null && indexStore.containsId(o.get("_id"))) {
                     if (ordered) {
                         throw new MorphiumDriverException("Duplicate _id! " + o.get("_id"), null);
@@ -10761,11 +11031,12 @@ public class InMemoryDriver implements MorphiumDriver, MongoConnection {
                 publish(events);
             }
 
-            // an ordered insert reports its first error only, one of an earlier document comes before the too deep one
+            // an ordered insert reports its first error only, one of an earlier document comes before the too deep or invalid one
             if (!tooDeep.isEmpty() && (!ordered || writeErrors.isEmpty())) {
                 writeErrors.addAll(tooDeep);
-                writeErrors.sort(Comparator.comparingInt(e -> (Integer) e.get("index")));
             }
+
+            writeErrors.sort(Comparator.comparingInt(e -> (Integer) e.get("index")));
 
         } finally {
             lock.writeLock().unlock();
@@ -11003,9 +11274,17 @@ public class InMemoryDriver implements MorphiumDriver, MongoConnection {
             throw notInTransaction("insert into a capped collection");
         }
 
+        CollectionValidator rule = validator(db, collection);
+
         for (Map<String, Object> o : objs) {
             if (o.get("_id") == null) {
                 o.put("_id", new MorphiumId());
+                MorphiumDriverException invalid = validationError(rule, db, collection, null, o);
+
+                if (invalid != null) {
+                    throw invalid;
+                }
+
                 // Unique enforcement (Phase B1, Task 5): CollectionIndexStore.onInsert is the
                 // single source of truth for uniqueness now - it already throws a MongoDB-shaped
                 // duplicate-key exception, so the old separate enforceUniqueOrThrow() scan-based
@@ -11026,6 +11305,13 @@ public class InMemoryDriver implements MorphiumDriver, MongoConnection {
             // "find it, change it, store it back" round-trip was broken for every existing document.
             List<Map<String, Object>> srch = indexStore.equalityLookup(CollectionIndexStore.ID_INDEX_NAME,
                                              IndexKey.of(java.util.Collections.singletonList(o.get("_id"))));
+            MorphiumDriverException invalid = validationError(rule, db, collection, srch.isEmpty() ? null : srch.get(0), o);
+
+            // a store that changes nothing is an update that changes nothing, mongod does not validate it
+            if (invalid != null && (srch.isEmpty() || !QueryHelper.contentEquals(srch.get(0), o))) {
+                throw invalid;
+            }
+
             if (!srch.isEmpty()) {
                 // Capture reference before removing; the object itself is not mutated,
                 // and deepCopyAndNormalizeDocument in notifyWatchers will copy it
@@ -12806,6 +13092,8 @@ public class InMemoryDriver implements MorphiumDriver, MongoConnection {
             // physical insert happens later via storeInternal(), which fetches/maintains the same
             // (keyed by db+"."+collection) store itself.
             CollectionIndexStore indexStore = getIndexStore(db, collection);
+            // an upsert that inserts is checked by storeInternal
+            CollectionValidator rule = validator(db, collection);
 
             // Phase B2, Task 7: the before-image only needs to be an unconditional, fully
             // independent deepClone(obj) when it can be observed OUTSIDE this write-lock-held,
@@ -12927,12 +13215,17 @@ public class InMemoryDriver implements MorphiumDriver, MongoConnection {
                     if (!insert) {
                         // mongod refuses an update whose RESULT exceeds the BSON size limit -
                         // atomically, so the in-place replacement is rolled back before throwing
-                        MorphiumDriverException tooBig = documentTooLarge(obj, true);
+                        MorphiumDriverException refused = documentTooLarge(obj, true);
 
-                        if (tooBig != null) {
+                        // a replacement that changes nothing is not validated, as mongod
+                        if (refused == null && modified.contains(obj.get("_id"))) {
+                            refused = validationError(rule, db, collection, original, obj);
+                        }
+
+                        if (refused != null) {
                             obj.clear();
                             obj.putAll(original);
-                            throw tooBig;
+                            throw refused;
                         }
 
                         // Keep the index store in sync with the in-place replacement. NOTE: this
@@ -13601,12 +13894,17 @@ public class InMemoryDriver implements MorphiumDriver, MongoConnection {
                     // mongod refuses an update whose RESULT exceeds the BSON size limit (10334,
                     // checked against limit + 16KB internal margin) - atomically, so the in-place
                     // mutation is rolled back exactly like the unique-violation path below
-                    MorphiumDriverException tooBig = documentTooLarge(obj, true);
+                    MorphiumDriverException refused = documentTooLarge(obj, true);
 
-                    if (tooBig != null) {
+                    // an update that changes nothing is not validated, also on a document that is invalid already
+                    if (refused == null && objChanged) {
+                        refused = validationError(rule, db, collection, original, obj);
+                    }
+
+                    if (refused != null) {
                         obj.clear();
                         obj.putAll(original);
-                        throw tooBig;
+                        throw refused;
                     }
 
                     // Enforce uniqueness after modification; rollback if violation. "obj" was
@@ -15969,6 +16267,7 @@ public class InMemoryDriver implements MorphiumDriver, MongoConnection {
             // Remove from TTL tracking
             refreshTtlRegistration(db, collection);
             cappedDrop(db, collection);
+            removeValidator(db, collection);
 
             // still under the lock: a write after the drop must get a later sequence than the drop (#607)
             // Purge history for this collection BEFORE advancing the sequence counter.
@@ -16044,6 +16343,7 @@ public class InMemoryDriver implements MorphiumDriver, MongoConnection {
         collectionsWithTtlIndex.keySet().removeIf(key -> key.db().equals(db));
         ttlQueueByCollection.keySet().removeIf(key -> key.startsWith(dbPrefix));
         cappedCollections.remove(db);
+        validators.remove(db);
         cappedDocSizesByCollection.keySet().removeIf(key -> key.startsWith(dbPrefix));
         cappedCurrentBytesByCollection.keySet().removeIf(key -> key.startsWith(dbPrefix));
         // Bump BEFORE the removal - same publish-fencing contract as invalidateIndexStore's

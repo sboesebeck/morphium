@@ -359,6 +359,17 @@ One atomic conditional update or upsert per repository method (`where`, `set`, `
 
 ### Fixed
 
+#### Collection validators are enforced by the InMemoryDriver and PoppyDB (#630)
+`create` with `validator`, `validationLevel` (`strict`, `moderate`, `off`, `constraint`) and `validationAction` (`error`, `warn`, `errorAndLog`) was accepted and ignored.
+The rule is now applied to every write: insert, update, upsert, findAndModify, bulkWrite, `$out`, `$merge` and writes in a transaction. A refused document is reported
+with code 121 and an `errInfo`, `bypassDocumentValidation` is honoured and, on PoppyDB with `--auth`, needs the right of `dbAdmin`. The rule is listed by
+`listCollections`, moves with a rename, is dumped and restored and reaches every member of a replica set. **Upgrade all members of a replica set before you create a
+validator**: an older member does not keep the rule, and it is lost on a failover to it.
+
+A validator that cannot be enforced is refused at `create` with the codes of mongod, also a `$jsonSchema` keyword this engine does not evaluate (`dependencies`).
+Two fixes of `$jsonSchema` change `find` results as well: `additionalProperties: false` no longer allows an unlisted `_id`, and `bsonType` accepts `binData` and the
+other aliases with upper case letters.
+
 #### PoppyDB: `aggregate` with `explain: true` writes nothing (#690)
 It ran the pipeline, so `$out` and `$merge` wrote their target. It is answered like the `explain` command now.
 

@@ -127,20 +127,57 @@ public final class CommandAuthorizer {
         try {
             Verdict builtIn = evaluate(command, cmd, document, grants, user, knownCommands, depth);
             if (builtIn == Verdict.ALLOWED) {
-                return Verdict.ALLOWED;
+                return mayBypass(command, cmd, document, grants, rights) ? Verdict.ALLOWED : Verdict.DENIED;
             }
             if ((rights != null && rights.hasPrivileges()) || catalog != RoleCatalog.NONE) {
                 Verdict combined = evaluateCustom(command, cmd, document, grants,
                         rights == null ? ResolvedRights.empty() : rights, user, knownCommands,
                         catalog, depth);
                 if (combined == Verdict.ALLOWED) {
-                    return Verdict.ALLOWED;
+                    return mayBypass(command, cmd, document, grants, rights) ? Verdict.ALLOWED : Verdict.DENIED;
                 }
             }
             return builtIn;
         } catch (RuntimeException e) {
             return Verdict.DENIED;
         }
+    }
+
+    /** a write with bypassDocumentValidation needs that action on every collection it writes to, as on mongod (#630) */
+    private boolean mayBypass(String rawCommand, String cmd, Map<String, Object> doc, List<Grant> grants, ResolvedRights rights) {
+        Object flag = doc.get("bypassDocumentValidation");
+        if (flag == null || Boolean.FALSE.equals(flag)) {
+            return true;
+        }
+        String db = (String) doc.get("$db");
+        List<String[]> targets = new ArrayList<>();
+        switch (cmd) {
+            case "insert", "update", "findandmodify" -> targets.add(new String[] {db, collectionArgument(doc, rawCommand)});
+            case "bulkwrite" -> {
+                if (!(doc.get("nsInfo") instanceof List<?> nsInfo)) {
+                    return false;
+                }
+                for (Object entry : nsInfo) {
+                    String[] parts = entry instanceof Map<?, ?> map ? splitNamespace(map.get("ns")) : null;
+                    if (parts == null) {
+                        return false;
+                    }
+                    targets.add(parts);
+                }
+            }
+            case "aggregate" -> {
+                AggScan scan = new AggScan();
+                collectPipeline(doc.get("pipeline"), db, scan, 0, true);
+                if (scan.invalid) {
+                    return false;
+                }
+                scan.writes.forEach(ns -> targets.add(new String[] {ns.db, ns.coll}));
+            }
+            default -> {
+            }
+        }
+        return targets.stream().allMatch(t -> t[1] != null
+                && requirementAllowed("bypassDocumentValidation", t[0], t[1], grants, rights));
     }
 
     private Verdict evaluate(String rawCommand, String cmd, Map<String, Object> doc, List<Grant> grants,
@@ -996,6 +1033,7 @@ public final class CommandAuthorizer {
                 return hasWrite(grants, db, coll);
             case "dropDatabase":
                 return !"admin".equals(db) && hasDbAdmin(grants, db);
+            case "bypassDocumentValidation":
             case "validate":
                 return hasDbAdmin(grants, db);
             case "createUser":
