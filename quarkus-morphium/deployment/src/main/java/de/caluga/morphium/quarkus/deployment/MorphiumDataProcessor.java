@@ -1865,6 +1865,7 @@ public class MorphiumDataProcessor {
         String where = method.declaringClass().name() + "." + method.name();
         // null for a derived update (MOR-022): the name and the parameters are the spec
         AnnotationInstance ann = method.annotation(ATOMIC_UPDATE_ANNOTATION);
+        String prefix = ann != null ? "@AtomicUpdate on " + where + ": " : where + " (derived update): ";
         String condition = ann != null && ann.value("where") != null ? ann.value("where").asString() : "";
         boolean upsert = ann != null && ann.value("upsert") != null && ann.value("upsert").asBoolean();
         boolean many = ann != null && ann.value("many") != null && ann.value("many").asBoolean();
@@ -1879,7 +1880,7 @@ public class MorphiumDataProcessor {
             DotName type = method.parameterType(i).name();
 
             if (isSortParameter(method.parameterType(i)) || type.equals(ORDER_TYPE) || type.equals(PAGE_REQUEST_TYPE) || type.equals(LIMIT_TYPE)) {
-                throw new IllegalStateException("@AtomicUpdate on " + where + ": takes no Sort, Order, PageRequest or Limit parameter (use @OrderBy for the order)");
+                throw new IllegalStateException(prefix + "takes no Sort, Order, PageRequest or Limit parameter (use @OrderBy for the order)");
             }
 
             AnnotationInstance paramAnn = params.get(i).annotation(PARAM_ANNOTATION);
@@ -1913,7 +1914,7 @@ public class MorphiumDataProcessor {
         boolean returnsEntity = returnType.name().toString().equals(entityClassName);
 
         if (!countForm && !returnsOptional && !returnsEntity) {
-            throw new IllegalStateException("@AtomicUpdate on " + where + ": the return type " + returnType + " is not supported. void, boolean, int or long give the count form "
+            throw new IllegalStateException(prefix + "the return type " + returnType + " is not supported. void, boolean, int or long give the count form "
                     + "(an update command), " + entityClassName + " or Optional<" + entityClassName + "> the find-and-modify form; collections, streams and everything else are refused");
         }
 
@@ -1922,7 +1923,14 @@ public class MorphiumDataProcessor {
         AtomicUpdateSpec spec = ann != null
                 ? new AtomicUpdateSpec(condition, set, setOnInsert, inc, upsert, many, de.caluga.morphium.query.ReturnDocument.valueOf(returns), orderBySpec, paramMapSpec.toString())
                 : derivedUpdate(method, paramMapSpec.toString(), countForm, properties);
-        spec.validate(where, countForm ? AtomicUpdateSpec.Form.COUNT : AtomicUpdateSpec.Form.DOCUMENT, paramNames, entityFields);
+        AtomicUpdateSpec.Form form = countForm ? AtomicUpdateSpec.Form.COUNT : AtomicUpdateSpec.Form.DOCUMENT;
+
+        if (ann != null) {
+            spec.validate(where, form, paramNames, entityFields);
+        } else {
+            spec.validateDerived(where, form, paramNames, entityFields);
+        }
+
         String encoded = spec.encode();
 
         String[] paramTypeNames = new String[method.parametersCount()];

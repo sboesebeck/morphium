@@ -68,6 +68,18 @@ class DerivedPropertyCheckTest {
         java.util.List<TestEntity> findByStatus(String status);
     }
 
+    interface UpdateUnknownCondition extends MorphiumRepository<TestEntity, MorphiumId> {
+        long updateByNmae(String nmae, @jakarta.data.repository.Param("status") String status);
+    }
+
+    interface UpdateUnknownValue extends MorphiumRepository<TestEntity, MorphiumId> {
+        long updateByName(String name, @jakarta.data.repository.Param("stats") String stats);
+    }
+
+    interface UpdateWrongReturn extends MorphiumRepository<TestEntity, MorphiumId> {
+        String updateByName(String name, @jakarta.data.repository.Param("status") String status);
+    }
+
     @Autowired
     Morphium morphium;
 
@@ -120,6 +132,16 @@ class DerivedPropertyCheckTest {
     void anUnknownOrderIsRefusedWhenTheRepositoryIsCreated() {
         assertThrows(IllegalStateException.class, () -> create(TypoOrderByName.class));
         assertThrows(IllegalStateException.class, () -> create(TypoOrderByAnnotation.class));
+    }
+
+    @Test
+    void theMessagesOfADerivedUpdateSaySo() {
+        for (Class<?> type : new Class<?>[] {UpdateUnknownCondition.class, UpdateUnknownValue.class, UpdateWrongReturn.class}) {
+            String message = assertThrows(IllegalStateException.class, () -> create(type)).getMessage();
+            assertTrue(message.startsWith(type.getName().replace('$', '.')) || message.startsWith(type.getName()), message);
+            assertTrue(message.contains("(derived update): "), message);
+            assertTrue(!message.contains("@AtomicUpdate on"), message);
+        }
     }
 
     @Test

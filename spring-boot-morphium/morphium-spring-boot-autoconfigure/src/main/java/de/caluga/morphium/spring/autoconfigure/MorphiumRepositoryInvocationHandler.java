@@ -335,13 +335,14 @@ class MorphiumRepositoryInvocationHandler implements InvocationHandler {
         var delegate = delegateFor(method);
         String where = method.getDeclaringClass().getName() + "." + method.getName();
         Class<?> returnType = method.getReturnType();
+        String prefix = au != null ? "@AtomicUpdate on " + where + ": " : where + " (derived update): ";
         List<String> parameterNames = new ArrayList<>();
 
         for (java.lang.reflect.Parameter p : method.getParameters()) {
             Class<?> t = p.getType();
 
             if (isSpecialParam(t)) {
-                throw new IllegalStateException("@AtomicUpdate on " + where + ": takes no Sort, Order, PageRequest or Limit parameter (use @OrderBy for the order)");
+                throw new IllegalStateException(prefix + "takes no Sort, Order, PageRequest or Limit parameter (use @OrderBy for the order)");
             }
         }
 
@@ -350,7 +351,7 @@ class MorphiumRepositoryInvocationHandler implements InvocationHandler {
         boolean optional = returnType == Optional.class;
 
         if (!countForm && !optional && returnType != entityClass) {
-            throw new IllegalStateException("@AtomicUpdate on " + where + ": the return type " + returnType.getName() + " is not supported. void, boolean, int or long give the count form "
+            throw new IllegalStateException(prefix + "the return type " + returnType.getName() + " is not supported. void, boolean, int or long give the count form "
                     + "(an update command), " + entityClass.getName() + " or Optional<" + entityClass.getName() + "> the find-and-modify form; collections, streams and everything else are refused");
         }
 
@@ -369,7 +370,14 @@ class MorphiumRepositoryInvocationHandler implements InvocationHandler {
                 : derivedUpdate(delegate, method, paramMapSpec, countForm, where);
         java.util.Set<String> entityFields = entityFieldsOf(delegate, entityClass);
 
-        spec.validate(where, countForm ? AtomicUpdateSpec.Form.COUNT : AtomicUpdateSpec.Form.DOCUMENT, paramNames, entityFields);
+        AtomicUpdateSpec.Form form = countForm ? AtomicUpdateSpec.Form.COUNT : AtomicUpdateSpec.Form.DOCUMENT;
+
+        if (au != null) {
+            spec.validate(where, form, paramNames, entityFields);
+        } else {
+            spec.validateDerived(where, form, paramNames, entityFields);
+        }
+
         String encoded = spec.encode();
 
         if (returnType == void.class) {

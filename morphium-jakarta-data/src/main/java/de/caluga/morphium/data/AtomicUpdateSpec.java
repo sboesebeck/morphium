@@ -59,7 +59,15 @@ public record AtomicUpdateSpec(String where, List<String> set, List<String> setO
      * @throws IllegalStateException with a message that names the method
      */
     public void validate(String method, Form form, java.util.Set<String> paramNames, java.util.Set<String> entityFields) {
-        String prefix = "@AtomicUpdate on " + method + ": ";
+        check("@AtomicUpdate on " + method + ": ", form, paramNames, entityFields);
+    }
+
+    /** {@link #validate} for the spec of a derived update ({@code updateBy...}), whose messages do not name an annotation that the user never wrote (MOR-105) */
+    public void validateDerived(String method, Form form, java.util.Set<String> paramNames, java.util.Set<String> entityFields) {
+        check(method + " (derived update): ", form, paramNames, entityFields);
+    }
+
+    private void check(String prefix, Form form, java.util.Set<String> paramNames, java.util.Set<String> entityFields) {
 
         if (set.isEmpty() && setOnInsert.isEmpty() && inc.isEmpty()) {
             throw new IllegalStateException(prefix + "needs at least one assignment in set, setOnInsert or inc");
