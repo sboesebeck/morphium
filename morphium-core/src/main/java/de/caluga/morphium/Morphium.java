@@ -3017,27 +3017,35 @@ public class Morphium extends MorphiumBase implements AutoCloseable {
         dropCollection(cls, getMapper().getCollectionName(cls), callback);
     }
 
+    /**
+     * Drops a collection. With a collection name given, {@code cls} does not need to be an entity (for example {@code Map.class}).
+     * A collection that does not exist is no error. Every other failure goes to the callback, without a callback it is thrown.
+     */
     public <T> void dropCollection(Class<T> cls, String collection, AsyncOperationCallback<T> callback) {
         try {
             getWriterForClass(cls).dropCollection(cls, collection, callback);
         } catch (Exception e) {
-            if (!e.getMessage().endsWith("Error: 26: ns not found")) {
-                if (callback != null) {
-                    callback.onOperationError(AsyncOperationType.WRITE, null, 0, e.getMessage(), e, null, cls);
-                }
-            } else {
+            if (isNamespaceNotFound(e)) {
                 if (callback != null) {
                     callback.onOperationSucceeded(AsyncOperationType.WRITE, null, 0, null, null, cls);
                 }
+            } else if (callback != null) {
+                callback.onOperationError(AsyncOperationType.WRITE, null, 0, e.getMessage(), e, null, cls);
+            } else {
+                throw e;
             }
         }
+    }
+
+    private static boolean isNamespaceNotFound(Exception e) {
+        return e.getMessage() != null && e.getMessage().endsWith("ns not found");
     }
 
     public void dropCollection(Class<?> cls) {
         try {
             getWriterForClass(cls).dropCollection(cls, getMapper().getCollectionName(cls), null);
         } catch (Exception e) {
-            if (!e.getMessage().endsWith("ns not found")) {
+            if (!isNamespaceNotFound(e)) {
                 throw e;
             }
         }

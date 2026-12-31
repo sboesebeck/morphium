@@ -3353,7 +3353,8 @@ public class MorphiumWriterImpl implements MorphiumWriter, ShutdownListener {
 
     @Override
     public <T> void dropCollection(final Class<T> cls, final String collection, AsyncOperationCallback<T> callback) {
-        if (morphium.getARHelper().isAnnotationPresentInHierarchy(cls, Entity.class)) {
+        // the name of the collection is all a drop needs, an entity class only to derive it
+        if (collection != null || morphium.getARHelper().isAnnotationPresentInHierarchy(cls, Entity.class)) {
             WriterTask r = new WriterTask() {
                 @Override
                 public void setCallback(AsyncOperationCallback cb) {
@@ -3377,8 +3378,8 @@ public class MorphiumWriterImpl implements MorphiumWriter, ShutdownListener {
                         settings.execute();
                         dropped = true;
                     } catch (MorphiumDriverException e) {
-                        if (e.getMessage().endsWith("error: 26 - ns not found")) {
-                            LoggerFactory.getLogger(MorphiumWriterImpl.class).warn("NS not found: " + morphium.getMapper().getCollectionName(cls));
+                        if (e.getMessage() != null && e.getMessage().endsWith("error: 26 - ns not found")) {
+                            LoggerFactory.getLogger(MorphiumWriterImpl.class).warn("NS not found: " + co);
                         } else {
                             throw e;
                         }
