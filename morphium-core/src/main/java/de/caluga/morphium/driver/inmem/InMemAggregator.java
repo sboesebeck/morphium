@@ -2429,7 +2429,9 @@ public class InMemAggregator<T, R> implements Aggregator<T, R> {
 
             case "$sortByCount":
                 op = step.get(stage);
+                // grouped by value as $group does it (1, 1L and 1.0 are one group); the _id is the first value seen
                 Map<Object, Integer> counts = new HashMap<>();
+                Map<Object, Object> firstValues = new HashMap<>();
 
                 // Count occurrences
                 for (Map<String, Object> doc : data) {
@@ -2446,7 +2448,9 @@ public class InMemAggregator<T, R> implements Aggregator<T, R> {
                         value = op;
                     }
 
-                    counts.put(value, counts.getOrDefault(value, 0) + 1);
+                    Object key = QueryHelper.valueKey(value);
+                    firstValues.putIfAbsent(key, value);
+                    counts.merge(key, 1, Integer::sum);
                 }
 
                 // Sort by count (descending)
@@ -2455,7 +2459,7 @@ public class InMemAggregator<T, R> implements Aggregator<T, R> {
                       .sorted((a, b) -> b.getValue().compareTo(a.getValue()))
                 .forEach(entry -> {
                     Map<String, Object> result = new HashMap<>();
-                    result.put("_id", entry.getKey());
+                    result.put("_id", firstValues.get(entry.getKey()));
                     result.put("count", entry.getValue());
                     sortByCountResult.add(result);
                 });

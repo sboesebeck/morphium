@@ -69,4 +69,17 @@ public class ExprElementsAndElemAtParityTest extends ExprParityTestBase {
             refused(m, COLL, 28691, op("$arrayElemAt", list("$a", 3000000000L)));
         }
     }
+
+    @ParameterizedTest
+    @MethodSource("getMorphiumInstancesNoSingle")
+    public void sortByCountGroupsNumbersByValue(Morphium m) throws Exception {
+        try (m) {
+            fill(m, COLL, Doc.of("_id", 1, "v", 1), Doc.of("_id", 2, "v", 1L), Doc.of("_id", 3, "v", 1.0),
+                 Doc.of("_id", 4, "v", new BigDecimal("1")), Doc.of("_id", 5, "v", 2));
+            var res = aggregate(m, COLL, List.of(op("$sortByCount", "$v")));
+            assertEquals(2, res.size(), res.toString());
+            same(4, res.get(0).get("count"), "count");
+            same(1, res.get(1).get("count"), "count");
+        }
+    }
 }
