@@ -89,6 +89,7 @@ Come from 6.2 or older? Do [6.2 to 6.3](migration-v6_2-to-v6_3.md) first.
 | [65](#65-distinct-sends-the-hint-of-the-query-631) | `distinct` sends the hint of the query | you set a hint on queries that call `distinct` | the hint has to name an index |
 | [66](#66-an-aggregation-with-out-or-merge-waits-for-the-write-concern-and-can-throw-687) | `$out`/`$merge` carry the write concern of the target class | you aggregate into an entity with `@WriteSafety` | set a `timeout`, handle `WriteConcernNotSatisfiedException` |
 | [68](#68-jakarta-data-unknown-property-names-of-derived-methods-are-refused-jdql-literals-take-the-field-type-695) | A derived repository method, `@OrderBy` or `Sort` with an unknown property is refused; JDQL literals take the type of the field | you use repositories of Spring Boot or Quarkus | start the application once, build the Quarkus application once, correct the refused names |
+| [72](#72-conditions-on-lists-and-maps-and-what-a-failed-read-throws-mor-125-mor-126-mor-186) | Conditions on members of lists and values of maps find both stored forms; `@Embedded` values and `BigInteger` ranges are refused; a failed read raises other exceptions and texts | you use `ne`/`nin` on lists or maps, or inspect the exceptions of a read | check the conditions and the exception handling |
 
 **Messaging**
 
@@ -923,18 +924,18 @@ depends on the order of the fields in the class. The log of the application show
 
 | field | stored as | read |
 |---|---|---|
-| `@Encrypted` String | the plaintext String | fails: `IllegalArgumentException: Illegal base64 character` (a String in an encrypted field is taken for Base64 of the encrypted bytes) |
-| `@Encrypted` field that was null | `{}` | fails: `RuntimeException: Decryption not possible, value is no byte array or base64 string!` |
+| `@Encrypted` String | the plaintext String | fails: `AnnotationAndReflectionException: could not set field ...: Illegal base64 character` (a String in an encrypted field is taken for Base64 of the encrypted bytes) |
+| `@Encrypted` field that was null | `{}` | fails: `AnnotationAndReflectionException: ...: Decryption not possible, value is no byte array or base64 string!` |
 | a `String`, number or `Date` field that was null | `{}` | fails: `AnnotationAndReflectionException: could not set field ...` |
-| a `List` field that was null | `{}` | fails: `ClassCastException` (`... cannot be cast to class java.util.List`) |
+| a `List` field that was null | `{}` | fails: `AnnotationAndReflectionException: could not set field ...` |
 | a `Map` field that was null | `{}` | an empty map, not null |
 | an `@Embedded` field that was null | `{}` | an object with default values, not null |
 | `@IgnoreNullFromDB` String field that was null | `{}`, over the stored value | fails: `AnnotationAndReflectionException: could not set field ...`; the value that was stored before is gone |
 | `@ReadOnly` field | the value of the entity, over the stored one | read as stored (nothing in the document says that it was overwritten) |
 | `@Reference` | the whole referenced document | the field is null, without an error |
-| `@Reference` list | the whole referenced documents | fails: `NullPointerException` |
+| `@Reference` list | the whole referenced documents | fails: `AnnotationAndReflectionException: could not set field ...` |
 | `List<MorphiumId>` | `[{"morphium id": "<hex>"}]` | the list holds maps; the first use of an element as a `MorphiumId` is a `ClassCastException` |
-| `LocalDate`, `BigDecimal` field | `{value: ...}` | fails: `RuntimeException: Deserialization failed for field ...: custom mapper could not unmarshall value` |
+| `LocalDate`, `BigDecimal` field | `{value: ...}` | fails: `RuntimeException: Deserialization failed for field ...: custom mapper could not unmarshall value of type ...` |
 | `List<Short>` | `[{value: n}]` | read as a list of `Short`; an element query (`f("list").eq((short) n)`) does not find the document |
 | `Instant` field | the sub-document with an extra `class_name` | read as the `Instant` |
 | list of `@Embedded` | the elements without `class_name` | read as the embedded objects |
@@ -1472,6 +1473,20 @@ In JDQL an integer literal that an `int`, `short` or `byte` field cannot hold is
 
 **Do:** start the application and build the Quarkus application once, correct the refused names, and check `Sort` properties that come from outside.
 
+### 72. Conditions on lists and maps, and what a failed read throws (MOR-125, MOR-126, MOR-186)
+
+**Conditions.** `store()` writes a custom mapped value (`Instant`, `LocalDate`, `BigDecimal`, `BigInteger`, your own mapper) in a list, set, array or map as `{value: x}`, an enum in a `List<Object>` or `Map<String, Object>` as `{class_name, name}`; an update on a dotted path writes the bare value. `eq`, `ne`, `in`, `nin` and `not()` ask for both forms now. Conditions on a field are sent as before, and nothing that is written changed.
+
+**Affected:** `ne`, `nin` and negated conditions on such members leave out the documents that hold the `{value: x}` form, which they returned before. Counts change, and `delete` or `update` with such a condition touch a different set of documents. Filters you write by hand (`{"list.value": x}`, raw commands) are unchanged.
+
+**Newly refused** with `IllegalArgumentException`: a value of an `@Embedded` class in `eq`, `ne`, `in`, `nin` or a range (query its fields, or pass a `Map` with exactly the stored keys), and `lt`, `lte`, `gt`, `gte` with a `BigInteger` (it is stored as a document).
+
+**Still open:** ranges on list members and map values of custom mapped types see one form only. A `Map<String, Object>` does not know the type of a value: an `Instant` is read back as stored. Declare `Map<String, Instant>` or convert in the application.
+
+**A failed read** of one field raises a `MorphiumException` that names class, field and stored type, and neither message nor cause holds a value of the document. A cause is a stand-in that names the class of the original exception: code that tests for the class of a cause (`IllegalArgumentException`, `ClassCastException`) or parses the message has to change.
+
+**Do:** check `ne`/`nin` conditions on lists and maps, and exception handling around reads.
+
 ## Tests with the InMemoryDriver
 
 ### 47. The InMemoryDriver stores what a wire driver reads back
@@ -1834,6 +1849,7 @@ No listener or answer callback is started after `terminate()`; one that is runni
 - [ ] (49) Run the tests on the InMemoryDriver **and** on a real MongoDB; check the ones that use the operators of item 49, and updates the InMemoryDriver now rejects.
 - [ ] (50) Check entity collection names with `$` (nested `useFQN`), messaging topics with `$`, names over 255 bytes and user/role commands with an invalid `$db`; on PoppyDB check the startup WARNs for invalid namespaces.
 - [ ] (51) Search `$where` scripts for bare field names (use `this.field`), look for code that expects mapReduce JSON objects/strings or treats script errors as false, and start PoppyDB with `--server-side-javascript true` if its clients need scripts.
+- [ ] (72) Check `ne`/`nin` conditions on members of lists and values of maps, conditions with `@Embedded` values, `BigInteger` ranges and code that inspects the exceptions of a failed read.
 - [ ] (69) Search for `schemaDef` and for `validator`: invalid writes are now refused by the InMemoryDriver and PoppyDB.
 - [ ] (58) Check for errors when indexes are created on the InMemoryDriver or PoppyDB, and for duplicates under unique indexes.
 - [ ] (67, 70) Search for casts to `Double` on aggregation results and for expressions that relied on null being skipped.
