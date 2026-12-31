@@ -49,11 +49,12 @@ public class CreateIndexesFastPathTest {
                 0, () -> null);
     }
 
-    @SuppressWarnings("unchecked")
-    private Map<String, Object> ttlRegistry() throws Exception {
+    /** the registry is keyed by a package-private record, so the keys are compared by their text */
+    private boolean ttlRegistered() throws Exception {
         Field f = InMemoryDriver.class.getDeclaredField("collectionsWithTtlIndex");
         f.setAccessible(true);
-        return (Map<String, Object>) f.get(drv);
+        return ((Map<?, ?>) f.get(drv)).keySet().stream()
+               .anyMatch(k -> k.toString().equals("Namespace[db=" + db + ", collection=" + coll + "]"));
     }
 
     /** #656: the request is ignored, so nothing may expire. */
@@ -64,7 +65,7 @@ public class CreateIndexesFastPathTest {
         handler().processCreateIndexesDirect(Doc.of("$db", db, "createIndexes", coll,
             "indexes", List.of(Doc.of("key", Doc.of("expireAt", 1), "name", "ttl", "expireAfterSeconds", 0))));
 
-        assertFalse(ttlRegistry().containsKey(db + "." + coll), "an ignored index must not expire documents");
+        assertFalse(ttlRegistered(), "an ignored index must not expire documents");
     }
 
     @Test
@@ -77,7 +78,7 @@ public class CreateIndexesFastPathTest {
                 "name", "expireAt_1",
                 "expireAfterSeconds", 3600))));
 
-        assertTrue(ttlRegistry().containsKey(db + "." + coll),
+        assertTrue(ttlRegistered(),
             "expireAfterSeconds must reach the driver so a TTL index is actually registered");
 
         ListIndexesCommand li = new ListIndexesCommand(drv).setDb(db).setColl(coll);

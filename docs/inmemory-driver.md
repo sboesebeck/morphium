@@ -80,6 +80,7 @@ mvn test -Dmorphium.driver=inmem
 ### Indexes
 - ✅ **Single Field Indexes**: Basic indexing support
 - ⚠️ **Compound Indexes**: Limited support
+- **TTL indexes**: single-field, several per collection; a document expires with the earliest one that covers it (`partialFilterExpression`). A compound index with `expireAfterSeconds` is refused with error 67 as on mongod; one that a dump or a node of an older version brings along is created without TTL (WARN)
 - ✅ **Text Indexes**: Full text search support with MongoDB-compatible `$text` queries (v6.1)
 - **Geo indexes**: `2d` and `2dsphere` decide which geo queries are answered, see [Geo queries](#geo-queries) (they do not speed a query up)
 - **Creating an index on keys that have one already** changes nothing, also with other options (mongod answers error 85 there, this driver answers ok and logs a WARN). To turn an index into a TTL index or to change `expireAfterSeconds`, drop it first

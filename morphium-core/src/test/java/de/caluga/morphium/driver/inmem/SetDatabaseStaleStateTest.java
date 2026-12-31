@@ -268,7 +268,7 @@ public class SetDatabaseStaleStateTest {
             assertFalse(privateMap(drv, "ttlQueueByCollection").containsKey(DB + "." + COLL),
                     "#341: the TTL queue must be REMOVED (not emptied) so the next consumer "
                     + "re-bootstraps from the new contents");
-            assertFalse(privateMap(drv, "collectionsWithTtlIndex").containsKey(DB + "." + COLL),
+            assertFalse(privateMap(drv, "collectionsWithTtlIndex").containsKey(new InMemTransactionContext.Namespace(DB, COLL)),
                     "#341: the TTL registration described the replaced contents' index and must go with it");
         } finally {
             drv.close();

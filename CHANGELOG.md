@@ -402,6 +402,9 @@ The shutdown of a node no longer takes 5 seconds longer when a `getMore` with a 
 #### InMemoryDriver / PoppyDB: `$out` and `$merge` are only accepted as the last stage (#660)
 A pipeline with one of them in the middle ran, and the later stages saw no documents. It is refused before the first stage now, `explain` too, with mongod's codes: 40601 (not the last stage), 40600 (in `$facet`), 51047 (in `$lookup`), 31441 (in `$unionWith`).
 
+#### InMemoryDriver / PoppyDB: TTL indexes (#666)
+Dropping an index that began with the same field could switch off the expiry, and only one TTL index per collection was used. All TTL indexes count now, a document expires with the earliest one that covers it. **Changed behaviour:** a compound index with `expireAfterSeconds` is refused with error 67 (`CannotCreateIndex`) as on mongod; one that a dump or an older node brings along is created without TTL. New: `InMemoryDriver.storeAsReceived()`.
+
 #### `$out` and `$merge` run on the primary only (#655)
 An aggregation with `$out` or `$merge` goes to the primary, whatever read preference is configured. A PoppyDB secondary refuses it and `collMod` with `NotWritablePrimary` (10107); it used to write the result into its own data only.
 

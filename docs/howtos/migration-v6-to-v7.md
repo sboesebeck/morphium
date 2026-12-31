@@ -1463,6 +1463,7 @@ Filters and expressions that were answered before can give another result or an 
 - `$currentDate: {$type: "timestamp"}` stores a `MongoTimestamp`, the reply of a command has timestamps.
 - `$add`/`$subtract` with a date give a date, not a number; converting a timestamp to a number is an error.
 - A failed `aggregate` command raises instead of answering an empty list.
+- A compound index with `expireAfterSeconds` is refused (error 67, `CannotCreateIndex`), and all TTL indexes of a collection count, not only one (#666).
 
 Geo queries answer as on MongoDB as well: distances of the GeoJSON form and of `$geoNear` are metres (before kilometres), `$near` returns the nearest first
 and raises error 291 without a `2d`/`2dsphere` index. Morphium creates no index with the default `WARN_ON_STARTUP`, so a test with `$near` has to create it

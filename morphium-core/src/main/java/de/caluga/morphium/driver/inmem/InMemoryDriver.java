@@ -909,8 +909,8 @@ public class InMemoryDriver implements MorphiumDriver, MongoConnection {
     private int expireCheck = 10000;
     private ScheduledFuture<?> expire;
     // Track collections with TTL indexes to avoid scanning all collections during expiration check
-    // Key format: "db.collection", Value: TTL index info (field name, expireAfterSeconds)
-    private final Map<String, TtlIndexInfo> collectionsWithTtlIndex = new ConcurrentHashMap<>();
+    // Derived from the stored index definitions by refreshTtlRegistration (#666): all TTL indexes of a collection
+    private final Map<InMemTransactionContext.Namespace, List<TtlIndexInfo>> collectionsWithTtlIndex = new ConcurrentHashMap<>();
 
     /**
      * The one place that decides how watch loops get their threads - see the {@code watchExec}
@@ -1157,7 +1157,7 @@ public class InMemoryDriver implements MorphiumDriver, MongoConnection {
         indicesByDbCollection.remove(dbn);
         cappedCollections.remove(dbn);
         String dbPrefix = dbn + ".";
-        collectionsWithTtlIndex.keySet().removeIf(key -> key.startsWith(dbPrefix));
+        collectionsWithTtlIndex.keySet().removeIf(key -> key.db().equals(dbn));
         ttlQueueByCollection.keySet().removeIf(key -> key.startsWith(dbPrefix));
         cappedDocSizesByCollection.keySet().removeIf(key -> key.startsWith(dbPrefix));
         cappedCurrentBytesByCollection.keySet().removeIf(key -> key.startsWith(dbPrefix));
@@ -1415,7 +1415,9 @@ public class InMemoryDriver implements MorphiumDriver, MongoConnection {
                     normalizeIndexSpecNumericOptions(spec);
                     // Same call shape as the createIndexes command handler: the whole spec map
                     // doubles as the options.
-                    createIndex(db, collection, key, spec);
+                    try (var scope = storeAsReceived()) {
+                        createIndex(db, collection, key, spec);
+                    }
                 } catch (Exception e) {
                     // a duplicate key quotes the values of the documents
                     failed.add(db + "." + collection + "/" + name + ": " + LogRedaction.describe(e));
@@ -3180,6 +3182,31 @@ public class InMemoryDriver implements MorphiumDriver, MongoConnection {
         @Override
         public void close() {
             nestingLimitBypass.set(previous);
+        }
+    }
+
+    private final ThreadLocal<Boolean> asReceived = ThreadLocal.withInitial(() -> Boolean.FALSE);
+
+    /**
+     * try-with-resources scope for data that another node or a dump has already accepted, on this thread: it is stored here as it is. A compound index with
+     * {@code expireAfterSeconds}, which an older version allowed, is created without TTL instead of being refused.
+     */
+    public AsReceivedScope storeAsReceived() {
+        boolean previous = asReceived.get();
+        asReceived.set(Boolean.TRUE);
+        return new AsReceivedScope(previous);
+    }
+
+    public final class AsReceivedScope implements AutoCloseable {
+        private final boolean previous;
+
+        private AsReceivedScope(boolean previous) {
+            this.previous = previous;
+        }
+
+        @Override
+        public void close() {
+            asReceived.set(previous);
         }
     }
 
@@ -6433,11 +6460,7 @@ public class InMemoryDriver implements MorphiumDriver, MongoConnection {
                 // collection's write lock, so mutating the store's structures directly here would not
                 // be safe against a concurrent reader.
                 invalidateIndexStore(db, coll);
-                // Dropping every non-_id index also removes any TTL index, so stop the driver-level TTL
-                // sweep from running on a now-dropped index (#239).
-                if (collectionsWithTtlIndex.remove(db + "." + coll) != null) {
-                    invalidateTtlQueue(db, coll);
-                }
+                refreshTtlRegistration(db, coll);
 
                 log.info("Dropped {} indexes from {}.{}", droppedCount, db, coll);
             } else {
@@ -6464,23 +6487,7 @@ public class InMemoryDriver implements MorphiumDriver, MongoConnection {
                     droppedCount = 1;
                     dropped.add(indexEventSpec(toRemove));
                     invalidateIndexStore(db, coll);
-                    // If the dropped index is this collection's TTL index, clear its sweep registration
-                    // and expiry queue so the driver stops deleting documents by a now-removed index
-                    // (#239). Match by the index's single non-$ field against the registered TTL field.
-                    TtlIndexInfo ttl = collectionsWithTtlIndex.get(db + "." + coll);
-                    if (ttl != null) {
-                        String droppedField = null;
-                        for (String k : toRemove.keySet()) {
-                            if (!k.startsWith("$")) {
-                                droppedField = k;
-                                break;
-                            }
-                        }
-                        if (ttl.fieldName.equals(droppedField)) {
-                            collectionsWithTtlIndex.remove(db + "." + coll);
-                            invalidateTtlQueue(db, coll);
-                        }
-                    }
+                    refreshTtlRegistration(db, coll);
 
                     log.info("Dropped index {} from {}.{}", indexName, db, coll);
                 } else {
@@ -7772,27 +7779,20 @@ public class InMemoryDriver implements MorphiumDriver, MongoConnection {
         }
 
         try {
-            for (Map.Entry<String, TtlIndexInfo> entry : collectionsWithTtlIndex.entrySet()) {
-                String key = entry.getKey();
-                TtlIndexInfo ttlInfo = entry.getValue();
-
-                // Parse db.collection from key
-                int dotIdx = key.indexOf('.');
-                if (dotIdx < 0) continue;
-                String db = key.substring(0, dotIdx);
-                String coll = key.substring(dotIdx + 1);
+            for (InMemTransactionContext.Namespace ns : collectionsWithTtlIndex.keySet()) {
+                String db = ns.db();
+                String coll = ns.collection();
 
                 // Check if collection still exists
                 if (!database.containsKey(db) || !database.get(db).containsKey(coll)) {
-                    collectionsWithTtlIndex.remove(key);
                     invalidateTtlQueue(db, coll);
                     continue;
                 }
 
                 try {
-                    sweepTtlQueue(db, coll, key, ttlInfo);
+                    sweepTtlQueue(db, coll);
                 } catch (Exception e) {
-                    log.error("Error processing TTL for {}", key, e);
+                    log.error("Error processing TTL for {}.{}", db, coll, e);
                 }
             }
         } catch (Exception e) {
@@ -7820,8 +7820,9 @@ public class InMemoryDriver implements MorphiumDriver, MongoConnection {
      * not a rebuild of anything. A cheap read-lock peek first (mirroring every other lock-light
      * check in this class) avoids taking the write lock at all on ticks where nothing is due yet.
      */
-    private void sweepTtlQueue(String db, String coll, String key, TtlIndexInfo ttlInfo)
+    private void sweepTtlQueue(String db, String coll)
     throws MorphiumDriverException {
+        String key = db + "." + coll;
         java.util.concurrent.locks.ReadWriteLock lock = getCollectionLock(db, coll);
         long now = System.currentTimeMillis();
 
@@ -7839,12 +7840,18 @@ public class InMemoryDriver implements MorphiumDriver, MongoConnection {
 
         lock.writeLock().lock();
         try {
+            // under the lock: the indexes may have changed since the sweep began
+            List<TtlIndexInfo> ttlInfos = collectionsWithTtlIndex.get(new InMemTransactionContext.Namespace(db, coll));
+            if (ttlInfos == null) {
+                return;
+            }
+
             PriorityQueue<TtlQueueEntry> queue = ttlQueueByCollection.get(key);
             if (queue == null) {
                 // No queue yet - a structural change (drop/rename/transaction commit) discarded it
                 // since it was last built, or this collection's TTL index predates this driver
                 // instance. Bootstrap lazily, same rebuild-on-miss contract as getIndexStore.
-                ttlBootstrapQueue(db, coll, ttlInfo);
+                ttlBootstrapQueue(db, coll);
                 queue = ttlQueueByCollection.get(key);
             }
 
@@ -7864,22 +7871,10 @@ public class InMemoryDriver implements MorphiumDriver, MongoConnection {
                     continue; // already gone through some other path - stale, discard
                 }
                 Map<String, Object> doc = live.get(0);
-                Long currentFieldEpochMs = ttlComputeFieldEpochMs(doc.get(ttlInfo.fieldName));
-                if (currentFieldEpochMs == null) {
-                    continue; // TTL field removed/unset since this entry was queued - stale
-                }
-                long currentExpiryEpochMs = currentFieldEpochMs + ttlInfo.expireAfterSeconds * 1000L;
-                if (currentExpiryEpochMs != due.expiryEpochMs) {
-                    // The field's value changed after this entry was queued - the update path
-                    // already pushed a fresh entry reflecting the new expiry; this one is stale.
-                    continue;
-                }
-                if (ttlInfo.partialFilterExpression != null
-                        && !QueryHelper.matchesQuery(ttlInfo.partialFilterExpression, doc, null)) {
-                    // A document outside the index's partialFilterExpression is not part of the
-                    // TTL index - mongod's TTL monitor never deletes it. Checked against the LIVE
-                    // document, so a later transition into the filter still expires normally via
-                    // the next enqueued entry.
+                // Checked against the LIVE document: a changed field, or one that left the partial filters, makes this
+                // entry stale; the update path has queued a fresh one.
+                Long currentExpiryEpochMs = ttlExpiryEpochMs(ttlInfos, doc);
+                if (currentExpiryEpochMs == null || currentExpiryEpochMs != due.expiryEpochMs) {
                     continue;
                 }
 
@@ -7919,6 +7914,31 @@ public class InMemoryDriver implements MorphiumDriver, MongoConnection {
     }
 
     /**
+     * When {@code doc} expires: the earliest time over all TTL indexes that cover it, null if none does. As mongod's TTL
+     * monitor, an index with a {@code partialFilterExpression} leaves documents outside of it alone.
+     */
+    private static Long ttlExpiryEpochMs(List<TtlIndexInfo> ttlInfos, Map<String, Object> doc) {
+        Long earliest = null;
+
+        for (TtlIndexInfo ttlInfo : ttlInfos) {
+            Long fieldEpochMs = ttlComputeFieldEpochMs(doc.get(ttlInfo.fieldName));
+
+            if (fieldEpochMs == null || (ttlInfo.partialFilterExpression != null
+                    && !QueryHelper.matchesQuery(ttlInfo.partialFilterExpression, doc, null))) {
+                continue;
+            }
+
+            long expiry = fieldEpochMs + ttlInfo.expireAfterSeconds * 1000L;
+
+            if (earliest == null || expiry < earliest) {
+                earliest = expiry;
+            }
+        }
+
+        return earliest;
+    }
+
+    /**
      * Enqueues {@code doc}'s current TTL-field value onto its collection's expiry queue, if that
      * collection has a TTL index and the field currently resolves to a computable instant. Called
      * under the collection's write lock at every point that can create a document or change an
@@ -7945,27 +7965,25 @@ public class InMemoryDriver implements MorphiumDriver, MongoConnection {
         }
 
         String key = db + "." + collection;
-        TtlIndexInfo ttlInfo = collectionsWithTtlIndex.get(key);
-        if (ttlInfo == null) {
+        List<TtlIndexInfo> ttlInfos = collectionsWithTtlIndex.get(new InMemTransactionContext.Namespace(db, collection));
+        if (ttlInfos == null) {
             return;
         }
-        Long fieldEpochMs = ttlComputeFieldEpochMs(doc.get(ttlInfo.fieldName));
-        if (fieldEpochMs == null) {
+        Long expiry = ttlExpiryEpochMs(ttlInfos, doc);
+        if (expiry == null) {
             return;
         }
-        long expiryEpochMs = fieldEpochMs + ttlInfo.expireAfterSeconds * 1000L;
+        long expiryEpochMs = expiry;
         PriorityQueue<TtlQueueEntry> queue = ttlQueueByCollection.get(key);
         if (queue == null) {
             // Rebuild from the collection's current contents rather than starting empty. Safe under
             // the write lock every caller of this method already holds (insert/storeInternal/
             // updateInternal) - which is also what ttlBootstrapQueue requires.
-            ttlBootstrapQueue(db, collection, ttlInfo);
+            ttlBootstrapQueue(db, collection);
             queue = ttlQueueByCollection.get(key);
             // Every call site runs AFTER "doc" is physically in the collection and in the index
             // store (see getIndexStore's lifecycle contract), so the scan just performed has
-            // normally already queued it - adding it again here would double-enqueue it. The
-            // bootstrap can legitimately miss it though (no TTL index definition in the store to
-            // scan, e.g. after a rename, which does not carry index definitions over), so check
+            // normally already queued it - adding it again here would double-enqueue it. Check
             // rather than assume. A linear scan is fine: it only ever runs on the rare
             // once-per-invalidation rebuild, which is itself O(collection size).
             if (ttlQueueContains(queue, expiryEpochMs, doc.get("_id"))) {
@@ -7991,35 +8009,25 @@ public class InMemoryDriver implements MorphiumDriver, MongoConnection {
     }
 
     /**
-     * Seeds {@code db.collection}'s expiry queue from a range scan of the TTL field's own
-     * secondary index in the persistent {@link CollectionIndexStore} - the bootstrap half of Task
-     * 4, called from {@link #createIndex} right after a TTL index is registered (and, defensively,
-     * from {@link #sweepTtlQueue} if a queue was discarded by a structural change and never
-     * rebuilt). Must be called under the collection's write lock, same as every other queue
-     * mutation - the store lookup below may trigger a first-touch (or post-{@code
-     * invalidateIndexStore}) rebuild, which itself requires at least the read lock.
+     * Seeds {@code db.collection}'s expiry queue from one scan over its documents, the bootstrap half of the queue: called
+     * after a TTL index is created and, lazily, after a queue was discarded. Must be called under the collection's write
+     * lock, same as every other queue mutation.
      */
-    private void ttlBootstrapQueue(String db, String collection, TtlIndexInfo ttlInfo) throws MorphiumDriverException {
-        CollectionIndexStore store = getIndexStore(db, collection);
-        String ttlIndexName = null;
-        for (Map.Entry<String, IndexDefinition> e : store.definitionsByName().entrySet()) {
-            if (e.getValue().expireAfterSeconds() != null) {
-                ttlIndexName = e.getKey();
-                break;
-            }
-        }
-
+    private void ttlBootstrapQueue(String db, String collection) throws MorphiumDriverException {
+        List<TtlIndexInfo> ttlInfos = collectionsWithTtlIndex.get(new InMemTransactionContext.Namespace(db, collection));
+        List<Map<String, Object>> docs = existingCollection(db, collection);
         PriorityQueue<TtlQueueEntry> queue = new PriorityQueue<>();
-        if (ttlIndexName != null) {
-            Iterator<Map<String, Object>> it = store.orderedScan(ttlIndexName, false);
-            while (it.hasNext()) {
-                Map<String, Object> doc = it.next();
-                Long fieldEpochMs = ttlComputeFieldEpochMs(doc.get(ttlInfo.fieldName));
-                if (fieldEpochMs != null) {
-                    queue.add(new TtlQueueEntry(fieldEpochMs + ttlInfo.expireAfterSeconds * 1000L, doc.get("_id")));
+
+        if (ttlInfos != null && docs != null) {
+            for (Map<String, Object> doc : docs) {
+                Long expiry = ttlExpiryEpochMs(ttlInfos, doc);
+
+                if (expiry != null) {
+                    queue.add(new TtlQueueEntry(expiry, doc.get("_id")));
                 }
             }
         }
+
         ttlQueueByCollection.put(db + "." + collection, queue);
     }
 
@@ -8114,8 +8122,8 @@ public class InMemoryDriver implements MorphiumDriver, MongoConnection {
      * name, which may be in another database (#569). What a replaced target had registered goes with
      * it: its indexes do not belong to the documents that move in. Callers hold both collections'
      * write locks. The document list keeps its object references, so the identity-keyed capped size
-     * cache stays valid under the new key. The TTL queue is not moved, the caller invalidates it and
-     * the next sweep rebuilds it from the registration.
+     * cache stays valid under the new key. The TTL queue is not moved, the next sweep rebuilds it
+     * from the registration.
      */
     private void moveCollectionBookkeepingOnRename(String db, String origin, String targetDb, String target) {
         moveBetweenDatabases(indicesByDbCollection, db, origin, targetDb, target);
@@ -8124,7 +8132,8 @@ public class InMemoryDriver implements MorphiumDriver, MongoConnection {
         String targetKey = targetDb + "." + target;
         moveKey(cappedDocSizesByCollection, originKey, targetKey);
         moveKey(cappedCurrentBytesByCollection, originKey, targetKey);
-        moveKey(collectionsWithTtlIndex, originKey, targetKey);
+        refreshTtlRegistration(db, origin);
+        refreshTtlRegistration(targetDb, target);
     }
 
     private static <V> void moveBetweenDatabases(Map<String, Map<String, V>> byDb, String db, String origin,
@@ -15871,8 +15880,7 @@ public class InMemoryDriver implements MorphiumDriver, MongoConnection {
             }
 
             // Remove from TTL tracking
-            collectionsWithTtlIndex.remove(db + "." + collection);
-            invalidateTtlQueue(db, collection);
+            refreshTtlRegistration(db, collection);
             cappedDrop(db, collection);
 
             // still under the lock: a write after the drop must get a later sequence than the drop (#607)
@@ -15946,7 +15954,7 @@ public class InMemoryDriver implements MorphiumDriver, MongoConnection {
         // bookkeeping would evict inserts against a cap nobody re-declared. Same cleanup that
         // drop(db, collection, wc) does for a single collection and setDatabase() does for a
         // replaced one - whole-DB drop was the only path that forgot.
-        collectionsWithTtlIndex.keySet().removeIf(key -> key.startsWith(dbPrefix));
+        collectionsWithTtlIndex.keySet().removeIf(key -> key.db().equals(db));
         ttlQueueByCollection.keySet().removeIf(key -> key.startsWith(dbPrefix));
         cappedCollections.remove(db);
         cappedDocSizesByCollection.keySet().removeIf(key -> key.startsWith(dbPrefix));
@@ -16734,6 +16742,20 @@ public class InMemoryDriver implements MorphiumDriver, MongoConnection {
             }
 
             checkIndexPaths(request.key(), request.options());
+
+            if (isCompoundTtl(request.key(), request.options())) {
+                if (!asReceived.get()) {
+                    MorphiumDriverException ex = new MorphiumDriverException(
+                        "TTL indexes are single-field indexes, compound indexes do not support TTL. Index spec: { key: "
+                        + request.key().keySet() + ", name: " + request.options().get("name") + " }");
+                    ex.setMongoCode(67);
+                    ex.setMongoReason("CannotCreateIndex");
+                    throw ex;
+                }
+
+                log.warn("Index {} on {}.{} is a compound index with expireAfterSeconds: it is created, but no documents expire by it",
+                         request.options().get("name"), db, collection);
+            }
         }
 
         if (isTransactionInProgress()) {
@@ -16889,7 +16911,7 @@ public class InMemoryDriver implements MorphiumDriver, MongoConnection {
         TtlIndexInfo ttlInfo = ttlInfoOf(indexDef, options);
 
         if (ttlInfo != null) {
-            collectionsWithTtlIndex.put(db + "." + collection, ttlInfo);
+            refreshTtlRegistration(db, collection);
         }
 
         // The legacy indexDataByDBCollection bucket structure (and updateIndexData/
@@ -16907,7 +16929,7 @@ public class InMemoryDriver implements MorphiumDriver, MongoConnection {
         invalidateIndexStore(db, collection);
 
         if (ttlInfo != null) {
-            bootstrapTtlUnderLock(db, collection, ttlInfo);
+            bootstrapTtlUnderLock(db, collection);
         }
 
         // A NEW index is a replicated event (#386) - like mongod's oplog entry for an index
@@ -16925,10 +16947,7 @@ public class InMemoryDriver implements MorphiumDriver, MongoConnection {
         notifyIndexDdl(db, collection, "createIndexes", List.of(spec));
     }
 
-    /**
-     * An index with these keys exists: the request changes nothing about it (#656). A TTL index whose registration for the
-     * sweep is gone (it went with another index of the collection) gets it back, from the stored index.
-     */
+    /** An index with these keys exists: the request changes nothing about it (#656). */
     @SuppressWarnings("unchecked")
     private void keepExistingIndex(String db, String collection, Map<String, Object> stored, Map<String, Object> options)
     throws MorphiumDriverException {
@@ -16942,12 +16961,6 @@ public class InMemoryDriver implements MorphiumDriver, MongoConnection {
         if (!isIdKey(keys) && !comparableIndexOptions(storedOptions).equals(comparableIndexOptions(options))) {
             log.warn("Index {} on {}.{} exists already with other options - the request changes nothing, drop the index first",
                      storedOptions == null ? null : storedOptions.get("name"), db, collection);
-        }
-
-        TtlIndexInfo ttlInfo = ttlInfoOf(keys, storedOptions);
-
-        if (ttlInfo != null && collectionsWithTtlIndex.putIfAbsent(db + "." + collection, ttlInfo) == null) {
-            bootstrapTtlUnderLock(db, collection, ttlInfo);
         }
     }
 
@@ -16968,14 +16981,49 @@ public class InMemoryDriver implements MorphiumDriver, MongoConnection {
         return ret;
     }
 
+    /**
+     * Sets the TTL registration of a collection to what its stored index definitions say (#666) and discards its expiry queue.
+     * Called after every change of the definitions, under the lock the change is made under.
+     */
+    @SuppressWarnings("unchecked")
+    private void refreshTtlRegistration(String db, String collection) {
+        List<TtlIndexInfo> ttlInfos = new ArrayList<>();
+        List<Map<String, Object>> indexes = existingIndexes(db, collection);
+
+        if (indexes != null) {
+            for (Map<String, Object> index : indexes) {
+                Map<String, Object> keys = new LinkedHashMap<>(index);
+                TtlIndexInfo ttlInfo = ttlInfoOf(keys, (Map<String, Object>) keys.remove("$options"));
+
+                if (ttlInfo != null) {
+                    ttlInfos.add(ttlInfo);
+                }
+            }
+        }
+
+        InMemTransactionContext.Namespace ns = new InMemTransactionContext.Namespace(db, collection);
+
+        if (ttlInfos.isEmpty()) {
+            collectionsWithTtlIndex.remove(ns);
+        } else {
+            collectionsWithTtlIndex.put(ns, List.copyOf(ttlInfos));
+        }
+
+        invalidateTtlQueue(db, collection);
+    }
+
+    /** a TTL index is a single-field index, as on mongod */
+    private static boolean isCompoundTtl(Map<String, Object> key, Map<String, Object> options) {
+        return options != null && options.containsKey("expireAfterSeconds")
+               && key.keySet().stream().filter(k -> !k.startsWith("$")).count() > 1;
+    }
+
     /** what the TTL sweep needs to know about an index, null if it is none */
     @SuppressWarnings("unchecked")
     private static TtlIndexInfo ttlInfoOf(Map<String, Object> indexDef, Map<String, Object> options) {
-        if (options == null || !options.containsKey("expireAfterSeconds")) {
+        if (options == null || !options.containsKey("expireAfterSeconds") || isCompoundTtl(indexDef, options)) {
             return null;
         }
-
-        // Get the field name (should be single field for TTL index)
         for (String k : indexDef.keySet()) {
             if (!k.startsWith("$")) {
                 Object expireVal = options.get("expireAfterSeconds");
@@ -16992,15 +17040,14 @@ public class InMemoryDriver implements MorphiumDriver, MongoConnection {
     }
 
     /**
-     * Bootstrap (Phase B2 Task 4): seed the expiry queue from a range scan of the TTL field's own secondary index rather
-     * than a full collection scan - see ttlBootstrapQueue. Under the collection's write lock so no concurrent
+     * Seeds the expiry queue, see ttlBootstrapQueue. Under the collection's write lock so no concurrent
      * insert/update (ttlEnqueue, same lock discipline) races the seed.
      */
-    private void bootstrapTtlUnderLock(String db, String collection, TtlIndexInfo ttlInfo) throws MorphiumDriverException {
+    private void bootstrapTtlUnderLock(String db, String collection) throws MorphiumDriverException {
         java.util.concurrent.locks.ReadWriteLock ttlBootstrapLock = getCollectionLock(db, collection);
         ttlBootstrapLock.writeLock().lock();
         try {
-            ttlBootstrapQueue(db, collection, ttlInfo);
+            ttlBootstrapQueue(db, collection);
         } finally {
             ttlBootstrapLock.writeLock().unlock();
         }

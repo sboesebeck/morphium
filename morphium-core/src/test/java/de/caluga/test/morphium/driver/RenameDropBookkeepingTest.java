@@ -68,10 +68,16 @@ public class RenameDropBookkeepingTest {
     }
 
     @SuppressWarnings("unchecked")
-    private Map<String, Object> ttlRegistry() throws Exception {
+    private Map<?, Object> ttlRegistry() throws Exception {
         Field f = InMemoryDriver.class.getDeclaredField("collectionsWithTtlIndex");
         f.setAccessible(true);
-        return (Map<String, Object>) f.get(drv);
+        return (Map<?, Object>) f.get(drv);
+    }
+
+    /** the keys are the driver's package-private namespace record */
+    private boolean ttlRegistered(String coll) throws Exception {
+        return ttlRegistry().keySet().stream()
+               .anyMatch(k -> k.toString().equals("Namespace[db=" + db + ", collection=" + coll + "]"));
     }
 
     @Test
@@ -92,13 +98,13 @@ public class RenameDropBookkeepingTest {
     @Test
     public void ttlRegistration_migratedOnRename() throws Exception {
         drv.createIndex(db, "ttl_src", Doc.of("expireAt", 1), Doc.of("expireAfterSeconds", 3600));
-        assertTrue(ttlRegistry().containsKey(db + ".ttl_src"), "precondition: source TTL index registered");
+        assertTrue(ttlRegistered("ttl_src"), "precondition: source TTL index registered");
 
         new RenameCollectionCommand(drv).setDb(db).setColl("ttl_src").setTo("ttl_dst").execute();
 
-        assertTrue(ttlRegistry().containsKey(db + ".ttl_dst"),
+        assertTrue(ttlRegistered("ttl_dst"),
             "TTL sweep registration must follow the collection to its new name");
-        assertFalse(ttlRegistry().containsKey(db + ".ttl_src"),
+        assertFalse(ttlRegistered("ttl_src"),
             "stale origin TTL registration must be removed on rename");
     }
 
@@ -133,11 +139,11 @@ public class RenameDropBookkeepingTest {
     @Test
     public void ttlRegistration_clearedWhenTtlIndexDropped() throws Exception {
         drv.createIndex(db, "ttl_drop", Doc.of("expireAt", 1), Doc.of("expireAfterSeconds", 3600));
-        assertTrue(ttlRegistry().containsKey(db + ".ttl_drop"), "precondition: TTL index registered");
+        assertTrue(ttlRegistered("ttl_drop"), "precondition: TTL index registered");
 
         new DropIndexesCommand(drv).setDb(db).setColl("ttl_drop").setIndex(Doc.of("expireAt", 1)).execute();
 
-        assertFalse(ttlRegistry().containsKey(db + ".ttl_drop"),
+        assertFalse(ttlRegistered("ttl_drop"),
             "dropping the TTL index must clear its sweep registration so it stops deleting documents");
     }
 }

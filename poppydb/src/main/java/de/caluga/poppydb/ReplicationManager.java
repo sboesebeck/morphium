@@ -2559,7 +2559,10 @@ public class ReplicationManager {
             try {
                 createCmd = new CreateIndexesCommand(localDriver.getPrimaryConnection(null))
                 .setDb(db).setColl(coll).setIndexes(List.of(spec));
-                createCmd.execute();
+                try (var scope = localDriver.storeAsReceived()) {
+                    createCmd.execute();
+                }
+
                 refusedIndexes.remove(index);
                 created++;
             } catch (RuntimeException e) {
@@ -3427,7 +3430,7 @@ public class ReplicationManager {
                         cmd.setDb(db);
                         cmd.setColl(coll);
                         cmd.setCmdData(Doc.of("createIndexes", coll, "$db", db, "indexes", indexes));
-                        try {
+                        try (var scope = localDriver.storeAsReceived()) {
                             runLocalApplyCommand(cmd, "createIndexes on " + db + "." + coll);
                             log.info("Index replication: applied createIndexes {} on {}.{} from the change stream",
                                      indexNames(indexes), db, coll);
