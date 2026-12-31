@@ -397,6 +397,8 @@ public abstract class Expr {
                 return literalValue(((Map) o).get("$literal"));
             }
 
+            // wrong numbers of operands and wrong parameters are refused before anything is built
+            ExprArity.check(k, ((Map<?, ?>) o).get(k));
             k = k.replaceAll("\\$", "");
 
             if (k.equals("getField")) {
@@ -532,6 +534,7 @@ public abstract class Expr {
             }
 
             if (((Map<?, ?>) o).get("$" + k) instanceof Map<?, ?> operand
+                    && !(ExprArity.rules().get("$" + k) instanceof ExprArity.Named)
                     && (operand.isEmpty() || !operand.keySet().iterator().next().toString().startsWith("$"))) {
                 // no parameters of this operator: a literal document as its one operand, as in {$op: [document]}
                 // parsed here: what the builder loop catches loses its error code
