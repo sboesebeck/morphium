@@ -8,6 +8,7 @@ import de.caluga.morphium.async.AsyncOperationCallback;
 import de.caluga.morphium.async.AsyncOperationType;
 import de.caluga.morphium.driver.Doc;
 import de.caluga.morphium.driver.MorphiumCursor;
+import de.caluga.morphium.driver.MorphiumId;
 import de.caluga.morphium.driver.MorphiumDriverException;
 import de.caluga.morphium.driver.SingleBatchCursor;
 import de.caluga.morphium.driver.commands.AggregateMongoCommand;
@@ -2061,6 +2062,8 @@ public class InMemAggregator<T, R> implements Aggregator<T, R> {
                 }
 
                 InMemoryDriver mergeDriver = (InMemoryDriver) morphium.getDriver();
+                // as mongod: the valid documents are written, the command fails at the end
+                List<MorphiumDriverException> invalid = new ArrayList<>();
 
                 for (Map<String, Object> doc : data) {
                     Map<String, Object> onQuery = new HashMap<>();
@@ -2094,7 +2097,7 @@ public class InMemAggregator<T, R> implements Aggregator<T, R> {
                                     + " and whenNotMatched is 'fail'");
                             }
 
-                            mergeStore(mergeDriver, mergeDb, mergeColl, new HashMap<>(doc));
+                            mergeStore(mergeDriver, mergeDb, mergeColl, new HashMap<>(doc), invalid);
                             continue;
                         }
 
@@ -2112,7 +2115,7 @@ public class InMemAggregator<T, R> implements Aggregator<T, R> {
                             Map<String, Object> vars = bindMergeLetVariables(letSpec, doc);
                             Map<String, Object> piped = applyMergeWhenMatchedPipeline(matchedPipeline, existing, vars);
                             piped.put("_id", existing.get("_id"));
-                            mergeStore(mergeDriver, mergeDb, mergeColl, piped);
+                            mergeStore(mergeDriver, mergeDb, mergeColl, piped, invalid);
                             continue;
                         }
 
@@ -2136,10 +2139,14 @@ public class InMemAggregator<T, R> implements Aggregator<T, R> {
                                                       ? new HashMap<>(existing) : new HashMap<>();
                         toStore.putAll(doc);
                         toStore.put("_id", existing.get("_id"));
-                        mergeStore(mergeDriver, mergeDb, mergeColl, toStore);
+                        mergeStore(mergeDriver, mergeDb, mergeColl, toStore, invalid);
                     } finally {
                         targetLock.unlock();
                     }
+                }
+
+                if (!invalid.isEmpty()) {
+                    throw invalid.get(0);
                 }
 
                 ret = new ArrayList<>();
@@ -3984,11 +3991,18 @@ public class InMemAggregator<T, R> implements Aggregator<T, R> {
         // every result is checked before the target is emptied: a refused $out leaves the old content
         List<Map<String, Object>> toStore = copies.isEmpty() ? copies : storedFormOf(drv, copies);
 
-        for (Map<String, Object> doc : toStore) {
-            MorphiumDriverException tooLarge = drv.documentTooLarge(doc, false);
+        CollectionValidator rule = drv.validator(outDb, outColl);
 
-            if (tooLarge != null) {
-                throw tooLarge;
+        for (Map<String, Object> doc : toStore) {
+            MorphiumDriverException refused = drv.documentTooLarge(doc, false);
+
+            if (refused == null && rule != null) {
+                doc.putIfAbsent("_id", new MorphiumId());
+                refused = drv.validationError(rule, outDb, outColl, null, doc);
+            }
+
+            if (refused != null) {
+                throw refused;
             }
         }
 
@@ -4008,7 +4022,7 @@ public class InMemAggregator<T, R> implements Aggregator<T, R> {
         }
     }
 
-    private void mergeStore(InMemoryDriver drv, String db, String coll, Map<String, Object> doc) throws MorphiumDriverException {
+    private void mergeStore(InMemoryDriver drv, String db, String coll, Map<String, Object> doc, List<MorphiumDriverException> invalid) throws MorphiumDriverException {
         try {
             // before the encoding below, which recurses over the document
             drv.checkNestingForReplace(db, coll, doc);
@@ -4016,7 +4030,15 @@ public class InMemAggregator<T, R> implements Aggregator<T, R> {
             throw aggregateTooDeep();
         }
 
-        drv.store(db, coll, storedFormOf(drv, new ArrayList<>(List.of(doc))), null);
+        try {
+            drv.store(db, coll, storedFormOf(drv, new ArrayList<>(List.of(doc))), null);
+        } catch (MorphiumDriverException e) {
+            if (e.getErrInfo() == null) {
+                throw e;
+            }
+
+            invalid.add(e);
+        }
     }
 
     private MorphiumDriverException aggregateTooDeep() {

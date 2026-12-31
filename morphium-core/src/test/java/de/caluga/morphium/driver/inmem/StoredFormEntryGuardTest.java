@@ -99,8 +99,8 @@ public class StoredFormEntryGuardTest {
 
     /** takes a List or Map that holds no documents of a caller: nothing to decide */
     private static final Set<String> NO_DOCUMENTS = Set.of(
-        // the capped options of a collection
-        "InMemoryDriver.applyCappedOptions(String, String, Map)",
+        // the capped options and the validation rule of a collection
+        "InMemoryDriver.applyCollectionOptions(String, String, Map)",
         "InMemoryDriver.insertedCountFromWriteErrors(int, boolean, List)",
         "InMemoryDriver.setHostSeed(List)"
     );

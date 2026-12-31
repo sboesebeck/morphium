@@ -55,6 +55,14 @@ public final class CompiledQuery {
         return new CompiledQuery(node);
     }
 
+    /** a validator takes the result of $expr by its truthiness, as mongod does with and without a collation (#630) */
+    static CompiledQuery compileValidator(Map<String, Object> query, Map<String, Object> collation) {
+        PathLimit.checkFilter(query);
+        Ctx ctx = new Ctx(collation);
+        ctx.truthyExpr = true;
+        return new CompiledQuery(query.isEmpty() ? TrueNode.INSTANCE : compileQueryNode(query, ctx));
+    }
+
     public boolean matches(Map<String, Object> doc) {
         return root.test(doc);
     }
@@ -145,6 +153,8 @@ public final class CompiledQuery {
         final Collator collChecked;
         /** Collator for the branches that check only {@code collation != null}; still null for an empty map. */
         final Collator collUnchecked;
+        /** $expr by truthiness instead of only Boolean true */
+        boolean truthyExpr;
 
         Ctx(Map<String, Object> collationMap) {
             this.collationMap = collationMap;
@@ -263,12 +273,13 @@ public final class CompiledQuery {
                     return doc -> QueryHelper.exprTruthy(QueryHelper.evaluateExprWithCollation(value, doc, exprCollator));
                 }
                 Expr expr = Expr.parse(value);
+                boolean truthy = ctx.truthyExpr;
                 return doc -> {
                     Object result = expr.evaluate(doc);
                     if (result instanceof Expr) {
                         result = ((Expr) result).evaluate(doc);
                     }
-                    return Boolean.TRUE.equals(result);
+                    return truthy ? QueryHelper.exprTruthy(result) : Boolean.TRUE.equals(result);
                 };
             }
 

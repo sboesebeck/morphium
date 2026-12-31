@@ -522,6 +522,21 @@ restart and the periodic index sync copy the options of those that exist. There 
 the primary's evictions arrive as `delete` events, so all members hold the same documents. A secondary that runs an older version ignores the `create` event and keeps
 a plain collection.
 
+### Collection validators
+
+`create` and `collMod` take `validator`, `validationLevel` and `validationAction` as mongod does, and every write on the primary is checked (#630): insert, update, upsert,
+findAndModify, bulkWrite, `$out`, `$merge` and transactions. Not supported: the `$jsonSchema` keyword `dependencies` (refused), update pipelines, and in `collMod` everything
+but the rule (`index`, `cappedSize`, `cappedMax` and views are refused with 115). `create` refuses views, `clusteredIndex`, `encryptedFields` (115), `expireAfterSeconds`
+without time series (72) and unknown options (40415). The level `constraint` is reached with `collMod` as on mongod 9: from `strict`,
+after `prepareConstraintValidationLevel: true`, with valid data. `collMod` needs `dbAdmin` and is not allowed in a transaction. The collation of a collection is used by its validator only. A validator needs a query this engine can evaluate;
+what it cannot enforce is refused at `create`. `admin`, `local`, `config` and `system.` collections take none.
+
+The rule travels with the `create` and `modify` events, the initial sync and the periodic sync; a secondary applies replicated writes without checking them. **Upgrade all members
+before you create validators**: a member of an older version creates a plain collection, and after a failover to it the rule is gone. A member that receives a rule it
+cannot compile keeps it, refuses writes on that collection while it is primary and logs that once.
+
+`bypassDocumentValidation` needs the action of that name, which `dbAdmin`, `dbAdminAnyDatabase`, `dbOwner` and `root` have, `readWrite` does not.
+
 ### Replication buffer sizing
 
 Two buffers are bounded by bytes as well as by entry count, because every buffered event

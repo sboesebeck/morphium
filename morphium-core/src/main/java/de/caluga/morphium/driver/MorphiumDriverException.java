@@ -26,6 +26,7 @@ public class MorphiumDriverException extends de.caluga.morphium.MorphiumExceptio
     private Object mongoCode;
     private Object mongoReason;
     private List<Map<String, Object>> writeErrors;
+    private Map<String, Object> errInfo;
     // #293: the phase the connection layer saw the failure in, and the server's errorLabels
     // when the reply carried them - both inputs of ErrorClassifier. Nullable: an exception
     // built outside the connection layer (command logic, tests) has neither, and the
@@ -157,6 +158,15 @@ public class MorphiumDriverException extends de.caluga.morphium.MorphiumExceptio
         }
 
         return false;
+    }
+
+    /** mongod's {@code errInfo} of a failed document validation (code 121), null otherwise. It holds the _id of the document: not for log lines. */
+    public Map<String, Object> getErrInfo() {
+        return errInfo;
+    }
+
+    public void setErrInfo(Map<String, Object> errInfo) {
+        this.errInfo = errInfo;
     }
 
     public List<Map<String, Object>> getWriteErrors() {

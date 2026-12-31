@@ -1660,6 +1660,18 @@ with 72. The newest document of a capped collection stays even if it is larger t
 **Do:** let watchers of a capped collection handle `delete` events. In a replica set the capped collections that existed before the upgrade get their options on the
 secondaries with the next index sync, no action is needed.
 
+### 69. Collection validators are enforced (#630)
+
+**Affected:** InMemoryDriver and PoppyDB. `create` accepted a `validator` and ignored it. Writes that do not satisfy it now fail with code 121, as on mongod. This
+also applies to an entity with `@Entity(schemaDef = ...)` and a `validationLevel` other than `off` (the default). `create` of a collection that exists with another
+rule, or of a plain collection with documents and a validator, fails with 48. A validator with an operator or `$jsonSchema` keyword the engine cannot enforce is
+refused (`dependencies` among them), and `$jsonSchema` with `additionalProperties: false` rejects a document whose `_id` is not listed in `properties`, also in `find`.
+
+**Do:** run your tests and fix the documents or the schema. With PoppyDB, upgrade all members of a replica set before you create validators. A user who writes with
+`bypassDocumentValidation` needs `dbAdmin` in addition to `readWrite`.
+`create` also refuses options it used to ignore (`viewOn`, `pipeline`, `clusteredIndex`, `encryptedFields`, `expireAfterSeconds` without time series, unknown ones):
+remove them from raw commands.
+
 ## PoppyDB operators
 
 ### 52. PoppyDB enforces user roles with `--auth`
@@ -1800,6 +1812,7 @@ No listener or answer callback is started after `terminate()`; one that is runni
 - [ ] (49) Run the tests on the InMemoryDriver **and** on a real MongoDB; check the ones that use the operators of item 49, and updates the InMemoryDriver now rejects.
 - [ ] (50) Check entity collection names with `$` (nested `useFQN`), messaging topics with `$`, names over 255 bytes and user/role commands with an invalid `$db`; on PoppyDB check the startup WARNs for invalid namespaces.
 - [ ] (51) Search `$where` scripts for bare field names (use `this.field`), look for code that expects mapReduce JSON objects/strings or treats script errors as false, and start PoppyDB with `--server-side-javascript true` if its clients need scripts.
+- [ ] (69) Search for `schemaDef` and for `validator`: invalid writes are now refused by the InMemoryDriver and PoppyDB.
 - [ ] (58) Check for errors when indexes are created on the InMemoryDriver or PoppyDB, and for duplicates under unique indexes.
 - [ ] (66) Search for casts to `Double` on aggregation results and for expressions that relied on null being skipped.
 
