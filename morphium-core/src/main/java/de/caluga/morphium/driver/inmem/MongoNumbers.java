@@ -177,7 +177,7 @@ public final class MongoNumbers {
                 BigDecimal d = toDecimal(n);
 
                 if (d == null) {
-                    k = DOUBLE;
+                    // an infinite or NaN decimal: summed as a double, the result stays a decimal
                     addDouble(n.doubleValue());
                 } else {
                     decimal = decimal == null ? d : decimal.add(d, MathContext.DECIMAL128);
@@ -217,11 +217,16 @@ public final class MongoNumbers {
             return whole + fractional;
         }
 
-        private BigDecimal decimalTotal() {
-            BigDecimal ret = decimal.add(BigDecimal.valueOf(whole));
+        private Number decimalTotal() {
+            // an infinite or NaN value decides the result, whatever the decimals add up to
+            if (!Double.isFinite(sum)) {
+                return Double.isNaN(sum) ? Decimal128.NaN : sum > 0 ? Decimal128.POSITIVE_INFINITY : Decimal128.NEGATIVE_INFINITY;
+            }
+
+            BigDecimal ret = (decimal == null ? BigDecimal.ZERO : decimal).add(BigDecimal.valueOf(whole));
             double fractional = sum + compensation;
 
-            if (fractional != 0 && Double.isFinite(fractional)) {
+            if (fractional != 0) {
                 ret = ret.add(new BigDecimal(fractional, MathContext.DECIMAL128), MathContext.DECIMAL128);
             }
 
@@ -248,7 +253,8 @@ public final class MongoNumbers {
             }
 
             if (kind == DECIMAL) {
-                return decimalTotal().divide(BigDecimal.valueOf(count), MathContext.DECIMAL128);
+                Number total = decimalTotal();
+                return total instanceof BigDecimal d ? d.divide(BigDecimal.valueOf(count), MathContext.DECIMAL128) : total;
             }
 
             return doubleTotal() / count;

@@ -1312,27 +1312,11 @@ public class InMemAggregator<T, R> implements Aggregator<T, R> {
 
                             for (var e : ((Map <?, ? >) id).entrySet()) {
                                 var k = e.getKey();
+                                // an error of the expression is the error of the stage
+                                var v = Expr.parse(e.getValue()).evaluate(o);
 
-                                try {
-                                    var kEx = Expr.parse(e.getKey());
-                                    k = kEx.evaluate(o);
-
-                                    while (k instanceof Expr) {
-                                        k = ((Expr) k).evaluate(o);
-                                    }
-                                } catch (Exception ex) {
-                                }
-
-                                var v = e.getValue();
-
-                                try {
-                                    var vEy = Expr.parse(e.getValue());
-                                    v = vEy.evaluate(o);
-
-                                    while (v instanceof Expr) {
-                                        v = ((Expr) v).evaluate(o);
-                                    }
-                                } catch (Exception ex) {
+                                while (v instanceof Expr) {
+                                    v = ((Expr) v).evaluate(o);
                                 }
 
                                 newIdMap.put(k, v);
@@ -3384,12 +3368,18 @@ public class InMemAggregator<T, R> implements Aggregator<T, R> {
         }
 
         private void add(String op, Object operand, Map<String, Object> doc) {
-            // only a field reference tells a missing value from null here
-            if (operand instanceof String path && path.startsWith("$") && !path.startsWith("$$") && !hasPath(doc, path.substring(1))) {
-                return;
-            }
+            Object value;
 
-            Object value = accumulatorOperand(operand, doc);
+            // only a field reference tells a missing value from null here, and it goes through arrays
+            if (operand instanceof String path && path.startsWith("$") && !path.startsWith("$$")) {
+                value = valueAtPath(doc, path.substring(1).split("\\."), 0);
+
+                if (value == MISSING) {
+                    return;
+                }
+            } else {
+                value = accumulatorOperand(operand, doc);
+            }
 
             if (!(value instanceof List)) {
                 throw mongoCommandError(14, op + " requires array inputs, but got " + (value == null ? "null" : value.getClass().getSimpleName()));
@@ -3430,18 +3420,33 @@ public class InMemAggregator<T, R> implements Aggregator<T, R> {
         return accumulator instanceof Map<?, ?> m && m.containsKey("$avg");
     }
 
-    private static boolean hasPath(Map<String, Object> doc, String path) {
-        Object cur = doc;
+    private static final Object MISSING = new Object();
 
-        for (String part : path.split("\\.")) {
-            if (!(cur instanceof Map<?, ?> m) || !m.containsKey(part)) {
-                return false;
-            }
-
-            cur = m.get(part);
+    /** the value at a path: through an array it is the array of the values its elements have, MISSING where there is none */
+    private static Object valueAtPath(Object value, String[] parts, int from) {
+        if (from == parts.length) {
+            return value;
         }
 
-        return true;
+        if (value instanceof Map<?, ?> m) {
+            return m.containsKey(parts[from]) ? valueAtPath(m.get(parts[from]), parts, from + 1) : MISSING;
+        }
+
+        if (!(value instanceof List<?> l)) {
+            return MISSING;
+        }
+
+        List<Object> ret = new ArrayList<>();
+
+        for (Object element : l) {
+            Object found = valueAtPath(element, parts, from);
+
+            if (found != MISSING) {
+                ret.add(found);
+            }
+        }
+
+        return ret;
     }
 
     /**

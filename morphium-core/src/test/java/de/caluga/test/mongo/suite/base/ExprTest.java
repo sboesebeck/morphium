@@ -270,8 +270,10 @@ public class ExprTest {
 
     @Test
     public void substrBytes_throwsWhenSplittingUtf8Char() {
-        org.junit.jupiter.api.Assertions.assertThrows(IllegalArgumentException.class,
+        // the error of mongod, with its code (#696)
+        var e = org.junit.jupiter.api.Assertions.assertThrows(de.caluga.morphium.driver.MorphiumDriverException.class,
             () -> Expr.substrBytes(Expr.string(EMO), Expr.intExpr(0), Expr.intExpr(2)).evaluate(Doc.of()));
+        assertEquals(28657, e.getMongoCode());
     }
 
     @Test

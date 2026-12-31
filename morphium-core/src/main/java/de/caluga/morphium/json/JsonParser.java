@@ -47,6 +47,8 @@ public final class JsonParser {
     private long tokenStart;
     private Object value;
     private final StringBuilder text = new StringBuilder();
+    private boolean strict;
+    private Token previous;
 
     private JsonParser(Reader in, boolean dump) {
         this.in = in;
@@ -62,6 +64,23 @@ public final class JsonParser {
     public static Object parse(String json) {
         try {
             return new JsonParser(new StringReader(json), false).read();
+        } catch (IOException e) {
+            throw new UncheckedIOException(e);
+        }
+    }
+
+    /**
+     * JSON by the grammar, as {@code $convert} of MongoDB reads it: {@link #parse} accepts a missing or surplus comma or colon. Maps and lists are plain
+     * {@code LinkedHashMap}s and {@code ArrayList}s, and a whole number beyond a long is a {@code BigInteger}.
+     *
+     * @throws JsonParseException if the text is no JSON
+     */
+    public static Object parseStrict(String json) {
+        JsonParser parser = new JsonParser(new StringReader(json), true);
+        parser.strict = true;
+
+        try {
+            return parser.read();
         } catch (IOException e) {
             throw new UncheckedIOException(e);
         }
@@ -117,6 +136,10 @@ public final class JsonParser {
         while (true) {
             Token token = next();
             Object child = null;
+
+            if (strict) {
+                checkOrder(token);
+            }
 
             if (current instanceof List<?>) {
                 switch (token) {
@@ -182,6 +205,24 @@ public final class JsonParser {
                 current = child;
             }
         }
+    }
+
+    /** a comma stands between two values, a value or container follows an opening, a comma or a colon */
+    private void checkOrder(Token token) {
+        boolean wantsValue = previous == null || previous == Token.LEFT_BRACE || previous == Token.LEFT_SQUARE;
+        boolean separated = previous == Token.COMMA || previous == Token.COLON;
+        boolean valid = switch (token) {
+            case VALUE, LEFT_BRACE, LEFT_SQUARE -> wantsValue || separated;
+            case COMMA, COLON -> !wantsValue && !separated;
+            case RIGHT_BRACE, RIGHT_SQUARE -> !separated;
+            case END -> true;
+        };
+
+        if (!valid) {
+            throw unexpected(token);
+        }
+
+        previous = token;
     }
 
     private Map<String, Object> newMap() {
@@ -314,6 +355,13 @@ public final class JsonParser {
     }
 
     private Token number() throws IOException {
+        int sign = peek(0) == '-' ? 1 : 0;
+
+        // JSON has no leading zeros; the dumps and the lenient parse() keep reading them
+        if (strict && peek(sign) == '0' && isDigit(peek(sign + 1))) {
+            throw unexpectedCharacter();
+        }
+
         // offsets from pos, which stays at the start of the number
         int end = digits(1);
         boolean fraction = false;

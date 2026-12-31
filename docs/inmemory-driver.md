@@ -560,8 +560,21 @@ unusable bit mask raises a `MorphiumDriverException` with MongoDB's code instead
 ## Timestamps and dates
 
 `$currentDate` can store a BSON timestamp, and replies carry `operationTime` and `$clusterTime` as timestamps. Conversions and arithmetic on dates and
-timestamps in aggregation expressions answer and refuse as on MongoDB (#401). `$convert` converts dates and timestamps only, other values are handed on as
-they are. Change events keep `clusterTime` as epoch milliseconds.
+timestamps in aggregation expressions answer and refuse as on MongoDB (#401). Change events keep `clusterTime` as epoch milliseconds.
+
+## Type conversions
+
+`$convert` and `$toBool`, `$toDate`, `$toDecimal`, `$toDouble`, `$toInt`, `$toLong`, `$toObjectId`, `$toString`, `$toUUID`, `$toArray` and `$toObject`
+answer as MongoDB 9.0, including `base`, `format`, `byteOrder`, the vector format (binData subtype 9) and the error codes (#629). An impossible
+conversion is error 241, the only one `onError` catches.
+
+Differences to MongoDB:
+
+- A string is read as a date with the parser of `$toDate`: ISO-8601 with `T`. MongoDB also reads `2026-12-31 10:20:30` and `20261231`; here that is error 241.
+- A number string of more than 10,000 characters is not converted to decimal (error 241).
+- `$toString` of a document escapes a quote in a key; MongoDB writes it as it is.
+- `$substr*` of a timestamp answers `Timestamp(t, i)`; MongoDB answers a date in the local time of the server.
+- A binData of the old UUID subtype 3 is read as a `UUID` by a wire driver and counts as subtype 4.
 
 ## Geo queries
 

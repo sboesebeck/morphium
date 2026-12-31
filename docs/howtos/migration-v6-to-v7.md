@@ -106,6 +106,7 @@ Come from 6.2 or older? Do [6.2 to 6.3](migration-v6_2-to-v6_3.md) first.
 | [51](#51-server-side-javascript-sandbox-time-limit-mongod-semantics-and-mapreduce-result-types) | Server-side JavaScript in the InMemoryDriver/PoppyDB is sandboxed, time-limited and follows mongod; mapReduce result types are BSON values instead of JSON strings/JSON objects | you run `$where`, `$function` or mapReduce on the in-memory driver or PoppyDB, read field names as `$where` globals, catch script errors as false/null, or read mapReduce results as `JSONObject`/`JSONArray`/strings | write `this.a` instead of `a`; catch the coded `MorphiumDriverException`; expect `Map`/`List`/Date/id types and numeric keys of their real type |
 | [58](#58-a-unique-index-on-existing-duplicates-is-refused-616) | A unique index on existing duplicates is refused (InMemoryDriver, PoppyDB) | you create unique indexes over documents that may hold duplicates | remove the duplicates, then create the index |
 | [67](#67-aggregation-expressions-answer-as-mongodb-does-693) | Expressions of the InMemoryDriver and PoppyDB: null operands, number types, errors with codes, also in `find` with `$expr`; `Expr.allElementsTrue(a, b)` sends one array | you use aggregation expressions on the InMemoryDriver or PoppyDB, or `allElementsTrue`/`anyElementTrue` with several arguments | correct expectations of types and null results |
+| [70](#70-more-operators-and-conversions-answer-as-mongodb-does-696) | InMemoryDriver and PoppyDB: `$range`, `$split`, `$objectToArray`, `$substr*`, roots and logarithms and more answer and refuse as MongoDB does | you use these operators on the InMemoryDriver or PoppyDB | check expectations and error handling |
 
 **PoppyDB operators**
 
@@ -1427,6 +1428,28 @@ The expression engine of the InMemoryDriver and PoppyDB (pipelines, `find` with 
 **Do:** read numbers as `Number`.
 
 **Still different:** `$arrayElemAt` out of range, `$first`/`$last` of an empty array answer `null` (MongoDB leaves the field out); NaN and `-0` are not equal to their decimal counterparts.
+
+### 70. More operators and conversions answer as MongoDB does (#696)
+
+On the InMemoryDriver and PoppyDB:
+
+- `$objectToArray` answers `[{k, v}, ...]` (a flat list of keys and values before).
+- `$split` takes the separator as a text (a regular expression before) and keeps empty parts at the end.
+- `$range` no longer turns the sign of a step that points away from the end: `[5, 1, 1]` is `[]`. Step 0, fractions, a wrong number of arguments and a list over 100 MB are errors.
+- `$round` and `$trunc` take a whole place from -20 to 100; `$multiply` takes any number of operands.
+- `$indexOfArray` honours start and end and compares numbers by value.
+- `$sqrt`, `$ln`, `$log`, `$log10` raise the errors of MongoDB where they answered NaN or -Infinity.
+- `$substr*` take numbers and dates, `$substr` counts UTF-8 bytes; errors carry MongoDB's codes (a split character was an `IllegalArgumentException`).
+- `$group`: the error of an expression in a compound `_id` is raised; `$setUnion`/`$concatArrays` follow a path through an array; `$sum`/`$avg` of a decimal and an infinite or NaN double are infinite or NaN.
+
+`$convert` and the `$to...` operators (#629):
+
+- A value of another type is converted now, or refused with error 241: `{$convert: {input: "42", to: "int"}}` is `42` (the string before), an int to `date` or `objectId` is an error.
+- `$toInt`, `$toLong`, `$toDouble` answered `0` for a type they did not know and failed with a Java exception for `"1.5"`; `$toDecimal` answered a `Double`, it answers a decimal (`BigDecimal`) now.
+- `$toString` writes numbers as MongoDB does (`1e+20`, `1`), documents and arrays as JSON, binData as UUID or base64 (a Java `toString()` before).
+- `onError: null` answers `null` (the error was raised before).
+
+**Do:** check expectations of these operators and catch `MorphiumDriverException`.
 
 ## Tests with the InMemoryDriver
 
