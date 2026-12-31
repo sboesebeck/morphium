@@ -359,6 +359,10 @@ One atomic conditional update or upsert per repository method (`where`, `set`, `
 
 ### Fixed
 
+#### The choice of a secondary ends, and `localThreshold` works (#625)
+With a `localThreshold` above 0 on the driver, a read with a secondary preference looped forever, at full CPU load, when no secondary was within that time of the fastest node, the primary included. The window starts at the fastest reachable secondary now, the whole selection ends within `serverSelectionTimeout`, a dead or busy secondary does not hide the others, a busy one is no longer counted as failed (which could remove it and close its connections) and a strict `SECONDARY` never gets the primary.
+**Changed behaviour:** `driverSettings().setLocalThreshold(...)` reaches the driver, it had no effect before; its default is -1 (off) instead of 15. See item 62 of the [migration guide](https://github.com/sboesebeck/morphium/blob/v7.0.0/docs/howtos/migration-v6-to-v7.md).
+
 #### An aggregation with `$merge` does not run twice (#667)
 **Changed behaviour:** it was retried like a read. Now only a send that surely did not reach the server is repeated, a lost reply raises `MorphiumWriteStateUnknownException` and an error answer, a step-down among them, comes through with its code. `$out` is retried as before. A failed `executeIterable()` of an aggregation or a `find` gives its connection back now. See item 61 of the [migration guide](https://github.com/sboesebeck/morphium/blob/v7.0.0/docs/howtos/migration-v6-to-v7.md).
 

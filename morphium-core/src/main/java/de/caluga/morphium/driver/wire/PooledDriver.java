@@ -1396,6 +1396,11 @@ public class PooledDriver extends DriverBase {
     // package-private (not private) so tests in this package can exercise it directly without
     // a real connect() - same rationale as handleHelloResult's visibility.
     MongoConnection borrowConnection(String host) throws MorphiumDriverException {
+        // computed once, here: see the note on the deadline below
+        return borrowConnection(host, selectionDeadline());
+    }
+
+    private MongoConnection borrowConnection(String host, long deadline) throws MorphiumDriverException {
         if (!running) throw new MorphiumDriverException("Driver is shutting down");
         // log.debug("borrowConnection {}", host);
         if (host == null)
@@ -1438,7 +1443,7 @@ public class PooledDriver extends DriverBase {
                 }
             }
 
-            // Computed once, before the retry loop below - not on every iteration/poll. Found
+            // The deadline is computed once, by the caller - not on every iteration/poll. Found
             // via a real run on mongo1/mongo2.fritz.box: a reader thread got stuck forever in
             // here after a failover, with no exception ever thrown. Root cause was two-fold:
             // (1) the deadline used to live *inside* the retry loop, so every stale
@@ -1451,10 +1456,6 @@ public class PooledDriver extends DriverBase {
             // contract being "give up after serverSelectionTimeout" - fixed by checking the
             // deadline unconditionally at the top of every iteration, regardless of why the
             // previous one didn't produce a usable connection.
-            long deadline = getServerSelectionTimeout() <= 0
-                            ? Long.MAX_VALUE
-                            : System.currentTimeMillis() + getServerSelectionTimeout();
-
             while (true) {
                 if (System.currentTimeMillis() >= deadline) {
                     bc = null;
@@ -1471,7 +1472,7 @@ public class PooledDriver extends DriverBase {
 
                 // Poll in slices (rather than for the full remaining budget) so the deadline/
                 // eviction/shutdown checks above still run promptly even while waiting.
-                bc = queue.poll(100, TimeUnit.MILLISECONDS);
+                bc = queue.poll(Math.max(1, Math.min(100, deadline - System.currentTimeMillis())), TimeUnit.MILLISECONDS);
                 if (bc == null) {
                     continue;
                 }
@@ -1628,100 +1629,7 @@ public class PooledDriver extends DriverBase {
 
                 case SECONDARY_PREFERRED:
                 case SECONDARY:
-                    int retry = 0;
-
-                    while (true) {
-                        // round-robin
-                        String host = null;
-
-                        synchronized (lastSecondaryNode) {
-                            lastSecondaryNode.incrementAndGet();
-                            List<String> hostSeed = getHostSeed();
-
-                            if (lastSecondaryNode.get() >= hostSeed.size()) {
-                                lastSecondaryNode.set(0);
-                                retry++;
-                            }
-
-                            if (hostSeed.get(lastSecondaryNode.get()).equals(primaryNode)) {
-                                lastSecondaryNode.incrementAndGet();
-
-                                if (lastSecondaryNode.get() >= hostSeed.size()) {
-                                    lastSecondaryNode.set(0);
-                                    retry++;
-                                }
-                            }
-
-                            if (getLocalThreshold() > 0) {
-                                Host h = hosts.get(hostSeed.get(lastSecondaryNode.get()));
-                                if (h == null) {
-                                    continue;
-                                }
-                                PingStats stats = h.getPingStats();
-                                // Using pattern matching for records
-                                switch (stats) {
-                                    case null -> host = hostSeed.get(lastSecondaryNode.get());
-                                    case PingStats(var lastPing, var avgPing, var minPing, var maxPing, var count, var updated)
-                                            when avgPing <= fastestTime + getLocalThreshold() ->
-                                            host = hostSeed.get(lastSecondaryNode.get());
-                                        default -> {
-                                            continue; // Skip hosts that don't meet threshold
-                                        }
-                                }
-                            } else {
-                                host = hostSeed.get(lastSecondaryNode.get());
-                            }
-                        }
-
-                        try {
-                            return borrowConnection(host);
-                        } catch (MorphiumDriverException e) {
-                            // "No reachable secondary" must not strand callers whose preference
-                            // allows the primary: SECONDARY_PREFERRED - and the fall-throughs from
-                            // NEAREST / PRIMARY_PREFERRED that land here - semantically mean
-                            // "secondary if available, OTHERWISE primary". Once a full round-robin
-                            // wrap over the candidate secondaries has failed (retry > 0), try the
-                            // primary instead of hammering dead secondaries for up to
-                            // retriesOnNetworkError more wraps (at serverSelectionTimeout each,
-                            // that is over a minute inside ONE read call with typical settings -
-                            // observed live after a failover: a single countAll() spent ~26s in
-                            // this loop retrying the dead ex-primary while the healthy new primary
-                            // sat idle, so reads never recovered although writes did). Only a
-                            // strict SECONDARY preference keeps excluding the primary.
-                            // Same snapshot rationale as the PRIMARY_PREFERRED branch above: the
-                            // heartbeat nulls primaryNode concurrently, and hosts.get(null) NPEs
-                            // past every retry-catch here.
-                            String fallbackPrimary = primaryNode;
-                            if (type != ReadPreferenceType.SECONDARY && retry > 0 && fallbackPrimary != null
-                                    && hosts.get(fallbackPrimary) != null) {
-                                try {
-                                    return borrowConnection(fallbackPrimary);
-                                } catch (MorphiumDriverException pe) {
-                                    stats.get(DriverStatsKey.ERRORS).incrementAndGet();
-                                    log.warn("Primary fallback failed too ({}) - continuing secondary retries",
-                                             fallbackPrimary, pe);
-                                }
-                            }
-
-                            if (retry > getRetriesOnNetworkError()) {
-                                log.error("Could not get Connection - abort");
-                                stats.get(DriverStatsKey.ERRORS).incrementAndGet();
-                                throw (e);
-                            }
-
-                            log.warn("could not get connection to secondary node '{}'- trying other replicaset node",
-                                     host, e);
-                            onConnectionError(host);
-
-                            try {
-                                Thread.sleep(getSleepBetweenErrorRetries());
-                            } catch (InterruptedException e1) {
-                                Thread.currentThread().interrupt(); // Properly handle interruption
-                                throw new MorphiumDriverException("Interrupted while getting read connection");
-                            }
-                        }
-                    }
-                // Note: while(true) loop always returns or throws, so this case never falls through
+                    return selectSecondaryConnection(rp);
 
                 default:
                     throw new IllegalArgumentException("Unhandled ReadPreferenceType " + rp.getType());
@@ -1731,6 +1639,126 @@ public class PooledDriver extends DriverBase {
             stats.get(DriverStatsKey.ERRORS).incrementAndGet();
             throw e;
         }
+    }
+
+    /**
+     * A connection to a secondary, within serverSelectionTimeout. Each round tries every candidate (the
+     * seed hosts in the hosts map but the primary) until one gives a connection: round robin over those
+     * inside the latency window, a failed one left out for the rest of the round, so that the window moves
+     * on to the next ones. Then the primary, unless the preference is strictly SECONDARY, then the next
+     * round. Without any candidate the primary is taken at once; else the selection waits, a set may still
+     * be discovering its members.
+     */
+    private MongoConnection selectSecondaryConnection(ReadPreference rp) throws MorphiumDriverException {
+        boolean primaryAllowed = rp.getType() != ReadPreferenceType.SECONDARY;
+        long deadline = selectionDeadline();
+        MorphiumDriverException lastFailure = null;
+
+        for (int round = 0;; round++) {
+            String primary = primaryNode;
+            List<String> candidates = new ArrayList<>(getHostSeed());
+            candidates.removeIf(h -> h.equals(primary) || !hosts.containsKey(h));
+            boolean anyCandidate = !candidates.isEmpty();
+            // Snapshot above: the heartbeat nulls primaryNode concurrently, and hosts.get(null) throws
+            boolean usePrimary = primaryAllowed && primary != null && hosts.containsKey(primary);
+
+            while (!candidates.isEmpty()) {
+                List<String> window = insideLatencyWindow(candidates);
+                String host = window.get(Math.floorMod(lastSecondaryNode.incrementAndGet(), window.size()));
+                // a fair part of the time for each one still to try, the primary included
+                int parts = candidates.size() + (usePrimary ? 1 : 0);
+
+                try {
+                    return borrowConnection(host, shareOfTime(deadline, parts));
+                } catch (MorphiumDriverException e) {
+                    throwIfSelectionIsOver(e);
+                    // Not onConnectionError(): a borrow fails when no connection is free or the host is
+                    // gone. Hosts which cannot be connected to are the heartbeat's business, and counting
+                    // a busy one removes it and closes the connections in use.
+                    log.warn("Could not get connection to secondary node '{}' - trying other replicaset node: {}",
+                             host, e.getMessage());
+                    lastFailure = e;
+                    candidates.remove(host);
+                }
+            }
+
+            if (usePrimary) {
+                try {
+                    return borrowConnection(primary, deadline);
+                } catch (MorphiumDriverException e) {
+                    throwIfSelectionIsOver(e);
+                    stats.get(DriverStatsKey.ERRORS).incrementAndGet();
+                    log.warn("Primary fallback failed too ({})", primary, e);
+                    lastFailure = e;
+                }
+            }
+
+            long remaining = deadline - System.currentTimeMillis();
+            // while nothing is known only the time counts, if there is a limit
+            boolean roundsUsedUp = round >= getRetriesOnNetworkError() && (anyCandidate || deadline == Long.MAX_VALUE);
+
+            if (remaining <= 0 || roundsUsedUp) {
+                log.error("Could not get Connection - abort");
+                stats.get(DriverStatsKey.ERRORS).incrementAndGet();
+                throw lastFailure != null ? lastFailure
+                      : new MorphiumDriverException("No node available for read preference " + rp.getType().getMode());
+            }
+
+            try {
+                Thread.sleep(Math.min(remaining, Math.max(10, getSleepBetweenErrorRetries())));
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+                throw new MorphiumDriverException("Interrupted while getting read connection");
+            }
+        }
+    }
+
+    private void throwIfSelectionIsOver(MorphiumDriverException e) throws MorphiumDriverException {
+        if (!running || Thread.currentThread().isInterrupted()) {
+            throw e;
+        }
+    }
+
+    /**
+     * With a localThreshold the candidates whose average ping is within it of the fastest one of them; the
+     * ones without a measurement yet count as eligible. Never empty for a non-empty list.
+     */
+    private List<String> insideLatencyWindow(List<String> candidates) {
+        int threshold = getLocalThreshold();
+
+        if (threshold <= 0) {
+            return candidates;
+        }
+
+        Map<String, PingStats> measured = new HashMap<>();
+
+        for (String c : candidates) {
+            Host h = hosts.get(c);
+
+            if (h != null && h.getPingStats().sampleCount() > 0) {
+                measured.put(c, h.getPingStats());
+            }
+        }
+
+        long fastest = measured.values().stream().mapToLong(PingStats::averagePing).min().orElse(0);
+        return candidates.stream()
+               .filter(c -> !measured.containsKey(c) || measured.get(c).averagePing() <= fastest + threshold)
+               .toList();
+    }
+
+    private long selectionDeadline() {
+        return getServerSelectionTimeout() <= 0
+               ? Long.MAX_VALUE
+               : System.currentTimeMillis() + getServerSelectionTimeout();
+    }
+
+    private static long shareOfTime(long deadline, int parts) {
+        if (deadline == Long.MAX_VALUE) {
+            return deadline;
+        }
+
+        long now = System.currentTimeMillis();
+        return now + Math.max(1, (deadline - now) / parts);
     }
 
     @Override

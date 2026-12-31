@@ -84,6 +84,7 @@ Come from 6.2 or older? Do [6.2 to 6.3](migration-v6_2-to-v6_3.md) first.
 | [55](#55-borrowed-connections-of-the-wire-drivers-617-623) | `PooledDriver.getBorrowedConnections()` is keyed by the connection, not by the local port; an interrupted `SingleMongoConnectDriver.getConnection()` raises | you read that map, or interrupt threads that wait for the single connection | use the map's values; handle the `MorphiumDriverException` |
 | [59](#59-the-connection-url-is-applied-completely-358) | TLS, credentials and `authSource` of `atlasUrl` are used; `+` stays a `+`; an unusable value is refused | you set `atlasUrl` | check TLS and login of the URL against the server |
 | [61](#61-an-aggregation-with-merge-is-retried-like-a-write-667) | An aggregation with `$merge` is retried like a write; a lost reply raises `MorphiumWriteStateUnknownException` | you run aggregations with `$merge` | reconcile, or make the `$merge` idempotent, before you run it again |
+| [62](#62-localthreshold-takes-effect-625) | `driverSettings().setLocalThreshold(...)` reaches the driver; the default is -1 (off) instead of 15 | your configuration sets `localThreshold` | check the value, or remove it to keep the load distribution of 6.x |
 
 **Messaging**
 
@@ -1367,6 +1368,19 @@ adds up, for example). Now only a send that surely did not reach the server is r
 `aggregateIterable()`; the iterable one is not repeated at all. `$out` is retried as before, a second run leaves the same result.
 
 **Do:** catch the exception where a `$merge` must not be lost, and check the target before you run it again.
+
+### 62. `localThreshold` takes effect (#625)
+
+**Affected:** configurations with `localThreshold` (code, properties, JSON).
+
+6.x did not hand the value to the driver, so every secondary was used whatever it said. 7.0 does: for `SECONDARY` and `SECONDARY_PREFERRED` (and where `NEAREST` or
+`PRIMARY_PREFERRED` fall back to a secondary) only secondaries within `localThreshold` ms of the fastest reachable secondary are used. The default changed from 15,
+which had no effect, to -1 (off); 0 or less is off.
+
+The selection of a secondary also ends within `serverSelectionTimeout` now, and a strict `SECONDARY` read raises when there is no secondary (6.x could hand out the
+primary when the seed list had one host).
+
+**Do:** check a configured value, or remove it.
 
 ## Tests with the InMemoryDriver
 
