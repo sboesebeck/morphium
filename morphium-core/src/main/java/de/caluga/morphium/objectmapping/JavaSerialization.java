@@ -101,7 +101,7 @@ public final class JavaSerialization {
                 return id;
             }
 
-            throw new IllegalArgumentException("The blob is no ObjectId");
+            throw new ValueFreeRefusal("The blob is no ObjectId");
         } catch (IOException | ClassNotFoundException e) {
             throw new IllegalArgumentException("An ObjectId cannot be read from the stored value: " + e.getMessage(), e);
         }
@@ -138,7 +138,7 @@ public final class JavaSerialization {
         }) {
             out.writeObject(o);
         } catch (StackOverflowError e) {
-            throw new IllegalArgumentException("The object is nested too deep to be serialized, the stack of the thread overflows; nothing was stored. The limit of the depth is "
+            throw new ValueFreeRefusal("The object is nested too deep to be serialized, the stack of the thread overflows; nothing was stored. The limit of the depth is "
                 + maxDepth + " (objectMappingSettings().setJavaSerializationMaxDepth(...)).", e);
         }
 
@@ -225,7 +225,7 @@ public final class JavaSerialization {
             return in.readObject();
         } catch (InvalidClassException e) {
             if (exceeded[0] != null) {
-                throw new IllegalArgumentException("The Java serialization blob contains " + exceeded[0] + ", which is more than Morphium reads.", e);
+                throw new ValueFreeRefusal("The Java serialization blob contains " + exceeded[0] + ", which is more than Morphium reads.", e);
             }
 
             if (refused[0] != null) {
@@ -234,7 +234,7 @@ public final class JavaSerialization {
 
             throw e;
         } catch (StackOverflowError e) {
-            throw new IllegalArgumentException("The Java serialization blob is nested too deep to be read, the stack of the thread overflows. The limit of the depth is " + maxDepth
+            throw new ValueFreeRefusal("The Java serialization blob is nested too deep to be read, the stack of the thread overflows. The limit of the depth is " + maxDepth
                 + " (objectMappingSettings().setJavaSerializationMaxDepth(...)).", e);
         }
     }
@@ -276,7 +276,7 @@ public final class JavaSerialization {
     }
 
     private static IllegalArgumentException notAllowed(String className) {
-        return new IllegalArgumentException("The class " + className + " may not be stored or read as a Java serialization blob: annotate it with @Embedded, "
+        return new ValueFreeRefusal("The class " + className + " may not be stored or read as a Java serialization blob: annotate it with @Embedded, "
             + "register a MorphiumTypeMapper, or mark it with @JavaSerialized. SerializedBlobs migrates documents that contain such blobs.");
     }
 

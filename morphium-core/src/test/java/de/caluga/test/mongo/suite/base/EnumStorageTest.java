@@ -458,7 +458,7 @@ public class EnumStorageTest extends MultiDriverTestBase {
                 cause = cause.getCause();
             }
 
-            assertEquals(true, cause.getMessage().contains("ordinal") && cause.getMessage().contains("7"), cause.getMessage());
+            assertEquals(true, cause.getMessage().contains("ordinal") && !cause.getMessage().contains("7"), cause.getMessage());
         }
     }
 

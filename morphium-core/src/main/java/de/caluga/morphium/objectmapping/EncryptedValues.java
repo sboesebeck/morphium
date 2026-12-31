@@ -90,14 +90,23 @@ public final class EncryptedValues {
         try {
             key = provider.getDecryptionKey(name);
         } catch (RuntimeException e) {
-            throw new MorphiumException(missing("decryption", asked, type, field), e);
+            throw new MissingKey(missing("decryption", asked, type, field), e);
         }
 
         if (key == null) {
-            throw new MorphiumException(missing("decryption", asked, type, field));
+            throw new MissingKey(missing("decryption", asked, type, field), null);
         }
 
         return key;
+    }
+
+    /** no key to read a field with. The message names the key, the field and the class, the read of an entity passes it on as it is */
+    public static final class MissingKey extends MorphiumException {
+        private static final long serialVersionUID = 1L;
+
+        private MissingKey(String message, Throwable cause) {
+            super(message, cause);
+        }
     }
 
     private static String missing(String kind, String names, Class<?> type, String field) {

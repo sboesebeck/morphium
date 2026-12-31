@@ -839,8 +839,8 @@ public class AnnotationAndReflectionHelper {
                             }
 
                             // #589: the caller has to learn which field of which class holds the number
-                            throw new IllegalArgumentException("Cannot read field '" + field.getName() + "' of " + field.getDeclaringClass().getName() + " from the value "
-                                + value + ": " + refused.getMessage(), refused);
+                            throw new IllegalArgumentException("Cannot read field '" + field.getName() + "' of " + field.getDeclaringClass().getName() + " from the value of type "
+                                + value.getClass().getSimpleName() + ": " + refused.getMessage(), refused);
                         }
                     }
 
@@ -1761,7 +1761,16 @@ public class AnnotationAndReflectionHelper {
         }
     }
 
+    /** MOR-186: the failure of the read of one field, raised by the mapper */
+    static RuntimeException readFailure(String message, Throwable cause) {
+        return new AnnotationAndReflectionException(message, cause);
+    }
+
     private static final class AnnotationAndReflectionException extends MorphiumException {
+
+        private AnnotationAndReflectionException(String message, Throwable cause) {
+            super(message, cause);
+        }
 
         private AnnotationAndReflectionException(Exception e) {
             super(e);

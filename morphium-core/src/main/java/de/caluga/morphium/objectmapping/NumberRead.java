@@ -259,6 +259,7 @@ public final class NumberRead {
     }
 
     private static IllegalArgumentException refused(Number n, String type) {
-        return new IllegalArgumentException("The number " + n + " is no " + type);
+        // the number is a value of a document and stays out of the message (MOR-186)
+        return new ValueFreeRefusal("The number is no " + type);
     }
 }
