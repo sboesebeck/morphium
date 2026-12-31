@@ -266,7 +266,7 @@ final class ValueMatching {
     /** the elements of an array are candidates of their own; an array never matches a regular expression */
     private static boolean anyMatches(List<Object> candidates, Pattern pattern) {
         for (Object c : candidates) {
-            if (c != null && !(c instanceof List) && pattern.matcher(c.toString()).find()) {
+            if (QueryHelper.regexMatchesValue(pattern, c)) {
                 return true;
             }
         }

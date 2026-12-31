@@ -2640,6 +2640,11 @@ public class QueryHelper {
             return coll.compare((String) normalizedLeft, (String) normalizedRight) == 0;
         }
 
+        // $eq with a regular expression is met by a stored one that is the same
+        if (normalizedLeft instanceof Pattern x && normalizedRight instanceof Pattern y) {
+            return sameRegex(x, y);
+        }
+
         if (normalizedLeft instanceof Number && normalizedRight instanceof Number) {
             // #379: exact across wrapper types - never via doubleValue(), see compareNumbers.
             return compareNumbers((Number) normalizedLeft, (Number) normalizedRight) == 0;
@@ -2966,13 +2971,9 @@ public class QueryHelper {
 
     /** a value, or any element of a list, matches the regular expression; a value that is not a String is matched by its toString(), as $regex always was here */
     static boolean regexMatches(Pattern pattern, Object value) {
-        if (value == null) {
-            return false;
-        }
-
         if (value instanceof List) {
             for (Object element : (List<?>) value) {
-                if (element != null && !(element instanceof List) && pattern.matcher(element.toString()).find()) {
+                if (regexMatchesValue(pattern, element)) {
                     return true;
                 }
             }
@@ -2980,7 +2981,23 @@ public class QueryHelper {
             return false;
         }
 
-        return pattern.matcher(value.toString()).find();
+        return regexMatchesValue(pattern, value);
+    }
+
+    /** as mongod: a regular expression finds in strings, and is met by a stored regular expression that is the same; no number, date or boolean is matched */
+    static boolean regexMatchesValue(Pattern pattern, Object value) {
+        if (value instanceof Pattern stored) {
+            return sameRegex(pattern, stored);
+        }
+
+        // a Character and an enum, stored by a direct caller, are strings on the wire
+        return (value instanceof CharSequence || value instanceof Character || value instanceof Enum<?>)
+               && pattern.matcher(value instanceof Enum<?> e ? e.name() : value.toString()).find();
+    }
+
+    /** the same pattern and the same options */
+    static boolean sameRegex(Pattern a, Pattern b) {
+        return a.pattern().equals(b.pattern()) && RegexOptions.matchFlags(a.flags()) == RegexOptions.matchFlags(b.flags());
     }
 
     static Pattern buildRegexPattern(Map<String, Object> commandMap, int baseFlags) {

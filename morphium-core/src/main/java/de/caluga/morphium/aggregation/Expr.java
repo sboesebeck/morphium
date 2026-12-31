@@ -88,12 +88,15 @@ public abstract class Expr {
                                       parseParam(payload, "onError"), parseParam(payload, "onNull"));
 
             case "regexMatch":
+                requireOptionsOnce("$regexMatch", payload);
                 return regexMatch(parseParam(payload, "input"), parseParam(payload, "regex"), parseParam(payload, "options"));
 
             case "regexFind":
+                requireOptionsOnce("$regexFind", payload);
                 return regexFind(parseParam(payload, "input"), parseParam(payload, "regex"), parseParam(payload, "options"));
 
             case "regexFindAll":
+                requireOptionsOnce("$regexFindAll", payload);
                 return regexFindAll(parseParam(payload, "input"), parseParam(payload, "regex"), parseParam(payload, "options"));
 
             case "replaceOne":
@@ -1895,8 +1898,26 @@ public abstract class Expr {
     }
 
     /** Compiles a $regex* pattern; options is a string of mongod flags (i, m, s, x, u). */
+    /** as mongod (51107): the options stand in the regular expression or next to it, not in both places. Checked when parsed, also without a document */
+    private static void requireOptionsOnce(String op, Object payload) {
+        if (payload instanceof Map<?, ?> spec) {
+            requireOptionsOnce(op, spec.get("regex"), spec.get("options"));
+        }
+    }
+
+    private static void requireOptionsOnce(String op, Object regex, Object options) {
+        if (options != null && regex instanceof java.util.regex.Pattern pattern
+                && !de.caluga.morphium.driver.bson.RegexOptions.fromFlags(pattern.flags()).isEmpty()) {
+            de.caluga.morphium.driver.MorphiumDriverException e = new de.caluga.morphium.driver.MorphiumDriverException(
+                    op + ": regex options found in both 'regex' and 'options' fields");
+            e.setMongoCode(51107);
+            throw e;
+        }
+    }
+
     private static java.util.regex.Pattern compileRegex(String op, Object regex, Object options) {
         if (regex instanceof java.util.regex.Pattern pattern) {
+            requireOptionsOnce(op, regex, options);
             return options == null ? pattern : java.util.regex.Pattern.compile(pattern.pattern(), pattern.flags() | regexFlags(op, options));
         }
 

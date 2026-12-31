@@ -327,7 +327,12 @@ final class FilterSyntax {
                 }
 
                 switch (op) {
-                    case "$eq", "$gt", "$gte", "$lt", "$lte", "$exists", "$options" -> { }
+                    case "$eq", "$exists", "$options" -> { }
+                    case "$gt", "$gte", "$lt", "$lte" -> {
+                        if (operand instanceof Pattern) {
+                            throw bad("Can't have RegEx as arg to non-equality predicate over field '" + field + "'.");
+                        }
+                    }
                     case "$ne" -> {
                         if (operand instanceof Pattern) {
                             throw bad("Can't have regex as arg to $ne.");
@@ -521,6 +526,8 @@ final class FilterSyntax {
 
             try {
                 Expr.parse(value);
+            } catch (MorphiumDriverException e) {
+                throw e;
             } catch (RuntimeException e) {
                 String message = e.getMessage();
                 String prefix = "could not parse operation ";
