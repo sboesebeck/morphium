@@ -359,6 +359,12 @@ One atomic conditional update or upsert per repository method (`where`, `set`, `
 
 ### Fixed
 
+#### Dotted field names, truth and missing values, missing accumulators (GitHub #698, InMemoryDriver and PoppyDB)
+**Breaking:** dotted names in `$project`, `$addFields`/`$set` and `$unset` are paths (they built fields with a dot in their name); path collisions are
+refused. Every numeric zero is false. `$eq`, `$lt` and the other comparisons tell a missing value from `null`. `$mergeObjects` refuses what is no
+document (40400). Fixed: `$firstN`, `$lastN`, `$minN`, `$maxN`, `$top`, `$bottom`, `$topN`, `$bottomN`, `$median` and `$percentile` in `$group`,
+`$bucket` and `$bucketAuto`; `$merge` with a missing `on` field; lost field order and error codes. Details: migration guide, item 74.
+
 #### Aggregation: paths through arrays and more (GitHub #697, InMemoryDriver and PoppyDB)
 **Breaking:** `"$a.b"` through an array is the array of the values of its elements (was `null`), also in `$group`, `$bucket`, `$sortByCount`, `$lookup`
 `let` and `$expr`; a missing value is omitted or skipped where MongoDB does so. `$unwind` no longer goes through arrays. `$group`/`$bucket` refuse
