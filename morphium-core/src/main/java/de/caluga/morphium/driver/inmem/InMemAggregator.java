@@ -400,11 +400,10 @@ public class InMemAggregator<T, R> implements Aggregator<T, R> {
 
     @Override
     public long getCount() {
-        var originalPipeline = new ArrayList<>(getPipeline());
-        addOperator(UtilsMap.of("$count", "num"));
-        List<Map<String, Object>> res = doAggregation();
-        params.clear();
-        params.addAll(originalPipeline);
+        // a copy: the pipeline of the aggregator stays as it is, also if the run fails (#665)
+        List<Map<String, Object>> stages = new ArrayList<>(getPipeline());
+        stages.add(UtilsMap.of("$count", "num"));
+        List<Map<String, Object>> res = doAggregation(stages);
 
         if (res.isEmpty()) {
             return 0;
@@ -2655,6 +2654,10 @@ public class InMemAggregator<T, R> implements Aggregator<T, R> {
     }
 
     private List<Map<String, Object>> doAggregation() {
+        return doAggregation(getPipeline());
+    }
+
+    private List<Map<String, Object>> doAggregation(List<Map<String, Object>> stages) {
         boolean enabled = true;
         long timeoutMs = JsCommandScope.DEFAULT_TIMEOUT_MS;
         if (getMorphium() != null && getMorphium().getDriver() instanceof InMemoryDriver drv) {
@@ -2662,17 +2665,17 @@ public class InMemAggregator<T, R> implements Aggregator<T, R> {
             timeoutMs = drv.getJavascriptTimeoutMs();
         }
         try (JsCommandScope __jsScope = JsCommandScope.open(0, enabled, timeoutMs)) {
-            return doAggregationInternal();
+            return doAggregationInternal(stages);
         }
     }
 
-    private List<Map<String, Object>> doAggregationInternal() {
+    private List<Map<String, Object>> doAggregationInternal(List<Map<String, Object>> stages) {
         if (getMorphium() == null) {
             throw new IllegalStateException("Morphium not set");
         }
 
         // the whole pipeline before the first stage runs, so that a refused one has no effect
-        PathLimit.checkExpression(getPipeline(), PathLimit.OTHER);
+        PathLimit.checkExpression(stages, PathLimit.OTHER);
 
         Query<?> q;
         // Special handling for Map-based aggregations: there is no @Entity, so creating a typed Query would fail.
@@ -2688,13 +2691,13 @@ public class InMemAggregator<T, R> implements Aggregator<T, R> {
 
         if (getMorphium().getDriver() instanceof InMemoryDriver drv && drv.isNamespaceChecksEnabled()) {
             NamespaceRules.Refusal refusal = NamespaceRules.checkAggregation(q.getDB(), q.getCollectionName(),
-                    getPipeline(), drv.namespaceLookup());
+                    stages, drv.namespaceLookup());
             if (refusal != null) {
                 throw drv.namespaceException(refusal);
             }
         }
 
-        List<Map<String, Object>> pipeline = getPipeline();
+        List<Map<String, Object>> pipeline = stages;
         QueryHelper.rejectWhereInContext(pipeline);
         List<Map<String, Object>> result;
         int firstStage = 0;

@@ -16,6 +16,7 @@ import java.util.List;
 import java.util.Map;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 
 
 @Tag("core")
@@ -58,6 +59,37 @@ public class AggregationCountTest extends MultiDriverTestBase {
             List<Map> res = agg.aggregate();
             log.info(Utils.toJsonString(res));
             assertEquals(0, agg.getCount());
+        }
+    }
+
+    /** #665: getCount() does not change the aggregator, it can be called again and aggregate() still returns the documents */
+    @ParameterizedTest
+    @MethodSource("getMorphiumInstances")
+    public void getCountDoesNotChangeThePipeline(Morphium morphium) throws Exception {
+        try (morphium) {
+            createUncachedObjects(morphium, 20);
+
+            Aggregator<ReadFromPrimary, Map> agg = morphium.createAggregator(ReadFromPrimary.class, Map.class);
+            agg.setCollectionName(morphium.getMapper().getCollectionName(UncachedObject.class));
+            agg.match(morphium.createQueryFor(ReadFromPrimary.class).f(UncachedObject.Fields.counter).gt(10));
+            int stages = agg.getPipeline().size();
+            assertEquals(9, agg.getCount());
+            assertEquals(9, agg.getCount(), "second call");
+            assertEquals(stages, agg.getPipeline().size());
+            assertEquals(9, agg.aggregate().size());
+        }
+    }
+
+    /** #665: also a getCount() that fails leaves the pipeline as it was; only the InMemoryDriver had restored it on success only */
+    @ParameterizedTest
+    @MethodSource("getMorphiumInstances")
+    public void failedGetCountDoesNotChangeThePipeline(Morphium morphium) throws Exception {
+        try (morphium) {
+            createUncachedObjects(morphium, 1);
+            Aggregator<UncachedObject, Map> agg = morphium.createAggregator(UncachedObject.class, Map.class);
+            agg.addOperator(Map.of("$noSuchStage", Map.of()));
+            assertThrows(RuntimeException.class, agg::getCount);
+            assertEquals(List.of(Map.of("$noSuchStage", Map.of())), agg.getPipeline());
         }
     }
 //

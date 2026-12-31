@@ -374,6 +374,18 @@ A write concern set on an `AggregateMongoCommand` is sent under its right name; 
 #### A command takes a new connection when its own is closed (#661)
 `executeAsync()` of the admin commands (`shutdown` among them), `DistinctMongoCommand.execute()` and `DropDatabaseMongoCommand.execute()` retried on the connection they had lost, so every retry failed. All commands give a closed connection back and borrow a new one now.
 
+#### A buffered `dropCollection` runs where it was queued (#674)
+**Changed behaviour:** the drop of a `@WriteBuffer` class ran on another thread, beside the flush: it could delete documents written after it, or run before earlier writes, which then created the collection again. Its success was reported before it was done, and a failed drop reported success and error. The flush now writes what was queued before for the collection, drops on its own thread, then goes on; the callback is called once. The guarantee holds within the queue of one class and one flush.
+An index that cannot be created for a new collection now fails the buffered write, as it fails a direct one (callback called once, entry kept in `getUnresolvedWrites()`); before, the write ran and the callback got an error as well as the success.
+A buffered write into a `@Capped` collection that did not exist yet always failed: the buffered writer sent `create` without the collection name.
+The log of a failed bulk no longer contains the server reply.
+
+#### `Aggregator.getCount()` does not change the aggregator (#665)
+It appended its `$count` stage to the pipeline of the aggregator: a second `getCount()` against a server returned 1, and `aggregate()` afterwards returned the count document. The InMemoryDriver kept the stage after a failed run.
+
+#### A bulk update translates the names inside a dotted path (#664)
+`MorphiumBulkContext` translated single names only: `child.plainColor` was written as a new key `plainColor` beside the stored `plain_color`. The typed `add...Request` methods now resolve dotted paths as `Query.set()` does, and `addRenameRequest` translates the new name too. `addCustomUpdateRequest` stays raw.
+
 #### `Query.tail()` against a server does not end silently (#676)
 **Changed behaviour:** `maxWait` was sent as `maxTimeMS` of the `find`; mongod added up its working time over all `getMore`s, ended the cursor with an error, and `tail()` returned as if nothing had happened, after polling without pause. `maxWait` is now the wait of one `getMore` on the server (at most 10000 ms, 0 or less: 10000), and the tail goes on until the callback vetoes, the server closes the cursor or Morphium is closed. An error answer raises `MorphiumDriverException`, a missing answer `MorphiumDriverNoReplyException`. `GetMoreMongoCommand` sends `maxTimeMS` (it sent `maxTimeMs`, which no server reads); the InMemoryDriver honours it. New: `Morphium.isClosed()`.
 

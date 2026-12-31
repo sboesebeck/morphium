@@ -735,6 +735,8 @@ Marker annotation (analogous to `@Lifecycle`). Without `@CascadeAware`, cascade 
 )
 ```
 
+A buffered `dropCollection` runs in the flush after the writes of the class queued before it for the same collection, and before the later ones; its callback is called once, after the drop. This does not order writes of another class, `@Version` entities (not buffered) or a flush running on another thread. A full buffer with `WRITE_NEW` can let the drop (or a later write) overtake queued operations, `IGNORE_NEW` and `DEL_OLD` can discard them, drops included.
+
 **@AsyncWrites**
 ```java
 @AsyncWrites // All writes are asynchronous

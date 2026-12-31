@@ -353,7 +353,8 @@ public class AggregatorImpl<T, R> implements Aggregator<T, R> {
 
     @Override
     public long getCount() {
-        List<Map<String, Object>> pipeline = getPipeline();
+        // a copy: getPipeline() is the list the aggregator keeps (#665)
+        List<Map<String, Object>> pipeline = new ArrayList<>(getPipeline());
         pipeline.add(Doc.of("$count", "num"));
         List<Map<String, Object>> res = null;
         AggregateMongoCommand cmd = getAggregateCmd();

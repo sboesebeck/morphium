@@ -641,7 +641,7 @@ document, and for a plaintext value in an `@Encrypted` field, which cannot be re
 ### 22. Update values are mapped like `store()` maps
 
 `Query.set`, `findOneAndUpdate(Map)`, `Query.modify()`, the buffered writer and the bulk context map embedded objects, entities, enums, `java.time`, collections the way `store()` does,
-and **translate the keys** to the stored names (`expiresAt` becomes `expires_at`).
+and **translate the keys** to the stored names (`expiresAt` becomes `expires_at`, `child.plainColor` becomes `child.plain_color`, also as the new name of a bulk rename).
 
 A `java.time` value takes the form that `store()` writes, and that depends on `useBsonDateForJavaTime` (default `false`):
 
@@ -752,6 +752,9 @@ entry ends in `onOperationError` and `getUnresolvedWrites()`.
 6.x called `onOperationSucceeded` before the bulk was sent, and a bulk that failed was only logged. 7.0 reports after the bulk: a write that failed, or whose outcome is unknown, goes to `onOperationError` and is kept
 in memory. It is **not** retried. `((BufferedMorphiumWriterImpl) morphium.getConfig().writerSettings().getBufferedWriter()).getUnresolvedWrites()` lists these entries; check the database, then remove each with
 `discardUnresolvedWrite(...)`.
+
+A buffered `dropCollection` runs on the flushing thread, between the writes of its class that were queued before and after it, and its callback is called once, after the drop (#674). 6.x ran it
+beside them on another thread. A flush can therefore take as long as the drop (up to 10 s if another client creates the collection again).
 
 #### The buffer count includes a flush in progress (MOR-176)
 
