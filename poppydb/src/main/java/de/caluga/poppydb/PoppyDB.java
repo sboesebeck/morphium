@@ -350,6 +350,7 @@ public class PoppyDB {
         driver.setChangeStreamHistoryLimit(REPLICATION_REPLAY_BUFFER_EVENTS);
         driver.setChangeStreamHistoryByteBudget(REPLICATION_REPLAY_BUFFER_BYTES);
         cursorManager.setReplicationCursorQueueSize(REPLICATION_REPLAY_BUFFER_EVENTS);
+        cursorManager.setReplayBufferByteBudget(REPLICATION_REPLAY_BUFFER_BYTES);
         this.roleLookup = new RoleLookup(driver, this::isSecondarySyncing);
     }
 
@@ -446,12 +447,13 @@ public class PoppyDB {
      */
     public void setReplayBufferByteBudget(long bytes) {
         driver.setChangeStreamHistoryByteBudget(bytes);
+        cursorManager.setReplayBufferByteBudget(bytes);
     }
 
     /**
      * Replay-buffer count bound (change-stream history events) - see
      * InMemoryDriver.setChangeStreamHistoryLimit - and the event capacity of newly created
-     * replication cursor queues (MOR-181) - see
+     * replication cursor queues without a byte budget (cursor-queue-budget 0) - see
      * WatchCursorManager.setReplicationCursorQueueSize. Independent of the byte budget: the ring
      * buffer evicts on overflow of either, so on a busy bus the count cap is the harder limit.
      */

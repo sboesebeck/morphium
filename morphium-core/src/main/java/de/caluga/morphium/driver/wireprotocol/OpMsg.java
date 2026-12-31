@@ -6,6 +6,7 @@ import de.caluga.morphium.driver.bson.BsonEncoder;
 
 import java.io.ByteArrayOutputStream;
 import java.io.IOException;
+import java.nio.charset.StandardCharsets;
 import java.util.*;
 import java.util.zip.CRC32C;
 
@@ -96,7 +97,7 @@ public class OpMsg extends WireProtocolMessage {
         // exactly size-16 bytes from offset. bytes.length is only correct for exact-size arrays —
         // with a zero-copy backing array (PoppyDB's Netty decoder) the buffer can hold further
         // pipelined messages (mongorestore does this), and parsing must not run into them.
-        int len = getSize() > 0 ? offset + getSize() - 16 : bytes.length;
+        int len = payloadEnd(bytes, offset);
         if ((getFlags() & CHECKSUM_PRESENT) != 0) {
             len -= 4;
         }
@@ -106,6 +107,7 @@ public class OpMsg extends WireProtocolMessage {
             byte section = bytes[idx];
             idx++;
             if (section == 0) {
+                boundedSize(bytes, idx, len);
                 Doc result = new Doc();
                 int l = BsonDecoder.decodeDocumentIn(result, bytes, idx, getMaxBsonDepth());
                 firstDoc = result;
@@ -114,11 +116,12 @@ public class OpMsg extends WireProtocolMessage {
                 //size
                 //sequence ID
                 //Documents
-                int size = readInt(bytes, idx);
-                String seqId = readString(bytes, idx + 4);
-                int strLen = strLen(bytes, idx + 4);
+                int size = boundedSize(bytes, idx, len);
+                int strLen = boundedStrLen(bytes, idx + 4, idx + size);
+                String seqId = new String(bytes, idx + 4, strLen - 1, StandardCharsets.UTF_8);
                 int i = 0;
                 while (4 + strLen + i < size) {
+                    boundedSize(bytes, idx + 4 + strLen + i, idx + size);
                     Doc doc = new Doc();
                     i += BsonDecoder.decodeDocumentIn(doc, bytes, idx + 4 + strLen + i, getMaxBsonDepth());
                     addDoc(seqId, doc);

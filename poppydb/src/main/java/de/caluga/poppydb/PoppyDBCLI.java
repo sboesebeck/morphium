@@ -856,10 +856,12 @@ public class PoppyDBCLI {
         System.out.println("  --cursor-queue-budget <size>: Per-cursor byte budget for a watch cursor's buffered events (same size syntax");
         System.out.println("                               as --replay-buffer, default 64m, 0 = byte cap off). A slow consumer whose");
         System.out.println("                               buffered events exceed the budget is killed, same policy as the count cap.");
+        System.out.println("                               A replication watch cursor may hold the larger of this and --replay-buffer");
+        System.out.println("                               (--replay-buffer 0: four times this); 0 leaves it --replay-buffer-events only.");
         System.out.println("  --cursor-queue-events <n>  : Count cap of one CLIENT watch cursor's event queue (default 10000). A consumer");
         System.out.println("                               further behind is killed; a resume whose replay would not fit is answered");
         System.out.println("                               ChangeStreamHistoryLost (286) up front so the client re-registers fresh.");
-        System.out.println("                               Replication watch cursors use --replay-buffer-events instead (default 100000).");
+        System.out.println("                               Replication watch cursors are bounded by bytes instead, see --cursor-queue-budget.");
         System.out.println("  --global-cursor-budget <size>: Global byte budget across ALL watch cursors' buffered events (same size syntax");
         System.out.println("                               as --replay-buffer, default 0 = disabled (global cap off)). Prevents the fleet");
         System.out.println("                               from pinning unbounded memory across many cursors; overflow kills the newest cursor.");

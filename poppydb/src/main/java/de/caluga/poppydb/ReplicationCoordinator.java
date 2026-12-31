@@ -524,7 +524,7 @@ public class ReplicationCoordinator {
         switch (outcome) {
             case TIMEOUT:
             case NO_SECONDARIES:
-                // Both are answered as WriteConcernFailed and both come in storms when no
+                // Both are answered as WriteConcernTimeout and both come in storms when no
                 // secondary acknowledges - one rate-limited log for the two.
                 logTimeout(waiter, outcome);
                 break;

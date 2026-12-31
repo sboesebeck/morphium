@@ -109,6 +109,7 @@ Come from 6.2 or older? Do [6.2 to 6.3](migration-v6_2-to-v6_3.md) first.
 | [67](#67-aggregation-expressions-answer-as-mongodb-does-693) | Expressions of the InMemoryDriver and PoppyDB: null operands, number types, errors with codes, also in `find` with `$expr`; `Expr.allElementsTrue(a, b)` sends one array | you use aggregation expressions on the InMemoryDriver or PoppyDB, or `allElementsTrue`/`anyElementTrue` with several arguments | correct expectations of types and null results |
 | [69](#69-collection-validators-are-enforced-630) | InMemoryDriver and PoppyDB enforce the validator of a collection and refuse unsupported `create` options | you use `schemaDef` or create collections with a `validator` | correct the documents or the rule; upgrade every PoppyDB member before you create a validator |
 | [70](#70-more-operators-and-conversions-answer-as-mongodb-does-696) | InMemoryDriver and PoppyDB: `$range`, `$split`, `$objectToArray`, `$substr*`, roots and logarithms and more answer and refuse as MongoDB does | you use these operators on the InMemoryDriver or PoppyDB | check expectations and error handling |
+| [71](#71-errors-and-limits-that-show-up-now-dropcollection-indexes-poppydb-wire-and-replication) | `dropCollection` raises real errors; compound index order counts; PoppyDB limits a replication cursor by bytes and names code 64 `WriteConcernTimeout` | you call `dropCollection` without a callback, or run PoppyDB | handle the exception; check the PoppyDB heap |
 
 **PoppyDB operators**
 
@@ -1472,6 +1473,17 @@ In JDQL an integer literal that an `int`, `short` or `byte` field cannot hold is
 
 **Do:** start the application and build the Quarkus application once, correct the refused names, and check `Sort` properties that come from outside.
 
+### 71. Errors and limits that show up now: `dropCollection`, indexes, PoppyDB wire and replication
+
+**Affected:** code that calls `dropCollection` without a callback; tests on the InMemoryDriver and PoppyDB; PoppyDB operators.
+
+- `dropCollection(cls, collection, null)` and `dropCollection(cls, null)` swallowed every failure. They throw now, except when the collection does not exist. A collection name is enough, the class need not be an entity.
+- InMemoryDriver and PoppyDB: `{a:1,b:1}` and `{b:1,a:1}` are two different indexes, as on MongoDB. A refused insert and an update without a match create no collection.
+- PoppyDB: the replication cursor is limited by bytes, the larger of `replay-buffer-budget` (default 256 MB) and four times `cursor-queue-budget`, no longer by 100000 events. A lagging secondary can now hold up to that many bytes: check the heap.
+- PoppyDB: error answers carry `codeName`; code 64 is named `WriteConcernTimeout` (was `WriteConcernFailed`). A message that cannot be decompressed is answered with code 17 and the connection is closed. An insert that failed without an error code is not reported as 11000 any more.
+
+**Do:** handle `MorphiumDriverException` where a drop may fail, for example during shutdown or a failover. Check code that compares the `codeName` text.
+
 ## Tests with the InMemoryDriver
 
 ### 47. The InMemoryDriver stores what a wire driver reads back
@@ -1826,6 +1838,7 @@ No listener or answer callback is started after `terminate()`; one that is runni
 - [ ] (65) Search for `setHintString(`/`setHintMap(` on queries that call `distinct`: the hint has to name an existing index.
 - [ ] (66) Search for `.out(` and `.merge(` on aggregators whose target class has `@WriteSafety`.
 - [ ] (68) Check the names in derived repository methods, `@OrderBy` and `Sort`, and integer and `Float` literals in `@Query`.
+- [ ] (71) Search for `dropCollection(` with a `null` callback; with PoppyDB check the heap against `replay-buffer-budget`, and code that reads `codeName`.
 
 **Tests with the InMemoryDriver**
 

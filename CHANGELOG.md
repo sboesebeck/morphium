@@ -359,6 +359,21 @@ One atomic conditional update or upsert per repository method (`where`, `set`, `
 
 ### Fixed
 
+#### PoppyDB: a replication cursor is bounded by bytes, not by the number of events
+Many small events reached the cap of 100000 events and killed the cursor before the flow control braked any writer. The limit is now the larger of `replay-buffer-budget` and four times `cursor-queue-budget` in bytes; with `cursor-queue-budget 0` the event cap applies as before.
+
+#### PoppyDB: broken wire messages (GitHub #585)
+Lengths are checked against the message, not the receive buffer. A compressed message that cannot be decompressed is answered with code 17 and the connection is closed. Error answers carry `codeName`; the write concern timeout (64) is named `WriteConcernTimeout`, as mongod does (was `WriteConcernFailed`). An insert that fails without an error code is no longer reported as a duplicate key (11000).
+
+#### InMemoryDriver and PoppyDB: refused writes and compound indexes
+A refused insert, and an update that matches nothing, no longer leave a new empty collection behind. `{a:1,b:1}` and `{b:1,a:1}` are two indexes, and the order of the fields survives replication.
+
+#### The single connection driver stays closed, and the election client restarts
+A heartbeat tick or a waiting `getConnection()` could revive a closed `SingleMongoConnectDriver`. After `stop()` and `start()` PoppyDB's election client sends vote requests and heartbeats again.
+
+#### `dropCollection` raises real errors
+`dropCollection(cls, collection, null)` swallowed every failure. Without a callback it now throws; a missing collection is still no error. With a collection name the class need not be an entity (`Map.class`).
+
 #### Collection validators are enforced by the InMemoryDriver and PoppyDB (#630)
 `create` with `validator`, `validationLevel` (`strict`, `moderate`, `off`, `constraint`) and `validationAction` (`error`, `warn`, `errorAndLog`) was accepted and ignored.
 `create` refuses what it used to drop silently: unknown options (40415), `viewOn`, `pipeline`, `clusteredIndex` and `encryptedFields` (115) and

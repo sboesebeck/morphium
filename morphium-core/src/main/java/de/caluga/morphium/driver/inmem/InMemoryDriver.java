@@ -3648,6 +3648,8 @@ public class InMemoryDriver implements MorphiumDriver, MongoConnection {
             if (customData != null) {
                 doc.put("customData", customData);
             }
+            // the stored document must not alias the maps of the caller (MOR-163)
+            doc = copyOrdered(doc);
             // Resolved INSIDE the lock on purpose: getCollection() CREATES the collection when
             // it does not exist yet. Fetched before locking, two concurrent user writes each
             // created their own list, then checked that (empty) list and acted on it - the
@@ -3854,6 +3856,8 @@ public class InMemoryDriver implements MorphiumDriver, MongoConnection {
                     }
                 }
 
+                // the stored document must not alias the maps of the caller (MOR-163)
+                replacement = copyOrdered(replacement);
                 users.removeIf(doc -> id.equals(doc.get("_id")));
                 users.add(replacement);
                 // The user-write paths mutate this list directly, bypassing the generic
@@ -6294,7 +6298,7 @@ public class InMemoryDriver implements MorphiumDriver, MongoConnection {
         var indices = new ArrayList<Map<String, Object>>();
         if (idx != null)
             for (var i : idx) {
-                Map<String, Object> index = new HashMap<>();
+                Map<String, Object> index = new LinkedHashMap<>();
                 index.put("v", 2.0);
 
                 for (var e : i.entrySet()) {
@@ -11071,6 +11075,14 @@ public class InMemoryDriver implements MorphiumDriver, MongoConnection {
             }
 
             removeWorkingListPositions(objs, origIdx, oversizedPos);
+
+            // mongod creates no collection for an insert it refuses as a whole (MOR-223)
+            if (objs.isEmpty() && (!tooDeep.isEmpty() || !writeErrors.isEmpty()) && existingCollection(db, collection) == null) {
+                writeErrors.addAll(tooDeep);
+                writeErrors.sort(Comparator.comparingInt(e -> (Integer) e.get("index")));
+                return writeErrors;
+            }
+
             // NO unique-index pre-check here anymore: CollectionIndexStore.onInsert (the loop
             // further down) is the single authority for uniqueness - committed-document conflicts
             // and intra-batch conflicts alike surface there as per-doc writeErrors, with mongod's
@@ -11128,7 +11140,9 @@ public class InMemoryDriver implements MorphiumDriver, MongoConnection {
 
                 if (o.get("_id") != null && indexStore.containsId(o.get("_id"))) {
                     if (ordered) {
-                        throw new MorphiumDriverException("Duplicate _id! " + o.get("_id"), null);
+                        MorphiumDriverException duplicate = new MorphiumDriverException("Duplicate _id! " + o.get("_id"), null);
+                        duplicate.setMongoCode(11000);
+                        throw duplicate;
                     }
                     // mongod's shape: keyPattern/keyValue name the violated index and key, the
                     // message names the index - the write retry's own-_id reconciliation
@@ -13246,7 +13260,10 @@ public class InMemoryDriver implements MorphiumDriver, MongoConnection {
             // getIndexStore's lifecycle contract. The upsert-insert path does not need this: its
             // physical insert happens later via storeInternal(), which fetches/maintains the same
             // (keyed by db+"."+collection) store itself.
-            CollectionIndexStore indexStore = getIndexStore(db, collection);
+            // As on mongod an update without a match creates no collection (MOR-223), getIndexStore() would. An upsert does,
+            // also a refused one, as on mongod.
+            CollectionIndexStore indexStore = lst.isEmpty() && existingCollection(db, collection) == null
+                    ? new CollectionIndexStore() : getIndexStore(db, collection);
             // an upsert that inserts is checked by storeInternal
             CollectionValidator rule = validator(db, collection);
 
@@ -17343,7 +17360,8 @@ public class InMemoryDriver implements MorphiumDriver, MongoConnection {
     /** the stored form of an index; puts the generated name into the options if they have none */
     @SuppressWarnings("unchecked")
     private Map<String, Object> describeIndex(Map<String, Object> indexDef, Map<String, Object> options) {
-        Map<String, Object> index = new HashMap<>(indexDef);
+        // the order of the fields of a compound index is part of it
+        Map<String, Object> index = new LinkedHashMap<>(indexDef);
         index.put("$options", options);
 
         if (!options.containsKey("name")) {
@@ -17371,31 +17389,22 @@ public class InMemoryDriver implements MorphiumDriver, MongoConnection {
     }
 
     private static Map<String, Object> findIndexWithKeys(List<Map<String, Object>> indexes, Map<String, Object> indexDef) {
-
         for (var i : indexes) {
-            if (i.size() - 1 != indexDef.size()) {
-                continue;
-            }
-
-            boolean found = true;
-
-            for (var e : indexDef.entrySet()) {
-                if (e.getKey().startsWith("$")) {
-                    continue;
-                }
-
-                if (!i.containsKey(e.getKey()) || !i.get(e.getKey()).equals(e.getValue())) {
-                    found = false;
-                    break;
-                }
-            }
-
-            if (found) {
+            if (sameIndexKeys(i, indexDef)) {
                 return i;
             }
         }
 
         return null;
+    }
+
+    /** the same fields with the same values in the same order: {a: 1, b: 1} and {b: 1, a: 1} are two indexes, as on mongod */
+    private static boolean sameIndexKeys(Map<String, Object> first, Map<String, Object> second) {
+        return keyEntries(first).equals(keyEntries(second));
+    }
+
+    private static List<Map.Entry<String, Object>> keyEntries(Map<String, Object> index) {
+        return index.entrySet().stream().filter(e -> !e.getKey().startsWith("$")).toList();
     }
 
     /**
@@ -17605,7 +17614,7 @@ public class InMemoryDriver implements MorphiumDriver, MongoConnection {
             Map<String, Object> keys = new LinkedHashMap<>(existing);
             keys.remove("$options");
 
-            if (keys.equals(indexDef)) {
+            if (sameIndexKeys(keys, indexDef)) {
                 return;
             }
         }
@@ -17987,7 +17996,7 @@ public class InMemoryDriver implements MorphiumDriver, MongoConnection {
 
             // 11000 as it is: retrying the transaction cannot succeed, so no TransientTransactionError
             checkDocuments(index.keys(), index.options(), changes.values().stream().map(c -> c.result).filter(Objects::nonNull).toList());
-            Map<String, Object> descriptor = new HashMap<>(index.keys());
+            Map<String, Object> descriptor = new LinkedHashMap<>(index.keys());
             descriptor.put("$options", index.options());
             known.add(descriptor);
         }

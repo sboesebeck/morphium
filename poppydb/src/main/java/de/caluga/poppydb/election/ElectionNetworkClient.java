@@ -25,7 +25,8 @@ public class ElectionNetworkClient {
     private static final Logger log = LoggerFactory.getLogger(ElectionNetworkClient.class);
 
     private final ElectionManager electionManager;
-    private final ExecutorService executor;
+    // shut down by stop(), a later start() creates a new one
+    private volatile ExecutorService executor;
 
     // Connection pool to peers (host:port -> driver)
     final ConcurrentHashMap<String, SingleMongoConnectDriver> peerConnections = new ConcurrentHashMap<>();
@@ -76,7 +77,11 @@ public class ElectionNetworkClient {
 
     public ElectionNetworkClient(ElectionManager electionManager) {
         this.electionManager = electionManager;
-        this.executor = Executors.newCachedThreadPool(r -> {
+        this.executor = createExecutor();
+    }
+
+    private ExecutorService createExecutor() {
+        return Executors.newCachedThreadPool(r -> {
             Thread t = new Thread(r, "ElectionNetwork-" + electionManager.getMyAddress());
             t.setDaemon(true);
             return t;
@@ -114,10 +119,19 @@ public class ElectionNetworkClient {
     /**
      * Start the network client and wire up election callbacks.
      */
-    public void start() {
+    public synchronized void start() {
         if (running) {
             return;
         }
+
+        if (executor.isShutdown()) {
+            executor = createExecutor();
+        }
+
+        // state of the run before: a heartbeat left as "in flight" would silence that peer for good
+        heartbeatInFlight.clear();
+        heartbeatFailures.clear();
+        peerLastUsed.clear();
         running = true;
 
         synchronized (connectionsLock) {
@@ -147,7 +161,7 @@ public class ElectionNetworkClient {
      * sweep) may revive that driver for the duration of the request. The request closes it again
      * when it ends.
      */
-    public void stop() {
+    public synchronized void stop() {
         // Deliberately NOT short-circuiting on !running: connections can exist without the
         // client ever having been started (a caller that only used getOrCreateConnection), and
         // returning early there left drivers, sockets and their schedulers alive - visible as

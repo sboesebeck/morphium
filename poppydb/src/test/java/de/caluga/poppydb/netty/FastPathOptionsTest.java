@@ -1,5 +1,7 @@
 package de.caluga.poppydb.netty;
 
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
+import de.caluga.morphium.driver.MorphiumDriverException;
 import de.caluga.morphium.driver.Doc;
 import de.caluga.morphium.driver.MorphiumId;
 import de.caluga.morphium.driver.commands.FindCommand;
@@ -352,5 +354,28 @@ public class FastPathOptionsTest {
                 "collation", Doc.of("locale", "en", "strength", 1)))));
 
         assertEquals(0, countAll(), "a case-insensitive collation must let the delete match");
+    }
+
+    /** A failure of the engine without a code is not a duplicate key. */
+    @Test
+    public void anUncodedInsertFailureIsNotReportedAsDuplicateKey() {
+        InMemoryDriver failing = new InMemoryDriver() {
+            @Override
+            public List<Map<String, Object>> insert(String db, String collection, List<Map<String, Object>> objs,
+                    Map<String, Object> wc, boolean ordered) throws MorphiumDriverException {
+                throw new MorphiumDriverException("the engine failed", null);
+            }
+        };
+        failing.connect();
+
+        try {
+            MongoCommandHandler handler = new MongoCommandHandler(failing, null, null, null, new AtomicInteger(1),
+                    "localhost", 17017, "rs0", List.of("localhost:17017"), true, "localhost:17017", 0, () -> null);
+            assertThatThrownBy(() -> handler.processInsertDirect(Doc.of("$db", "db", "insert", "c",
+                    "documents", List.of(Doc.of("_id", 1)))))
+                    .isInstanceOf(MorphiumDriverException.class).hasMessageContaining("the engine failed");
+        } finally {
+            failing.close();
+        }
     }
 }
