@@ -1494,7 +1494,14 @@ Also from #698:
 - A missing `on` field of `$merge` is `null` (was error 51132), unless the unique index is sparse.
 - The order of the fields is kept in documents built by `$addFields`, `$project`, `$mergeObjects` and a compound `_id`.
 
-**Affected:** tests that expect `null` for such paths or for missing fields, or field names with dots from `$project`/`$addFields`; `$expr` filters that compare with `null`; pipelines that used an expression as accumulator.
+Refused now, as MongoDB refuses it:
+
+- A wrong number of operands of an expression operator (16020, 28667 for a range, 50723 for `$toInt` and the like) and unknown or missing parameters of the operators that take a document (`$cond`, `$filter`, `$dateToString`, `$switch` and so on, each with its own code). `{$eq: ["$a"]}` answered `true` before. The Java API builders `Expr.eq/ne/lt/lte/gt/gte` with one argument and `Expr.atanh` with two build such expressions.
+- `$project` mixing inclusion and exclusion (31254, 31253, 31310, 31252; only `_id` may go the other way) and `$project: {}` (51272).
+- `$merge` whose `on` fields have no unique index on exactly these fields (51183), also when the target collection does not exist. Partial and hashed indexes and another collation do not count. Create the index before the pipeline runs.
+- `n` of `$firstN`, `$lastN`, `$minN`, `$maxN`, `$topN`, `$bottomN` that is no positive integer outside of `$group`/`$bucket` (5787902, 5787903, 5787908), and a reference in `n` in `$bucketAuto` (4544714).
+
+**Affected:** tests that expect `null` for such paths or for missing fields, or field names with dots from `$project`/`$addFields`; `$expr` filters that compare with `null`; pipelines that used an expression as accumulator; `$merge` on fields other than `_id` without a unique index; pipelines MongoDB refuses that ran in tests.
 
 **Do:** compare the results with a real MongoDB; wrap expressions in `$first`, `$sum` or another accumulator.
 
@@ -1861,7 +1868,7 @@ No listener or answer callback is started after `terminate()`; one that is runni
 - [ ] (50) Check entity collection names with `$` (nested `useFQN`), messaging topics with `$`, names over 255 bytes and user/role commands with an invalid `$db`; on PoppyDB check the startup WARNs for invalid namespaces.
 - [ ] (51) Search `$where` scripts for bare field names (use `this.field`), look for code that expects mapReduce JSON objects/strings or treats script errors as false, and start PoppyDB with `--server-side-javascript true` if its clients need scripts.
 - [ ] (69) Search for `schemaDef` and for `validator`: invalid writes are now refused by the InMemoryDriver and PoppyDB.
-- [ ] (74) Check pipelines that read paths through arrays or unwind them, `$group`/`$bucket` fields without an accumulator, dotted names in `$project`/`$addFields`, and `$expr` comparisons with `null`.
+- [ ] (74) Check pipelines that read paths through arrays or unwind them, `$group`/`$bucket` fields without an accumulator, dotted names in `$project`/`$addFields`, `$expr` comparisons with `null`, and `$merge` `on` fields without a unique index.
 - [ ] (58) Check for errors when indexes are created on the InMemoryDriver or PoppyDB, and for duplicates under unique indexes.
 - [ ] (67, 70) Search for casts to `Double` on aggregation results and for expressions that relied on null being skipped.
 

@@ -364,6 +364,9 @@ One atomic conditional update or upsert per repository method (`where`, `set`, `
 refused. Every numeric zero is false. `$eq`, `$lt` and the other comparisons tell a missing value from `null`. `$mergeObjects` refuses what is no
 document (40400). Fixed: `$firstN`, `$lastN`, `$minN`, `$maxN`, `$top`, `$bottom`, `$topN`, `$bottomN`, `$median` and `$percentile` in `$group`,
 `$bucket` and `$bucketAuto`; `$merge` with a missing `on` field; lost field order and error codes. Details: migration guide, item 74.
+**Breaking:** what MongoDB refuses is refused with its codes: a wrong number of operands or wrong parameters of an expression operator (16020, 28667 and
+the codes of the operator), `$project` mixing inclusion and exclusion (31254, 31253) or without a field (51272), `$merge` `on` fields without a unique
+index (51183), a wrong `n` in `$bucketAuto`, `$setWindowFields` and `$firstN` and the like.
 
 #### Aggregation: paths through arrays and more (GitHub #697, InMemoryDriver and PoppyDB)
 **Breaking:** `"$a.b"` through an array is the array of the values of its elements (was `null`), also in `$group`, `$bucket`, `$sortByCount`, `$lookup`
