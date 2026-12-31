@@ -472,8 +472,9 @@ public class DualChannelMessaging extends Thread implements ShutdownListener, Mo
         int coreSize = settings.getThreadPoolMessagingCoreSize();
         int maxSize = settings.getThreadPoolMessagingMaxSize();
         if (coreSize <= 0) {
-            // Core size 0 leads to effectively single-threaded execution with an unbounded queue.
-            // Interpret 0 as "auto" -> use max size for parallelism (virtual threads).
+            // With the unbounded queue the pool never grows beyond its core size, and a core size of 0
+            // would mean one thread. So 0 means "as many as the maximum" (platform threads); with a
+            // core size above 0 the maximum has no effect.
             coreSize = Math.max(1, maxSize);
         }
         threadPool = new ThreadPoolExecutor(

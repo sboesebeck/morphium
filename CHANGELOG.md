@@ -359,6 +359,9 @@ One atomic conditional update or upsert per repository method (`where`, `set`, `
 
 ### Fixed
 
+#### The configured maximum of the async operations pool had no effect (#644)
+**Changed behaviour:** async reads (`Query` and aggregation with a callback) and `queueTask` ran one after the other. The pool has `min(max, max(core, maxConnections / 4))` threads now (62 with the defaults; `core` with the `SingleMongoConnectDriver`), and idle threads end. Set `threadPoolAsyncOpMaxSize` to 1 for the old serial behaviour. `getActiveThreads()` and `getNumberOfAvailableThreads()` return 0 after `close()` instead of raising a `NullPointerException`. The messaging pools behave as before; with `threadPoolMessagingCoreSize` above 0 their maximum has no effect, which is documented now.
+
 #### Messaging: a listener added during or after `terminate()` left change stream monitors behind (#645)
 After `terminate()` no monitor is started any more, and `addListenerForTopic`/`addListenersForTopics` are ignored with a WARN. `MultiCollectionMessaging.start()` on a terminated instance raises `IllegalStateException` (it failed half way with a `RejectedExecutionException`). `ChangeStreamMonitor.start()`/`startAsync()` do nothing on a terminated monitor; its listeners are gone, create a new one.
 

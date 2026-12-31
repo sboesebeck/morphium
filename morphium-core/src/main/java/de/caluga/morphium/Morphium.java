@@ -220,52 +220,35 @@ public class Morphium extends MorphiumBase implements AutoCloseable {
         config = cfg;
         warnAboutUuidRepresentation();
         annotationHelper = new AnnotationAndReflectionHelper(cfg.objectMappingSettings().isCamelCaseConversionEnabled());
-        // BlockingQueue<Runnable> queue = new LinkedBlockingQueue<Runnable>() {
-        //     private static final long serialVersionUID = -6903933921423432194L;
-        //     @Override
-        //     public boolean offer(Runnable e) {
-        //         int poolSize = asyncOperationsThreadPool.getPoolSize();
-        //         int maximumPoolSize = asyncOperationsThreadPool.getMaximumPoolSize();
-        //
-        //         if (poolSize >= maximumPoolSize || poolSize > asyncOperationsThreadPool.getActiveCount()) {
-        //             return super.offer(e);
-        //         } else {
-        //             return false;
-        //         }
-        //     }
-        // };
+        // the constructor refuses a maximum below the core size; the effective size is set once the driver is known
         asyncOperationsThreadPool = new ThreadPoolExecutor(
                         getConfig().threadPoolSettings().getThreadPoolAsyncOpCoreSize(),
                         getConfig().threadPoolSettings().getThreadPoolAsyncOpMaxSize(),
-                        getConfig().threadPoolSettings().getThreadPoolAsyncOpKeepAliveTime(),
+                        Math.max(1, getConfig().threadPoolSettings().getThreadPoolAsyncOpKeepAliveTime()),
                         TimeUnit.MILLISECONDS,
                         new LinkedBlockingQueue<>(),
                         Thread.ofVirtual().name("asyncOp-", 0).factory()
         );
-        // new ThreadPoolExecutor(getConfig().getThreadPoolAsyncOpCoreSize(), getConfig().getThreadPoolAsyncOpMaxSize(), getConfig().getThreadPoolAsyncOpKeepAliveTime(),
-        //     TimeUnit.MILLISECONDS, queue);
-        // asyncOperationsThreadPool.setRejectedExecutionHandler((r, executor)-> {
-        //     try {
-        //         /*
-        //          * This does the actual put into the queue. Once the max threads
-        //          * have been reached, the tasks will then queue up.
-        //          */
-        //         executor.getQueue().put(r);
-        //     } catch (InterruptedException e) {
-        //         Thread.currentThread().interrupt();
-        //     }
-        // });
-        // asyncOperationsThreadPool.setThreadFactory(new ThreadFactory() {
-        //     private final AtomicInteger num = new AtomicInteger(1);
-        //     @Override
-        //     public Thread newThread(Runnable r) {
-        //         Thread ret = new Thread(r, "asyncOp " + num);
-        //         num.set(num.get() + 1);
-        //         ret.setDaemon(true);
-        //         return ret;
-        //     }
-        // });
         initializeAndConnect();
+        sizeAsyncOperationsThreadPool();
+    }
+
+    /**
+     * With an unbounded queue a ThreadPoolExecutor never has more than core threads, so core and
+     * maximum are set to the same size and idle threads end. A quarter of the connections: the
+     * writer may use half of them already, and the change streams need theirs.
+     */
+    private void sizeAsyncOperationsThreadPool() {
+        int core = getConfig().threadPoolSettings().getThreadPoolAsyncOpCoreSize();
+        int max = getConfig().threadPoolSettings().getThreadPoolAsyncOpMaxSize();
+        // one connection only: more threads would just wait for it
+        int size = morphiumDriver instanceof SingleMongoConnectDriver ? core
+                   : Math.min(max, Math.max(core, getConfig().connectionSettings().getMaxConnections() / 4));
+        size = Math.max(1, size);
+        // size is never above the maximum, so this order is always valid
+        asyncOperationsThreadPool.setCorePoolSize(size);
+        asyncOperationsThreadPool.setMaximumPoolSize(size);
+        asyncOperationsThreadPool.allowCoreThreadTimeOut(true);
     }
 
     private boolean uuidRepresentationWarned;
@@ -4132,12 +4115,16 @@ public class Morphium extends MorphiumBase implements AutoCloseable {
         executor.execute(runnable);
     }
 
+    /** @return how many async operations could start right now, 0 after close() */
     public int getNumberOfAvailableThreads() {
-        return asyncOperationsThreadPool.getMaximumPoolSize() - asyncOperationsThreadPool.getActiveCount();
+        ThreadPoolExecutor executor = asyncOperationsThreadPool;
+        return executor == null ? 0 : executor.getMaximumPoolSize() - executor.getActiveCount();
     }
 
+    /** @return the number of running async operations, 0 after close() */
     public int getActiveThreads() {
-        return asyncOperationsThreadPool.getActiveCount();
+        ThreadPoolExecutor executor = asyncOperationsThreadPool;
+        return executor == null ? 0 : executor.getActiveCount();
     }
 
     public void startTransaction() {

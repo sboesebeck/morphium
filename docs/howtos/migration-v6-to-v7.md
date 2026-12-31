@@ -83,6 +83,7 @@ Come from 6.2 or older? Do [6.2 to 6.3](migration-v6_2-to-v6_3.md) first.
 | [54](#54-async-watches-run-on-threads-of-their-own-618) | `watchAsync`/`watchDbAsync` run on threads of their own, in parallel; pipeline and running flag of `watchDbAsync` take effect | you start async watches, above all several, with the `SingleMongoConnectDriver`, with a pipeline or your own flag, or read `getActiveThreads()` | size the connection pool for one connection per watch, see the item |
 | [55](#55-borrowed-connections-of-the-wire-drivers-617-623) | `PooledDriver.getBorrowedConnections()` is keyed by the connection, not by the local port; an interrupted `SingleMongoConnectDriver.getConnection()` raises | you read that map, or interrupt threads that wait for the single connection | use the map's values; handle the `MorphiumDriverException` |
 | [59](#59-the-connection-url-is-applied-completely-358) | TLS, credentials and `authSource` of `atlasUrl` are used; `+` stays a `+`; an unusable value is refused | you set `atlasUrl` | check TLS and login of the URL against the server |
+| [61](#61-async-operations-run-in-parallel-644) | Async reads and `queueTask` run in parallel, up to a quarter of `maxConnections` | your callbacks rely on running one at a time | synchronize, or set `threadPoolAsyncOpMaxSize` to 1 |
 
 **Messaging**
 
@@ -1355,6 +1356,14 @@ in the URL are valid; write `%20` where a `+` meant a space. Explicit configurat
 
 **Do:** end a tail with a `MorphiumAccessVetoException` from the callback or by closing Morphium, not by waiting for `maxWait`; catch the exceptions and start the tail again where
 it has to survive a failover. A tail on an empty capped collection still ends at once on mongod, which closes such a cursor.
+
+### 61. Async operations run in parallel (#644)
+
+Reads with a callback (`Query` and aggregation) and `Morphium.queueTask` ran one after the other on one thread: the pool never grew beyond its core size of 1. It has `min(max, max(core, maxConnections / 4))` threads now, 62 with the defaults, and they end when idle. With the `SingleMongoConnectDriver` it keeps the core size.
+
+**Affected:** callbacks that rely on running one at a time, or that share state without synchronization.
+
+**Do:** `threadPoolSettings().setThreadPoolAsyncOpMaxSize(1)` for the old serial behaviour.
 
 ## Tests with the InMemoryDriver
 

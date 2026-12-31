@@ -259,8 +259,8 @@ cfg.messagingSettings()
 | `setAutoAnswer(boolean)` | false | Automatically answer messages |
 | `setMessagingImplementation(String)` | "StandardMessaging" | Implementation class alias |
 | `setMessagingClass(Class)` | `SingleCollectionMessaging` | The class `createMessaging()` returns. Any other class than the default wins over `messagingImplementation`; with the default the name decides |
-| `setThreadPoolMessagingCoreSize(int)` | 0 | Thread pool core size |
-| `setThreadPoolMessagingMaxSize(int)` | 100 | Thread pool max size |
+| `setThreadPoolMessagingCoreSize(int)` | 0 | Number of listener threads. 0: as many as the maximum; above 0: exactly that many |
+| `setThreadPoolMessagingMaxSize(int)` | 100 | Number of listener threads if the core size is 0; without effect otherwise |
 | `setThreadPoolMessagingKeepAliveTime(long)` | 2000 | Thread keep-alive time (ms) |
 
 ## Thread Pool Settings
@@ -273,9 +273,11 @@ cfg.threadPoolSettings()
 
 | Method | Default | Description |
 |--------|---------|-------------|
-| `setThreadPoolAsyncOpCoreSize(int)` | 1 | Core thread pool size |
-| `setThreadPoolAsyncOpMaxSize(int)` | 1000 | Maximum thread pool size |
-| `setThreadPoolAsyncOpKeepAliveTime(long)` | 1000 | Thread keep-alive time (ms) |
+| `setThreadPoolAsyncOpCoreSize(int)` | 1 | Lower bound of the pool size |
+| `setThreadPoolAsyncOpMaxSize(int)` | 1000 | Upper bound of async operations running at the same time (1: one after the other) |
+| `setThreadPoolAsyncOpKeepAliveTime(long)` | 1000 | Idle time after which a thread ends (ms) |
+
+The pool has `min(max, max(core, maxConnections / 4))` threads (at least 1), 62 with the defaults. With the `SingleMongoConnectDriver` it has `core` threads.
 
 ## Writer Settings
 

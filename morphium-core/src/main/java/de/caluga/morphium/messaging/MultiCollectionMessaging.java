@@ -2630,7 +2630,7 @@ public class MultiCollectionMessaging implements MorphiumMessaging {
 
     @Override
     public int getRunningTasks() {
-        return threadPool.getActiveCount();
+        return threadPool == null ? 0 : threadPool.getActiveCount();
     }
 
     @Override

@@ -75,6 +75,10 @@ public class MessagingSettings extends Settings {
         this.messagingFallbackPollInterval = messagingFallbackPollInterval;
         return this;
     }
+    /**
+     * Number of listener threads. 0 (the default): as many as {@link #getThreadPoolMessagingMaxSize()}.
+     * Greater than 0: exactly that many, the maximum has no effect then.
+     */
     public int getThreadPoolMessagingCoreSize() {
         return threadPoolMessagingCoreSize;
     }
@@ -82,6 +86,7 @@ public class MessagingSettings extends Settings {
         this.threadPoolMessagingCoreSize = threadPoolMessagingCoreSize;
         return this;
     }
+    /** Number of listener threads if the core size is 0, without effect otherwise. */
     public int getThreadPoolMessagingMaxSize() {
         return threadPoolMessagingMaxSize;
     }
