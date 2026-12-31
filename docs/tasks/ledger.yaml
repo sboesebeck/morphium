@@ -4241,3 +4241,47 @@ tasks:
   - 'Such a comparison is refused with a message that names the field and the literal, or converts it'
   source:
   - morphium-jakarta-data/src/main/java/de/caluga/morphium/data/JdqlMethodBridge.java
+- id: MOR-250
+  title: 'InMemoryDriver: $firstN, $topN, $median and other accumulators of $group are not computed'
+  type: defect
+  status: open
+  priority: 3
+  effort: M
+  description: 'Left open by GitHub #697. $firstN, $lastN, $minN, $maxN, $top, $bottom, $topN, $bottomN, $median and $percentile are accepted by name in $group but end as 15952 or as the value of the last document; $bucket and $bucketAuto compute neither $mergeObjects nor $stdDevPop/$stdDevSamp. mongod keeps a missing output of $topN and $firstN as null, unlike $push.'
+  acceptance:
+  - 'Each of them answers as MongoDB 9 in $group, $bucket and $bucketAuto, in a parity test'
+  source:
+  - morphium-core/src/main/java/de/caluga/morphium/driver/inmem/InMemAggregator.java
+- id: MOR-251
+  title: 'InMemoryDriver: dotted field names in $project and $addFields'
+  type: defect
+  status: open
+  priority: 2
+  effort: M
+  description: 'Found with GitHub #697. $project {"a.b": 1} over an array answers no field (MongoDB keeps the elements), a computed or included dotted name is written as a flat key "x.y" (MongoDB writes a nested document), $addFields "a.c" over an array of documents fails with a ClassCastException (MongoDB writes into each element).'
+  acceptance:
+  - 'The three cases answer as MongoDB 9, in a parity test'
+  source:
+  - morphium-core/src/main/java/de/caluga/morphium/driver/inmem/InMemAggregator.java
+- id: MOR-252
+  title: 'InMemoryDriver: comparisons treat a missing value as null'
+  type: defect
+  status: open
+  priority: 3
+  effort: M
+  description: 'Left open by GitHub #697. MongoDB 9 answers false for {$eq: ["$nix", null]} and true for {$lt: ["$nix", null]} with a missing field, the engine answers true and false. Only projections, document literals, $push, $addToSet, $type, $cond, $let and $getField keep missing apart from null.'
+  acceptance:
+  - 'The comparison operators order a missing value below null, in a parity test'
+  source:
+  - morphium-core/src/main/java/de/caluga/morphium/aggregation/Expr.java
+- id: MOR-253
+  title: 'InMemoryDriver: $merge refuses a missing "on" field that MongoDB takes as null'
+  type: defect
+  status: open
+  priority: 3
+  effort: S
+  description: 'Found with GitHub #697. MongoDB 9.0.4 takes a missing "on" field as null when the unique index is not sparse and answers 51132 with a sparse one; the engine always answers 51132.'
+  acceptance:
+  - '$merge of a document without the "on" field answers as MongoDB 9 with a sparse and a not sparse index, in a parity test'
+  source:
+  - morphium-core/src/main/java/de/caluga/morphium/driver/inmem/InMemAggregator.java

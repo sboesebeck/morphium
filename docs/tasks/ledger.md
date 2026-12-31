@@ -4,7 +4,7 @@ As of 2026-10-15. Generated from `docs/tasks/ledger.yaml` with `python3 scripts/
 
 Sources: [reproduction](../research/reproduction-results.md), [jakarta-data](../research/jakarta-data-1.1.md), [other-clients](../research/other-clients.md)
 
-Status: open 48, blocked 2, done 185
+Status: open 52, blocked 2, done 185
 
 ## Overview
 
@@ -12,6 +12,7 @@ Status: open 48, blocked 2, done 185
 |---|---|---|---|---|---|---|---|
 | MOR-219 | open | 2 | implementation | Server-side JavaScript: run scripts on worker threads with a large stack and give up on a wedged evaluation | L | GitHub #550 |  |
 | MOR-232 | open | 2 | infrastructure | Tests: invariant harness for change streams and replication under load instead of counting assertions | L |  |  |
+| MOR-251 | open | 2 | defect | InMemoryDriver: dotted field names in $project and $addFields | M |  |  |
 | MOR-015 | blocked | 3 | implementation | Option D: opt-in INHERIT mode for @Embedded translateCamelCase | L |  | MOR-001, MOR-014 |
 | MOR-020 | blocked | 3 | implementation | Jakarta Data 1.1: @Is, constraints, @First and attribute-only Restriction | L |  | MOR-019, MOR-023 |
 | MOR-103 | open | 3 | defect | Writer path: guard the numeric operators on an @Encrypted field | S |  |  |
@@ -60,6 +61,9 @@ Status: open 48, blocked 2, done 185
 | MOR-236 | open | 3 | defect | Jakarta Data: @Find/@Delete parameter names and @By with _ do not resolve a path | S |  |  |
 | MOR-237 | open | 3 | defect | JDQL: a path behind a list or map is sent untranslated and finds nothing | S |  |  |
 | MOR-238 | open | 3 | defect | JDQL: refuse a literal that the field can never equal | S |  |  |
+| MOR-250 | open | 3 | defect | InMemoryDriver: $firstN, $topN, $median and other accumulators of $group are not computed | M |  |  |
+| MOR-252 | open | 3 | defect | InMemoryDriver: comparisons treat a missing value as null | M |  |  |
+| MOR-253 | open | 3 | defect | InMemoryDriver: $merge refuses a missing "on" field that MongoDB takes as null | S |  |  |
 | MOR-001 | done | 1 | analysis | Decide the serialisation approach for update operator maps (options A to E) | S |  |  |
 | MOR-002 | done | 1 | defect | Option B: marshal every operator map in Query.findOneAndUpdate | M |  | MOR-001 |
 | MOR-003 | done | 1 | defect | findOneAndUpdate with a compound filter and upsert collides on _id (code 66) | S |  |  |
@@ -4190,4 +4194,52 @@ Acceptance:
 - Such a comparison is refused with a message that names the field and the literal, or converts it
 
 Source: morphium-jakarta-data/src/main/java/de/caluga/morphium/data/JdqlMethodBridge.java
+
+### MOR-250 InMemoryDriver: $firstN, $topN, $median and other accumulators of $group are not computed
+
+Status **open**, priority 3, type defect, effort M
+
+Left open by GitHub #697. $firstN, $lastN, $minN, $maxN, $top, $bottom, $topN, $bottomN, $median and $percentile are accepted by name in $group but end as 15952 or as the value of the last document; $bucket and $bucketAuto compute neither $mergeObjects nor $stdDevPop/$stdDevSamp. mongod keeps a missing output of $topN and $firstN as null, unlike $push.
+
+Acceptance:
+
+- Each of them answers as MongoDB 9 in $group, $bucket and $bucketAuto, in a parity test
+
+Source: morphium-core/src/main/java/de/caluga/morphium/driver/inmem/InMemAggregator.java
+
+### MOR-251 InMemoryDriver: dotted field names in $project and $addFields
+
+Status **open**, priority 2, type defect, effort M
+
+Found with GitHub #697. $project {"a.b": 1} over an array answers no field (MongoDB keeps the elements), a computed or included dotted name is written as a flat key "x.y" (MongoDB writes a nested document), $addFields "a.c" over an array of documents fails with a ClassCastException (MongoDB writes into each element).
+
+Acceptance:
+
+- The three cases answer as MongoDB 9, in a parity test
+
+Source: morphium-core/src/main/java/de/caluga/morphium/driver/inmem/InMemAggregator.java
+
+### MOR-252 InMemoryDriver: comparisons treat a missing value as null
+
+Status **open**, priority 3, type defect, effort M
+
+Left open by GitHub #697. MongoDB 9 answers false for {$eq: ["$nix", null]} and true for {$lt: ["$nix", null]} with a missing field, the engine answers true and false. Only projections, document literals, $push, $addToSet, $type, $cond, $let and $getField keep missing apart from null.
+
+Acceptance:
+
+- The comparison operators order a missing value below null, in a parity test
+
+Source: morphium-core/src/main/java/de/caluga/morphium/aggregation/Expr.java
+
+### MOR-253 InMemoryDriver: $merge refuses a missing "on" field that MongoDB takes as null
+
+Status **open**, priority 3, type defect, effort S
+
+Found with GitHub #697. MongoDB 9.0.4 takes a missing "on" field as null when the unique index is not sparse and answers 51132 with a sparse one; the engine always answers 51132.
+
+Acceptance:
+
+- $merge of a document without the "on" field answers as MongoDB 9 with a sparse and a not sparse index, in a parity test
+
+Source: morphium-core/src/main/java/de/caluga/morphium/driver/inmem/InMemAggregator.java
 

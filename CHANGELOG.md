@@ -359,6 +359,12 @@ One atomic conditional update or upsert per repository method (`where`, `set`, `
 
 ### Fixed
 
+#### Aggregation: paths through arrays and more (GitHub #697, InMemoryDriver and PoppyDB)
+**Breaking:** `"$a.b"` through an array is the array of the values of its elements (was `null`), also in `$group`, `$bucket`, `$sortByCount`, `$lookup`
+`let` and `$expr`; a missing value is omitted or skipped where MongoDB does so. `$unwind` no longer goes through arrays. `$group`/`$bucket` refuse
+what is no accumulator. New: `$count: {}` as accumulator, `$getField`, literal documents as operands. Codes: `$densify` limit 5897900, array in a
+`$merge` `on` field 51185. Details: migration guide, item 74.
+
 #### Collection validators are enforced by the InMemoryDriver and PoppyDB (#630)
 `create` with `validator`, `validationLevel` (`strict`, `moderate`, `off`, `constraint`) and `validationAction` (`error`, `warn`, `errorAndLog`) was accepted and ignored.
 `create` refuses what it used to drop silently: unknown options (40415), `viewOn`, `pipeline`, `clusteredIndex` and `encryptedFields` (115) and
