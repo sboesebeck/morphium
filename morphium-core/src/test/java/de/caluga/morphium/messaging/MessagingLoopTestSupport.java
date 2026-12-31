@@ -33,6 +33,8 @@ abstract class MessagingLoopTestSupport {
         MorphiumConfig cfg = new MorphiumConfig();
         cfg.connectionSettings().setDatabase("loops_" + UUID.randomUUID().toString().replace("-", ""));
         cfg.driverSettings().setDriverName("InMemDriver");
+        // every change stream holds a connection; an exhausted pool only makes terminate() wait
+        cfg.connectionSettings().setMaxConnections(50);
         morphium = new Morphium(cfg);
     }
 

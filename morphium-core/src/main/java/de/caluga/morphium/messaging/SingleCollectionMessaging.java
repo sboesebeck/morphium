@@ -61,6 +61,8 @@ public class SingleCollectionMessaging extends Thread implements ShutdownListene
     private volatile boolean statusInfoListenerEnabled = true;
     private Morphium morphium;
     private volatile boolean running = true;
+    // running is true before start() already, so terminate() has a flag of its own
+    private volatile boolean terminated;
     private int pause = 100;
 
     private String id;
@@ -2403,6 +2405,11 @@ public class SingleCollectionMessaging extends Thread implements ShutdownListene
 
     @Override
     public void addListenerForTopic(String n, MessageListener l) {
+        if (terminated) {
+            log.warn("Messaging terminated - ignoring listener registration for topic {}", n);
+            return;
+        }
+
         // compute() and not computeIfAbsent()+add(): the add has to happen under the map's
         // per-key lock, otherwise a concurrent removeListenerForTopic could drop the (now
         // empty) entry between the lookup and the add, and l would land in an orphaned list.
@@ -2489,6 +2496,7 @@ public class SingleCollectionMessaging extends Thread implements ShutdownListene
     @Override
     public void terminate() {
         log.info("Terminate messaging");
+        terminated = true;
         // Unregister from PoppyDB before terminating
         unregisterFromPoppyDB();
         if (networkRegistry != null) {

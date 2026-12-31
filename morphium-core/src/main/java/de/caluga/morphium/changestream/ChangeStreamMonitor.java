@@ -41,6 +41,8 @@ public class ChangeStreamMonitor implements Runnable, ShutdownListener {
     private int batchSize;
     private volatile boolean running = true;
     private Thread changeStreamThread;
+    // set by terminate(), guarded by this: a terminated monitor is never started (again)
+    private boolean terminated;
     private final MorphiumObjectMapper mapper;
     private boolean dbOnly = false;
     private final List<Map<String, Object >> pipeline;
@@ -150,8 +152,15 @@ public class ChangeStreamMonitor implements Runnable, ShutdownListener {
     /**
      * Start the change stream monitor thread without waiting for watch establishment.
      * Call {@link #awaitReady(long, TimeUnit)} afterwards if you need to ensure the watch is active.
+     * Does nothing after {@link #terminate()}: the listeners are gone by then, and nobody would
+     * terminate the thread again.
      */
-    public void startAsync() {
+    public synchronized void startAsync() {
+        if (terminated) {
+            log.debug("Not starting the terminated changestream monitor for '{}'", collectionName);
+            return;
+        }
+
         if (changeStreamThread != null) {
             throw new RuntimeException("Already running!");
         }
@@ -181,7 +190,11 @@ public class ChangeStreamMonitor implements Runnable, ShutdownListener {
 
     @SuppressWarnings("deprecation")
     public void terminate() {
-        running = false;
+        synchronized (this) {
+            terminated = true;
+            running = false;
+        }
+
         signalWatchStarted(); // ensure `start()` doesn't wait if we are terminating
 
         try {

@@ -93,6 +93,10 @@ public class MultiCollectionMessaging implements MorphiumMessaging {
 
     private Map<String, List<Map<MType, Object>>> monitorsByTopic = new ConcurrentHashMap<>();
     private AtomicBoolean running = new AtomicBoolean(false);
+    // Lifecycle: after terminate() no monitor is started any more. Not guarded by "this", which is
+    // held while a listener runs; nothing that blocks may happen under this lock.
+    private final Object lifecycleLock = new Object();
+    private volatile boolean terminated;
     private Map<String, String> lockCollectionNames = new ConcurrentHashMap<>();
     private static List<MultiCollectionMessaging> allMessagings = new CopyOnWriteArrayList<>();
     private Set<String> pausedTopics = ConcurrentHashMap.newKeySet();
@@ -150,7 +154,7 @@ public class MultiCollectionMessaging implements MorphiumMessaging {
 
         }
     };
-    private ChangeStreamMonitor directMessagesMonitor;
+    private volatile ChangeStreamMonitor directMessagesMonitor;
 
     public MultiCollectionMessaging() {
         hostname = System.getenv("HOSTNAME");
@@ -187,12 +191,25 @@ public class MultiCollectionMessaging implements MorphiumMessaging {
     @SuppressWarnings("unchecked")
     @Override
     public void start() {
+        if (terminated) {
+            throw new IllegalStateException(TERMINATED_START);
+        }
+
         // Announce + implementation-mismatch check BEFORE anything spins up, so
         // ImplementationCheck.THROW can abort startup with a plain exception to the caller (#280).
         participantAnnouncer = new ParticipantAnnouncer(morphium, this, effectiveSettings, NAME);
         participantAnnouncer.announceAndCheck();
-        running.set(true);
-        decouplePool.scheduleWithFixedDelay(() -> {
+
+        synchronized (lifecycleLock) {
+            if (terminated) {
+                participantAnnouncer.shutdown();
+                throw new IllegalStateException(TERMINATED_START);
+            }
+
+            running.set(true);
+        }
+
+        schedulePoll(() -> {
             // an escaping throwable would cancel this periodic task for good
             try {
                 pollTick();
@@ -200,7 +217,7 @@ public class MultiCollectionMessaging implements MorphiumMessaging {
             } catch (Throwable t) {
                 pollFailed(POLL_TASK, t);
             }
-        }, 1000, effectiveSettings.getMessagingPollPause(), TimeUnit.MILLISECONDS);
+        }, effectiveSettings.getMessagingPollPause());
 
         String dmCollectionName = getDMCollectionName();
         morphium.ensureIndicesFor(Msg.class, dmCollectionName);
@@ -330,12 +347,14 @@ public class MultiCollectionMessaging implements MorphiumMessaging {
                 }
                 return true;  // Always keep listener registered - cleanup happens in terminate()
             });
-            directMessagesMonitor.start();
+            if (startUnlessTerminated(directMessagesMonitor)) {
+                directMessagesMonitor.awaitReady(2, TimeUnit.SECONDS);
+            }
             pollAndProcess();
         } else {
             // Use polling for both topic messages and DMs
             log.info("Start polling as changestreams are disabled");
-            decouplePool.scheduleWithFixedDelay(() -> {
+            schedulePoll(() -> {
                 try {
                     pollAndProcess();
                     pollAndProcessAllDms();
@@ -343,7 +362,7 @@ public class MultiCollectionMessaging implements MorphiumMessaging {
                 } catch (Throwable e) {
                     pollFailed("dm_all", e);
                 }
-            }, 1000, getPause(), TimeUnit.MILLISECONDS);
+            }, getPause());
         }
         // Signal that messaging is now ready (direct messages change stream is initialized)
         ready = true;
@@ -352,6 +371,41 @@ public class MultiCollectionMessaging implements MorphiumMessaging {
     }
 
     private static final String POLL_TASK = "messaging poll task";
+    private static final String TERMINATED_START = "MultiCollectionMessaging was terminated and cannot be started again";
+
+    /** Schedules a periodic poll, unless terminate() has shut down the pool already. */
+    private void schedulePoll(Runnable poll, int pause) {
+        synchronized (lifecycleLock) {
+            if (!terminated) {
+                decouplePool.scheduleWithFixedDelay(poll, 1000, pause, TimeUnit.MILLISECONDS);
+            }
+        }
+    }
+
+    /**
+     * The only way a monitor is started: either terminate() finds it afterwards and terminates it,
+     * or it is terminated right here.
+     */
+    private boolean startUnlessTerminated(ChangeStreamMonitor monitor) {
+        synchronized (lifecycleLock) {
+            if (!terminated) {
+                monitor.startAsync();
+                return true;
+            }
+        }
+
+        // never started, but registered as a shutdown listener by its constructor
+        monitor.terminate();
+        return false;
+    }
+
+    private boolean ignoreAfterTerminate(Object topics) {
+        if (terminated) {
+            log.warn("Messaging terminated - ignoring listener registration for topic(s) {}", topics);
+        }
+
+        return terminated;
+    }
 
     private void pollTick() {
         // Process poll triggers - handle DMs and regular topics.
@@ -1430,10 +1484,16 @@ public class MultiCollectionMessaging implements MorphiumMessaging {
 
     @Override
     public void addListenerForTopic(String n, MessageListener l) {
+        if (ignoreAfterTerminate(n)) {
+            return;
+        }
+
         // Start monitor first, then do DB calls while cursor is establishing
         var monitors = createTopicMonitorsLight(n, l);
         var cm = (ChangeStreamMonitor) monitors.get(MType.monitor);
-        cm.startAsync();
+        if (!startUnlessTerminated(cm)) {
+            return;
+        }
         // DB calls (ensureIndices, registerTopic) happen while cursor connects
         try {
             morphium.ensureIndicesFor(Msg.class, getCollectionName(n));
@@ -1448,7 +1508,7 @@ public class MultiCollectionMessaging implements MorphiumMessaging {
 
     @Override
     public void addListenersForTopics(Map<String, MessageListener> listeners) {
-        if (listeners.isEmpty()) return;
+        if (listeners.isEmpty() || ignoreAfterTerminate(listeners.keySet())) return;
         if (listeners.size() == 1) {
             var entry = listeners.entrySet().iterator().next();
             addListenerForTopic(entry.getKey(), entry.getValue());
@@ -1470,8 +1530,9 @@ public class MultiCollectionMessaging implements MorphiumMessaging {
         List<ChangeStreamMonitor> allCsm = new ArrayList<>();
         for (var entry : allMonitors.values()) {
             var cm = (ChangeStreamMonitor) entry.get(MType.monitor);
-            cm.startAsync();
-            allCsm.add(cm);
+            if (startUnlessTerminated(cm)) {
+                allCsm.add(cm);
+            }
         }
         log.info("Phase 2: Started {} monitors in {}ms", allCsm.size(), System.currentTimeMillis() - startTime);
 
@@ -1487,9 +1548,11 @@ public class MultiCollectionMessaging implements MorphiumMessaging {
             }
             log.info("Phase 3: Registering {} topics with PoppyDB and polling", topicNames.size());
             for (var topicName : topicNames) {
+                if (terminated) return;
                 registerTopicWithPoppyDB(topicName);
             }
             for (var topicName : topicNames) {
+                if (terminated) return;
                 try {
                     pollAndProcess(topicName);
                 } catch (Exception e) {
@@ -1770,8 +1833,16 @@ public class MultiCollectionMessaging implements MorphiumMessaging {
      * a targeted re-poll for the affected topic via pollTrigger.
      * Uses 1 connection instead of N (one per topic).
      */
-    private synchronized void ensureSharedLockMonitor() {
-        if (sharedLockMonitor != null) return;
+    private void ensureSharedLockMonitor() {
+        synchronized (lifecycleLock) {
+            if (!terminated && sharedLockMonitor == null) {
+                startSharedLockMonitor();
+            }
+        }
+    }
+
+    /** Caller holds lifecycleLock. */
+    private void startSharedLockMonitor() {
 
         // DB-level change stream: collectionName=null → watches entire database
         // Filter for delete operations only (lock releases)
@@ -1994,7 +2065,10 @@ public class MultiCollectionMessaging implements MorphiumMessaging {
 
     @Override
     public void terminate() {
-        running.set(false);
+        synchronized (lifecycleLock) {
+            terminated = true;
+            running.set(false);
+        }
         if (morphium != null) {
             morphium.removeShutdownListener(shutdownListener);
         }
