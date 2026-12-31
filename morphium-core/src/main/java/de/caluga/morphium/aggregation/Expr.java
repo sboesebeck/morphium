@@ -242,6 +242,11 @@ public abstract class Expr {
         return isOperator ? parse(operand) : parseMap(operand);
     }
 
+    /** the static methods parse() looks the builders up in; read once, getDeclaredMethods() copies every method on each call */
+    private static final Method[] BUILDERS = Arrays.stream(Expr.class.getDeclaredMethods())
+        .filter(m -> Modifier.isStatic(m.getModifiers()) && !m.isSynthetic())
+        .toArray(Method[]::new);
+
     @SuppressWarnings("ConstantConditions")
     public static Expr parse(Object o) {
         Logger log = LoggerFactory.getLogger(Expr.class);
@@ -305,78 +310,77 @@ public abstract class Expr {
             Method varargsFallback = null;
             Expr varargsOperand = null;
 
-            for (Method m : Expr.class.getDeclaredMethods()) {
-                if (Modifier.isStatic(m.getModifiers())) {
-                    // the builder of $toString is called toStr; the key of the document stays
-                    String builder = k.equals("toString") ? "toStr" : k;
+            // the builder of $toString is called toStr; the key of the document stays
+            String builder = k.equals("toString") ? "toStr" : k;
+            String exprBuilder = builder + "Expr";
 
-                    if (m.getName().equals(builder) || m.getName().equals(builder + "Expr")) {
-                        // log.info("Got method for op: " + k + "  method: " + m.getName());
-                        try {
-                            Object p = ((Map) o).get("$" + k);
+            for (Method m : BUILDERS) {
+                if (m.getName().equals(builder) || m.getName().equals(exprBuilder)) {
+                    // log.info("Got method for op: " + k + "  method: " + m.getName());
+                    try {
+                        Object p = ((Map) o).get("$" + k);
 
-                            if (p instanceof List) {
-                                @SuppressWarnings("unchecked")
-                                List<Expr> l = new ArrayList();
+                        if (p instanceof List) {
+                            @SuppressWarnings("unchecked")
+                            List<Expr> l = new ArrayList();
 
-                                for (Object param : (List) p) {
-                                    l.add(parse(param));
-                                }
+                            for (Object param : (List) p) {
+                                l.add(parse(param));
+                            }
 
-                                if (m.getParameterCount() == 1 && m.getParameterTypes()[0].equals(List.class)) {
-                                    p = l;
-                                } else if (l.size() != m.getParameterCount() && !m.getParameterTypes()[0].isArray()) {
-                                    //log.warn("wrong number of method params, maybe overloaded?");
-                                    continue;
-                                } else if (l.size() == 1) {
-                                    p = l.get(0);
-                                } else {
-                                    p = l.toArray(new Expr[0]);
-                                }
-                            } else if (p instanceof Map) {
-                                p = parseOperandDocument((Map<?, ?>) p);
+                            if (m.getParameterCount() == 1 && m.getParameterTypes()[0].equals(List.class)) {
+                                p = l;
+                            } else if (l.size() != m.getParameterCount() && !m.getParameterTypes()[0].isArray()) {
+                                //log.warn("wrong number of method params, maybe overloaded?");
+                                continue;
+                            } else if (l.size() == 1) {
+                                p = l.get(0);
                             } else {
-                                p = parse(p);
+                                p = l.toArray(new Expr[0]);
                             }
-
-                            if (p.getClass().isArray()) {
-                                if (!m.getParameterTypes()[0].isArray() && m.getParameterCount() != ((Object[]) p).length) {
-                                    log.debug("Wrong method, maybe... parameter count mismatch");
-                                    continue;
-                                }
-                            } else if (m.getParameterCount() > 1) {
-                                log.debug("Wrong method, maybe... method needs more than one param, but we only have one");
-                                continue;
-                            } else if (m.getParameterCount() == 1 && m.getParameterTypes()[0].isArray() && !p.getClass().isArray()) {
-                                if (varargsFallback == null) {
-                                    varargsFallback = m;
-                                    varargsOperand = (Expr) p;
-                                }
-
-                                continue;
-                            }
-
-                            if (!p.getClass().isArray() && !m.getParameterTypes()[0].isArray() && !m.getParameterTypes()[0].isInstance(p)) {
-                                // e.g. the overload for a document of named parameters, when the operand is an expression
-                                continue;
-                            }
-
-                            if (m.getParameterCount() > 1 && p.getClass().isArray()) {
-                                m.setAccessible(true);
-                                Object[] prm = new Object[m.getParameterCount()];
-
-                                for (int i = 0; i < prm.length; i++) {
-                                    prm[i] = ((Object[]) p)[i];
-                                }
-
-                                return (Expr) m.invoke(null, prm);
-                            }
-
-                            m.setAccessible(true);
-                            return (Expr) m.invoke(null, p);
-                        } catch (Exception e) {
-                            log.error("Error during parsing of expr", e);
+                        } else if (p instanceof Map) {
+                            p = parseOperandDocument((Map<?, ?>) p);
+                        } else {
+                            p = parse(p);
                         }
+
+                        if (p.getClass().isArray()) {
+                            if (!m.getParameterTypes()[0].isArray() && m.getParameterCount() != ((Object[]) p).length) {
+                                log.debug("Wrong method, maybe... parameter count mismatch");
+                                continue;
+                            }
+                        } else if (m.getParameterCount() > 1) {
+                            log.debug("Wrong method, maybe... method needs more than one param, but we only have one");
+                            continue;
+                        } else if (m.getParameterCount() == 1 && m.getParameterTypes()[0].isArray() && !p.getClass().isArray()) {
+                            if (varargsFallback == null) {
+                                varargsFallback = m;
+                                varargsOperand = (Expr) p;
+                            }
+
+                            continue;
+                        }
+
+                        if (!p.getClass().isArray() && !m.getParameterTypes()[0].isArray() && !m.getParameterTypes()[0].isInstance(p)) {
+                            // e.g. the overload for a document of named parameters, when the operand is an expression
+                            continue;
+                        }
+
+                        if (m.getParameterCount() > 1 && p.getClass().isArray()) {
+                            m.setAccessible(true);
+                            Object[] prm = new Object[m.getParameterCount()];
+
+                            for (int i = 0; i < prm.length; i++) {
+                                prm[i] = ((Object[]) p)[i];
+                            }
+
+                            return (Expr) m.invoke(null, prm);
+                        }
+
+                        m.setAccessible(true);
+                        return (Expr) m.invoke(null, p);
+                    } catch (Exception e) {
+                        log.error("Error during parsing of expr", e);
                     }
                 }
             }
