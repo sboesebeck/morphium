@@ -44,7 +44,7 @@ public class ExprLiteralAndGetFieldParityTest extends ExprParityTestBase {
         }
     }
 
-    /** $toString writes a document since MongoDB 8.3 */
+    /** older MongoDB versions refuse a document in $toString */
     @ParameterizedTest
     @MethodSource("getMorphiumInstancesNoSingle")
     public void literalDocumentToString(Morphium m) throws Exception {
