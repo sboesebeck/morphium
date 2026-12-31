@@ -2333,7 +2333,7 @@ public class DualChannelMessaging extends Thread implements ShutdownListener, Mo
             return true;
         } catch (RuntimeException e) {
             // the usual way reads it again and reports a document that cannot be read
-            log.debug("{}: could not deliver answer {} directly", id, msgId, e);
+            log.debug("{}: could not deliver answer {} directly ({})", id, msgId, e.getClass().getName());
             return false;
         } finally {
             if (!handedOver) {

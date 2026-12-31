@@ -362,7 +362,10 @@ One atomic conditional update or upsert per repository method (`where`, `set`, `
 #### The configured maximum of the async operations pool had no effect (#644)
 **Changed behaviour:** async reads (`Query` and aggregation with a callback) and `queueTask` ran one after the other. The pool has `min(max, max(core, maxConnections / 4))` threads now (62 with the defaults; `core` with the `SingleMongoConnectDriver`), and idle threads end. Set `threadPoolAsyncOpMaxSize` to 1 for the old serial behaviour. `getActiveThreads()` and `getNumberOfAvailableThreads()` return 0 after `close()` instead of raising a `NullPointerException`. The messaging pools behave as before; with `threadPoolMessagingCoreSize` above 0 their maximum has no effect, which is documented now.
 
-#### `MultiCollectionMessaging`: direct messages had no fallback poll, answer callbacks ran again
+#### `MultiCollectionMessaging` deleted direct messages whose listener was not registered yet (#683)
+A direct message for a topic without a listener was removed, by the change stream listener and by the poll at every start: with `start()` before `addListenerForTopic()`, messages that waited for an instance with a fixed sender id were lost. It stays now, as with the other implementations, and is processed when the listener is registered, or expires.
+
+#### `MultiCollectionMessaging`: direct messages had no fallback poll, answer callbacks ran again (#682)
 With change streams, a direct message or answer that the stream of the direct messages missed stayed until that stream was set up anew. It is now also polled for every `messagingFallbackPollInterval`, for topics with a listener and for awaited answers.
 An answer handed to a `sendAndAwaitAsync` callback was never marked as processed, so every poll of the direct messages ran the callback again (in polling mode: every `messagingPollPause`, until the timeout). Such answers are now marked.
 

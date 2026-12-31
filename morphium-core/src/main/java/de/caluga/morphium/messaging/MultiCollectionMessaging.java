@@ -347,8 +347,8 @@ public class MultiCollectionMessaging implements MorphiumMessaging {
                             });
                         }
                     } else if (running.get()) {
+                        // it stays for a listener that is registered later, or expires (#683)
                         log.warn("incoming direct message for topic {} - no listener registered", msg.getTopic());
-                        morphium.remove(msg, dmCollectionName);
                     }
                 }
                 return true;  // Always keep listener registered - cleanup happens in terminate()
@@ -870,8 +870,7 @@ public class MultiCollectionMessaging implements MorphiumMessaging {
     }
 
     /**
-     * The fallback poll of the direct messages. Unlike pollAndProcessAllDms() it removes nothing: a message
-     * for a topic without a listener stays, its listener may only be registered later.
+     * The fallback poll of the direct messages, for topics with a listener and for awaited answers.
      */
     private void pollDirectFallback() {
         for (String topic : monitorsByTopic.keySet()) {
@@ -1195,7 +1194,8 @@ public class MultiCollectionMessaging implements MorphiumMessaging {
 
     /**
      * Poll and process all direct messages (used when change streams are disabled).
-     * Unlike pollAndProcessDms which filters by topic, this processes all DMs for this recipient.
+     * Unlike pollAndProcessDms which filters by topic, this processes all DMs for this recipient: the answers, and the messages of
+     * topics with a listener. The others are left out by the query, so that they do not fill the window (#683).
      */
     private void pollAndProcessAllDms() {
         if (!running.get())
@@ -1212,6 +1212,8 @@ public class MultiCollectionMessaging implements MorphiumMessaging {
             var q = morphium.createQueryFor(Msg.class, dmCollectionName)
                     .f(processedByFieldName + ".0").notExists() // not processed
                     .f(Msg.Fields.msgId).nin(with(excluded, processingMessages));
+            q.or(morphium.createQueryFor(Msg.class, dmCollectionName).f(Msg.Fields.inAnswerTo).ne(null),
+                 morphium.createQueryFor(Msg.class, dmCollectionName).f(Msg.Fields.topic).in(new ArrayList<>(monitorsByTopic.keySet())));
             q.limit(window + 1);
             q.sort(Msg.Fields.priority, Msg.Fields.timestamp);
             return q;
@@ -1254,9 +1256,6 @@ public class MultiCollectionMessaging implements MorphiumMessaging {
                     handleAnswer(m);
                 } else if (monitorsByTopic.containsKey(m.getTopic())) {
                     processMessage(m);
-                } else {
-                    log.warn("incoming direct message for topic {} - no listener registered", m.getTopic());
-                    morphium.remove(m, dmCollectionName);
                 }
             });
             seen++;
@@ -1706,6 +1705,12 @@ public class MultiCollectionMessaging implements MorphiumMessaging {
         // Wait for cursor to be ready (returns immediately if already established)
         cm.awaitReady(10, TimeUnit.SECONDS);
         pollAndProcess(n);
+        requestDirectPoll(n);
+    }
+
+    /** direct messages may have come before the listener (#683) */
+    private void requestDirectPoll(String topic) {
+        pollTrigger.computeIfAbsent("dm_" + topic, k -> new AtomicInteger(0)).incrementAndGet();
     }
 
     @Override
@@ -1755,6 +1760,7 @@ public class MultiCollectionMessaging implements MorphiumMessaging {
             }
             for (var topicName : topicNames) {
                 if (terminated) return;
+                requestDirectPoll(topicName);
                 try {
                     pollAndProcess(topicName);
                 } catch (Exception e) {

@@ -1538,7 +1538,7 @@ public class SingleCollectionMessaging extends Thread implements ShutdownListene
             return true;
         } catch (RuntimeException e) {
             // the usual way reads it again and reports a document that cannot be read
-            log.debug("{}: could not deliver answer {} directly", id, msgId, e);
+            log.debug("{}: could not deliver answer {} directly ({})", id, msgId, e.getClass().getName());
             return false;
         } finally {
             if (!handedOver) {

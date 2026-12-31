@@ -8,6 +8,7 @@ import java.util.concurrent.atomic.AtomicInteger;
 import org.junit.jupiter.api.Tag;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.ValueSource;
 
 /** The fallback poll of the direct messages of MultiCollectionMessaging. */
@@ -55,6 +56,44 @@ class MessagingDirectFallbackTest extends MessagingLoopTestSupport {
             return null;
         });
         await("the message sent before its listener", () -> received.get() == 2);
+    }
+
+    /** a direct message waits for its listener, and does not keep the others from being found */
+    @ParameterizedTest
+    @CsvSource({"StandardMessaging,true", "StandardMessaging,false", "DualChannelMessaging,true", "DualChannelMessaging,false",
+                "MultiCollectionMessaging,true", "MultiCollectionMessaging,false"})
+    void directMessageWaitsForItsListener(String implementation, boolean changeStream) throws Exception {
+        var settings = morphium.getConfig().messagingSettings();
+        settings.setUseChangeStream(changeStream);
+        settings.setMessagingPollPause(100);
+        settings.setMessagingFallbackPollInterval(1000);
+        settings.setMessagingWindowSize(3);
+        MorphiumMessaging receiver = started(implementation);
+        MorphiumMessaging sender = started(implementation);
+        AtomicInteger known = new AtomicInteger();
+        AtomicInteger later = new AtomicInteger();
+        receiver.addListenerForTopic("known", (mm, msg) -> {
+            known.incrementAndGet();
+            return null;
+        });
+
+        for (int i = 0; i < 10; i++) {
+            Msg early = new Msg("later", "m", "v");
+            early.setRecipient(receiver.getSenderId());
+            sender.sendMessage(early);
+        }
+
+        Thread.sleep(1500); // the polls and events have seen them
+        Msg message = new Msg("known", "m", "v");
+        message.setRecipient(receiver.getSenderId());
+        sender.sendMessage(message);
+        await("the message with a listener", () -> known.get() == 1);
+
+        receiver.addListenerForTopic("later", (mm, msg) -> {
+            later.incrementAndGet();
+            return null;
+        });
+        await("the messages sent before their listener", () -> later.get() == 10);
     }
 
     @Test
