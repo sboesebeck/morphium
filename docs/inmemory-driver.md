@@ -65,6 +65,7 @@ mvn test -Dmorphium.driver=inmem
 `Query.tail()` and a tailable `find` deliver the matching documents that exist and then every matching document that is inserted, in the order of the writes.
 - Only inserts are delivered (an upsert that inserts is one). Updates, replaces and deletes are not.
 - Documents that are inserted later are matched with the filter and collation of the query. The projection is applied to the first batch only.
+- The first batch holds the whole result of the `find`, `batchSize` does not apply to it; `singleBatch` is refused as on mongod.
 - A cursor holds at most 100000 unread documents (`InMemoryDriver.setTailCursorLimit`). With more it ends, and the `getMore` fails with code 136 (`CappedPositionLost`).
 - A cursor ends with `killCursors`, `resetData`, a shutdown of the driver, or when the connection that opened it is released. A drop or rename does not end it: it goes on with a collection that is created again under the name.
 - A `getMore` waits for documents for its `maxTimeMS`, within the read timeout of the caller; without one for the read timeout.

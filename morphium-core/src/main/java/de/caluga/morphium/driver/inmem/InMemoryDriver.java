@@ -6151,9 +6151,20 @@ public class InMemoryDriver implements MorphiumDriver, MongoConnection {
     }
 
     @SuppressWarnings("unchecked")
+    /** as mongod, also for the server, which keeps its tailable cursors itself */
+    private static void refuseTailableSingleBatch(FindCommand cmd) throws MorphiumDriverException {
+        if (Boolean.TRUE.equals(cmd.isTailable()) && Boolean.TRUE.equals(cmd.isSingleBatch())) {
+            MorphiumDriverException ex = new MorphiumDriverException("cannot use tailable option with the 'singleBatch' option");
+            ex.setMongoCode(2);
+            ex.setMongoReason("BadValue");
+            throw ex;
+        }
+    }
+
     public int runCommand(FindCommand cmd) throws MorphiumDriverException {
         // log.info(cmd.getCommandName() + " - incoming (" +
         // cmd.getClass().getSimpleName() + ")");
+        refuseTailableSingleBatch(cmd);
         int ret = commandNumber.incrementAndGet();
         // MOR-139: a filter the wire encoder refuses is not a filter that matches nothing
         requireEncodableCommand(cmd.getFilter(), cmd.getSort(), cmd.getProjection());
@@ -11049,6 +11060,7 @@ public class InMemoryDriver implements MorphiumDriver, MongoConnection {
 
         FindCommand cmd = new FindCommand(this);
         cmd.fromMap(findCommand);
+        refuseTailableSingleBatch(cmd);
         requireEncodableCommand(cmd.getFilter(), cmd.getSort(), cmd.getProjection());
         java.util.concurrent.locks.Lock lock = getCollectionLock(cmd.getDb(), cmd.getColl()).readLock();
         lock.lock();

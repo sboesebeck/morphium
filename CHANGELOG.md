@@ -405,6 +405,9 @@ A pipeline with one of them in the middle ran, and the later stages saw no docum
 #### InMemoryDriver / PoppyDB: TTL indexes (#666)
 Dropping an index that began with the same field could switch off the expiry, and only one TTL index per collection was used. All TTL indexes count now, a document expires with the earliest one that covers it. **Changed behaviour:** a compound index with `expireAfterSeconds` is refused with error 67 (`CannotCreateIndex`) as on mongod; one that a dump or an older node brings along is created without TTL. New: `InMemoryDriver.storeAsReceived()`.
 
+#### PoppyDB: the first batch of a tailable cursor honours `batchSize` and the reply size (#680)
+It held every matching document, above `maxMessageSizeBytes` for a large collection. It has at most `batchSize` documents (101 without one) and stays below the maximum BSON size; the rest comes with the `getMore`s, before later inserts. A tailable `find` with `singleBatch` is refused (PoppyDB and InMemoryDriver).
+
 #### `$out` and `$merge` run on the primary only (#655)
 An aggregation with `$out` or `$merge` goes to the primary, whatever read preference is configured. A PoppyDB secondary refuses it and `collMod` with `NotWritablePrimary` (10107); it used to write the result into its own data only.
 

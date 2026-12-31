@@ -953,7 +953,7 @@ public class WatchCursorManager {
         CompletableFuture<List<Map<String, Object>>> future = new CompletableFuture<>();
         PendingGetMore pending = new PendingGetMore(future, batchSize);
 
-        if (state.end != null || !state.documents.isEmpty() || !running) {
+        if (state.end != null || state.backlog != null || !state.documents.isEmpty() || !running) {
             answer(state, pending);
             return future;
         }
@@ -995,19 +995,36 @@ public class WatchCursorManager {
         synchronized (state) {
             end = state.end;
 
-            if (end == null && !state.documents.isEmpty()) {
+            if (end == null && (state.backlog != null || !state.documents.isEmpty())) {
                 int max = pending.batchSize > 0 ? pending.batchSize : 100;
+
+                // what the find found comes before what was inserted later
+                if (state.backlog != null) {
+                    for (Iterator<Map<String, Object>> it = state.backlog.iterator(); it.hasNext() && batch.size() < max;) {
+                        batch.add(it.next());
+                    }
+                }
+
+                int fromBacklog = batch.size();
 
                 for (Iterator<Map<String, Object>> it = state.documents.iterator(); it.hasNext() && batch.size() < max;) {
                     batch.add(it.next());
                 }
 
-                // counted and capped first, so that what does not fit stays in the queue
+                // counted and capped first, so that what does not fit stays where it is
                 int count = state.driver.byteCappedCount(batch, batch.size());
                 batch.subList(count, batch.size()).clear();
 
                 for (int i = 0; i < count; i++) {
-                    state.documents.poll();
+                    if (i < fromBacklog) {
+                        state.backlog.poll();
+                    } else {
+                        state.documents.poll();
+                    }
+                }
+
+                if (state.backlog != null && state.backlog.isEmpty()) {
+                    state.backlog = null;
                 }
             }
         }
@@ -1389,6 +1406,7 @@ public class WatchCursorManager {
             tail = state.tail;
             state.tail = null;
             state.documents.clear();
+            state.backlog = null;
         }
 
         // remembered before it is removed, so that a getMore never finds neither
@@ -1513,12 +1531,16 @@ public class WatchCursorManager {
         }
     }
 
+    // as mongod, for a tailable find without batchSize
+    private static final int DEFAULT_FIRST_BATCH_SIZE = 101;
+
     /** an open tailable cursor: its id and the first batch */
     public record TailableCursor(long id, List<Map<String, Object>> firstBatch) {}
 
     /**
      * Runs a tailable find and keeps the cursor. The driver subscribes to the later inserts together with the find, so none is missed, and
-     * only what was written is delivered.
+     * only what was written is delivered. The first batch honours the batchSize of the find and the reply size, the getMores deliver the rest
+     * of the result before the later inserts.
      *
      * @param find the find command as it arrived
      */
@@ -1558,6 +1580,9 @@ public class WatchCursorManager {
             }
         }
 
+        List<Map<String, Object>> result = tail.firstBatch();
+        int batchSize = find.get("batchSize") instanceof Number n ? n.intValue() : DEFAULT_FIRST_BATCH_SIZE;
+        int first = driver.byteCappedCount(result, Math.max(0, Math.min(batchSize, result.size())));
         boolean ended;
 
         synchronized (state) {
@@ -1565,6 +1590,10 @@ public class WatchCursorManager {
 
             if (!ended) {
                 state.tail = tail;
+
+                if (first < result.size()) {
+                    state.backlog = new ArrayDeque<>(result.subList(first, result.size()));
+                }
             }
         }
 
@@ -1573,7 +1602,7 @@ public class WatchCursorManager {
         }
 
         log.debug("Created tailable cursor {} for {}.{}", cursorId, state.db, state.collection);
-        return new TailableCursor(cursorId, tail.firstBatch());
+        return new TailableCursor(cursorId, new ArrayList<>(result.subList(0, first)));
     }
 
     /** runs on a writer thread with locks of the driver held: queue and wake, nothing that blocks */
@@ -1703,6 +1732,9 @@ public class WatchCursorManager {
         final int queueCapacity;
         final Queue<Map<String, Object>> documents;
         final Queue<PendingGetMore> pendingGetMores = new ConcurrentLinkedQueue<>();
+        // the rest of the result of the find that did not fit into the first batch, null when there is none; not counted for
+        // queueCapacity. Changed only while the state is locked.
+        volatile Deque<Map<String, Object>> backlog;
         // why the cursor ended, null while it lives
         volatile TailableCursorEndedException end;
         // the subscription in the driver, guarded by the state

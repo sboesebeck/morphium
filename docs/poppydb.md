@@ -446,8 +446,11 @@ This is particularly useful for testing scenarios where you want to:
 
 A tailable `find` returns the matching documents that exist, and the `getMore`s then every matching document that is inserted, once and in the order of
 the writes, no matter which command wrote it (`insert`, an upsert, `findAndModify`, `bulkWrite`, `$merge`, a committed transaction, replication on a
-secondary). Updates, replaces and deletes are not delivered, refused documents neither. A `getMore` returns at most `batchSize` documents (100 without
-one) and stays below the maximum BSON size. A drop or rename does not end the cursor: it goes on with a collection created again under the name.
+secondary). Updates, replaces and deletes are not delivered, refused documents neither. The first batch of the `find` holds at most `batchSize`
+documents (101 without one, none with 0), a `getMore` at most `batchSize` (100 without one or with 0); both stay below the maximum BSON size. What does
+not fit into the first batch comes with the `getMore`s, before the documents inserted later, and does not count for the 10000 unread documents below.
+`limit` cuts the result of the `find`; unlike mongod, documents inserted later are delivered beyond it. `singleBatch` is refused (2). The cursor on an
+empty capped collection stays open (mongod answers with the id 0). A drop or rename does not end the cursor: it goes on with a collection created again under the name.
 
 A cursor that the server cannot continue ends, and its `getMore` fails (kept for 10 seconds) instead of looking exhausted:
 

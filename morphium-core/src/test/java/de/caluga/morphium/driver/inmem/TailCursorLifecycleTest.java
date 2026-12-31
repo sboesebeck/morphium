@@ -97,6 +97,17 @@ public class TailCursorLifecycleTest {
         assertEquals(0, drv.tailCursorCount(), "cursors");
     }
 
+    /** #680: as mongod; nothing is opened */
+    @Test
+    public void singleBatchIsRefusedForATailableFind() {
+        MongoConnection con = drv.getPrimaryConnection(null);
+        MorphiumDriverException ex = assertThrows(MorphiumDriverException.class,
+            () -> tailableFind(con).setSingleBatch(true).executeAsync());
+        assertEquals(2, ((Number) ex.getMongoCode()).intValue());
+        assertTrue(ex.getMessage().contains("cannot use tailable option with the 'singleBatch' option"), ex.getMessage());
+        assertNothingLeft();
+    }
+
     /** a reader that waits for the next batch gets an empty one with the id 0 when the cursor ends */
     private void endsAWaitingReader(Consumer<EndContext> end) throws Exception {
         MongoConnection con = drv.getPrimaryConnection(null);
