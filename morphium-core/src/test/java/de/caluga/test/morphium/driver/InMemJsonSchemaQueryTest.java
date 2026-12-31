@@ -72,6 +72,8 @@ public class InMemJsonSchemaQueryTest {
             "bsonType", "object",
             "required", List.of("code"),
             "properties", Doc.of(
+                // as on mongod, additionalProperties:false covers _id too, so it has to be listed
+                "_id", Doc.of(),
                 "code", Doc.of("bsonType", "string", "pattern", "^[A-Z]{3}$"),
                 "meta", Doc.of("bsonType", "object")
             ),
