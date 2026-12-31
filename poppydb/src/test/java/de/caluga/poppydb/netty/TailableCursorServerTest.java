@@ -190,7 +190,10 @@ public class TailableCursorServerTest extends TransactionWireTestBase {
     public void theShutdownEndsTheSubscriptionAndTellsAWaitingReader() throws Exception {
         long id = open();
         write(one, id, 0, 60_000);
+        long start = System.nanoTime();
         cursors.shutdown();
+        long millis = (System.nanoTime() - start) / 1_000_000;
+        assertTrue(millis < 2000, "the timeout of the getMore held up the shutdown for " + millis + " ms");
         assertEnded(11600, "InterruptedAtShutdown", read(one));
         assertEquals(0, subscriptions());
     }

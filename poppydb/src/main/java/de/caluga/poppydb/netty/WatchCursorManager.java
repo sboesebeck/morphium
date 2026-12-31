@@ -407,11 +407,14 @@ public class WatchCursorManager {
         // immediately, exactly as it changes the kill threshold.
         this.flowControl = new ReplicationFlowControl(ReplicationFlowControlSettings.defaults(),
                 this::getCursorQueueByteBudget);
-        this.scheduler = Executors.newSingleThreadScheduledExecutor(r -> {
+        ScheduledThreadPoolExecutor executor = new ScheduledThreadPoolExecutor(1, r -> {
             Thread t = new Thread(r, "WatchCursorManager-Scheduler");
             t.setDaemon(true);
             return t;
         });
+        // shutdown() has answered every waiting getMore, their timeouts must not hold it up
+        executor.setExecuteExistingDelayedTasksAfterShutdownPolicy(false);
+        this.scheduler = executor;
     }
 
     /**
