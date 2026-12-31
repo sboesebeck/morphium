@@ -103,6 +103,10 @@ public abstract class ReadMongoCommand<T extends MongoCommand> extends MongoComm
         return false;
     }
 
+    /** For a command that can be answered with ok:1 and an error beside the result: throws it. */
+    protected void checkFirstReply(MorphiumDriver driver, MorphiumCursor cursor) throws MorphiumDriverException {
+    }
+
     private MongoConnection primaryForRetry(MorphiumDriver driver) throws MorphiumDriverException {
         try {
             return driver.getPrimaryConnection(null);
@@ -193,10 +197,11 @@ public abstract class ReadMongoCommand<T extends MongoCommand> extends MongoComm
 
         while (true) {
             setMetaData("server", con.getConnectedTo());
+            MorphiumCursor first = null;
 
             try {
                 int msg = con.sendCommand(this);
-                return con.getAnswerFor(msg, batchSize);
+                first = con.getAnswerFor(msg, batchSize);
             } catch (MorphiumDriverException e) {
                 if (writesData() || retry >= maxRetries || !StepDownErrors.isStepDownError(e) || !targetsPrimary(con)
                     || driver.isTransactionInProgress()) {
@@ -243,7 +248,12 @@ public abstract class ReadMongoCommand<T extends MongoCommand> extends MongoComm
                 }
 
                 setConnection(con);
+                continue;
             }
+
+            // outside of the try: it must never lead to a second send, whatever its code
+            checkFirstReply(driver, first);
+            return first;
         }
     }
 

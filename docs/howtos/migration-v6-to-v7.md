@@ -87,6 +87,7 @@ Come from 6.2 or older? Do [6.2 to 6.3](migration-v6_2-to-v6_3.md) first.
 | [62](#62-localthreshold-takes-effect-625) | `driverSettings().setLocalThreshold(...)` reaches the driver; the default is -1 (off) instead of 15 | your configuration sets `localThreshold` | check the value, or remove it to keep the load distribution of 6.x |
 | [64](#64-async-operations-run-in-parallel-644) | Async reads and `queueTask` run in parallel, up to a quarter of `maxConnections` | your callbacks rely on running one at a time | synchronize, or set `threadPoolAsyncOpMaxSize` to 1 |
 | [65](#65-distinct-sends-the-hint-of-the-query-631) | `distinct` sends the hint of the query | you set a hint on queries that call `distinct` | the hint has to name an index |
+| [66](#66-an-aggregation-with-out-or-merge-waits-for-the-write-concern-and-can-throw-687) | `$out`/`$merge` carry the write concern of the target class | you aggregate into an entity with `@WriteSafety` | set a `timeout`, handle `WriteConcernNotSatisfiedException` |
 
 **Messaging**
 
@@ -1403,6 +1404,13 @@ index fails with code 2 where it was ignored before. Before 7.1 the server refus
 
 **Do:** check the hints of queries that are used for `distinct`.
 
+### 66. An aggregation with `$out` or `$merge` waits for the write concern and can throw (#687)
+
+**Affected:** pipelines that write into a collection of an entity with `@WriteSafety`. 6.x sent no write concern, and a `writeConcernError` in the reply was dropped. 7.0 sends the
+one of the target class, waits for it, and raises `WriteConcernNotSatisfiedException` if the server cannot satisfy it. The result **is** written then.
+
+**Do:** set a `timeout` in `@WriteSafety`, expect a longer run time with `WAIT_FOR_ALL_SLAVES`, and handle the exception without repeating a `$merge` that is not idempotent.
+
 ## Tests with the InMemoryDriver
 
 ### 47. The InMemoryDriver stores what a wire driver reads back
@@ -1743,6 +1751,7 @@ No listener or answer callback is started after `terminate()`; one that is runni
 - [ ] (54) Search for `watchAsync` and `watchDbAsync`: check the connection pool size, the driver, the pipeline and the flag.
 - [ ] (59) `atlasUrl`: check that the server speaks TLS where the URL asks for it, and that the credentials of the URL are valid.
 - [ ] (65) Search for `setHintString(`/`setHintMap(` on queries that call `distinct`: the hint has to name an existing index.
+- [ ] (66) Search for `.out(` and `.merge(` on aggregators whose target class has `@WriteSafety`.
 
 **Tests with the InMemoryDriver**
 

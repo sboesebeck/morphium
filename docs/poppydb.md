@@ -1493,7 +1493,9 @@ Practical consequences for non-Morphium drivers:
   (default `primaryPreferred`) and is unaffected.
 - **A secondary refuses everything that changes data** with `NotWritablePrimary` (10107), whatever
   the read preference says: the write commands, `collMod` and an aggregation with `$out` or
-  `$merge` at any position of the pipeline. Morphium sends such an aggregation to the primary.
+  `$merge` at any position of the pipeline. Morphium sends such an aggregation to the primary, with the write
+  concern of the target class: PoppyDB waits for it as for any other write. On a single node `w` above 1 is
+  answered with a plain `ok:1`, where mongod reports `writeConcernError` 100.
 
 ### Java (Morphium)
 

@@ -5,6 +5,10 @@ import de.caluga.morphium.annotations.Transient;
 import de.caluga.morphium.driver.Doc;
 import de.caluga.morphium.driver.MorphiumDriver;
 import de.caluga.morphium.driver.MorphiumDriverException;
+import de.caluga.morphium.driver.MorphiumCursor;
+import de.caluga.morphium.driver.WriteConcernNotSatisfiedException;
+import de.caluga.morphium.driver.retry.FailurePhase;
+import de.caluga.morphium.driver.wire.SingleMongoConnectionCursor;
 import de.caluga.morphium.driver.commands.ExplainCommand.ExplainVerbosity;
 import de.caluga.morphium.driver.wire.MongoConnection;
 
@@ -278,6 +282,62 @@ public class AggregateMongoCommand extends ReadMongoCommand<AggregateMongoComman
     public AggregateMongoCommand setAllowPartialResults(Boolean allowPartialResults) {
         this.allowPartialResults = allowPartialResults;
         return this;
+    }
+
+    /** Where a pipeline writes to; {@code db} is null if the stage names none. */
+    public record WriteTarget(String db, String coll) {
+    }
+
+    /** @return the target of the last stage if it is {@code $out} or {@code $merge}, else null */
+    public static WriteTarget writeTargetOf(List<Map<String, Object>> pipeline) {
+        if (pipeline == null || pipeline.isEmpty()) {
+            return null;
+        }
+
+        Map<String, Object> last = pipeline.get(pipeline.size() - 1);
+
+        if (last == null) {
+            return null;
+        }
+
+        Object spec = last.get("$out");
+
+        if (spec == null) {
+            Object merge = last.get("$merge");
+            spec = merge instanceof Map<?, ?> m ? m.get("into") : merge;
+        }
+
+        if (spec instanceof String coll) {
+            return new WriteTarget(null, coll);
+        }
+
+        if (spec instanceof Map<?, ?> m && m.get("coll") instanceof String coll) {
+            return new WriteTarget(m.get("db") instanceof String db ? db : null, coll);
+        }
+
+        return null;
+    }
+
+    /** #687: the server answers ok:1 to a write concern it could not satisfy, the result is written then. */
+    @Override
+    protected void checkFirstReply(MorphiumDriver driver, MorphiumCursor cursor) throws MorphiumDriverException {
+        if (!(cursor instanceof SingleMongoConnectionCursor wire) || wire.getWriteConcernErrorReply() == null
+                || !(wire.getWriteConcernErrorReply().get("writeConcernError") instanceof Map<?, ?> error)) {
+            return;
+        }
+
+        WriteTarget target = writeTargetOf(getPipeline());
+        String db = target != null && target.db() != null ? target.db() : getDb();
+        String coll = target != null ? target.coll() : getColl();
+        driver.incrementDriverStat(MorphiumDriver.DriverStatsKey.WRITE_CONCERN_ERRORS);
+        WriteConcernNotSatisfiedException e = new WriteConcernNotSatisfiedException("The aggregation into " + db + "." + coll
+                + " WAS APPLIED but the write concern was not satisfied: " + error.get("errmsg") + " (code " + error.get("code") + ")");
+        e.setMongoCode(error.get("code"));
+        e.setDb(db);
+        e.setCollection(coll);
+        e.setWriteResult(wire.getWriteConcernErrorReply());
+        e.setFailurePhase(FailurePhase.POST_REPLY);
+        throw e;
     }
 
     /** {@code $merge} writes, also into existing documents; with explain nothing is written. */

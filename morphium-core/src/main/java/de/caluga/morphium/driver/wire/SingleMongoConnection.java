@@ -1339,7 +1339,8 @@ public class SingleMongoConnection implements MongoConnection {
 
     @Override
     public MorphiumCursor getAnswerFor(int queryId, int batchSize) throws MorphiumDriverException {
-        OpMsg reply = readReplyFor(queryId, driver.getMaxWaitTime());
+        // with the wtimeout of the command: an aggregation with $out or $merge waits for its write concern (#687)
+        OpMsg reply = readReplyFor(queryId, replyTimeoutFor(queryId));
         checkForError(reply);
 
         if (reply.hasCursor()) {
