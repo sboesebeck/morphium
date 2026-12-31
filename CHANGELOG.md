@@ -362,6 +362,9 @@ One atomic conditional update or upsert per repository method (`where`, `set`, `
 #### The configured maximum of the async operations pool had no effect (#644)
 **Changed behaviour:** async reads (`Query` and aggregation with a callback) and `queueTask` ran one after the other. The pool has `min(max, max(core, maxConnections / 4))` threads now (62 with the defaults; `core` with the `SingleMongoConnectDriver`), and idle threads end. Set `threadPoolAsyncOpMaxSize` to 1 for the old serial behaviour. `getActiveThreads()` and `getNumberOfAvailableThreads()` return 0 after `close()` instead of raising a `NullPointerException`. The messaging pools behave as before; with `threadPoolMessagingCoreSize` above 0 their maximum has no effect, which is documented now.
 
+#### `DualChannelMessaging`: a stalled direct message stream went unnoticed (#350)
+One WARN is logged when the fallback poll keeps finding direct messages that the change stream, though live, never announced. The stream is not restarted.
+
 #### Messaging: a listener waiting for an answer could starve the answer (#619)
 The answer to `sendAndAwaitFirstAnswer`/`sendAndAwaitAnswers` needed a free listener thread (with `multithreadded=false`: the thread that was waiting). It timed out when a listener waited for it and no other thread was free. The thread that receives an awaited answer now hands it to the caller itself; the `processed_by` mark is written by separate `msg-persist-*` threads. Callbacks of `sendAndAwaitAsync` still need a listener thread, see `docs/messaging.md`.
 

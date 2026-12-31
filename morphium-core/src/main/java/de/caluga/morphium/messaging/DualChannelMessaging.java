@@ -228,12 +228,10 @@ public class DualChannelMessaging extends Thread implements ShutdownListener, Mo
     private volatile ChangeStreamMonitor dmMonitor;
     // test hook: runs before the DM dispatcher thread is set up
     volatile Runnable beforeDmDispatcherStartHook;
-    // NOTE: the DM lane has NO stall watchdog. The main lane restarts a silently stalled cursor
-    // (see restartMainCsIfStalled); nothing does that here, so a DM cursor that dies without
-    // saying so degrades quietly to the fallback poll interval. A dead-event marker used to be
-    // tracked for this and was never read by anything - it was removed rather than kept as a
-    // promise the code does not keep. Whether to mirror the main lane's watchdog is open: it
-    // would inherit the false-alarm surface #346 had to defuse there.
+    // The DM lane has no stall watchdog that restarts the cursor (the false alarms of such restarts
+    // were a problem of their own, #346); a stalled DM stream is made up for by the fallback poll. It
+    // only says so (#350): when fallback polls in a row find messages that no event announced, while
+    // the stream claims to be live, one WARN is logged, and the next only after an event came again.
     private final AtomicInteger requestDmPoll = new AtomicInteger(0);
     // Bounded processing queue for genuine directed messages (not answers - those are dispatched
     // inline from the CS listener, see handleDmAnswer). Overflow guard caps this at 2x windowSize
@@ -242,6 +240,14 @@ public class DualChannelMessaging extends Thread implements ShutdownListener, Mo
     private final List<MorphiumId> dmIdsInProgress = new java.util.concurrent.CopyOnWriteArrayList<>();
     // Same InMemoryDriver-duplicate-event guard as the main lane's docIdsFromChangestreamSet.
     private final Set<Object> dmDocIdsFromChangestreamSet = Collections.synchronizedSet(new LinkedHashSet<>());
+    private static final int DM_STALL_POLLS = 3;
+    private final Object dmStallLock = new Object();
+    // guarded by dmStallLock
+    private int dmUnannouncedPolls;
+    private long dmUnannouncedSinceMs;
+    private boolean dmStallWarned;
+    /** number of stall warnings of the DM lane */
+    final AtomicInteger dmStallWarnings = new AtomicInteger();
     private volatile Thread dmDispatcherThread;
     private volatile boolean dmDispatcherRunning = false;
 
@@ -1123,7 +1129,10 @@ public class DualChannelMessaging extends Thread implements ShutdownListener, Mo
         // Same reasoning as the main lane: on every watch (re-)establishment, poll once so
         // messages inserted while the DM stream was down (or before this instance even started)
         // are not stuck until the fallback poll interval.
-        dmMonitor.addWatchEstablishedListener(requestDmPoll::incrementAndGet);
+        dmMonitor.addWatchEstablishedListener(() -> {
+            dmStreamAnnounced();
+            requestDmPoll.incrementAndGet();
+        });
         ChangeStreamMonitor monitor = dmMonitor;
         runHook(beforeMonitorStartHook);
         startMonitor(monitor);
@@ -1150,6 +1159,8 @@ public class DualChannelMessaging extends Thread implements ShutdownListener, Mo
         if (!running) {
             return false;
         }
+
+        dmStreamAnnounced();
 
         try {
             if ("update".equals(evt.getOperationType())) {
@@ -1646,19 +1657,48 @@ public class DualChannelMessaging extends Thread implements ShutdownListener, Mo
         }
     }
 
+    private void dmStreamAnnounced() {
+        synchronized (dmStallLock) {
+            dmUnannouncedPolls = 0;
+        }
+    }
+
+    private void countUnannouncedDmPoll(int unannounced) {
+        if (unannounced == 0 || !dmChangeStreamLive()) {
+            return;
+        }
+
+        synchronized (dmStallLock) {
+            long now = System.currentTimeMillis();
+
+            if (dmUnannouncedPolls == 0) {
+                dmUnannouncedSinceMs = now;
+                dmStallWarned = false;
+            }
+
+            dmUnannouncedPolls++;
+
+            if (!dmStallWarned && dmUnannouncedPolls >= DM_STALL_POLLS
+                    && now - dmUnannouncedSinceMs >= 2L * settings.getMessagingFallbackPollInterval()) {
+                dmStallWarned = true;
+                dmStallWarnings.incrementAndGet();
+                log.warn("{}: the change stream of '{}' claims to be live, but {} fallback polls in a row found direct messages it did not announce, over {}ms - they arrive by polling only",
+                         id, getDMCollectionName(), dmUnannouncedPolls, now - dmUnannouncedSinceMs);
+            }
+        }
+    }
+
     /**
      * DM-collection poll fallback + backlog scan, mirroring the main lane's windowed poll query
      * shape ({@link #getMessagesForProcessing()}) but simpler: no lock-collection join, no
      * exclusive/lock branching (single consumer). Called from the same decouplePool tick as the
      * main lane's fallback poll (see {@link #run()}).
      *
-     * @return true if at least one unprocessed DM was found. Informational only - unlike the main
-     * lane's findMessages(), nothing consumes this: there is no DM stall watchdog (see the note on
-     * dmMonitor), and the caller in run() ignores the result.
+     * @return how many of the found messages no change stream event has announced
      */
-    private boolean findDmMessages() {
+    private int findDmMessages() {
         if (!running) {
-            return false;
+            return 0;
         }
 
         try {
@@ -1705,8 +1745,13 @@ public class DualChannelMessaging extends Thread implements ShutdownListener, Mo
                 return q;
             });
 
-            if (result.isEmpty()) {
-                return false;
+            // counted before anything is delivered
+            int unannounced = 0;
+
+            for (Msg m : result) {
+                if (!dmDocIdsFromChangestreamSet.contains(m.getMsgId())) {
+                    unannounced++;
+                }
             }
 
             for (Msg m : result) {
@@ -1722,13 +1767,13 @@ public class DualChannelMessaging extends Thread implements ShutdownListener, Mo
                 requestDmPoll.incrementAndGet();
             }
 
-            return true;
+            return unannounced;
         } catch (Exception e) {
             if (running) {
                 log.error(id + ": Error while polling DM collection", e);
             }
 
-            return false;
+            return 0;
         }
     }
 
@@ -1971,8 +2016,14 @@ public class DualChannelMessaging extends Thread implements ShutdownListener, Mo
                     }
 
                     if (requestDmPoll.get() > 0 || !useChangeStream || shouldDmFallbackPoll) {
+                        // a requested poll may run just ahead of the event of what it finds
+                        boolean onTimerOnly = shouldDmFallbackPoll && requestDmPoll.get() == 0;
                         requestDmPoll.set(0);
-                        findDmMessages();
+                        int unannounced = findDmMessages();
+
+                        if (onTimerOnly) {
+                            countUnannouncedDmPoll(unannounced);
+                        }
                     }
 
                     // --- Orphan DM collection sweep (#265): registry-gated, drops dead+empty

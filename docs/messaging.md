@@ -179,6 +179,15 @@ thread (with `multithreadded=false`: on the messaging thread, or the thread that
 listener that waits for something a callback does - a latch, a future the callback completes - can wait
 for ever once no thread is free for the callback. Use `sendAndAwait*` there.
 
+### A stalled direct message stream (DualChannelMessaging)
+The stream of the direct messages is not restarted when it stops delivering; the fallback poll
+(`messagingFallbackPollInterval`) finds what it misses. When three fallback polls in a row find direct
+messages that no event announced, over at least two intervals, while the stream claims to be live, this is
+logged as one WARN (`... claims to be live, but ... fallback polls in a row found direct messages it did not
+announce`). Direct messages and answers then take up to one interval. The next WARN comes only after the
+stream has delivered an event again. A single such line can be a false alarm; if it recurs, check the change
+stream (server log, network) or restart the instance.
+
 ## Built-in Status Monitoring
 
 **Every Morphium messaging instance automatically includes a status listener** that responds to queries on the `morphium_status` topic. This provides comprehensive monitoring without any configuration.
