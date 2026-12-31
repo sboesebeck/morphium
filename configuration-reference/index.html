@@ -2067,6 +2067,17 @@
   
 </li>
         
+          <li class="md-nav__item">
+  <a href="#connection-url-atlasurl" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Connection URL (atlasUrl)
+      
+    </span>
+  </a>
+  
+</li>
+        
       </ul>
     </nav>
   
@@ -2800,6 +2811,17 @@
   
 </li>
         
+          <li class="md-nav__item">
+  <a href="#connection-url-atlasurl" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Connection URL (atlasUrl)
+      
+    </span>
+  </a>
+  
+</li>
+        
       </ul>
     </nav>
   
@@ -3305,6 +3327,50 @@
 <blockquote>
 <p>⚠️ <strong>IPv6 Limitation</strong>: The current hostname normalization assumes IPv4 addresses or DNS hostnames. IPv6 addresses (e.g., <code>[2001:db8::1]:27017</code>) are <strong>not fully supported</strong> and may cause connection pool issues. Use DNS hostnames instead of raw IPv6 addresses when configuring MongoDB connections.</p>
 </blockquote>
+<h3 id="connection-url-atlasurl">Connection URL (<code>atlasUrl</code>)<a class="headerlink" href="#connection-url-atlasurl" title="Permanent link">&para;</a></h3>
+<p><code>cfg.clusterSettings().setAtlasUrl(..)</code> takes a <code>mongodb://</code> or <code>mongodb+srv://</code> connection string. It is used only if no host seed is configured; otherwise nothing of
+it is read. <code>mongodb+srv://</code> gets the hosts from the DNS SRV record and default options from the TXT record. Precedence for every value: explicit configuration, URL,
+TXT record, default.</p>
+<table>
+<thead>
+<tr>
+<th>Part of the URL</th>
+<th>Effect</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>hosts</td>
+<td>the host seed</td>
+</tr>
+<tr>
+<td><code>user:password@</code></td>
+<td>login and password. The password is only used together with the user of the URL</td>
+</tr>
+<tr>
+<td><code>authSource</code></td>
+<td>auth database. Without it, for a login of the URL: the database of the path, else <code>admin</code> (no default with <code>MONGODB-X509</code>)</td>
+</tr>
+<tr>
+<td><code>/database</code></td>
+<td>only the default for <code>authSource</code>; the database of Morphium is <code>connectionSettings().setDatabase(..)</code></td>
+</tr>
+<tr>
+<td><code>replicaSet</code>, <code>authMechanism</code></td>
+<td>the corresponding settings</td>
+</tr>
+<tr>
+<td><code>tls</code>, <code>ssl</code></td>
+<td><code>true</code> switches TLS on. <code>mongodb+srv://</code> switches it on unless one of them is <code>false</code>. <code>false</code> never switches off TLS of the configuration</td>
+</tr>
+<tr>
+<td><code>tlsAllowInvalidHostnames=true</code></td>
+<td><code>connectionSettings().setSslInvalidHostNameAllowed(true)</code></td>
+</tr>
+</tbody>
+</table>
+<p>Every other option has no effect and must be set in the <code>MorphiumConfig</code>; one warning names them. User, password and option values are percent encoded
+(<code>%40</code> for <code>@</code>); a <code>+</code> is a <code>+</code>. With <code>encryptionSettings().setCredentialsEncrypted(true)</code> the URL must not supply login, password or <code>authSource</code>, as they are plain text.</p>
 <h2 id="driver-settings">Driver Settings<a class="headerlink" href="#driver-settings" title="Permanent link">&para;</a></h2>
 <p>Configure the MongoDB driver implementation.</p>
 <div class="language-java highlight"><pre><span></span><code><span id="__span-4-1"><a id="__codelineno-4-1" name="__codelineno-4-1" href="#__codelineno-4-1"></a><span class="n">cfg</span><span class="p">.</span><span class="na">driverSettings</span><span class="p">()</span>

@@ -2004,6 +2004,17 @@
   
 </li>
         
+          <li class="md-nav__item">
+  <a href="#59-the-connection-url-is-applied-completely-358" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        59. The connection URL is applied completely (#358)
+      
+    </span>
+  </a>
+  
+</li>
+        
       </ul>
     </nav>
   
@@ -4167,6 +4178,17 @@
   
 </li>
         
+          <li class="md-nav__item">
+  <a href="#59-the-connection-url-is-applied-completely-358" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        59. The connection URL is applied completely (#358)
+      
+    </span>
+  </a>
+  
+</li>
+        
       </ul>
     </nav>
   
@@ -4811,6 +4833,12 @@ Every item names what changed, how to find the code that is affected, and what t
 <td><code>PooledDriver.getBorrowedConnections()</code> is keyed by the connection, not by the local port; an interrupted <code>SingleMongoConnectDriver.getConnection()</code> raises</td>
 <td>you read that map, or interrupt threads that wait for the single connection</td>
 <td>use the map's values; handle the <code>MorphiumDriverException</code></td>
+</tr>
+<tr>
+<td><a href="#59-the-connection-url-is-applied-completely-358">59</a></td>
+<td>TLS, credentials and <code>authSource</code> of <code>atlasUrl</code> are used; <code>+</code> stays a <code>+</code>; an unusable value is refused</td>
+<td>you set <code>atlasUrl</code></td>
+<td>check TLS and login of the URL against the server</td>
 </tr>
 </tbody>
 </table>
@@ -6259,6 +6287,53 @@ local port, so the map is <code>Map&lt;MongoConnection, ConnectionContainer&gt;<
 <p><code>SingleMongoConnectDriver.getConnection()</code> ignored an interrupt while it waited for its one connection. It now throws a <code>MorphiumDriverException</code> and leaves the
 interrupt flag set. Releasing a connection twice no longer frees it for a second caller.</p>
 <p><strong>Do:</strong> replace look-ups by port in the borrowed map.</p>
+<h3 id="59-the-connection-url-is-applied-completely-358">59. The connection URL is applied completely (#358)<a class="headerlink" href="#59-the-connection-url-is-applied-completely-358" title="Permanent link">&para;</a></h3>
+<p><strong>Affected:</strong> applications that set <code>clusterSettings().setAtlasUrl(..)</code> and no host seed.</p>
+<table>
+<thead>
+<tr>
+<th>In the URL</th>
+<th>6.x</th>
+<th>7.0</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>tls=true</code>, <code>ssl=true</code>, <code>mongodb+srv://</code></td>
+<td>connected without TLS</td>
+<td>TLS is used; <code>mongodb+srv://...?tls=false</code> switches it off</td>
+</tr>
+<tr>
+<td><code>user:password@</code> with <code>mongodb+srv://</code></td>
+<td>ignored</td>
+<td>used</td>
+</tr>
+<tr>
+<td>credentials without <code>authSource</code></td>
+<td>no login</td>
+<td>login against the database of the path, else <code>admin</code></td>
+</tr>
+<tr>
+<td><code>+</code> in user, password or an option</td>
+<td>a space</td>
+<td>a <code>+</code></td>
+</tr>
+<tr>
+<td><code>authSource</code>, <code>replicaSet</code> with <code>mongodb+srv://</code></td>
+<td>ignored</td>
+<td>used, before the TXT record</td>
+</tr>
+<tr>
+<td>any other option</td>
+<td>ignored</td>
+<td>ignored, one warning names it</td>
+</tr>
+</tbody>
+</table>
+<p>A value that cannot be used (broken percent escape, <code>tls=yes</code>, <code>tls</code> against <code>ssl</code>) raises <code>IllegalArgumentException</code>, and so do plain text credentials of the URL with
+<code>credentialsEncrypted</code>. With <code>sharedConnectionPool</code>, instances with different TLS, login, auth database or mechanism no longer share a driver.</p>
+<p><strong>Do:</strong> make sure the server speaks TLS where the URL asks for it (for a certificate with another host name: <code>tlsAllowInvalidHostnames=true</code>) and that the credentials
+in the URL are valid; write <code>%20</code> where a <code>+</code> meant a space. Explicit configuration wins over the URL.</p>
 <h2 id="tests-with-the-inmemorydriver">Tests with the InMemoryDriver<a class="headerlink" href="#tests-with-the-inmemorydriver" title="Permanent link">&para;</a></h2>
 <h3 id="47-the-inmemorydriver-stores-what-a-wire-driver-reads-back">47. The InMemoryDriver stores what a wire driver reads back<a class="headerlink" href="#47-the-inmemorydriver-stores-what-a-wire-driver-reads-back" title="Permanent link">&para;</a></h3>
 <p>Up to 6.x the InMemoryDriver kept the Java objects of a raw command, while a wire driver sends every command through the BSON encoder and MongoDB stores BSON (#336). A test
@@ -6594,6 +6669,7 @@ replicate <code>admin.system.roles</code>: create custom roles only after the wh
 <li>[ ] (46) If you use <code>--compressor</code> on PoppyDB, set the same compression type on the clients that should get compressed replies; with zstd add <code>com.github.luben:zstd-jni</code>.</li>
 <li>[ ] (53) With <code>CREATE_ON_STARTUP</code>, check the log of the first start for index errors and check for duplicates under unique indexes.</li>
 <li>[ ] (54) Search for <code>watchAsync</code> and <code>watchDbAsync</code>: check the connection pool size, the driver, the pipeline and the flag.</li>
+<li>[ ] (59) <code>atlasUrl</code>: check that the server speaks TLS where the URL asks for it, and that the credentials of the URL are valid.</li>
 </ul>
 <p><strong>Tests with the InMemoryDriver</strong></p>
 <ul>
