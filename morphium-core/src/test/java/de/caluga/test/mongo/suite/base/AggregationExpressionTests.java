@@ -50,8 +50,8 @@ public class AggregationExpressionTests {
         Expr missingArray = Expr.in(Expr.string("value"), Expr.field("missing"));
         Expr scalarArray = Expr.in(Expr.string("value"), Expr.string("value"));
 
-        assertThrows(IllegalArgumentException.class, () -> missingArray.evaluate(Map.of()));
-        assertThrows(IllegalArgumentException.class, () -> scalarArray.evaluate(Map.of()));
+        assertThrows(de.caluga.morphium.driver.MorphiumDriverException.class, () -> missingArray.evaluate(Map.of()));
+        assertThrows(de.caluga.morphium.driver.MorphiumDriverException.class, () -> scalarArray.evaluate(Map.of()));
     }
 
     @Test

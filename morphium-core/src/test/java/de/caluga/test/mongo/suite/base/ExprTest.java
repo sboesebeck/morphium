@@ -256,7 +256,7 @@ public class ExprTest {
 
     @Test
     public void strLenBytes_throwsOnNonString() {
-        org.junit.jupiter.api.Assertions.assertThrows(IllegalArgumentException.class,
+        org.junit.jupiter.api.Assertions.assertThrows(de.caluga.morphium.driver.MorphiumDriverException.class,
             () -> Expr.strLenBytes(Expr.field("missing")).evaluate(Doc.of()));
     }
 
