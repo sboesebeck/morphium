@@ -1182,6 +1182,11 @@ public class Query<T> implements Cloneable {
             }
 
             cmd.setHint(getHint());
+
+            if (getMaxTimeMS() > 0) {
+                cmd.setMaxTimeMS(getMaxTimeMS());
+            }
+
             DistinctMongoCommand explained = cmd;
             var result = morphium.runDistinctWithHint(explained, () -> explained.explain(verbosity));
             cmd.releaseConnection();
@@ -1211,6 +1216,11 @@ public class Query<T> implements Cloneable {
             }
 
             cmd.setHint(getHint());
+
+            if (getMaxTimeMS() > 0) {
+                cmd.setMaxTimeMS(getMaxTimeMS());
+            }
+
             DistinctMongoCommand executed = cmd;
             var result = morphium.runDistinctWithHint(executed, () -> executed.execute());
             cmd.releaseConnection();

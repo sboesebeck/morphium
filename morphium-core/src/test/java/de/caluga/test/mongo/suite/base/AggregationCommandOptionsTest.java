@@ -25,6 +25,7 @@ import de.caluga.morphium.driver.ReadPreference;
 import de.caluga.morphium.driver.WriteConcernNotSatisfiedException;
 import de.caluga.morphium.driver.commands.AggregateMongoCommand;
 import de.caluga.morphium.driver.commands.CountMongoCommand;
+import de.caluga.morphium.driver.commands.InsertMongoCommand;
 import de.caluga.morphium.driver.inmem.InMemoryDriver;
 import de.caluga.morphium.driver.wire.MongoConnection;
 import de.caluga.test.mongo.suite.data.UncachedObject;
@@ -161,5 +162,71 @@ public class AggregationCommandOptionsTest extends MultiDriverTestBase {
         } finally {
             cmd.releaseConnection();
         }
+    }
+
+    /** #694: matchAction was replaced by merge in the variant with a class */
+    @ParameterizedTest
+    @MethodSource("getMorphiumInstancesNoSingle")
+    public void mergeIntoAClassKeepsTheMatchAction(Morphium morphium) throws Exception {
+        try (morphium) {
+            String target = morphium.getMapper().getCollectionName(MergeTarget.class);
+            insert(morphium, "gh694_src", Doc.of("_id", 1, "value", "new"));
+            insert(morphium, target, Doc.of("_id", 1, "value", "old"));
+
+            Aggregator<UncachedObject, Map> agg = morphium.createAggregator(UncachedObject.class, Map.class);
+            agg.setCollectionName("gh694_src");
+            agg.merge(MergeTarget.class, null, null, Aggregator.MergeActionWhenMatched.keepExisting, Aggregator.MergeActionWhenNotMatched.insert);
+            agg.aggregateMap();
+            assertEquals("old", morphium.findById(MergeTarget.class, 1).value);
+        }
+    }
+
+    /** #694 */
+    @ParameterizedTest
+    @MethodSource("getMorphiumInstancesNoSingle")
+    public void distinctTakesANullCollation(Morphium morphium) throws Exception {
+        try (morphium) {
+            insert(morphium, "gh694_src", Doc.of("_id", 1, "value", "new"));
+            assertEquals(List.of("new"), morphium.distinct("value", "gh694_src", null));
+        }
+    }
+
+    /** #690: explain:true of the typed command, the InMemoryDriver ran the pipeline */
+    @ParameterizedTest
+    @MethodSource("getMorphiumInstancesNoSingle")
+    public void theTypedCommandWithExplainWritesNothing(Morphium morphium) throws Exception {
+        try (morphium) {
+            insert(morphium, "gh694_src", Doc.of("_id", 1, "value", "new"));
+            MongoConnection con = morphium.getDriver().getPrimaryConnection(null);
+
+            try {
+                AggregateMongoCommand cmd = new AggregateMongoCommand(con).setDb(morphium.getDatabase()).setColl("gh694_src")
+                    .setPipeline(List.of(Doc.of("$out", TARGET))).setExplain(true);
+                assertNotNull(con.readSingleAnswer(con.sendCommand(cmd)));
+            } finally {
+                morphium.getDriver().releaseConnection(con);
+            }
+
+            assertFalse(morphium.exists(morphium.getDatabase(), TARGET));
+        }
+    }
+
+    private static void insert(Morphium m, String coll, Map<String, Object> doc) throws Exception {
+        InsertMongoCommand cmd = new InsertMongoCommand(m.getDriver().getPrimaryConnection(null)).setDb(m.getDatabase()).setColl(coll).setDocuments(List.of(doc));
+
+        try {
+            cmd.execute();
+        } finally {
+            cmd.releaseConnection();
+        }
+    }
+
+    @Entity(collectionName = "gh694_target")
+    @NoCache
+    @de.caluga.morphium.annotations.DefaultReadPreference(de.caluga.morphium.annotations.ReadPreferenceLevel.PRIMARY)
+    public static class MergeTarget {
+        @de.caluga.morphium.annotations.Id
+        public Integer id;
+        public String value;
     }
 }

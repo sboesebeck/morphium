@@ -2596,6 +2596,11 @@ public class Morphium extends MorphiumBase implements AutoCloseable {
             }
 
             settings.setHint(q.getHint());
+
+            if (q.getMaxTimeMS() > 0) {
+                settings.setMaxTimeMS(q.getMaxTimeMS());
+            }
+
             DistinctMongoCommand cmd = settings;
             return getARHelper().binariesAsDeclared(q.getType(), key, runDistinctWithHint(cmd, () -> cmd.execute()));
         } finally {
@@ -2660,7 +2665,12 @@ public class Morphium extends MorphiumBase implements AutoCloseable {
         try {
             con = getDriver().getPrimaryConnection(null);
             cmd = new DistinctMongoCommand(con);
-            cmd.setColl(collectionName).setDb(getConfig().connectionSettings().getDatabase()).setKey(key).setCollation(collation.toQueryObject());
+            cmd.setColl(collectionName).setDb(getConfig().connectionSettings().getDatabase()).setKey(key);
+
+            if (collation != null) {
+                cmd.setCollation(collation.toQueryObject());
+            }
+
             return cmd.execute();
             // return morphiumDriver.distinct(getConfig().getConnectionSettings().getDatabase(), collectionName, key, new
             // HashMap<>(), collation, getConfig().getDefaultReadPreference());

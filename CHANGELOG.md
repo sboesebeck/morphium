@@ -362,6 +362,9 @@ One atomic conditional update or upsert per repository method (`where`, `set`, `
 #### PoppyDB: `aggregate` with `explain: true` writes nothing (#690)
 It ran the pipeline, so `$out` and `$merge` wrote their target. It is answered like the `explain` command now.
 
+#### `merge(Class, ...)` uses the given `matchAction`, `distinct` the time limit (#694)
+`Aggregator.merge(Class, let, pipeline, matchAction, ...)` always merged, also with `keepExisting`, `replace` or `fail`. `Query.distinct` and `explainDistinct` ignored `setMaxTimeMS` and `defaultQueryTimeoutMS`. `Morphium.distinct(key, collectionName, null)` raised a NullPointerException.
+
 #### `$out` and `$merge` are sent with the write concern of the target class (#687)
 An aggregation used the default of the server, `@WriteSafety` had no effect, and a read from a secondary right after it could miss the result. The concern of the class given to `out(Class)`/`merge(Class)`, else of the entity of the target collection, goes out now, and the reply is awaited for its `wtimeout` on top of `maxWaitTime`.
 **Changed behaviour:** such an aggregation waits for its write concern, and one the server cannot satisfy raises `WriteConcernNotSatisfiedException` (the result is written); it was ignored. `aggregate(null)` of a writing pipeline waits for the reply. See item 66 of the [migration guide](https://github.com/sboesebeck/morphium/blob/v7.0.0/docs/howtos/migration-v6-to-v7.md).

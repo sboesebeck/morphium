@@ -142,6 +142,26 @@ public class DistinctHintTest {
         }
     }
 
+    /** #694: find and count did it, distinct ignored both */
+    @Test
+    public void theTimeLimitIsSent() {
+        for (Integer own : new Integer[] {null, 300}) {
+            morphium.getConfig().connectionSettings().setDefaultQueryTimeoutMS(700);
+            Query<UncachedObject> q = morphium.createQueryFor(UncachedObject.class);
+
+            if (own != null) {
+                q.setMaxTimeMS(own);
+            }
+
+            for (Runnable call : List.<Runnable>of(() -> q.distinct("strValue"), () -> q.explainDistinct("strValue", null), () -> morphium.distinct("str_value", q))) {
+                server.sent.clear();
+                call.run();
+                Map<?, ?> cmd = server.sent.get(0).get("explain") instanceof Map<?, ?> inner ? inner : server.sent.get(0);
+                assertEquals(own == null ? 700 : own, cmd.get("maxTimeMS"));
+            }
+        }
+    }
+
     @Test
     public void aServerWithoutDistinctHintGetsTheCommandOnceMoreWithoutIt() {
         server.refusal = unknownField("distinct.hint");
