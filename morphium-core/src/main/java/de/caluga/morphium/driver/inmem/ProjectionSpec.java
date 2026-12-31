@@ -37,12 +37,14 @@ final class ProjectionSpec {
 
     private final Node root = new Node();
     private final boolean inclusion;
+    /** of a $project: whether its first field asks for something, null as long as only _id is flagged */
+    private Boolean including;
     /** answers the value of an expression for the document of the stage, {@link ExprPaths#MISSING} if it has none */
     private Function<Object, Object> evaluator;
 
     private ProjectionSpec(Map<String, Object> spec, boolean addFields) {
         parse(root, "", spec, addFields);
-        inclusion = !addFields && isInclusion();
+        inclusion = !addFields && (including != null ? including : root.children.get("_id") == Flag.INCLUDE);
 
         if (inclusion && !root.children.containsKey("_id")) {
             root.children.put("_id", Flag.INCLUDE);
@@ -50,6 +52,10 @@ final class ProjectionSpec {
     }
 
     static ProjectionSpec project(Map<String, Object> spec) {
+        if (spec.isEmpty()) {
+            throw error(51272, "Invalid $project :: projection specification must have at least one field");
+        }
+
         return new ProjectionSpec(spec, false);
     }
 
@@ -114,6 +120,10 @@ final class ProjectionSpec {
 
             if (!addFields && isFlag(value)) {
                 leaf = isTrue(value) ? Flag.INCLUDE : Flag.EXCLUDE;
+            }
+
+            if (!addFields) {
+                checkMode(prefix + name, leaf);
             }
 
             put(node, "", prefix + name, leaf, addFields);
@@ -185,31 +195,37 @@ final class ProjectionSpec {
         return value instanceof Expr.ValueExpr e ? e.evaluate(new HashMap<>()) : value;
     }
 
-    /** whether anything but a plain {@code _id} flag asks for a field; nothing but {@code {_id: 1}} is an inclusion too */
-    private boolean isInclusion() {
-        boolean excludes = false;
+    /** a $project either asks for fields or leaves fields out; only the flag of _id may go the other way */
+    private void checkMode(String path, Object leaf) {
+        if (path.equals("_id") && leaf instanceof Flag) {
+            return;
+        }
 
-        for (Map.Entry<String, Object> e : root.children.entrySet()) {
-            boolean idFlag = e.getKey().equals("_id") && e.getValue() instanceof Flag;
+        boolean asks = leaf != Flag.EXCLUDE;
 
-            if (!idFlag) {
-                if (asksFor(e.getValue())) {
-                    return true;
-                }
-
-                excludes = true;
+        if (including == null) {
+            including = asks;
+        } else if (including != asks) {
+            if (!asks) {
+                throw error(31254, "Cannot do exclusion on field " + path + " in inclusion projection");
             }
+
+            if (leaf == Flag.INCLUDE) {
+                throw error(31253, "Cannot do inclusion on field " + path + " in exclusion projection");
+            }
+
+            Object expression = ((Computed) leaf).expression();
+
+            if (expression instanceof Expr e) {
+                expression = e.toQueryObject();
+            }
+
+            if (expression instanceof Map) {
+                throw error(31252, "Cannot use expression other than $meta in exclusion projection");
+            }
+
+            throw error(31310, "Cannot use an expression in an exclusion projection: " + path);
         }
-
-        return !excludes && root.children.get("_id") == Flag.INCLUDE;
-    }
-
-    private static boolean asksFor(Object child) {
-        if (child instanceof Node node) {
-            return node.children.values().stream().anyMatch(ProjectionSpec::asksFor);
-        }
-
-        return child != Flag.EXCLUDE;
     }
 
     /**
