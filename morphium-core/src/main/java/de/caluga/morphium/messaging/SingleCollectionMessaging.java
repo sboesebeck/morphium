@@ -33,6 +33,7 @@ import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.concurrent.locks.Lock;
 import java.util.concurrent.locks.LockSupport;
+import java.util.function.Supplier;
 
 /**
  * User: Stephan Bösebeck
@@ -61,6 +62,8 @@ public class SingleCollectionMessaging extends Thread implements ShutdownListene
     private volatile boolean statusInfoListenerEnabled = true;
     private Morphium morphium;
     private volatile boolean running = true;
+    // running is true before start() already, so terminate() has a flag of its own
+    private volatile boolean terminated;
     private int pause = 100;
 
     private String id;
@@ -184,6 +187,10 @@ public class SingleCollectionMessaging extends Thread implements ShutdownListene
     private MessagingRegistry networkRegistry;
     // Mongo field name of Msg.processedBy ("processed_by"), resolved once via the object mapper in init()
     private String processedByFieldName;
+    private String inAnswerToFieldName;
+    // ids of answers that are delivered by the receiving thread and not yet marked; also in idsInProgress
+    private final Set<MorphiumId> directlyClaimed = ConcurrentHashMap.newKeySet();
+    private final ThreadPoolExecutor persistPool = AnswerPersistPool.create();
 
     // Ready signaling for tests - latch is counted down when change streams are fully initialized
     private final CountDownLatch readyLatch = new CountDownLatch(1);
@@ -344,6 +351,7 @@ public class SingleCollectionMessaging extends Thread implements ShutdownListene
         morphium = m;
         this.settings = settings;
         processedByFieldName = morphium.getARHelper().getMongoFieldName(Msg.class, Msg.Fields.processedBy.name());
+        inAnswerToFieldName = morphium.getARHelper().getMongoFieldName(Msg.class, Msg.Fields.inAnswerTo.name());
         statusInfoListenerEnabled = settings.isMessagingStatusInfoListenerEnabled();
         decouplePool = new ScheduledThreadPoolExecutor(windowSize,
             Thread.ofPlatform().name("decouple_thr-", 0).factory());
@@ -513,8 +521,9 @@ public class SingleCollectionMessaging extends Thread implements ShutdownListene
         int coreSize = settings.getThreadPoolMessagingCoreSize();
         int maxSize = settings.getThreadPoolMessagingMaxSize();
         if (coreSize <= 0) {
-            // Core size 0 leads to effectively single-threaded execution with an unbounded queue.
-            // Interpret 0 as "auto" -> use max size for parallelism (virtual threads).
+            // With the unbounded queue the pool never grows beyond its core size, and a core size of 0
+            // would mean one thread. So 0 means "as many as the maximum" (platform threads); with a
+            // core size above 0 the maximum has no effect.
             coreSize = Math.max(1, maxSize);
         }
         threadPool = new ThreadPoolExecutor(
@@ -642,6 +651,13 @@ public class SingleCollectionMessaging extends Thread implements ShutdownListene
                     if (docIdsFromChangestreamSet.size() > 1000) {
                         docIdsFromChangestreamSet.clear();
                     }
+                }
+
+                MorphiumId requestId = AnswerPersistPool.requestId(msg.get(inAnswerToFieldName));
+
+                if (requestId != null && "insert".equals(evt.getOperationType()) && waitingForAnswers.containsKey(requestId)
+                        && deliverAwaitedAnswer(messageId, () -> fromDocument(msg))) {
+                    return running;
                 }
 
                 // Check both processing queue and idsInProgress to prevent duplicates
@@ -1218,6 +1234,11 @@ public class SingleCollectionMessaging extends Thread implements ShutdownListene
                 // For polled messages, this is the first time we add it
                 // Using synchronized to ensure thread safety
                 synchronized (processing) {
+                    // queued by the poll and delivered by the change stream since (or the other way round)
+                    if (directlyClaimed.contains(prEl.getId())) {
+                        continue;
+                    }
+
                     if (!idsInProgress.contains(prEl.getId())) {
                         idsInProgress.add(prEl.getId());
                         log.debug("PROCESSING: {} Added {} to idsInProgress (from queue)", id, prEl.getId());
@@ -1300,64 +1321,17 @@ public class SingleCollectionMessaging extends Thread implements ShutdownListene
                             return;
                         }
 
-                        // Never receive messages sent by myself by default.
-                        // sendMessageToSelf() uses sender="self" and explicit recipient, so it still works.
-                        if (msg.getSender() != null && msg.getSender().equals(id)) {
-                            traceDecision(msg.getMsgId(), msg.getInAnswerTo(), "processing: sent by myself (sender==me), skipped");
-                            return;
-                        }
-
-                        // exclusive message already processed
-                        if (msg.isExclusive() && msg.getProcessedBy() != null && msg.getProcessedBy().size() != 0) {
-                            traceDecision(msg.getMsgId(), msg.getInAnswerTo(), "processing: exclusive already processed by " + msg.getProcessedBy() + ", skipped");
-                            return;
-                        }
-
-                        // I did already process this message
-                        // For all drivers, check the stale copy first (fast path)
-                        if (msg.getProcessedBy() != null && msg.getProcessedBy().contains(id)) {
-                            traceDecision(msg.getMsgId(), msg.getInAnswerTo(), "processing: already processed by me, skipped");
-                            return;
-                        }
-
-                        // recipient specified, but i am not it
-                        if (msg.getRecipients() != null && !msg.getRecipients().contains(id)) {
-                            traceDecision(msg.getMsgId(), msg.getInAnswerTo(), "processing: not a recipient (recipients=" + msg.getRecipients() + "), skipped");
+                        if (!isForMe(msg)) {
                             return;
                         }
 
                         // Check answers
                         if (msg.isAnswer()) {
-                            if (networkRegistry != null && msg.getTopic() != null && msg.getTopic().equals(getStatusInfoListenerName())) {
-                                networkRegistry.updateFrom(msg);
-                                checkDeleteAfterProcessing(msg);
-                                return;
-                            }
+                            // the write runs here: idsInProgress keeps the id until it is done
+                            Runnable followUp = tryDeliverAnswer(msg);
 
-                            final Queue<Msg> answersForMessage = waitingForAnswers.get(msg.getInAnswerTo());
-
-                            if (null != answersForMessage) {
-                                // we're expecting this message!
-                                traceDecision(msg.getMsgId(), msg.getInAnswerTo(), "processing: answer matched waiting request, delivered");
-
-                                // Deliver BEFORE persisting the processed_by mark: that write is
-                                // majority-acked on real MongoDB (easily 10ms+ per call) and the blocked
-                                // sendAndAwait* caller must not pay for it. The local object is marked
-                                // first so the delivered answer carries consistent metadata; redelivery
-                                // during the gap cannot happen because this block runs inside the
-                                // processing runnable and the id stays in idsInProgress (excluded by
-                                // both the poll query and the change stream duplicate check) until the
-                                // write has landed.
-                                if (!msg.getProcessedBy().contains(id)) {
-                                    msg.getProcessedBy().add(id);
-                                }
-
-                                if (!answersForMessage.contains(msg)) {
-                                    answersForMessage.add(msg);
-                                }
-
-                                persistProcessedByMark(msg);
-                                checkDeleteAfterProcessing(msg);
+                            if (followUp != null) {
+                                followUp.run();
                                 return;
                             }
 
@@ -1443,6 +1417,160 @@ public class SingleCollectionMessaging extends Thread implements ShutdownListene
         }
 
         listenerByName.clear();
+    }
+
+    /** The checks a message passes before anything of this instance gets it. */
+    private boolean isForMe(Msg msg) {
+        // Never receive messages sent by myself by default.
+        // sendMessageToSelf() uses sender="self" and explicit recipient, so it still works.
+        if (msg.getSender() != null && msg.getSender().equals(id)) {
+            traceDecision(msg.getMsgId(), msg.getInAnswerTo(), "processing: sent by myself (sender==me), skipped");
+            return false;
+        }
+
+        // exclusive message already processed
+        if (msg.isExclusive() && msg.getProcessedBy() != null && msg.getProcessedBy().size() != 0) {
+            traceDecision(msg.getMsgId(), msg.getInAnswerTo(), "processing: exclusive already processed by " + msg.getProcessedBy() + ", skipped");
+            return false;
+        }
+
+        // I did already process this message
+        if (msg.getProcessedBy() != null && msg.getProcessedBy().contains(id)) {
+            traceDecision(msg.getMsgId(), msg.getInAnswerTo(), "processing: already processed by me, skipped");
+            return false;
+        }
+
+        // recipient specified, but i am not it
+        if (msg.getRecipients() != null && !msg.getRecipients().contains(id)) {
+            traceDecision(msg.getMsgId(), msg.getInAnswerTo(), "processing: not a recipient (recipients=" + msg.getRecipients() + "), skipped");
+            return false;
+        }
+
+        return true;
+    }
+
+    /**
+     * Hands an answer to the caller waiting for it in sendAndAwait* (status answers: to the registry).
+     * The processed_by mark is not written here, because that write is majority-acked on MongoDB and
+     * neither the waiter nor a receiving thread must pay for it.
+     *
+     * @return null if nobody waits for it or it is not for this instance, else what is left to do
+     */
+    private Runnable tryDeliverAnswer(Msg msg) {
+        if (!msg.isAnswer() || !isForMe(msg)) {
+            return null;
+        }
+
+        if (networkRegistry != null && msg.getTopic() != null && msg.getTopic().equals(getStatusInfoListenerName())) {
+            networkRegistry.updateFrom(msg);
+            return () -> checkDeleteAfterProcessing(msg);
+        }
+
+        final Queue<Msg> answersForMessage = waitingForAnswers.get(msg.getInAnswerTo());
+
+        if (answersForMessage == null) {
+            return null;
+        }
+
+        traceDecision(msg.getMsgId(), msg.getInAnswerTo(), "processing: answer matched waiting request, delivered");
+
+        // marked first, so the delivered answer carries consistent metadata
+        if (!msg.getProcessedBy().contains(id)) {
+            msg.getProcessedBy().add(id);
+        }
+
+        if (!answersForMessage.contains(msg)) {
+            answersForMessage.add(msg);
+        }
+
+        // an answer that reached its waiter never goes to a topic listener, also if it is seen again
+        locallyProcessedMessageIds.put(msg.getMsgId(), System.currentTimeMillis());
+
+        return () -> {
+            persistProcessedByMark(msg);
+            checkDeleteAfterProcessing(msg);
+        };
+    }
+
+    /**
+     * An awaited answer is delivered by the thread that received it: the listener threads may all be
+     * waiting for one, and with multithreadded=false the messaging thread is the one waiting (#619).
+     *
+     * @return false if it was not delivered and has to go the usual way
+     */
+    private boolean deliverAwaitedAnswer(MorphiumId msgId, Supplier<Msg> message) {
+        synchronized (processing) {
+            if (idsInProgress.contains(msgId)) {
+                return false;
+            }
+
+            directlyClaimed.add(msgId);
+            idsInProgress.add(msgId);
+        }
+
+        boolean handedOver = false;
+
+        try {
+            Msg msg = message.get();
+            Runnable followUp = msg == null ? null : tryDeliverAnswer(msg);
+
+            if (followUp == null) {
+                return false;
+            }
+
+            synchronized (processing) {
+                processing.removeIf(el -> msgId.equals(el.getId()));
+            }
+
+            try {
+                persistPool.execute(() -> {
+                    try {
+                        followUp.run();
+                    } finally {
+                        releaseClaim(msgId);
+                    }
+                });
+                handedOver = true;
+            } catch (RejectedExecutionException e) {
+                log.debug("{}: terminated, answer {} stays unmarked", id, msgId);
+            }
+
+            return true;
+        } catch (RuntimeException e) {
+            // the usual way reads it again and reports a document that cannot be read
+            log.debug("{}: could not deliver answer {} directly ({})", id, msgId, e.getClass().getName());
+            return false;
+        } finally {
+            if (!handedOver) {
+                releaseClaim(msgId);
+            }
+        }
+    }
+
+    private void releaseClaim(MorphiumId msgId) {
+        synchronized (processing) {
+            idsInProgress.remove(msgId);
+            directlyClaimed.remove(msgId);
+        }
+    }
+
+    /** the message of a change stream document, with its lifecycle callbacks */
+    private Msg fromDocument(Map<String, Object> doc) {
+        Msg msg = morphium.getMapper().deserialize(Msg.class, doc);
+
+        if (msg != null) {
+            morphium.firePostLoadEvent(msg);
+        }
+
+        return msg;
+    }
+
+    /** PRIMARY: replica lag would show an old processed_by */
+    private Msg readMessage(MorphiumId msgId) {
+        var q = morphium.createQueryFor(Msg.class)
+                .setReadPreferenceLevel(ReadPreferenceLevel.PRIMARY).f("_id").eq(msgId);
+        q.setCollectionName(getCollectionName());
+        return unreadable.readOne(morphium, getCollectionName(), q);
     }
 
     @Override
@@ -1621,7 +1749,7 @@ public class SingleCollectionMessaging extends Thread implements ShutdownListene
                                 morphium.getDriver().getPrimaryConnection(morphium.getWriteConcernForClass(Msg.class)));
                 fnd.setDb(morphium.getDatabase());
                 fnd.setFilter(answersOnly.toQueryObject());
-                fnd.setProjection(Doc.of("_id", 1, "priority", 1, "timestamp", 1));
+                fnd.setProjection(Doc.of("_id", 1, "priority", 1, "timestamp", 1, inAnswerToFieldName, 1));
                 fnd.setLimit(windowSize);
                 fnd.setSort(answersOnly.getSort());
                 fnd.setColl(getCollectionName());
@@ -1705,7 +1833,7 @@ public class SingleCollectionMessaging extends Thread implements ShutdownListene
                             morphium.getDriver().getPrimaryConnection(morphium.getWriteConcernForClass(Msg.class)));
             fnd.setDb(morphium.getDatabase());
             fnd.setFilter(q.toQueryObject());
-            fnd.setProjection(Doc.of("_id", 1, "priority", 1, "timestamp", 1));
+            fnd.setProjection(Doc.of("_id", 1, "priority", 1, "timestamp", 1, inAnswerToFieldName, 1));
             fnd.setLimit(ws);
             fnd.setBatchSize(q.getBatchSize());
             fnd.setSort(q.getSort());
@@ -1768,7 +1896,8 @@ public class SingleCollectionMessaging extends Thread implements ShutdownListene
 
             int priority = el.get("priority") instanceof Number n ? n.intValue() : 100;
             long timestamp = el.get("timestamp") instanceof Number n ? n.longValue() : System.currentTimeMillis();
-            queueElements.add(new ProcessingQueueElement(priority, timestamp, msgId));
+            queueElements.add(new ProcessingQueueElement(priority, timestamp, msgId)
+                              .setInAnswerTo(AnswerPersistPool.requestId(el.get(inAnswerToFieldName))));
         }
 
         return queueElements;
@@ -1821,6 +1950,11 @@ public class SingleCollectionMessaging extends Thread implements ShutdownListene
         for (ProcessingQueueElement el : messages) {
             if (el.getTimestamp() > csMark && (oldestUnannounced == 0 || el.getTimestamp() < oldestUnannounced)) {
                 oldestUnannounced = el.getTimestamp();
+            }
+
+            if (el.getInAnswerTo() != null && waitingForAnswers.containsKey(el.getInAnswerTo())
+                    && deliverAwaitedAnswer(el.getId(), () -> readMessage(el.getId()))) {
+                continue;
             }
 
             synchronized (processing) {
@@ -2403,6 +2537,11 @@ public class SingleCollectionMessaging extends Thread implements ShutdownListene
 
     @Override
     public void addListenerForTopic(String n, MessageListener l) {
+        if (terminated) {
+            log.warn("Messaging terminated - ignoring listener registration for topic {}", n);
+            return;
+        }
+
         // compute() and not computeIfAbsent()+add(): the add has to happen under the map's
         // per-key lock, otherwise a concurrent removeListenerForTopic could drop the (now
         // empty) entry between the lookup and the add, and l would land in an orphaned list.
@@ -2489,6 +2628,7 @@ public class SingleCollectionMessaging extends Thread implements ShutdownListene
     @Override
     public void terminate() {
         log.info("Terminate messaging");
+        terminated = true;
         // Unregister from PoppyDB before terminating
         unregisterFromPoppyDB();
         if (networkRegistry != null) {
@@ -2515,6 +2655,7 @@ public class SingleCollectionMessaging extends Thread implements ShutdownListene
             }
         }
         morphium.removeShutdownListener(this);
+        AnswerPersistPool.terminate(persistPool);
         if (threadPool != null) {
             try {
                 int sz = threadPool.shutdownNow().size();
@@ -2746,6 +2887,7 @@ public class SingleCollectionMessaging extends Thread implements ShutdownListene
 
         try {
             running = false;
+            AnswerPersistPool.terminate(persistPool);
 
             if (threadPool != null) {
                 threadPool.shutdown();
@@ -3118,6 +3260,8 @@ public class SingleCollectionMessaging extends Thread implements ShutdownListene
         // processing runnable deserializes the message from here instead of re-fetching it.
         // Deliberately NOT part of equals/hashCode/compareTo - queue identity stays the id.
         private Map<String, Object> fullDocument;
+        // set by the poll: an awaited answer is delivered without the queue
+        private MorphiumId inAnswerTo;
 
         public ProcessingQueueElement() {
         }
@@ -3152,6 +3296,15 @@ public class SingleCollectionMessaging extends Thread implements ShutdownListene
 
         public ProcessingQueueElement setId(MorphiumId id) {
             this.id = id;
+            return this;
+        }
+
+        MorphiumId getInAnswerTo() {
+            return inAnswerTo;
+        }
+
+        ProcessingQueueElement setInAnswerTo(MorphiumId inAnswerTo) {
+            this.inAnswerTo = inAnswerTo;
             return this;
         }
 

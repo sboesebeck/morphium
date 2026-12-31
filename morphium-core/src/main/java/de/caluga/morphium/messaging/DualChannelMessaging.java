@@ -36,6 +36,7 @@ import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.concurrent.locks.Lock;
 import java.util.concurrent.locks.LockSupport;
+import java.util.function.Supplier;
 
 /**
  * <b>Beta / experimental (see {@link de.caluga.morphium.annotations.Beta}).</b> Behavior,
@@ -84,6 +85,8 @@ public class DualChannelMessaging extends Thread implements ShutdownListener, Mo
     private volatile boolean statusInfoListenerEnabled = true;
     private Morphium morphium;
     private volatile boolean running = true;
+    // running is true before start() already, so terminate() has a flag of its own
+    private volatile boolean terminated;
     private int pause = 100;
 
     private String id;
@@ -207,6 +210,10 @@ public class DualChannelMessaging extends Thread implements ShutdownListener, Mo
     private MessagingRegistry networkRegistry;
     // Mongo field name of Msg.processedBy ("processed_by"), resolved once via the object mapper in init()
     private String processedByFieldName;
+    private String inAnswerToFieldName;
+    // ids of answers that are delivered by the receiving thread and not yet marked; also in idsInProgress
+    private final Set<MorphiumId> directlyClaimed = ConcurrentHashMap.newKeySet();
+    private final ThreadPoolExecutor persistPool = AnswerPersistPool.create();
 
     // Ready signaling for tests - latch is counted down when change streams are fully initialized
     private final CountDownLatch readyLatch = new CountDownLatch(1);
@@ -221,12 +228,10 @@ public class DualChannelMessaging extends Thread implements ShutdownListener, Mo
     private volatile ChangeStreamMonitor dmMonitor;
     // test hook: runs before the DM dispatcher thread is set up
     volatile Runnable beforeDmDispatcherStartHook;
-    // NOTE: the DM lane has NO stall watchdog. The main lane restarts a silently stalled cursor
-    // (see restartMainCsIfStalled); nothing does that here, so a DM cursor that dies without
-    // saying so degrades quietly to the fallback poll interval. A dead-event marker used to be
-    // tracked for this and was never read by anything - it was removed rather than kept as a
-    // promise the code does not keep. Whether to mirror the main lane's watchdog is open: it
-    // would inherit the false-alarm surface #346 had to defuse there.
+    // The DM lane has no stall watchdog that restarts the cursor (the false alarms of such restarts
+    // were a problem of their own, #346); a stalled DM stream is made up for by the fallback poll. It
+    // only says so (#350): when fallback polls in a row find messages that no event announced, while
+    // the stream claims to be live, one WARN is logged, and the next only after an event came again.
     private final AtomicInteger requestDmPoll = new AtomicInteger(0);
     // Bounded processing queue for genuine directed messages (not answers - those are dispatched
     // inline from the CS listener, see handleDmAnswer). Overflow guard caps this at 2x windowSize
@@ -235,6 +240,14 @@ public class DualChannelMessaging extends Thread implements ShutdownListener, Mo
     private final List<MorphiumId> dmIdsInProgress = new java.util.concurrent.CopyOnWriteArrayList<>();
     // Same InMemoryDriver-duplicate-event guard as the main lane's docIdsFromChangestreamSet.
     private final Set<Object> dmDocIdsFromChangestreamSet = Collections.synchronizedSet(new LinkedHashSet<>());
+    private static final int DM_STALL_POLLS = 3;
+    private final Object dmStallLock = new Object();
+    // guarded by dmStallLock
+    private int dmUnannouncedPolls;
+    private long dmUnannouncedSinceMs;
+    private boolean dmStallWarned;
+    /** number of stall warnings of the DM lane */
+    final AtomicInteger dmStallWarnings = new AtomicInteger();
     private volatile Thread dmDispatcherThread;
     private volatile boolean dmDispatcherRunning = false;
 
@@ -273,6 +286,7 @@ public class DualChannelMessaging extends Thread implements ShutdownListener, Mo
         morphium = m;
         this.settings = settings;
         processedByFieldName = morphium.getARHelper().getMongoFieldName(Msg.class, Msg.Fields.processedBy.name());
+        inAnswerToFieldName = morphium.getARHelper().getMongoFieldName(Msg.class, Msg.Fields.inAnswerTo.name());
         statusInfoListenerEnabled = settings.isMessagingStatusInfoListenerEnabled();
         decouplePool = new ScheduledThreadPoolExecutor(windowSize,
             Thread.ofPlatform().name("decouple_thr-", 0).factory());
@@ -470,8 +484,9 @@ public class DualChannelMessaging extends Thread implements ShutdownListener, Mo
         int coreSize = settings.getThreadPoolMessagingCoreSize();
         int maxSize = settings.getThreadPoolMessagingMaxSize();
         if (coreSize <= 0) {
-            // Core size 0 leads to effectively single-threaded execution with an unbounded queue.
-            // Interpret 0 as "auto" -> use max size for parallelism (virtual threads).
+            // With the unbounded queue the pool never grows beyond its core size, and a core size of 0
+            // would mean one thread. So 0 means "as many as the maximum" (platform threads); with a
+            // core size above 0 the maximum has no effect.
             coreSize = Math.max(1, maxSize);
         }
         threadPool = new ThreadPoolExecutor(
@@ -599,6 +614,13 @@ public class DualChannelMessaging extends Thread implements ShutdownListener, Mo
                     if (docIdsFromChangestreamSet.size() > 1000) {
                         docIdsFromChangestreamSet.clear();
                     }
+                }
+
+                MorphiumId requestId = AnswerPersistPool.requestId(msg.get(inAnswerToFieldName));
+
+                if (requestId != null && "insert".equals(evt.getOperationType()) && waitingForAnswers.containsKey(requestId)
+                        && deliverAwaitedAnswer(messageId, () -> fromDocument(msg))) {
+                    return running;
                 }
 
                 // Check both processing queue and idsInProgress to prevent duplicates
@@ -1107,7 +1129,10 @@ public class DualChannelMessaging extends Thread implements ShutdownListener, Mo
         // Same reasoning as the main lane: on every watch (re-)establishment, poll once so
         // messages inserted while the DM stream was down (or before this instance even started)
         // are not stuck until the fallback poll interval.
-        dmMonitor.addWatchEstablishedListener(requestDmPoll::incrementAndGet);
+        dmMonitor.addWatchEstablishedListener(() -> {
+            dmStreamAnnounced();
+            requestDmPoll.incrementAndGet();
+        });
         ChangeStreamMonitor monitor = dmMonitor;
         runHook(beforeMonitorStartHook);
         startMonitor(monitor);
@@ -1134,6 +1159,8 @@ public class DualChannelMessaging extends Thread implements ShutdownListener, Mo
         if (!running) {
             return false;
         }
+
+        dmStreamAnnounced();
 
         try {
             if ("update".equals(evt.getOperationType())) {
@@ -1184,16 +1211,75 @@ public class DualChannelMessaging extends Thread implements ShutdownListener, Mo
     }
 
     /**
-     * Answer fast path (see {@link #onDmCsEvent(ChangeStreamEvent)}). Delivers to a waiting
-     * caller/callback BEFORE persisting the processed_by mark - the majority-acked write is
-     * pushed onto {@link #queueOrRun(Runnable)} instead of running inline on the CS listener
-     * thread, exactly mirroring commit af932867's fix for the main lane's answer path.
+     * Answer fast path (see {@link #onDmCsEvent(ChangeStreamEvent)}, and the poll for awaited
+     * answers). Delivers to a waiting caller/callback BEFORE persisting the processed_by mark; the
+     * majority-acked write and the deletion run on the persist pool, neither on the receiving thread
+     * nor on a listener thread (with multithreadded=false that would be the receiving thread, and
+     * all listener threads may be waiting for answers). The id is claimed in dmIdsInProgress until
+     * the write is done, so the dispatcher and the poll leave it alone.
      */
     private void handleDmAnswer(Msg m) {
+        MorphiumId msgId = m.getMsgId();
+
+        boolean claimed;
+
+        synchronized (dmProcessing) {
+            claimed = !dmIdsInProgress.contains(msgId) && dmIdsInProgress.add(msgId);
+        }
+
+        // a callback does not wait for the dispatcher that has the answer queued (claimCallbackFor
+        // lets it fire once); everything else is left to whoever holds the claim
+        if (!claimed && !waitingForCallbacks.containsKey(m.getInAnswerTo())) {
+            return;
+        }
+
+        boolean handedOver = false;
+
+        try {
+            Runnable followUp = dispatchDmAnswer(m);
+
+            if (followUp != null) {
+                try {
+                    persistPool.execute(() -> {
+                        try {
+                            followUp.run();
+                        } finally {
+                            if (claimed) {
+                                releaseDmClaim(msgId);
+                            }
+                        }
+                    });
+                    handedOver = true;
+                } catch (RejectedExecutionException e) {
+                    log.debug("{}: terminated, answer {} stays unmarked", id, msgId);
+                }
+
+                return;
+            }
+        } finally {
+            if (claimed && !handedOver) {
+                releaseDmClaim(msgId);
+            }
+        }
+
+        // No one is waiting (yet, or anymore - the request may have timed out). Fall back to the
+        // normal dispatcher path: a re-read there re-evaluates waiters/callbacks once more and,
+        // failing that, falls through to topic listener dispatch (an answer can double as a
+        // regular message if a listener is registered for its topic).
+        enqueueDmForProcessing(msgId, m.getPriority(), m.getTimestamp());
+    }
+
+    private void releaseDmClaim(MorphiumId msgId) {
+        synchronized (dmProcessing) {
+            dmIdsInProgress.remove(msgId);
+        }
+    }
+
+    /** @return what is left to do after the delivery, null if nobody waits for this answer */
+    private Runnable dispatchDmAnswer(Msg m) {
         if (networkRegistry != null && m.getTopic() != null && m.getTopic().equals(getStatusInfoListenerName())) {
             networkRegistry.updateFrom(m);
-            checkDeleteAfterProcessingDm(m);
-            return;
+            return () -> checkDeleteAfterProcessingDm(m);
         }
 
         final Queue<Msg> answersForMessage = waitingForAnswers.get(m.getInAnswerTo());
@@ -1206,15 +1292,13 @@ public class DualChannelMessaging extends Thread implements ShutdownListener, Mo
             if (!answersForMessage.contains(m)) {
                 answersForMessage.add(m);
             }
+        } else {
+            final CallbackRequest cbr = claimCallbackFor(m);
 
-            queueOrRun(() -> persistDmProcessedByMark(m));
-            checkDeleteAfterProcessingDm(m);
-            return;
-        }
+            if (cbr == null) {
+                return null;
+            }
 
-        final CallbackRequest cbr = claimCallbackFor(m);
-
-        if (cbr != null) {
             AsyncMessageCallback cb = cbr.callback;
 
             if (!m.getProcessedBy().contains(id)) {
@@ -1226,16 +1310,12 @@ public class DualChannelMessaging extends Thread implements ShutdownListener, Mo
                     cb.incomingMessage(m);
                 }
             });
-            queueOrRun(() -> persistDmProcessedByMark(m));
-            checkDeleteAfterProcessingDm(m);
-            return;
         }
 
-        // No one is waiting (yet, or anymore - the request may have timed out). Fall back to the
-        // normal dispatcher path: a re-read there re-evaluates waiters/callbacks once more and,
-        // failing that, falls through to topic listener dispatch (an answer can double as a
-        // regular message if a listener is registered for its topic).
-        enqueueDmForProcessing(m.getMsgId(), m.getPriority(), m.getTimestamp());
+        return () -> {
+            persistDmProcessedByMark(m);
+            checkDeleteAfterProcessingDm(m);
+        };
     }
 
     /**
@@ -1577,19 +1657,48 @@ public class DualChannelMessaging extends Thread implements ShutdownListener, Mo
         }
     }
 
+    private void dmStreamAnnounced() {
+        synchronized (dmStallLock) {
+            dmUnannouncedPolls = 0;
+        }
+    }
+
+    private void countUnannouncedDmPoll(int unannounced) {
+        if (unannounced == 0 || !dmChangeStreamLive()) {
+            return;
+        }
+
+        synchronized (dmStallLock) {
+            long now = System.currentTimeMillis();
+
+            if (dmUnannouncedPolls == 0) {
+                dmUnannouncedSinceMs = now;
+                dmStallWarned = false;
+            }
+
+            dmUnannouncedPolls++;
+
+            if (!dmStallWarned && dmUnannouncedPolls >= DM_STALL_POLLS
+                    && now - dmUnannouncedSinceMs >= 2L * settings.getMessagingFallbackPollInterval()) {
+                dmStallWarned = true;
+                dmStallWarnings.incrementAndGet();
+                log.warn("{}: the change stream of '{}' claims to be live, but {} fallback polls in a row found direct messages it did not announce, over {}ms - they arrive by polling only",
+                         id, getDMCollectionName(), dmUnannouncedPolls, now - dmUnannouncedSinceMs);
+            }
+        }
+    }
+
     /**
      * DM-collection poll fallback + backlog scan, mirroring the main lane's windowed poll query
      * shape ({@link #getMessagesForProcessing()}) but simpler: no lock-collection join, no
      * exclusive/lock branching (single consumer). Called from the same decouplePool tick as the
      * main lane's fallback poll (see {@link #run()}).
      *
-     * @return true if at least one unprocessed DM was found. Informational only - unlike the main
-     * lane's findMessages(), nothing consumes this: there is no DM stall watchdog (see the note on
-     * dmMonitor), and the caller in run() ignores the result.
+     * @return how many of the found messages no change stream event has announced
      */
-    private boolean findDmMessages() {
+    private int findDmMessages() {
         if (!running) {
-            return false;
+            return 0;
         }
 
         try {
@@ -1636,25 +1745,35 @@ public class DualChannelMessaging extends Thread implements ShutdownListener, Mo
                 return q;
             });
 
-            if (result.isEmpty()) {
-                return false;
+            // counted before anything is delivered
+            int unannounced = 0;
+
+            for (Msg m : result) {
+                if (!dmDocIdsFromChangestreamSet.contains(m.getMsgId())) {
+                    unannounced++;
+                }
             }
 
             for (Msg m : result) {
-                enqueueDmForProcessing(m.getMsgId(), m.getPriority(), m.getTimestamp());
+                // the dispatcher may be the one that waits for this answer (#619)
+                if (m.isAnswer() && waitingForAnswers.containsKey(m.getInAnswerTo())) {
+                    handleDmAnswer(m);
+                } else {
+                    enqueueDmForProcessing(m.getMsgId(), m.getPriority(), m.getTimestamp());
+                }
             }
 
             if (result.size() >= windowSize) {
                 requestDmPoll.incrementAndGet();
             }
 
-            return true;
+            return unannounced;
         } catch (Exception e) {
             if (running) {
                 log.error(id + ": Error while polling DM collection", e);
             }
 
-            return false;
+            return 0;
         }
     }
 
@@ -1897,8 +2016,14 @@ public class DualChannelMessaging extends Thread implements ShutdownListener, Mo
                     }
 
                     if (requestDmPoll.get() > 0 || !useChangeStream || shouldDmFallbackPoll) {
+                        // a requested poll may run just ahead of the event of what it finds
+                        boolean onTimerOnly = shouldDmFallbackPoll && requestDmPoll.get() == 0;
                         requestDmPoll.set(0);
-                        findDmMessages();
+                        int unannounced = findDmMessages();
+
+                        if (onTimerOnly) {
+                            countUnannouncedDmPoll(unannounced);
+                        }
                     }
 
                     // --- Orphan DM collection sweep (#265): registry-gated, drops dead+empty
@@ -1943,6 +2068,11 @@ public class DualChannelMessaging extends Thread implements ShutdownListener, Mo
                 // For polled messages, this is the first time we add it
                 // Using synchronized to ensure thread safety
                 synchronized (processing) {
+                    // queued by the poll and delivered by the change stream since (or the other way round)
+                    if (directlyClaimed.contains(prEl.getId())) {
+                        continue;
+                    }
+
                     if (!idsInProgress.contains(prEl.getId())) {
                         idsInProgress.add(prEl.getId());
                         log.debug("PROCESSING: {} Added {} to idsInProgress (from queue)", id, prEl.getId());
@@ -1986,64 +2116,17 @@ public class DualChannelMessaging extends Thread implements ShutdownListener, Mo
                             return;
                         }
 
-                        // Never receive messages sent by myself by default.
-                        // sendMessageToSelf() uses sender="self" and explicit recipient, so it still works.
-                        if (msg.getSender() != null && msg.getSender().equals(id)) {
-                            traceDecision(msg.getMsgId(), msg.getInAnswerTo(), "processing: sent by myself (sender==me), skipped");
-                            return;
-                        }
-
-                        // exclusive message already processed
-                        if (msg.isExclusive() && msg.getProcessedBy() != null && msg.getProcessedBy().size() != 0) {
-                            traceDecision(msg.getMsgId(), msg.getInAnswerTo(), "processing: exclusive already processed by " + msg.getProcessedBy() + ", skipped");
-                            return;
-                        }
-
-                        // I did already process this message
-                        // For all drivers, check the stale copy first (fast path)
-                        if (msg.getProcessedBy() != null && msg.getProcessedBy().contains(id)) {
-                            traceDecision(msg.getMsgId(), msg.getInAnswerTo(), "processing: already processed by me, skipped");
-                            return;
-                        }
-
-                        // recipient specified, but i am not it
-                        if (msg.getRecipients() != null && !msg.getRecipients().contains(id)) {
-                            traceDecision(msg.getMsgId(), msg.getInAnswerTo(), "processing: not a recipient (recipients=" + msg.getRecipients() + "), skipped");
+                        if (!isForMe(msg)) {
                             return;
                         }
 
                         // Check answers
                         if (msg.isAnswer()) {
-                            if (networkRegistry != null && msg.getTopic() != null && msg.getTopic().equals(getStatusInfoListenerName())) {
-                                networkRegistry.updateFrom(msg);
-                                checkDeleteAfterProcessing(msg);
-                                return;
-                            }
+                            // the write runs here: idsInProgress keeps the id until it is done
+                            Runnable followUp = tryDeliverAnswer(msg);
 
-                            final Queue<Msg> answersForMessage = waitingForAnswers.get(msg.getInAnswerTo());
-
-                            if (null != answersForMessage) {
-                                // we're expecting this message!
-                                traceDecision(msg.getMsgId(), msg.getInAnswerTo(), "processing: answer matched waiting request, delivered");
-
-                                // Deliver BEFORE persisting the processed_by mark: that write is
-                                // majority-acked on real MongoDB (easily 10ms+ per call) and the blocked
-                                // sendAndAwait* caller must not pay for it. The local object is marked
-                                // first so the delivered answer carries consistent metadata; redelivery
-                                // during the gap cannot happen because this block runs inside the
-                                // processing runnable and the id stays in idsInProgress (excluded by
-                                // both the poll query and the change stream duplicate check) until the
-                                // write has landed.
-                                if (!msg.getProcessedBy().contains(id)) {
-                                    msg.getProcessedBy().add(id);
-                                }
-
-                                if (!answersForMessage.contains(msg)) {
-                                    answersForMessage.add(msg);
-                                }
-
-                                persistProcessedByMark(msg);
-                                checkDeleteAfterProcessing(msg);
+                            if (followUp != null) {
+                                followUp.run();
                                 return;
                             }
 
@@ -2129,6 +2212,160 @@ public class DualChannelMessaging extends Thread implements ShutdownListener, Mo
         }
 
         listenerByName.clear();
+    }
+
+    /** The checks a message passes before anything of this instance gets it. */
+    private boolean isForMe(Msg msg) {
+        // Never receive messages sent by myself by default.
+        // sendMessageToSelf() uses sender="self" and explicit recipient, so it still works.
+        if (msg.getSender() != null && msg.getSender().equals(id)) {
+            traceDecision(msg.getMsgId(), msg.getInAnswerTo(), "processing: sent by myself (sender==me), skipped");
+            return false;
+        }
+
+        // exclusive message already processed
+        if (msg.isExclusive() && msg.getProcessedBy() != null && msg.getProcessedBy().size() != 0) {
+            traceDecision(msg.getMsgId(), msg.getInAnswerTo(), "processing: exclusive already processed by " + msg.getProcessedBy() + ", skipped");
+            return false;
+        }
+
+        // I did already process this message
+        if (msg.getProcessedBy() != null && msg.getProcessedBy().contains(id)) {
+            traceDecision(msg.getMsgId(), msg.getInAnswerTo(), "processing: already processed by me, skipped");
+            return false;
+        }
+
+        // recipient specified, but i am not it
+        if (msg.getRecipients() != null && !msg.getRecipients().contains(id)) {
+            traceDecision(msg.getMsgId(), msg.getInAnswerTo(), "processing: not a recipient (recipients=" + msg.getRecipients() + "), skipped");
+            return false;
+        }
+
+        return true;
+    }
+
+    /**
+     * Hands an answer to the caller waiting for it in sendAndAwait* (status answers: to the registry).
+     * The processed_by mark is not written here, because that write is majority-acked on MongoDB and
+     * neither the waiter nor a receiving thread must pay for it.
+     *
+     * @return null if nobody waits for it or it is not for this instance, else what is left to do
+     */
+    private Runnable tryDeliverAnswer(Msg msg) {
+        if (!msg.isAnswer() || !isForMe(msg)) {
+            return null;
+        }
+
+        if (networkRegistry != null && msg.getTopic() != null && msg.getTopic().equals(getStatusInfoListenerName())) {
+            networkRegistry.updateFrom(msg);
+            return () -> checkDeleteAfterProcessing(msg);
+        }
+
+        final Queue<Msg> answersForMessage = waitingForAnswers.get(msg.getInAnswerTo());
+
+        if (answersForMessage == null) {
+            return null;
+        }
+
+        traceDecision(msg.getMsgId(), msg.getInAnswerTo(), "processing: answer matched waiting request, delivered");
+
+        // marked first, so the delivered answer carries consistent metadata
+        if (!msg.getProcessedBy().contains(id)) {
+            msg.getProcessedBy().add(id);
+        }
+
+        if (!answersForMessage.contains(msg)) {
+            answersForMessage.add(msg);
+        }
+
+        // an answer that reached its waiter never goes to a topic listener, also if it is seen again
+        locallyProcessedMessageIds.put(msg.getMsgId(), System.currentTimeMillis());
+
+        return () -> {
+            persistProcessedByMark(msg);
+            checkDeleteAfterProcessing(msg);
+        };
+    }
+
+    /**
+     * An awaited answer is delivered by the thread that received it: the listener threads may all be
+     * waiting for one, and with multithreadded=false the messaging thread is the one waiting (#619).
+     *
+     * @return false if it was not delivered and has to go the usual way
+     */
+    private boolean deliverAwaitedAnswer(MorphiumId msgId, Supplier<Msg> message) {
+        synchronized (processing) {
+            if (idsInProgress.contains(msgId)) {
+                return false;
+            }
+
+            directlyClaimed.add(msgId);
+            idsInProgress.add(msgId);
+        }
+
+        boolean handedOver = false;
+
+        try {
+            Msg msg = message.get();
+            Runnable followUp = msg == null ? null : tryDeliverAnswer(msg);
+
+            if (followUp == null) {
+                return false;
+            }
+
+            synchronized (processing) {
+                processing.removeIf(el -> msgId.equals(el.getId()));
+            }
+
+            try {
+                persistPool.execute(() -> {
+                    try {
+                        followUp.run();
+                    } finally {
+                        releaseClaim(msgId);
+                    }
+                });
+                handedOver = true;
+            } catch (RejectedExecutionException e) {
+                log.debug("{}: terminated, answer {} stays unmarked", id, msgId);
+            }
+
+            return true;
+        } catch (RuntimeException e) {
+            // the usual way reads it again and reports a document that cannot be read
+            log.debug("{}: could not deliver answer {} directly ({})", id, msgId, e.getClass().getName());
+            return false;
+        } finally {
+            if (!handedOver) {
+                releaseClaim(msgId);
+            }
+        }
+    }
+
+    private void releaseClaim(MorphiumId msgId) {
+        synchronized (processing) {
+            idsInProgress.remove(msgId);
+            directlyClaimed.remove(msgId);
+        }
+    }
+
+    /** the message of a change stream document, with its lifecycle callbacks */
+    private Msg fromDocument(Map<String, Object> doc) {
+        Msg msg = morphium.getMapper().deserialize(Msg.class, doc);
+
+        if (msg != null) {
+            morphium.firePostLoadEvent(msg);
+        }
+
+        return msg;
+    }
+
+    /** PRIMARY: replica lag would show an old processed_by */
+    private Msg readMessage(MorphiumId msgId) {
+        var q = morphium.createQueryFor(Msg.class)
+                .setReadPreferenceLevel(ReadPreferenceLevel.PRIMARY).f("_id").eq(msgId);
+        q.setCollectionName(getCollectionName());
+        return unreadable.readOne(morphium, getCollectionName(), q);
     }
 
     @Override
@@ -2305,7 +2542,7 @@ public class DualChannelMessaging extends Thread implements ShutdownListener, Mo
                                 morphium.getDriver().getPrimaryConnection(morphium.getWriteConcernForClass(Msg.class)));
                 fnd.setDb(morphium.getDatabase());
                 fnd.setFilter(answersOnly.toQueryObject());
-                fnd.setProjection(Doc.of("_id", 1, "priority", 1, "timestamp", 1));
+                fnd.setProjection(Doc.of("_id", 1, "priority", 1, "timestamp", 1, inAnswerToFieldName, 1));
                 fnd.setLimit(windowSize);
                 fnd.setSort(answersOnly.getSort());
                 fnd.setColl(getCollectionName());
@@ -2382,7 +2619,7 @@ public class DualChannelMessaging extends Thread implements ShutdownListener, Mo
                             morphium.getDriver().getPrimaryConnection(morphium.getWriteConcernForClass(Msg.class)));
             fnd.setDb(morphium.getDatabase());
             fnd.setFilter(q.toQueryObject());
-            fnd.setProjection(Doc.of("_id", 1, "priority", 1, "timestamp", 1));
+            fnd.setProjection(Doc.of("_id", 1, "priority", 1, "timestamp", 1, inAnswerToFieldName, 1));
             fnd.setLimit(ws);
             fnd.setBatchSize(q.getBatchSize());
             fnd.setSort(q.getSort());
@@ -2442,7 +2679,8 @@ public class DualChannelMessaging extends Thread implements ShutdownListener, Mo
 
             int priority = el.get("priority") instanceof Number n ? n.intValue() : 100;
             long timestamp = el.get("timestamp") instanceof Number n ? n.longValue() : System.currentTimeMillis();
-            queueElements.add(new ProcessingQueueElement(priority, timestamp, msgId));
+            queueElements.add(new ProcessingQueueElement(priority, timestamp, msgId)
+                              .setInAnswerTo(AnswerPersistPool.requestId(el.get(inAnswerToFieldName))));
         }
 
         return queueElements;
@@ -2495,6 +2733,11 @@ public class DualChannelMessaging extends Thread implements ShutdownListener, Mo
         for (ProcessingQueueElement el : messages) {
             if (el.getTimestamp() > csMark && (oldestUnannounced == 0 || el.getTimestamp() < oldestUnannounced)) {
                 oldestUnannounced = el.getTimestamp();
+            }
+
+            if (el.getInAnswerTo() != null && waitingForAnswers.containsKey(el.getInAnswerTo())
+                    && deliverAwaitedAnswer(el.getId(), () -> readMessage(el.getId()))) {
+                continue;
             }
 
             synchronized (processing) {
@@ -3077,6 +3320,11 @@ public class DualChannelMessaging extends Thread implements ShutdownListener, Mo
 
     @Override
     public void addListenerForTopic(String n, MessageListener l) {
+        if (terminated) {
+            log.warn("Messaging terminated - ignoring listener registration for topic {}", n);
+            return;
+        }
+
         // compute() and not computeIfAbsent()+add(): the add has to happen under the map's
         // per-key lock, otherwise a concurrent removeListenerForTopic could drop the (now
         // empty) entry between the lookup and the add, and l would land in an orphaned list.
@@ -3166,6 +3414,7 @@ public class DualChannelMessaging extends Thread implements ShutdownListener, Mo
     @Override
     public void terminate() {
         log.info("Terminate messaging");
+        terminated = true;
         // Unregister from PoppyDB before terminating
         unregisterFromPoppyDB();
         if (networkRegistry != null) {
@@ -3192,6 +3441,7 @@ public class DualChannelMessaging extends Thread implements ShutdownListener, Mo
             }
         }
         morphium.removeShutdownListener(this);
+        AnswerPersistPool.terminate(persistPool);
         if (threadPool != null) {
             try {
                 int sz = threadPool.shutdownNow().size();
@@ -3468,6 +3718,7 @@ public class DualChannelMessaging extends Thread implements ShutdownListener, Mo
 
         try {
             running = false;
+            AnswerPersistPool.terminate(persistPool);
 
             if (threadPool != null) {
                 threadPool.shutdown();

@@ -85,6 +85,7 @@ Come from 6.2 or older? Do [6.2 to 6.3](migration-v6_2-to-v6_3.md) first.
 | [59](#59-the-connection-url-is-applied-completely-358) | TLS, credentials and `authSource` of `atlasUrl` are used; `+` stays a `+`; an unusable value is refused | you set `atlasUrl` | check TLS and login of the URL against the server |
 | [61](#61-an-aggregation-with-merge-is-retried-like-a-write-667) | An aggregation with `$merge` is retried like a write; a lost reply raises `MorphiumWriteStateUnknownException` | you run aggregations with `$merge` | reconcile, or make the `$merge` idempotent, before you run it again |
 | [62](#62-localthreshold-takes-effect-625) | `driverSettings().setLocalThreshold(...)` reaches the driver; the default is -1 (off) instead of 15 | your configuration sets `localThreshold` | check the value, or remove it to keep the load distribution of 6.x |
+| [64](#64-async-operations-run-in-parallel-644) | Async reads and `queueTask` run in parallel, up to a quarter of `maxConnections` | your callbacks rely on running one at a time | synchronize, or set `threadPoolAsyncOpMaxSize` to 1 |
 
 **Messaging**
 
@@ -1384,6 +1385,14 @@ The selection of a secondary also ends within `serverSelectionTimeout` now, and 
 primary when the seed list had one host).
 
 **Do:** check a configured value, or remove it.
+
+### 64. Async operations run in parallel (#644)
+
+Reads with a callback (`Query` and aggregation) and `Morphium.queueTask` ran one after the other on one thread: the pool never grew beyond its core size of 1. It has `min(max, max(core, maxConnections / 4))` threads now, 62 with the defaults, and they end when idle. With the `SingleMongoConnectDriver` it keeps the core size.
+
+**Affected:** callbacks that rely on running one at a time, or that share state without synchronization.
+
+**Do:** `threadPoolSettings().setThreadPoolAsyncOpMaxSize(1)` for the old serial behaviour.
 
 ## Tests with the InMemoryDriver
 

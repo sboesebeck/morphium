@@ -386,6 +386,25 @@ It appended its `$count` stage to the pipeline of the aggregator: a second `getC
 #### A bulk update translates the names inside a dotted path (#664)
 `MorphiumBulkContext` translated single names only: `child.plainColor` was written as a new key `plainColor` beside the stored `plain_color`. The typed `add...Request` methods now resolve dotted paths as `Query.set()` does, and `addRenameRequest` translates the new name too. `addCustomUpdateRequest` stays raw.
 
+#### The configured maximum of the async operations pool had no effect (#644)
+**Changed behaviour:** async reads (`Query` and aggregation with a callback) and `queueTask` ran one after the other. The pool has `min(max, max(core, maxConnections / 4))` threads now (62 with the defaults; `core` with the `SingleMongoConnectDriver`), and idle threads end. Set `threadPoolAsyncOpMaxSize` to 1 for the old serial behaviour. `getActiveThreads()` and `getNumberOfAvailableThreads()` return 0 after `close()` instead of raising a `NullPointerException`. The messaging pools behave as before; with `threadPoolMessagingCoreSize` above 0 their maximum has no effect, which is documented now.
+
+#### `MultiCollectionMessaging` deleted direct messages whose listener was not registered yet (#683)
+A direct message for a topic without a listener was removed, by the change stream listener and by the poll at every start: with `start()` before `addListenerForTopic()`, messages that waited for an instance with a fixed sender id were lost. It stays now, as with the other implementations, and is processed when the listener is registered, or expires.
+
+#### `MultiCollectionMessaging`: direct messages had no fallback poll, answer callbacks ran again (#682)
+With change streams, a direct message or answer that the stream of the direct messages missed stayed until that stream was set up anew. It is now also polled for every `messagingFallbackPollInterval`, for topics with a listener and for awaited answers.
+An answer handed to a `sendAndAwaitAsync` callback was never marked as processed, so every poll of the direct messages ran the callback again (in polling mode: every `messagingPollPause`, until the timeout). Such answers are now marked.
+
+#### `DualChannelMessaging`: a stalled direct message stream went unnoticed (#350)
+One WARN is logged when the fallback poll keeps finding direct messages that the change stream, though live, never announced. The stream is not restarted.
+
+#### Messaging: a listener waiting for an answer could starve the answer (#619)
+The answer to `sendAndAwaitFirstAnswer`/`sendAndAwaitAnswers` needed a free listener thread (with `multithreadded=false`: the thread that was waiting). It timed out when a listener waited for it and no other thread was free. The thread that receives an awaited answer now hands it to the caller itself; the `processed_by` mark is written by separate `msg-persist-*` threads. Callbacks of `sendAndAwaitAsync` still need a listener thread, see `docs/messaging.md`.
+
+#### Messaging: a listener added during or after `terminate()` left change stream monitors behind (#645)
+After `terminate()` no monitor is started any more, and `addListenerForTopic`/`addListenersForTopics` are ignored with a WARN. `MultiCollectionMessaging.start()` on a terminated instance raises `IllegalStateException` (it failed half way with a `RejectedExecutionException`). `ChangeStreamMonitor.start()`/`startAsync()` do nothing on a terminated monitor; its listeners are gone, create a new one.
+
 #### `Query.tail()` against a server does not end silently (#676)
 **Changed behaviour:** `maxWait` was sent as `maxTimeMS` of the `find`; mongod added up its working time over all `getMore`s, ended the cursor with an error, and `tail()` returned as if nothing had happened, after polling without pause. `maxWait` is now the wait of one `getMore` on the server (at most 10000 ms, 0 or less: 10000), and the tail goes on until the callback vetoes, the server closes the cursor or Morphium is closed. An error answer raises `MorphiumDriverException`, a missing answer `MorphiumDriverNoReplyException`. `GetMoreMongoCommand` sends `maxTimeMS` (it sent `maxTimeMs`, which no server reads); the InMemoryDriver honours it. New: `Morphium.isClosed()`.
 

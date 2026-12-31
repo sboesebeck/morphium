@@ -93,6 +93,10 @@ public class MultiCollectionMessaging implements MorphiumMessaging {
 
     private Map<String, List<Map<MType, Object>>> monitorsByTopic = new ConcurrentHashMap<>();
     private AtomicBoolean running = new AtomicBoolean(false);
+    // Lifecycle: after terminate() no monitor is started any more. Not guarded by "this", which is
+    // held while a listener runs; nothing that blocks may happen under this lock.
+    private final Object lifecycleLock = new Object();
+    private volatile boolean terminated;
     private Map<String, String> lockCollectionNames = new ConcurrentHashMap<>();
     private static List<MultiCollectionMessaging> allMessagings = new CopyOnWriteArrayList<>();
     private Set<String> pausedTopics = ConcurrentHashMap.newKeySet();
@@ -112,8 +116,14 @@ public class MultiCollectionMessaging implements MorphiumMessaging {
     // triggers an immediate poll instead of waiting out the interval).
     private final Map<String, Long> fallbackLastPoll = new ConcurrentHashMap<>();
     private final Map<String, Boolean> fallbackStreamWasLive = new ConcurrentHashMap<>();
+    // the same for the direct messages; used by the poll tick only
+    private long lastDmFallbackPoll;
+    private boolean dmStreamWasLive;
 
     private ScheduledThreadPoolExecutor decouplePool;
+    private final ThreadPoolExecutor persistPool = AnswerPersistPool.create();
+    // looks for awaited answers while the other receiving threads may run a listener that waits for one
+    private volatile ScheduledThreadPoolExecutor answerPollPool;
     private MessagingRegistry networkRegistry;
     // Mongo field name of Msg.processedBy ("processed_by"), resolved once via the object mapper in init()
     private String processedByFieldName;
@@ -150,7 +160,7 @@ public class MultiCollectionMessaging implements MorphiumMessaging {
 
         }
     };
-    private ChangeStreamMonitor directMessagesMonitor;
+    private volatile ChangeStreamMonitor directMessagesMonitor;
 
     public MultiCollectionMessaging() {
         hostname = System.getenv("HOSTNAME");
@@ -187,12 +197,25 @@ public class MultiCollectionMessaging implements MorphiumMessaging {
     @SuppressWarnings("unchecked")
     @Override
     public void start() {
+        if (terminated) {
+            throw new IllegalStateException(TERMINATED_START);
+        }
+
         // Announce + implementation-mismatch check BEFORE anything spins up, so
         // ImplementationCheck.THROW can abort startup with a plain exception to the caller (#280).
         participantAnnouncer = new ParticipantAnnouncer(morphium, this, effectiveSettings, NAME);
         participantAnnouncer.announceAndCheck();
-        running.set(true);
-        decouplePool.scheduleWithFixedDelay(() -> {
+
+        synchronized (lifecycleLock) {
+            if (terminated) {
+                participantAnnouncer.shutdown();
+                throw new IllegalStateException(TERMINATED_START);
+            }
+
+            running.set(true);
+        }
+
+        schedulePoll(() -> {
             // an escaping throwable would cancel this periodic task for good
             try {
                 pollTick();
@@ -200,7 +223,7 @@ public class MultiCollectionMessaging implements MorphiumMessaging {
             } catch (Throwable t) {
                 pollFailed(POLL_TASK, t);
             }
-        }, 1000, effectiveSettings.getMessagingPollPause(), TimeUnit.MILLISECONDS);
+        }, effectiveSettings.getMessagingPollPause());
 
         String dmCollectionName = getDMCollectionName();
         morphium.ensureIndicesFor(Msg.class, dmCollectionName);
@@ -324,18 +347,20 @@ public class MultiCollectionMessaging implements MorphiumMessaging {
                             });
                         }
                     } else if (running.get()) {
+                        // it stays for a listener that is registered later, or expires (#683)
                         log.warn("incoming direct message for topic {} - no listener registered", msg.getTopic());
-                        morphium.remove(msg, dmCollectionName);
                     }
                 }
                 return true;  // Always keep listener registered - cleanup happens in terminate()
             });
-            directMessagesMonitor.start();
+            if (startUnlessTerminated(directMessagesMonitor)) {
+                directMessagesMonitor.awaitReady(2, TimeUnit.SECONDS);
+            }
             pollAndProcess();
         } else {
             // Use polling for both topic messages and DMs
             log.info("Start polling as changestreams are disabled");
-            decouplePool.scheduleWithFixedDelay(() -> {
+            schedulePoll(() -> {
                 try {
                     pollAndProcess();
                     pollAndProcessAllDms();
@@ -343,8 +368,14 @@ public class MultiCollectionMessaging implements MorphiumMessaging {
                 } catch (Throwable e) {
                     pollFailed("dm_all", e);
                 }
-            }, 1000, getPause(), TimeUnit.MILLISECONDS);
+            }, getPause());
         }
+        // Without change streams, or with multithreadded=false, listeners run on the threads that
+        // receive: a listener waiting for an answer may block the only one that would bring it (#619)
+        if (!isUseChangeStream() || !isMultithreadded()) {
+            startAnswerPoll();
+        }
+
         // Signal that messaging is now ready (direct messages change stream is initialized)
         ready = true;
         readyLatch.countDown();
@@ -352,6 +383,85 @@ public class MultiCollectionMessaging implements MorphiumMessaging {
     }
 
     private static final String POLL_TASK = "messaging poll task";
+    private static final String ANSWER_POLL_TASK = "awaited answers poll";
+
+    private void startAnswerPoll() {
+        synchronized (lifecycleLock) {
+            if (terminated) {
+                return;
+            }
+
+            answerPollPool = new ScheduledThreadPoolExecutor(1, Thread.ofPlatform().daemon().name("msg-answers-", 0).factory());
+            answerPollPool.scheduleWithFixedDelay(() -> {
+                try {
+                    pollAwaitedAnswers();
+                    failingPolls.remove(ANSWER_POLL_TASK);
+                } catch (Throwable t) {
+                    pollFailed(ANSWER_POLL_TASK, t);
+                }
+            }, getPause(), getPause(), TimeUnit.MILLISECONDS);
+        }
+    }
+
+    /** Hands awaited answers to their waiters only: nothing here runs user code. */
+    private void pollAwaitedAnswers() {
+        List<MorphiumId> awaited = new ArrayList<>(waitingForAnswers.keySet());
+
+        if (awaited.isEmpty() || !running.get()) {
+            return;
+        }
+
+        String dmCollectionName = getDMCollectionName();
+
+        for (Msg m : unreadable.readAll(morphium, dmCollectionName, getWindowSize(), excluded -> {
+            var q = morphium.createQueryFor(Msg.class, dmCollectionName)
+                    .f(processedByFieldName + ".0").notExists()
+                    .f(Msg.Fields.inAnswerTo).in(awaited)
+                    .f(Msg.Fields.msgId).nin(with(excluded, processingMessages));
+            q.limit(getWindowSize());
+            q.sort(Msg.Fields.priority, Msg.Fields.timestamp);
+            return q;
+        })) {
+            if (isAwaitedAnswer(m) && !recentlyCompletedMessages.containsKey(m.getMsgId())) {
+                deliverToWaiter(m);
+            }
+        }
+    }
+    private static final String TERMINATED_START = "MultiCollectionMessaging was terminated and cannot be started again";
+
+    /** Schedules a periodic poll, unless terminate() has shut down the pool already. */
+    private void schedulePoll(Runnable poll, int pause) {
+        synchronized (lifecycleLock) {
+            if (!terminated) {
+                decouplePool.scheduleWithFixedDelay(poll, 1000, pause, TimeUnit.MILLISECONDS);
+            }
+        }
+    }
+
+    /**
+     * The only way a monitor is started: either terminate() finds it afterwards and terminates it,
+     * or it is terminated right here.
+     */
+    private boolean startUnlessTerminated(ChangeStreamMonitor monitor) {
+        synchronized (lifecycleLock) {
+            if (!terminated) {
+                monitor.startAsync();
+                return true;
+            }
+        }
+
+        // never started, but registered as a shutdown listener by its constructor
+        monitor.terminate();
+        return false;
+    }
+
+    private boolean ignoreAfterTerminate(Object topics) {
+        if (terminated) {
+            log.warn("Messaging terminated - ignoring listener registration for topic(s) {}", topics);
+        }
+
+        return terminated;
+    }
 
     private void pollTick() {
         // Process poll triggers - handle DMs and regular topics.
@@ -414,6 +524,27 @@ public class MultiCollectionMessaging implements MorphiumMessaging {
                 }
             }
         }
+        // Direct messages (and answers) need the same safety net: a DM stream that is silent without
+        // being re-established would else never be made up for
+        if (isUseChangeStream() && running.get()) {
+            try {
+                ChangeStreamMonitor dm = directMessagesMonitor;
+                boolean live = dm != null && dm.isStreamLive();
+                boolean justTurnedSuspect = dmStreamWasLive && !live;
+                dmStreamWasLive = live;
+                long now = System.currentTimeMillis();
+
+                if (justTurnedSuspect || now - lastDmFallbackPoll >= effectiveSettings.getMessagingFallbackPollInterval()) {
+                    lastDmFallbackPoll = now;
+                    pollDirectFallback();
+                }
+
+                failingPolls.remove("dm_all");
+            } catch (Throwable e) {
+                pollFailed("dm_all", e);
+            }
+        }
+
         Map<MorphiumId, CallbackRequest> cp = new HashMap<>(waitingForCallbacks); // copy to avoid concurrent
         // Modification in loop
         for (var entry : cp.entrySet()) {
@@ -691,32 +822,14 @@ public class MultiCollectionMessaging implements MorphiumMessaging {
 
     private void handleAnswer(Msg m) {
         if (networkRegistry != null && m.getTopic() != null && m.getTopic().equals(getStatusInfoListenerName())) {
-            networkRegistry.updateFrom(m);
+            if (claimAnswer(m)) {
+                networkRegistry.updateFrom(m);
+                markAnswerAndRelease(m);
+            }
             return;
         }
 
-        final Queue<Msg> answersForMessage = waitingForAnswers.get(m.getInAnswerTo());
-
-        if (null != answersForMessage) {
-            // we're expecting this message!
-            // Deliver BEFORE persisting the processed_by mark: that write is majority-acked
-            // on real MongoDB (easily 10ms+ per call) and the blocked sendAndAwait* caller
-            // must not pay for it. handleAnswer also runs directly on the DM change stream
-            // listener thread, so the write used to stall every subsequent DM event too.
-            // The local object is marked first so the delivered answer carries consistent
-            // metadata; duplicate delivery stays guarded by the answersForMessage.contains
-            // check, exactly as before.
-            String senderId = getSenderId();
-            if (senderId != null && !m.getProcessedBy().contains(senderId)) {
-                m.getProcessedBy().add(senderId);
-            }
-
-            if (!answersForMessage.contains(m)) {
-                answersForMessage.add(m);
-            }
-
-            persistProcessedByMark(m);
-            checkDeleteAfterProcessing(m);
+        if (deliverToWaiter(m)) {
             return;
         }
 
@@ -726,6 +839,10 @@ public class MultiCollectionMessaging implements MorphiumMessaging {
         final Msg theMessage = m;
 
         if (cbr != null) {
+            if (!claimAnswer(m)) {
+                return;
+            }
+
             AsyncMessageCallback cb = cbr.callback;
             Runnable cbRunnable = () -> {
                 if (!running.get()) {
@@ -744,10 +861,133 @@ public class MultiCollectionMessaging implements MorphiumMessaging {
             if (cbr.theMessage.isExclusive()) {
                 waitingForCallbacks.remove(m.getInAnswerTo());
             }
+
+            markAnswerAndRelease(m);
         } else {
             // an answer, but no one is waiting for it
             processMessage(theMessage);
         }
+    }
+
+    /**
+     * The fallback poll of the direct messages, for topics with a listener and for awaited answers.
+     */
+    private void pollDirectFallback() {
+        for (String topic : monitorsByTopic.keySet()) {
+            pollAndProcessDms(topic);
+        }
+
+        // answers carry the topic of their question, which needs no listener here
+        pollAwaitedAnswers();
+
+        if (waitingForCallbacks.isEmpty()) {
+            return;
+        }
+
+        String dmCollectionName = getDMCollectionName();
+
+        for (Msg m : unreadable.readAll(morphium, dmCollectionName, getWindowSize(), excluded ->
+                 morphium.createQueryFor(Msg.class, dmCollectionName)
+                 .f(Msg.Fields.inAnswerTo).in(new ArrayList<>(waitingForCallbacks.keySet()))
+                 .f(processedByFieldName + ".0").notExists()
+                 .f(Msg.Fields.msgId).nin(with(excluded, processingMessages))
+                 .limit(getWindowSize()))) {
+            if (waitingForCallbacks.containsKey(m.getInAnswerTo())) {
+                handleAnswer(m);
+            }
+        }
+    }
+
+    /** @return true if the caller is the only one to deliver this answer now */
+    private boolean claimAnswer(Msg m) {
+        if (recentlyCompletedMessages.containsKey(m.getMsgId()) || !processingMessages.add(m.getMsgId())) {
+            return false;
+        }
+
+        recentlyCompletedMessages.put(m.getMsgId(), System.currentTimeMillis());
+        return true;
+    }
+
+    private void markAnswerAndRelease(Msg m) {
+        String senderId = getSenderId();
+        if (senderId != null && !m.getProcessedBy().contains(senderId)) {
+            m.getProcessedBy().add(senderId);
+        }
+
+        try {
+            persistPool.execute(() -> {
+                try {
+                    persistProcessedByMark(m);
+                    checkDeleteAfterProcessing(m);
+                } finally {
+                    processingMessages.remove(m.getMsgId());
+                }
+            });
+        } catch (RejectedExecutionException e) {
+            log.debug("Terminated, answer {} stays unmarked", m.getMsgId());
+            processingMessages.remove(m.getMsgId());
+        }
+    }
+
+    /**
+     * Hands an answer to the caller waiting for it, on the calling thread. The processed_by mark is
+     * written by the persist pool: that write is majority-acked on MongoDB (easily 10ms+) and neither
+     * the waiter nor the receiving thread must pay for it.
+     *
+     * @return true if somebody waits for this answer
+     */
+    private boolean deliverToWaiter(Msg m) {
+        final Queue<Msg> answersForMessage = waitingForAnswers.get(m.getInAnswerTo());
+
+        if (answersForMessage == null) {
+            return false;
+        }
+
+        // change stream and polls can see the same answer at the same time
+        if (!processingMessages.add(m.getMsgId())) {
+            return true;
+        }
+
+        boolean handedOver = false;
+
+        try {
+            // marked first, so the delivered answer carries consistent metadata
+            String senderId = getSenderId();
+            if (senderId != null && !m.getProcessedBy().contains(senderId)) {
+                m.getProcessedBy().add(senderId);
+            }
+
+            if (!answersForMessage.contains(m)) {
+                answersForMessage.add(m);
+            }
+
+            // an answer that reached its waiter never goes to a topic listener, also if a poll read it before the mark
+            recentlyCompletedMessages.put(m.getMsgId(), System.currentTimeMillis());
+
+            persistPool.execute(() -> {
+                try {
+                    persistProcessedByMark(m);
+                    checkDeleteAfterProcessing(m);
+                } finally {
+                    processingMessages.remove(m.getMsgId());
+                }
+            });
+            handedOver = true;
+        } catch (RejectedExecutionException e) {
+            log.debug("Terminated, answer {} stays unmarked", m.getMsgId());
+        } finally {
+            if (!handedOver) {
+                processingMessages.remove(m.getMsgId());
+            }
+        }
+
+        return true;
+    }
+
+    /** status answers go to the registry, see handleAnswer() */
+    private boolean isAwaitedAnswer(Msg m) {
+        return m.isAnswer() && waitingForAnswers.containsKey(m.getInAnswerTo())
+               && !(networkRegistry != null && getStatusInfoListenerName().equals(m.getTopic()));
     }
 
     private void processMessage(Msg m) {
@@ -922,6 +1162,15 @@ public class MultiCollectionMessaging implements MorphiumMessaging {
                 continue;
             }
 
+            if (isAwaitedAnswer(m)) {
+                if (!recentlyCompletedMessages.containsKey(m.getMsgId())) {
+                    deliverToWaiter(m);
+                }
+
+                seen++;
+                continue;
+            }
+
             for (int i = 0; i < Math.max(1, listeners.size()); i++) {
                 queueOrRun(() -> {
                     if (!running.get()) {
@@ -945,7 +1194,8 @@ public class MultiCollectionMessaging implements MorphiumMessaging {
 
     /**
      * Poll and process all direct messages (used when change streams are disabled).
-     * Unlike pollAndProcessDms which filters by topic, this processes all DMs for this recipient.
+     * Unlike pollAndProcessDms which filters by topic, this processes all DMs for this recipient: the answers, and the messages of
+     * topics with a listener. The others are left out by the query, so that they do not fill the window (#683).
      */
     private void pollAndProcessAllDms() {
         if (!running.get())
@@ -962,6 +1212,8 @@ public class MultiCollectionMessaging implements MorphiumMessaging {
             var q = morphium.createQueryFor(Msg.class, dmCollectionName)
                     .f(processedByFieldName + ".0").notExists() // not processed
                     .f(Msg.Fields.msgId).nin(with(excluded, processingMessages));
+            q.or(morphium.createQueryFor(Msg.class, dmCollectionName).f(Msg.Fields.inAnswerTo).ne(null),
+                 morphium.createQueryFor(Msg.class, dmCollectionName).f(Msg.Fields.topic).in(new ArrayList<>(monitorsByTopic.keySet())));
             q.limit(window + 1);
             q.sort(Msg.Fields.priority, Msg.Fields.timestamp);
             return q;
@@ -969,6 +1221,12 @@ public class MultiCollectionMessaging implements MorphiumMessaging {
             if (seen >= window) {
                 more = true;
                 break;
+            }
+
+            if (isAwaitedAnswer(m) && !recentlyCompletedMessages.containsKey(m.getMsgId())) {
+                deliverToWaiter(m);
+                seen++;
+                continue;
             }
 
             // Skip paused topics
@@ -998,9 +1256,6 @@ public class MultiCollectionMessaging implements MorphiumMessaging {
                     handleAnswer(m);
                 } else if (monitorsByTopic.containsKey(m.getTopic())) {
                     processMessage(m);
-                } else {
-                    log.warn("incoming direct message for topic {} - no listener registered", m.getTopic());
-                    morphium.remove(m, dmCollectionName);
                 }
             });
             seen++;
@@ -1430,10 +1685,16 @@ public class MultiCollectionMessaging implements MorphiumMessaging {
 
     @Override
     public void addListenerForTopic(String n, MessageListener l) {
+        if (ignoreAfterTerminate(n)) {
+            return;
+        }
+
         // Start monitor first, then do DB calls while cursor is establishing
         var monitors = createTopicMonitorsLight(n, l);
         var cm = (ChangeStreamMonitor) monitors.get(MType.monitor);
-        cm.startAsync();
+        if (!startUnlessTerminated(cm)) {
+            return;
+        }
         // DB calls (ensureIndices, registerTopic) happen while cursor connects
         try {
             morphium.ensureIndicesFor(Msg.class, getCollectionName(n));
@@ -1444,11 +1705,17 @@ public class MultiCollectionMessaging implements MorphiumMessaging {
         // Wait for cursor to be ready (returns immediately if already established)
         cm.awaitReady(10, TimeUnit.SECONDS);
         pollAndProcess(n);
+        requestDirectPoll(n);
+    }
+
+    /** direct messages may have come before the listener (#683) */
+    private void requestDirectPoll(String topic) {
+        pollTrigger.computeIfAbsent("dm_" + topic, k -> new AtomicInteger(0)).incrementAndGet();
     }
 
     @Override
     public void addListenersForTopics(Map<String, MessageListener> listeners) {
-        if (listeners.isEmpty()) return;
+        if (listeners.isEmpty() || ignoreAfterTerminate(listeners.keySet())) return;
         if (listeners.size() == 1) {
             var entry = listeners.entrySet().iterator().next();
             addListenerForTopic(entry.getKey(), entry.getValue());
@@ -1470,8 +1737,9 @@ public class MultiCollectionMessaging implements MorphiumMessaging {
         List<ChangeStreamMonitor> allCsm = new ArrayList<>();
         for (var entry : allMonitors.values()) {
             var cm = (ChangeStreamMonitor) entry.get(MType.monitor);
-            cm.startAsync();
-            allCsm.add(cm);
+            if (startUnlessTerminated(cm)) {
+                allCsm.add(cm);
+            }
         }
         log.info("Phase 2: Started {} monitors in {}ms", allCsm.size(), System.currentTimeMillis() - startTime);
 
@@ -1487,9 +1755,12 @@ public class MultiCollectionMessaging implements MorphiumMessaging {
             }
             log.info("Phase 3: Registering {} topics with PoppyDB and polling", topicNames.size());
             for (var topicName : topicNames) {
+                if (terminated) return;
                 registerTopicWithPoppyDB(topicName);
             }
             for (var topicName : topicNames) {
+                if (terminated) return;
+                requestDirectPoll(topicName);
                 try {
                     pollAndProcess(topicName);
                 } catch (Exception e) {
@@ -1770,8 +2041,16 @@ public class MultiCollectionMessaging implements MorphiumMessaging {
      * a targeted re-poll for the affected topic via pollTrigger.
      * Uses 1 connection instead of N (one per topic).
      */
-    private synchronized void ensureSharedLockMonitor() {
-        if (sharedLockMonitor != null) return;
+    private void ensureSharedLockMonitor() {
+        synchronized (lifecycleLock) {
+            if (!terminated && sharedLockMonitor == null) {
+                startSharedLockMonitor();
+            }
+        }
+    }
+
+    /** Caller holds lifecycleLock. */
+    private void startSharedLockMonitor() {
 
         // DB-level change stream: collectionName=null → watches entire database
         // Filter for delete operations only (lock releases)
@@ -1994,7 +2273,10 @@ public class MultiCollectionMessaging implements MorphiumMessaging {
 
     @Override
     public void terminate() {
-        running.set(false);
+        synchronized (lifecycleLock) {
+            terminated = true;
+            running.set(false);
+        }
         if (morphium != null) {
             morphium.removeShutdownListener(shutdownListener);
         }
@@ -2029,6 +2311,9 @@ public class MultiCollectionMessaging implements MorphiumMessaging {
         }
         if (decouplePool != null)
             decouplePool.shutdownNow();
+        if (answerPollPool != null)
+            answerPollPool.shutdownNow();
+        AnswerPersistPool.terminate(persistPool);
         if (monitorsByTopic != null)
             monitorsByTopic.clear();
         if (waitingForAnswers != null)
@@ -2556,7 +2841,7 @@ public class MultiCollectionMessaging implements MorphiumMessaging {
 
     @Override
     public int getRunningTasks() {
-        return threadPool.getActiveCount();
+        return threadPool == null ? 0 : threadPool.getActiveCount();
     }
 
     @Override
