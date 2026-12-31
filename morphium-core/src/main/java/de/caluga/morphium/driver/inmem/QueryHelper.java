@@ -3494,7 +3494,15 @@ public class QueryHelper {
 
         Locale locale = Locale.ROOT;
         if (localeValue instanceof String localeString && !localeString.isEmpty()) {
-            locale = Locale.forLanguageTag(localeString);
+            // the ids of mongod are ICU ids: ll_CC, ll_Ssss and @collation=type
+            String tag = localeString.replace('_', '-');
+            int type = tag.indexOf("@collation=");
+
+            if (type >= 0) {
+                tag = tag.substring(0, type) + "-u-co-" + tag.substring(type + "@collation=".length());
+            }
+
+            locale = Locale.forLanguageTag(tag);
         }
 
         var coll = Collator.getInstance(locale);

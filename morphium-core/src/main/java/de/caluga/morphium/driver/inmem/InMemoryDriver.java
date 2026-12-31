@@ -168,6 +168,8 @@ import io.github.classgraph.ScanResult;
 @SuppressWarnings({ "WeakerAccess", "EmptyMethod", "BusyWait" })
 @Driver(name = "InMemDriver", description = "in memory driver for simple test")
 public class InMemoryDriver implements MorphiumDriver, MongoConnection {
+    private final AtomicBoolean unknownLocaleLogged = new AtomicBoolean();
+
     private final Logger log = LoggerFactory.getLogger(InMemoryDriver.class);
     public final static String driverName = "InMemDriver";
 
@@ -5046,7 +5048,11 @@ public class InMemoryDriver implements MorphiumDriver, MongoConnection {
             }
         }
 
-        // the explained filter is refused like the one of the command
+        // the explained collation and filter are refused like the ones of the command
+        if (innerCmd != null) {
+            CollationRules.check(innerCmd.get("collation"));
+        }
+
         if (innerName != null) {
             FilterSyntax.check(query);
         }
@@ -5905,6 +5911,20 @@ public class InMemoryDriver implements MorphiumDriver, MongoConnection {
             }
 
             Map<String, Object> res;
+
+            try {
+                // as mongod: a refused collation is a write error of its statement
+                CollationRules.check(update.get("collation"));
+            } catch (MorphiumDriverException e) {
+                allWriteErrors.add(Doc.of("index", updateIndex, "code", e.getMongoCode(), "errmsg", e.getMessage()));
+
+                if (cmd.getOrdered() == null || cmd.getOrdered()) {
+                    break;
+                }
+
+                updateIndex++;
+                continue;
+            }
 
             try {
                 res = update(cmd.getDb(), cmd.getColl(), (Map<String, Object>) queryObj, (Map<String, Object>) update.get("sort"),
@@ -6908,6 +6928,7 @@ public class InMemoryDriver implements MorphiumDriver, MongoConnection {
             Map<String, Object> deleteStats = null;
 
             try {
+                CollationRules.check(del.get("collation"));
                 FilterSyntax.check((Map<?, ?>) del.get("q"));
             } catch (MorphiumDriverException e) {
                 writeErrors.add(Doc.of("index", index, "code", e.getMongoCode(), "errmsg", String.valueOf(e.getMessage())));
@@ -7105,6 +7126,7 @@ public class InMemoryDriver implements MorphiumDriver, MongoConnection {
         // log.info(cmd.getCommandName() + " - incoming (" +
         // cmd.getClass().getSimpleName() + ")");
         int ret = commandNumber.incrementAndGet();
+        CollationRules.check(cmd.getCollation());
         Map<String, Object> ruleOptions = CollectionValidator.optionsOf(cmd.getValidator(), cmd.getValidationLevel(), cmd.getValidationAction(), cmd.getCollation(), null);
         CollectionValidator rule;
 
@@ -7627,6 +7649,7 @@ public class InMemoryDriver implements MorphiumDriver, MongoConnection {
         }
 
         try (var bypass = bypassDocumentValidation(Boolean.TRUE.equals(cmd.getBypassDocumentValidation()))) {
+            CollationRules.check(cmd.getCollation());
             Morphium m = getAggregationMorphium(cmd.getDb());
             @SuppressWarnings({ "rawtypes", "unchecked" })
             InMemAggregator<Map<String, Object>, Map<String, Object>> agg = new InMemAggregator(m, (Class) Map.class, (Class) Map.class);
@@ -9517,7 +9540,8 @@ public class InMemoryDriver implements MorphiumDriver, MongoConnection {
             PathLimit.checkExpression(sort, PathLimit.OTHER);
             PathLimit.checkExpression(projection, PathLimit.OTHER);
 
-            // Validate query operators upfront to catch invalid queries even on empty collections
+            // Validate collation and query operators upfront to catch them even on empty collections
+            CollationRules.check(collation);
             QueryHelper.validateQuery(query);
             if (projection != null) {
                 QueryHelper.rejectWhereInContext(projection);
@@ -10536,6 +10560,42 @@ public class InMemoryDriver implements MorphiumDriver, MongoConnection {
         return relation != null && relation == -1;
     }
 
+    /**
+     * The collations of the indexes of one command, refused as mongod does: an empty one is refused, {@code {locale: "simple"}} is not stored. An index of a dump or of
+     * the primary is built with the collation it has; an unknown locale in it is logged and behaves as before.
+     */
+    private List<IndexRequest> checkIndexCollations(String db, String collection, List<IndexRequest> requests) throws MorphiumDriverException {
+        List<IndexRequest> checked = new ArrayList<>(requests.size());
+
+        for (IndexRequest request : requests) {
+            Object collation = request.options() == null ? null : request.options().get("collation");
+
+            if (collation != null && asReceived.get()) {
+                if (collation instanceof Map<?, ?> map && !CollationRules.knownLocale(map.get("locale")) && unknownLocaleLogged.compareAndSet(false, true)) {
+                    log.warn("The index of {}.{} has a collation locale that MongoDB does not know, it is taken as it is", db, collection);
+                }
+            } else if (collation != null) {
+                if (collation instanceof Map<?, ?> map && map.isEmpty()) {
+                    MorphiumDriverException ex = new MorphiumDriverException("An index collation must not be empty");
+                    ex.setMongoCode(2);
+                    throw ex;
+                }
+
+                CollationRules.check(collation);
+
+                if (collation instanceof Map<?, ?> map && "simple".equals(map.get("locale"))) {
+                    Map<String, Object> options = new LinkedHashMap<>(request.options());
+                    options.remove("collation");
+                    request = new IndexRequest(request.key(), options);
+                }
+            }
+
+            checked.add(request);
+        }
+
+        return checked;
+    }
+
     /** the operand of a {@code $elemMatch} of a projection is a filter */
     private static void checkProjectionElemMatch(Map<String, Object> projection) throws MorphiumDriverException {
         for (Map.Entry<String, Object> field : projection.entrySet()) {
@@ -10710,6 +10770,7 @@ public class InMemoryDriver implements MorphiumDriver, MongoConnection {
         lock.readLock().lock();
         try {
             Map<String, Object> query = leadingMatch == null ? Doc.of() : leadingMatch;
+            CollationRules.check(collation);
             FilterSyntax.check(query, FilterSyntax.Context.AGGREGATION);
 
             if (GeoMatching.containsNear(query)) {
@@ -10779,6 +10840,7 @@ public class InMemoryDriver implements MorphiumDriver, MongoConnection {
                 throw updateError(26, "$geoNear needs a collection to run, but " + db + "." + collection + " does not exist");
             }
 
+            CollationRules.check(collation);
             FilterSyntax.check(stage.query, FilterSyntax.Context.AGGREGATION);
             CompiledQuery compiledQuery = CompiledQuery.compile(stage.query, collation);
             List<Map<String, Object>> matching = new ArrayList<>();
@@ -10951,6 +11013,8 @@ public class InMemoryDriver implements MorphiumDriver, MongoConnection {
         lock.readLock().lock();
         long __slowQueryStartNanos = System.nanoTime();
         try (JsCommandScope __jsScope = JsCommandScope.open(0, serverSideJavascriptEnabled, javascriptTimeoutMs, serverSideJavascriptMaxEmitBytes)) {
+            CollationRules.check(collation);
+
             if (query != null) {
                 FilterSyntax.check(query);
             }
@@ -17355,6 +17419,8 @@ public class InMemoryDriver implements MorphiumDriver, MongoConnection {
      * before anything is registered (#616).
      */
     public void createIndexes(String db, String collection, List<IndexRequest> requests) throws MorphiumDriverException {
+        requests = checkIndexCollations(db, collection, requests);
+
         for (IndexRequest request : requests) {
             if (request.options() != null && request.options().get("partialFilterExpression") != null) {
                 QueryHelper.rejectWhereInContext(request.options().get("partialFilterExpression"));

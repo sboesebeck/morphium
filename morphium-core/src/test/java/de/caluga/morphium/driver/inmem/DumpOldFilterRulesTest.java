@@ -57,4 +57,31 @@ public class DumpOldFilterRulesTest {
             dst.close();
         }
     }
+
+    @Test
+    public void anIndexWithAnUnknownLocaleIsRestored(@TempDir Path tmp) throws Exception {
+        InMemoryDriver src = new InMemoryDriver();
+        InMemoryDriver dst = new InMemoryDriver();
+        src.connect();
+        dst.connect();
+        Map<String, Object> old = Doc.of("name", "c", "unique", true, "collation", Doc.of("locale", "de_DE"));
+
+        try {
+            new InsertMongoCommand(src).setDb(DB).setColl(COLL).setDocuments(List.of(Doc.of("_id", 1, "a", "x"))).execute();
+            assertEquals(2, assertThrows(MorphiumDriverException.class, () -> src.createIndex(DB, COLL, Doc.of("a", 1), old)).getMongoCode());
+
+            try (var scope = src.storeAsReceived()) {
+                src.createIndex(DB, COLL, Doc.of("a", 1), old);
+            }
+
+            File dump = new File(tmp.toFile(), DB + ".morphium.gz");
+            src.dumpToFile(DB, dump);
+            dst.restoreFromFile(dump);
+
+            assertTrue(String.valueOf(dst.getIndexes(DB, COLL)).contains("de_DE"), "the index is restored with its collation");
+        } finally {
+            src.close();
+            dst.close();
+        }
+    }
 }

@@ -15,6 +15,7 @@ import de.caluga.morphium.driver.bson.MongoTimestamp;
 import de.caluga.morphium.driver.MorphiumDriverException;
 import de.caluga.morphium.driver.commands.GenericCommand;
 import de.caluga.morphium.driver.commands.WatchCommand;
+import de.caluga.morphium.driver.inmem.CollationRules;
 import de.caluga.morphium.driver.inmem.InMemoryDriver;
 import de.caluga.morphium.driver.inmem.JsCommandScope;
 import de.caluga.morphium.driver.inmem.NamespaceRules;
@@ -4305,6 +4306,14 @@ public class MongoCommandHandler extends ChannelInboundHandlerAdapter {
         }
     }
 
+    /** the collation of a command or statement; refused like mongod does if it is none */
+    @SuppressWarnings("unchecked")
+    private static Map<String, Object> collationOf(Map<String, Object> command) {
+        Object collation = command.get("collation");
+        CollationRules.check(collation);
+        return (Map<String, Object>) collation;
+    }
+
     @SuppressWarnings("unchecked")
     // package-private: exercised by FastPathOptionsTest
     Map<String, Object> processFindDirect(ChannelHandlerContext ctx, Map<String, Object> doc, int requestId) {
@@ -4316,7 +4325,7 @@ public class MongoCommandHandler extends ChannelInboundHandlerAdapter {
         // The client's collation was ignored on this path (#252 follow-up) - update/delete/
         // count/distinct were fixed, find was not. hint stays unread: the InMemoryDriver has
         // no hint support on any path, so ignoring it cannot diverge from the generic path.
-        Map<String, Object> collation = (Map<String, Object>) doc.get("collation");
+        Map<String, Object> collation = collationOf(doc);
         Integer limit = doc.get("limit") instanceof Number ? ((Number) doc.get("limit")).intValue() : 0;
         Integer skip = doc.get("skip") instanceof Number ? ((Number) doc.get("skip")).intValue() : 0;
         Integer batchSize = doc.get("batchSize") instanceof Number ? ((Number) doc.get("batchSize")).intValue() : 0;
@@ -4432,7 +4441,7 @@ public class MongoCommandHandler extends ChannelInboundHandlerAdapter {
                 // The per-update collation was hardcoded to null here (#252); arrayFilters
                 // were dropped entirely, breaking $[<identifier>] updates over the wire (#256).
                 var result = driver.update(db, coll, q, (Map<String, Object>) upd.get("sort"), u, multi, upsert,
-                                           (Map<String, Object>) upd.get("collation"), null,
+                                           collationOf(upd), null,
                                            (List<Map<String, Object>>) upd.get("arrayFilters"));
                 if (result != null) {
                     totalN += result.getOrDefault("n", 0) instanceof Number ? ((Number) result.get("n")).intValue() : 0;
@@ -4507,7 +4516,7 @@ public class MongoCommandHandler extends ChannelInboundHandlerAdapter {
             try {
                 // The per-delete collation was hardcoded to null here (#252).
                 var result = driver.delete(db, coll, q, null, limit != 1,
-                                           (Map<String, Object>) del.get("collation"), null);
+                                           collationOf(del), null);
                 if (result != null && result.get("n") instanceof Number) {
                     totalDeleted += ((Number) result.get("n")).intValue();
                 }
@@ -4534,7 +4543,7 @@ public class MongoCommandHandler extends ChannelInboundHandlerAdapter {
         Map<String, Object> query = (Map<String, Object>) doc.get("query");
         if (query == null) query = Doc.of();
         // The client's collation was hardcoded to null here (#252).
-        long n = driver.countWithCollation(db, coll, query, (Map<String, Object>) doc.get("collation"), null);
+        long n = driver.countWithCollation(db, coll, query, collationOf(doc), null);
         // Return as int to match MongoDB wire protocol (CountMongoCommand.getCount casts to Integer)
         return Doc.of("ok", 1.0, "n", (int) n);
     }
@@ -4547,7 +4556,7 @@ public class MongoCommandHandler extends ChannelInboundHandlerAdapter {
         Map<String, Object> query = (Map<String, Object>) doc.get("query");
         if (query == null) query = Doc.of();
         // The client's collation was hardcoded to null here (#252).
-        var values = driver.distinct(db, coll, key, query, (Map<String, Object>) doc.get("collation"));
+        var values = driver.distinct(db, coll, key, query, collationOf(doc));
         return Doc.of("ok", 1.0, "values", values);
     }
 
