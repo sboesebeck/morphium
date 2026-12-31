@@ -468,4 +468,21 @@ public class FlowControlParkingTest {
         // same condition parks a gated write - proves the gate was actually engaged
         assertThat(sendCommand(insertDoc(1))).isNull();
     }
+
+    /** MOR-166: a parked write that fails when it is replayed is answered with code, codeName and message. */
+    @Test
+    public void aFailingParkedWriteIsAnsweredWithCodeAndCodeName() throws Exception {
+        drv.store(DB, COLL, List.of(Doc.of("_id", 7, "v", "text")), null);
+        long cursorId = engageGate();
+        assertThat(sendCommand(Doc.of("findAndModify", COLL, "query", Doc.of("_id", 7),
+                "update", Doc.of("$inc", Doc.of("v", 1)), "$db", DB))).as("parked").isNull();
+
+        releaseGate(cursorId);
+        Map<String, Object> reply = awaitReply();
+
+        assertThat(reply.get("ok")).isEqualTo(0.0);
+        assertThat(reply.get("code")).isEqualTo(14);
+        assertThat(reply.get("codeName")).isEqualTo("TypeMismatch");
+        assertThat((String) reply.get("errmsg")).contains("$inc");
+    }
 }

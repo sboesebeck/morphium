@@ -2848,7 +2848,7 @@ public class MongoCommandHandler extends ChannelInboundHandlerAdapter {
                 || outcome == ReplicationCoordinator.WaitOutcome.NO_SECONDARIES) {
             answer.put("writeConcernError", Doc.of(
                 "code", 64,
-                "codeName", "WriteConcernFailed",
+                "codeName", "WriteConcernTimeout",
                 "errmsg", outcome == ReplicationCoordinator.WaitOutcome.NO_SECONDARIES
                         ? "no secondary has reported to this primary" : "waiting for replication timed out",
                 "errInfo", Doc.of("wtimeout", true)
@@ -3544,6 +3544,12 @@ public class MongoCommandHandler extends ChannelInboundHandlerAdapter {
         MongoTimestamp now = new MongoTimestamp((int) (System.currentTimeMillis() / 1000L), 1);
         answer.put("$clusterTime", Doc.of("clusterTime", now));
         answer.put("operationTime", now);
+
+        // every coded error answer names its code, as mongod does (MOR-166); write errors have no name there
+        if (answer.get("ok") instanceof Number ok && ok.doubleValue() == 0 && answer.get("code") instanceof Number code
+                && !answer.containsKey("codeName")) {
+            answer.put("codeName", ErrorCodeNames.of(code.intValue()));
+        }
 
         if (statement != null && statement.requestId == requestId) {
             judgeTransactionStatement(answer);
@@ -4282,7 +4288,7 @@ public class MongoCommandHandler extends ChannelInboundHandlerAdapter {
 
     @SuppressWarnings("unchecked")
     // package-private: exercised by FastPathOptionsTest (no server/socket needed)
-    Map<String, Object> processInsertDirect(Map<String, Object> doc) {
+    Map<String, Object> processInsertDirect(Map<String, Object> doc) throws MorphiumDriverException {
         String db = (String) doc.get("$db");
         String coll = (String) doc.get("insert");
         List<Map<String, Object>> docs = (List<Map<String, Object>>) doc.get("documents");
@@ -4299,9 +4305,14 @@ public class MongoCommandHandler extends ChannelInboundHandlerAdapter {
             }
             return answer;
         } catch (MorphiumDriverException e) {
-            // the driver sets a mongo code for typed failures (146 ExceededMemoryLimit from the
-            // memory watermark); everything untyped on this path is a duplicate-key error
-            Object code = e.getMongoCode() != null ? e.getMongoCode() : 11000;
+            // the driver sets a mongo code for typed failures (11000, 10334, 146 ExceededMemoryLimit from the
+            // memory watermark); a failure without a code is not a write error of one document
+            Object code = e.getMongoCode();
+
+            if (code == null) {
+                throw e;
+            }
+
             return Doc.of("ok", 1.0, "n", 0, "nModified", 0, "writeErrors",
                     List.of(Doc.of("index", 0, "code", code, "errmsg", e.getMessage())));
         }

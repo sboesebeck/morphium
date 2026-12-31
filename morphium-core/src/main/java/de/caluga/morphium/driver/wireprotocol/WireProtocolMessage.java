@@ -178,6 +178,38 @@ public abstract class WireProtocolMessage {
         return i - idx + 1;
     }
 
+    /**
+     * Index behind the payload of this message: the header size says where it ends. The array may be a receive buffer that
+     * holds further messages, so its length is used only for a message whose size was not set.
+     */
+    protected int payloadEnd(byte[] bytes, int offset) {
+        return size > 0 ? Math.min(bytes.length, offset + size - 16) : bytes.length;
+    }
+
+    /** Length of the cstring at {@code idx} including its terminator, which has to lie before {@code end}. */
+    protected static int boundedStrLen(byte[] bytes, int idx, int end) {
+        for (int i = idx; i < end; i++) {
+            if (bytes[i] == 0) {
+                return i - idx + 1;
+            }
+        }
+
+        throw new IllegalArgumentException("a cstring is not terminated before the end of the message");
+    }
+
+    /** The size that a document or a document sequence at {@code idx} declares has to end before {@code end}. */
+    protected static int boundedSize(byte[] bytes, int idx, int end) {
+        if (end - idx >= 4) {
+            int declared = readInt(bytes, idx);
+
+            if (declared >= 5 && declared <= end - idx) {
+                return declared;
+            }
+        }
+
+        throw new IllegalArgumentException("a document does not fit before the end of the message");
+    }
+
     public static int readInt(byte[] bytes, int idx) {
         return (bytes[idx] & 0xff) | ((bytes[idx + 1] & 0xff) << 8) | ((bytes[idx + 2] & 0xff) << 16) | ((bytes[idx + 3] & 0xff) << 24);
     }

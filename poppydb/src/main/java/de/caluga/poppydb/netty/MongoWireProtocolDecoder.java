@@ -1,6 +1,7 @@
 package de.caluga.poppydb.netty;
 
 import io.netty.buffer.ByteBuf;
+import io.netty.channel.ChannelFutureListener;
 import io.netty.channel.ChannelHandlerContext;
 import io.netty.handler.codec.ByteToMessageDecoder;
 import org.slf4j.Logger;
@@ -8,6 +9,7 @@ import org.slf4j.LoggerFactory;
 
 import de.caluga.morphium.driver.bson.BsonNestingException;
 import de.caluga.morphium.driver.wireprotocol.OpMsg;
+import de.caluga.morphium.driver.wireprotocol.OpReply;
 import de.caluga.morphium.driver.wireprotocol.WireProtocolMessage;
 import de.caluga.morphium.driver.wireprotocol.WireProtocolMessage.OpCode;
 
@@ -146,8 +148,9 @@ public class MongoWireProtocolDecoder extends ByteToMessageDecoder {
         } catch (Exception e) {
             if (code == OpCode.OP_COMPRESSED) {
                 // nothing was parsed yet: the message is about the compression and says what is wrong
-                log.error("Failed to decompress message (requestId={}, size={}): {} - rejecting",
+                log.error("Failed to decompress message (requestId={}, size={}): {} - answering and closing connection",
                         requestId, messageSize, e.getMessage());
+                refuseCompressed(ctx, in, requestId, payload, e);
             } else {
                 // no exception message in the log: it may quote the content, over several lines
                 refuse(ctx, in, code, requestId, payload, payloadOffset, payloadSize, unparsableError(e));
@@ -174,6 +177,34 @@ public class MongoWireProtocolDecoder extends ByteToMessageDecoder {
             // through the channel, as above: a write from this context would not pass the encoder
             ctx.channel().writeAndFlush(err);
         }
+    }
+
+    /**
+     * An OP_COMPRESSED message that cannot be unpacked is answered once, then the connection is closed: whether the client
+     * expects an answer at all (moreToCome) is inside the data that cannot be read, so on a kept connection the answer could
+     * be taken for the one of a later request. mongod closes without answering.
+     */
+    private void refuseCompressed(ChannelHandlerContext ctx, ByteBuf in, int requestId, byte[] payload, Exception cause) {
+        aborted = true;
+        in.skipBytes(in.readableBytes());
+        java.util.Map<String, Object> error = de.caluga.morphium.driver.Doc.of("ok", 0.0,
+                "errmsg", "compressed message could not be unpacked: " + cause.getMessage(),
+                "code", 17, "codeName", "ProtocolError");
+        WireProtocolMessage answer;
+
+        if (payload.length >= 4 && WireProtocolMessage.readInt(payload, 0) == OpCode.OP_QUERY.opCode) {
+            OpReply reply = new OpReply();
+            reply.setFlags(OpReply.QUERY_FAILURE_FLAG);
+            reply.setNumReturned(1);
+            reply.addDocument(error);
+            answer = reply;
+        } else {
+            answer = new OpMsg().setFirstDoc(error);
+        }
+
+        answer.setMessageId(requestId + 1_000_000);
+        answer.setResponseTo(requestId);
+        ctx.channel().writeAndFlush(answer).addListener(ChannelFutureListener.CLOSE);
     }
 
     /** Whether the client of this OP_MSG payload expects no answer. Reads the flags, the rest need not be parsable. */

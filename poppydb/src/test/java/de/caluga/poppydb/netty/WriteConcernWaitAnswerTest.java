@@ -27,7 +27,7 @@ import io.netty.channel.embedded.EmbeddedChannel;
  * concern, never a top-level not-primary error a driver would re-send.
  *
  * <ul>
- *   <li>a timeout (or no secondaries) is {@code writeConcernError} code 64 (WriteConcernFailed) as before,</li>
+ *   <li>a timeout (or no secondaries) is {@code writeConcernError} code 64 (WriteConcernTimeout, the name of mongod 9),</li>
  *   <li>a step-down while waiting is code 189 (PrimarySteppedDown) - distinguishable from a
  *       timeout, and answered at once instead of at the end of the timeout.</li>
  * </ul>
@@ -90,7 +90,7 @@ public class WriteConcernWaitAnswerTest {
     }
 
     @Test
-    public void timeoutAndNoSecondariesAreWriteConcernFailed() {
+    public void timeoutAndNoSecondariesAreWriteConcernTimeout() {
         for (ReplicationCoordinator.WaitOutcome outcome : List.of(ReplicationCoordinator.WaitOutcome.TIMEOUT,
                 ReplicationCoordinator.WaitOutcome.NO_SECONDARIES)) {
             Map<String, Object> answer = Doc.of("ok", 1.0, "n", 1);
@@ -100,7 +100,7 @@ public class WriteConcernWaitAnswerTest {
             Map<String, Object> wce = writeConcernError(answer);
             assertNotNull(wce, outcome + " must be reported");
             assertEquals(64, wce.get("code"));
-            assertEquals("WriteConcernFailed", wce.get("codeName"));
+            assertEquals("WriteConcernTimeout", wce.get("codeName"));
             assertEquals(outcome == ReplicationCoordinator.WaitOutcome.NO_SECONDARIES ? "no secondary has reported to this primary"
                     : "waiting for replication timed out", wce.get("errmsg"));
         }

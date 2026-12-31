@@ -11128,7 +11128,9 @@ public class InMemoryDriver implements MorphiumDriver, MongoConnection {
 
                 if (o.get("_id") != null && indexStore.containsId(o.get("_id"))) {
                     if (ordered) {
-                        throw new MorphiumDriverException("Duplicate _id! " + o.get("_id"), null);
+                        MorphiumDriverException duplicate = new MorphiumDriverException("Duplicate _id! " + o.get("_id"), null);
+                        duplicate.setMongoCode(11000);
+                        throw duplicate;
                     }
                     // mongod's shape: keyPattern/keyValue name the violated index and key, the
                     // message names the index - the write retry's own-_id reconciliation
