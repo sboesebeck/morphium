@@ -1419,7 +1419,6 @@ public class MongoCommandHandler extends ChannelInboundHandlerAdapter {
             // Bypasses GenericCommand reflection roundtrip: Map → InMemoryDriver directly.
             case "insert":
                 answer = processInsertDirect(doc);
-                onceVisible(() -> notifyTailableCursorsOnInsert(doc));
                 break;
             case "find":
                 answer = processFindDirect(ctx, doc, requestId);
@@ -1807,6 +1806,7 @@ public class MongoCommandHandler extends ChannelInboundHandlerAdapter {
         int maxTimeMs = doc.containsKey("maxTimeMS") ? ((Number) doc.get("maxTimeMS")).intValue() : 5000;
         String collection = (String) doc.get("collection");
         String db = (String) doc.get("$db");
+        int batchSize = doc.get("batchSize") instanceof Number n ? n.intValue() : 0;
 
         if (!mayUseCursor(cursorId)) {
             sendResponse(ctx, requestId, Doc.of("ok", 0.0, "code", 13, "codeName", "Unauthorized",
@@ -1829,7 +1829,7 @@ public class MongoCommandHandler extends ChannelInboundHandlerAdapter {
         // where it is answered 286 - the generic path below would answer it as exhausted.
         if (cursorManager.hasCursor(cursorId) || cursorManager.isEndedWatchCursor(cursorId)) {
             // Async getMore for watch/tailable cursors
-            CompletableFuture<List<Map<String, Object>>> future = cursorManager.getMore(cursorId, effectiveWaitMs);
+            CompletableFuture<List<Map<String, Object>>> future = cursorManager.getMore(cursorId, effectiveWaitMs, batchSize);
 
             future.whenComplete((batch, error) -> {
                 Map<String, Object> answer;
@@ -1860,6 +1860,10 @@ public class MongoCommandHandler extends ChannelInboundHandlerAdapter {
                         }
                         answer = Doc.of("ok", 0.0, "code", 286, "codeName", "ChangeStreamHistoryLost",
                                         "errmsg", cause.getMessage());
+                    } else if (cause instanceof WatchCursorManager.TailableCursorEndedException ended) {
+                        log.info("getMore on tailable cursor {}: {} (code {})", cursorId, ended.getCodeName(), ended.getCode());
+                        answer = Doc.of("ok", 0.0, "code", ended.getCode(), "codeName", ended.getCodeName(),
+                                        "errmsg", ended.getMessage());
                     } else {
                         log.error("getMore error for cursor {}: {}", cursorId, LogRedaction.describe(error));
                         answer = Doc.of("ok", 0.0, "errmsg", cause.getMessage());
@@ -2353,6 +2357,12 @@ public class MongoCommandHandler extends ChannelInboundHandlerAdapter {
             // the leadership the write is applied under, see postWrite
             ReplicationCoordinator coordinatorAtApply = replicationCoordinator();
 
+            // the server owns its tailable cursors, the driver only runs the find and reports the later inserts
+            if (cmd.equalsIgnoreCase("find") && Boolean.TRUE.equals(doc.get("tailable"))) {
+                sendResponse(ctx, requestId, openTailableCursor(doc));
+                return;
+            }
+
             // Execute command
             int cmdMsgId = driver.runCommand(new GenericCommand(driver).fromMap(doc));
             var result = driver.readSingleAnswer(cmdMsgId);
@@ -2433,13 +2443,9 @@ public class MongoCommandHandler extends ChannelInboundHandlerAdapter {
                 }
             }
 
-            // Notify tailable cursors about inserted documents
-            if (cmd.equalsIgnoreCase("insert")) {
-                onceVisible(() -> notifyTailableCursorsOnInsert(doc));
-                // Note: messaging cursors are notified via the normal change stream callback chain
-                // The fast-path infrastructure is in place (notifyMessagingCursorsOnInsert) but disabled
-                // to avoid duplicate delivery. Enable when proper coordination is implemented.
-            }
+            // Note: messaging cursors are notified of inserts via the normal change stream callback chain.
+            // The fast-path infrastructure is in place (notifyMessagingCursorsOnInsert) but disabled
+            // to avoid duplicate delivery. Enable when proper coordination is implemented.
 
             // Notify messaging cursors when a lock is deleted (exclusive message released).
             // This allows other subscribers to re-poll for the now-available message
@@ -2448,11 +2454,6 @@ public class MongoCommandHandler extends ChannelInboundHandlerAdapter {
             // which does the same call itself - this stays for any route that still lands here.
             if (cmd.equalsIgnoreCase("delete")) {
                 onceVisible(() -> notifyMessagingCursorsOnLockDelete(doc));
-            }
-
-            // Handle tailable cursors
-            if (cmd.equalsIgnoreCase("find") && Boolean.TRUE.equals(doc.get("tailable"))) {
-                setupTailableCursor(doc, answer);
             }
 
             // Shared write-concern handling (w>1 registers a wait with the replication
@@ -3176,53 +3177,13 @@ public class MongoCommandHandler extends ChannelInboundHandlerAdapter {
         return null;
     }
 
-    @SuppressWarnings("unchecked")
-    private void setupTailableCursor(Map<String, Object> doc, Map<String, Object> answer) {
-        Map<String, Object> cursor = (Map<String, Object>) answer.get("cursor");
-        if (cursor != null) {
-            long tailCursorId = ((Number) cursor.get("id")).longValue();
-            if (tailCursorId != 0) {
-                String db = (String) doc.get("$db");
-                String coll = (String) doc.get("find");
-                Map<String, Object> filter = (Map<String, Object>) doc.get("filter");
-                log.info("Setting up tailable cursor {} for {}.{}", tailCursorId, db, coll);
-                // Register the driver's cursor with our cursor manager for notification handling
-                cursorManager.registerTailableCursor(tailCursorId, db, coll, filter, (Map<String, Object>) doc.get("collation"));
-                cursorOwners.record(tailCursorId, authenticatedUser);
-                channelCursors.add(tailCursorId);
-            }
-        }
-    }
-
-    /**
-     * Notify tailable cursors about newly inserted documents.
-     */
-    @SuppressWarnings("unchecked")
-    private void notifyTailableCursorsOnInsert(Map<String, Object> doc) {
-        try {
-            String db = (String) doc.get("$db");
-            String coll = (String) doc.get("insert");
-            Object docsObj = doc.get("documents");
-
-            if (db == null || coll == null || docsObj == null) {
-                return;
-            }
-
-            List<Map<String, Object>> documents;
-            if (docsObj instanceof List) {
-                documents = (List<Map<String, Object>>) docsObj;
-            } else {
-                return;
-            }
-
-            if (!documents.isEmpty()) {
-                log.debug("Notifying tailable cursors about {} inserted documents in {}.{}",
-                         documents.size(), db, coll);
-                cursorManager.notifyTailableCursors(db, coll, documents);
-            }
-        } catch (Exception e) {
-            log.debug("Error notifying tailable cursors: {}", e.getMessage());
-        }
+    private Map<String, Object> openTailableCursor(Map<String, Object> doc) throws MorphiumDriverException {
+        WatchCursorManager.TailableCursor cursor = cursorManager.openTailableCursor(driver, doc);
+        cursorOwners.record(cursor.id(), authenticatedUser);
+        channelCursors.add(cursor.id());
+        log.info("Opened tailable cursor {} for {}.{}", cursor.id(), doc.get("$db"), doc.get("find"));
+        return Doc.of("ok", 1.0, "cursor",
+                Doc.of("firstBatch", cursor.firstBatch(), "ns", doc.get("$db") + "." + doc.get("find"), "id", cursor.id()));
     }
 
     /**

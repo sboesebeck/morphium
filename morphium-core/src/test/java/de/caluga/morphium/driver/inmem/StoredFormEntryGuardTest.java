@@ -46,6 +46,8 @@ public class StoredFormEntryGuardTest {
     private static final Set<String> CALLER_SUPPLIES_ENCODED_FORM = Set.of(
         // change events of another node: their documents are stored there already
         "InMemoryDriver.applyReplicatedCommit(List)",
+        // PoppyDB only: sizes the documents of a batch, stores and compares nothing
+        "InMemoryDriver.byteCappedCount(List, int)",
         "InMemoryDriver.count(String, String, Map, Collation, ReadPreference)",
         "InMemoryDriver.countWithCollation(String, String, Map, Map, ReadPreference)",
         "InMemoryDriver.createIndex(String, String, Map, Map)",
@@ -65,6 +67,8 @@ public class StoredFormEntryGuardTest {
         "InMemoryDriver.insert(String, String, List, Map, boolean)",
         "InMemoryDriver.mapReduce(String, String, String, String, Map)",
         "InMemoryDriver.mapReduce(String, String, String, String, Map, Map, Collation)",
+        // PoppyDB only, with the find command read from the wire
+        "InMemoryDriver.openServerTail(Map, TailListener)",
         // the public handlers: sendCommand reaches them after it normalised the command; whoever calls one directly (PoppyDB, with a command read from the wire) supplies
         // the encoded form
         "InMemoryDriver.runCommand(CreateRoleAdminCommand)",
