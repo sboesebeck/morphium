@@ -219,9 +219,9 @@ public class InMemIdIndexOnlyLookupTest {
                 Doc.of("_id", "b", "x", 1),
                 Doc.of("_id", embeddedId, "x", 1)), null);
 
-        assertScans(drv, Doc.of("_id", Doc.of("$eq", "a")), 1);
-        assertScans(drv, Doc.of("_id", Doc.of("$in", List.of("a", "b"))), 2);
-        assertScans(drv, Doc.of("_id", Doc.of("$gt", "a")), 1);
+        assertScans(drv, Doc.of("_id", Doc.of("$in", List.of(java.util.regex.Pattern.compile("^a$"), "b"))), 2);
+        assertScans(drv, Doc.of("_id", Doc.of("$ne", "a")), 2);
+        assertScans(drv, Doc.of("_id", Doc.of("$gt", "a", "$exists", true)), 1);
         assertScans(drv, Doc.of("$and", List.of(Doc.of("_id", "a"), Doc.of("x", 1))), 1);
         assertScans(drv, Doc.of("$or", List.of(Doc.of("_id", "a"), Doc.of("_id", "b"))), 2);
         assertScans(drv, Doc.of("_id", embeddedId), 1);
@@ -303,6 +303,43 @@ public class InMemIdIndexOnlyLookupTest {
         assertEquals(fullScansBefore, drv.fullScans, "findAndModify by _id must not full-scan");
     }
 
+    /** MOR-229: {@code $in}, {@code $eq} and a range on {@code _id} use the _id index, with and without a second index, and answer in the order of the _id */
+    @Test
+    void operatorsOnIdDoNotScanAndAnswerInTheOrderOfTheId() throws Exception {
+        for (boolean secondIndex : new boolean[] {false, true}) {
+            InMemoryDriver drv = idOnlyCollection(25_000);
+
+            if (secondIndex) {
+                new CreateIndexesCommand(drv).setDb(DB).setColl(COLL)
+                        .addIndex(new IndexDescription().setKey(Doc.of("y", 1)))
+                        .execute();
+            }
+
+            long fullScansBefore = drv.fullScans;
+            assertIds(drv, Doc.of("_id", Doc.of("$in", List.of("doc-3", "doc-1", "doc-2", "doc-1", "doc-missing"))), "doc-1", "doc-2", "doc-3");
+            assertIds(drv, Doc.of("_id", Doc.of("$in", List.of())));
+            assertIds(drv, Doc.of("_id", Doc.of("$eq", "doc-7")), "doc-7");
+            assertIds(drv, Doc.of("_id", Doc.of("$gte", "doc-9998")), "doc-9998", "doc-9999");
+            assertIds(drv, Doc.of("_id", Doc.of("$gt", "doc-100", "$lt", "doc-10002")), "doc-1000", "doc-10000", "doc-10001");
+            assertIds(drv, Doc.of("_id", Doc.of("$gt", "doc-5", "$lt", "doc-4")));
+            assertIds(drv, Doc.of("_id", Doc.of("$gt", "doc-5", "$lt", "doc-5")));
+            assertIds(drv, Doc.of("_id", Doc.of("$gte", "doc-5", "$lte", "doc-5")), "doc-5");
+            assertIds(drv, Doc.of("_id", Doc.of("$in", List.of("doc-3", "doc-1")), "x", Doc.of("$gt", 0)), "doc-1", "doc-3");
+
+            if (secondIndex) {
+                // the second index answers its own filters, without the scan counting a range of _id
+                continue;
+            }
+
+            assertEquals(fullScansBefore, drv.fullScans, "no full scan for an operator on _id");
+        }
+    }
+
+    private static void assertIds(InMemoryDriver drv, Map<String, Object> filter, String... expected) throws Exception {
+        List<Object> ids = drv.find(DB, COLL, filter, null, null, 0, expected.length == 0 ? 0 : expected.length).stream().map(d -> d.get("_id")).toList();
+        assertEquals(List.of((Object[]) expected), ids, "ids for " + filter);
+    }
+
     @Test
     void aggregationLeadingMatchByIdDoesNotScan() throws Exception {
         InMemoryDriver drv = idOnlyCollection(25_000);
@@ -339,11 +376,18 @@ public class InMemIdIndexOnlyLookupTest {
         assertEquals("IXSCAN", winningPlan(countExplain).get("stage"),
                 "explain of an _id equality count must report IXSCAN");
 
-        Map<String, Object> operator = new FindCommand(drv).setDb(DB).setColl(COLL)
-                .setFilter(Doc.of("_id", Doc.of("$eq", "doc-7")))
+        for (Map<String, Object> filter : List.of(Doc.of("_id", Doc.of("$eq", "doc-7")), Doc.of("_id", Doc.of("$in", List.of("doc-7", "doc-8"))),
+                Doc.of("_id", Doc.of("$gte", "doc-7", "$lt", "doc-8")))) {
+            Map<String, Object> operator = new FindCommand(drv).setDb(DB).setColl(COLL)
+                    .setFilter(filter)
+                    .explain(ExplainVerbosity.queryPlanner);
+            assertEquals("IXSCAN", winningPlan(operator).get("stage"), "MOR-229: an operator on _id uses the index: " + filter);
+        }
+
+        Map<String, Object> negation = new FindCommand(drv).setDb(DB).setColl(COLL)
+                .setFilter(Doc.of("_id", Doc.of("$ne", "doc-7")))
                 .explain(ExplainVerbosity.queryPlanner);
-        assertEquals("COLLSCAN", winningPlan(operator).get("stage"),
-                "operator shapes on an _id-only collection keep scanning");
+        assertEquals("COLLSCAN", winningPlan(negation).get("stage"), "$ne keeps scanning");
 
         Map<String, Object> withCollation = new FindCommand(drv).setDb(DB).setColl(COLL)
                 .setFilter(Doc.of("_id", "doc-7"))

@@ -10799,9 +10799,9 @@ public class InMemoryDriver implements MorphiumDriver, MongoConnection {
      * <p>
      * Without a collation and with more than one plannable index this is {@link IndexPlanner#plan} unchanged. When only
      * the built-in _id index is plannable, a plain top-level {@code _id} equality ({@code {_id: v}} or
-     * {@code {_id: v, other: ...}}) is still worth using the index for: the lookup yields at most one candidate document, so
-     * the result order cannot change. Operator maps, $in/ranges, $and/$or subqueries, document or list values and null keep
-     * scanning as before.
+     * {@code {_id: v, other: ...}}) is still worth using the index for, and so are {@code $eq}, {@code $in} and ranges on
+     * {@code _id} (MOR-229): the documents then come in the order of the _id, as mongod answers them. $ne/$nin, $and/$or
+     * subqueries, document or list values and null keep scanning.
      */
     private static IndexPlanner.IndexPlan planQuery(Collection<IndexDefinition> defs, Map<String, Object> query,
             Map<String, Object> collation, boolean allowIdOnlyLookup) {
@@ -10837,7 +10837,39 @@ public class InMemoryDriver implements MorphiumDriver, MongoConnection {
             return false;
         }
         Object idValue = query.get("_id");
-        return idValue != null && !(idValue instanceof Map) && !(idValue instanceof List);
+        if (idValue instanceof Map<?, ?> condition) {
+            return indexedIdCondition(condition);
+        }
+        return idValue != null && !(idValue instanceof List);
+    }
+
+    /** MOR-229: whether an operator map on {@code _id} is one the index answers: {@code $eq}, {@code $in} or one or two range bounds, of plain values */
+    private static boolean indexedIdCondition(Map<?, ?> condition) {
+        if (condition.isEmpty() || condition.size() > 2) {
+            return false;
+        }
+
+        for (Map.Entry<?, ?> e : condition.entrySet()) {
+            Object operand = e.getValue();
+
+            if ("$in".equals(e.getKey()) && condition.size() == 1 && operand instanceof List<?> list) {
+                return list.stream().noneMatch(v -> v instanceof Map || v instanceof List || v instanceof java.util.regex.Pattern);
+            }
+
+            boolean plain = operand != null && !(operand instanceof Map || operand instanceof List || operand instanceof java.util.regex.Pattern);
+
+            if ("$eq".equals(e.getKey()) && condition.size() == 1) {
+                return plain;
+            }
+
+            if (!plain || !("$gt".equals(e.getKey()) || "$gte".equals(e.getKey()) || "$lt".equals(e.getKey()) || "$lte".equals(e.getKey()))) {
+                return false;
+            }
+        }
+
+        // two bounds of the same side are not one range
+        return condition.size() == 1 || (condition.containsKey("$gt") || condition.containsKey("$gte"))
+               && (condition.containsKey("$lt") || condition.containsKey("$lte"));
     }
 
     /**

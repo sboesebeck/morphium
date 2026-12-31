@@ -480,6 +480,10 @@ public final class CompiledQuery {
             return compileSingleOp(key, "$eq", Doc.of("$eq", null), ctx);
         }
 
+        if (ValueMatching.isExtremeRange(op, operand)) {
+            return doc -> ValueMatching.matchesExtremeRange(op, operand, ValueMatching.nullCandidates(doc, key, path));
+        }
+
         if (ValueMatching.asksForNull(op, operand)) {
             Collator nullCollator = ctx.collChecked;
             return doc -> ValueMatching.matches(op, operand, null, ValueMatching.nullCandidates(doc, key, path), nullCollator);

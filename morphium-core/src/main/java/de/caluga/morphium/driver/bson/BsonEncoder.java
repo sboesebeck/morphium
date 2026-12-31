@@ -408,6 +408,9 @@ public class BsonEncoder {
         } else if (v.getClass().isAssignableFrom(MongoMinKey.class)) {
             writeByte(0xff);
             cString(n);
+        } else if (v instanceof MongoMaxKey) {
+            writeByte(0x7f);
+            cString(n);
         } else if (v instanceof Collation.CaseFirst) {
             writeByte(2);
             cString(n);

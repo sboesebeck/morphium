@@ -622,6 +622,10 @@ public class QueryHelper {
                             return matchesFieldCondition(keyQuery, Doc.of(keyQuery, Doc.of("$eq", null)), toCheck, collation);
                         }
 
+                        if (ValueMatching.isExtremeRange(commandKey, operand)) {
+                            return ValueMatching.matchesExtremeRange(commandKey, operand, ValueMatching.nullCandidates(toCheck, keyQuery, keyPath));
+                        }
+
                         if (ValueMatching.asksForNull(commandKey, operand)) {
                             return ValueMatching.matches(commandKey, operand, null, ValueMatching.nullCandidates(toCheck, keyQuery, keyPath), coll);
                         }

@@ -452,6 +452,11 @@ public class CollectionIndexStore {
         IndexEntry entry = requireEntry(indexName);
         NavigableMap<IndexKey, Object> view = entry.ordered;
 
+        // a range with its bounds the wrong way round ({$gt: 5, $lt: 2}) holds nothing; subMap would refuse it
+        if (from != null && to != null && view.comparator().compare(from, to) > 0) {
+            return Collections.emptyIterator();
+        }
+
         if (from != null && to != null) {
             view = view.subMap(from, fromInclusive, to, toInclusive);
         } else if (from != null) {
