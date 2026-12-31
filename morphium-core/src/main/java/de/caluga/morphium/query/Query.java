@@ -2997,6 +2997,10 @@ public class Query<T> implements Cloneable {
                     Map<String, Object> reply = answer.getFirstDoc();
 
                     if (reply != null && CommandStatus.of(reply) == CommandStatus.FAILURE) {
+                        if (morphium.isClosed()) {
+                            break;
+                        }
+
                         throw MorphiumDriverException.ofErrorReply(reply);
                     }
 
@@ -3012,6 +3016,11 @@ public class Query<T> implements Cloneable {
                     boolean vetoed = false;
 
                     for (Map<String, Object> doc : batch) {
+                        // a closed instance has no configuration any more, nothing can be mapped
+                        if (morphium.isClosed()) {
+                            break;
+                        }
+
                         try {
                             cb.onOperationSucceeded(AsyncOperationType.READ, this, System.currentTimeMillis() - start, null, morphium.getMapper().deserialize(type, doc));
                         } catch (MorphiumAccessVetoException ex) {

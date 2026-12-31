@@ -221,6 +221,17 @@ public class TailCursorWireTest {
         assertThat(failure.get()).isNull();
     }
 
+    @Test
+    public void closeOfMorphiumInTheCallbackEndsTheTailNormally() throws Exception {
+        server.answer(batch(5, "firstBatch", 1, 2, 3));
+        Thread t = tail(500, e -> morphium.close());
+        t.join(30000);
+
+        assertThat(t.isAlive()).as("tail still running").isFalse();
+        assertThat(failure.get()).isNull();
+        assertThat(seen).containsExactly(1);
+    }
+
     /** the connection is closed under the tail, not by closing Morphium: the next getMore gets no answer */
     @Test
     public void connectionClosedBetweenTwoBatchesIsRaised() throws Exception {
