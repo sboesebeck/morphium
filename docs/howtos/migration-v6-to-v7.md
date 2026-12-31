@@ -1411,6 +1411,25 @@ one of the target class, waits for it, and raises `WriteConcernNotSatisfiedExcep
 
 **Do:** set a `timeout` in `@WriteSafety`, expect a longer run time with `WAIT_FOR_ALL_SLAVES`, and handle the exception without repeating a `$merge` that is not idempotent.
 
+### 68. Jakarta Data: unknown property names of derived methods are refused, JDQL literals take the field type (#695)
+
+**Affected:** repositories with derived methods (`findBy...`, `countBy...`, `existsBy...`, `deleteBy...`). Spring Boot passed any name to the database, where `deleteBy<typo>IsNull` or `deleteBy<typo>Not` matched every document. Spring now fails when the repository is created, Quarkus at build time or on the first call; a wrong `Sort` fails on the call.
+
+Newly refused, in conditions, `OrderBy`, `@OrderBy` and `Sort` of derived methods:
+
+- a name that no persistent field has, also `static`, `transient` and `@Transient` fields
+- a name that can be read as several paths (`addressCityName`): write `_` between the names
+- a path with `_` between some of its names only
+- a path through a `@Reference` or `@Encrypted` field, or through a map whose keys are no Strings
+- a field whose name ends in an operator word and is read as the operator (`findByCheckIn` reads `check` + `In`): the message says how it was read
+- `updateBy...` (new in 7): a condition through a list or map
+
+A name that only differs in case from a field is found now. That changes results: `findByZipcodeNot` on a field `zipCode` returned everything and now leaves out the matches. On an `@AdditionalData` entity unknown names are still passed as written.
+
+In JDQL an integer literal that an `int`, `short` or `byte` field cannot hold is refused for `=`, `<>`, `IN` and writes; `fl > 0.1` on a `Float` field no longer matches `0.1f`; a `BigInteger` literal matches the form Morphium stores, not a number written by others; a String id behind a dotted path is converted.
+
+**Do:** start the application and build the Quarkus application once, correct the refused names, and check `Sort` properties that come from outside.
+
 ## Tests with the InMemoryDriver
 
 ### 47. The InMemoryDriver stores what a wire driver reads back
@@ -1752,6 +1771,7 @@ No listener or answer callback is started after `terminate()`; one that is runni
 - [ ] (59) `atlasUrl`: check that the server speaks TLS where the URL asks for it, and that the credentials of the URL are valid.
 - [ ] (65) Search for `setHintString(`/`setHintMap(` on queries that call `distinct`: the hint has to name an existing index.
 - [ ] (66) Search for `.out(` and `.merge(` on aggregators whose target class has `@WriteSafety`.
+- [ ] (68) Check the names in derived repository methods, `@OrderBy` and `Sort`, and integer and `Float` literals in `@Query`.
 
 **Tests with the InMemoryDriver**
 

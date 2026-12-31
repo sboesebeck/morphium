@@ -359,6 +359,15 @@ One atomic conditional update or upsert per repository method (`where`, `set`, `
 
 ### Fixed
 
+#### Jakarta Data: a derived method with an unknown property deleted every document (#695)
+**Breaking:** the Spring repository passed a name that no field has to the database as written, so `deleteByStatsIsNull` or `deleteByStatsNot` (a typo of `status`) deleted the whole collection. An unknown name in a condition, `OrderBy`, `@OrderBy` or a `Sort` of a derived method is refused now: Spring when the repository is created (a `Sort` on the call), Quarkus at build time or on the first call. Names are matched ignoring case, and paths into embedded objects, lists and maps (`findByAddress_City`, `findByAddressCity`) work. On an `@AdditionalData` entity unknown names are still passed as written, also in a delete. See item 68 of the [migration guide](https://github.com/sboesebeck/morphium/blob/v7.0.0/docs/howtos/migration-v6-to-v7.md).
+
+#### Jakarta Data: a JDQL literal takes the type of the field (#695)
+Integer and decimal literals beyond a `long` or `double` work for `BigInteger` and `BigDecimal` fields, `fl = 0.1` finds a `Float` field, and enum constants work for the elements of lists, sets, arrays and maps. **Changed:** an integer literal that an `int`, `short` or `byte` field cannot hold is refused; `fl > 0.1` no longer matches a stored `0.1f`; a `BigInteger` literal is compared in the form Morphium stores, so it no longer matches a number that another writer stored.
+
+#### Jakarta Data: messages of a derived update (#695)
+A refused `updateBy...` method is reported as `<method> (derived update)`, not as `@AtomicUpdate`.
+
 #### PoppyDB: `aggregate` with `explain: true` writes nothing (#690)
 It ran the pipeline, so `$out` and `$merge` wrote their target. It is answered like the `explain` command now.
 

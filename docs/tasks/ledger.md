@@ -4,7 +4,7 @@ As of 2026-10-15. Generated from `docs/tasks/ledger.yaml` with `python3 scripts/
 
 Sources: [reproduction](../research/reproduction-results.md), [jakarta-data](../research/jakarta-data-1.1.md), [other-clients](../research/other-clients.md)
 
-Status: open 55, blocked 2, done 175
+Status: open 52, blocked 2, done 181
 
 ## Overview
 
@@ -16,9 +16,7 @@ Status: open 55, blocked 2, done 175
 | MOR-020 | blocked | 3 | implementation | Jakarta Data 1.1: @Is, constraints, @First and attribute-only Restriction | L |  | MOR-019, MOR-023 |
 | MOR-103 | open | 3 | defect | Writer path: guard the numeric operators on an @Encrypted field | S |  |  |
 | MOR-104 | open | 3 | verification | Test the guard calls of the buffered writer | S |  |  |
-| MOR-105 | open | 3 | cleanup | Derived update: the messages of the spec check name the method, not @AtomicUpdate | S |  |  |
 | MOR-107 | open | 3 | implementation | KeyRename: large collections | M |  |  |
-| MOR-108 | open | 3 | defect | Quarkus: MorphiumMigrationTest heartbeat tests are timing sensitive | S |  |  |
 | MOR-109 | open | 3 | verification | Quarkus named instances: real MongoDB, native image and dev mode | M |  |  |
 | MOR-110 | open | 3 | defect | PoppyDB: an unknown hint is accepted and ignored, mongod rejects it | M | GitHub #584 |  |
 | MOR-112 | open | 3 | implementation | hasJournal() reads the journal capability from the handshake instead of the PoppyDB brand | S |  | MOR-111 |
@@ -40,10 +38,6 @@ Status: open 55, blocked 2, done 175
 | MOR-166 | open | 3 | defect | PoppyDB error answers: no codeName, and an uncoded engine failure from a compressing client is labelled as a decompression failure | S |  |  |
 | MOR-167 | open | 3 | defect | Expr.allElementsTrue treats its one array argument as a single boolean operand | S | GitHub #584 |  |
 | MOR-168 | open | 3 | defect | Expr.avg and Expr.sum with one operand answer another type than mongod | S | GitHub #584 |  |
-| MOR-169 | open | 3 | defect | JDQL: an integer literal beyond the range of a long is refused, also for a BigInteger field | S |  |  |
-| MOR-170 | open | 3 | defect | JDQL: a fraction literal without a suffix is not brought to the type of a Float field | S |  |  |
-| MOR-171 | open | 3 | defect | JDQL: an enum constant as a literal for a List<Enum> field is refused (bare) or finds nothing (qualified) | S |  |  |
-| MOR-172 | open | 3 | defect | Jakarta Data: a derived method that names a path into an embedded object or a map returns nothing, without an error | M |  |  |
 | MOR-183 | open | 3 | defect | InMemoryDriver: $pull with a top-level $elemMatch removes document elements, mongod does not | S | GitHub #584 |  |
 | MOR-186 | open | 3 | implementation | Reading a document with a wrong stored form fails without naming the field | M |  |  |
 | MOR-191 | open | 3 | defect | AutoSequenceAnnotationTest.storeList_fasterThanNIndividualStores compares two single wall clock measurements and is flaky under load | S |  |  |
@@ -67,6 +61,9 @@ Status: open 55, blocked 2, done 175
 | MOR-233 | open | 3 | cleanup | One place that formats and parses the change stream resume token | S |  |  |
 | MOR-234 | open | 3 | defect | InMemoryDriver: the insert and the replace path store the same document with another field order | S |  |  |
 | MOR-235 | open | 3 | clarification | Decide the stored form of java.sql.Timestamp: a long (mapper) or a BSON date (raw map) | S |  | MOR-124 |
+| MOR-236 | open | 3 | defect | Jakarta Data: @Find/@Delete parameter names and @By with _ do not resolve a path | S |  |  |
+| MOR-237 | open | 3 | defect | JDQL: a path behind a list or map is sent untranslated and finds nothing | S |  |  |
+| MOR-238 | open | 3 | defect | JDQL: refuse a literal that the field can never equal | S |  |  |
 | MOR-001 | done | 1 | analysis | Decide the serialisation approach for update operator maps (options A to E) | S |  |  |
 | MOR-002 | done | 1 | defect | Option B: marshal every operator map in Query.findOneAndUpdate | M |  | MOR-001 |
 | MOR-003 | done | 1 | defect | findOneAndUpdate with a compound filter and upsert collides on _id (code 66) | S |  |  |
@@ -219,7 +216,9 @@ Status: open 55, blocked 2, done 175
 | MOR-098 | done | 3 | defect | InMemoryDriver: a unique index on an array field is not enforced per element (multikey unique index) | M |  |  |
 | MOR-100 | done | 3 | documentation | Documentation: conditional single-document writes as the pattern behind leases, claims, idempotency keys and optimistic locks | S |  |  |
 | MOR-101 | done | 3 | analysis | WorkClaim: a recipe for claiming a unit of work (state, allowed from-states, visibility timeout, attempts) | S |  |  |
+| MOR-105 | done | 3 | cleanup | Derived update: the messages of the spec check name the method, not @AtomicUpdate | S |  |  |
 | MOR-106 | done | 3 | verification | PooledDriver: re-check the write that fails after stop/start of the only replica set member | S | GitHub #487 |  |
+| MOR-108 | done | 3 | defect | Quarkus: MorphiumMigrationTest heartbeat tests are timing sensitive | S |  |  |
 | MOR-111 | done | 3 | defect | Messaging without a journal: MsgLock asks for waitForJournalCommit | S |  |  |
 | MOR-113 | done | 3 | implementation | The showcase application becomes an optional module of the repository | M |  |  |
 | MOR-115 | done | 3 | documentation | Showcase: the pages say what holds for 7.0, a page for atomic updates, a migration page 6 to 7 | M |  |  |
@@ -230,6 +229,10 @@ Status: open 55, blocked 2, done 175
 | MOR-144 | done | 3 | defect | InMemoryDriver: a String filter matches a stored ObjectId, and a range on an ObjectId finds nothing | S | GitHub #584 |  |
 | MOR-147 | done | 3 | defect | An Optional field is refused by the driver with Error sending Request instead of by the mapper with the field | S |  |  |
 | MOR-148 | done | 3 | defect | driverSettings().setUuidRepresentation(...) has no effect | S | GitHub #582 |  |
+| MOR-169 | done | 3 | defect | JDQL: an integer literal beyond the range of a long is refused, also for a BigInteger field | S |  |  |
+| MOR-170 | done | 3 | defect | JDQL: a fraction literal without a suffix is not brought to the type of a Float field | S |  |  |
+| MOR-171 | done | 3 | defect | JDQL: an enum constant as a literal for a List<Enum> field is refused (bare) or finds nothing (qualified) | S |  |  |
+| MOR-172 | done | 3 | defect | Jakarta Data: a derived method that names a path into an embedded object or a map returns nothing, without an error | M | GitHub #695 |  |
 | MOR-174 | done | 3 | defect | JDQL: the boolean literal true is refused in IN, BETWEEN and LIKE | S |  |  |
 | MOR-178 | done | 3 | defect | @Encrypted: a Short field cannot be read back, a List<Short> comes back as raw JSON values | S |  |  |
 | MOR-180 | done | 3 | defect | JavaSerialization.read sets no array or size limits: a blob can declare a huge primitive array | S |  |  |
@@ -2051,15 +2054,19 @@ Source: morphium-core/src/test/java/de/caluga/test/mongo/suite/contract/WriterPa
 
 ### MOR-105 Derived update: the messages of the spec check name the method, not @AtomicUpdate
 
-Status **open**, priority 3, type cleanup, effort S
+Status **done**, priority 3, type cleanup, effort S
 
 AtomicUpdateSpec.validate prefixes every message with '@AtomicUpdate on <method>'; for a derived updateBy... method (MOR-022) that names an annotation the user never wrote. Pass the kind of method to validate, or let DerivedUpdate catch and reword.
+
+Evidence: ['DerivedPropertyCheckTest.theMessagesOfADerivedUpdateSaySo: unknown condition field, unknown value field and wrong return type start with the class and method and say derived update']
 
 Acceptance:
 
 - An unknown field in a derived update fails with a message that starts with the method name and says 'derived update'
 
 Source: morphium-jakarta-data/src/main/java/de/caluga/morphium/data/AtomicUpdateSpec.java
+
+Commits: c39eccf8f
 
 ### MOR-106 PooledDriver: re-check the write that fails after stop/start of the only replica set member
 
@@ -2093,15 +2100,19 @@ Source: morphium-core/src/main/java/de/caluga/morphium/migration/KeyRename.java
 
 ### MOR-108 Quarkus: MorphiumMigrationTest heartbeat tests are timing sensitive
 
-Status **open**, priority 3, type defect, effort S
+Status **done**, priority 3, type defect, effort S
 
 inFlightHeartbeatAdvancesExpiryDuringSingleUnit and renewLockBetweenChangeUnitsAdvancesExpiry failed in two full runs of the Quarkus modules, on the unchanged base as well, and passed in a later full run. Make the expiry assertions independent of the wall clock or the load.
+
+Evidence: ['MorphiumMigrationTest, InMemDriver, four busy threads of load: ten runs in a row, 9 tests each, 0 failures']
 
 Acceptance:
 
 - Both tests pass ten times in a row under load on the InMemDriver
 
 Source: quarkus-morphium/integration-tests/src/test/java/de/caluga/morphium/quarkus/it/MorphiumMigrationTest.java
+
+Commits: c0bd57757
 
 ### MOR-109 Quarkus named instances: real MongoDB, native image and dev mode
 
@@ -3051,9 +3062,11 @@ Ticket: GitHub #584
 
 ### MOR-169 JDQL: an integer literal beyond the range of a long is refused, also for a BigInteger field
 
-Status **open**, priority 3, type defect, effort S
+Status **done**, priority 3, type defect, effort S
 
 JdqlLiterals.number() parses an integer literal with Long.parseLong, so WHERE bi = 12345678901234567890 is refused with a NumberFormatException although the field is a BigInteger and Query.f() finds the value. Pinned by JakartaValueParityMatrixTest (case bi, jdql.literal.EQ) on both drivers.
+
+Evidence: ['JdqlLiteralTypeTest on InMemoryDriver and MongoDB; the known-gaps line is removed and JakartaValueParityMatrixTest is green']
 
 Acceptance:
 
@@ -3062,11 +3075,15 @@ Acceptance:
 
 Source: morphium-jakarta-data/src/main/java/de/caluga/morphium/data/JdqlMethodBridge.java, morphium-jakarta-data/src/test/java/de/caluga/morphium/data/JakartaValueParityMatrixTest.java
 
+Commits: ea6c95439
+
 ### MOR-170 JDQL: a fraction literal without a suffix is not brought to the type of a Float field
 
-Status **open**, priority 3, type defect, effort S
+Status **done**, priority 3, type defect, effort S
 
 A fraction literal without a suffix becomes a Double; JdqlMethodBridge.resolveValue coerces a literal only for enum and char fields. WHERE fl = 0.1 on a Float field finds nothing, WHERE fl = 0.1f finds the document, and so does Query.f(). Pinned by JakartaValueParityMatrixTest (case fl, jdql.literal.EQ) on both drivers.
+
+Evidence: ['JdqlLiteralTypeTest on InMemoryDriver and MongoDB; the known-gaps line is removed and JakartaValueParityMatrixTest is green']
 
 Acceptance:
 
@@ -3075,11 +3092,15 @@ Acceptance:
 
 Source: morphium-jakarta-data/src/main/java/de/caluga/morphium/data/JdqlMethodBridge.java
 
+Commits: ea6c95439
+
 ### MOR-171 JDQL: an enum constant as a literal for a List<Enum> field is refused (bare) or finds nothing (qualified)
 
-Status **open**, priority 3, type defect, effort S
+Status **done**, priority 3, type defect, effort S
 
 JdqlMethodBridge.resolveValue and bareEnumConstant test fieldType.isEnum(); for a List<Enum> field the type is the list. The bare constant is refused with an IllegalArgumentException, the qualified constant finds nothing, only the quoted name finds the document. Why the qualified name finds nothing is not traced yet. Pinned by JakartaValueParityMatrixTest (case ens[elem]) on both drivers.
+
+Evidence: ['JdqlLiteralTypeTest on InMemoryDriver and MongoDB; the two known-gaps lines are removed and JakartaValueParityMatrixTest is green']
 
 Acceptance:
 
@@ -3088,11 +3109,15 @@ Acceptance:
 
 Source: morphium-jakarta-data/src/main/java/de/caluga/morphium/data/JdqlMethodBridge.java
 
+Commits: ea6c95439
+
 ### MOR-172 Jakarta Data: a derived method that names a path into an embedded object or a map returns nothing, without an error
 
-Status **open**, priority 3, type defect, effort M
+Status **done**, priority 3, type defect, effort M
 
 Seen in a throwaway probe while building the Jakarta matrix (MOR-136), not pinned by a test: findByCellAndEmb_Name, findByCellAndEmbName and findByCellAndPayload_U return 0 rows and raise nothing, where the JDQL path emb.name finds the document. A method name that cannot be resolved to a field should be refused, and the underscore form of the Jakarta Data specification should resolve.
+
+Evidence: ['Red: three Spring derived deletes with a typo deleted all 3 documents (DerivedPropertyCheckTest); green since the refusal', 'DerivedPathTest on InMemoryDriver and MongoDB: underscore and camel case paths find the document, unknown names are refused with the property']
 
 Acceptance:
 
@@ -3100,6 +3125,10 @@ Acceptance:
 - A derived method whose property cannot be resolved is refused with a message that names the property
 
 Source: morphium-jakarta-data/src/main/java/de/caluga/morphium/data/QueryMethodBridge.java
+
+Ticket: GitHub #695
+
+Commits: 4ebd45d9b, 63226f3bf, 570f4296d, 369acad86
 
 ### MOR-173 A Short in a List or in a Map<String, Object> is stored as {value: 7}, and the form 6.x wrote is refused on read
 
@@ -4109,4 +4138,40 @@ Acceptance:
 Depends on: MOR-124
 
 Source: morphium-core/src/main/java/de/caluga/morphium/objectmapping/TimestampMapper.java, morphium-core/src/test/resources/value-parity/known-gaps.tsv
+
+### MOR-236 Jakarta Data: @Find/@Delete parameter names and @By with _ do not resolve a path
+
+Status **open**, priority 3, type defect, effort S
+
+Left out of GitHub #695. Derived methods resolve address_City through PropertyResolver; a parameter name or @By value of @Find and @Delete with _ goes to Query.f(), which throws Field not found. Not destructive, the call fails.
+
+Acceptance:
+
+- @By("address_City") on @Find and @Delete finds the document, in a test on both drivers
+
+Source: morphium-jakarta-data/src/main/java/de/caluga/morphium/data/FindMethodBridge.java
+
+### MOR-237 JDQL: a path behind a list or map is sent untranslated and finds nothing
+
+Status **open**, priority 3, type defect, effort S
+
+Left out of GitHub #695. Query.f() stops translating names behind a List or Map, so a JDQL path such as items.productName is sent as written although it is stored as items.product_name under camel case translation. Derived methods translate each segment through PropertyResolver; JDQL does not use it for the path yet.
+
+Acceptance:
+
+- A JDQL condition and ORDER BY on a path through a list or map of embedded objects use the stored names, in a test on both drivers
+
+Source: morphium-jakarta-data/src/main/java/de/caluga/morphium/data/JdqlMethodBridge.java, morphium-jakarta-data/src/main/java/de/caluga/morphium/data/PropertyResolver.java
+
+### MOR-238 JDQL: refuse a literal that the field can never equal
+
+Status **open**, priority 3, type defect, effort S
+
+Left out of GitHub #695. A string or number literal compared with a Date, Instant, LocalDate, LocalDateTime or UUID field is sent as written and finds nothing, without an error.
+
+Acceptance:
+
+- Such a comparison is refused with a message that names the field and the literal, or converts it
+
+Source: morphium-jakarta-data/src/main/java/de/caluga/morphium/data/JdqlMethodBridge.java
 
