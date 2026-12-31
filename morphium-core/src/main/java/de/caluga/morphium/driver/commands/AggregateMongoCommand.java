@@ -120,7 +120,7 @@ public class AggregateMongoCommand extends ReadMongoCommand<AggregateMongoComman
     }
 
     /**
-     * Sets the maximum wait time in milliseconds.
+     * Sets the maximum wait time in milliseconds. It is sent as {@code maxTimeMS}, unless that is set too.
      * @param maxWaitTime wait time to set
      * @return the command itself
      */
@@ -292,6 +292,13 @@ public class AggregateMongoCommand extends ReadMongoCommand<AggregateMongoComman
     public Map<String, Object> asMap() {
         var doc = super.asMap();
         doc.putIfAbsent("cursor", new Doc());
+        // mongod refuses the name (40415), the server limit is maxTimeMS
+        Object maxWait = doc.remove("maxWaitTime");
+
+        if (maxWait != null) {
+            doc.putIfAbsent("maxTimeMS", maxWait);
+        }
+
         // the field is misspelled, and so are its public accessors; mongod refuses the name (40415)
         if (doc.remove("writeConern") != null) {
             doc.put("writeConcern", getWriteConern());

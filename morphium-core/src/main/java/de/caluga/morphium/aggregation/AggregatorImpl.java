@@ -505,7 +505,7 @@ public class AggregatorImpl<T, R> implements Aggregator<T, R> {
 
             int timeout = morphium.getConfig().connectionSettings().getDefaultQueryTimeoutMS();
             if (timeout > 0) {
-                cmd.setMaxWaitTime(timeout);
+                cmd.setMaxTimeMS(timeout);
             }
 
             if (collation != null) cmd.setCollation(Doc.of(getCollation().toQueryObject()));

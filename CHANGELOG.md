@@ -359,6 +359,9 @@ One atomic conditional update or upsert per repository method (`where`, `set`, `
 
 ### Fixed
 
+#### An aggregation with `defaultQueryTimeoutMS` works on mongod (#688)
+The timeout went out as `maxWaitTime`, which mongod refuses (40415), so every aggregation failed. It is sent as `maxTimeMS`, also when set with `AggregateMongoCommand.setMaxWaitTime`. As with every `maxTimeMS`, mongod counts the working time of all batches of a cursor together.
+
 #### The typed commands keep `querySettings`, `distinct.hint` and `allowPartialResults` (#631)
 `FindCommand`, `DistinctMongoCommand` and `AggregateMongoCommand` dropped these fields. They have accessors now and are sent only when set (`querySettings` needs MongoDB 9.0, older servers refuse it; there is no Query API for it). `MorphiumCursor.isPartialResultsReturned()` and, after `execute()`, the command metadata `partialResultsReturned` report partial results of a sharded cluster; `allowPartialResults` of an aggregation is only set on the typed command (`getAggregateCmd().setAllowPartialResults(true)`). The InMemoryDriver and PoppyDB ignore all of these options.
 **Changed behaviour:** `Query.distinct`, `explainDistinct` and `Morphium.distinct(key, query)` send the hint of the query. A server before MongoDB 7.1 does not know it; Morphium then repeats the command without it and logs one warning. From 7.1 on a hint that names no index fails with code 2. See item 65 of the [migration guide](https://github.com/sboesebeck/morphium/blob/v7.0.0/docs/howtos/migration-v6-to-v7.md).
