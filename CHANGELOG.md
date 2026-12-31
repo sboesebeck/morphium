@@ -359,6 +359,9 @@ One atomic conditional update or upsert per repository method (`where`, `set`, `
 
 ### Fixed
 
+#### An aggregation with `$merge` does not run twice (#667)
+**Changed behaviour:** it was retried like a read. Now only a send that surely did not reach the server is repeated, a lost reply raises `MorphiumWriteStateUnknownException` and an error answer, a step-down among them, comes through with its code. `$out` is retried as before. A failed `executeIterable()` of an aggregation or a `find` gives its connection back now. See item 61 of the [migration guide](https://github.com/sboesebeck/morphium/blob/v7.0.0/docs/howtos/migration-v6-to-v7.md).
+
 #### A command takes a new connection when its own is closed (#661)
 `executeAsync()` of the admin commands (`shutdown` among them), `DistinctMongoCommand.execute()` and `DropDatabaseMongoCommand.execute()` retried on the connection they had lost, so every retry failed. All commands give a closed connection back and borrow a new one now.
 

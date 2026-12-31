@@ -83,6 +83,7 @@ Come from 6.2 or older? Do [6.2 to 6.3](migration-v6_2-to-v6_3.md) first.
 | [54](#54-async-watches-run-on-threads-of-their-own-618) | `watchAsync`/`watchDbAsync` run on threads of their own, in parallel; pipeline and running flag of `watchDbAsync` take effect | you start async watches, above all several, with the `SingleMongoConnectDriver`, with a pipeline or your own flag, or read `getActiveThreads()` | size the connection pool for one connection per watch, see the item |
 | [55](#55-borrowed-connections-of-the-wire-drivers-617-623) | `PooledDriver.getBorrowedConnections()` is keyed by the connection, not by the local port; an interrupted `SingleMongoConnectDriver.getConnection()` raises | you read that map, or interrupt threads that wait for the single connection | use the map's values; handle the `MorphiumDriverException` |
 | [59](#59-the-connection-url-is-applied-completely-358) | TLS, credentials and `authSource` of `atlasUrl` are used; `+` stays a `+`; an unusable value is refused | you set `atlasUrl` | check TLS and login of the URL against the server |
+| [61](#61-an-aggregation-with-merge-is-retried-like-a-write-667) | An aggregation with `$merge` is retried like a write; a lost reply raises `MorphiumWriteStateUnknownException` | you run aggregations with `$merge` | reconcile, or make the `$merge` idempotent, before you run it again |
 
 **Messaging**
 
@@ -1355,6 +1356,17 @@ in the URL are valid; write `%20` where a `+` meant a space. Explicit configurat
 
 **Do:** end a tail with a `MorphiumAccessVetoException` from the callback or by closing Morphium, not by waiting for `maxWait`; catch the exceptions and start the tail again where
 it has to survive a failover. A tail on an empty capped collection still ends at once on mongod, which closes such a cursor.
+
+### 61. An aggregation with `$merge` is retried like a write (#667)
+
+**Affected:** aggregations with a `$merge` stage, except with `explain`.
+
+6.x retried them like a read: after a lost reply or a step-down answer the pipeline was sent again, and `$merge` could apply twice (`whenMatched` with a pipeline that
+adds up, for example). Now only a send that surely did not reach the server is repeated (`retryWrites`, retry budget of the writes). A lost reply raises
+`MorphiumWriteStateUnknownException`, an error answer of the server comes through with its code. This holds for `aggregate()`, `aggregateMap()`, `getCount()` and
+`aggregateIterable()`; the iterable one is not repeated at all. `$out` is retried as before, a second run leaves the same result.
+
+**Do:** catch the exception where a `$merge` must not be lost, and check the target before you run it again.
 
 ## Tests with the InMemoryDriver
 

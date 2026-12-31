@@ -3,6 +3,8 @@ package de.caluga.morphium.driver.commands;
 import de.caluga.morphium.annotations.Entity;
 import de.caluga.morphium.driver.*;
 import de.caluga.morphium.driver.wire.MongoConnection;
+import de.caluga.morphium.driver.retry.ErrorCategory;
+import de.caluga.morphium.driver.retry.FailurePhase;
 import de.caluga.morphium.driver.retry.OpKind;
 import de.caluga.morphium.driver.retry.RetryExecutor;
 import de.caluga.morphium.driver.retry.RetryPolicy;
@@ -13,6 +15,7 @@ import java.util.ArrayList;
 import java.util.Iterator;
 import java.util.List;
 import java.util.Map;
+import java.util.concurrent.atomic.AtomicBoolean;
 
 public abstract class ReadMongoCommand<T extends MongoCommand> extends MongoCommand<T> implements MultiResultCommand, Iterable<Map<String, Object>> {
 
@@ -35,17 +38,25 @@ public abstract class ReadMongoCommand<T extends MongoCommand> extends MongoComm
         MorphiumDriver driver = connection.getDriver();
         // taken now: a closed connection is given back before its successor is borrowed
         ReadPreference borrowedFor = readPreferenceForReconnect(connection);
+        // a command that writes gets the budget and the gate of the writes, and is sent again only if it
+        // surely did not reach the server: no answer of the server, and no lost reply (#667)
+        boolean writes = writesData();
+        AtomicBoolean answered = new AtomicBoolean();
         //noinspection unchecked
         // #293: one retry mechanism - the classified executor replaces NetworkCallHelper
-        return RetryExecutor.execute(OpKind.READ, RetryPolicy.forReads(driver),
+        return RetryExecutor.execute(writes ? OpKind.WRITE : OpKind.READ,
+                writes ? RetryPolicy.forWrites(driver) : RetryPolicy.forReads(driver),
                 getCommandName() + " (" + getDb() + "." + getColl() + ")", getDb() + "." + getColl(),
-                driver.isTransactionInProgress(), () -> {
+                driver.isTransactionInProgress(),
+                cls -> !writes || (!answered.get() && cls.category() == ErrorCategory.NETWORK_SEND_FAILED), () -> {
             // If the connection was closed (e.g. due to a transient transaction error on
             // a previous attempt), acquire a fresh connection from the pool.
-            MongoConnection activeCon = replaceClosedConnection(() -> driver.getReadConnection(borrowedFor));
+            MongoConnection activeCon = replaceClosedConnection(
+                    () -> writes ? primaryForRetry(driver) : driver.getReadConnection(borrowedFor));
             List<Map<String, Object>> ret = new ArrayList<>();
             long start = System.currentTimeMillis();
             MorphiumCursor crs = openCursor(activeCon, driver.getDefaultBatchSize());
+            answered.set(true);
             while (crs.hasNext()) {
                 List<Map<String, Object>> batch = crs.getBatch();
                 if (batch.size() == 1 && CommandStatus.of(batch.get(0)).isFailure()) {
@@ -68,6 +79,26 @@ public abstract class ReadMongoCommand<T extends MongoCommand> extends MongoComm
     }
 
     /**
+     * Whether this command changes data although it is sent like a read: then it must not run twice.
+     */
+    protected boolean writesData() {
+        return false;
+    }
+
+    private MongoConnection primaryForRetry(MorphiumDriver driver) throws MorphiumDriverException {
+        try {
+            return driver.getPrimaryConnection(null);
+        } catch (MorphiumDriverException e) {
+            // no connection, nothing sent: without the phase a removed host would count as a lost reply
+            if (e.getFailurePhase() == null) {
+                e.setFailurePhase(FailurePhase.CONNECT);
+            }
+
+            throw e;
+        }
+    }
+
+    /**
      * What a replacement connection is borrowed for: what this read asked for, not the driver default -
      * behind a mongos the retry would otherwise be routed differently than the first attempt.
      */
@@ -86,10 +117,27 @@ public abstract class ReadMongoCommand<T extends MongoCommand> extends MongoComm
         MongoConnection connection = getConnection();
         if (connection == null) throw new IllegalArgumentException("you need to set the connection!");
         long start = System.currentTimeMillis();
-        MorphiumCursor crs = openCursor(connection, batchsize);
+        MorphiumCursor crs;
+
+        try {
+            crs = writesData() ? openCursorOnce(connection, batchsize) : openCursor(connection, batchsize);
+        } catch (RuntimeException e) {
+            // there is no cursor which would give the connection back later
+            releaseConnection();
+            throw e;
+        }
+
         long dur = System.currentTimeMillis() - start;
         setMetaData("duration", dur);
         return crs;
+    }
+
+    /** As {@link #openCursor}, sent once: a lost reply leaves the outcome of the write unknown. */
+    private MorphiumCursor openCursorOnce(MongoConnection con, int batchSize) throws MorphiumDriverException {
+        MorphiumDriver driver = con.getDriver();
+        return RetryExecutor.execute(OpKind.WRITE, RetryPolicy.forWrites(driver),
+                getCommandName() + " (" + getDb() + "." + getColl() + ")", getDb() + "." + getColl(),
+                driver.isTransactionInProgress(), cls -> false, () -> openCursor(con, batchSize));
     }
 
     /**
@@ -108,6 +156,9 @@ public abstract class ReadMongoCommand<T extends MongoCommand> extends MongoComm
      * a transaction the error is not retried either - the transaction is bound to the node that
      * just stepped down, and the transaction layer restarts it as a whole.
      *
+     * <p>A command that {@linkplain #writesData() writes} is never sent again: it may already have written
+     * when the server answers with such a code.
+     *
      * <p>Only the first reply is covered. A getMore of a partially consumed cursor cannot be
      * re-sent to another node - the cursor lives on the node that stepped down, and MongoDB
      * kills it there - and re-running the query from the start would hand the caller documents
@@ -125,7 +176,7 @@ public abstract class ReadMongoCommand<T extends MongoCommand> extends MongoComm
                 int msg = con.sendCommand(this);
                 return con.getAnswerFor(msg, batchSize);
             } catch (MorphiumDriverException e) {
-                if (retry >= maxRetries || !StepDownErrors.isStepDownError(e) || !targetsPrimary(con)
+                if (writesData() || retry >= maxRetries || !StepDownErrors.isStepDownError(e) || !targetsPrimary(con)
                     || driver.isTransactionInProgress()) {
                     throw e;
                 }

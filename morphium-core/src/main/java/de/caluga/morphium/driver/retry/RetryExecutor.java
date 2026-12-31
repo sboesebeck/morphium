@@ -4,6 +4,8 @@ import de.caluga.morphium.driver.MorphiumDriverException;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
+import java.util.function.Predicate;
+
 /**
  * The one retry mechanism (#293, section 5.1): run an operation under a {@link RetryPolicy},
  * classify every failure with {@link ErrorClassifier}, retry what the table says is retryable
@@ -38,6 +40,17 @@ public final class RetryExecutor {
      */
     public static <T> T execute(OpKind kind, RetryPolicy policy, String describe, String namespace,
             boolean inTransaction, RetryableOperation<T> op) throws MorphiumDriverException {
+        return execute(kind, policy, describe, namespace, inTransaction, cls -> true, op);
+    }
+
+    /**
+     * As {@link #execute(OpKind, RetryPolicy, String, String, boolean, RetryableOperation)}, but a
+     * failure is only retried if {@code mayRetry} accepts it as well - for an operation that must not be
+     * sent again in cases in which others of its kind are.
+     */
+    public static <T> T execute(OpKind kind, RetryPolicy policy, String describe, String namespace,
+            boolean inTransaction, Predicate<ErrorClassification> mayRetry, RetryableOperation<T> op)
+            throws MorphiumDriverException {
         int maxAttempts = policy.maxAttempts(kind);
         int attempt = 0;
 
@@ -52,7 +65,7 @@ public final class RetryExecutor {
                         e instanceof de.caluga.morphium.driver.MorphiumDriverException mde ? mde.getFailurePhase() : null,
                         inTransaction);
 
-                if (!cls.retryable(kind)) {
+                if (!cls.retryable(kind) || !mayRetry.test(cls)) {
                     if (kind == OpKind.WRITE && cls.category() == ErrorCategory.REPLY_LOST) {
                         // spec decision 5: never blindly re-send a write whose outcome is unknown
                         throw new de.caluga.morphium.driver.MorphiumWriteStateUnknownException(describe, namespace, attempt, e);
