@@ -1264,7 +1264,7 @@ public abstract class Expr {
                     bindVariable(eff, name, el);
                     bindVariable(eff, indexName, index++);
 
-                    if (isTruthy(eval(cond, eff))) {
+                    if (MongoNumbers.isTrue(eval(cond, eff))) {
                         ret.add(el);
                     }
                 }
@@ -1874,15 +1874,6 @@ public abstract class Expr {
         context.put("$" + name, value);
     }
 
-    /** mongod's truthiness: null, false and numeric zero are false, everything else is true. */
-    private static boolean isTruthy(Object v) {
-        if (v == null || Boolean.FALSE.equals(v)) {
-            return false;
-        }
-
-        return !(v instanceof Number) || ((Number) v).doubleValue() != 0;
-    }
-
     private static Instant toInstant(String op, Object d) {
         if (d instanceof Date) {
             return ((Date) d).toInstant();
@@ -2109,7 +2100,7 @@ public abstract class Expr {
                 int idx = 0;
 
                 while (result && idx < expressions.length) {
-                    result = isTruthy(eval(expressions[idx], context));
+                    result = MongoNumbers.isTrue(eval(expressions[idx], context));
                     idx++;
                 }
 
@@ -2127,7 +2118,7 @@ public abstract class Expr {
                 int idx = 0;
 
                 while (!result && idx < expressions.length) {
-                    result = isTruthy(eval(expressions[idx], context));
+                    result = MongoNumbers.isTrue(eval(expressions[idx], context));
                     idx++;
                 }
 
@@ -2201,7 +2192,7 @@ public abstract class Expr {
             public Object evaluate(Map<String, Object> context) {
                 Object v = eval(expression, context);
 
-                return !isTruthy(v);
+                return !MongoNumbers.isTrue(v);
             }
         };
     }
@@ -2372,20 +2363,12 @@ public abstract class Expr {
         return new OpExpr("cond", Arrays.asList(condition, caseTrue, caseFalse)) {
             @Override
             public Object evaluate(Map<String, Object> context) {
-                Object condResult = eval(condition, context);
-                boolean isTrue = condResult != null
-                        && !Boolean.FALSE.equals(condResult)
-                        && !Integer.valueOf(0).equals(condResult);
-                return isTrue ? eval(caseTrue, context) : eval(caseFalse, context);
+                return MongoNumbers.isTrue(eval(condition, context)) ? eval(caseTrue, context) : eval(caseFalse, context);
             }
 
             @Override
             public Object evaluateOrMissing(Map<String, Object> context) {
-                Object condResult = eval(condition, context);
-                boolean isTrue = condResult != null
-                        && !Boolean.FALSE.equals(condResult)
-                        && !Integer.valueOf(0).equals(condResult);
-                return evalOrMissing(isTrue ? caseTrue : caseFalse, context);
+                return evalOrMissing(MongoNumbers.isTrue(eval(condition, context)) ? caseTrue : caseFalse, context);
             }
         };
     }
@@ -2428,7 +2411,7 @@ public abstract class Expr {
             public Object evaluate(Map<String, Object> context) {
                 // branches are checked in iteration order - pass a LinkedHashMap to keep mongod's semantics
                 for (Map.Entry<Expr, Expr> branch : branches.entrySet()) {
-                    if (isTruthy(eval(branch.getKey(), context))) {
+                    if (MongoNumbers.isTrue(eval(branch.getKey(), context))) {
                         return eval(branch.getValue(), context);
                     }
                 }
@@ -3282,7 +3265,7 @@ public abstract class Expr {
             @Override
             public Object evaluate(Map<String, Object> context) {
                 for (Object element : arrayOperand(op, code, eval(array, context))) {
-                    if (isTruthy(element) != all) {
+                    if (MongoNumbers.isTrue(element) != all) {
                         return !all;
                     }
                 }

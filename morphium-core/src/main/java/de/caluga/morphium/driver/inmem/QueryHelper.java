@@ -367,7 +367,7 @@ public class QueryHelper {
 
                         org.slf4j.LoggerFactory.getLogger(QueryHelper.class).debug("QueryHelper: $expr result = {}", result);
 
-                        if (exprCollator != null ? !exprTruthy(result) : !Boolean.TRUE.equals(result)) {
+                        if (!MongoNumbers.isTrue(result)) {
                             return false;
                         }
 
@@ -489,7 +489,7 @@ public class QueryHelper {
 
                         if (keyQuery.equals("$expr")) {
                             Expr e = Expr.parse(commandMap);
-                            return Boolean.TRUE.equals(e.evaluate(toCheck));
+                            return MongoNumbers.isTrue(e.evaluate(toCheck));
                         }
 
                         Collator coll = null;
@@ -894,10 +894,10 @@ public class QueryHelper {
                                 Object exprOperand = commandMap.get(commandKey);
                                 Collator fieldExprCollator = getCollator(collation);
                                 if (fieldExprCollator != null) {
-                                    return exprTruthy(evaluateExprWithCollation(exprOperand, toCheck, fieldExprCollator));
+                                    return MongoNumbers.isTrue(evaluateExprWithCollation(exprOperand, toCheck, fieldExprCollator));
                                 }
                                 Object ev = ((Expr) exprOperand).evaluate(toCheck);
-                                return ev != null && (ev.equals(Boolean.TRUE) || ev.equals(1) || ev.equals("true"));
+                                return MongoNumbers.isTrue(ev);
 
                             case "$not":
                                 // $not on field level: {field: {$not: {$regex: ...}}}
@@ -3532,7 +3532,7 @@ public class QueryHelper {
                     case "$and":
                         if (arg instanceof List<?> lst) {
                             for (Object e : lst) {
-                                if (!exprTruthy(evaluateExprWithCollation(e, doc, coll))) {
+                                if (!MongoNumbers.isTrue(evaluateExprWithCollation(e, doc, coll))) {
                                     return false;
                                 }
                             }
@@ -3542,7 +3542,7 @@ public class QueryHelper {
                     case "$or":
                         if (arg instanceof List<?> lst) {
                             for (Object e : lst) {
-                                if (exprTruthy(evaluateExprWithCollation(e, doc, coll))) {
+                                if (MongoNumbers.isTrue(evaluateExprWithCollation(e, doc, coll))) {
                                     return true;
                                 }
                             }
@@ -3551,7 +3551,7 @@ public class QueryHelper {
                         break;
                     case "$not": {
                         Object notArg = arg instanceof List<?> lst && lst.size() == 1 ? lst.get(0) : arg;
-                        return !exprTruthy(evaluateExprWithCollation(notArg, doc, coll));
+                        return !MongoNumbers.isTrue(evaluateExprWithCollation(notArg, doc, coll));
                     }
                     default:
                         break;
@@ -3567,22 +3567,6 @@ public class QueryHelper {
             return Expr.parse(spec).evaluate(doc);
         }
         return spec;
-    }
-
-    static boolean exprTruthy(Object v) {
-        if (v == null) {
-            return false;
-        }
-        if (v instanceof Boolean b) {
-            return b;
-        }
-        if (v instanceof Number n) {
-            if (n instanceof BigDecimal bd) {
-                return bd.signum() != 0;
-            }
-            return n.doubleValue() != 0.0;
-        }
-        return true;
     }
 
     public static Collator getCollator(Map<String, Object> collation) {

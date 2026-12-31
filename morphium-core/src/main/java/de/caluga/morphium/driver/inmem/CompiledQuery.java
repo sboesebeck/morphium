@@ -55,11 +55,10 @@ public final class CompiledQuery {
         return new CompiledQuery(node);
     }
 
-    /** a validator takes the result of $expr by its truthiness, as mongod does with and without a collation (#630) */
+    /** the compiled rule of a collection validator (#630) */
     static CompiledQuery compileValidator(Map<String, Object> query, Map<String, Object> collation) {
         PathLimit.checkFilter(query);
         Ctx ctx = new Ctx(collation);
-        ctx.truthyExpr = true;
         return new CompiledQuery(query.isEmpty() ? TrueNode.INSTANCE : compileQueryNode(query, ctx));
     }
 
@@ -154,7 +153,6 @@ public final class CompiledQuery {
         /** Collator for the branches that check only {@code collation != null}; still null for an empty map. */
         final Collator collUnchecked;
         /** $expr by truthiness instead of only Boolean true */
-        boolean truthyExpr;
 
         Ctx(Map<String, Object> collationMap) {
             this.collationMap = collationMap;
@@ -270,16 +268,15 @@ public final class CompiledQuery {
             case "$expr": {
                 if (ctx.collUnchecked != null) {
                     Collator exprCollator = ctx.collUnchecked;
-                    return doc -> QueryHelper.exprTruthy(QueryHelper.evaluateExprWithCollation(value, doc, exprCollator));
+                    return doc -> MongoNumbers.isTrue(QueryHelper.evaluateExprWithCollation(value, doc, exprCollator));
                 }
                 Expr expr = Expr.parse(value);
-                boolean truthy = ctx.truthyExpr;
                 return doc -> {
                     Object result = expr.evaluate(doc);
                     if (result instanceof Expr) {
                         result = ((Expr) result).evaluate(doc);
                     }
-                    return truthy ? QueryHelper.exprTruthy(result) : Boolean.TRUE.equals(result);
+                    return MongoNumbers.isTrue(result);
                 };
             }
 
@@ -768,12 +765,12 @@ public final class CompiledQuery {
                 // interpreter casts directly, no Expr.parse call) - preserved as-is.
                 if (ctx.collUnchecked != null) {
                     Object spec = operand instanceof Expr e ? e.toQueryObject() : operand;
-                    return doc -> QueryHelper.exprTruthy(QueryHelper.evaluateExprWithCollation(spec, doc, ctx.collUnchecked));
+                    return doc -> MongoNumbers.isTrue(QueryHelper.evaluateExprWithCollation(spec, doc, ctx.collUnchecked));
                 }
                 Expr e = (Expr) operand;
                 return doc -> {
                     Object ev = e.evaluate(doc);
-                    return ev != null && (ev.equals(Boolean.TRUE) || ev.equals(1) || ev.equals("true"));
+                    return MongoNumbers.isTrue(ev);
                 };
             }
 
