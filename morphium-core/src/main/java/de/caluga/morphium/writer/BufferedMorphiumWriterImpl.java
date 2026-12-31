@@ -2,6 +2,7 @@ package de.caluga.morphium.writer;
 
 import static de.caluga.morphium.annotations.caching.WriteBuffer.STRATEGY.JUST_WARN;
 
+import de.caluga.morphium.query.StoredForms;
 import de.caluga.morphium.annotations.Reference;
 import de.caluga.morphium.*;
 import de.caluga.morphium.annotations.Capped;
@@ -1030,6 +1031,13 @@ public class BufferedMorphiumWriterImpl implements MorphiumWriter, ShutdownListe
             r.setSort(sort);
             return r;
         }
+
+        /** what the filter of an upsert asks for gets into the new document ({@link StoredForms#seedUpsert}); called when the update is complete */
+        void seed(UpdateBulkRequest r) {
+            if (upsert) {
+                r.setCmd(Doc.of(StoredForms.seedUpsert(filter, r.getCmd())));
+            }
+        }
     }
 
     /**
@@ -1074,6 +1082,10 @@ public class BufferedMorphiumWriterImpl implements MorphiumWriter, ShutdownListe
             Map<Object, Object> ret = new LinkedHashMap<>();
             map.forEach((k, v) -> ret.put(k, copy(v)));
             return ret;
+        }
+
+        if (value instanceof StoredForms forms) {
+            return forms.copyOf(forms.stream().map(BufferedMorphiumWriterImpl::copy).toList());
         }
 
         if (value instanceof Collection<?> collection) {
@@ -1179,6 +1191,7 @@ public class BufferedMorphiumWriterImpl implements MorphiumWriter, ShutdownListe
             wr.setCmd(Doc.of(MorphiumWriterImpl.setUpdate(marshalled, f -> storedName(query.getType(), f))));
             lastChange.applyTo(wr.getCmd());
             setOnInsert(wr.getCmd(), creationTimes);
+            t.seed(wr);
             morphium.firePostUpdateEvent(query.getType(), MorphiumStorageListener.UpdateTypes.SET);
         }, c, AsyncOperationType.SET);
         return null;
@@ -1207,6 +1220,7 @@ public class BufferedMorphiumWriterImpl implements MorphiumWriter, ShutdownListe
                 inc.put(storedName(query.getType(), kv.getKey()), kv.getValue());
             }
             lastChange.applyTo(wr.getCmd());
+            t.seed(wr);
             morphium.firePostUpdateEvent(query.getType(), MorphiumStorageListener.UpdateTypes.INC);
         }, c, AsyncOperationType.INC);
         return null;
@@ -1230,6 +1244,7 @@ public class BufferedMorphiumWriterImpl implements MorphiumWriter, ShutdownListe
             UpdateBulkRequest wr = t.addUpdate(ctx);
             wr.setCmd(Doc.of("$inc", Doc.of(storedName(query.getType(), field), amount)));
             lastChange.applyTo(wr.getCmd());
+            t.seed(wr);
             morphium.firePreUpdateEvent(query.getType(), MorphiumStorageListener.UpdateTypes.INC);
             morphium.getCache().clearCacheIfNecessary(query.getType());
             //                wr.inc(fieldName, amount, multiple);
@@ -1512,6 +1527,7 @@ public class BufferedMorphiumWriterImpl implements MorphiumWriter, ShutdownListe
             }
             lastChange.applyTo(r.getCmd());
             setOnInsert(r.getCmd(), creationTimes);
+            t.seed(r);
 
         }, c, type.equals(MorphiumStorageListener.UpdateTypes.PUSH) ? AsyncOperationType.PUSH : AsyncOperationType.PULL);
         return null;
@@ -1560,6 +1576,7 @@ public class BufferedMorphiumWriterImpl implements MorphiumWriter, ShutdownListe
             r.setCmd(cmd);
             lastChange.applyTo(r.getCmd());
             setOnInsert(r.getCmd(), creationTimes);
+            t.seed(r);
             morphium.firePostUpdateEvent(q.getType(), type);
         }, c, type.equals(MorphiumStorageListener.UpdateTypes.PULL) ? AsyncOperationType.PULL : AsyncOperationType.PUSH);
         return null;

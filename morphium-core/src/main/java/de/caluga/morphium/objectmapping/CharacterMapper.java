@@ -30,7 +30,7 @@ public class CharacterMapper implements MorphiumTypeMapper<Character> {
             try {
                 return Character.valueOf(NumberRead.toChar(number));
             } catch (IllegalArgumentException e) {
-                throw new IllegalArgumentException("The number " + d + " is not a character (0 to 65535)", e);
+                throw new ValueFreeRefusal("The number is not a character (0 to 65535)", e);
             }
         }
 
@@ -38,7 +38,7 @@ public class CharacterMapper implements MorphiumTypeMapper<Character> {
             return Character.valueOf(string.charAt(0));
         }
 
-        throw new IllegalArgumentException("Cannot read a character from " + d.getClass().getName() + " " + d);
+        throw new ValueFreeRefusal("Cannot read a character from " + d.getClass().getName());
     }
 
 }

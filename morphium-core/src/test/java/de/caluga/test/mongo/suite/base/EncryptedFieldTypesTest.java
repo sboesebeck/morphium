@@ -322,7 +322,7 @@ public class EncryptedFieldTypesTest extends MultiDriverTestBase {
                     m.clearCollection(Shorts.class);
                     m.storeMap("encshorts", new LinkedHashMap<>(Map.of("_id", "1", field, encrypted(form))));
                     Thread.sleep(100);
-                    assertThatThrownBy(() -> read(m, Shorts.class)).as(field + " " + form).hasStackTraceContaining("70000 is no short");
+                    assertThatThrownBy(() -> read(m, Shorts.class)).as(field + " " + form).hasStackTraceContaining("The number is no short");
                 }
             }
         }

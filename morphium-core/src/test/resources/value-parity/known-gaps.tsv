@@ -5,6 +5,7 @@ MOR-120	true	instantNanos	.*	.*	back	a BSON date has milliseconds: the rest of a
 MOR-122	any	bd|bdBig|bds\[elem\]|payload\.bd	.*	.*	.*	BigDecimal: the mapper stores a double, a raw map a Decimal128
 MOR-123	any	enOrd	.*	.*	.*	enum: an ordinal differs between the mapper and a raw map
 MOR-124	any	ts	.*	.*	f\.eq|f\.in|f\.range|rawQuery|rawFind|rawRange|agg\.match|agg\.raw	java.sql.Timestamp: the mapper stores a long, a raw map a date; both are read, but a typed filter does not find a raw-written date and a raw filter not a mapper-written long (stored form: MOR-235)
-MOR-125	any	instants\[elem\]	store|query\.set|builder\.set|findOneAndUpdate	.*	.*	custom-mapped values in a list are not found by value: the mapper writes an element as a sub-document
-MOR-125	any	payload\.when|payload\.e	.*	.*	.*	custom-mapped values in a Map<String, Object> are not found by value
-MOR-126	any	emb|bi|cal	.*	.*	.*	@Embedded equality, BigInteger, Calendar
+MOR-125	any	instants\[elem\]	store|query\.set|builder\.set|findOneAndUpdate	.*	f\.range|rawQuery|rawFind|rawRange|agg\.raw	decided: f() eq/in find both stored forms of an element; a range on a list element and a raw filter with the bare value do not find the {value} form of store()
+MOR-125	any	payload\.when|payload\.e	.*	.*	f\.range|rawQuery|rawFind|rawRange|agg\.raw|back	decided: f() eq/in find both stored forms of a map value; ranges and raw filters see only the form that was written, and a Map<String, Object> does not know the type to read back
+MOR-126	any	emb	.*	.*	.*	decided: an equality on an @Embedded value is refused, query its fields or pass a Map with the stored keys
+MOR-126	any	bi	store|query\.set|builder\.set|findOneAndUpdate	.*	f\.range|rawQuery|rawFind|rawRange|agg\.raw	decided: BigInteger is stored as a document: a range is refused, a raw filter needs that document

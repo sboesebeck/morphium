@@ -161,11 +161,13 @@ scalar was written flat then; `pull` removes both forms). `addToSet` adds a seco
 a raw command or another application stored are the same element, and `f("list").eq((short) 7)` finds it. A `pull` condition on a `Short` (`pull("list", Map.of("$gte", (short) 5))`) is sent as it is
 and compares the numbers. `pull("list", (short) 7)` removes the number and also `{"value": 7}`, which only a 7.0 snapshot before MOR-173 wrote; a filter and a `pull` condition do not see that form.
 
+**Conditions find both shapes.** `eq`, `ne`, `in`, `nin` and `not()` on a member of a list, set or array and on a value of a map ask for the shape of `store()` and for the bare value an update on a dotted path (`payload.when`, `list.0`) writes. A range (`lt`, `gt`, ...) and a filter written by hand see only the shape they name. A value of an `@Embedded` class cannot be used in a condition: query its fields, or pass a `Map` with exactly the stored keys.
+
 To remove an element whatever shape it has, pull by a condition on its fields (`pull("items", Map.of("name", "x"))`). To keep an array free of
 duplicates when the shapes may differ, make the update conditional on the key (`f("items.name").ne("x").push("items", item)`) instead of relying on
 `addToSet`.
 
-Tests: `UpdateDocumentMapperKeyTest` (the keys of a `$pull` condition), `UpdateValueMarshallingTest` (the shape of the elements), `ShortCollectionsTest` (a `Short`).
+Tests: `UpdateDocumentMapperKeyTest` (the keys of a `$pull` condition), `UpdateValueMarshallingTest` (the shape of the elements), `ShortCollectionsTest` (a `Short`), `ContainerValueQueryTest` (conditions).
 
 ## Checklist
 

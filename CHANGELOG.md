@@ -374,6 +374,18 @@ A heartbeat tick or a waiting `getConnection()` could revive a closed `SingleMon
 #### `dropCollection` raises real errors
 `dropCollection(cls, collection, null)` swallowed every failure. Without a callback it now throws; a missing collection is still no error. With a collection name the class need not be an entity (`Map.class`).
 
+#### Conditions find the members of lists and the values of maps (MOR-125, MOR-126)
+`eq`, `ne`, `in`, `nin` and `not()` on a member of a list, set or array and on a value of a map did not find a custom mapped value (`Instant`, `LocalDate`, `BigDecimal`, `BigInteger`, your own mapper) or an enum in a container of `Object` that `store()` wrote. They ask for every stored form now, also in JDQL and derived queries, so `ne`/`nin` exclude more documents. An `@Embedded` value in a condition and a range with a `BigInteger` raise `IllegalArgumentException`. What is written did not change.
+
+#### A `Calendar` is read back (MOR-126)
+An entity with a `Calendar` field was stored but could not be read. Calendars are read now, in the time zone of the JVM.
+
+#### A failed read names class and field, and no value (MOR-186)
+`deserialize` failures of one field name the entity class, the field and the stored type. Messages and causes no longer contain values of the document; some exception types and texts changed.
+
+#### Dump files of databases that differ only by case or Unicode form (MOR-214)
+The InMemoryDriver and PoppyDB wrote `shop` and `Shop` to one file, and one of them was lost. On a case-insensitive file system the other database of such a pair is already gone. Names that are not plain lower case ASCII get an escaped file name now; old files are restored and renamed, never deleted. An older version reads escaped files by their content and collides again after a downgrade.
+
 #### Collection validators are enforced by the InMemoryDriver and PoppyDB (#630)
 `create` with `validator`, `validationLevel` (`strict`, `moderate`, `off`, `constraint`) and `validationAction` (`error`, `warn`, `errorAndLog`) was accepted and ignored.
 `create` refuses what it used to drop silently: unknown options (40415), `viewOn`, `pipeline`, `clusteredIndex` and `encryptedFields` (115) and

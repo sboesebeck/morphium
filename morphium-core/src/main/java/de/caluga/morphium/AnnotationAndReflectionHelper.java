@@ -839,8 +839,8 @@ public class AnnotationAndReflectionHelper {
                             }
 
                             // #589: the caller has to learn which field of which class holds the number
-                            throw new IllegalArgumentException("Cannot read field '" + field.getName() + "' of " + field.getDeclaringClass().getName() + " from the value "
-                                + value + ": " + refused.getMessage(), refused);
+                            throw new IllegalArgumentException("Cannot read field '" + field.getName() + "' of " + field.getDeclaringClass().getName() + " from the value of type "
+                                + value.getClass().getSimpleName() + ": " + refused.getMessage(), refused);
                         }
                     }
 
@@ -854,6 +854,17 @@ public class AnnotationAndReflectionHelper {
         }
     }
 
+    private static boolean isCalendar(Class<?> type) {
+        return type.equals(Calendar.class) || type.equals(GregorianCalendar.class);
+    }
+
+    /** MOR-126: a date does not carry a zone, the calendar is in the zone and locale of the JVM */
+    private static GregorianCalendar calendar(long millis) {
+        GregorianCalendar cal = new GregorianCalendar();
+        cal.setTimeInMillis(millis);
+        return cal;
+    }
+
     @SuppressWarnings("CatchMayIgnoreException")
     public static Object convertType(Object value, String fieldName, Class<?> fieldType) {
         //Doing some type conversions... lots of :-(
@@ -864,6 +875,8 @@ public class AnnotationAndReflectionHelper {
                 return new Date(ts.getEpochMillis());
             } else if (fieldType.equals(java.sql.Timestamp.class)) {
                 return new java.sql.Timestamp(ts.getEpochMillis());
+            } else if (isCalendar(fieldType)) {
+                return calendar(ts.getEpochMillis());
             } else if (fieldType.equals(Number.class)) {
                 return ts.getValue();
             }
@@ -930,10 +943,8 @@ public class AnnotationAndReflectionHelper {
 
             if (fieldType.equals(Long.class) || fieldType.equals(long.class)) {
                 return d.getTime();
-            } else if (fieldType.equals(GregorianCalendar.class)) {
-                GregorianCalendar cal = new GregorianCalendar();
-                cal.setTimeInMillis(d.getTime());
-                return cal;
+            } else if (isCalendar(fieldType)) {
+                return calendar(d.getTime());
             } else if (fieldType.equals(String.class)) {
                 SimpleDateFormat df = new SimpleDateFormat("yyyyMMdd");
                 return df.format(d);
@@ -1761,7 +1772,16 @@ public class AnnotationAndReflectionHelper {
         }
     }
 
+    /** MOR-186: the failure of the read of one field, raised by the mapper */
+    static RuntimeException readFailure(String message, Throwable cause) {
+        return new AnnotationAndReflectionException(message, cause);
+    }
+
     private static final class AnnotationAndReflectionException extends MorphiumException {
+
+        private AnnotationAndReflectionException(String message, Throwable cause) {
+            super(message, cause);
+        }
 
         private AnnotationAndReflectionException(Exception e) {
             super(e);

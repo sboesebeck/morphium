@@ -171,6 +171,63 @@ public final class UpdateFieldGuards {
     private static final Type ENCRYPTED = new Type() {
     };
 
+    /**
+     * The declared type of the member at a path, or null if the path ends in a field: a member is what a condition on a list, set or array field is compared with, an
+     * element at a positional segment, and a value of a map. Below a value of a map that is declared as {@code Object} every path is a member of it.
+     */
+    static Type memberTypeAt(AnnotationAndReflectionHelper helper, Type root, String path) {
+        return memberTypeAt(helper, root, path.split("\\.", -1), 0, false);
+    }
+
+    private static Type memberTypeAt(AnnotationAndReflectionHelper helper, Type type, String[] segments, int i, boolean member) {
+        Class<?> raw = type == null ? null : rawClass(type);
+
+        if (raw == null) {
+            return null;
+        }
+
+        boolean container = Collection.class.isAssignableFrom(raw) || raw.isArray();
+
+        if (i == segments.length) {
+            if (container) {
+                return elementType(type);
+            }
+
+            return member ? type : null;
+        }
+
+        if (container) {
+            boolean positional = isPositional(segments[i]);
+            return memberTypeAt(helper, elementType(type), segments, positional ? i + 1 : i, positional);
+        }
+
+        if (Map.class.isAssignableFrom(raw)) {
+            return memberTypeAt(helper, valueType(type), segments, i + 1, true);
+        }
+
+        if (raw == Object.class) {
+            return member ? Object.class : null;
+        }
+
+        Type ret = null;
+
+        for (Class<?> c : withSubtypes(helper, raw)) {
+            Field field = fieldOf(helper, c, segments[i]);
+
+            if (field == null || field.isAnnotationPresent(Reference.class) || field.isAnnotationPresent(Encrypted.class)) {
+                continue;
+            }
+
+            Type found = memberTypeAt(helper, field.getGenericType(), segments, i + 1, false);
+
+            if (found != null) {
+                ret = found;
+            }
+        }
+
+        return ret;
+    }
+
     /** the declared type at a path, {@link #ENCRYPTED}, or null if it is not known */
     private static Type typeAt(AnnotationAndReflectionHelper helper, Type root, String path) {
         return typeAt(helper, root, path.split("\\.", -1), 0);
@@ -414,7 +471,7 @@ public final class UpdateFieldGuards {
         return segment.startsWith("$") || !segment.isEmpty() && segment.chars().allMatch(Character::isDigit);
     }
 
-    private static Class<?> rawClass(Type type) {
+    static Class<?> rawClass(Type type) {
         if (type instanceof Class<?> c) {
             return c;
         }

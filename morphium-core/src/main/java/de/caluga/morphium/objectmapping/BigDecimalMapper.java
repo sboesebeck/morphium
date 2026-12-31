@@ -74,7 +74,7 @@ public class BigDecimalMapper implements MorphiumTypeMapper<BigDecimal> {
         // field type rejects (MOR-122).
         if (d instanceof Decimal128 dec) {
             if (dec.isNaN() || dec.isInfinite()) {
-                throw new IllegalArgumentException("Decimal128 " + dec + " has no BigDecimal representation");
+                throw new IllegalArgumentException("The Decimal128 has no BigDecimal representation");
             }
             try {
                 return dec.bigDecimalValue();

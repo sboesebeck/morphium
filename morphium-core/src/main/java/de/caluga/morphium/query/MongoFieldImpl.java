@@ -123,10 +123,21 @@ public class MongoFieldImpl<T> implements MongoField<T> {
 
     @Override
     public Query<T> eq(Object val) {
+        StoredForms.check(mapper.getMorphium(), val, false);
+        String path = fldStr;
         // checking for Ids in references...
-        val = checkValue(val);
+        Object sent = checkValue(val);
+        List<Object> forms = StoredForms.of(mapper.getMorphium(), query.getType(), path, val, sent);
 
-        addSimple(val);
+        if (forms.isEmpty()) {
+            addSimple(sent);
+        } else if (not) {
+            not = false;
+            add("$nin", new StoredForms(forms, null));
+        } else {
+            add("$in", new StoredForms(forms, sent));
+        }
+
         return query;
     }
 
@@ -247,8 +258,17 @@ public class MongoFieldImpl<T> implements MongoField<T> {
 
     @Override
     public Query<T> ne(Object val) {
-        val = checkValue(val);
-        add("$ne", val);
+        StoredForms.check(mapper.getMorphium(), val, false);
+        String path = fldStr;
+        Object sent = checkValue(val);
+        List<Object> forms = StoredForms.of(mapper.getMorphium(), query.getType(), path, val, sent);
+
+        if (forms.isEmpty()) {
+            add("$ne", sent);
+        } else {
+            add("$nin", new StoredForms(forms, null));
+        }
+
         return query;
     }
 
@@ -260,6 +280,7 @@ public class MongoFieldImpl<T> implements MongoField<T> {
 
     @Override
     public Query<T> lt(Object val) {
+        StoredForms.check(mapper.getMorphium(), val, true);
         val = checkValue(val);
         add("$lt", val);
         return query;
@@ -267,6 +288,7 @@ public class MongoFieldImpl<T> implements MongoField<T> {
 
     @Override
     public Query<T> lte(Object val) {
+        StoredForms.check(mapper.getMorphium(), val, true);
         val = checkValue(val);
         add("$lte", val);
         return query;
@@ -274,6 +296,7 @@ public class MongoFieldImpl<T> implements MongoField<T> {
 
     @Override
     public Query<T> gt(Object val) {
+        StoredForms.check(mapper.getMorphium(), val, true);
         val = checkValue(val);
         add("$gt", val);
         return query;
@@ -281,6 +304,7 @@ public class MongoFieldImpl<T> implements MongoField<T> {
 
     @Override
     public Query<T> gte(Object val) {
+        StoredForms.check(mapper.getMorphium(), val, true);
         val = checkValue(val);
         add("$gte", val);
         return query;
@@ -357,21 +381,38 @@ public class MongoFieldImpl<T> implements MongoField<T> {
 
     @Override
     public Query<T> in(Collection<?> vals) {
-        List<Object> lst = new ArrayList<>();
-        for (Object v : vals) {
-            lst.add(checkValue(v));
-        }
-        add("$in", lst);
+        // an upsert takes the value of a $in with one value, as that of an equality
+        boolean single = vals.size() == 1 && !not;
+        add("$in", inList(vals, single));
         return query;
+    }
+
+    private List<Object> inList(Collection<?> vals, boolean seeds) {
+        String path = fldStr;
+        List<Object> lst = new ArrayList<>();
+        Object seed = null;
+        boolean several = false;
+
+        for (Object v : vals) {
+            StoredForms.check(mapper.getMorphium(), v, false);
+            Object sent = checkValue(v);
+            List<Object> forms = StoredForms.of(mapper.getMorphium(), query.getType(), path, v, sent);
+
+            if (forms.isEmpty()) {
+                lst.add(sent);
+            } else {
+                several = true;
+                seed = sent;
+                forms.stream().filter(form -> !lst.contains(form)).forEach(lst::add);
+            }
+        }
+
+        return several ? new StoredForms(lst, seeds ? seed : null) : lst;
     }
 
     @Override
     public Query<T> nin(Collection<?> vals) {
-        List<Object> lst = new ArrayList<>();
-        for (Object v : vals) {
-            lst.add(checkValue(v));
-        }
-        add("$nin", lst);
+        add("$nin", inList(vals, false));
         return query;
     }
 

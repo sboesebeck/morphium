@@ -71,6 +71,7 @@ import de.caluga.morphium.driver.commands.StoreMongoCommand;
 import de.caluga.morphium.driver.commands.UpdateMongoCommand;
 import de.caluga.morphium.driver.commands.WriteReplyErrors;
 import de.caluga.morphium.driver.wire.MongoConnection;
+import de.caluga.morphium.query.StoredForms;
 import de.caluga.morphium.query.Query;
 import de.caluga.morphium.query.UpdateFieldGuards;
 
@@ -2359,6 +2360,10 @@ public class MorphiumWriterImpl implements MorphiumWriter, ShutdownListener {
                     qobj = morphium.simplifyQueryObject(qobj);
                 }
 
+                if (upsert) {
+                    update = StoredForms.seedUpsert(qobj, update);
+                }
+
                 long start = System.currentTimeMillis();
                 MongoConnection con = null;
                 UpdateMongoCommand settings = null;
@@ -2496,6 +2501,11 @@ public class MorphiumWriterImpl implements MorphiumWriter, ShutdownListener {
                     //
                     // }
                     lastChange.applyTo(update);
+
+                    if (upsert) {
+                        update = StoredForms.seedUpsert(qobj, update);
+                    }
+
                     WriteConcern wc = morphium.getWriteConcernForClass(cls);
                     MorphiumDriverException rejection;
 
@@ -2761,6 +2771,11 @@ public class MorphiumWriterImpl implements MorphiumWriter, ShutdownListener {
                 // Entity.class);
                 lastChange.applyTo(update);
                 handleCreationTimeOnUpsert(query.getDB(), cls, coll, query.toQueryObject(), update, upsert, lastChange.autoValuesEnabled());
+
+                if (upsert) {
+                    update = StoredForms.seedUpsert(qobj, update);
+                }
+
                 WriteConcern wc = morphium.getWriteConcernForClass(cls);
                 long start = System.currentTimeMillis();
                 MongoConnection con = null;
@@ -3146,6 +3161,11 @@ public class MorphiumWriterImpl implements MorphiumWriter, ShutdownListener {
 
         lastChange.applyTo(update);
         handleCreationTimeOnUpsert(db, cls, coll, qobj, update, upsert, lastChange.autoValuesEnabled());
+
+        if (upsert) {
+            update = StoredForms.seedUpsert(qobj, update);
+        }
+
         WriteConcern wc = morphium.getWriteConcernForClass(cls);
         long start = System.currentTimeMillis();
         MongoConnection con = null;
@@ -3278,6 +3298,11 @@ public class MorphiumWriterImpl implements MorphiumWriter, ShutdownListener {
 
                     lastChange.applyTo(update);
                     handleCreationTimeOnUpsert(query.getDB(), cls, coll, query.toQueryObject(), update, upsert, lastChange.autoValuesEnabled());
+
+                    if (upsert) {
+                        update = StoredForms.seedUpsert(query.toQueryObject(), update);
+                    }
+
                     WriteConcern wc = morphium.getWriteConcernForClass(cls);
                     MongoConnection con = null;
                     UpdateMongoCommand settings = null;

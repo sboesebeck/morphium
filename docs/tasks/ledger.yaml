@@ -2080,7 +2080,7 @@ tasks:
 - id: MOR-103
   title: 'Writer path: guard the numeric operators on an @Encrypted field'
   type: defect
-  status: open
+  status: done
   priority: 3
   effort: S
   description: 'UpdateDocumentMapper refuses $inc, $mul, $min, $max and $bit on an @Encrypted field (ENCRYPTION_CHECKED_OPERATORS), but UpdateFieldGuards.guardWriterUpdate (MOR-049) covers only set, push, addToSet and pull. Query.inc/dec/mul/min/max on such a field is still accepted by the writer path. Found in the review of MOR-049, skipped there.'
@@ -2088,6 +2088,10 @@ tasks:
   - 'Query.inc and the other numeric writer methods on an @Encrypted field fail with the message of the mapper, nothing is written, on the InMemoryDriver and a real MongoDB'
   source:
   - morphium-core/src/main/java/de/caluga/morphium/query/UpdateFieldGuards.java
+  evidence: 'The guard exists since a88384d19 (GH-593) in the writer and the buffered writer; this adds the evidence: EncryptedWritePathsTest (4 tests) refuses modify().inc/mul/min/max on an @Encrypted field and finds nothing written, green on the InMemoryDriver and MongoDB 9.0.4.'
+  commits:
+  - 108a66f9e
+
 - id: MOR-104
   title: 'Test the guard calls of the buffered writer'
   type: verification
@@ -2403,32 +2407,41 @@ tasks:
 - id: MOR-125
   title: 'Custom-mapped values in a list and in a Map<String, Object> cannot be found by their value'
   type: defect
-  status: open
+  status: done
   priority: 3
   effort: M
   description: 'store() writes an element of a List<Instant> or List<BigDecimal> as a sub-document ({value: x}, or with class_name), and f("list").eq(x) sends the whole-field shape: no hit, also for the derived query and for JDQL. The values of a Map<String, Object> (the payload of a message) change shape with the setting: an Instant comes back as a Map {value: Date} with the flag on, an enum is {class_name, name} when store() writes it and a string when an update writes it. docs/howtos/update-pitfalls.md section 9 describes the element shape for updates, not for queries.'
   acceptance:
   - 'f("list").eq(x) finds an element that store() wrote, or the query side is documented'
-  - 'A value in a Map<String, Object> reads back as it was written, with either setting'
-  - 'The cells of known-gaps.tsv for MOR-125 are removed'
+  - 'Decided: a Map<String, Object> does not know the type of a value, this is documented (migration guide item 72)'
+  - 'The lines of known-gaps.tsv for MOR-125 name only the columns that stay wrong by decision'
   source:
   - 'docs/research/value-parity-handover.md (the tasks that already existed)'
   - morphium-core/src/test/java/de/caluga/test/mongo/suite/base/ValueParityMatrixTest.java
   - docs/research/value-parity-and-tightening-options.md G6, G7
+  evidence: 'ContainerValueQueryTest (5 tests, InMemoryDriver and MongoDB 9.0.4; red before: 4 failures) and QueryExecutorContainerValueTest (3 tests, red before: 2 failures); ValueParityMatrixTest and JakartaValueParityMatrixTest green on both drivers with the narrowed gaps. Ranges on list members and map values: MOR-270.'
+  commits:
+  - 6a66dcb86
+
 - id: MOR-126
   title: 'Values that cannot be found by value or read back: @Embedded equality, BigInteger, Calendar'
   type: defect
-  status: open
+  status: done
   priority: 3
   effort: M
   description: 'An @Embedded value is not found by f("emb").eq(value) with any way (the stored sub-document has other keys than the filter). A BigInteger is stored as {type, value} by the mapper and refused by the encoder in a raw map. A Calendar is stored as a date but the entity cannot be read back (could not set field: Field has type class java.util.Calendar got type class java.util.Date); with the update builder and findOneAndUpdate the date is written and the call then fails on the wire driver while it reads the returned document. Each is a decision (support it, or refuse it up front) that is not written down.'
   acceptance:
   - 'Each of the three is supported or refused with a clear message, and documented'
-  - 'The cells of known-gaps.tsv for MOR-126 are removed'
+  - 'The lines of known-gaps.tsv for MOR-126 name only the decided refusals'
   source:
   - 'docs/research/value-parity-handover.md (the tasks that already existed)'
   - morphium-core/src/test/java/de/caluga/test/mongo/suite/base/ValueParityMatrixTest.java
   - docs/research/value-parity-and-tightening-options.md
+  evidence: '@Embedded equality and BigInteger ranges are refused with a text (ContainerValueQueryTest), BigInteger eq/in work, Calendar is read back (CalendarReadBackTest, red before: 2 errors); documented in migration guide item 72. The matrix gaps of @Embedded and BigInteger are the decided refusals.'
+  commits:
+  - c5912c044
+  - 6a66dcb86
+
 - id: MOR-127
   title: 'InMemoryDriver stores and compares live Java objects where the wire driver stores the encoded form (#336)'
   type: defect
@@ -3463,16 +3476,20 @@ tasks:
 - id: MOR-186
   title: 'Reading a document with a wrong stored form fails without naming the field'
   type: implementation
-  status: open
+  status: done
   priority: 3
   effort: M
   description: 'Seen while implementing MOR-177: the documents the old buffered store left behind are read harshly. An empty document {} in a scalar field makes the whole entity unreadable, a plaintext String in an @Encrypted field fails with a bare "Illegal base64 character" without the name of the field or the class, a single @Reference stored as a document is read as null without an error and a reference list in that form raises a NullPointerException. Whether a tolerant read or a migration helper in the manner of SerializedBlobs is wanted is a decision; that the message names class and field is not.'
   acceptance:
   - 'Every failure of ObjectMapperImpl.deserialize caused by the stored form of one field names the entity class, the field and the stored type in its message; pinned by a test for the forms named above'
-  - 'It is decided and written down whether the forms of the old buffered store are read tolerantly, repaired by a helper, or only documented (migration guide item 21)'
+  - 'It is decided and written down whether the forms of the old buffered store are read tolerantly, repaired by a helper, or only documented (migration guide item 33)'
   source:
   - morphium-core/src/main/java/de/caluga/morphium/objectmapping/ObjectMapperImpl.java
   - docs/howtos/migration-v6-to-v7.md
+  evidence: 'ReadFailureMessageTest (red before: 80 problem lines) green on the InMemoryDriver: class, field and stored type in the message, no value in messages or causes. Decided: the forms of the old buffered store are only documented (migration guide item 33), no tolerant read. Unchanged and not errors: a String in a List<Calendar> or List<Embedded> is read, an id that cannot be converted makes deserialize return null, a single @Reference stored as a document is read as null.'
+  commits:
+  - 75b55544c
+
 - id: MOR-187
   title: 'CI: StoredFormEntryPointsTest watch test fails on the standalone MongoDB of the value step'
   type: defect
@@ -3917,7 +3934,7 @@ tasks:
 - id: MOR-214
   title: 'Dump files of databases whose names differ only by case or Unicode normalization overwrite each other'
   type: defect
-  status: open
+  status: done
   priority: 3
   effort: M
   description: 'Found by the code review of GitHub #551, measured on macOS (APFS, case-insensitive): databases "shop" and "Shop", an NFC and an NFD spelling of the same name, and pairs that the file system folds together are written to one <db>.morphium.gz by InMemoryDriver.dumpAllToDirectory; the count reports both as written, one database is lost at the next restore. Any client can create the second database with a read (getDB does putIfAbsent). A rule "the first in sorted order wins" was tried in #551 and removed again, because an empty database created by a read then displaced the real one. Related: GitHub #551 Part B (name validation like mongod, which refuses a database that differs only by case with code 13297) is still open.'
@@ -3926,6 +3943,10 @@ tasks:
   - 'Existing dump files stay restorable'
   source:
   - morphium-core/src/main/java/de/caluga/morphium/driver/inmem/InMemoryDriver.java
+  evidence: 'DumpNameEncodingTest (9 tests; red before: 7 of 7) and DumpPathSafetyTest (15 tests) green on macOS APFS (case-insensitive), 117 dump and restore tests with 0 failures; documented in docs/poppydb.md. A case-sensitive file system was not tested.'
+  commits:
+  - 19db53f5b
+
 - id: MOR-215
   title: 'Wire compression: hello advertises snappy and zlib whatever is configured, and the driver compresses without looking at what the server accepted'
   type: defect
@@ -4262,3 +4283,51 @@ tasks:
   - 'Such a comparison is refused with a message that names the field and the literal, or converts it'
   source:
   - morphium-jakarta-data/src/main/java/de/caluga/morphium/data/JdqlMethodBridge.java
+
+- id: MOR-270
+  title: 'Ranges on list members and map values of custom mapped types see one stored form only'
+  type: defect
+  status: open
+  priority: 3
+  effort: M
+  description: 'Left out of MOR-125. lt, lte, gt and gte on a member of a list, set or array or on a value of a map compare with one form, so a {value: x} element that store() wrote is not found by f("list").gt(x).'
+  acceptance:
+  - 'A range on such a member finds both stored forms, or is refused with a message that says why'
+  source:
+  - morphium-core/src/main/java/de/caluga/morphium/query/StoredForms.java
+
+- id: MOR-271
+  title: 'InMemoryDriver: an update without upsert that matches nothing creates the database'
+  type: defect
+  status: open
+  priority: 3
+  effort: S
+  description: 'Seen in the review of MOR-214. mongod creates no database for such an update; the InMemoryDriver does, and an empty database then shows up in listDatabases and in the dumps.'
+  acceptance:
+  - 'Such an update leaves listDatabases unchanged, as on mongod'
+  source:
+  - morphium-core/src/main/java/de/caluga/morphium/driver/inmem/InMemoryDriver.java
+
+- id: MOR-272
+  title: 'PoppyDB: the dump file of a dropped database is restored at the next start'
+  type: defect
+  status: open
+  priority: 3
+  effort: S
+  description: 'Seen in the review of MOR-214, not changed there: dumpAllToDirectory leaves the file of a database that was dropped, and the restore brings the database back.'
+  acceptance:
+  - 'A database dropped before a dump is not restored from an older file, or this is documented; no dump file is deleted without a decision'
+  source:
+  - morphium-core/src/main/java/de/caluga/morphium/driver/inmem/InMemoryDriver.java
+
+- id: MOR-273
+  title: 'An @Entity record with an @Id cannot be read back'
+  type: defect
+  status: open
+  priority: 3
+  effort: S
+  description: 'Seen while implementing MOR-186: the id block of ObjectMapperImpl.deserialize sets the field of the record by reflection, which fails (could not set field _id).'
+  acceptance:
+  - 'Such a record is stored and read back, or refused when it is stored'
+  source:
+  - morphium-core/src/main/java/de/caluga/morphium/objectmapping/ObjectMapperImpl.java

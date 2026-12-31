@@ -10,6 +10,7 @@ import de.caluga.morphium.driver.Doc;
 import de.caluga.morphium.driver.bulk.BulkRequestContext;
 import de.caluga.morphium.driver.bulk.DeleteBulkRequest;
 import de.caluga.morphium.driver.bulk.UpdateBulkRequest;
+import de.caluga.morphium.query.StoredForms;
 import de.caluga.morphium.query.Query;
 import de.caluga.morphium.query.UpdateFieldGuards;
 import org.slf4j.Logger;
@@ -150,7 +151,7 @@ public class MorphiumBulkContext<T> {
         UpdateBulkRequest up = ctx.addUpdateBulkRequest();
         up.setQuery(Doc.of(query.toQueryObject()));
         up.setUpsert(upsert);
-        up.setCmd(Doc.of(UtilsMap.of(command, values)));
+        up.setCmd(Doc.of(upsert ? StoredForms.seedUpsert(up.getQuery(), UtilsMap.of(command, values)) : UtilsMap.of(command, values)));
         up.setMultiple(multiple);
         collationAndArrayFilters(up, query);
         preEvents.add(() -> {
@@ -308,7 +309,7 @@ public class MorphiumBulkContext<T> {
         up.setQuery(Doc.of(query.toQueryObject()));
         up.setUpsert(upsert);
         up.setMultiple(multiple);
-        up.setCmd(Doc.of(command));
+        up.setCmd(Doc.of(upsert ? StoredForms.seedUpsert(up.getQuery(), command) : command));
         collationAndArrayFilters(up, query);
         preEvents.add(() -> ctx.getMorphium().firePreUpdateEvent(query.getType(), MorphiumStorageListener.UpdateTypes.CUSTOM));
 

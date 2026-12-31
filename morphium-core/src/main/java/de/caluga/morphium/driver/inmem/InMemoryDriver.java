@@ -5,6 +5,9 @@ import org.bson.types.Binary;
 import de.caluga.morphium.MorphiumException;
 
 import de.caluga.morphium.AnnotationAndReflectionHelper;
+import java.security.NoSuchAlgorithmException;
+import java.security.MessageDigest;
+import java.util.HexFormat;
 import java.io.BufferedInputStream;
 import java.io.BufferedReader;
 import java.io.ByteArrayInputStream;
@@ -1779,6 +1782,209 @@ public class InMemoryDriver implements MorphiumDriver, MongoConnection {
         return lastDumpSkippedDatabases;
     }
 
+    private static final String DUMP_SUFFIX = ".morphium.gz";
+
+    private static final Set<String> RESERVED_DEVICE_NAMES = Set.of("con", "prn", "aux", "nul", "com1", "com2", "com3", "com4", "com5", "com6", "com7",
+            "com8", "com9", "lpt1", "lpt2", "lpt3", "lpt4", "lpt5", "lpt6", "lpt7", "lpt8", "lpt9");
+
+    /**
+     * The file name of the dump of a database. File systems fold names (upper and lower case, Unicode
+     * normalization), so only printable lower case ASCII names are used as they are. Every other name is
+     * written as {@code ~} and the hex of its UTF-8 bytes, or {@code ~h} and their SHA-256 when that
+     * would be too long. {@code null} for a name that UTF-8 cannot encode. The name of the database is
+     * always taken from the content of the file, never from the file name.
+     */
+    static String dumpFileName(String dbName) {
+        if (!StandardCharsets.UTF_8.newEncoder().canEncode(dbName)) {
+            return null;
+        }
+
+        if (isPlainDumpName(dbName)) {
+            return dbName + DUMP_SUFFIX;
+        }
+
+        byte[] utf8 = dbName.getBytes(StandardCharsets.UTF_8);
+
+        // "~" + 2 * 119 + ".morphium.gz.tmp" is 255 bytes
+        if (utf8.length <= 119) {
+            return "~" + HexFormat.of().formatHex(utf8) + DUMP_SUFFIX;
+        }
+
+        try {
+            return "~h" + HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(utf8)) + DUMP_SUFFIX;
+        } catch (NoSuchAlgorithmException e) {
+            throw new IllegalStateException(e);
+        }
+    }
+
+    private static boolean isPlainDumpName(String dbName) {
+        for (int i = 0; i < dbName.length(); i++) {
+            char c = dbName.charAt(i);
+
+            if (c < 0x20 || c > 0x7e || (c >= 'A' && c <= 'Z') || "/\\:*?\"<>|~".indexOf(c) >= 0) {
+                return false;
+            }
+        }
+
+        int dot = dbName.indexOf('.');
+        return !RESERVED_DEVICE_NAMES.contains(dot < 0 ? dbName : dbName.substring(0, dot));
+    }
+
+    /** What the head of a dump file says: the database and the time it was written. */
+    private record DumpHeader(String db, long created) {
+    }
+
+    private static final java.util.regex.Pattern DUMP_HEAD = java.util.regex.Pattern.compile(
+            "^\\s*\\{\\s*\"_id\"\\s*:\\s*(\\d{1,18})\\s*,\\s*\"db\"\\s*:\\s*\"([^\"\\\\]*)\"");
+
+    /** Reads the head only; a dump in another shape is parsed completely. {@code null}: not a readable dump. */
+    private DumpHeader readDumpHeader(File f) {
+        try (Reader in = new InputStreamReader(new GZIPInputStream(new FileInputStream(f)), StandardCharsets.UTF_8.newDecoder())) {
+            char[] head = new char[4096];
+            int length = 0;
+
+            for (int n = 0; length < head.length && n >= 0; length += Math.max(n, 0)) {
+                n = in.read(head, length, head.length - length);
+            }
+
+            java.util.regex.Matcher m = DUMP_HEAD.matcher(new String(head, 0, length));
+
+            if (m.find()) {
+                return new DumpHeader(m.group(2), Long.parseLong(m.group(1)));
+            }
+        } catch (IOException | RuntimeException e) {
+            log.debug("Could not read the head of dump file {}: {}", f.getName(), e.getClass().getSimpleName());
+        }
+
+        Map<String, Object> root = readDumpCompletely(f);
+
+        if (root == null || !(root.get("db") instanceof String db)) {
+            return null;
+        }
+
+        return new DumpHeader(db, root.get("_id") instanceof Number n ? n.longValue() : -1);
+    }
+
+    private Map<String, Object> readDumpCompletely(File f) {
+        try (InputStream in = new FileInputStream(f)) {
+            return parseDumpRoot(in, () -> new FileInputStream(f));
+        } catch (Exception | StackOverflowError e) {
+            log.debug("Not a readable dump: {} ({})", f.getName(), e.getClass().getSimpleName());
+            return null;
+        }
+    }
+
+    /** True when both names exist and the file system resolves them to one file. */
+    private static boolean isSameDumpFile(File a, File b) {
+        try {
+            return a.exists() && b.exists() && Files.isSameFile(a.toPath(), b.toPath());
+        } catch (IOException | java.nio.file.InvalidPathException e) {
+            return false;
+        }
+    }
+
+    /** Overridden by tests to make a rename fail. Atomic, so that a change of upper and lower case only happens too. */
+    void moveDumpFile(Path from, Path to) throws IOException {
+        Files.move(from, to, StandardCopyOption.ATOMIC_MOVE);
+    }
+
+    /** Takes a file out of the way of a restore without deleting it. */
+    private void setDumpAside(File f) throws IOException {
+        File aside = new File(f.getParentFile(), f.getName() + ".superseded");
+
+        for (int i = 1; aside.exists(); i++) {
+            aside = new File(f.getParentFile(), f.getName() + ".superseded." + i);
+        }
+
+        moveDumpFile(f.toPath(), aside.toPath());
+        log.warn("Dump file '{}' is not restored any more, it was renamed to '{}'", f.getName(), aside.getName());
+    }
+
+    /**
+     * Before a dump into {@code dir}: a file that an older version named after the database (or that the
+     * file system resolves to a file of this dump) is renamed to the name that belongs to the database in
+     * its content, so that no database has two files that would be restored and no file is overwritten
+     * with another database. Nothing is deleted. Copies under any other name stay as they are.
+     *
+     * @return the databases of {@code toWrite} that must not be written, because a rename failed
+     */
+    private Set<String> renameDumpFiles(File dir, List<String> toWrite) {
+        Set<String> blocked = new HashSet<>();
+        File[] files = dir.listFiles((d, name) -> name.endsWith(DUMP_SUFFIX));
+
+        if (files == null) {
+            return blocked;
+        }
+
+        Arrays.sort(files, Comparator.comparing(File::getName));
+        Set<String> visited = new HashSet<>();
+
+        for (File f : files) {
+            renameDumpFile(dir, f, toWrite, blocked, visited);
+        }
+
+        return blocked;
+    }
+
+    private void renameDumpFile(File dir, File f, List<String> toWrite, Set<String> blocked, Set<String> visited) {
+        if (!visited.add(f.getName()) || !f.isFile()) {
+            return;
+        }
+
+        DumpHeader header = readDumpHeader(f);
+        String name = header == null || !isSafeDumpDatabaseName(dir, header.db(), true) ? null : dumpFileName(header.db());
+
+        if (f.getName().equals(name)) {
+            return;
+        }
+
+        boolean legacy = name != null && isSameDumpFile(f, new File(dir, header.db() + DUMP_SUFFIX));
+        List<String> overwriting = toWrite.stream().filter(db -> isSameDumpFile(f, new File(dir, dumpFileName(db)))).toList();
+
+        if (!legacy && overwriting.isEmpty()) {
+            return;
+        }
+
+        try {
+            if (name == null || readDumpCompletely(f) == null) {
+                if (!overwriting.isEmpty()) {
+                    log.error("Dump file '{}' cannot be read, but the dump of {} would overwrite it", f.getName(), overwriting);
+                    setDumpAside(f);
+                }
+
+                return;
+            }
+
+            File target = new File(dir, name);
+
+            if (target.exists() && !isSameDumpFile(target, f)) {
+                // the target may itself belong somewhere else
+                renameDumpFile(dir, target, toWrite, blocked, visited);
+            }
+
+            if (target.exists() && !isSameDumpFile(target, f)) {
+                DumpHeader other = readDumpHeader(target);
+
+                if (other != null && other.db().equals(header.db()) && other.created() >= header.created()) {
+                    setDumpAside(f);
+                    return;
+                }
+
+                setDumpAside(target);
+            }
+
+            moveDumpFile(f.toPath(), target.toPath());
+            log.info("Renamed dump file '{}' of database '{}' to '{}'", f.getName(), header.db(), name);
+        } catch (IOException | RuntimeException e) {
+            log.error("Could not rename dump file '{}' - the databases that would collide with it are not dumped", f.getName(), e);
+            blocked.addAll(overwriting);
+
+            if (header != null && toWrite.contains(header.db())) {
+                blocked.add(header.db());
+            }
+        }
+    }
+
     /**
      * Whether {@code dbName} can be used safely as the base of a dump file name inside {@code dir}.
      * This is a path-safety rule, not mongod namespace validation (#551): it refuses nothing that
@@ -1798,7 +2004,12 @@ public class InMemoryDriver implements MorphiumDriver, MongoConnection {
                 return false;
             }
         }
-        String fileName = dbName + ".morphium.gz";
+        String fileName = forDump ? dumpFileName(dbName) : dbName + DUMP_SUFFIX;
+
+        if (fileName == null) {
+            return false;
+        }
+
         // Only when writing: the dump goes to <db>.morphium.gz.tmp first, and that name has to fit
         // into one path component (255 bytes on the common file systems). A name that is too long
         // is skipped like an unsafe one instead of failing every dump pass. A restore does not
@@ -1840,6 +2051,7 @@ public class InMemoryDriver implements MorphiumDriver, MongoConnection {
         Collections.sort(dbs);
         List<String> skipped = new ArrayList<>();
         List<String> failedWrites = new ArrayList<>();
+        List<String> toWrite = new ArrayList<>();
         Throwable firstCause = null;
         int count = 0;
         for (String dbName : dbs) {
@@ -1856,8 +2068,18 @@ public class InMemoryDriver implements MorphiumDriver, MongoConnection {
                 skipped.add(dbName);
                 continue;
             }
-            String fileName = dbName + ".morphium.gz";
-            File dbFile = new File(dir, fileName);
+            toWrite.add(dbName);
+        }
+
+        Set<String> blocked = renameDumpFiles(dir, toWrite);
+
+        for (String dbName : toWrite) {
+            if (blocked.contains(dbName)) {
+                skipped.add(dbName);
+                failedWrites.add(dbName);
+                continue;
+            }
+            File dbFile = new File(dir, dumpFileName(dbName));
             log.info("Dumping database '{}' to {}", dbName, dbFile.getAbsolutePath());
             try {
                 dumpToFile(dbName, dbFile);
@@ -1872,6 +2094,7 @@ public class InMemoryDriver implements MorphiumDriver, MongoConnection {
                 }
             }
         }
+        Collections.sort(skipped);
         lastDumpSkippedDatabases = List.copyOf(skipped);
         if (!failedWrites.isEmpty()) {
             throw new IOException("Failed to dump database(s) " + failedWrites + " to "
@@ -1961,6 +2184,32 @@ public class InMemoryDriver implements MorphiumDriver, MongoConnection {
     }
 
     /**
+     * The file that a restore takes for a database when several hold it: the one with the name that
+     * {@link #dumpFileName(String)} gives, or the one named after the database (as versions before 7.0
+     * wrote it). With both present the later dump wins: an older version that restored the new file
+     * dumps under the old name.
+     */
+    private String preferredDumpName(File dir, String db, Set<String> fileNames) {
+        String current = dumpFileName(db);
+        String legacy = db + DUMP_SUFFIX;
+
+        if (current == null || !fileNames.contains(current)) {
+            return legacy;
+        }
+
+        if (current.equals(legacy) || !fileNames.contains(legacy)) {
+            return current;
+        }
+
+        DumpHeader a = readDumpHeader(new File(dir, current));
+        DumpHeader b = readDumpHeader(new File(dir, legacy));
+        boolean legacyIsLater = b != null && b.db().equals(db) && (a == null || !a.db().equals(db) || b.created() > a.created());
+        String winner = legacyIsLater ? legacy : current;
+        log.warn("Two dump files for database '{}': '{}' and '{}' - restoring from the later one, '{}'", db, current, legacy, winner);
+        return winner;
+    }
+
+    /**
      * Restore all databases from a directory.
      * <p>
      * A broken dump file must never abort the whole restore (#306: a mid-loop exception silently
@@ -1968,8 +2217,9 @@ public class InMemoryDriver implements MorphiumDriver, MongoConnection {
      * try/catch: failures are logged on ERROR with the file name and full stack trace, the
      * remaining dumps are still attempted, and a summary line is ALWAYS emitted - INFO when
      * complete, an unmissable WARN with restored/total counts when partial. Two files carrying
-     * the same content database restore the one named exactly {@code <db>.morphium.gz} (or, if
-     * none has that name, the last in sorted order); losing copies are logged at WARN and not
+     * the same content database restore the one named like the dump of that database (see
+     * {@link #dumpFileName(String)}) or {@code <db>.morphium.gz}, the later one if both exist (or, if
+     * none has such a name, the last in sorted order); losing copies are logged at WARN and not
      * counted as failed (#551).
      *
      * @param dir Directory containing .morphium.gz dump files
@@ -2020,6 +2270,7 @@ public class InMemoryDriver implements MorphiumDriver, MongoConnection {
         // not as parsed content) when the exact file exists, and is read again only if that exact
         // file turned out to be unusable.
         Map<String, File> restoredFrom = new LinkedHashMap<>();
+        Map<String, String> preferredNames = new HashMap<>();
         Map<String, List<File>> deferredByDb = new LinkedHashMap<>();
 
         for (File dumpFile : dumpFiles) {
@@ -2027,7 +2278,7 @@ public class InMemoryDriver implements MorphiumDriver, MongoConnection {
                 Map<String, Object> root = parseDumpRoot(new FileInputStream(dumpFile),
                                                     () -> new FileInputStream(dumpFile));
                 String contentDb = checkedContentDb(dir, dumpFile, root);
-                String exactName = contentDb + ".morphium.gz";
+                String exactName = preferredNames.computeIfAbsent(contentDb, db -> preferredDumpName(dir, db, fileNames));
 
                 if (!dumpFile.getName().equals(exactName)) {
                     log.warn("Dump file name '{}' does not match the database name '{}' in its "
@@ -2056,11 +2307,14 @@ public class InMemoryDriver implements MorphiumDriver, MongoConnection {
 
         for (Map.Entry<String, List<File>> entry : deferredByDb.entrySet()) {
             String contentDb = entry.getKey();
+            // the other one of the two names of this database goes last: it wins over mere copies
+            entry.getValue().sort(Comparator.comparing((File f) -> f.getName().equals(dumpFileName(contentDb))
+                                                        || f.getName().equals(contentDb + DUMP_SUFFIX)));
 
             for (File dumpFile : entry.getValue()) {
                 File winner = restoredFrom.get(contentDb);
 
-                if (winner != null && winner.getName().equals(contentDb + ".morphium.gz")) {
+                if (winner != null && winner.getName().equals(preferredNames.get(contentDb))) {
                     log.warn("Ignoring duplicate dump file '{}' for database '{}': restoring from '{}' instead",
                             dumpFile.getName(), contentDb, winner.getName());
                     continue;
