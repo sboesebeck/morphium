@@ -4306,6 +4306,13 @@ public class MongoCommandHandler extends ChannelInboundHandlerAdapter {
         }
     }
 
+    /** the hint of a read command of a fast path, refused like mongod does */
+    private void checkHintOf(String db, String coll, Map<String, Object> command, Map<String, Object> filter) throws MorphiumDriverException {
+        if (command.containsKey("hint")) {
+            driver.checkHint(db, coll, command.get("hint"), command.get("collation"), filter, false);
+        }
+    }
+
     /** the collation of a command or statement; refused like mongod does if it is none */
     @SuppressWarnings("unchecked")
     private static Map<String, Object> collationOf(Map<String, Object> command) {
@@ -4323,9 +4330,15 @@ public class MongoCommandHandler extends ChannelInboundHandlerAdapter {
         Map<String, Object> sort = (Map<String, Object>) doc.get("sort");
         Map<String, Object> projection = (Map<String, Object>) doc.get("projection");
         // The client's collation was ignored on this path (#252 follow-up) - update/delete/
-        // count/distinct were fixed, find was not. hint stays unread: the InMemoryDriver has
-        // no hint support on any path, so ignoring it cannot diverge from the generic path.
+        // count/distinct were fixed, find was not.
         Map<String, Object> collation = collationOf(doc);
+
+        // the generic path reads the reverse natural order
+        if (InMemoryDriver.isReverseNatural(doc.get("hint"))) {
+            return null;
+        }
+
+        checkHintOf(db, coll, doc, filter);
         Integer limit = doc.get("limit") instanceof Number ? ((Number) doc.get("limit")).intValue() : 0;
         Integer skip = doc.get("skip") instanceof Number ? ((Number) doc.get("skip")).intValue() : 0;
         Integer batchSize = doc.get("batchSize") instanceof Number ? ((Number) doc.get("batchSize")).intValue() : 0;
@@ -4440,6 +4453,10 @@ public class MongoCommandHandler extends ChannelInboundHandlerAdapter {
             try (var bypass = driver.bypassDocumentValidation(bypassValidation)) {
                 // The per-update collation was hardcoded to null here (#252); arrayFilters
                 // were dropped entirely, breaking $[<identifier>] updates over the wire (#256).
+                if (upd.containsKey("hint")) {
+                    driver.checkHint(db, coll, upd.get("hint"), upd.get("collation"), q, upsert);
+                }
+
                 var result = driver.update(db, coll, q, (Map<String, Object>) upd.get("sort"), u, multi, upsert,
                                            collationOf(upd), null,
                                            (List<Map<String, Object>>) upd.get("arrayFilters"));
@@ -4514,6 +4531,10 @@ public class MongoCommandHandler extends ChannelInboundHandlerAdapter {
             Map<String, Object> q = (Map<String, Object>) del.get("q");
             int limit = del.get("limit") instanceof Number ? ((Number) del.get("limit")).intValue() : 0;
             try {
+                if (del.containsKey("hint")) {
+                    driver.checkHint(db, coll, del.get("hint"), del.get("collation"), q, false);
+                }
+
                 // The per-delete collation was hardcoded to null here (#252).
                 var result = driver.delete(db, coll, q, null, limit != 1,
                                            collationOf(del), null);
@@ -4542,6 +4563,7 @@ public class MongoCommandHandler extends ChannelInboundHandlerAdapter {
         String coll = (String) doc.get("count");
         Map<String, Object> query = (Map<String, Object>) doc.get("query");
         if (query == null) query = Doc.of();
+        checkHintOf(db, coll, doc, query);
         // The client's collation was hardcoded to null here (#252).
         long n = driver.countWithCollation(db, coll, query, collationOf(doc), null);
         // Return as int to match MongoDB wire protocol (CountMongoCommand.getCount casts to Integer)
@@ -4555,6 +4577,7 @@ public class MongoCommandHandler extends ChannelInboundHandlerAdapter {
         String key = (String) doc.get("key");
         Map<String, Object> query = (Map<String, Object>) doc.get("query");
         if (query == null) query = Doc.of();
+        checkHintOf(db, coll, doc, query);
         // The client's collation was hardcoded to null here (#252).
         var values = driver.distinct(db, coll, key, query, collationOf(doc));
         return Doc.of("ok", 1.0, "values", values);

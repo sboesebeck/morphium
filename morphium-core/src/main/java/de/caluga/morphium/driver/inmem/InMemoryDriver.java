@@ -5057,6 +5057,10 @@ public class InMemoryDriver implements MorphiumDriver, MongoConnection {
             FilterSyntax.check(query);
         }
 
+        if (innerCmd != null) {
+            checkExplainedHints(db, coll, innerCmd);
+        }
+
         Map<String, Object> explainResult = new HashMap<>();
         // planning and execution statistics read the indexes and the documents, under the lock find takes (#658). The
         // lock is not fair, so find() and count() below may take it again while a writer waits.
@@ -5913,8 +5917,12 @@ public class InMemoryDriver implements MorphiumDriver, MongoConnection {
             Map<String, Object> res;
 
             try {
-                // as mongod: a refused collation is a write error of its statement
+                // as mongod: a refused collation or hint is a write error of its statement
                 CollationRules.check(update.get("collation"));
+
+                if (update.containsKey("hint")) {
+                    checkHint(cmd.getDb(), cmd.getColl(), update.get("hint"), null, update.get("q"), Boolean.TRUE.equals(update.get("upsert")));
+                }
             } catch (MorphiumDriverException e) {
                 allWriteErrors.add(Doc.of("index", updateIndex, "code", e.getMongoCode(), "errmsg", e.getMessage()));
 
@@ -6630,8 +6638,23 @@ public class InMemoryDriver implements MorphiumDriver, MongoConnection {
             filter = Doc.of();
         }
 
-        var result = find(cmd.getDb(), cmd.getColl(), filter, cmd.getSort(), cmd.getProjection(), cmd.getCollation(),
-                          skip, limit, false);
+        if (cmd.getHint() != null) {
+            checkHint(cmd.getDb(), cmd.getColl(), cmd.getHint(), cmd.getCollation(), filter, false);
+        }
+
+        List<Map<String, Object>> result;
+
+        if (isReverseNatural(cmd.getHint()) && (cmd.getSort() == null || cmd.getSort().isEmpty())) {
+            // {$natural: -1}: all matches the other way round, then the window
+            List<Map<String, Object>> all = new ArrayList<>(find(cmd.getDb(), cmd.getColl(), filter, null, cmd.getProjection(), cmd.getCollation(), 0, 0, false));
+            Collections.reverse(all);
+            int from = Math.min(skip, all.size());
+            int to = limit == 0 ? all.size() : (int) Math.min(all.size(), from + Math.abs((long) limit));
+            result = new ArrayList<>(all.subList(from, to));
+        } else {
+            result = find(cmd.getDb(), cmd.getColl(), filter, cmd.getSort(), cmd.getProjection(), cmd.getCollation(), skip, limit, false);
+        }
+
         log.debug("InMemoryDriver.runFind: returned {} results", result.size());
         return result;
     }
@@ -6693,6 +6716,10 @@ public class InMemoryDriver implements MorphiumDriver, MongoConnection {
 
         try (var bypass = bypassDocumentValidation(cmd.isBypassDocumentValidation());
              JsCommandScope __jsScope = JsCommandScope.open(cmd.getMaxTimeMS() == null ? 0 : cmd.getMaxTimeMS(), serverSideJavascriptEnabled, javascriptTimeoutMs, serverSideJavascriptMaxEmitBytes)) {
+        if (cmd.getHint() != null) {
+            checkHint(cmd.getDb(), cmd.getColl(), cmd.getHint(), cmd.getCollation(), cmd.getQuery(), !cmd.isRemove() && cmd.isUpsert());
+        }
+
         if (cmd.isRemove()) {
             // MOR-196: the query is matched under the collation of the command
             var deleted = findAndOneAndDelete(cmd.getDb(), cmd.getColl(), cmd.getQuery(), cmd.getSort(), cmd.getCollation());
@@ -6889,6 +6916,11 @@ public class InMemoryDriver implements MorphiumDriver, MongoConnection {
         int ret = commandNumber.incrementAndGet();
         try (JsCommandScope __jsScope = JsCommandScope.open(cmd.getMaxTimeMS() == null ? 0 : cmd.getMaxTimeMS(), serverSideJavascriptEnabled, javascriptTimeoutMs, serverSideJavascriptMaxEmitBytes)) {
         requireEncodableCommand(cmd.getQuery());
+
+        if (cmd.getHint() != null) {
+            checkHint(cmd.getDb(), cmd.getColl(), cmd.getHint(), cmd.getCollation(), cmd.getQuery(), false);
+        }
+
         var distinctResult = distinct(cmd.getDb(), cmd.getColl(), cmd.getKey(), cmd.getQuery(), cmd.getCollation());
         var m = prepareResult();
         m.put("values", distinctResult);
@@ -6930,6 +6962,10 @@ public class InMemoryDriver implements MorphiumDriver, MongoConnection {
             try {
                 CollationRules.check(del.get("collation"));
                 FilterSyntax.check((Map<?, ?>) del.get("q"));
+
+                if (del.containsKey("hint")) {
+                    checkHint(cmd.getDb(), cmd.getColl(), del.get("hint"), null, del.get("q"), false);
+                }
             } catch (MorphiumDriverException e) {
                 writeErrors.add(Doc.of("index", index, "code", e.getMongoCode(), "errmsg", String.valueOf(e.getMessage())));
 
@@ -7338,6 +7374,10 @@ public class InMemoryDriver implements MorphiumDriver, MongoConnection {
         try (JsCommandScope __jsScope = JsCommandScope.open(cmd.getMaxTimeMS() == null ? 0 : cmd.getMaxTimeMS(), serverSideJavascriptEnabled, javascriptTimeoutMs, serverSideJavascriptMaxEmitBytes)) {
         requireEncodableCommand(cmd.getQuery());
         var m = prepareResult();
+        if (cmd.getHint() != null) {
+            checkHint(cmd.getDb(), cmd.getColl(), cmd.getHint(), cmd.getCollation(), cmd.getQuery(), false);
+        }
+
         int cnt;
 
         if (!collectionExistsRaw(cmd.getDb(), cmd.getColl()) && FilterSyntax.containsText(cmd.getQuery())) {
@@ -7650,6 +7690,12 @@ public class InMemoryDriver implements MorphiumDriver, MongoConnection {
 
         try (var bypass = bypassDocumentValidation(Boolean.TRUE.equals(cmd.getBypassDocumentValidation()))) {
             CollationRules.check(cmd.getCollation());
+
+            if (cmd.getHint() != null) {
+                FilterSyntax.checkPipeline(cmd.getPipeline());
+                checkHint(cmd.getDb(), cmd.getColl(), cmd.getHint(), null, leadingMatchOf(cmd.getPipeline()), false);
+            }
+
             Morphium m = getAggregationMorphium(cmd.getDb());
             @SuppressWarnings({ "rawtypes", "unchecked" })
             InMemAggregator<Map<String, Object>, Map<String, Object>> agg = new InMemAggregator(m, (Class) Map.class, (Class) Map.class);
@@ -10594,6 +10640,140 @@ public class InMemoryDriver implements MorphiumDriver, MongoConnection {
         }
 
         return checked;
+    }
+
+    /**
+     * The hint of a command or of a statement, refused as mongod does (MOR-110). The engine chooses its index itself, a hint changes no plan. Checked in the order of
+     * mongod: collation, filter, hint.
+     *
+     * @param hint   as given; null stands for an explicit null, a caller without a hint does not call this
+     * @param upsert an upsert creates the collection, so its hint has to name an index also when there is no collection yet
+     * @throws MorphiumDriverException 2 for a hint that names no index, 9 for one that is no index name and no key
+     */
+    @SuppressWarnings("unchecked")
+    public void checkHint(String db, String collection, Object hint, Object collation, Object filter, boolean upsert) throws MorphiumDriverException {
+        CollationRules.check(collation);
+
+        if (filter instanceof Map<?, ?> map) {
+            FilterSyntax.check(map);
+        }
+
+        if (!(hint instanceof String || hint instanceof Map)) {
+            throw hintError(9, "Hint must be a string or an object");
+        }
+
+        if (FilterSyntax.containsText(filter)) {
+            throw hintError(2, "$text queries cannot be hinted");
+        }
+
+        if (hint instanceof Map<?, ?> key) {
+            if (key.isEmpty()) {
+                return;
+            }
+
+            if (key.containsKey("$natural")) {
+                if (key.size() != 1 || !(key.get("$natural") instanceof Number n) || Math.abs(n.doubleValue()) != 1) {
+                    throw hintError(2, "bad $natural hint");
+                }
+
+                return;
+            }
+        }
+
+        if (!collectionExistsRaw(db, collection)) {
+            if (!upsert) {
+                return;
+            }
+        } else if (hintNamesIndex(indexesForRead(db, collection), hint)) {
+            return;
+        }
+
+        throw hintError(2, "error processing query: planner returned error :: caused by :: hint provided does not correspond to an existing index");
+    }
+
+    /** the hints of an explained command or of its statements */
+    private void checkExplainedHints(String db, String collection, Map<String, Object> command) throws MorphiumDriverException {
+        if (command.containsKey("hint")) {
+            Object filter = command.containsKey("find") ? command.get("filter")
+                            : command.containsKey("aggregate") ? leadingMatchOf((List<?>) command.get("pipeline")) : command.get("query");
+            checkHint(db, collection, command.get("hint"), null, filter, Boolean.TRUE.equals(command.get("upsert")));
+        }
+
+        for (String statements : List.of("updates", "deletes")) {
+            if (command.get(statements) instanceof List<?> list) {
+                for (Object o : list) {
+                    if (o instanceof Map<?, ?> statement && statement.containsKey("hint")) {
+                        checkHint(db, collection, statement.get("hint"), null, statement.get("q"), Boolean.TRUE.equals(statement.get("upsert")));
+                    }
+                }
+            }
+        }
+    }
+
+    /** the filter of a first {@code $match}, or null */
+    private static Object leadingMatchOf(List<?> pipeline) {
+        return pipeline != null && !pipeline.isEmpty() && pipeline.get(0) instanceof Map<?, ?> stage ? stage.get("$match") : null;
+    }
+
+    /** whether a command asks for the reverse natural order */
+    public static boolean isReverseNatural(Object hint) {
+        return hint instanceof Map<?, ?> key && key.get("$natural") instanceof Number n && n.doubleValue() == -1;
+    }
+
+    private static MorphiumDriverException hintError(int code, String message) {
+        MorphiumDriverException ex = new MorphiumDriverException(message);
+        ex.setMongoCode(code);
+        return ex;
+    }
+
+    /** by name, or by the key with the same fields in the same order and direction; a hidden index is not there, a text index only by name */
+    private static boolean hintNamesIndex(List<Map<String, Object>> indexes, Object hint) {
+        // the _id index is always there, mongod calls it _id_
+        if ("_id_".equals(hint) || hint instanceof Map<?, ?> id && id.size() == 1 && id.get("_id") instanceof Number n && n.doubleValue() == 1) {
+            return true;
+        }
+
+        for (Map<String, Object> index : indexes) {
+            Map<?, ?> options = index.get("$options") instanceof Map<?, ?> o ? o : Map.of();
+
+            if (Boolean.TRUE.equals(options.get("hidden"))) {
+                continue;
+            }
+
+            if (hint instanceof String name) {
+                if (name.equals(options.get("name"))) {
+                    return true;
+                }
+            } else if (sameIndexKey((Map<?, ?>) hint, index)) {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    private static boolean sameIndexKey(Map<?, ?> hint, Map<String, Object> index) {
+        var fields = hint.entrySet().iterator();
+
+        for (var entry : index.entrySet()) {
+            if (entry.getKey().startsWith("$")) {
+                continue;
+            }
+
+            if ("text".equals(entry.getValue()) || !fields.hasNext()) {
+                return false;
+            }
+
+            var field = fields.next();
+            boolean sameDirection = entry.getValue() instanceof Number a && field.getValue() instanceof Number b
+                                    ? a.doubleValue() == b.doubleValue() : java.util.Objects.equals(entry.getValue(), field.getValue());
+
+            if (!entry.getKey().equals(field.getKey()) || !sameDirection) {
+                return false;
+            }
+        }
+
+        return !fields.hasNext();
     }
 
     /** the operand of a {@code $elemMatch} of a projection is a filter */
@@ -17491,7 +17671,8 @@ public class InMemoryDriver implements MorphiumDriver, MongoConnection {
     /** the stored form of an index; puts the generated name into the options if they have none */
     @SuppressWarnings("unchecked")
     private Map<String, Object> describeIndex(Map<String, Object> indexDef, Map<String, Object> options) {
-        Map<String, Object> index = new HashMap<>(indexDef);
+        // the order of the fields of a compound index is part of it
+        Map<String, Object> index = new LinkedHashMap<>(indexDef);
         index.put("$options", options);
 
         if (!options.containsKey("name")) {
