@@ -35,6 +35,62 @@ public class GroupArrayAccumulatorParityTest extends ExprParityTestBase {
         return ((List<?>) o).stream().sorted().collect(java.util.stream.Collectors.toList());
     }
 
+    /** #697: what mongod refuses as an accumulator, also without documents */
+    @ParameterizedTest
+    @MethodSource("getMorphiumInstancesNoSingle")
+    public void accumulatorChecks(Morphium m) throws Exception {
+        try (m) {
+            docs(m);
+            Map<Object, Object> refused = new java.util.LinkedHashMap<>();
+
+            for (String name : List.of("$abs", "$add", "$toString", "$literal", "$nope", "$concat")) {
+                refused.put(op(name, 1), 15952);
+            }
+
+            refused.put(1, 40234);
+            refused.put("$a", 40234);
+            refused.put(doc(), 40234);
+            refused.put(doc("a", 1), 40234);
+            refused.put(doc("$sum", 1, "$avg", 1), 40238);
+            refused.put(doc("$sum", 1, "a", 1), 40238);
+            refused.put(op("$count", 1), 14);
+            refused.put(op("$count", doc("a", 1)), 14);
+            refused.put(op("$count", list()), 40237);
+
+            for (var e : refused.entrySet()) {
+                int code = (Integer) e.getValue();
+
+                for (String coll : List.of(COLL, "group_no_such_collection")) {
+                    refusedPipeline(m, coll, code, List.of(op("$group", doc("_id", null, "v", e.getKey()))));
+                    refusedPipeline(m, coll, code, List.of(op("$bucket", doc("groupBy", "$_id", "boundaries", list(0, 10),
+                                    "output", doc("v", e.getKey())))));
+                    refusedPipeline(m, coll, code, List.of(op("$bucketAuto", doc("groupBy", "$_id", "buckets", 1,
+                                    "output", doc("v", e.getKey())))));
+                }
+            }
+
+            refusedPipeline(m, COLL, 40235, List.of(op("$group", doc("_id", null, "a.b", op("$sum", 1)))));
+            refusedPipeline(m, COLL, 40236, List.of(op("$group", doc("_id", null, "$v", op("$sum", 1)))));
+            refusedPipeline(m, COLL, 15947, List.of(op("$group", 1)));
+            refusedPipeline(m, COLL, 15952, List.of(op("$match", doc("_id", 99)), op("$group", doc("_id", null, "v", op("$abs", 1)))));
+        }
+    }
+
+    @ParameterizedTest
+    @MethodSource("getMorphiumInstancesNoSingle")
+    public void countAccumulator(Morphium m) throws Exception {
+        try (m) {
+            docs(m);
+            var output = doc("v", op("$count", doc()));
+            same(5, aggregate(m, COLL, List.of(op("$group", doc("_id", null, "v", op("$count", doc()))))).get(0).get("v"), "$group");
+
+            for (var stage : List.of(op("$bucket", doc("groupBy", "$_id", "boundaries", list(0, 10), "output", output)),
+                                     op("$bucketAuto", doc("groupBy", "$_id", "buckets", 1, "output", output)))) {
+                same(5, aggregate(m, COLL, List.of(stage)).get(0).get("v"), stage.toString());
+            }
+        }
+    }
+
     @ParameterizedTest
     @MethodSource("getMorphiumInstancesNoSingle")
     public void group(Morphium m) throws Exception {

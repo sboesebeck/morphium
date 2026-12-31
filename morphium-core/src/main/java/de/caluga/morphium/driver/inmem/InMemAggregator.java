@@ -1273,8 +1273,13 @@ public class InMemAggregator<T, R> implements Aggregator<T, R> {
                 break;
 
             case "$group":
+                if (!(step.get(stage) instanceof Map)) {
+                    throw mongoCommandError(15947, "a group's fields must be specified in an object");
+                }
+
                 @SuppressWarnings("unchecked")
                 Map<String, Object> group = (Map<String, Object>) step.get(stage);
+                checkAccumulators(group, "_id");
                 Map<Object, Map<String, Object>> res = new HashMap<>();
                 // The group spec is constant for the whole stage, yet the loop below used to
                 // re-derive "is _id a $-field-reference?" from scratch for EVERY document -
@@ -1439,6 +1444,10 @@ public class InMemAggregator<T, R> implements Aggregator<T, R> {
 
                                     break;
                                 }
+
+                                case "$count":
+                                    ((MongoNumbers.Sum) res.get(id).computeIfAbsent(fld, k -> new MongoNumbers.Sum())).add(1);
+                                    break;
 
                                 case "$sum":
                                     // the countDocuments shape {$sum: 1} is a number and skips the operand evaluation (#354)
@@ -2168,6 +2177,7 @@ public class InMemAggregator<T, R> implements Aggregator<T, R> {
                     List<Object> boundaries = (List<Object>) bucketParams.get("boundaries");
                     Object defaultBucket = bucketParams.get("default");
                     Map<String, Object> outputSpec = (Map<String, Object>) bucketParams.get("output");
+                    checkAccumulators(outputSpec, null);
                     refuseArrayFormAccumulators(outputSpec);
 
                     // Evaluate boundary values if they are Expr objects
@@ -2263,6 +2273,7 @@ public class InMemAggregator<T, R> implements Aggregator<T, R> {
                     Object groupByObj = bucketAutoParams.get("groupBy");
                     Integer numBuckets = (Integer) bucketAutoParams.get("buckets");
                     Map<String, Object> outputSpec = (Map<String, Object>) bucketAutoParams.get("output");
+                    checkAccumulators(outputSpec, null);
                     refuseArrayFormAccumulators(outputSpec);
 
                     if (numBuckets == null) numBuckets = 5; // Default
@@ -3329,6 +3340,65 @@ public class InMemAggregator<T, R> implements Aggregator<T, R> {
         }
     }
 
+    /** the accumulators of MongoDB; which of them this driver computes is up to the stages */
+    private static final Set<String> ACCUMULATORS = Set.of("$accumulator", "$addToSet", "$avg", "$bottom", "$bottomN", "$concatArrays",
+            "$count", "$first", "$firstN", "$last", "$lastN", "$max", "$maxN", "$median", "$mergeObjects", "$min", "$minN",
+            "$percentile", "$push", "$setUnion", "$stdDevPop", "$stdDevSamp", "$sum", "$top", "$topN");
+
+    /**
+     * What mongod refuses in the fields of $group and in the output of $bucket and $bucketAuto, whether there are documents or not
+     * (#697): each field is a document with exactly one accumulator.
+     */
+    private void checkAccumulators(Map<String, Object> spec, String idField) {
+        if (spec == null) {
+            return;
+        }
+
+        for (Map.Entry<String, Object> field : spec.entrySet()) {
+            String name = field.getKey();
+
+            if (name.equals(idField)) {
+                continue;
+            }
+
+            if (name.indexOf('.') >= 0) {
+                throw mongoCommandError(40235, "The field name '" + name + "' cannot contain '.'");
+            }
+
+            if (name.startsWith("$")) {
+                throw mongoCommandError(40236, "The field name '" + name + "' cannot be an operator name");
+            }
+
+            Object value = field.getValue() instanceof Expr e ? e.toQueryObject() : field.getValue();
+
+            if (!(value instanceof Map<?, ?> m) || m.isEmpty() || !String.valueOf(m.keySet().iterator().next()).startsWith("$")) {
+                throw mongoCommandError(40234, "The field '" + name + "' must be an accumulator object");
+            }
+
+            if (m.size() > 1) {
+                throw mongoCommandError(40238, "The field '" + name + "' must specify one accumulator");
+            }
+
+            String op = String.valueOf(m.keySet().iterator().next());
+
+            if (!ACCUMULATORS.contains(op)) {
+                throw mongoCommandError(15952, "unknown group operator '" + op + "'");
+            }
+
+            if (op.equals("$count")) {
+                Object operand = m.get(op);
+
+                if (operand instanceof List) {
+                    throw mongoCommandError(40237, "The $count accumulator is a unary operator");
+                }
+
+                if (!(operand instanceof Map<?, ?> empty) || !empty.isEmpty()) {
+                    throw mongoCommandError(14, "$count takes no arguments, i.e. $count:{}");
+                }
+            }
+        }
+    }
+
     /** $group and $bucket take one expression for these accumulators, not the list of arguments of the expression operators */
     private void refuseArrayFormAccumulators(Map<String, Object> spec) {
         if (spec == null) {
@@ -3433,6 +3503,9 @@ public class InMemAggregator<T, R> implements Aggregator<T, R> {
             Object operand = specMap.get(operation);
 
             switch (operation) {
+                case "$count":
+                    return groupDocs.size();
+
                 case "$sum":
                 case "$avg": {
                     MongoNumbers.Sum sum = new MongoNumbers.Sum();
