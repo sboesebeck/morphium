@@ -18,7 +18,8 @@ public class MapReduceCommand extends ReadMongoCommand<MapReduceCommand> {
 
     private Doc query;
     private Doc sort;
-    private Integer limit;
+    // any value of a command, so that the server can refuse what is no number
+    private Object limit;
     private Doc scope;
     private Boolean jsMode;
     private Boolean verbose;
@@ -96,7 +97,13 @@ public class MapReduceCommand extends ReadMongoCommand<MapReduceCommand> {
         return this;
     }
 
+    /** null without a limit, and for a value that is no number */
     public Integer getLimit() {
+        return limit instanceof Number n ? n.intValue() : null;
+    }
+
+    /** the limit as the command carries it */
+    public Object getLimitValue() {
         return limit;
     }
 

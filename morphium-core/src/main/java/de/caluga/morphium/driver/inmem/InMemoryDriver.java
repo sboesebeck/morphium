@@ -6262,6 +6262,26 @@ public class InMemoryDriver implements MorphiumDriver, MongoConnection {
         int ret = commandNumber.incrementAndGet();
         try (JsCommandScope __jsScope = JsCommandScope.open(cmd.getMaxTimeMS() == null ? 0 : cmd.getMaxTimeMS(), serverSideJavascriptEnabled, javascriptTimeoutMs, serverSideJavascriptMaxEmitBytes)) {
 
+        // MOR-201: as mongod, the limit is on the input documents; a fraction is cut off, and it has to be positive
+        int limit = 0;
+        Object limitValue = cmd.getLimitValue();
+
+        if (limitValue != null) {
+            if (!(limitValue instanceof Number n)) {
+                MorphiumDriverException ex = new MorphiumDriverException("BSON field 'mapReduce.limit' is the wrong type, expected a number");
+                ex.setMongoCode(14);
+                throw ex;
+            }
+
+            if (n.longValue() <= 0) {
+                MorphiumDriverException ex = new MorphiumDriverException("The limit specified to mapReduce must be positive");
+                ex.setMongoCode(15958);
+                throw ex;
+            }
+
+            limit = (int) Math.min(n.longValue(), Integer.MAX_VALUE);
+        }
+
         try {
             List<Map<String, Object>> results = mapReduceInternal(
                     cmd.getDb(),
@@ -6271,7 +6291,8 @@ public class InMemoryDriver implements MorphiumDriver, MongoConnection {
                     cmd.getQuery(),
                     cmd.getSort(),
                     cmd.getCollation(),
-                    cmd.getFinalize());
+                    cmd.getFinalize(),
+                    limit);
 
             log.info("MapReduce completed with {} results", results.size());
             Map<String, Object> response = new HashMap<>();
@@ -17954,19 +17975,19 @@ public class InMemoryDriver implements MorphiumDriver, MongoConnection {
 
     public List<Map<String, Object>> mapReduce(String db, String collection, String mapping, String reducing)
     throws MorphiumDriverException {
-        return mapReduceInternal(db, collection, mapping, reducing, null, null, null, null);
+        return mapReduceInternal(db, collection, mapping, reducing, null, null, null, null, 0);
     }
 
     public List<Map<String, Object>> mapReduce(String db, String collection, String mapping, String reducing,
             Map<String, Object> query) throws MorphiumDriverException {
-        return mapReduceInternal(db, collection, mapping, reducing, query, null, null, null);
+        return mapReduceInternal(db, collection, mapping, reducing, query, null, null, null, 0);
     }
 
     public List<Map<String, Object>> mapReduce(String db, String collection, String mapping, String reducing,
             Map<String, Object> query, Map<String, Object> sorting, Collation collation)
     throws MorphiumDriverException {
         return mapReduceInternal(db, collection, mapping, reducing, query, sorting,
-                collation == null ? null : collation.toQueryObject(), null);
+                collation == null ? null : collation.toQueryObject(), null, 0);
     }
 
     /**
@@ -17985,11 +18006,11 @@ public class InMemoryDriver implements MorphiumDriver, MongoConnection {
     @SuppressWarnings("unchecked")
     private List<Map<String, Object>> mapReduceInternal(String db, String collection, String mapFunction,
             String reduceFunction,
-            Object query, Object sort, Map<String, Object> collation, String finalizeFunction) throws MorphiumDriverException {
+            Object query, Object sort, Map<String, Object> collation, String finalizeFunction, int limit) throws MorphiumDriverException {
         try (JsCommandScope __js = JsCommandScope.open(0, serverSideJavascriptEnabled, javascriptTimeoutMs, serverSideJavascriptMaxEmitBytes)) {
             Map<String, Object> queryMap = query instanceof Map ? (Map<String, Object>) query : null;
             Map<String, Object> sortMap = sort instanceof Map ? (Map<String, Object>) sort : null;
-            List<Map<String, Object>> documents = find(db, collection, queryMap, sortMap, null, collation, 0, 0, false);
+            List<Map<String, Object>> documents = find(db, collection, queryMap, sortMap, null, collation, 0, limit, false);
             return __js.mapReduce(mapFunction, reduceFunction, finalizeFunction, documents);
         }
     }
