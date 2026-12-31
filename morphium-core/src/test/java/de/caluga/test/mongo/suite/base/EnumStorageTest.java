@@ -181,9 +181,7 @@ public class EnumStorageTest extends MultiDriverTestBase {
                 });
                 writes.put("bulk", x -> {
                     var bulk = x.createBulkRequestContext(Holder.class, false);
-                    // the bulk context does not translate the names inside a path: the stored ones are given
-                    bulk.addSetRequest(holders(x), Map.of("child.color", Level.HIGH, "child.plain_color", Level.HIGH, "child.named_color", Level.HIGH,
-                                                          "child.by_key.k", Level.HIGH, "children.0.color", Level.HIGH, "child_map.a.inner.deep_level", Level.HIGH), false, false);
+                    bulk.addSetRequest(holders(x), values, false, false);
                     bulk.runBulk();
                 });
 

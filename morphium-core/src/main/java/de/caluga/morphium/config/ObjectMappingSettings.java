@@ -273,6 +273,9 @@ public class ObjectMappingSettings extends Settings {
      * <p>
      * This is the kill switch: with {@code false} the keys are written exactly as given (the behaviour before the translation
      * existed); values are marshalled in both cases. Overridable per query, see {@code Query.setTranslateUpdateFieldNames}.
+     * <p>
+     * It applies to {@code findOneAndUpdate} only: {@code Query.set()}, {@code inc()} and the other update methods, the bulk context and the update builder always
+     * translate.
      */
     public boolean isTranslateUpdateFieldNames() {
         return translateUpdateFieldNames;

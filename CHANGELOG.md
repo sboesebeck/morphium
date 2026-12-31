@@ -359,6 +359,9 @@ One atomic conditional update or upsert per repository method (`where`, `set`, `
 
 ### Fixed
 
+#### A bulk update translates the names inside a dotted path (#664)
+`MorphiumBulkContext` translated single names only: `child.plainColor` was written as a new key `plainColor` beside the stored `plain_color`. The typed `add...Request` methods now resolve dotted paths as `Query.set()` does, and `addRenameRequest` translates the new name too. `addCustomUpdateRequest` stays raw.
+
 #### `Query.tail()` against a server does not end silently (#676)
 **Changed behaviour:** `maxWait` was sent as `maxTimeMS` of the `find`; mongod added up its working time over all `getMore`s, ended the cursor with an error, and `tail()` returned as if nothing had happened, after polling without pause. `maxWait` is now the wait of one `getMore` on the server (at most 10000 ms, 0 or less: 10000), and the tail goes on until the callback vetoes, the server closes the cursor or Morphium is closed. An error answer raises `MorphiumDriverException`, a missing answer `MorphiumDriverNoReplyException`. `GetMoreMongoCommand` sends `maxTimeMS` (it sent `maxTimeMs`, which no server reads); the InMemoryDriver honours it. New: `Morphium.isClosed()`.
 

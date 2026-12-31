@@ -84,7 +84,7 @@ public class MorphiumBulkContext<T> {
     /**
      * MOR-047: the value of an update request in the shape the other update paths write (the update-value walk of the mapper): a whole field for {@code $set}, {@code $min} and
      * {@code $max}, a container element for {@code $push}. The numbers of {@code $inc} and {@code $mul}, the flags of {@code $currentDate} and {@code $unset}, the operand of
-     * {@code $pop} and the new name of {@code $rename} stay as they are.
+     * {@code $pop} and the new name of {@code $rename} are not marshalled (the new name is translated, see {@code createUpdateRequest}).
      */
     private Object marshalled(String command, Object value, java.lang.reflect.Field field) {
         switch (command) {
@@ -124,12 +124,28 @@ public class MorphiumBulkContext<T> {
         }
     }
 
+    /**
+     * The stored name of a field for an update, as {@code Query.set()} resolves it (see {@code MorphiumWriterImpl}): a dotted path segment by segment, a single name
+     * including its {@code @Aliases}. Unconditional, {@code translateUpdateFieldNames} is for {@code findOneAndUpdate} only.
+     */
+    private String storedName(Class<?> cls, String field) {
+        var helper = ctx.getMorphium().getARHelper();
+        return field.indexOf('.') >= 0 ? helper.resolveFieldPath(cls, field) : helper.getMongoFieldName(cls, field, true);
+    }
+
     private void createUpdateRequest(Query<T> query, String command, Map<String,Object> valuesToSet, boolean upsert, boolean multiple) {
         requireDatabase(query);
         guardEncrypted(query, command, valuesToSet, upsert);
         @SuppressWarnings("unchecked") Map<String, Object> values = new LinkedHashMap();
         for (Map.Entry<String,Object> e:valuesToSet.entrySet()){
-            values.put(ctx.getMorphium().getARHelper().getMongoFieldName(query.getType(),e.getKey(),true), marshalled(command, e.getValue(), UpdateFieldGuards.enumFieldAt(ctx.getMorphium().getARHelper(), query.getType(), e.getKey())));
+            Object value = marshalled(command, e.getValue(), UpdateFieldGuards.enumFieldAt(ctx.getMorphium().getARHelper(), query.getType(), e.getKey()));
+
+            if (command.equals("$rename") && value instanceof String target) {
+                // the new name is a field name too; no aliases: renaming back to an old name has to stay possible (as in UpdateBuilder.rename)
+                value = ctx.getMorphium().getARHelper().resolveFieldPath(query.getType(), target);
+            }
+
+            values.put(storedName(query.getType(), e.getKey()), value);
         }
         UpdateBulkRequest up = ctx.addUpdateBulkRequest();
         up.setQuery(Doc.of(query.toQueryObject()));

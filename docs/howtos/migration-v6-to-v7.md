@@ -639,7 +639,7 @@ document, and for a plaintext value in an `@Encrypted` field, which cannot be re
 ### 22. Update values are mapped like `store()` maps
 
 `Query.set`, `findOneAndUpdate(Map)`, `Query.modify()`, the buffered writer and the bulk context map embedded objects, entities, enums, `java.time`, collections the way `store()` does,
-and **translate the keys** to the stored names (`expiresAt` becomes `expires_at`).
+and **translate the keys** to the stored names (`expiresAt` becomes `expires_at`, `child.plainColor` becomes `child.plain_color`, also as the new name of a bulk rename).
 
 A `java.time` value takes the form that `store()` writes, and that depends on `useBsonDateForJavaTime` (default `false`):
 
