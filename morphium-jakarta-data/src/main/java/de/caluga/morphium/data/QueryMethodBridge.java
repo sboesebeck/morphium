@@ -126,17 +126,7 @@ public final class QueryMethodBridge {
                     returnsBoolean, returnsStream, orderBySpec);
         }
 
-        String cacheKey = repo.getMetadata().entityClass().getName() + "#" + methodName
-                + (orderBySpec.isEmpty() ? "" : "#" + orderBySpec);
-        QueryDescriptor descriptor = CACHE.computeIfAbsent(cacheKey, k -> {
-            QueryDescriptor parsed = MethodNameParser.parse(methodName, null);
-            if (!orderBySpec.isEmpty()) {
-                var mergedOrderBy = new ArrayList<>(parsed.orderBy());
-                mergedOrderBy.addAll(parseOrderBySpec(orderBySpec));
-                return parsed.withOrderBy(mergedOrderBy);
-            }
-            return parsed;
-        });
+        QueryDescriptor descriptor = describe(repo, methodName, orderBySpec);
 
         // Regression fix (see commit 11f669e77 review, PR #267): this overload used to always
         // fall through to a plain find (query.asList()/asBoolean-from-list-emptiness) further
@@ -260,20 +250,7 @@ public final class QueryMethodBridge {
                                       boolean returnsBoolean,
                                       boolean returnsStream,
                                       String orderBySpec) {
-        String cacheKey = repo.getMetadata().entityClass().getName() + "#" + methodName
-                + (orderBySpec.isEmpty() ? "" : "#" + orderBySpec);
-
-        QueryDescriptor descriptor = CACHE.computeIfAbsent(cacheKey, k -> {
-            QueryDescriptor parsed = MethodNameParser.parse(methodName, null);
-
-            // Merge method-name-derived OrderBy with @OrderBy annotation specs
-            if (!orderBySpec.isEmpty()) {
-                var mergedOrderBy = new ArrayList<>(parsed.orderBy());
-                mergedOrderBy.addAll(parseOrderBySpec(orderBySpec));
-                return parsed.withOrderBy(mergedOrderBy);
-            }
-            return parsed;
-        });
+        QueryDescriptor descriptor = describe(repo, methodName, orderBySpec);
 
         // Override return type if caller expects single, optional, or stream result
         if (descriptor.prefix() == QueryDescriptor.Prefix.FIND) {
@@ -404,6 +381,34 @@ public final class QueryMethodBridge {
                 () -> executeQuery(repo, methodName, args, returnsSingle, returnsOptional, returnsBoolean, returnsStream,
                         orderBySpec, sortParamIndex, orderParamIndex, pageRequestParamIndex, limitParamIndex, returnsCursoredPage),
                 repo.getAsyncExecutor());
+    }
+
+    /**
+     * Parses a derived method and checks the properties that it names, without running it (GH-695): the Spring proxy does this when the repository is created.
+     *
+     * @throws IllegalArgumentException if the name cannot be parsed or names a property that the entity does not have
+     */
+    public static void validate(AbstractMorphiumRepository<?, ?> repo, String methodName, String orderBySpec) {
+        describe(repo, methodName, orderBySpec);
+    }
+
+    private static QueryDescriptor describe(AbstractMorphiumRepository<?, ?> repo, String methodName, String orderBySpec) {
+        Class<?> entityClass = repo.getMetadata().entityClass();
+        String cacheKey = entityClass.getName() + "#" + methodName + (orderBySpec.isEmpty() ? "" : "#" + orderBySpec);
+
+        return CACHE.computeIfAbsent(cacheKey, k -> {
+            PropertyResolver resolver = new PropertyResolver(repo.getMorphium().getARHelper(), entityClass);
+            QueryDescriptor parsed = MethodNameParser.parseWith(methodName, resolver::resolve);
+
+            // Merge method-name-derived OrderBy with @OrderBy annotation specs
+            if (!orderBySpec.isEmpty()) {
+                var mergedOrderBy = new ArrayList<>(parsed.orderBy());
+                mergedOrderBy.addAll(parseOrderBySpec(orderBySpec));
+                return parsed.withOrderBy(mergedOrderBy);
+            }
+
+            return parsed;
+        });
     }
 
     /**

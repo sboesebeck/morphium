@@ -35,6 +35,30 @@ class DerivedPropertyCheckTest {
         long deleteByStatusOrNmaeIsNull(String status);
     }
 
+    @de.caluga.morphium.annotations.Entity
+    static class KeyedEntity {
+        @de.caluga.morphium.annotations.Id
+        String key;
+    }
+
+    interface Keyed extends jakarta.data.repository.CrudRepository<KeyedEntity, String> {
+        boolean existsById(String id);
+
+        @jakarta.data.repository.Query("WHERE key = :k")
+        java.util.List<KeyedEntity> findByNothingThatExists(@jakarta.data.repository.Param("k") String k);
+
+        @jakarta.data.repository.Delete
+        void deleteByWhatever(@jakarta.data.repository.By("key") String key);
+
+        default long countByWhatever() {
+            return 0;
+        }
+    }
+
+    interface TwoEntities extends jakarta.data.repository.CrudRepository<TestEntity, MorphiumId> {
+        java.util.List<OtherEntity> findByLabel(String label);
+    }
+
     @Autowired
     Morphium morphium;
 
@@ -64,6 +88,23 @@ class DerivedPropertyCheckTest {
         assertEquals(3, morphium.createQueryFor(TestEntity.class).countAll(), "documents were deleted");
         assertTrue(refusal != null && refusal.getMessage().contains(property), "not refused: " + refusal);
         assertThrows(IllegalStateException.class, () -> create(type), "refused when the repository is created");
+    }
+
+    @Test
+    void onlyDerivedMethodsAreChecked() {
+        var handler = new MorphiumRepositoryInvocationHandler(morphium, new RepositoryMetadata(KeyedEntity.class, String.class, "key"), Keyed.class);
+        Keyed keyed = (Keyed) Proxy.newProxyInstance(Keyed.class.getClassLoader(), new Class<?>[] {Keyed.class}, handler);
+        morphium.clearCollection(KeyedEntity.class);
+        KeyedEntity e = new KeyedEntity();
+        e.key = "a";
+        morphium.store(e);
+
+        assertTrue(keyed.existsById("a"));
+    }
+
+    @Test
+    void aMethodIsCheckedAgainstTheEntityThatItWorksOn() {
+        create(TwoEntities.class);
     }
 
     @Test

@@ -74,7 +74,43 @@ class MorphiumRepositoryInvocationHandler implements InvocationHandler {
             if (!method.isDefault() && !method.isAnnotationPresent(AtomicUpdate.class) && DerivedUpdate.isDerivedUpdateName(method.getName())) {
                 handlers.put(method, buildAtomicUpdateHandler(method, null));
             }
+
+            // and a derived query that names a property the entity does not have (GH-695): as a delete it could remove every document
+            if (isDerivedQuery(method)) {
+                checkDerivedQuery(method);
+            }
         }
+    }
+
+    /** whether analyzeMethod() gives this method to the derived-query code: the same order of decisions */
+    private static boolean isDerivedQuery(Method method) {
+        String name = method.getName();
+        boolean standard = (name.equals("findById") || name.equals("deleteById")) && method.getParameterCount() == 1;
+
+        return !method.isDefault() && !method.isBridge() && !java.lang.reflect.Modifier.isStatic(method.getModifiers()) && !standard
+                && MethodNameParser.isDerivedQueryName(name) && !DerivedUpdate.isDerivedUpdateName(name) && !RepositoryEntities.isLifecycle(method)
+                && !method.isAnnotationPresent(AtomicUpdate.class) && !method.isAnnotationPresent(Query.class) && !method.isAnnotationPresent(Find.class)
+                && !method.isAnnotationPresent(Delete.class);
+    }
+
+    private void checkDerivedQuery(Method method) {
+        // a method that says no entity fails at the call, as before
+        if (RepositoryEntities.forMethod(method, primaryEntity, knownEntities) == null) {
+            return;
+        }
+
+        try {
+            QueryMethodBridge.validate(delegateFor(method), derivedName(method), getOrderBySpec(method));
+        } catch (IllegalArgumentException e) {
+            throw new IllegalStateException(repositoryInterface.getName() + "." + method.getName() + ": " + e.getMessage(), e);
+        }
+    }
+
+    /** the name that is parsed: without the "Async" suffix of a method with a CompletionStage result, as in quarkus-morphium */
+    private static String derivedName(Method method) {
+        String name = method.getName();
+        boolean async = CompletionStage.class.isAssignableFrom(method.getReturnType());
+        return async && name.endsWith("Async") ? name.substring(0, name.length() - 5) : name;
     }
 
     @Override
@@ -237,12 +273,7 @@ class MorphiumRepositoryInvocationHandler implements InvocationHandler {
         int pageRequestIdx = findParamIndex(method, PageRequest.class);
         int limitIdx = findParamIndex(method, Limit.class);
 
-        // Strip the "Async" suffix for parsing (e.g. "findByStatusAsync" -> "findByStatus"),
-        // matching quarkus-morphium's MorphiumDataProcessor convention for derived-query
-        // methods with a CompletionStage return type.
-        String methodName = method.getName();
-        String parseableName = returnsAsync && methodName.endsWith("Async")
-                ? methodName.substring(0, methodName.length() - 5) : methodName;
+        String parseableName = derivedName(method);
 
         boolean returnsCursoredPage = CursoredPage.class.isAssignableFrom(method.getReturnType());
 
@@ -363,7 +394,9 @@ class MorphiumRepositoryInvocationHandler implements InvocationHandler {
         java.util.Set<String> entityFields = new java.util.HashSet<>();
 
         for (java.lang.reflect.Field f : delegate.getMorphium().getARHelper().getAllFields(entityClass)) {
-            entityFields.add(f.getName());
+            if (PropertyResolver.isPersistent(f)) {
+                entityFields.add(f.getName());
+            }
         }
 
         return entityFields;
