@@ -647,7 +647,8 @@ public abstract class MorphiumBase {
     }
 
     public boolean exists(String db, String col) throws MorphiumDriverException {
-        return getDriver().listCollections(db, col).size() != 0;
+        // the driver takes a pattern: without the anchors "order" would be found in "orders" (#684)
+        return getDriver().listCollections(db, "^" + java.util.regex.Pattern.quote(col) + "$").contains(col);
     }
 
     public boolean exists(Class<?> cls) throws MorphiumDriverException {

@@ -2330,8 +2330,11 @@ public class InMemoryDriver implements MorphiumDriver, MongoConnection {
         if (pattern == null) {
             ret.addAll(collections);
         } else {
+            // anywhere in the name, as a server does it (#684)
+            Pattern regex = Pattern.compile(pattern);
+
             for (String col : collections) {
-                if (col.matches(pattern)) {
+                if (regex.matcher(col).find()) {
                     ret.add(col);
                 }
             }

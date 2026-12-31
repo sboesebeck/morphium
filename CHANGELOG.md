@@ -374,6 +374,12 @@ A write concern set on an `AggregateMongoCommand` is sent under its right name; 
 #### A command takes a new connection when its own is closed (#661)
 `executeAsync()` of the admin commands (`shutdown` among them), `DistinctMongoCommand.execute()` and `DropDatabaseMongoCommand.execute()` retried on the connection they had lost, so every retry failed. All commands give a closed connection back and borrow a new one now.
 
+#### `Morphium.exists(db, collection)` looks for the exact name (#684)
+Against a server it was true when the name of another collection contained the given one (`order` and `orders`). A buffered write into such a new collection created neither its indexes nor its capped options, and `dropCollection` waited 10 seconds for a collection that was gone. `listCollections(pattern)` finds the pattern anywhere in the name with the InMemoryDriver too, as a server does.
+
+#### Closing Morphium lets a running flush of the write buffer finish (#685)
+`close()` interrupted it, the buffered writes of that flush were lost. It now waits for up to 5 seconds.
+
 #### A buffered `dropCollection` runs where it was queued (#674)
 **Changed behaviour:** the drop of a `@WriteBuffer` class ran on another thread, beside the flush: it could delete documents written after it, or run before earlier writes, which then created the collection again. Its success was reported before it was done, and a failed drop reported success and error. The flush now writes what was queued before for the collection, drops on its own thread, then goes on; the callback is called once. The guarantee holds within the queue of one class and one flush.
 An index that cannot be created for a new collection now fails the buffered write, as it fails a direct one (callback called once, entry kept in `getUnresolvedWrites()`); before, the write ran and the callback got an error as well as the success.

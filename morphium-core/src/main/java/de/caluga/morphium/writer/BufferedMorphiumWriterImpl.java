@@ -31,6 +31,8 @@ import org.bson.types.ObjectId;
 import java.lang.reflect.Field;
 import java.util.*;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.stream.Stream;
 
@@ -60,6 +62,8 @@ public class BufferedMorphiumWriterImpl implements MorphiumWriter, ShutdownListe
     private MorphiumWriter directWriter;
     private Thread housekeeping;
     private volatile boolean running = true;
+    // ends the pause of the housekeeping thread; an interrupt would also abort a flush that runs (#685)
+    private final CountDownLatch stopped = new CountDownLatch(1);
     private boolean orderedExecution = false;
 
     public BufferedMorphiumWriterImpl() {
@@ -72,12 +76,13 @@ public class BufferedMorphiumWriterImpl implements MorphiumWriter, ShutdownListe
         // This prevents "Driver is shutting down" errors when the thread
         // tries to flush pending writes after the driver has been closed
         if (housekeeping != null && housekeeping.isAlive()) {
-            housekeeping.interrupt(); // Wake up if sleeping
+            stopped.countDown(); // wake up if pausing
             try {
                 // Wait up to 5 seconds for the thread to finish
                 housekeeping.join(5000);
                 if (housekeeping.isAlive()) {
                     logger.warn("Housekeeping thread did not stop in time, proceeding with shutdown");
+                    housekeeping.interrupt();
                 }
             } catch (InterruptedException e) {
                 Thread.currentThread().interrupt();
@@ -1358,12 +1363,10 @@ public class BufferedMorphiumWriterImpl implements MorphiumWriter, ShutdownListe
                                     break;
                                 }
 
-                                //noinspection BusyWait
-                                Thread.sleep(morphium.getConfig().writerSettings().getWriteBufferTimeGranularity());
+                                stopped.await(morphium.getConfig().writerSettings().getWriteBufferTimeGranularity(), TimeUnit.MILLISECONDS);
                             } else {
                                 logger.warn("Morphium not set - assuming timeout of 1sec");
-                                //noinspection BusyWait
-                                Thread.sleep(1000);
+                                stopped.await(1, TimeUnit.SECONDS);
                             }
                         } catch (InterruptedException e) {
                             // Interrupted - check running flag and exit if needed

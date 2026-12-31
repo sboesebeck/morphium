@@ -25,8 +25,11 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.TimeUnit;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /** #674: a buffered dropCollection runs where it was queued, on the flushing thread, and reports exactly once */
@@ -75,6 +78,24 @@ public class BufferedDropCollectionTest extends MultiDriverTestBase {
     @Entity
     @NoCache
     public static class NotBuffered {
+        @Id
+        public String id;
+    }
+
+    @Entity(collectionName = "gh684_order")
+    @NoCache
+    @WriteBuffer(size = 100, timeout = 50)
+    public static class Order {
+        @Id
+        public String id;
+        @Index
+        public int counter;
+    }
+
+    /** its name contains the one of Order */
+    @Entity(collectionName = "gh684_orders")
+    @NoCache
+    public static class Orders {
         @Id
         public String id;
     }
@@ -343,6 +364,58 @@ public class BufferedDropCollectionTest extends MultiDriverTestBase {
                 broken.onShutdown(m);
                 m.getConfig().writerSettings().setWriter(original);
             }
+        }
+    }
+
+    /** #684: a collection whose name contains the one of the class is another collection */
+    @ParameterizedTest
+    @MethodSource("getMorphiumInstances")
+    public void aSimilarNameIsAnotherCollection(Morphium m) throws Exception {
+        try (m) {
+            createIndexesOnWrite(m);
+            m.store(doc(Orders.class, "x"));
+            assertTrue(m.exists(Orders.class));
+            assertFalse(m.exists(Order.class));
+
+            List<String> events = new CopyOnWriteArrayList<>();
+            long start = System.currentTimeMillis();
+            drop(m, buffered(m), events, Order.class);
+            insert(m, buffered(m), events, Order.class, "a");
+            flush(buffered(m));
+            assertEquals(List.of("drop ok", "a ok"), events);
+            assertTrue(System.currentTimeMillis() - start < 9000, "the drop waited for the other collection");
+            assertTrue(m.getIndexesFromMongo(Order.class).stream().anyMatch(i -> i.getKey().containsKey("counter")), "no index");
+        }
+    }
+
+    /** #685: close() waits for a flush that runs, it does not interrupt it */
+    @ParameterizedTest
+    @MethodSource("getMorphiumInstances")
+    public void closeLetsARunningFlushFinish(Morphium m) throws Exception {
+        try (m) {
+            List<String> events = new CopyOnWriteArrayList<>();
+            CountDownLatch dropping = new CountDownLatch(1);
+            m.addListener(new MorphiumStorageAdapter<>() {
+                @Override
+                public void preDrop(Morphium morphium, Class<?> cls) throws MorphiumAccessVetoException {
+                    dropping.countDown();
+
+                    try {
+                        Thread.sleep(500);
+                    } catch (InterruptedException e) {
+                        events.add("interrupted");
+                        Thread.currentThread().interrupt();
+                    }
+                }
+            });
+            BufferedMorphiumWriterImpl w = new BufferedMorphiumWriterImpl();
+            w.setMorphium(m);
+            drop(m, w, events, Order.class);
+            insert(m, w, events, Order.class, "a");
+            assertTrue(dropping.await(10, TimeUnit.SECONDS), "no flush");
+            w.close();
+            assertEquals(List.of("drop ok", "a ok"), events);
+            assertEquals(List.of("a"), ids(m, Order.class));
         }
     }
 }
