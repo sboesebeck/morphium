@@ -1343,6 +1343,18 @@ public class InMemoryDriver implements MorphiumDriver, MongoConnection {
         }
 
         setDatabase(db, data);
+
+        // Capped options (#659), absent in older dumps. setDatabase stores the documents as they are, nothing is evicted.
+        if (root.get("capped") instanceof Map<?, ?> capped) {
+            for (Map.Entry<?, ?> entry : capped.entrySet()) {
+                try {
+                    applyCappedOptions(db, entry.getKey().toString(), (Map<String, Object>) entry.getValue());
+                } catch (MorphiumDriverException e) {
+                    throw new RuntimeException("Dump restore failed: could not restore the capped options of " + db + "." + entry.getKey(), e);
+                }
+            }
+        }
+
         // Indexes AFTER the data, deliberately (#340): createIndex() seeds a TTL index's expiry
         // queue from the documents present at that moment (ttlBootstrapQueue), and the sweep only
         // re-bootstraps a queue that is null - never one that merely came up empty. Creating the
@@ -1652,6 +1664,18 @@ public class InMemoryDriver implements MorphiumDriver, MongoConnection {
 
             if (indexes != null) {
                 ser.put("indexes", indexes);
+            }
+
+            Map<String, Map<String, Object>> capped = new LinkedHashMap<>();
+            cappedCollections.getOrDefault(db, Map.of()).forEach((coll, options) -> {
+                Map<String, Object> entry = new LinkedHashMap<>();
+                entry.put("capped", true);
+                entry.putAll(options);
+                capped.put(coll, entry);
+            });
+
+            if (!capped.isEmpty()) {
+                ser.put("capped", capped);
             }
 
             writeDumpMeasured(db, ser, wr);
@@ -6753,14 +6777,6 @@ public class InMemoryDriver implements MorphiumDriver, MongoConnection {
             QueryHelper.rejectWhereInContext(cmd.getValidator());
         }
 
-        if (cmd.getCapped() != null && cmd.getCapped()) {
-            requireNoTransaction("create of a capped collection");
-            cappedCollections.putIfAbsent(cmd.getDb(), new ConcurrentHashMap<>());
-            cappedCollections.get(cmd.getDb()).putIfAbsent(cmd.getColl(), new HashMap<>());
-            cappedCollections.get(cmd.getDb()).get(cmd.getColl()).put("size", cmd.getSize());
-            cappedCollections.get(cmd.getDb()).get(cmd.getColl()).put("max", cmd.getMax());
-        }
-
         if (cmd.getTimeseries() != null) {
             // Interim for #262: refusing loudly beats warning and creating a PLAIN collection
             // that pretends to be a time-series one (no timeField enforcement, no retention,
@@ -6772,6 +6788,12 @@ public class InMemoryDriver implements MorphiumDriver, MongoConnection {
 
         if (cmd.getPipeline() != null) {
             log.warn("pipeline not supported in memory");
+        }
+
+        boolean capped = cmd.getCapped() != null && cmd.getCapped();
+
+        if (capped || isCapped(cmd.getDb(), cmd.getColl())) {
+            return createCapped(ret, cmd, capped);
         }
 
         // concurrent like in getDB(), and one atomic step: a plain put could replace the list that
@@ -6791,6 +6813,101 @@ public class InMemoryDriver implements MorphiumDriver, MongoConnection {
         addCursor(cmd.getDb(), cmd.getColl(), m, Arrays.asList(Doc.of()));
         addResult(ret, m);
         return ret;
+    }
+
+    /** create of a capped collection, or of one that already is capped: codes and texts as mongod (#659) */
+    private int createCapped(int ret, CreateCommand cmd, boolean capped) {
+        Map<String, Integer> requested = new LinkedHashMap<>();
+
+        if (capped) {
+            requireNoTransaction("create of a capped collection");
+
+            if (cmd.getSize() == null) {
+                return errorResult(72, "InvalidOptions", "the 'size' field is required when 'capped' is true");
+            }
+
+            if (cmd.getSize() < 1) {
+                return errorResult(2, "BadValue", "BSON field 'size' value must be >= 1, actual value '" + cmd.getSize() + "'");
+            }
+
+            requested.put("size", cmd.getSize());
+
+            if (cmd.getMax() != null) {
+                requested.put("max", cmd.getMax() > 0 ? cmd.getMax() : Integer.MAX_VALUE);
+            }
+        }
+
+        java.util.concurrent.locks.ReadWriteLock lock = getCollectionLock(cmd.getDb(), cmd.getColl());
+        lock.writeLock().lock();
+
+        try {
+            boolean isCapped = isCapped(cmd.getDb(), cmd.getColl());
+
+            if (isCapped ? !requested.equals(cappedCollections.get(cmd.getDb()).get(cmd.getColl())) : hasContent(cmd.getDb(), cmd.getColl())) {
+                return errorResult(48, "NamespaceExists", "namespace '" + cmd.getDb() + "." + cmd.getColl() + "' already exists, but with different options: "
+                                   + (isCapped ? "{capped: true, " + cappedCollections.get(cmd.getDb()).get(cmd.getColl()) + "}" : "{}") + ", requested: " + requested);
+            }
+
+            if (!isCapped) {
+                database.computeIfAbsent(cmd.getDb(), k -> new ConcurrentHashMap<>()).putIfAbsent(cmd.getColl(), new ArrayList<>());
+                cappedCollections.computeIfAbsent(cmd.getDb(), k -> new ConcurrentHashMap<>()).put(cmd.getColl(), requested);
+                Map<String, Object> description = new LinkedHashMap<>();
+                description.put("capped", true);
+                description.putAll(requested);
+                description.put("idIndex", Doc.of("v", 2, "key", Doc.of("_id", 1), "name", "_id_"));
+                notifyWatchers(cmd.getDb(), cmd.getColl(), "create", description);
+            }
+        } finally {
+            lock.writeLock().unlock();
+        }
+
+        var m = prepareResult();
+        addCursor(cmd.getDb(), cmd.getColl(), m, Arrays.asList(Doc.of()));
+        addResult(ret, m);
+        return ret;
+    }
+
+    /**
+     * Gives a collection the capped options that another node or a dump reports, or takes them away. The collection is created if it is not there, no document
+     * is evicted and no event is emitted.
+     *
+     * @param options {@code {capped: true, size: n, max: n}} as listCollections reports it; anything without capped makes the collection a plain one
+     */
+    public void applyCappedOptions(String db, String collection, Map<String, Object> options) throws MorphiumDriverException {
+        java.util.concurrent.locks.ReadWriteLock lock = getCollectionLock(db, collection);
+        lock.writeLock().lock();
+
+        try {
+            Map<String, Integer> capped = null;
+
+            if (options != null && Boolean.TRUE.equals(options.get("capped"))) {
+                capped = new LinkedHashMap<>();
+
+                for (String key : new String[] {"size", "max"}) {
+                    if (options.get(key) instanceof Number n) {
+                        capped.put(key, (int) Math.min(n.longValue(), Integer.MAX_VALUE));
+                    }
+                }
+            }
+
+            List<Map<String, Object>> docs = getCollection(db, collection);
+
+            if (Objects.equals(capped, cappedCollections.getOrDefault(db, Map.of()).get(collection))) {
+                return; // the periodic sync calls this again and again
+            }
+
+            cappedDrop(db, collection);
+
+            if (capped == null) {
+                cappedCollections.get(db).remove(collection);
+                return;
+            }
+
+            cappedCollections.computeIfAbsent(db, k -> new ConcurrentHashMap<>()).put(collection, capped);
+            docs.forEach(doc -> cappedOnInsert(db, collection, doc));
+        } finally {
+            lock.writeLock().unlock();
+        }
     }
 
     private int runCommand(CountMongoCommand cmd) throws MorphiumDriverException {
@@ -10617,75 +10734,6 @@ public class InMemoryDriver implements MorphiumDriver, MongoConnection {
             }
             removeWorkingListPositions(objs, origIdx, idDuplicatePos);
             // collectionData already retrieved above
-            // Capped collections may evict existing documents to make room for the incoming
-            // batch - those evictions must be reflected in the index store too, or evicted docs
-            // would keep "existing" forever from an index-backed find/count's point of view.
-            List<Map<String, Object>> evicted = new ArrayList<>();
-            if (isCapped(db, collection)) {
-                Map<String, Integer> cappedInfo = cappedCollections.get(db).get(collection);
-
-                if (cappedInfo.containsKey("max")) {
-                    while (!collectionData.isEmpty() && cappedInfo.get("max") < collectionData.size() + objs.size()) {
-                        Map<String, Object> ev = collectionData.remove(0);
-                        evicted.add(ev);
-                        cappedOnRemove(db, collection, ev);
-                    }
-                }
-
-                if (cappedInfo.containsKey("size")) {
-                    // Running byte counter (Phase B2, Task 4): each existing document's size was
-                    // measured exactly ONCE, at its own insertion (see cappedOnInsert), and kept
-                    // here as a running total - so this loop is a pure counter comparison plus an
-                    // O(1) cache lookup per iteration, never a JOL re-measure of the whole
-                    // collection. The old code called VM.current().sizeOf(collectionData) on every
-                    // spin of this loop, making a single capped insert that triggers many
-                    // evictions quadratic in collection size. The incoming batch is measured
-                    // exactly once, up front - none of its documents have a cached size yet, since
-                    // they are not part of the collection (or its cache) until actually inserted
-                    // below.
-                    cappedSizeOfCalls++;
-                    long incomingBytes = VM.current().sizeOf(objs);
-                    long sizeCap = cappedInfo.get("size");
-                    while (!collectionData.isEmpty() && cappedCurrentBytes(db, collection) + incomingBytes > sizeCap) {
-                        Map<String, Object> ev = collectionData.remove(0);
-                        evicted.add(ev);
-                        cappedOnRemove(db, collection, ev);
-                    }
-                }
-
-                if (cappedInfo.containsKey("max")) {
-                    while (!objs.isEmpty() && collectionData.size() + objs.size() > cappedInfo.get("max")) {
-                        objs.remove(0);
-                        origIdx.remove(0);
-                    }
-                }
-                // The old byte-capped trim of the incoming batch compared against
-                // VM.current().sizeOf(objs.size()) - an autoboxed Integer, not the batch itself -
-                // and so never measured anything meaningful in practice. Deleted rather than
-                // "fixed" (Task 4): if an incoming batch alone still exceeds the byte cap after
-                // every existing document has been evicted, it is simply over the cap, the same
-                // way a batch already left alone once it fits within "max" above.
-            }
-
-            // Incremental index maintenance (Phase B1, Task 4) - replaces the old full
-            // indexDataByDBCollection bucket population. Evictions first, then the new docs, one
-            // at a time in lockstep with the physical add so a thrown unique-key violation never
-            // leaves collectionData and the index store out of sync (see getIndexStore's
-            // lifecycle contract).
-            for (Map<String, Object> ev : evicted) {
-                indexStore.onRemove(ev);
-            }
-
-            // Intra-batch unique-key collisions (Phase B1, Task 5): the two pre-checks above only
-            // catch a duplicate against an already-COMMITTED document; a duplicate _id or unique
-            // secondary-index value between two documents newly arriving in THIS SAME batch only
-            // surfaces here, when the second occurrence's onInsert sees the first occurrence's
-            // freshly-added index entry. This must mirror the committed-conflict pre-check's
-            // writeErrors+skip semantics, not throw - an uncaught throw here would both silently
-            // drop every writeError already accumulated above and (for ordered:true) abandon the
-            // per-doc atomicity the store already guarantees. ordered:true stops at the first
-            // failure (earlier docs stay persisted, later docs are never even attempted, matching
-            // MongoDB); ordered:false keeps going and only the offending doc is skipped.
             List<Map<String, Object>> insertedDocs = new ArrayList<>(objs.size());
             for (int objIdx = 0; objIdx < objs.size(); objIdx++) {
                 Map<String, Object> o = objs.get(objIdx);
@@ -10712,10 +10760,15 @@ public class InMemoryDriver implements MorphiumDriver, MongoConnection {
                 }
             }
             objs = insertedDocs;
+            List<Map<String, Object>> evicted = evictCapped(db, collection, collectionData, indexStore);
 
             // under the lock: the sequence of the events is the order of the writes (#607)
             if (!isTransactionInProgress()) {
-                publish(objs.stream().map(o -> new PendingNotification(db, collection, "insert", o)).collect(java.util.stream.Collectors.toList()));
+                List<PendingNotification> events = new ArrayList<>(objs.size() + evicted.size());
+                objs.forEach(o -> events.add(new PendingNotification(db, collection, "insert", o)));
+                // all inserts first: a delete ahead of its insert would bring the document back on a secondary (#659)
+                evicted.forEach(o -> events.add(new PendingNotification(db, collection, "delete", o, null, null, o)));
+                publish(events);
             }
 
             // an ordered insert reports its first error only, one of an earlier document comes before the too deep one
@@ -10729,6 +10782,31 @@ public class InMemoryDriver implements MorphiumDriver, MongoConnection {
         }
 
         return writeErrors;
+    }
+
+    /**
+     * Takes the oldest documents out of a capped collection until it is within its limits again, the newest one stays in any case. Like mongod it runs after
+     * the insert. Data that is stored as received is left alone: the node it comes from reports its evictions itself (#659). The caller holds the write lock.
+     */
+    private List<Map<String, Object>> evictCapped(String db, String collection, List<Map<String, Object>> docs, CollectionIndexStore indexStore) {
+        List<Map<String, Object>> evicted = new ArrayList<>();
+
+        if (asReceived.get() || !isCapped(db, collection)) {
+            return evicted;
+        }
+
+        Map<String, Integer> options = cappedCollections.get(db).get(collection);
+        int max = options.getOrDefault("max", Integer.MAX_VALUE);
+        long sizeCap = options.getOrDefault("size", Integer.MAX_VALUE);
+
+        while (docs.size() > 1 && (docs.size() > max || cappedCurrentBytes(db, collection) > sizeCap)) {
+            Map<String, Object> oldest = docs.remove(0);
+            cappedOnRemove(db, collection, oldest);
+            indexStore.onRemove(oldest);
+            evicted.add(oldest);
+        }
+
+        return evicted;
     }
 
     private static boolean truthy(Object v) {
@@ -13898,7 +13976,7 @@ public class InMemoryDriver implements MorphiumDriver, MongoConnection {
      * replicate in order with the data, instead of only through the periodic index diff.
      */
     static boolean isExpandedEvent(String op) {
-        return "createIndexes".equals(op) || "dropIndexes".equals(op);
+        return "create".equals(op) || "createIndexes".equals(op) || "dropIndexes".equals(op);
     }
 
     /**

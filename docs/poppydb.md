@@ -517,6 +517,11 @@ The DDL events follow mongod semantics: a change stream only sees them when it w
 `showExpandedEvents: true`. Application change streams, messaging and cache synchronisation do not
 ask for them and keep seeing data events only.
 
+Capped collections are replicated with their options (#659): the creation of one is an expanded `create` event, and the initial sync, the consistency check after a
+restart and the periodic index sync copy the options of those that exist. There is no `create` event for a plain collection. A secondary does not evict on its own:
+the primary's evictions arrive as `delete` events, so all members hold the same documents. A secondary that runs an older version ignores the `create` event and keeps
+a plain collection.
+
 ### Replication buffer sizing
 
 Two buffers are bounded by bytes as well as by entry count, because every buffered event
@@ -715,7 +720,8 @@ unbounded again.
 Restoring over an already-populated dataset (an in-process restore rather than a fresh
 start) makes the dump the source of truth: index definitions, TTL and capped bookkeeping of
 the replaced contents are discarded with the data they described, and whatever the dump
-carries is recreated in their place. Before 6.3.7 the pre-restore index state silently
+carries is recreated in their place. The options of capped collections are in the dump since
+7.0 (section `capped`); a collection restored from an older dump is a plain one. Before 6.3.7 the pre-restore index state silently
 survived such a restore and kept answering queries for documents that no longer existed.
 
 A BSON timestamp is stored, dumped and replicated as a timestamp (since 7.0): it sorts after

@@ -1585,6 +1585,15 @@ server-side JavaScript on for the PoppyDB servers whose clients need it (`--serv
 
 **Do:** remove the duplicates, then create the index. An index of this kind in an existing dump is not restored.
 
+### 63. Capped collections report their evictions and `create` checks what is there (#659)
+
+**Affected:** InMemoryDriver and PoppyDB. A capped collection evicted its oldest documents silently. A change stream now gets a `delete` event for each of them, after the
+inserts that pushed them out, as on mongod. `create` of a collection that is there with other options, or of a plain one as capped, fails with 48, `capped` without `size`
+with 72. The newest document of a capped collection stays even if it is larger than the cap, and a unique key of a document is free only after it has been evicted.
+
+**Do:** let watchers of a capped collection handle `delete` events. In a replica set the capped collections that existed before the upgrade get their options on the
+secondaries with the next index sync, no action is needed.
+
 ## PoppyDB operators
 
 ### 52. PoppyDB enforces user roles with `--auth`

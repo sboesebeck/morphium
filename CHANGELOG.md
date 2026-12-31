@@ -408,6 +408,13 @@ Dropping an index that began with the same field could switch off the expiry, an
 #### PoppyDB: the first batch of a tailable cursor honours `batchSize` and the reply size (#680)
 It held every matching document, above `maxMessageSizeBytes` for a large collection. It has at most `batchSize` documents (101 without one) and stays below the maximum BSON size; the rest comes with the `getMore`s, before later inserts. A tailable `find` with `singleBatch` is refused (PoppyDB and InMemoryDriver).
 
+#### Capped collections of the InMemoryDriver and PoppyDB are capped on every member and report their evictions (#659)
+
+A secondary of a PoppyDB replica set held a plain collection, which grew without limit. The options are replicated now (expanded `create` event, initial sync, index
+sync) and are part of a dump. Evictions are `delete` events, as on mongod; secondaries apply them instead of evicting on their own. Eviction happens after the insert,
+so documents of a batch that do not fit are reported as inserted and deleted. `create` answers as mongod: `capped` without `size` fails with 72 (it failed with a
+`NullPointerException` on insert), another collection of the name with 48, the same capped collection is ok. `max` can be left out.
+
 #### `$out` and `$merge` run on the primary only (#655)
 An aggregation with `$out` or `$merge` goes to the primary, whatever read preference is configured. A PoppyDB secondary refuses it and `collMod` with `NotWritablePrimary` (10107); it used to write the result into its own data only.
 

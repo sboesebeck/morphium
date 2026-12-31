@@ -196,7 +196,9 @@ public class CreateCommand extends MongoCommand<CreateCommand> {
         setMetaData("duration", dur);
 
         if (result != null && result.get("ok") instanceof Number && ((Number) result.get("ok")).doubleValue() == 0.0) {
-            throw new MorphiumDriverException("Error: " + result.get("code") + " - " + result.get("errmsg"));
+            MorphiumDriverException ex = new MorphiumDriverException("Error: " + result.get("code") + " - " + result.get("errmsg"));
+            ex.setMongoCode(result.get("code")); // the in-memory connection does not throw on its own (#659)
+            throw ex;
         }
 
         return result;

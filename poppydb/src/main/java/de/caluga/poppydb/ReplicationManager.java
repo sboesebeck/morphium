@@ -10,6 +10,7 @@ import de.caluga.morphium.driver.MorphiumDriver;
 import de.caluga.morphium.driver.MorphiumDriverException;
 import de.caluga.morphium.driver.commands.CreateIndexesCommand;
 import de.caluga.morphium.driver.commands.DropIndexesCommand;
+import de.caluga.morphium.driver.commands.ListCollectionsCommand;
 import de.caluga.morphium.driver.commands.FindCommand;
 import de.caluga.morphium.driver.commands.GenericCommand;
 import de.caluga.morphium.driver.commands.ListIndexesCommand;
@@ -1052,7 +1053,8 @@ public class ReplicationManager {
         // Replication applies must never be rejected by the memory watermark: the primary is
         // the gate, and a secondary refusing what the primary accepted would silently diverge.
         // The nesting limit of stored documents is the primary's decision as well.
-        try (var ignored = localDriver.bypassMemoryGuard(); var nesting = localDriver.bypassNestingLimit()) {
+        // No eviction of capped collections here: the primary reports its evictions as deletes (#659).
+        try (var ignored = localDriver.bypassMemoryGuard(); var nesting = localDriver.bypassNestingLimit(); var received = localDriver.storeAsReceived()) {
             applyEventsInOrderGuarded(batch);
         }
     }
@@ -2474,6 +2476,9 @@ public class ReplicationManager {
         Set<String> namespaces = new HashSet<>();
 
         for (String dbName : source.listDatabases()) {
+            // here as well for the consistency shortcut, which compares documents only
+            syncCappedOptions(source, dbName);
+
             for (String collName : source.listCollections(dbName, null)) {
                 // Same namespace set as the data plane: only replicated collections get their
                 // indexes converged. That includes admin.system.users - its documents arrive on
@@ -2490,6 +2495,29 @@ public class ReplicationManager {
 
         // a dropped collection took its indexes with it
         refusedIndexes.removeIf(r -> !namespaces.contains(r.namespace()));
+    }
+
+    /** gives the local collections of one database the capped options of the source (#659) */
+    private void syncCappedOptions(MorphiumDriver source, String db) throws Exception {
+        ListCollectionsCommand cmd = new ListCollectionsCommand(source.getPrimaryConnection(null)).setDb(db);
+        List<Map<String, Object>> collections;
+
+        try {
+            collections = cmd.execute();
+        } finally {
+            cmd.releaseConnection();
+        }
+
+        for (Map<String, Object> collection : collections) {
+            String name = (String) collection.get("name");
+            Map<String, Object> options = (Map<String, Object>) collection.get("options");
+            boolean capped = options != null && Boolean.TRUE.equals(options.get("capped"));
+
+            if (isReplicated(db, name) && (capped || localDriver.isCapped(db, name))) {
+                assertStillCurrentApplier("capped options of " + db + "." + name);
+                localDriver.applyCappedOptions(db, name, options);
+            }
+        }
     }
 
     /**
@@ -2560,7 +2588,7 @@ public class ReplicationManager {
                 createCmd = new CreateIndexesCommand(localDriver.getPrimaryConnection(null))
                 .setDb(db).setColl(coll).setIndexes(List.of(spec));
                 try (var scope = localDriver.storeAsReceived()) {
-                    createCmd.execute();
+                    createCmd.execute(); // also reached from the periodic index sync, outside the initial sync
                 }
 
                 refusedIndexes.remove(index);
@@ -2729,7 +2757,7 @@ public class ReplicationManager {
     private void performInitialSync() throws Exception {
         // Same as applyEventsInOrder: the snapshot copy must not be refused by the local
         // memory watermark, or a secondary could never sync a near-watermark primary.
-        try (var ignored = localDriver.bypassMemoryGuard(); var nesting = localDriver.bypassNestingLimit()) {
+        try (var ignored = localDriver.bypassMemoryGuard(); var nesting = localDriver.bypassNestingLimit(); var received = localDriver.storeAsReceived()) {
             performInitialSyncGuarded();
         }
     }
@@ -2768,6 +2796,8 @@ public class ReplicationManager {
 
         // List collections in database
         List<String> collections = primaryMorphium.getDriver().listCollections(dbName, null);
+        // before the documents, and for a capped collection that has none
+        syncCappedOptions(primaryMorphium.getDriver(), dbName);
 
         int totalDocs = 0;
         for (String collName : collections) {
@@ -3423,6 +3453,13 @@ public class ReplicationManager {
                 // ...). Both are idempotent for the resume case (an event can arrive twice
                 // across a reconnect): createIndex on an existing key is a no-op, and a drop is
                 // skipped when the index is already gone.
+                case "create": {
+                    // announced for capped collections only; applied directly, a CreateCommand would refuse what is there already
+                    assertStillCurrentApplier("create of " + db + "." + coll);
+                    localDriver.applyCappedOptions(db, coll, (Map<String, Object>) event.get("operationDescription"));
+                    break;
+                }
+
                 case "createIndexes": {
                     List<Map<String, Object>> indexes = describedIndexes(event);
                     if (!indexes.isEmpty()) {

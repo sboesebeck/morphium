@@ -242,4 +242,27 @@ public class IndexDdlReplicationTest {
         assertEquals(1, events.size(), "the insert only, no DDL: " + events);
         assertEquals("insert", events.get(0).get("operationType"));
     }
+
+    /** #666: the primary may hold a compound TTL index from an older version, replicating it must not fail */
+    @Test
+    public void aCompoundTtlIndexOfThePrimaryIsAccepted() throws Exception {
+        rm.applyEventsInOrder(List.of(Doc.of("_id", Doc.of("_data", "1"), "operationType", "createIndexes",
+                                             "ns", Doc.of("db", DB, "coll", COLL), "operationDescription",
+                                             Doc.of("indexes", List.of(Doc.of("key", Doc.of("a", 1, "b", 1), "name", "a_1_b_1", "expireAfterSeconds", 60))))));
+
+        assertTrue(byName(listIndexes(local), "a_1_b_1").isPresent());
+    }
+
+
+    /** #659: the consistency shortcut compares documents only, the diff that follows it brings the capped options */
+    @Test
+    public void theIndexSyncBringsTheCappedOptions() throws Exception {
+        source.applyCappedOptions(DB, COLL, Doc.of("capped", true, "size", 1000, "max", 2));
+        insertDoc(local);
+
+        rm.syncIndexesFrom(source);
+
+        assertTrue(local.isCapped(DB, COLL));
+    }
+
 }

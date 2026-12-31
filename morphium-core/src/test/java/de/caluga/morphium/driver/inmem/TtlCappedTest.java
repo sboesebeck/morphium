@@ -207,8 +207,8 @@ public class TtlCappedTest {
         assertTrue(finalDocs.size() < initialCount + batchSize,
                 "the tightened cap must actually have evicted some of the 20 pre-existing documents - "
                         + "otherwise this test proves nothing about per-iteration sizeOf calls");
-        assertEquals(batchSize + 1, sizeOfCallsAfter - sizeOfCallsBefore,
-                "exactly one sizeOf call per newly-inserted document plus one for the incoming batch "
-                        + "as a whole - NEVER one per evicted document, regardless of how many were evicted");
+        assertEquals(batchSize, sizeOfCallsAfter - sizeOfCallsBefore,
+                "exactly one sizeOf call per newly-inserted document - NEVER one per evicted document, "
+                        + "regardless of how many were evicted");
     }
 }
