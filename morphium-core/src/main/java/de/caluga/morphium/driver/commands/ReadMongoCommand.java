@@ -43,6 +43,11 @@ public abstract class ReadMongoCommand<T extends MongoCommand> extends MongoComm
         // a command that writes gets the budget and the gate of the writes, and is sent again only if it
         // surely did not reach the server: no answer of the server, and no lost reply (#667)
         boolean writes = writesData();
+
+        if (getMetaData() != null) {
+            getMetaData().remove("partialResultsReturned");
+        }
+
         AtomicBoolean answered = new AtomicBoolean();
         //noinspection unchecked
         // #293: one retry mechanism - the classified executor replaces NetworkCallHelper
@@ -73,6 +78,9 @@ public abstract class ReadMongoCommand<T extends MongoCommand> extends MongoComm
                 ret.addAll(batch);
                 crs.ahead(batch.size());
             }
+            if (crs.isPartialResultsReturned()) {
+                setMetaData("partialResultsReturned", true);
+            }
             if (isWithoutConnection(crs)) {
                 releaseConnection();
             }
@@ -93,6 +101,10 @@ public abstract class ReadMongoCommand<T extends MongoCommand> extends MongoComm
      */
     protected boolean writesData() {
         return false;
+    }
+
+    /** For a command that can be answered with ok:1 and an error beside the result: throws it. */
+    protected void checkFirstReply(MorphiumDriver driver, MorphiumCursor cursor) throws MorphiumDriverException {
     }
 
     private MongoConnection primaryForRetry(MorphiumDriver driver) throws MorphiumDriverException {
@@ -185,10 +197,11 @@ public abstract class ReadMongoCommand<T extends MongoCommand> extends MongoComm
 
         while (true) {
             setMetaData("server", con.getConnectedTo());
+            MorphiumCursor first = null;
 
             try {
                 int msg = con.sendCommand(this);
-                return con.getAnswerFor(msg, batchSize);
+                first = con.getAnswerFor(msg, batchSize);
             } catch (MorphiumDriverException e) {
                 if (writesData() || retry >= maxRetries || !StepDownErrors.isStepDownError(e) || !targetsPrimary(con)
                     || driver.isTransactionInProgress()) {
@@ -235,7 +248,12 @@ public abstract class ReadMongoCommand<T extends MongoCommand> extends MongoComm
                 }
 
                 setConnection(con);
+                continue;
             }
+
+            // outside of the try: it must never lead to a second send, whatever its code
+            checkFirstReply(driver, first);
+            return first;
         }
     }
 

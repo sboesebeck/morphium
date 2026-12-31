@@ -18,6 +18,11 @@ import static java.lang.annotation.ElementType.TYPE;
  * {@code maxWaitTime + timeout} for the reply of a write that waits for other members. With 0 (default) a MongoDB
  * waits without a limit and PoppyDB at most 10 s, while the client gives up after {@code maxWaitTime} with
  * {@code MorphiumWriteStateUnknownException}
+ * <p>
+ * An aggregation that ends in {@code $out} or {@code $merge} is sent with the write concern of the class it writes into:
+ * the one given to {@code out(Class)} or {@code merge(Class)}, else the entity of the target collection. A concern the
+ * server cannot satisfy raises {@code WriteConcernNotSatisfiedException}, the result is written then.
+ * <p>
  * level: set the safety level:
  * <ul>
  * <li>{@code IGNORE_ERRORS} None, no checking is done</li>

@@ -18,6 +18,8 @@ public class DistinctMongoCommand extends MongoCommand<DistinctMongoCommand> {
     private Map<String, Object> query;
     private Map<String, Object> readConcern;
     private Map<String, Object> collation;
+    private Object hint;
+    private Map<String, Object> querySettings;
 
     public DistinctMongoCommand(MongoConnection d) {
         super(d);
@@ -61,6 +63,30 @@ public class DistinctMongoCommand extends MongoCommand<DistinctMongoCommand> {
 
     public DistinctMongoCommand setCollation(Map<String, Object> collation) {
         this.collation = collation;
+        return this;
+    }
+
+    /**
+     * Index name or key document; MongoDB knows it for distinct from 7.1 on.
+     */
+    public Object getHint() {
+        return hint;
+    }
+
+    public DistinctMongoCommand setHint(Object hint) {
+        this.hint = hint;
+        return this;
+    }
+
+    /**
+     * MongoDB 9.0 query settings of this execution (indexHints, reject, maxTimeMS, ...), sent as they are; older servers refuse the field.
+     */
+    public Map<String, Object> getQuerySettings() {
+        return querySettings;
+    }
+
+    public DistinctMongoCommand setQuerySettings(Map<String, Object> querySettings) {
+        this.querySettings = querySettings;
         return this;
     }
 

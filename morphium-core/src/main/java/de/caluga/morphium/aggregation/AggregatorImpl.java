@@ -42,6 +42,8 @@ public class AggregatorImpl<T, R> implements Aggregator<T, R> {
     private boolean useDisk = false;
     private boolean explain = false;
     private Collation collation;
+    /** the class given to out(Class) or merge(Class): its name alone need not lead back to it */
+    private Class<?> targetClass;
     private final Logger log = LoggerFactory.getLogger(AggregatorImpl.class);
     private final UntranslatedRefWarner refWarner = new UntranslatedRefWarner();
     private final FieldNameTranslation fieldNames;
@@ -389,7 +391,13 @@ public class AggregatorImpl<T, R> implements Aggregator<T, R> {
 
             try {
                 log.warn("Async operation but callback is null!");
-                cmd.executeAsync();
+
+                // the answer of a writing pipeline can report a missed write concern (#687)
+                if (getPipeline().stream().anyMatch(s -> s.containsKey("$out") || s.containsKey("$merge"))) {
+                    cmd.execute();
+                } else {
+                    cmd.executeAsync();
+                }
             } finally {
                 cmd.releaseConnection();
             }
@@ -500,12 +508,21 @@ public class AggregatorImpl<T, R> implements Aggregator<T, R> {
             cmd.setDb(morphium.getDatabase())
             .setColl(getCollectionName())
             .setPipeline(getPipeline())
-            .setExplain(isExplain())
             .setAllowDiskUse(isUseDisk());
+
+            // #689: explain:false is refused inside an explain command, which explain() builds from this command
+            if (isExplain()) {
+                cmd.setExplain(true);
+            }
 
             int timeout = morphium.getConfig().connectionSettings().getDefaultQueryTimeoutMS();
             if (timeout > 0) {
-                cmd.setMaxWaitTime(timeout);
+                cmd.setMaxTimeMS(timeout);
+            }
+
+            // #687: as store(), explain writes nothing and mongod refuses a write concern there
+            if (writes && !isExplain()) {
+                setWriteConcernOfTarget(cmd);
             }
 
             if (collation != null) cmd.setCollation(Doc.of(getCollation().toQueryObject()));
@@ -520,6 +537,27 @@ public class AggregatorImpl<T, R> implements Aggregator<T, R> {
                 morphium.getDriver().releaseConnection(readConnection);
             }
             throw e;
+        }
+    }
+
+    /** The write concern of the class the last stage writes into: the one given, else the entity of that collection. */
+    private void setWriteConcernOfTarget(AggregateMongoCommand cmd) {
+        AggregateMongoCommand.WriteTarget target = AggregateMongoCommand.writeTargetOf(getPipeline());
+
+        if (target == null) {
+            return;
+        }
+
+        Class<?> entity = null;
+
+        if (targetClass != null && morphium.getMapper().getCollectionName(targetClass).equals(target.coll())) {
+            entity = targetClass;
+        } else if (target.db() == null || target.db().equals(morphium.getDatabase())) {
+            entity = morphium.getMapper().getClassForCollectionName(target.coll());
+        }
+
+        if (entity != null && morphium.getWriteConcernForClass(entity) != null) {
+            cmd.setWriteConern(morphium.getWriteConcernForClass(entity).asMap());
         }
     }
 
@@ -546,6 +584,7 @@ public class AggregatorImpl<T, R> implements Aggregator<T, R> {
 
     @Override
     public Aggregator<T, R> out(Class<?> type) {
+        targetClass = type;
         return out(morphium.getMapper().getCollectionName(type));
     }
 
@@ -862,7 +901,8 @@ public class AggregatorImpl<T, R> implements Aggregator<T, R> {
     @Override
     public Aggregator<T, R> merge(Class<?> intoCollection, Map<String, Expr> let, List<Map<String, Expr>> machedPipeline, MergeActionWhenMatched matchAction, MergeActionWhenNotMatched notMatchedAction,
         String... onFields) {
-        return merge(morphium.getConfig().connectionSettings().getDatabase(), morphium.getMapper().getCollectionName(intoCollection), let, machedPipeline, MergeActionWhenMatched.merge, notMatchedAction, onFields);
+        targetClass = intoCollection;
+        return merge(morphium.getConfig().connectionSettings().getDatabase(), morphium.getMapper().getCollectionName(intoCollection), let, machedPipeline, matchAction, notMatchedAction, onFields);
     }
 
     @Override
@@ -872,6 +912,7 @@ public class AggregatorImpl<T, R> implements Aggregator<T, R> {
 
     @Override
     public Aggregator<T, R> merge(Class<?> intoCollection) {
+        targetClass = intoCollection;
         return merge(morphium.getConfig().connectionSettings().getDatabase(), morphium.getMapper().getCollectionName(intoCollection), null, null, MergeActionWhenMatched.merge, MergeActionWhenNotMatched.insert);
     }
 

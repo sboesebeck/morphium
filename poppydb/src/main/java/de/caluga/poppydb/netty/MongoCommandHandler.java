@@ -1113,6 +1113,13 @@ public class MongoCommandHandler extends ChannelInboundHandlerAdapter {
 
         String cmd = doc.keySet().iterator().next(); // first key = command name (no stream overhead)
 
+        // #690: aggregate with explain:true is answered as the explain command, as on mongod: nothing
+        // runs, so $out and $merge write nothing. Ahead of everything that looks at the command name.
+        if (cmd.equals("aggregate") && Boolean.TRUE.equals(doc.get("explain"))) {
+            doc = asExplainCommand(doc);
+            cmd = "explain";
+        }
+
         if (log.isDebugEnabled()) log.debug("Incoming {} on {}", cmd, loggedNamespace(cmd, doc));
 
         // #380 instrumentation: count change stream registrations HERE, ahead of the middleware,
@@ -1145,6 +1152,27 @@ public class MongoCommandHandler extends ChannelInboundHandlerAdapter {
                 opRegistry.deregister(op);
             }
         }
+    }
+
+    private static Map<String, Object> asExplainCommand(Map<String, Object> aggregate) {
+        Map<String, Object> explained = new LinkedHashMap<>();
+        Map<String, Object> explain = new LinkedHashMap<>();
+        explain.put("explain", explained);
+        explain.put("verbosity", "queryPlanner");
+
+        for (var entry : aggregate.entrySet()) {
+            String key = entry.getKey();
+
+            // what belongs to the request stays outside, the rest is the explained command
+            if (key.startsWith("$") || key.equals("lsid") || key.equals("txnNumber") || key.equals("autocommit")
+                    || key.equals("startTransaction") || key.equals("maxTimeMS")) {
+                explain.put(key, entry.getValue());
+            } else if (!key.equals("explain") && !key.equals("writeConcern")) {
+                explained.put(key, entry.getValue());
+            }
+        }
+
+        return explain;
     }
 
     private void sendNamespaceRefusal(ChannelHandlerContext ctx, int requestId,

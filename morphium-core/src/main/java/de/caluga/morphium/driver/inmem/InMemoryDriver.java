@@ -7183,6 +7183,14 @@ public class InMemoryDriver implements MorphiumDriver, MongoConnection {
     }
 
     private int runCommand(AggregateMongoCommand cmd) {
+        // nothing runs, $out and $merge write nothing (#690)
+        if (Boolean.TRUE.equals(cmd.getExplain())) {
+            ExplainCommand explain = new ExplainCommand(cmd.getConnection()).setDb(cmd.getDb()).setColl(cmd.getColl());
+            explain.setVerbosity(ExplainCommand.ExplainVerbosity.queryPlanner);
+            explain.setCommand(Doc.of("aggregate", cmd.getColl(), "pipeline", cmd.getPipeline() == null ? List.of() : cmd.getPipeline()));
+            return runCommand(explain);
+        }
+
         int ret = commandNumber.incrementAndGet();
         try (JsCommandScope __jsScope = JsCommandScope.open(cmd.getMaxTimeMS() == null ? 0 : cmd.getMaxTimeMS(), serverSideJavascriptEnabled, javascriptTimeoutMs, serverSideJavascriptMaxEmitBytes)) {
 

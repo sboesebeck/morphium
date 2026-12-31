@@ -25,6 +25,8 @@ public class SingleMongoConnectionCursor extends MorphiumCursor {
     private Logger log = LoggerFactory.getLogger(SingleMongoConnectionCursor.class);
     private int internalIndex = 0;
     private int index = 0;
+    private boolean partialResultsReturned;
+    private Map<String, Object> writeConcernErrorReply;
 
     public SingleMongoConnectionCursor(MongoConnection drv, int batchSize, boolean multithreaddedAccess, OpMsg reply) throws MorphiumDriverException {
         this.connection = drv;
@@ -42,6 +44,11 @@ public class SingleMongoConnectionCursor extends MorphiumCursor {
         }
 
         setCursorId(cursorId);
+
+        if (reply.getFirstDoc().get("writeConcernError") != null) {
+            writeConcernErrorReply = reply.getFirstDoc();
+        }
+
         String[] ns = ((String) cursor.get("ns")).split("\\.");
         setDb(ns[0]); //collection name
         String cl = cursor.get("ns").toString();
@@ -69,6 +76,7 @@ public class SingleMongoConnectionCursor extends MorphiumCursor {
             setBatch(Collections.emptyList());
         }
 
+        partialResultsReturned = Boolean.TRUE.equals(cursor.get("partialResultsReturned"));
         setBatchSize(batchSize);
     }
 
@@ -81,6 +89,19 @@ public class SingleMongoConnectionCursor extends MorphiumCursor {
     //        setCollection(collection);
     //        setDb(db);
     //    }
+
+    /**
+     * The first reply, if it came with a {@code writeConcernError} (an aggregation with {@code $out} or
+     * {@code $merge}: {@code ok:1}, the documents are written); else null.
+     */
+    public Map<String, Object> getWriteConcernErrorReply() {
+        return writeConcernErrorReply;
+    }
+
+    @Override
+    public boolean isPartialResultsReturned() {
+        return partialResultsReturned;
+    }
 
     @Override
     public Iterator<Map<String, Object >> iterator() {
@@ -200,6 +221,7 @@ public class SingleMongoConnectionCursor extends MorphiumCursor {
 
         try {
             reply = more.execute();
+            partialResultsReturned |= reply.isPartialResultsReturned();
             setCursorId(reply.getCursorId()); //setting 0 if end of iteration
             return reply.getBatch();
         } finally {

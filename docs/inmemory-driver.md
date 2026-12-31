@@ -706,6 +706,10 @@ cfg.driverSettings().setInMemoryStoresEncodedForm(false);   // deprecated, 7.x o
   and the `locale` of an `@Index` do not, so queries without `setCollation` keep using their indexes. A unique index
   with a collation is enforced binary ("a" and "A" are two values).
 
+### Options it accepts and ignores
+`querySettings`, `allowPartialResults`, the `hint` of `distinct` and `aggregate` (also one that names no index, which
+MongoDB refuses) and the write concern of an aggregation with `$out` or `$merge`.
+
 ## Testing Strategies
 
 ### Unit Tests

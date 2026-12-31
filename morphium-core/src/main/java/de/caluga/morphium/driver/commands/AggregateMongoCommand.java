@@ -5,6 +5,10 @@ import de.caluga.morphium.annotations.Transient;
 import de.caluga.morphium.driver.Doc;
 import de.caluga.morphium.driver.MorphiumDriver;
 import de.caluga.morphium.driver.MorphiumDriverException;
+import de.caluga.morphium.driver.MorphiumCursor;
+import de.caluga.morphium.driver.WriteConcernNotSatisfiedException;
+import de.caluga.morphium.driver.retry.FailurePhase;
+import de.caluga.morphium.driver.wire.SingleMongoConnectionCursor;
 import de.caluga.morphium.driver.commands.ExplainCommand.ExplainVerbosity;
 import de.caluga.morphium.driver.wire.MongoConnection;
 
@@ -28,6 +32,8 @@ public class AggregateMongoCommand extends ReadMongoCommand<AggregateMongoComman
     private Map<String, Object> let;
     private Integer batchSize;
     private Map<String, Object> cursor;
+    private Map<String, Object> querySettings;
+    private Boolean allowPartialResults;
 
     /**
      * Creates a new AggregateMongoCommand with the given connection.
@@ -118,7 +124,7 @@ public class AggregateMongoCommand extends ReadMongoCommand<AggregateMongoComman
     }
 
     /**
-     * Sets the maximum wait time in milliseconds.
+     * Sets the maximum wait time in milliseconds. It is sent as {@code maxTimeMS}, unless that is set too.
      * @param maxWaitTime wait time to set
      * @return the command itself
      */
@@ -254,6 +260,86 @@ public class AggregateMongoCommand extends ReadMongoCommand<AggregateMongoComman
     }
 
 
+    /**
+     * MongoDB 9.0 query settings of this execution (indexHints, reject, maxTimeMS, ...), sent as they are; older servers refuse the field.
+     */
+    public Map<String, Object> getQuerySettings() {
+        return querySettings;
+    }
+
+    public AggregateMongoCommand setQuerySettings(Map<String, Object> querySettings) {
+        this.querySettings = querySettings;
+        return this;
+    }
+
+    /**
+     * Behind a mongos: return what the reachable shards have, see {@code MorphiumCursor.isPartialResultsReturned()}. Not sent while null.
+     */
+    public Boolean getAllowPartialResults() {
+        return allowPartialResults;
+    }
+
+    public AggregateMongoCommand setAllowPartialResults(Boolean allowPartialResults) {
+        this.allowPartialResults = allowPartialResults;
+        return this;
+    }
+
+    /** Where a pipeline writes to; {@code db} is null if the stage names none. */
+    public record WriteTarget(String db, String coll) {
+    }
+
+    /** @return the target of the last stage if it is {@code $out} or {@code $merge}, else null */
+    public static WriteTarget writeTargetOf(List<Map<String, Object>> pipeline) {
+        if (pipeline == null || pipeline.isEmpty()) {
+            return null;
+        }
+
+        Map<String, Object> last = pipeline.get(pipeline.size() - 1);
+
+        if (last == null) {
+            return null;
+        }
+
+        Object spec = last.get("$out");
+
+        if (spec == null) {
+            Object merge = last.get("$merge");
+            spec = merge instanceof Map<?, ?> m ? m.get("into") : merge;
+        }
+
+        if (spec instanceof String coll) {
+            return new WriteTarget(null, coll);
+        }
+
+        if (spec instanceof Map<?, ?> m && m.get("coll") instanceof String coll) {
+            return new WriteTarget(m.get("db") instanceof String db ? db : null, coll);
+        }
+
+        return null;
+    }
+
+    /** #687: the server answers ok:1 to a write concern it could not satisfy, the result is written then. */
+    @Override
+    protected void checkFirstReply(MorphiumDriver driver, MorphiumCursor cursor) throws MorphiumDriverException {
+        if (!(cursor instanceof SingleMongoConnectionCursor wire) || wire.getWriteConcernErrorReply() == null
+                || !(wire.getWriteConcernErrorReply().get("writeConcernError") instanceof Map<?, ?> error)) {
+            return;
+        }
+
+        WriteTarget target = writeTargetOf(getPipeline());
+        String db = target != null && target.db() != null ? target.db() : getDb();
+        String coll = target != null ? target.coll() : getColl();
+        driver.incrementDriverStat(MorphiumDriver.DriverStatsKey.WRITE_CONCERN_ERRORS);
+        WriteConcernNotSatisfiedException e = new WriteConcernNotSatisfiedException("The aggregation into " + db + "." + coll
+                + " WAS APPLIED but the write concern was not satisfied: " + error.get("errmsg") + " (code " + error.get("code") + ")");
+        e.setMongoCode(error.get("code"));
+        e.setDb(db);
+        e.setCollection(coll);
+        e.setWriteResult(wire.getWriteConcernErrorReply());
+        e.setFailurePhase(FailurePhase.POST_REPLY);
+        throw e;
+    }
+
     /** {@code $merge} writes, also into existing documents; with explain nothing is written. */
     @Override
     protected boolean writesData() {
@@ -266,6 +352,13 @@ public class AggregateMongoCommand extends ReadMongoCommand<AggregateMongoComman
     public Map<String, Object> asMap() {
         var doc = super.asMap();
         doc.putIfAbsent("cursor", new Doc());
+        // mongod refuses the name (40415), the server limit is maxTimeMS
+        Object maxWait = doc.remove("maxWaitTime");
+
+        if (maxWait != null) {
+            doc.putIfAbsent("maxTimeMS", maxWait);
+        }
+
         // the field is misspelled, and so are its public accessors; mongod refuses the name (40415)
         if (doc.remove("writeConern") != null) {
             doc.put("writeConcern", getWriteConern());
@@ -300,6 +393,9 @@ public class AggregateMongoCommand extends ReadMongoCommand<AggregateMongoComman
         var m=asMap();
         m.remove("$db");
         m.remove("coll");
+        // mongod refuses both inside the explained command (code 9), and nothing is written
+        m.remove("explain");
+        m.remove("writeConcern");
         explainCommand.setCommand(m);
         explainCommand.setDb(getDb()).setColl(getColl());
         int msg=explainCommand.executeAsync();

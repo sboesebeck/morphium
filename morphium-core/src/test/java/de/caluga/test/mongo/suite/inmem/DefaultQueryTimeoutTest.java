@@ -9,7 +9,7 @@ import org.junit.jupiter.api.Tag;
 import org.junit.jupiter.api.Test;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
-import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 
 /**
  * Tests for {@code ConnectionSettings.defaultQueryTimeoutMS} — verifies that the
@@ -89,8 +89,9 @@ public class DefaultQueryTimeoutTest extends MorphiumInMemTestBase {
             agg.match(morphium.createQueryFor(UncachedObject.class));
             AggregateMongoCommand cmd = agg.getAggregateCmd();
             try {
-                assertEquals(Integer.valueOf(30000), cmd.getMaxWaitTime(),
-                        "Aggregation command should have defaultQueryTimeoutMS applied");
+                // #688: what is sent counts, mongod does not know a field maxWaitTime
+                assertEquals(30000, cmd.asMap().get("maxTimeMS"), "Aggregation command should have defaultQueryTimeoutMS applied");
+                assertFalse(cmd.asMap().containsKey("maxWaitTime"));
             } finally {
                 cmd.releaseConnection();
             }
@@ -107,8 +108,21 @@ public class DefaultQueryTimeoutTest extends MorphiumInMemTestBase {
         agg.match(morphium.createQueryFor(UncachedObject.class));
         AggregateMongoCommand cmd = agg.getAggregateCmd();
         try {
-            assertNull(cmd.getMaxWaitTime(),
-                    "Aggregation command should NOT set maxWaitTime when defaultQueryTimeoutMS is 0");
+            assertFalse(cmd.asMap().containsKey("maxTimeMS"), "no timeout is sent when defaultQueryTimeoutMS is 0");
+            assertFalse(cmd.asMap().containsKey("maxWaitTime"));
+        } finally {
+            cmd.releaseConnection();
+        }
+    }
+
+    @Test
+    public void aMaxWaitTimeSetByHandIsSentAsMaxTimeMS() {
+        AggregatorImpl<UncachedObject, UncachedObject> agg = new AggregatorImpl<>(morphium, UncachedObject.class, UncachedObject.class);
+        AggregateMongoCommand cmd = agg.getAggregateCmd().setMaxWaitTime(1234);
+        try {
+            assertEquals(1234, cmd.asMap().get("maxTimeMS"));
+            assertFalse(cmd.asMap().containsKey("maxWaitTime"));
+            assertEquals(5, cmd.setMaxTimeMS(5).asMap().get("maxTimeMS"), "maxTimeMS set by hand wins");
         } finally {
             cmd.releaseConnection();
         }

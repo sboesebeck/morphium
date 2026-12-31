@@ -27,6 +27,7 @@ public class FindCommand extends ReadMongoCommand<FindCommand> {
     private Boolean allowDiskUse;
     private Map<String, Object> let;
     private Integer batchSize;
+    private Map<String, Object> querySettings;
 
     public Integer getBatchSize() {
         return batchSize;
@@ -34,6 +35,18 @@ public class FindCommand extends ReadMongoCommand<FindCommand> {
 
     public FindCommand setBatchSize(Integer batchSize) {
         this.batchSize = batchSize;
+        return this;
+    }
+
+    /**
+     * MongoDB 9.0 query settings of this execution (indexHints, reject, maxTimeMS, ...), sent as they are; older servers refuse the field.
+     */
+    public Map<String, Object> getQuerySettings() {
+        return querySettings;
+    }
+
+    public FindCommand setQuerySettings(Map<String, Object> querySettings) {
+        this.querySettings = querySettings;
         return this;
     }
 
@@ -359,6 +372,10 @@ public class FindCommand extends ReadMongoCommand<FindCommand> {
 
         if (m.containsKey("let")) {
             setLet((Map<String, Object>) m.get("let"));
+        }
+
+        if (m.containsKey("querySettings")) {
+            setQuerySettings((Map<String, Object>) m.get("querySettings"));
         }
 
         if (m.containsKey("batchSize")) {
