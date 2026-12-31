@@ -116,6 +116,9 @@ public class MultiCollectionMessaging implements MorphiumMessaging {
     // triggers an immediate poll instead of waiting out the interval).
     private final Map<String, Long> fallbackLastPoll = new ConcurrentHashMap<>();
     private final Map<String, Boolean> fallbackStreamWasLive = new ConcurrentHashMap<>();
+    // the same for the direct messages; used by the poll tick only
+    private long lastDmFallbackPoll;
+    private boolean dmStreamWasLive;
 
     private ScheduledThreadPoolExecutor decouplePool;
     private final ThreadPoolExecutor persistPool = AnswerPersistPool.create();
@@ -521,6 +524,27 @@ public class MultiCollectionMessaging implements MorphiumMessaging {
                 }
             }
         }
+        // Direct messages (and answers) need the same safety net: a DM stream that is silent without
+        // being re-established would else never be made up for
+        if (isUseChangeStream() && running.get()) {
+            try {
+                ChangeStreamMonitor dm = directMessagesMonitor;
+                boolean live = dm != null && dm.isStreamLive();
+                boolean justTurnedSuspect = dmStreamWasLive && !live;
+                dmStreamWasLive = live;
+                long now = System.currentTimeMillis();
+
+                if (justTurnedSuspect || now - lastDmFallbackPoll >= effectiveSettings.getMessagingFallbackPollInterval()) {
+                    lastDmFallbackPoll = now;
+                    pollDirectFallback();
+                }
+
+                failingPolls.remove("dm_all");
+            } catch (Throwable e) {
+                pollFailed("dm_all", e);
+            }
+        }
+
         Map<MorphiumId, CallbackRequest> cp = new HashMap<>(waitingForCallbacks); // copy to avoid concurrent
         // Modification in loop
         for (var entry : cp.entrySet()) {
@@ -798,7 +822,10 @@ public class MultiCollectionMessaging implements MorphiumMessaging {
 
     private void handleAnswer(Msg m) {
         if (networkRegistry != null && m.getTopic() != null && m.getTopic().equals(getStatusInfoListenerName())) {
-            networkRegistry.updateFrom(m);
+            if (claimAnswer(m)) {
+                networkRegistry.updateFrom(m);
+                markAnswerAndRelease(m);
+            }
             return;
         }
 
@@ -812,6 +839,10 @@ public class MultiCollectionMessaging implements MorphiumMessaging {
         final Msg theMessage = m;
 
         if (cbr != null) {
+            if (!claimAnswer(m)) {
+                return;
+            }
+
             AsyncMessageCallback cb = cbr.callback;
             Runnable cbRunnable = () -> {
                 if (!running.get()) {
@@ -830,9 +861,72 @@ public class MultiCollectionMessaging implements MorphiumMessaging {
             if (cbr.theMessage.isExclusive()) {
                 waitingForCallbacks.remove(m.getInAnswerTo());
             }
+
+            markAnswerAndRelease(m);
         } else {
             // an answer, but no one is waiting for it
             processMessage(theMessage);
+        }
+    }
+
+    /**
+     * The fallback poll of the direct messages. Unlike pollAndProcessAllDms() it removes nothing: a message
+     * for a topic without a listener stays, its listener may only be registered later.
+     */
+    private void pollDirectFallback() {
+        for (String topic : monitorsByTopic.keySet()) {
+            pollAndProcessDms(topic);
+        }
+
+        // answers carry the topic of their question, which needs no listener here
+        pollAwaitedAnswers();
+
+        if (waitingForCallbacks.isEmpty()) {
+            return;
+        }
+
+        String dmCollectionName = getDMCollectionName();
+
+        for (Msg m : unreadable.readAll(morphium, dmCollectionName, getWindowSize(), excluded ->
+                 morphium.createQueryFor(Msg.class, dmCollectionName)
+                 .f(Msg.Fields.inAnswerTo).in(new ArrayList<>(waitingForCallbacks.keySet()))
+                 .f(processedByFieldName + ".0").notExists()
+                 .f(Msg.Fields.msgId).nin(with(excluded, processingMessages))
+                 .limit(getWindowSize()))) {
+            if (waitingForCallbacks.containsKey(m.getInAnswerTo())) {
+                handleAnswer(m);
+            }
+        }
+    }
+
+    /** @return true if the caller is the only one to deliver this answer now */
+    private boolean claimAnswer(Msg m) {
+        if (recentlyCompletedMessages.containsKey(m.getMsgId()) || !processingMessages.add(m.getMsgId())) {
+            return false;
+        }
+
+        recentlyCompletedMessages.put(m.getMsgId(), System.currentTimeMillis());
+        return true;
+    }
+
+    private void markAnswerAndRelease(Msg m) {
+        String senderId = getSenderId();
+        if (senderId != null && !m.getProcessedBy().contains(senderId)) {
+            m.getProcessedBy().add(senderId);
+        }
+
+        try {
+            persistPool.execute(() -> {
+                try {
+                    persistProcessedByMark(m);
+                    checkDeleteAfterProcessing(m);
+                } finally {
+                    processingMessages.remove(m.getMsgId());
+                }
+            });
+        } catch (RejectedExecutionException e) {
+            log.debug("Terminated, answer {} stays unmarked", m.getMsgId());
+            processingMessages.remove(m.getMsgId());
         }
     }
 
