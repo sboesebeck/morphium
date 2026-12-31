@@ -359,6 +359,12 @@ One atomic conditional update or upsert per repository method (`where`, `set`, `
 
 ### Fixed
 
+#### A buffered `dropCollection` runs where it was queued (#674)
+**Changed behaviour:** the drop of a `@WriteBuffer` class ran on another thread, beside the flush: it could delete documents written after it, or run before earlier writes, which then created the collection again. Its success was reported before it was done, and a failed drop reported success and error. The flush now writes what was queued before for the collection, drops on its own thread, then goes on; the callback is called once. The guarantee holds within the queue of one class and one flush.
+An index that cannot be created for a new collection now fails the buffered write, as it fails a direct one (callback called once, entry kept in `getUnresolvedWrites()`); before, the write ran and the callback got an error as well as the success.
+A buffered write into a `@Capped` collection that did not exist yet always failed: the buffered writer sent `create` without the collection name.
+The log of a failed bulk no longer contains the server reply.
+
 #### `Aggregator.getCount()` does not change the aggregator (#665)
 It appended its `$count` stage to the pipeline of the aggregator: a second `getCount()` against a server returned 1, and `aggregate()` afterwards returned the count document. The InMemoryDriver kept the stage after a failed run.
 

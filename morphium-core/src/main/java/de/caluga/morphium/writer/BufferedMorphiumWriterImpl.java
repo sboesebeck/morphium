@@ -116,6 +116,7 @@ public class BufferedMorphiumWriterImpl implements MorphiumWriter, ShutdownListe
             cmd.setCapped(true);
             cmd.setSize(capped.maxSize()).setMax(capped.maxEntries());
             cmd.setDb(morphium.getConfig().connectionSettings().getDatabase());
+            cmd.setColl(n);
             //primaryConnection.sendCommand(cmd);
             cmd.execute();
             cmd.releaseConnection();
@@ -149,13 +150,26 @@ public class BufferedMorphiumWriterImpl implements MorphiumWriter, ShutdownListe
                 continue;
             }
 
+            if (entry.isDrop()) {
+                // #674: what was queued before for this namespace is written first; what follows gets a new bulk
+                BulkRequestContext open = bulkByNamespace.remove(entry.getNamespace());
+
+                if (open != null) {
+                    executeBulk(open, entriesByContext.remove(open), failedContexts);
+                }
+
+                executeDrop(entry);
+                continue;
+            }
+
             try {
                 // index and capped creation work on the configured database only
                 if (morphium.getConfig().isAutoIndexAndCappedCreationOnWrite()
                         && entry.getDatabase().equals(morphium.getConfig().connectionSettings().getDatabase())
                         && !morphium.exists(entry.getDatabase(), entry.getCollectionName())) {
                     createCappedColl(entry.getEntityType(), entry.getCollectionName());
-                    morphium.ensureIndicesFor(entry.getEntityType(), entry.getCollectionName(), entry.getCb(), directWriter);
+                    // no callback: an index error fails this write as it fails a direct one, and the callback of the write is called once (#674)
+                    morphium.ensureIndicesFor(entry.getEntityType(), entry.getCollectionName(), null, directWriter);
                 }
 
                 BulkRequestContext context = bulkByNamespace.get(entry.getNamespace());
@@ -192,25 +206,7 @@ public class BufferedMorphiumWriterImpl implements MorphiumWriter, ShutdownListe
         }
 
         for (Map.Entry<BulkRequestContext, List<WriteBufferEntry>> bulk : entriesByContext.entrySet()) {
-            BulkRequestContext context = bulk.getKey();
-            List<WriteBufferEntry> entries = bulk.getValue();
-
-            if (!failedContexts.contains(context)) {
-                try {
-                    checkBulkResult(context.execute());
-                    // Clear before the callbacks run, so that a success callback means "written and
-                    // cache cleared". The loop below clears again; it also covers the failed entries.
-                    clearCacheAfterBulk(entries);
-                    for (WriteBufferEntry entry : entries) {
-                        reportSuccess(entry);
-                    }
-                } catch (Exception e) {
-                    logger.error("Bulk execution outcome is unknown; retaining entries without automatic retry", e);
-                    for (WriteBufferEntry entry : entries) {
-                        failEntry(entry, e);
-                    }
-                }
-            }
+            executeBulk(bulk.getKey(), bulk.getValue(), failedContexts);
         }
 
         for (WriteBufferEntry entry : localQueue) {
@@ -224,6 +220,70 @@ public class BufferedMorphiumWriterImpl implements MorphiumWriter, ShutdownListe
 
             q.remove(entry);
         }
+    }
+
+    /** @param entries what was queued into the context, null if nothing was */
+    private void executeBulk(BulkRequestContext context, List<WriteBufferEntry> entries, Set<BulkRequestContext> failedContexts) {
+        if (entries == null || failedContexts.contains(context)) {
+            return;
+        }
+
+        Map<String, Object> result = null;
+
+        try {
+            result = context.execute();
+            checkBulkResult(result);
+            // Clear before the callbacks run, so that a success callback means "written and
+            // cache cleared". The flush clears again at its end; that also covers the failed entries.
+            clearCacheAfterBulk(entries);
+
+            for (WriteBufferEntry entry : entries) {
+                reportSuccess(entry);
+            }
+        } catch (Exception e) {
+            logger.error("Bulk execution outcome is unknown; retaining entries without automatic retry: {}", describe(e, result));
+
+            for (WriteBufferEntry entry : entries) {
+                failEntry(entry, e);
+            }
+        }
+    }
+
+    /** a drop is not part of a bulk: it runs here, on this thread, and is reported once, after it is done (#674) */
+    private void executeDrop(WriteBufferEntry entry) {
+        try {
+            try {
+                entry.getToRun().queue(null);
+
+                // the direct writer skips an operation without an error once Morphium is closed
+                if (morphium.getConfig() == null || morphium.getDriver() == null) {
+                    throw new IllegalStateException("Morphium is closed, the collection may not have been dropped");
+                }
+            } finally {
+                clearCacheAfterBulk(List.of(entry));
+            }
+
+            reportSuccess(entry);
+        } catch (Exception e) {
+            logger.error("Buffered drop of {}.{} failed: {}", entry.getDatabase(), entry.getCollectionName(), describe(e, null));
+            failEntry(entry, e);
+        }
+    }
+
+    /** for the log: the text of an error and of a reply can hold values of documents, so only type, code and number of write errors */
+    private static String describe(Exception e, Map<String, Object> reply) {
+        Object code = e instanceof MorphiumDriverException driverError ? driverError.getMongoCode() : null;
+        int writeErrors = 0;
+
+        if (reply != null && reply.get("writeErrors") instanceof List<?> errors && !errors.isEmpty()) {
+            writeErrors = errors.size();
+
+            if (errors.get(0) instanceof Map<?, ?> first) {
+                code = first.get("code");
+            }
+        }
+
+        return e.getClass().getSimpleName() + ", code " + code + ", write errors " + writeErrors;
     }
 
     private void clearCacheAfterBulk(List<WriteBufferEntry> entries) {
@@ -354,6 +414,11 @@ public class BufferedMorphiumWriterImpl implements MorphiumWriter, ShutdownListe
     }
 
     private void executeImmediately(WriteBufferEntry entry, boolean ordered) {
+        if (entry.isDrop()) {
+            executeDrop(entry);
+            return;
+        }
+
         try {
             BulkRequestContext context = morphium.getDriver().createBulkContext(morphium,
                     entry.getDatabase(), entry.getCollectionName(),
@@ -1596,18 +1661,24 @@ public class BufferedMorphiumWriterImpl implements MorphiumWriter, ShutdownListe
         return null;
     }
 
+    /**
+     * The drop is buffered with the writes of its class: in the flush, the writes queued before it for the same collection run first, then the drop, then the later
+     * ones. It runs on the flushing thread, also if earlier writes failed, and the callback is called once, after it.
+     * <p>
+     * The order does not cover writes of another class into the same collection, entities with {@code @Version} (they are not buffered) or a flush that runs on another
+     * thread at the same time. A full buffer with the strategy {@code WRITE_NEW}, {@code IGNORE_NEW} or {@code DEL_OLD} can overtake or discard operations, the drop
+     * included.
+     */
     @Override
     public <T> void dropCollection(final Class<T> cls, final String collection, AsyncOperationCallback<T> c) {
         if (c == null) {
             c = new AsyncOpAdapter<>();
         }
 
-        final AsyncOperationCallback<T> callback = c;
         morphium.inc(StatisticKeys.WRITES_CACHED);
-        addToWriteQueue(cls, collection, ctx -> {
-            directWriter.dropCollection(cls, collection, callback);
-            morphium.getCache().clearCacheIfNecessary(cls);
-        }, c, AsyncOperationType.REMOVE);
+        // without a callback the direct writer runs on the calling thread and throws
+        DropOp drop = ctx -> directWriter.dropCollection(cls, collection, null);
+        addToWriteQueue(cls, collection, drop, c, AsyncOperationType.REMOVE);
     }
 
     @SuppressWarnings("unused")
@@ -1683,6 +1754,10 @@ public class BufferedMorphiumWriterImpl implements MorphiumWriter, ShutdownListe
         void queue(BulkRequestContext ctx);
     }
 
+    /** marks the entry of a drop; it gets no bulk context */
+    private interface DropOp extends BufferedBulkOp {
+    }
+
     private record Namespace(String database, String collection) {
     }
 
@@ -1708,6 +1783,10 @@ public class BufferedMorphiumWriterImpl implements MorphiumWriter, ShutdownListe
 
         public String getDatabase() {
             return database;
+        }
+
+        private boolean isDrop() {
+            return toRun instanceof DropOp;
         }
 
         private Namespace getNamespace() {

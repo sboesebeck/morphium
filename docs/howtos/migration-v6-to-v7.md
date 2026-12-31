@@ -751,6 +751,9 @@ entry ends in `onOperationError` and `getUnresolvedWrites()`.
 in memory. It is **not** retried. `((BufferedMorphiumWriterImpl) morphium.getConfig().writerSettings().getBufferedWriter()).getUnresolvedWrites()` lists these entries; check the database, then remove each with
 `discardUnresolvedWrite(...)`.
 
+A buffered `dropCollection` runs on the flushing thread, between the writes of its class that were queued before and after it, and its callback is called once, after the drop (#674). 6.x ran it
+beside them on another thread. A flush can therefore take as long as the drop (up to 10 s if another client creates the collection again).
+
 #### The buffer count includes a flush in progress (MOR-176)
 
 `getWriteBufferCount()`, `writeBufferCount()` and `WRITE_BUFFER_ENTRIES` count the entries of a flush until it has finished, including callbacks and the cache clear. A caller that waits for 0 waits longer.
