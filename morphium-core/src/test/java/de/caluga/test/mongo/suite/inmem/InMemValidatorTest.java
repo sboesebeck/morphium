@@ -118,6 +118,26 @@ public class InMemValidatorTest {
         return ret;
     }
 
+    /** what mongod does and this engine cannot is refused, not accepted and ignored */
+    @Test
+    public void createRefusesUnsupportedOptions() throws Exception {
+        InMemoryDriver driver = driver();
+
+        for (Map<String, Object> option : List.of(Doc.of("viewOn", "other"), Doc.of("pipeline", List.of()), Doc.of("clusteredIndex", Doc.of()),
+                Doc.of("encryptedFields", Doc.of()))) {
+            var command = new de.caluga.morphium.driver.commands.GenericCommand(driver.getPrimaryConnection(null));
+            Map<String, Object> map = Doc.of("create", "v", "$db", DB);
+            map.putAll(option);
+            command.fromMap(map);
+            command.setDb(DB).setColl("v").setCmdData(map);
+            var answer = driver.readSingleAnswer(driver.runCommand(command));
+            assertEquals(115, ((Number) answer.get("code")).intValue(), option.toString());
+        }
+
+        var typed = new CreateCommand(driver.getPrimaryConnection(null)).setDb(DB).setColl("v").setViewOn("other");
+        assertEquals(115, ((Number) assertThrows(MorphiumDriverException.class, typed::execute).getMongoCode()).intValue());
+    }
+
     /** a node that gets a rule it does not understand keeps it and refuses writes, it does not apply it silently */
     @Test
     public void aReplicatedRuleThatCannotBeCompiledRefusesWrites() throws Exception {

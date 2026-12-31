@@ -526,7 +526,8 @@ a plain collection.
 
 `create` and `collMod` take `validator`, `validationLevel` and `validationAction` as mongod does, and every write on the primary is checked (#630): insert, update, upsert,
 findAndModify, bulkWrite, `$out`, `$merge` and transactions. Not supported: the `$jsonSchema` keyword `dependencies` (refused), update pipelines, and in `collMod` everything
-but the rule (`index`, `cappedSize`, `cappedMax` and views are refused with 115). The level `constraint` is reached with `collMod` as on mongod 9: from `strict`,
+but the rule (`index`, `cappedSize`, `cappedMax` and views are refused with 115). `create` refuses views, `clusteredIndex`, `encryptedFields` (115), `expireAfterSeconds`
+without time series (72) and unknown options (40415). The level `constraint` is reached with `collMod` as on mongod 9: from `strict`,
 after `prepareConstraintValidationLevel: true`, with valid data. `collMod` needs `dbAdmin` and is not allowed in a transaction. The collation of a collection is used by its validator only. A validator needs a query this engine can evaluate;
 what it cannot enforce is refused at `create`. `admin`, `local`, `config` and `system.` collections take none.
 

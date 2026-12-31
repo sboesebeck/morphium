@@ -482,6 +482,21 @@ public class CollectionValidatorTest extends MultiDriverTestBase {
         }
     }
 
+    /** create refuses an option it does not know instead of ignoring it, and takes the harmless ones */
+    @ParameterizedTest
+    @MethodSource("getMorphiumInstances")
+    public void createRefusesUnknownOptions(Morphium morphium) throws Exception {
+        try (morphium) {
+            String c = "v_options";
+            run(morphium, Doc.of("drop", c));
+            assertEquals(40415, codeOf(run(morphium, Doc.of("create", c, "bogus", 1))));
+            assertEquals(40415, codeOf(run(morphium, Doc.of("create", c, "prepareConstraintValidationLevel", true))));
+            assertEquals(72, codeOf(run(morphium, Doc.of("create", c, "expireAfterSeconds", 10))));
+            assertEquals(0, codeOf(run(morphium, Doc.of("create", c, "comment", "x", "writeConcern", Doc.of("w", 1), "maxTimeMS", 10000,
+                                              "indexOptionDefaults", Doc.of(), "idIndex", Doc.of("key", Doc.of("_id", 1), "name", "_id_")))));
+        }
+    }
+
     /** T8: what Morphium itself sends for an entity with a schema and a collation is accepted, and the rule applies */
     @ParameterizedTest
     @MethodSource("getMorphiumInstances")

@@ -5296,6 +5296,17 @@ public class InMemoryDriver implements MorphiumDriver, MongoConnection {
 
         // the typed command cannot hold a validator that is no document, mongod answers TypeMismatch
         if (commandName.equals("create")) {
+            // on the raw command: the typed one drops what it has no field for
+            for (String key : cmdMap.keySet()) {
+                if ("clusteredIndex".equals(key) || "encryptedFields".equals(key)) {
+                    return errorResult(115, "CommandNotSupported", "create: '" + key + "' is not supported by InMemoryDriver/PoppyDB");
+                }
+
+                if (!CREATE_FIELDS.contains(key)) {
+                    return errorResult(40415, "Location40415", "BSON field 'create." + key + "' is an unknown field.");
+                }
+            }
+
             Object validator = cmdMap.get("validator");
 
             if (validator != null && !(validator instanceof Map)) {
@@ -5645,6 +5656,12 @@ public class InMemoryDriver implements MorphiumDriver, MongoConnection {
         addResult(ret, m);
         return ret;
     }
+
+    /** what create takes; an option outside of it would be dropped silently */
+    private static final Set<String> CREATE_FIELDS = Set.of("create", "capped", "size", "max", "validator", "validationLevel", "validationAction",
+            "collation", "timeseries", "expireAfterSeconds", "viewOn", "pipeline", "storageEngine", "indexOptionDefaults", "idIndex", "autoIndexId",
+            "changeStreamPreAndPostImages", "writeConcern", "comment", "maxTimeMS", "$db", "lsid", "txnNumber", "autocommit", "startTransaction",
+            "$clusterTime", "$readPreference", "readConcern", "apiVersion", "apiStrict", "apiDeprecationErrors");
 
     /** what collMod changes here: the validation rule of a collection (#630). Everything else is refused, not ignored. */
     private static final Set<String> COLL_MOD_FIELDS = Set.of("collMod", "validator", "validationLevel", "validationAction",
@@ -7092,8 +7109,16 @@ public class InMemoryDriver implements MorphiumDriver, MongoConnection {
                                "time-series collections are not supported by the in-memory driver (see issue #262)");
         }
 
-        if (cmd.getPipeline() != null) {
-            log.warn("pipeline not supported in memory");
+        if (cmd.getViewOn() != null || cmd.getPipeline() != null) {
+            return errorResult(115, "CommandNotSupported", "views are not supported by InMemoryDriver/PoppyDB");
+        }
+
+        if (cmd.getExpireAfterSeconds() != null) {
+            return errorResult(72, "InvalidOptions", "'expireAfterSeconds' is only supported on time-series collections");
+        }
+
+        if (cmd.getCollation() != null && !"simple".equals(cmd.getCollation().get("locale"))) {
+            log.warn("The collation of {}.{} is not the default of its queries and indexes here, only its validator uses it", cmd.getDb(), cmd.getColl());
         }
 
         boolean capped = cmd.getCapped() != null && cmd.getCapped();

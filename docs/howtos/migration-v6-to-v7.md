@@ -1629,6 +1629,8 @@ refused (`dependencies` among them), and `$jsonSchema` with `additionalPropertie
 
 **Do:** run your tests and fix the documents or the schema. With PoppyDB, upgrade all members of a replica set before you create validators. A user who writes with
 `bypassDocumentValidation` needs `dbAdmin` in addition to `readWrite`.
+`create` also refuses options it used to ignore (`viewOn`, `pipeline`, `clusteredIndex`, `encryptedFields`, `expireAfterSeconds` without time series, unknown ones):
+remove them from raw commands.
 
 ## PoppyDB operators
 
