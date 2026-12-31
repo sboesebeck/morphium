@@ -267,6 +267,13 @@ public final class CompiledQuery {
                 return doc -> !inner.test(doc);
             }
 
+            case "$comment":
+            case "$alwaysTrue":
+                return TrueNode.INSTANCE;
+
+            case "$alwaysFalse":
+                return doc -> false;
+
             case "$expr": {
                 if (ctx.collUnchecked != null) {
                     Collator exprCollator = ctx.collUnchecked;

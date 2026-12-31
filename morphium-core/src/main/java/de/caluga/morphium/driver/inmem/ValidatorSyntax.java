@@ -167,7 +167,7 @@ final class ValidatorSyntax {
     }
 
     private static void expression(Object expression) throws MorphiumDriverException {
-        variables(expression, new HashSet<>(SYSTEM_VARIABLES));
+        variables(expression);
 
         try {
             Expr.parse(expression);
@@ -231,7 +231,13 @@ final class ValidatorSyntax {
         }
     }
 
-    private static void schema(Map<?, ?> schema) throws MorphiumDriverException {
+    /** every $$variable of an expression is a system variable or bound by an operator around it */
+    static void variables(Object expression) throws MorphiumDriverException {
+        variables(expression, new HashSet<>(SYSTEM_VARIABLES));
+    }
+
+    /** the syntax of a $jsonSchema, also of one in a query */
+    static void schema(Map<?, ?> schema) throws MorphiumDriverException {
         if (schema.containsKey("type") && schema.containsKey("bsonType")) {
             throw bad(9, "Cannot specify both $jsonSchema keywords 'type' and 'bsonType'");
         }

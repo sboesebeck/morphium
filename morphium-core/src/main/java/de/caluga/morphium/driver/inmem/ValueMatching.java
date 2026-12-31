@@ -381,7 +381,7 @@ final class ValueMatching {
         Map<String, Object> conditions = (Map<String, Object>) spec;
         String first = conditions.isEmpty() ? "" : conditions.keySet().iterator().next();
 
-        if (first.startsWith("$") && !LOGICAL.contains(first)) {
+        if (first.startsWith("$") && !FilterSyntax.QUERY_KEYS.contains(first)) {
             return valueCondition(conditions, collation);
         }
 

@@ -5046,6 +5046,11 @@ public class InMemoryDriver implements MorphiumDriver, MongoConnection {
             }
         }
 
+        // the explained filter is refused like the one of the command
+        if (innerName != null) {
+            FilterSyntax.check(query);
+        }
+
         Map<String, Object> explainResult = new HashMap<>();
         // planning and execution statistics read the indexes and the documents, under the lock find takes (#658). The
         // lock is not fair, so find() and count() below may take it again while a writer waits.
@@ -5714,7 +5719,7 @@ public class InMemoryDriver implements MorphiumDriver, MongoConnection {
                 }
 
                 Map<String, Object> options = changedRule(db, collection, validator, (String) level, (String) action, prepare);
-                validators.computeIfAbsent(db, k -> new ConcurrentHashMap<>()).put(collection, CollectionValidator.create(options));
+                validators.computeIfAbsent(db, k -> new ConcurrentHashMap<>()).put(collection, CollectionValidator.createStrict(options));
                 Map<String, Object> description = new LinkedHashMap<>();
 
                 if (isCapped(db, collection)) {
@@ -5987,6 +5992,12 @@ public class InMemoryDriver implements MorphiumDriver, MongoConnection {
         if (cmd.getPipeline() != null) {
             QueryHelper.rejectWhereInContext(cmd.getPipeline());
             PathLimit.checkExpression(cmd.getPipeline(), PathLimit.OTHER);
+
+            for (Object stage : cmd.getPipeline()) {
+                if (stage instanceof Map<?, ?> m && m.get("$match") instanceof Map<?, ?> match) {
+                    FilterSyntax.check(match, FilterSyntax.Context.CHANGE_STREAM);
+                }
+            }
         }
 
         // For server use: register subscription synchronously, run watch loop asynchronously
@@ -6897,6 +6908,19 @@ public class InMemoryDriver implements MorphiumDriver, MongoConnection {
             Map<String, Object> deleteStats = null;
 
             try {
+                FilterSyntax.check((Map<?, ?>) del.get("q"));
+            } catch (MorphiumDriverException e) {
+                writeErrors.add(Doc.of("index", index, "code", e.getMongoCode(), "errmsg", String.valueOf(e.getMessage())));
+
+                if (cmd.isOrdered() == null || cmd.isOrdered()) {
+                    break;
+                }
+
+                index++;
+                continue;
+            }
+
+            try {
                 deleteStats = delete (cmd.getDb(), cmd.getColl(), (Map) del.get("q"), null, multi,
                                       collation, null);
             } catch (IllegalArgumentException e) {
@@ -7085,7 +7109,7 @@ public class InMemoryDriver implements MorphiumDriver, MongoConnection {
         CollectionValidator rule;
 
         try {
-            rule = CollectionValidator.create(ruleOptions);
+            rule = CollectionValidator.createStrict(ruleOptions);
         } catch (MorphiumDriverException e) {
             return errorResult((Integer) e.getMongoCode(), String.valueOf(e.getMongoReason()), e.getMessage());
         }
@@ -7292,7 +7316,16 @@ public class InMemoryDriver implements MorphiumDriver, MongoConnection {
         try (JsCommandScope __jsScope = JsCommandScope.open(cmd.getMaxTimeMS() == null ? 0 : cmd.getMaxTimeMS(), serverSideJavascriptEnabled, javascriptTimeoutMs, serverSideJavascriptMaxEmitBytes)) {
         requireEncodableCommand(cmd.getQuery());
         var m = prepareResult();
-        var cnt = find(cmd.getDb(), cmd.getColl(), cmd.getQuery(), null, null, cmd.getCollation(), 0, 0, false).size();
+        int cnt;
+
+        if (!collectionExistsRaw(cmd.getDb(), cmd.getColl()) && FilterSyntax.containsText(cmd.getQuery())) {
+            // mongod counts 0 here, it asks for the text index only where there is a collection
+            FilterSyntax.check(cmd.getQuery());
+            cnt = 0;
+        } else {
+            cnt = find(cmd.getDb(), cmd.getColl(), cmd.getQuery(), null, null, cmd.getCollation(), 0, 0, false).size();
+        }
+
         m.put("n", cnt);
         m.put("count", cnt);
         addResult(ret, m);
@@ -9488,6 +9521,7 @@ public class InMemoryDriver implements MorphiumDriver, MongoConnection {
             QueryHelper.validateQuery(query);
             if (projection != null) {
                 QueryHelper.rejectWhereInContext(projection);
+                checkProjectionElemMatch(projection);
             }
 
             // GH-401: $near is no predicate, it filters and orders the candidates below
@@ -10502,45 +10536,66 @@ public class InMemoryDriver implements MorphiumDriver, MongoConnection {
         return relation != null && relation == -1;
     }
 
-    /**
-     * Root-level {@code $text} rewrite shared by {@link #find} and {@link #findAggregationInput}:
-     * {@code { $text: { $search: "...", ... } }} becomes the internal {@code $textSearch} form
-     * {@link QueryHelper} evaluates (with the collection's text-index fields resolved). Any other
-     * query is returned as is.
-     */
-    private Map<String, Object> rewriteTextSearch(String db, String collection, Map<String, Object> query) {
-        // Format: { $text: { $search: "search terms", $language: "...", $caseSensitive: false } }
-        if (query.containsKey("$text")) {
-            Object textQuery = query.get("$text");
-            if (textQuery instanceof Map) {
-                @SuppressWarnings("unchecked")
-                Map<String, Object> textOpts = (Map<String, Object>) textQuery;
-                String searchString = null;
-                if (textOpts.containsKey("$search")) {
-                    searchString = textOpts.get("$search").toString();
-                }
-                if (searchString != null && !searchString.isEmpty()) {
-                    // Get text index fields for this collection
-                    List<String> textFields = getTextIndexFields(db, collection);
-                    if (textFields.isEmpty()) {
-                        // No text index - MongoDB would throw an error, we'll search all string fields
-                        log.warn("$text query on collection without text index - searching all string fields");
-                    }
-                    // Store text search params in query for QueryHelper to process
-                    // Transform to internal format that QueryHelper can handle
-                    Map<String, Object> newQuery = new LinkedHashMap<>(query);
-                    newQuery.remove("$text");
-                    newQuery.put("$textSearch", Doc.of(
-                                                 "search", searchString,
-                                                 "fields", textFields,
-                                                 "caseSensitive", textOpts.getOrDefault("$caseSensitive", false),
-                                                 "diacriticSensitive", textOpts.getOrDefault("$diacriticSensitive", false)
-                                 ));
-                    return newQuery;
-                }
+    /** the operand of a {@code $elemMatch} of a projection is a filter */
+    private static void checkProjectionElemMatch(Map<String, Object> projection) throws MorphiumDriverException {
+        for (Map.Entry<String, Object> field : projection.entrySet()) {
+            if (field.getValue() instanceof Map<?, ?> operator && operator.containsKey("$elemMatch")) {
+                FilterSyntax.check(Doc.of(field.getKey(), operator), FilterSyntax.Context.PROJECTION);
             }
         }
-        return query;
+    }
+
+    /**
+     * {@code $text} rewrite shared by {@link #find}, {@link #findAggregationInput} and count: {@code {$text: {$search: "...", ...}}}, at the top or inside {@code $and} and
+     * {@code $or}, becomes the internal {@code $textSearch} form {@link QueryHelper} evaluates (with the collection's text-index fields resolved). Any other query is
+     * returned as is. The shape of {@code $text} is checked by {@link FilterSyntax}.
+     *
+     * @throws MorphiumDriverException 27 without a text index
+     */
+    @SuppressWarnings("unchecked")
+    private Map<String, Object> rewriteTextSearch(String db, String collection, Map<String, Object> query) throws MorphiumDriverException {
+        if (!FilterSyntax.containsText(query)) {
+            return query;
+        }
+
+        Map<String, Object> newQuery = new LinkedHashMap<>(query);
+
+        for (String key : new String[] {"$and", "$or"}) {
+            if (newQuery.get(key) instanceof List<?> list) {
+                List<Object> rewritten = new ArrayList<>(list.size());
+
+                for (Object sub : list) {
+                    rewritten.add(sub instanceof Map ? rewriteTextSearch(db, collection, (Map<String, Object>) sub) : sub);
+                }
+
+                newQuery.put(key, rewritten);
+            }
+        }
+
+        if (newQuery.remove("$text") instanceof Map<?, ?> text) {
+            List<String> textFields = getTextIndexFields(db, collection);
+
+            if (textFields.isEmpty()) {
+                MorphiumDriverException ex = new MorphiumDriverException("text index required for $text query");
+                ex.setMongoCode(27);
+                ex.setMongoReason("IndexNotFound");
+                throw ex;
+            }
+
+            Map<String, Object> options = (Map<String, Object>) text;
+            String search = String.valueOf(options.get("$search"));
+
+            if (search.isEmpty()) {
+                // no word, no document
+                newQuery.put("$alwaysFalse", 1);
+            } else {
+                newQuery.put("$textSearch", Doc.of("search", search, "fields", textFields,
+                             "caseSensitive", options.getOrDefault("$caseSensitive", false),
+                             "diacriticSensitive", options.getOrDefault("$diacriticSensitive", false)));
+            }
+        }
+
+        return newQuery;
     }
 
     /**
@@ -10655,7 +10710,7 @@ public class InMemoryDriver implements MorphiumDriver, MongoConnection {
         lock.readLock().lock();
         try {
             Map<String, Object> query = leadingMatch == null ? Doc.of() : leadingMatch;
-            QueryHelper.validateQuery(query);
+            FilterSyntax.check(query, FilterSyntax.Context.AGGREGATION);
 
             if (GeoMatching.containsNear(query)) {
                 throw GeoMatching.nearInAggregation();
@@ -10724,7 +10779,7 @@ public class InMemoryDriver implements MorphiumDriver, MongoConnection {
                 throw updateError(26, "$geoNear needs a collection to run, but " + db + "." + collection + " does not exist");
             }
 
-            QueryHelper.validateQuery(stage.query);
+            FilterSyntax.check(stage.query, FilterSyntax.Context.AGGREGATION);
             CompiledQuery compiledQuery = CompiledQuery.compile(stage.query, collation);
             List<Map<String, Object>> matching = new ArrayList<>();
             List<Map<String, Object>> stored = getCollection(db, collection);
@@ -10896,9 +10951,16 @@ public class InMemoryDriver implements MorphiumDriver, MongoConnection {
         lock.readLock().lock();
         long __slowQueryStartNanos = System.nanoTime();
         try (JsCommandScope __jsScope = JsCommandScope.open(0, serverSideJavascriptEnabled, javascriptTimeoutMs, serverSideJavascriptMaxEmitBytes)) {
+            if (query != null) {
+                FilterSyntax.check(query);
+            }
+
             List<Map<String, Object>> existing = existingCollection(db, collection);
             if (existing == null) {
-                CompiledQuery.compile(query, collation); // checks the filter, see find()
+                // mongod counts 0 here, with a $text as well
+                if (!FilterSyntax.containsText(query)) {
+                    CompiledQuery.compile(query, collation); // checks the filter, see find()
+                }
                 fullScans++;
                 recordSlowQueryIfNeeded(db, collection, query, "COLLSCAN", 0,
                         (System.nanoTime() - __slowQueryStartNanos) / 1_000_000);
@@ -12613,6 +12675,14 @@ public class InMemoryDriver implements MorphiumDriver, MongoConnection {
         for (Map<String, Object> filter : arrayFilters) {
             QueryHelper.rejectWhereInContext(filter);
             PathLimit.checkArrayFilter(filter);
+
+            try {
+                FilterSyntax.check(filter, FilterSyntax.Context.ARRAY_FILTER);
+            } catch (MorphiumDriverException e) {
+                MorphiumDriverException ex = new MorphiumDriverException("Error parsing array filter :: caused by :: " + e.getMessage());
+                ex.setMongoCode(e.getMongoCode());
+                throw ex;
+            }
             Set<String> ids = new LinkedHashSet<>();
             collectFilterIdentifiers(filter, ids);
 
@@ -13050,15 +13120,7 @@ public class InMemoryDriver implements MorphiumDriver, MongoConnection {
                 if (operator.equals("$pull") && value instanceof Map<?, ?> condition) {
                     QueryHelper.rejectWhereInContext(condition);
                     PathLimit.checkFilter(condition);
-                    boolean hasOperator = condition.keySet().stream().anyMatch(k -> String.valueOf(k).startsWith("$"));
-                    boolean hasField = condition.keySet().stream().anyMatch(k -> !String.valueOf(k).startsWith("$"));
-
-                    if (hasOperator && hasField) {
-                        String bad = condition.keySet().stream().map(String::valueOf)
-                                .filter(k -> k.startsWith("$")).findFirst().orElseThrow();
-                        throw updateError(2, "unknown top level operator: " + bad
-                                          + ". If you have a field name that starts with a '$' symbol, consider using $getField or $setField.");
-                    }
+                    FilterSyntax.checkPull(condition);
                 }
 
                 if (operator.equals("$currentDate")) {
@@ -17313,6 +17375,11 @@ public class InMemoryDriver implements MorphiumDriver, MongoConnection {
         for (IndexRequest request : requests) {
             if (request.options() != null && request.options().get("partialFilterExpression") != null) {
                 QueryHelper.rejectWhereInContext(request.options().get("partialFilterExpression"));
+
+                // an index of a dump or of the primary is built as it is, also with a filter that is refused today
+                if (!asReceived.get() && request.options().get("partialFilterExpression") instanceof Map<?, ?> partial) {
+                    FilterSyntax.check(partial);
+                }
             }
 
             checkIndexPaths(request.key(), request.options());

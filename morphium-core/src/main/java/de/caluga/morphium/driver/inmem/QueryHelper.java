@@ -63,7 +63,9 @@ public class QueryHelper {
         "$geoIntersects", "$geoWithin", "$within", "$near", "$nearSphere", "$box", "$center",
         "$centerSphere", "$geometry", "$maxDistance", "$minDistance", "$polygon",
         // Miscellaneous
-        "$comment", "$meta", "$slice", "$natural",
+        "$comment", "$meta", "$slice", "$natural", "$alwaysTrue", "$alwaysFalse",
+        // the fields of a DBRef, they are matched as field names
+        "$ref", "$id", "$db",
         // Internal operators (transformed by InMemoryDriver)
         "$textSearch"
     );
@@ -72,148 +74,13 @@ public class QueryHelper {
         return KNOWN_OPERATORS.contains(op);
     }
 
-    // Operators whose payload is itself a query document (or list of query documents).
-    // Only recurse into these — other operators carry expressions (e.g. aggregation
-    // operators like $dateFromString inside $expr), regex options, geometry, bit masks
-    // etc., which must not be validated as if they were query operators.
-    private static final Set<String> QUERY_CONTAINER_OPERATORS = Set.of(
-        "$and", "$or", "$nor", "$not", "$elemMatch"
-    );
-
     /**
-     * Validates a query for unknown operators before execution.
-     * Should be called before processing to catch invalid queries even on empty collections.
-     * @param query the query to validate
-     * @throws IllegalArgumentException if an unknown operator is found
+     * Refuses a filter that mongod refuses, see {@link FilterSyntax}. For callers that check a query before it runs, also on an empty or missing collection.
+     *
+     * @throws de.caluga.morphium.driver.MorphiumDriverException with the code of mongod
      */
-    @SuppressWarnings("unchecked")
     public static void validateQuery(Map<String, Object> query) {
-        if (query == null || query.isEmpty()) {
-            return;
-        }
-        validateWherePlacement(query, true);
-        validateRegexCondition(query);
-        for (String key : query.keySet()) {
-            // Check for unknown $ operators at top level (field names starting with $ that aren't known operators)
-            if (key.startsWith("$") && !isKnownOperator(key)) {
-                throw new IllegalArgumentException("unknown top level operator: " + key);
-            }
-            if (("$in".equals(key) || "$nin".equals(key)) && !isValueList(query.get(key))) {
-                throw new IllegalArgumentException(key + " requires an array operand");
-            }
-
-            // Skip recursion into operators whose payload is not a query document
-            // (e.g. $expr/$jsonSchema/$where carry aggregation expressions, not queries).
-            if (key.startsWith("$") && !QUERY_CONTAINER_OPERATORS.contains(key)) {
-                continue;
-            }
-
-            Object value = query.get(key);
-            if (value instanceof Map) {
-                @SuppressWarnings("unchecked")
-                Map<String, Object> subQuery = (Map<String, Object>) value;
-                validateRegexCondition(subQuery);
-                // For field queries like {"field": {"$eq": value}}, validate the operators
-                for (String subKey : subQuery.keySet()) {
-                    if (subKey.startsWith("$") && !isKnownOperator(subKey)) {
-                        throw new IllegalArgumentException("unknown operator: " + subKey);
-                    }
-                    if (("$in".equals(subKey) || "$nin".equals(subKey)) && !isValueList(subQuery.get(subKey))) {
-                        throw new IllegalArgumentException(subKey + " requires an array operand");
-                    }
-                    // Only recurse into operators whose payload is itself a query document.
-                    if (!QUERY_CONTAINER_OPERATORS.contains(subKey)) {
-                        continue;
-                    }
-                    Object subValue = subQuery.get(subKey);
-                    if (subValue instanceof Map) {
-                        validateQuery((Map<String, Object>) subValue);
-                    } else if (subValue instanceof List) {
-                        for (Object item : (List<?>) subValue) {
-                            if (item instanceof Map) {
-                                validateQuery((Map<String, Object>) item);
-                            }
-                        }
-                    }
-                }
-            } else if (value instanceof List) {
-                // Handle top-level $and, $or, $nor
-                for (Object item : (List<?>) value) {
-                    if (item instanceof Map) {
-                        validateQuery((Map<String, Object>) item);
-                    }
-                }
-            }
-        }
-    }
-
-    @SuppressWarnings("unchecked")
-    private static void validateWherePlacement(Map<?, ?> query, boolean topLevel) {
-        if (query == null) {
-            return;
-        }
-        for (Map.Entry<?, ?> e : query.entrySet()) {
-            String key = String.valueOf(e.getKey());
-            Object value = e.getValue();
-            if ("$in".equals(key) || "$nin".equals(key)) {
-                rejectWhereNestedUnderIn(value);
-            }
-            if ("$where".equals(key)) {
-                if (!topLevel) {
-                    throw JsSandbox.coded(JsSandbox.CODE_BAD_VALUE,
-                            "$where can only be applied to the top-level document");
-                }
-                if (!(value instanceof String)) {
-                    throw JsSandbox.coded(JsSandbox.CODE_BAD_VALUE, "$where got bad type");
-                }
-                JsSandbox.validateWhereSource((String) value);
-            } else if ("$and".equals(key) || "$or".equals(key) || "$nor".equals(key)) {
-                if (value instanceof List<?> list) {
-                    for (Object item : list) {
-                        if (item instanceof Map<?, ?> m) {
-                            validateWherePlacement(m, topLevel);
-                        }
-                    }
-                }
-            } else if ("$not".equals(key)) {
-                rejectWhereInContext(value, "$where can only be applied to the top-level document");
-            } else if (key.startsWith("$")) {
-                rejectWhereInContext(value, "$where can only be applied to the top-level document");
-            } else if (value instanceof Map<?, ?> fieldMap) {
-                if (fieldMap.containsKey("$where")) {
-                    throw JsSandbox.coded(JsSandbox.CODE_BAD_VALUE, "$where cannot be applied to a field");
-                }
-                for (Map.Entry<?, ?> fe : fieldMap.entrySet()) {
-                    String fk = String.valueOf(fe.getKey());
-                    if ("$in".equals(fk) || "$nin".equals(fk)) {
-                        rejectWhereNestedUnderIn(fe.getValue());
-                    }
-                }
-                if (fieldMap.containsKey("$elemMatch")) {
-                    rejectWhereInContext(fieldMap.get("$elemMatch"),
-                            "$where can only be applied to the top-level document");
-                }
-                if (fieldMap.containsKey("$not")) {
-                    rejectWhereInContext(fieldMap.get("$not"), "$where cannot be applied to a field");
-                }
-            }
-        }
-    }
-
-
-    private static void rejectWhereNestedUnderIn(Object value) {
-        if (value instanceof Map<?, ?> map) {
-            for (Map.Entry<?, ?> e : map.entrySet()) {
-                if ("$where".equals(String.valueOf(e.getKey()))) {
-                    throw JsSandbox.coded(JsSandbox.CODE_BAD_VALUE, "cannot nest $ under $in");
-                }
-                rejectWhereNestedUnderIn(e.getValue());
-            }
-        } else if (value instanceof List<?> list) {
-            for (Object item : list) {
-                rejectWhereNestedUnderIn(item);
-            }
-        }
+        FilterSyntax.check(query);
     }
 
     /** Refuses a $where anywhere in the given document or pipeline (aggregation, validators, arrayFilters, $pull, projection). */
@@ -349,6 +216,14 @@ public class QueryHelper {
                         ret = true;
                         continue;
                     }
+
+                case "$comment":
+                case "$alwaysTrue":
+                    ret = true;
+                    continue;
+
+                case "$alwaysFalse":
+                    return false;
 
                 case "$expr": {
                         org.slf4j.LoggerFactory.getLogger(QueryHelper.class).debug("QueryHelper: evaluating $expr = {}", query.get(keyQuery));
@@ -1139,13 +1014,14 @@ public class QueryHelper {
      * is a literal document value on mongodb: {@code {field: {a: 1}}} matches a document (or an
      * array element) equal to it, not an operator expression.
      */
+    /** whether a document is a set of operators: its first key decides, as on mongod. A DBRef is a document */
     static boolean isOperatorMap(Map<?, ?> m) {
-        for (Object k : m.keySet()) {
-            if (k instanceof String ks && ks.startsWith("$")) {
-                return true;
-            }
+        if (m.isEmpty()) {
+            return false;
         }
-        return false;
+
+        Object first = m.keySet().iterator().next();
+        return first instanceof String key && key.startsWith("$") && !("$ref".equals(key) && m.containsKey("$id"));
     }
 
     static boolean matchesJsonSchema(Map<String, Object> schema, Map<String, Object> document) {

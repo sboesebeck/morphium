@@ -2679,6 +2679,8 @@ public class InMemAggregator<T, R> implements Aggregator<T, R> {
 
         List<Map<String, Object>> pipeline = stages;
         QueryHelper.rejectWhereInContext(pipeline);
+        // every filter of the pipeline, before the first stage runs
+        FilterSyntax.checkPipeline(pipeline);
         List<Map<String, Object>> result;
         int firstStage = 0;
 

@@ -55,6 +55,20 @@ final class CollectionValidator {
     }
 
     /**
+     * The rule of a command (create, collMod): as {@link #create}, and the validator is also checked like any filter. A rule of a dump or of the primary is not, it
+     * is taken as it was accepted there.
+     */
+    static CollectionValidator createStrict(Map<String, Object> options) throws MorphiumDriverException {
+        CollectionValidator rule = create(options);
+
+        if (rule != null && options.get("validator") instanceof Map<?, ?> validator) {
+            FilterSyntax.check(validator);
+        }
+
+        return rule;
+    }
+
+    /**
      * @param options as {@link #optionsOf} returns them
      * @return the rule, null if the options hold none
      * @throws MorphiumDriverException with the code of mongod for a rule that mongod refuses, or that this engine cannot enforce

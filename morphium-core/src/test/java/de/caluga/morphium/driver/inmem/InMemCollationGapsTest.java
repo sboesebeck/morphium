@@ -469,7 +469,7 @@ public class InMemCollationGapsTest {
     @Test
     void collatedExprEqNullMatchesTheUncollatedPathWithoutThrowing() throws Exception {
         InMemoryDriver drv = exprSeeded();
-        Map<String, Object> query = Doc.of("$expr", Doc.of("$eq", null));
+        Map<String, Object> query = Doc.of("$expr", Doc.of("$eq", java.util.Arrays.asList("$n", null)));
         List<Object> uncollated = drv.find(DB, COLL, query, Doc.of("_id", 1), null, null, 0, 0)
                 .stream().map(d -> d.get("_id")).collect(Collectors.toList());
         List<Object> collated = drv.find(DB, COLL, query, Doc.of("_id", 1), null, ciCollation(), 0, 0)
