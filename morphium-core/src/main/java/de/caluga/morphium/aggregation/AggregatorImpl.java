@@ -500,8 +500,12 @@ public class AggregatorImpl<T, R> implements Aggregator<T, R> {
             cmd.setDb(morphium.getDatabase())
             .setColl(getCollectionName())
             .setPipeline(getPipeline())
-            .setExplain(isExplain())
             .setAllowDiskUse(isUseDisk());
+
+            // #689: explain:false is refused inside an explain command, which explain() builds from this command
+            if (isExplain()) {
+                cmd.setExplain(true);
+            }
 
             int timeout = morphium.getConfig().connectionSettings().getDefaultQueryTimeoutMS();
             if (timeout > 0) {

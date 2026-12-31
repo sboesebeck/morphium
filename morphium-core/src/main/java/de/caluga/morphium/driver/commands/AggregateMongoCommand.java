@@ -333,6 +333,9 @@ public class AggregateMongoCommand extends ReadMongoCommand<AggregateMongoComman
         var m=asMap();
         m.remove("$db");
         m.remove("coll");
+        // mongod refuses both inside the explained command (code 9), and nothing is written
+        m.remove("explain");
+        m.remove("writeConcern");
         explainCommand.setCommand(m);
         explainCommand.setDb(getDb()).setColl(getColl());
         int msg=explainCommand.executeAsync();

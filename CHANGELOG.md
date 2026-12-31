@@ -359,6 +359,9 @@ One atomic conditional update or upsert per repository method (`where`, `set`, `
 
 ### Fixed
 
+#### `Aggregator.explain()` works on mongod (#689)
+It sent `explain: false` inside the explained command, which mongod refuses (code 9). `explain` is only sent when set, and `AggregateMongoCommand.explain()` leaves it and `writeConcern` out of the explained command.
+
 #### An aggregation with `defaultQueryTimeoutMS` works on mongod (#688)
 The timeout went out as `maxWaitTime`, which mongod refuses (40415), so every aggregation failed. It is sent as `maxTimeMS`, also when set with `AggregateMongoCommand.setMaxWaitTime`. As with every `maxTimeMS`, mongod counts the working time of all batches of a cursor together.
 
