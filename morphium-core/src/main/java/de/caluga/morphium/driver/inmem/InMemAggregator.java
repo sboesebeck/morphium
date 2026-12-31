@@ -1390,9 +1390,7 @@ public class InMemAggregator<T, R> implements Aggregator<T, R> {
                                     Object merged = computedValueOrMissing(mergeValue, o);
 
                                     for (Object item : merged instanceof List<?> l ? l : Collections.singletonList(merged)) {
-                                        if (item instanceof Map) {
-                                            mergedDoc.putAll((Map<String, Object>) item);
-                                        }
+                                        addToMerge(mergedDoc, item);
                                     }
 
                                     // Merge into existing result for this group
@@ -1422,6 +1420,21 @@ public class InMemAggregator<T, R> implements Aggregator<T, R> {
 
                                     break;
                                 }
+
+                                case "$firstN":
+                                case "$lastN":
+                                case "$minN":
+                                case "$maxN":
+                                case "$top":
+                                case "$bottom":
+                                case "$topN":
+                                case "$bottomN":
+                                case "$median":
+                                case "$percentile":
+                                    // needs all documents of the group, see the finalize pass below
+                                    //noinspection unchecked
+                                    ((List<Map<String, Object>>) res.get(id).computeIfAbsent(fld, k -> new ArrayList<>())).add(o);
+                                    break;
 
                                 case "$accumulator":
                                     throw new UnsupportedOperationException(op + " not implemented yet,sorry");
@@ -1470,6 +1483,18 @@ public class InMemAggregator<T, R> implements Aggregator<T, R> {
                     }
 
                     String op = ((Map<String, Object>) opValue).keySet().stream().findFirst().orElse(null);
+
+                    if (COLLECTING_ACCUMULATORS.contains(op)) {
+                        Object operand = ((Map<?, ?>) opValue).get(op);
+
+                        for (Map<String, Object> groupResult : res.values()) {
+                            //noinspection unchecked
+                            List<Map<String, Object>> docs = (List<Map<String, Object>>) groupResult.get(fld);
+                            groupResult.put(fld, accumulateCollected(op, operand, docs, groupResult.get("_id")));
+                        }
+
+                        continue;
+                    }
 
                     if (!"$stdDevPop".equals(op) && !"$stdDevSamp".equals(op)) {
                         continue;
@@ -3135,6 +3160,10 @@ public class InMemAggregator<T, R> implements Aggregator<T, R> {
                 throw mongoCommandError(15952, "unknown group operator '" + op + "'");
             }
 
+            if (COLLECTING_ACCUMULATORS.contains(op)) {
+                checkCollectingAccumulator(op, m.get(op));
+            }
+
             if (op.equals("$count")) {
                 Object operand = m.get(op);
 
@@ -3147,6 +3176,135 @@ public class InMemAggregator<T, R> implements Aggregator<T, R> {
                 }
             }
         }
+    }
+
+    private static final Set<String> COLLECTING_ACCUMULATORS = Set.of("$firstN", "$lastN", "$minN", "$maxN", "$top", "$bottom", "$topN",
+            "$bottomN", "$median", "$percentile");
+
+    private void addToMerge(Map<String, Object> merged, Object item) {
+        if (item instanceof Map<?, ?> m) {
+            m.forEach((k, v) -> merged.put(String.valueOf(k), v));
+        } else if (item != null && item != ExprPaths.MISSING) {
+            throw mongoCommandError(5911200, "$mergeObjects only supports objects");
+        }
+    }
+
+    /** what mongod refuses in the argument of an accumulator that looks at several documents, before it reads one (#698) */
+    private void checkCollectingAccumulator(String op, Object operand) {
+        boolean statistics = op.equals("$median") || op.equals("$percentile");
+        boolean sorting = op.startsWith("$top") || op.startsWith("$bottom");
+
+        if (operand instanceof List) {
+            throw mongoCommandError(40237, "The " + op + " accumulator is a unary operator");
+        }
+
+        if (!(operand instanceof Map<?, ?> args)) {
+            throw mongoCommandError(5787801, "the specification of " + op + " must be an object");
+        }
+
+        List<String> names = new ArrayList<>();
+
+        if (statistics) {
+            names.add("input");
+            names.add("method");
+
+            if (op.equals("$percentile")) {
+                names.add("p");
+            }
+        } else {
+            if (!sorting || op.endsWith("N")) {
+                names.add("n");
+            }
+
+            if (sorting) {
+                names.add("sortBy");
+                names.add("output");
+            } else {
+                names.add("input");
+            }
+        }
+
+        for (Object key : args.keySet()) {
+            if (!names.contains(String.valueOf(key))) {
+                int code = statistics ? 40415 : sorting ? 5788002 : 5787901;
+                throw mongoCommandError(code, "unknown argument of " + op + ": " + key);
+            }
+        }
+
+        for (String name : names) {
+            if (args.containsKey(name)) {
+                continue;
+            }
+
+            int code = statistics ? 40414 : switch (name) {
+                case "n" -> sorting ? 5788003 : 5787906;
+                case "input" -> 5787907;
+                case "output" -> 5788004;
+                default -> 5788005;
+            };
+            throw mongoCommandError(code, "missing value for '" + name + "' in " + op);
+        }
+
+        if (statistics && !"approximate".equals(constantValue(args.get("method")))) {
+            throw mongoCommandError(2, "Currently only 'approximate' can be used as a percentile 'method'.");
+        }
+
+        if (op.equals("$percentile")) {
+            Object p = args.get("p");
+
+            if (p instanceof List<?> l && (l.isEmpty()
+                    || l.stream().anyMatch(v -> v instanceof Number n && (n.doubleValue() < 0 || n.doubleValue() > 1)))) {
+                throw mongoCommandError(7750303, "The $percentile 'p' field must be an array of numbers from [0.0, 1.0]");
+            }
+        }
+
+        // an 'n' that is written down is checked here, one that is computed once the group is known
+        Object n = names.contains("n") ? args.get("n") : null;
+
+        if (names.contains("n") && !(n instanceof Map) && !(n instanceof Expr) && !(n instanceof String s && s.startsWith("$"))) {
+            positiveN(n, 7548606);
+        }
+    }
+
+    private static Object constantValue(Object value) {
+        return value instanceof Expr.ValueExpr e ? e.evaluate(new HashMap<>()) : value;
+    }
+
+    private int positiveN(Object n, int code) {
+        if (!(n instanceof Number number) || number.longValue() < 1) {
+            throw mongoCommandError(code, "parameter 'n' must be coercible to a positive 64-bit integer");
+        }
+
+        return (int) Math.min(number.longValue(), Integer.MAX_VALUE);
+    }
+
+    /** an accumulator over all documents of a group or bucket; 'n' may refer to the {@code _id} of the group */
+    @SuppressWarnings("unchecked")
+    private Object accumulateCollected(String op, Object operand, List<Map<String, Object>> docs, Object id) {
+        Map<String, Object> args = new LinkedHashMap<>((Map<String, Object>) operand);
+
+        if (op.equals("$median") || op.equals("$percentile")) {
+            List<Object> numbers = new ArrayList<>();
+
+            for (Map<String, Object> doc : docs) {
+                if (projectComputedValue(args.get("input"), doc) instanceof Number n) {
+                    numbers.add(n);
+                }
+            }
+
+            // numbers cannot be mistaken for expressions
+            args.put("input", numbers);
+            return Expr.parse(Map.of(op, args)).evaluate(new HashMap<>());
+        }
+
+        if (args.containsKey("n")) {
+            Object spec = args.get("n");
+            Object n = spec instanceof Number ? spec
+                    : projectComputedValue(spec, id instanceof Map ? (Map<String, Object>) id : new HashMap<>());
+            args.put("n", positiveN(n, 7548607));
+        }
+
+        return windowAccumulate(op, args, docs, 0, docs.size() - 1);
     }
 
     /** $group and $bucket take one expression for these accumulators, not the list of arguments of the expression operators */
@@ -3274,6 +3432,37 @@ public class InMemAggregator<T, R> implements Aggregator<T, R> {
                         }
                     }
                     return new ArrayList<>(uniqueSet.values());
+
+                case "$mergeObjects": {
+                    Map<String, Object> merged = new LinkedHashMap<>();
+
+                    for (Map<String, Object> doc : groupDocs) {
+                        Object value = computedValueOrMissing(operand, doc);
+
+                        for (Object item : value instanceof List<?> l ? l : Collections.singletonList(value)) {
+                            addToMerge(merged, item);
+                        }
+                    }
+
+                    return merged;
+                }
+
+                case "$stdDevPop":
+                case "$stdDevSamp":
+                    return windowAccumulate(operation, operand, groupDocs, 0, groupDocs.size() - 1);
+
+                case "$firstN":
+                case "$lastN":
+                case "$minN":
+                case "$maxN":
+                case "$top":
+                case "$bottom":
+                case "$topN":
+                case "$bottomN":
+                case "$median":
+                case "$percentile":
+                    // the buckets have no _id an argument could refer to
+                    return accumulateCollected(operation, operand, groupDocs, null);
 
                 case "$setUnion":
                 case "$concatArrays":
