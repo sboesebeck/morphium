@@ -20,6 +20,7 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
 import java.text.Collator;
+import java.util.function.BiFunction;
 import java.util.*;
 import java.util.stream.Collectors;
 
@@ -2129,16 +2130,11 @@ public class InMemAggregator<T, R> implements Aggregator<T, R> {
                 if (spec instanceof String name) {
                     unionColl = name;
                 } else if (spec instanceof Map<?, ?> unionSpec) {
-                    if (!(unionSpec.get("coll") instanceof String name)) {
-                        throw mongoCommandError(9, "$unionWith stage without explicit collection must have a pipeline with $documents as first stage");
-                    }
-
-                    unionColl = name;
+                    // checked by FilterSyntax.checkPipeline: without coll the sub-pipeline starts with $documents
+                    unionColl = (String) unionSpec.get("coll");
 
                     if (unionSpec.get("pipeline") instanceof List<?> pl) {
                         unionStages = pl;
-                    } else if (unionSpec.get("pipeline") != null) {
-                        throw mongoCommandError(9, "$unionWith 'pipeline' must be an array");
                     }
                 } else {
                     throw mongoCommandError(9, "the $unionWith stage specification must be an object or string");
@@ -2148,7 +2144,8 @@ public class InMemAggregator<T, R> implements Aggregator<T, R> {
                 List<Map<String, Object>> unioned;
 
                 try {
-                    unioned = new ArrayList<>(unionDriver.find(morphium.getConfig().connectionSettings().getDatabase(), unionColl, new HashMap<>(), null, null, 0, 0));
+                    unioned = unionColl == null ? new ArrayList<>()
+                              : new ArrayList<>(unionDriver.find(morphium.getConfig().connectionSettings().getDatabase(), unionColl, new HashMap<>(), null, null, 0, 0));
                 } catch (MorphiumDriverException e) {
                     throw new IllegalArgumentException(e.getMessage(), e);
                 }
@@ -2914,6 +2911,87 @@ public class InMemAggregator<T, R> implements Aggregator<T, R> {
      */
     private Object accumulatorOperand(Object spec, Map<String, Object> o) {
         return projectComputedValue(spec, o);
+    }
+
+    // ---- pipeline-style update (#399) ------------------------------------------------------
+
+    private static final Object UPDATE_REMOVE = new Object();
+
+    /**
+     * The document the stages of a pipeline-style update make of {@code doc}; the driver has checked the stages. The variables are bound as "$name"
+     * only, so that none of them hides a field of the document.
+     */
+    Map<String, Object> applyUpdatePipeline(List<Map<String, Object>> pipeline, Map<String, Object> doc, Map<String, Object> variables) {
+        Map<String, Object> bound = new LinkedHashMap<>();
+        bound.put("$REMOVE", UPDATE_REMOVE);
+        bound.put("$NOW", new Date());
+
+        if (variables != null) {
+            variables.forEach((name, value) -> bound.put("$" + name, value));
+        }
+
+        Map<String, Object> current = doc;
+
+        for (Map<String, Object> stage : pipeline) {
+            String name = stage.keySet().iterator().next();
+            Object body = stage.get(name);
+            BiFunction<Object, Map<String, Object>, Object> evaluator = (value, document) -> updateExpression(value, document, bound);
+
+            switch (name) {
+                case "$unset":
+                    current = ProjectionSpec.unset(body, f -> f).apply(current, evaluator, false);
+                    break;
+
+                case "$replaceRoot":
+                case "$replaceWith": {
+                    Object result = updateExpression(name.equals("$replaceRoot") ? ((Map<?, ?>) body).get("newRoot") : body, current, bound);
+
+                    if (!(result instanceof Map)) {
+                        throw mongoCommandError(40228, "'newRoot' expression must evaluate to an object");
+                    }
+
+                    //noinspection unchecked
+                    current = new LinkedHashMap<>((Map<String, Object>) result);
+                    break;
+                }
+
+                default: {
+                    boolean addFields = !name.equals("$project");
+                    @SuppressWarnings("unchecked")
+                    Map<String, Object> spec = (Map<String, Object>) body;
+                    current = (addFields ? ProjectionSpec.addFields(spec) : ProjectionSpec.project(spec)).apply(current, evaluator, addFields);
+                }
+            }
+        }
+
+        return current;
+    }
+
+    private Object updateExpression(Object value, Map<String, Object> document, Map<String, Object> variables) {
+        Object ret = value;
+
+        if (value instanceof String s && s.startsWith("$") && !s.startsWith("$$")) {
+            ret = ExprPaths.get(document, s.substring(1));
+        } else if (value instanceof List<?> list) {
+            List<Object> elements = new ArrayList<>(list.size());
+
+            for (Object element : list) {
+                Object e = updateExpression(element, document, variables);
+                elements.add(e == ExprPaths.MISSING ? null : e);
+            }
+
+            return elements;
+        } else if (value instanceof String || value instanceof Map || value instanceof Expr) {
+            boolean expression = !(value instanceof String s) || s.startsWith("$$");
+
+            if (expression) {
+                Map<String, Object> context = new LinkedHashMap<>(document);
+                context.putAll(variables);
+                ret = Expr.parse(value).evaluateOrMissing(context);
+            }
+        }
+
+        return ret == UPDATE_REMOVE ? ExprPaths.MISSING : ret;
     }
 
     // ---- $merge whenMatched pipeline (#241) ----------------------------------------------

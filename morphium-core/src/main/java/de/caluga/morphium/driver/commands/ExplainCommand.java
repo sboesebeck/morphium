@@ -49,9 +49,10 @@ public class ExplainCommand extends MongoCommand<ExplainCommand> {
         // GenericCommand dispatch) - the Java-side FindCommand#explain/CountMongoCommand#explain
         // helpers set `coll` explicitly via setColl() and never call fromMap() at all.
         if (inner != null) {
-            for (String wrappedCommandKey : List.of("find", "count", "aggregate", "distinct", "delete", "update", "findAndModify", "mapReduce")) {
+            // findAndModify first: its "update" is the update, not a collection
+            for (String wrappedCommandKey : List.of("findAndModify", "findandmodify", "find", "count", "aggregate", "distinct", "delete", "update", "mapReduce")) {
                 Object collValue = inner.get(wrappedCommandKey);
-                if (collValue != null) {
+                if (collValue instanceof String) {
                     setColl(String.valueOf(collValue));
                     break;
                 }

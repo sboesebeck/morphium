@@ -65,7 +65,10 @@ final class FilterSyntax {
         return false;
     }
 
-    /** the filters of a pipeline: $match, sub pipelines, restrictSearchWithMatch and the query of $geoNear, all before any stage runs */
+    /**
+     * The filters of a pipeline: $match, sub pipelines, restrictSearchWithMatch and the query of $geoNear, and the specifications of $count and
+     * $unionWith, all before any stage runs.
+     */
     static void checkPipeline(List<?> pipeline) throws MorphiumDriverException {
         if (pipeline == null) {
             return;
@@ -74,6 +77,14 @@ final class FilterSyntax {
         for (int i = 0; i < pipeline.size(); i++) {
             if (!(pipeline.get(i) instanceof Map<?, ?> stage)) {
                 continue;
+            }
+
+            if (stage.containsKey("$count")) {
+                checkCount(stage.get("$count"));
+            }
+
+            if (stage.get("$unionWith") instanceof Map<?, ?> union) {
+                checkUnionWith(union);
             }
 
             Object match = stage.get("$match");
@@ -97,6 +108,82 @@ final class FilterSyntax {
             } else if (stage.get("$geoNear") instanceof Map<?, ?> near && near.get("query") instanceof Map<?, ?> filter) {
                 check(filter, Context.AGGREGATION);
             }
+        }
+    }
+
+    private static void checkCount(Object field) throws MorphiumDriverException {
+        if (field instanceof de.caluga.morphium.aggregation.Expr expression) {
+            field = expression.toQueryObject();
+        }
+
+        if (!(field instanceof String name)) {
+            throw refused(40156, "the count field must be a non-empty string");
+        }
+
+        if (name.isEmpty()) {
+            throw refused(40157, "the count field must be a non-empty string");
+        }
+
+        if (name.startsWith("$")) {
+            throw refused(40158, "the count field cannot be a $-prefixed path");
+        }
+
+        if (name.indexOf('\0') >= 0) {
+            throw refused(40159, "the count field cannot contain a null byte");
+        }
+
+        if (name.contains(".")) {
+            throw refused(40160, "the count field cannot contain '.'");
+        }
+
+        if (name.equals("_id")) {
+            throw refused(9039800, "the count field cannot be '_id'");
+        }
+    }
+
+    private static final Set<String> UNION_WITH_FIELDS = Set.of("coll", "pipeline");
+
+    private static void checkUnionWith(Map<?, ?> union) throws MorphiumDriverException {
+        for (Object field : union.keySet()) {
+            if (!UNION_WITH_FIELDS.contains(String.valueOf(field))) {
+                throw refused(40415, "BSON field '$unionWith." + field + "' is an unknown field.");
+            }
+        }
+
+        Object coll = union.get("coll");
+        Object pipeline = union.get("pipeline");
+
+        if (union.containsKey("pipeline") && !(pipeline instanceof List)) {
+            throw refused(14, "A pipeline must be an array of objects");
+        }
+
+        boolean documentsFirst = pipeline instanceof List<?> stages && !stages.isEmpty() && stages.get(0) instanceof Map<?, ?> first
+                && first.containsKey("$documents");
+
+        if (coll == null && !documentsFirst) {
+            throw refused(9, "$unionWith stage without explicit collection must have a pipeline with $documents as first stage");
+        }
+
+        if (coll != null && !(coll instanceof String)) {
+            throw refused(14, "BSON field '$unionWith.coll' is the wrong type, expected type 'string'");
+        }
+
+        if (coll != null && documentsFirst) {
+            throw refused(73, "'$documents' can only be run with database or cluster-level aggregation {aggregate: 1}");
+        }
+
+        if (pipeline instanceof List<?> stages) {
+            for (Object stage : stages) {
+                if (!(stage instanceof Map<?, ?> spec)) {
+                    throw refused(14, "Each element of the 'pipeline' array must be an object");
+                }
+
+                if (spec.size() != 1) {
+                    throw refused(40323, "A pipeline stage specification object must contain exactly one field.");
+                }
+            }
+
+            checkPipeline(stages);
         }
     }
 

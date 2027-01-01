@@ -376,11 +376,17 @@ An `update` whose `u` is an array of stages (`$set`, `$unset`, `$project`, `$add
 
 `$replaceWith` of the in-memory aggregation read a document as `{newRoot: ...}`, so `{$replaceWith: {_id: 1, z: 1}}` failed with 40228; the spec of `$replaceWith` is the expression, only `$replaceRoot` names it `newRoot`.
 
+PoppyDB runs pipeline-style updates of the `update` command too (they failed with a `ClassCastException`), with the constants `c` of a statement and the `let` of the command. As on mongod, the shape of every statement is checked before the first one runs, an unknown or malformed stage fails the whole command, and the other errors of a pipeline are write errors, also when no document matches. The values a pipeline writes share nothing with each other, and the change stream reports such an update as `update` with `updatedFields`, `removedFields` and `truncatedArrays`, or as `replace` if that delta is not smaller than the new document; every `update` event carries `truncatedArrays` now. `findAndModify` with `remove` and `update`, with neither of them or with an `update` of another type is refused with 9, and `count` applies `skip` and `limit` on the InMemoryDriver and on PoppyDB.
+
 #### InMemoryDriver and PoppyDB: `$unionWith` works; `Aggregator.unionWith(Aggregator)` names the collection of the inner aggregator (#337)
 `Aggregator.unionWith(...)` is part of the API, but the in-memory executor answered every `$unionWith` with "Unrecognized pipeline stage name" (40324). It appends the documents of the other collection, or the result of a sub-pipeline on it, to the stream as it is: the stages before it do not touch them, the stages after it see all of them; a collection that does not exist adds nothing, a malformed specification is refused with code 9 as on mongod. `unionWith(Aggregator)` wrote the collection of the *outer* aggregator into the stage, on every driver, so it united a collection with itself; it takes the collection of the inner aggregator now.
 
+`$unionWith` refuses an unknown field (40415), a pipeline or stage of the wrong type (14) and a refused sub-pipeline with the code of mongod, also on empty collections, and `{pipeline: [{$documents: [...]}]}` works without `coll`. `$count` refuses the field names mongod refuses (40156 to 40160).
+
 #### InMemoryDriver and PoppyDB: `explain` of a write, `findAndModify`, `distinct`, `aggregate` or `mapReduce` plans its filter (#584)
 Only `find` and `count` were planned; `explain` of the others answered the plan of an empty query (`COLLSCAN`, `parsedQuery: {}`) whatever the filter was, and did not refuse a filter that mongod refuses. The filter of the first statement of a `delete` or `update` (one document unless `multi` or a limit other than 1), the `query` of `findAndModify`, `distinct` and `mapReduce` and a leading `$match` of an `aggregate` are planned now, with their collation, and `executionStats` runs that filter. A capped collection without `max` takes inserts (pinned by a test).
+
+Over PoppyDB the `explain` of a `findAndModify` planned a collection named after its update. The `explain` of more than one `delete` or `update` statement is refused with 16, and that of a write reports `nReturned: 0`.
 
 #### InMemoryDriver and PoppyDB: filters, regular expressions, collations, hints and `$pull` answer as MongoDB does (#697, #584)
 - An invalid filter is refused with the code of MongoDB by every command, also for a missing collection. `$comment` is ignored (it matched nothing), `$alwaysTrue`
