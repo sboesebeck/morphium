@@ -692,6 +692,8 @@ PoppyDB can periodically dump all databases to disk and restore them on startup.
 
 **File names.** A database whose name is plain printable ASCII without upper case letters and without characters or device names that a file system reserves is dumped to `<db>.morphium.gz`. Every other name is escaped, so that two databases never share a file: `~<hex of the UTF-8 name>.morphium.gz`, or `~h<SHA-256>.morphium.gz` for very long names. The name of the database is read from the content of the file. Files of older versions are restored and renamed with the next dump; a file that would be overwritten and cannot be assigned is set aside as `<name>.superseded[.n]`, never deleted. A database whose old file cannot be renamed is reported as skipped. An older version reads escaped files by their content and writes plain names again, so after a downgrade two such databases collide as before.
 
+**Dropped databases.** At the first dump after a `dropDatabase` (also one that a secondary received by replication) the file of the database is renamed to `<name>.dropped`, so it is not restored; rename it back to `<name>.morphium.gz` to restore it. Only one such file per database is kept, a later drop replaces it. The file of a database that was never loaded, for example after a failed restore, stays. The drop is remembered in memory: a node that crashes before the next dump restores the database again.
+
 **How it works:**
 - On startup: If dump files exist in the configured directory, they are automatically restored.
 - During runtime: If `--dump-interval` is set, databases are dumped periodically.

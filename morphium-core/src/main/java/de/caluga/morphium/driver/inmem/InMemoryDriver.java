@@ -188,6 +188,8 @@ public class InMemoryDriver implements MorphiumDriver, MongoConnection {
     // If you want sharing between Morphium instances, enable it via
     // `cfg.driverSettings().setInMemorySharedDatabases(true)` which reuses the SAME driver instance.
     private final Map<String, Map<String, List<Map<String, Object>>>> database = new ConcurrentHashMap<>();
+    /** databases that were dropped, with the dump directories that know it already (#700) */
+    private final Map<String, Set<Path>> droppedDatabases = new ConcurrentHashMap<>();
     // Databases skipped or failed during the last dumpAllToDirectory pass (#551).
     private volatile List<String> lastDumpSkippedDatabases = List.of();
     // ReadWriteLocks per collection for fine-grained concurrency control
@@ -1901,6 +1903,61 @@ public class InMemoryDriver implements MorphiumDriver, MongoConnection {
     }
 
     /**
+     * The dump files of databases that were dropped would bring them back at the next restore (#700). They are renamed to {@code <name>.dropped}, once per
+     * directory, so that a file somebody renames back later stays. Nothing is deleted but the file set aside by an earlier drop of the same database: a database
+     * that is created and dropped all the time leaves one file.
+     *
+     * @return the databases whose file could not be renamed
+     */
+    private List<String> setDroppedDumpsAside(File dir) {
+        List<String> failed = new ArrayList<>();
+        Path directory = dir.toPath().toAbsolutePath().normalize();
+
+        for (var dropped : droppedDatabases.entrySet()) {
+            String db = dropped.getKey();
+
+            if (database.containsKey(db)) {
+                droppedDatabases.remove(db, dropped.getValue());
+                continue;
+            }
+
+            if (!isSafeDumpDatabaseName(dir, db, false) || dumpFileName(db) == null || !dropped.getValue().add(directory)) {
+                continue;
+            }
+
+            // shorter than the dump file, so it fits where that one did
+            String name = dumpFileName(db);
+            Path aside = directory.resolve(name.substring(0, name.length() - DUMP_SUFFIX.length()) + ".dropped");
+            Map<File, Long> files = new LinkedHashMap<>();
+
+            for (File f : new File[] {new File(dir, name), new File(dir, db + DUMP_SUFFIX)}) {
+                DumpHeader header = f.isFile() ? readDumpHeader(f) : null;
+
+                // the content says whose file it is: a file system may resolve the name to the file of another database
+                if (header != null && header.db().equals(db)) {
+                    files.put(f, header.created());
+                }
+            }
+
+            try {
+                // the newest last, it is the one that stays
+                for (File f : files.entrySet().stream().sorted(Map.Entry.comparingByValue()).map(Map.Entry::getKey).toList()) {
+                    if (f.isFile()) {
+                        moveDumpFile(f.toPath(), aside);
+                        log.warn("Database '{}' was dropped: its dump file '{}' is not restored any more, it was renamed to '{}'", db, f.getName(), aside.getFileName());
+                    }
+                }
+            } catch (IOException | RuntimeException e) {
+                log.error("Could not set the dump file of the dropped database '{}' aside - it would be restored", db, e);
+                dropped.getValue().remove(directory);
+                failed.add(db);
+            }
+        }
+
+        return failed;
+    }
+
+    /**
      * Before a dump into {@code dir}: a file that an older version named after the database (or that the
      * file system resolves to a file of this dump) is renamed to the name that belongs to the database in
      * its content, so that no database has two files that would be restored and no file is overwritten
@@ -2072,6 +2129,9 @@ public class InMemoryDriver implements MorphiumDriver, MongoConnection {
         }
 
         Set<String> blocked = renameDumpFiles(dir, toWrite);
+        List<String> notSetAside = setDroppedDumpsAside(dir);
+        skipped.addAll(notSetAside);
+        failedWrites.addAll(notSetAside);
 
         for (String dbName : toWrite) {
             if (blocked.contains(dbName)) {
@@ -2630,6 +2690,7 @@ public class InMemoryDriver implements MorphiumDriver, MongoConnection {
     public void resetData() {
         log.info("resetData() called - clearing all data. Database had {} databases", database.size());
         database.clear();
+        droppedDatabases.clear();
         indicesByDbCollection.clear();
         cappedCollections.clear();
         validators.clear();
@@ -16739,7 +16800,10 @@ public class InMemoryDriver implements MorphiumDriver, MongoConnection {
     }
 
     private void dropDatabaseUnderLocks(String db) {
-        database.remove(db);
+        // only a database that was here: the file of one that was never loaded is not touched by a dump (#700)
+        if (database.remove(db) != null) {
+            droppedDatabases.put(db, ConcurrentHashMap.newKeySet());
+        }
 
         if (indicesByDbCollection.containsKey(db)) {
             indicesByDbCollection.remove(db);

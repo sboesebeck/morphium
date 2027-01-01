@@ -254,6 +254,21 @@ public class IndexDdlReplicationTest {
         assertEquals(List.of("_id_"), listIndexes(local).stream().map(IndexDescription::getName).toList());
     }
 
+    /** #700: a dropDatabase that arrives by replication keeps the database out of the secondary's dumps too */
+    @Test
+    public void aReplicatedDropDatabaseSetsTheDumpFileAside(@org.junit.jupiter.api.io.TempDir java.nio.file.Path dir) throws Exception {
+        insertDoc(local);
+        local.dumpAllToDirectory(dir.toFile());
+
+        rm.applyEventsInOrder(List.of(Doc.of("_id", Doc.of("_data", "1"), "operationType", "dropDatabase", "ns", Doc.of("db", DB))));
+        local.dumpAllToDirectory(dir.toFile());
+
+        assertTrue(java.nio.file.Files.exists(dir.resolve(DB + ".dropped")));
+        InMemoryDriver restarted = new InMemoryDriver();
+        restarted.restoreAllFromDirectoryResult(dir.toFile());
+        assertTrue(!restarted.listDatabases().contains(DB), restarted.listDatabases().toString());
+    }
+
     private void drop(InMemoryDriver drv, Object index) throws Exception {
         var con = drv.getPrimaryConnection(null);
 
