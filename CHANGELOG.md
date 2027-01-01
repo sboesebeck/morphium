@@ -363,6 +363,9 @@ One atomic conditional update or upsert per repository method (`where`, `set`, `
 
 ### Fixed
 
+#### `Query.f()` dropped the segments of a path behind a Java array
+`f("parts.name")` on a field declared as `Part[]` sent `{parts: ...}`: the query asked the array field itself for the value, so a condition on it matched other documents than asked for, also for `delete()`. The rest of the path is taken as written, as behind a `List`.
+
 #### Jakarta Data: asking an `@Aliases` field for null matched, and deleted, documents that hold the value (#710)
 A derived condition on a field with `@Aliases` combined the names with `$or`, so `IsNull`, equals null, `In` with a null and ranges with a null bound were true for every document that lacks one of the keys, and `deleteByNameIsNull` removed documents that have a name. Such a condition (also a range with `IgnoreCase` that a missing field satisfies) now has to hold under every name. `IsNotNull` and `Not` with null are true if one name holds a value (they required every name and matched next to nothing), and `NotIn` with a null excludes the listed values under every name and asks for a value under one.
 
