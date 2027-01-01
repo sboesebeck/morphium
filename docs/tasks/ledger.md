@@ -4,7 +4,7 @@ As of 2026-10-15. Generated from `docs/tasks/ledger.yaml` with `python3 scripts/
 
 Sources: [reproduction](../research/reproduction-results.md), [jakarta-data](../research/jakarta-data-1.1.md), [other-clients](../research/other-clients.md)
 
-Status: open 35, blocked 2, done 205
+Status: open 35, blocked 2, done 206
 
 ## Overview
 
@@ -252,6 +252,7 @@ Status: open 35, blocked 2, done 205
 | MOR-271 | done | 3 | defect | InMemoryDriver: an update without upsert that matches nothing creates the database | S |  |  |
 | MOR-274 | done | 3 | defect | InMemoryDriver: explain of a delete, update, findAndModify, distinct, aggregate or mapReduce ignores its filter | S | GitHub #584 |  |
 | MOR-275 | done | 3 | defect | InMemoryDriver: $unionWith is not executed, and Aggregator.unionWith(Aggregator) names the wrong collection | S | GitHub #337 |  |
+| MOR-276 | done | 3 | defect | InMemoryDriver: pipeline-style updates (u as an array) and findAndModify pipeline; mongod-shaped errors for a wrong update or query | M | GitHub #399 |  |
 
 ## Details
 
@@ -4365,4 +4366,21 @@ Source: morphium-core/src/main/java/de/caluga/morphium/driver/inmem/InMemAggrega
 Ticket: GitHub #337
 
 Commits: c56005f57
+
+### MOR-276 InMemoryDriver: pipeline-style updates (u as an array) and findAndModify pipeline; mongod-shaped errors for a wrong update or query
+
+Status **done**, priority 3, type defect, effort M
+
+InMemoryDriver.runCommand(UpdateMongoCommand) refused a u that is not a Map with a raw RuntimeException, so pipeline-style updates (MongoDB 4.2) did not work and a scalar u or q was no mongod-shaped error. FindAndModifyMongoCommand.setPipeline was not read by the InMemoryDriver and went to the wire as a field pipeline, which mongod does not know. Found on the way: $replaceWith of the in-memory aggregation treated a document literal as {newRoot: ...}.
+
+Evidence: PipelineUpdateParityTest (12 tests, pooled and inmem) and FindAndModifyPipelineCommandTest (4 tests): the probe on the unfixed code answered every pipeline and wrong-shape statement with the raw RuntimeException; green on both drivers after.
+
+Acceptance:
+
+- update with u as an array of stages, and findAndModify with a pipeline, give the same documents and the same error codes on mongod and the InMemoryDriver
+- a u that is neither document nor array is refused with code 9, a stage that selects with 72, a stage that is no document with 14, a change of _id with 66
+
+Source: morphium-core/src/main/java/de/caluga/morphium/driver/inmem/InMemoryDriver.java, morphium-core/src/main/java/de/caluga/morphium/driver/commands/FindAndModifyMongoCommand.java, morphium-core/src/main/java/de/caluga/morphium/driver/inmem/InMemAggregator.java
+
+Ticket: GitHub #399
 

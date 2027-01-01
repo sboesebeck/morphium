@@ -4394,3 +4394,19 @@ tasks:
   source:
   - morphium-core/src/main/java/de/caluga/morphium/driver/inmem/InMemAggregator.java
   - morphium-core/src/main/java/de/caluga/morphium/aggregation/AggregatorImpl.java
+- id: MOR-276
+  title: 'InMemoryDriver: pipeline-style updates (u as an array) and findAndModify pipeline; mongod-shaped errors for a wrong update or query'
+  type: defect
+  status: done
+  priority: 3
+  effort: M
+  ticket: 'GitHub #399'
+  description: 'InMemoryDriver.runCommand(UpdateMongoCommand) refused a u that is not a Map with a raw RuntimeException, so pipeline-style updates (MongoDB 4.2) did not work and a scalar u or q was no mongod-shaped error. FindAndModifyMongoCommand.setPipeline was not read by the InMemoryDriver and went to the wire as a field pipeline, which mongod does not know. Found on the way: $replaceWith of the in-memory aggregation treated a document literal as {newRoot: ...}.'
+  acceptance:
+  - 'update with u as an array of stages, and findAndModify with a pipeline, give the same documents and the same error codes on mongod and the InMemoryDriver'
+  - 'a u that is neither document nor array is refused with code 9, a stage that selects with 72, a stage that is no document with 14, a change of _id with 66'
+  evidence: 'PipelineUpdateParityTest (12 tests, pooled and inmem) and FindAndModifyPipelineCommandTest (4 tests): the probe on the unfixed code answered every pipeline and wrong-shape statement with the raw RuntimeException; green on both drivers after.'
+  source:
+  - morphium-core/src/main/java/de/caluga/morphium/driver/inmem/InMemoryDriver.java
+  - morphium-core/src/main/java/de/caluga/morphium/driver/commands/FindAndModifyMongoCommand.java
+  - morphium-core/src/main/java/de/caluga/morphium/driver/inmem/InMemAggregator.java

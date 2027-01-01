@@ -2061,7 +2061,8 @@ public class InMemAggregator<T, R> implements Aggregator<T, R> {
             case "$replaceWith":
                 Object newRoot;
 
-                if (step.get(stage) instanceof Map) {
+                // $replaceRoot names the expression in newRoot; the spec of $replaceWith IS the expression, so a document there is a literal (#399)
+                if (stage.equals("$replaceRoot") && step.get(stage) instanceof Map) {
                     newRoot = ((Map) step.get(stage)).get("newRoot");
                 } else {
                     newRoot = step.get(stage);

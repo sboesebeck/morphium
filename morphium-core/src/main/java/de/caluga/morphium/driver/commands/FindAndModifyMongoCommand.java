@@ -65,10 +65,16 @@ public class FindAndModifyMongoCommand extends WriteMongoCommand<FindAndModifyMo
         return this;
     }
 
+    /** the stages of a pipeline-style update, or null */
     public List<Map<String, Object>> getPipeline() {
         return pipeline;
     }
 
+    /**
+     * A pipeline-style update (MongoDB 4.2): the stages ({@code $set}, {@code $unset}, {@code $project}, {@code $addFields}, {@code $replaceRoot},
+     * {@code $replaceWith}) turn the matched document into the new one. On the wire it is the {@code update} of the command, which is an array then: use it
+     * instead of {@link #setUpdate(Map)}, not together with it.
+     */
     public FindAndModifyMongoCommand setPipeline(List<Map<String, Object>> pipeline) {
         this.pipeline = pipeline;
         return this;
@@ -160,6 +166,36 @@ public class FindAndModifyMongoCommand extends WriteMongoCommand<FindAndModifyMo
     @Override
     public String getCommandName() {
         return "findAndModify";
+    }
+
+    /** As for every command, but a pipeline is sent as the {@code update} of the command: mongod knows no field named {@code pipeline} here. */
+    @Override
+    public Map<String, Object> asMap() {
+        if (pipeline != null && update != null) {
+            throw new IllegalStateException("findAndModify: an update document and a pipeline are exclusive, set one of them");
+        }
+
+        Map<String, Object> map = super.asMap();
+
+        if (pipeline != null) {
+            map.remove("pipeline");
+            map.put("update", pipeline);
+        }
+
+        return map;
+    }
+
+    /** The counterpart of {@link #asMap()}: an {@code update} that is an array is the pipeline of the command. */
+    @Override
+    public FindAndModifyMongoCommand fromMap(Map<String, Object> m) {
+        if (m.get("update") instanceof List<?> stages) {
+            Map<String, Object> copy = new java.util.LinkedHashMap<>(m);
+            copy.remove("update");
+            copy.put("pipeline", stages);
+            return super.fromMap(copy);
+        }
+
+        return super.fromMap(m);
     }
 
     public Map<String,Object> explain(ExplainVerbosity verbosity) throws MorphiumDriverException{

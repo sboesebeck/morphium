@@ -363,6 +363,13 @@ One atomic conditional update or upsert per repository method (`where`, `set`, `
 
 ### Fixed
 
+#### InMemoryDriver and PoppyDB: pipeline-style updates, and a statement of the wrong shape is refused with the code of mongod (#399, MOR-276)
+An `update` whose `u` is an array of stages (`$set`, `$unset`, `$project`, `$addFields`, `$replaceRoot`, `$replaceWith`, MongoDB 4.2) failed with a raw `RuntimeException` ("Update document must be a Map"); so did a `u` or `q` of any other type. The stages run on every matched document (or on the document an upsert seeds) and replace it; `_id` stays immutable (66), a stage that selects, groups or joins is refused with 72, a stage that is no document with 14, `arrayFilters` with a pipeline with 9. A `u` that is neither document nor array is answered with 9 and a missing `u` or `q` with 40414, as mongod does, as a `MorphiumDriverException`.
+
+`FindAndModifyMongoCommand.setPipeline(...)` did nothing on the InMemoryDriver (`getPipeline()` was not read) and was sent as a field `pipeline`, which mongod does not know. It is the `update` of the command on the wire now (an `update` that is an array is read back into the pipeline), and the InMemoryDriver runs it. Setting an update document and a pipeline together is refused.
+
+`$replaceWith` of the in-memory aggregation read a document as `{newRoot: ...}`, so `{$replaceWith: {_id: 1, z: 1}}` failed with 40228; the spec of `$replaceWith` is the expression, only `$replaceRoot` names it `newRoot`.
+
 #### InMemoryDriver and PoppyDB: `$unionWith` works; `Aggregator.unionWith(Aggregator)` names the collection of the inner aggregator (#337)
 `Aggregator.unionWith(...)` is part of the API, but the in-memory executor answered every `$unionWith` with "Unrecognized pipeline stage name" (40324). It appends the documents of the other collection, or the result of a sub-pipeline on it, to the stream as it is: the stages before it do not touch them, the stages after it see all of them; a collection that does not exist adds nothing, a malformed specification is refused with code 9 as on mongod. `unionWith(Aggregator)` wrote the collection of the *outer* aggregator into the stage, on every driver, so it united a collection with itself; it takes the collection of the inner aggregator now.
 
