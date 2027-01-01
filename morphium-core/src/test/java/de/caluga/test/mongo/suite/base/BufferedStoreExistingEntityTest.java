@@ -1093,9 +1093,9 @@ public class BufferedStoreExistingEntityTest extends MultiDriverTestBase {
             forms.put("str", new Object[] {Doc.of(), fails("AnnotationAndReflectionException", "could not set field str")});
             forms.put("boxed", new Object[] {Doc.of(), fails("AnnotationAndReflectionException", "could not set field boxed")});
             forms.put("date", new Object[] {Doc.of(), fails("AnnotationAndReflectionException", "could not set field date")});
-            forms.put("strList", new Object[] {Doc.of(), fails("ClassCastException", "cannot be cast to class java.util.List")});
+            forms.put("strList", new Object[] {Doc.of(), fails("AnnotationAndReflectionException", "could not set field str_list")});
             forms.put("ignoreNull", new Object[] {Doc.of(), fails("AnnotationAndReflectionException", "could not set field ignore_null")});
-            forms.put("secret", new Object[] {Doc.of(), fails("RuntimeException", "Decryption not possible")});
+            forms.put("secret", new Object[] {Doc.of(), fails("AnnotationAndReflectionException", "Decryption not possible")});
             forms.put("objMap", new Object[] {Doc.of(), reads("objMap", new LinkedHashMap<>())});
             forms.put("part", new Object[] {Doc.of(), reads("part", new Part(null, 0))});
             // custom-mapped values with the wrapper of a container element
@@ -1106,7 +1106,7 @@ public class BufferedStoreExistingEntityTest extends MultiDriverTestBase {
             forms.put("partList", new Object[] {new ArrayList<>(List.of(Doc.of("amount", 12, "label", "twelve"))), reads("partList", List.of(new Part("twelve", 12)))});
             // a reference was stored as the whole referenced document
             forms.put("ref", new Object[] {Doc.of("_id", "t2", "name", "second target"), reads("ref", null)});
-            forms.put("refList", new Object[] {new ArrayList<>(List.of(Doc.of("_id", "t1", "name", "first target"))), fails("NullPointerException", "")});
+            forms.put("refList", new Object[] {new ArrayList<>(List.of(Doc.of("_id", "t1", "name", "first target"))), fails("AnnotationAndReflectionException", "could not set field ref_list")});
             List<String> problems = new ArrayList<>();
 
             for (Map.Entry<String, Object[]> e : forms.entrySet()) {

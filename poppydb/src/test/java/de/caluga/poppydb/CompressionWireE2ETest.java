@@ -137,8 +137,15 @@ public class CompressionWireE2ETest {
             socket.getOutputStream().write(wrapped(command(1, Doc.of("ping", 1, "$db", "admin")), type, Integer.MAX_VALUE - 100).bytes());
             socket.getOutputStream().flush();
 
-            // the message is dropped, the connection and the server go on
-            assertEquals(1.0, send(socket, command(2, Doc.of("ping", 1, "$db", "admin"))).doc().get("ok"));
+            // answered once, the connection is closed, the server goes on (MOR-153)
+            OpMsg refusal = (OpMsg) WireProtocolMessage.parseFromStream(socket.getInputStream());
+            assertEquals(17, refusal.getFirstDoc().get("code"));
+            assertEquals(-1, socket.getInputStream().read());
+
+            try (Socket next = new Socket("localhost", port)) {
+                next.setSoTimeout(2_000);
+                assertEquals(1.0, send(next, command(2, Doc.of("ping", 1, "$db", "admin"))).doc().get("ok"));
+            }
         } finally {
             srv.shutdown();
         }

@@ -106,12 +106,17 @@ private int flags;
 
     public byte[] getPayload() throws IOException {
         ByteArrayOutputStream out = new ByteArrayOutputStream();
-        writeInt(getOpCode(), out);
         writeInt(flags, out);
-        writeString(db + "." + coll, out);
+        // a parsed query has no db: coll is the full collection name then
+        writeString(db == null ? coll : db + "." + coll, out);
         writeInt(skip, out);
         writeInt(limit, out);
         out.write(BsonEncoder.encodeDocument(doc));
+
+        if (returnFieldSelector != null) {
+            out.write(BsonEncoder.encodeDocument(returnFieldSelector));
+        }
+
         return out.toByteArray();
     }
 
@@ -123,19 +128,24 @@ private int flags;
 
     @Override
     public void parsePayload(byte[] bytes, int offset) {
+        int end = payloadEnd(bytes, offset);
         doc = new Doc();
+        returnFieldSelector = null;
         flags = readInt(bytes, offset);
         offset += 4;
-        coll = readString(bytes, offset);
-        offset += coll.getBytes(StandardCharsets.UTF_8).length + 1;
+        int nameLength = boundedStrLen(bytes, offset, end);
+        coll = new String(bytes, offset, nameLength - 1, StandardCharsets.UTF_8);
+        offset += nameLength;
         skip = readInt(bytes, offset);
         offset += 4;
         limit = readInt(bytes, offset);
         offset += 4;
         try {
+            boundedSize(bytes, offset, end);
             int sz = BsonDecoder.decodeDocumentIn(doc, bytes, offset, getMaxBsonDepth());
-            if (sz + offset < bytes.length) {
+            if (sz + offset < end) {
                 //another doc?
+                boundedSize(bytes, offset + sz, end);
                 returnFieldSelector = new Doc();
                 BsonDecoder.decodeDocumentIn(returnFieldSelector, bytes, offset + sz, getMaxBsonDepth());
             }

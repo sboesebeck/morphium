@@ -373,6 +373,60 @@ One atomic conditional update or upsert per repository method (`where`, `set`, `
 
 See item 73 of the [migration guide](https://github.com/sboesebeck/morphium/blob/v7.0.0/docs/howtos/migration-v6-to-v7.md).
 
+#### The projection of `find` and the `fields` of `findAndModify` (GitHub #701, InMemoryDriver and PoppyDB)
+**Breaking.** `find` with `{_id: 0, a: 1}` answered every field of the document, only without `_id`: an `_id: 0` turned the whole projection into an exclusion.
+This is in every release from 6.0.0 to 6.3.18. In 6.3.18 `findAndModify` also ignored `fields`. Both projections now give what MongoDB gives: expressions, `$slice`,
+`$elemMatch`, the positional `a.$`, dotted names and paths through arrays, the order of the fields, and the inserts of a tailable cursor. What MongoDB refuses is
+refused with its codes, also on a missing collection. `Query.hideFieldInProjection("_id")` did nothing, on a MongoDB server too. Details: migration guide, item 75.
+
+#### `dropIndexes` drops what MongoDB drops (#699)
+The InMemoryDriver and PoppyDB dropped the `_id` index on `"*"` and `{_id: 1}`, did not find an index by its keys unless it had the generated name, and refused a list of names. They answer as mongod does now, errors and codes included, and call the index on `_id` `_id_` (before `_id_1`, which is still accepted).
+
+#### A dropped database does not come back after a restart (#700)
+The dump of the InMemoryDriver and PoppyDB left the file of a dropped database, and the restore read it. The next dump renames it to `<name>.dropped` now. A crash before that dump still brings it back.
+
+#### PoppyDB: a replication cursor is bounded by bytes, not by the number of events
+Many small events reached the cap of 100000 events and killed the cursor before the flow control braked any writer. The limit is now the larger of `replay-buffer-budget` and four times `cursor-queue-budget` in bytes; with `cursor-queue-budget 0` the event cap applies as before.
+
+#### PoppyDB: broken wire messages (GitHub #585)
+Lengths are checked against the message, not the receive buffer. A compressed message that cannot be decompressed is answered with code 17 and the connection is closed. Error answers carry `codeName`; the write concern timeout (64) is named `WriteConcernTimeout`, as mongod does (was `WriteConcernFailed`). An insert that fails without an error code is no longer reported as a duplicate key (11000).
+
+#### InMemoryDriver and PoppyDB: refused writes and compound indexes
+A refused insert, and an update that matches nothing, no longer leave a new empty collection behind. `{a:1,b:1}` and `{b:1,a:1}` are two indexes, and the order of the fields survives replication.
+
+#### The single connection driver stays closed, and the election client restarts
+A heartbeat tick or a waiting `getConnection()` could revive a closed `SingleMongoConnectDriver`. After `stop()` and `start()` PoppyDB's election client sends vote requests and heartbeats again.
+
+#### `dropCollection` raises real errors
+`dropCollection(cls, collection, null)` swallowed every failure. Without a callback it now throws; a missing collection is still no error. With a collection name the class need not be an entity (`Map.class`).
+
+#### Conditions find the members of lists and the values of maps (MOR-125, MOR-126)
+`eq`, `ne`, `in`, `nin` and `not()` on a member of a list, set or array and on a value of a map did not find a custom mapped value (`Instant`, `LocalDate`, `BigDecimal`, `BigInteger`, your own mapper) or an enum in a container of `Object` that `store()` wrote. They ask for every stored form now, also in JDQL and derived queries, so `ne`/`nin` exclude more documents. An `@Embedded` value in a condition and a range with a `BigInteger` raise `IllegalArgumentException`. What is written did not change.
+
+#### A `Calendar` is read back (MOR-126)
+An entity with a `Calendar` field was stored but could not be read. Calendars are read now, in the time zone of the JVM.
+
+#### A failed read names class and field, and no value (MOR-186)
+`deserialize` failures of one field name the entity class, the field and the stored type. Messages and causes no longer contain values of the document; some exception types and texts changed.
+
+#### Dump files of databases that differ only by case or Unicode form (MOR-214)
+The InMemoryDriver and PoppyDB wrote `shop` and `Shop` to one file, and one of them was lost. On a case-insensitive file system the other database of such a pair is already gone. Names that are not plain lower case ASCII get an escaped file name now; old files are restored and renamed, never deleted. An older version reads escaped files by their content and collides again after a downgrade.
+
+#### Dotted field names, truth and missing values, missing accumulators (GitHub #698, InMemoryDriver and PoppyDB)
+**Breaking:** dotted names in `$project`, `$addFields`/`$set` and `$unset` are paths (they built fields with a dot in their name); path collisions are
+refused. Every numeric zero is false. `$eq`, `$lt` and the other comparisons tell a missing value from `null`. `$mergeObjects` refuses what is no
+document (40400). Fixed: `$firstN`, `$lastN`, `$minN`, `$maxN`, `$top`, `$bottom`, `$topN`, `$bottomN`, `$median` and `$percentile` in `$group`,
+`$bucket` and `$bucketAuto`; `$merge` with a missing `on` field; lost field order and error codes. Details: migration guide, item 74.
+**Breaking:** what MongoDB refuses is refused with its codes: a wrong number of operands or wrong parameters of an expression operator (16020, 28667 and
+the codes of the operator), `$project` mixing inclusion and exclusion (31254, 31253) or without a field (51272), `$merge` `on` fields without a unique
+index (51183), a wrong `n` in `$bucketAuto`, `$setWindowFields` and `$firstN` and the like.
+
+#### Aggregation: paths through arrays and more (GitHub #697, InMemoryDriver and PoppyDB)
+**Breaking:** `"$a.b"` through an array is the array of the values of its elements (was `null`), also in `$group`, `$bucket`, `$sortByCount`, `$lookup`
+`let` and `$expr`; a missing value is omitted or skipped where MongoDB does so. `$unwind` no longer goes through arrays. `$group`/`$bucket` refuse
+what is no accumulator. New: `$count: {}` as accumulator, `$getField`, literal documents as operands. Codes: `$densify` limit 5897900, array in a
+`$merge` `on` field 51185. Details: migration guide, item 74.
+
 #### Collection validators are enforced by the InMemoryDriver and PoppyDB (#630)
 `create` with `validator`, `validationLevel` (`strict`, `moderate`, `off`, `constraint`) and `validationAction` (`error`, `warn`, `errorAndLog`) was accepted and ignored.
 `create` refuses what it used to drop silently: unknown options (40415), `viewOn`, `pipeline`, `clusteredIndex` and `encryptedFields` (115) and

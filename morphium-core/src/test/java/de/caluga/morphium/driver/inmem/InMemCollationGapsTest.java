@@ -1,5 +1,6 @@
 package de.caluga.morphium.driver.inmem;
 
+import org.junit.jupiter.api.function.Executable;
 import de.caluga.morphium.Collation;
 import de.caluga.morphium.Morphium;
 import de.caluga.morphium.MorphiumConfig;
@@ -482,6 +483,22 @@ public class InMemCollationGapsTest {
             }
         }
         assertEquals(uncollated, interpreted, "interpreted $expr {$eq: null} under a collation behaves like without a collation");
+    }
+
+    @Test
+    void collatedExprWithOneOperandOfEqIsRefusedLikeWithoutACollation() throws Exception {
+        InMemoryDriver drv = exprSeeded();
+        Map<String, Object> query = Doc.of("$expr", Doc.of("$eq", null));
+        // mongod: 16020, Expression $eq takes exactly 2 arguments
+        List<Executable> paths = new ArrayList<>();
+        paths.add(() -> drv.find(DB, COLL, query, null, null, null, 0, 0));
+        paths.add(() -> drv.find(DB, COLL, query, null, null, ciCollation(), 0, 0));
+        paths.add(() -> QueryHelper.matchesQueryInterpreted(query, Doc.of("_id", 1), ciCollation()));
+
+        for (Executable path : paths) {
+            Exception refused = assertThrows(Exception.class, path);
+            assertTrue(refused.getMessage().contains("$eq takes exactly 2 arguments"), refused.getMessage());
+        }
     }
 
     @Test

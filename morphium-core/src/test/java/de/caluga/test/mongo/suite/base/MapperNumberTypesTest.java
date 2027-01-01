@@ -140,18 +140,18 @@ public class MapperNumberTypesTest extends MultiDriverTestBase {
     private static void assertNoNumber(java.util.function.Function<Object, ?> read, String type) {
         for (Number n : new Number[] {1.5, Double.NaN, Double.POSITIVE_INFINITY, Double.NEGATIVE_INFINITY, new BigDecimal("1.5"), 1.0e19,
                 new BigDecimal("1e19"), BigInteger.TWO.pow(64), Decimal128.NaN, Decimal128.POSITIVE_INFINITY}) {
-            refused(() -> read.apply(n), "The number " + n + " is no " + type);
+            refused(() -> read.apply(n), "The number is no " + type);
         }
     }
 
     @Test
     public void aNumberOutsideTheRangeOfTheTargetIsRefused() {
         assertAll(
-            () -> refused(() -> new AtomicIntegerMapper().unmarshall(3_000_000_000L), "The number 3000000000 is no int"),
-            () -> refused(() -> new AtomicIntegerMapper().unmarshall(3.0e9), "The number 3.0E9 is no int"),
-            () -> refused(() -> new LocalTimeMapper().unmarshall(-1), "The number -1 is no nano of day"),
-            () -> refused(() -> new LocalTimeMapper().unmarshall(86_400_000_000_000L), "The number 86400000000000 is no nano of day"),
-            () -> refused(() -> new LocalDateMapper().unmarshall(Long.MAX_VALUE), "The number " + Long.MAX_VALUE + " is no epoch day"));
+            () -> refused(() -> new AtomicIntegerMapper().unmarshall(3_000_000_000L), "The number is no int"),
+            () -> refused(() -> new AtomicIntegerMapper().unmarshall(3.0e9), "The number is no int"),
+            () -> refused(() -> new LocalTimeMapper().unmarshall(-1), "The number is no nano of day"),
+            () -> refused(() -> new LocalTimeMapper().unmarshall(86_400_000_000_000L), "The number is no nano of day"),
+            () -> refused(() -> new LocalDateMapper().unmarshall(Long.MAX_VALUE), "The number is no epoch day"));
     }
 
     /** a value that is no number keeps the exception it had: the value parity expectations pin it */
@@ -176,9 +176,9 @@ public class MapperNumberTypesTest extends MultiDriverTestBase {
     @Test
     public void theTypeConversionRefusesWhatDoesNotFit() {
         assertAll(
-            () -> refused(() -> AnnotationAndReflectionHelper.convertType(3_000_000_000L, "small", AtomicInteger.class), "The number 3000000000 is no int"),
-            () -> refused(() -> AnnotationAndReflectionHelper.convertType(1.5, "small", AtomicInteger.class), "The number 1.5 is no int"),
-            () -> refused(() -> AnnotationAndReflectionHelper.convertType(1.5, "counter", AtomicLong.class), "The number 1.5 is no long"));
+            () -> refused(() -> AnnotationAndReflectionHelper.convertType(3_000_000_000L, "small", AtomicInteger.class), "The number is no int"),
+            () -> refused(() -> AnnotationAndReflectionHelper.convertType(1.5, "small", AtomicInteger.class), "The number is no int"),
+            () -> refused(() -> AnnotationAndReflectionHelper.convertType(1.5, "counter", AtomicLong.class), "The number is no long"));
     }
 
     @ParameterizedTest
@@ -223,7 +223,7 @@ public class MapperNumberTypesTest extends MultiDriverTestBase {
                 cause = cause.getCause();
             }
 
-            assertEquals("The number 3000000000 is no int", cause.getMessage());
+            assertEquals("The number is no int", cause.getMessage());
         }
     }
 

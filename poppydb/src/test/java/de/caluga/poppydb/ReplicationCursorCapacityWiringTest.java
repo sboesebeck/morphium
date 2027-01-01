@@ -37,6 +37,7 @@ public class ReplicationCursorCapacityWiringTest {
 
         try {
             srv.setReplayBufferEvents(2);
+            srv.setCursorQueueByteBudget(0); // the event count cap only applies without a byte budget
             WatchCursorManager cursors = srv.getCursorManagerForTest();
             WatchCommand wcmd = new WatchCommand(srv.getDriver()).setDb(DB).setColl(COLL)
                     .setPoppyReplicationWatch(true).setPoppyMember("secondary:27017");

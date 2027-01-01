@@ -703,7 +703,7 @@ public class Query<T> implements Cloneable {
         if (upsert) {
             // GH-593: the values of the filter get into the new document
             UpdateFieldGuards.rejectEncryptedUpsertFilter(morphium.getARHelper(), type, queryObject);
-            effectiveUpdate = addGeneratedIdOnInsertIfNeeded(queryObject, update);
+            effectiveUpdate = StoredForms.seedUpsert(queryObject, addGeneratedIdOnInsertIfNeeded(queryObject, update));
         }
 
         Map<String, Object> reply = null;
@@ -834,7 +834,7 @@ public class Query<T> implements Cloneable {
             UpdateFieldGuards.rejectEncryptedUpsertFilter(morphium.getARHelper(), type, queryObject);
         }
 
-        Map<String, Object> effectiveUpdate = upsert ? addGeneratedIdOnInsertIfNeeded(queryObject, update) : update;
+        Map<String, Object> effectiveUpdate = upsert ? StoredForms.seedUpsert(queryObject, addGeneratedIdOnInsertIfNeeded(queryObject, update)) : update;
         Map<String, Object> reply;
         MongoConnection con = null;
         UpdateMongoCommand cmd = null;
@@ -1134,7 +1134,8 @@ public class Query<T> implements Cloneable {
                 throw new RuntimeException("Projection cannot add _and_ remove fields!");
             }
 
-            if (negative) {
+            // the _id added above, not one the caller hid
+            if (negative && !fieldList.containsKey("_id")) {
                 lst.remove("_id");
             }
         } else {

@@ -91,7 +91,7 @@ public class MapperNumberBoundsTest extends MultiDriverTestBase {
 
         for (Object value : new Object[] {1.5, Double.NaN, Double.POSITIVE_INFINITY, new BigDecimal("0.5"), Decimal128.NaN, Decimal128.NEGATIVE_INFINITY}) {
             IllegalArgumentException e = assertThrows(IllegalArgumentException.class, () -> m.unmarshall(value), String.valueOf(value));
-            assertEquals("The number " + value + " is no integer", e.getMessage());
+            assertEquals("The number is no integer", e.getMessage());
         }
     }
 

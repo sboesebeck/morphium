@@ -89,6 +89,7 @@ Come from 6.2 or older? Do [6.2 to 6.3](migration-v6_2-to-v6_3.md) first.
 | [65](#65-distinct-sends-the-hint-of-the-query-631) | `distinct` sends the hint of the query | you set a hint on queries that call `distinct` | the hint has to name an index |
 | [66](#66-an-aggregation-with-out-or-merge-waits-for-the-write-concern-and-can-throw-687) | `$out`/`$merge` carry the write concern of the target class | you aggregate into an entity with `@WriteSafety` | set a `timeout`, handle `WriteConcernNotSatisfiedException` |
 | [68](#68-jakarta-data-unknown-property-names-of-derived-methods-are-refused-jdql-literals-take-the-field-type-695) | A derived repository method, `@OrderBy` or `Sort` with an unknown property is refused; JDQL literals take the type of the field | you use repositories of Spring Boot or Quarkus | start the application once, build the Quarkus application once, correct the refused names |
+| [72](#72-conditions-on-lists-and-maps-and-what-a-failed-read-throws-mor-125-mor-126-mor-186) | Conditions on members of lists and values of maps find both stored forms; `@Embedded` values and `BigInteger` ranges are refused; a failed read raises other exceptions and texts | you use `ne`/`nin` on lists or maps, or inspect the exceptions of a read | check the conditions and the exception handling |
 
 **Messaging**
 
@@ -109,7 +110,10 @@ Come from 6.2 or older? Do [6.2 to 6.3](migration-v6_2-to-v6_3.md) first.
 | [67](#67-aggregation-expressions-answer-as-mongodb-does-693) | Expressions of the InMemoryDriver and PoppyDB: null operands, number types, errors with codes, also in `find` with `$expr`; `Expr.allElementsTrue(a, b)` sends one array | you use aggregation expressions on the InMemoryDriver or PoppyDB, or `allElementsTrue`/`anyElementTrue` with several arguments | correct expectations of types and null results |
 | [69](#69-collection-validators-are-enforced-630) | InMemoryDriver and PoppyDB enforce the validator of a collection and refuse unsupported `create` options | you use `schemaDef` or create collections with a `validator` | correct the documents or the rule; upgrade every PoppyDB member before you create a validator |
 | [70](#70-more-operators-and-conversions-answer-as-mongodb-does-696) | InMemoryDriver and PoppyDB: `$range`, `$split`, `$objectToArray`, `$substr*`, roots and logarithms and more answer and refuse as MongoDB does | you use these operators on the InMemoryDriver or PoppyDB | check expectations and error handling |
+| [71](#71-errors-and-limits-that-show-up-now-dropcollection-indexes-poppydb-wire-and-replication) | `dropCollection` raises real errors; compound index order counts; PoppyDB limits a replication cursor by bytes and names code 64 `WriteConcernTimeout` | you call `dropCollection` without a callback, or run PoppyDB | handle the exception; check the PoppyDB heap |
 | [73](#73-filters-regular-expressions-collations-hints-and-pull-answer-as-mongodb-does-697) | InMemoryDriver and PoppyDB refuse invalid filters, unknown collations and hints; regular expressions, `$pull` with `$elemMatch` and `_id` queries answer as MongoDB does | you use the InMemoryDriver or PoppyDB | run your tests; correct filters, collations and hints |
+| [74](#74-aggregation-paths-through-arrays-missing-values-and-accumulators-697) | InMemoryDriver and PoppyDB: `"$a.b"` through an array gives the values of the elements, `$unwind` does not go through arrays, `$group` refuses what is no accumulator, dotted names are paths, a missing field is not `null` in `$expr` | your pipelines or `$expr` filters read paths through arrays or use other expressions as accumulators | check the results; use an accumulator in every `$group`/`$bucket` field |
+| [75](#75-the-projection-of-find-and-findandmodify-701) | InMemoryDriver and PoppyDB: an inclusion with `_id: 0` no longer answers every field, projections MongoDB refuses are refused | your tests use projections | ask for every field the code reads |
 
 **PoppyDB operators**
 
@@ -924,18 +928,18 @@ depends on the order of the fields in the class. The log of the application show
 
 | field | stored as | read |
 |---|---|---|
-| `@Encrypted` String | the plaintext String | fails: `IllegalArgumentException: Illegal base64 character` (a String in an encrypted field is taken for Base64 of the encrypted bytes) |
-| `@Encrypted` field that was null | `{}` | fails: `RuntimeException: Decryption not possible, value is no byte array or base64 string!` |
+| `@Encrypted` String | the plaintext String | fails: `AnnotationAndReflectionException: could not set field ...: Illegal base64 character` (a String in an encrypted field is taken for Base64 of the encrypted bytes) |
+| `@Encrypted` field that was null | `{}` | fails: `AnnotationAndReflectionException: ...: Decryption not possible, value is no byte array or base64 string!` |
 | a `String`, number or `Date` field that was null | `{}` | fails: `AnnotationAndReflectionException: could not set field ...` |
-| a `List` field that was null | `{}` | fails: `ClassCastException` (`... cannot be cast to class java.util.List`) |
+| a `List` field that was null | `{}` | fails: `AnnotationAndReflectionException: could not set field ...` |
 | a `Map` field that was null | `{}` | an empty map, not null |
 | an `@Embedded` field that was null | `{}` | an object with default values, not null |
 | `@IgnoreNullFromDB` String field that was null | `{}`, over the stored value | fails: `AnnotationAndReflectionException: could not set field ...`; the value that was stored before is gone |
 | `@ReadOnly` field | the value of the entity, over the stored one | read as stored (nothing in the document says that it was overwritten) |
 | `@Reference` | the whole referenced document | the field is null, without an error |
-| `@Reference` list | the whole referenced documents | fails: `NullPointerException` |
+| `@Reference` list | the whole referenced documents | fails: `AnnotationAndReflectionException: could not set field ...` |
 | `List<MorphiumId>` | `[{"morphium id": "<hex>"}]` | the list holds maps; the first use of an element as a `MorphiumId` is a `ClassCastException` |
-| `LocalDate`, `BigDecimal` field | `{value: ...}` | fails: `RuntimeException: Deserialization failed for field ...: custom mapper could not unmarshall value` |
+| `LocalDate`, `BigDecimal` field | `{value: ...}` | fails: `RuntimeException: Deserialization failed for field ...: custom mapper could not unmarshall value of type ...` |
 | `List<Short>` | `[{value: n}]` | read as a list of `Short`; an element query (`f("list").eq((short) n)`) does not find the document |
 | `Instant` field | the sub-document with an extra `class_name` | read as the `Instant` |
 | list of `@Embedded` | the elements without `class_name` | read as the embedded objects |
@@ -1454,6 +1458,31 @@ On the InMemoryDriver and PoppyDB:
 
 **Do:** check expectations of these operators and catch `MorphiumDriverException`.
 
+### 71. Errors and limits that show up now: `dropCollection`, indexes, PoppyDB wire and replication
+
+**Affected:** code that calls `dropCollection` without a callback; tests on the InMemoryDriver and PoppyDB; PoppyDB operators.
+
+- `dropCollection(cls, collection, null)` and `dropCollection(cls, null)` swallowed every failure. They throw now, except when the collection does not exist. A collection name is enough, the class need not be an entity.
+- InMemoryDriver and PoppyDB: `{a:1,b:1}` and `{b:1,a:1}` are two different indexes, as on MongoDB. A refused insert and an update without a match create no collection.
+- PoppyDB: the replication cursor is limited by bytes, the larger of `replay-buffer-budget` (default 256 MB) and four times `cursor-queue-budget`, no longer by 100000 events. A lagging secondary can now hold up to that many bytes: check the heap.
+- PoppyDB: error answers carry `codeName`; code 64 is named `WriteConcernTimeout` (was `WriteConcernFailed`). A message that cannot be decompressed is answered with code 17 and the connection is closed. An insert that failed without an error code is not reported as 11000 any more.
+
+**Do:** handle `MorphiumDriverException` where a drop may fail, for example during shutdown or a failover. Check code that compares the `codeName` text.
+
+### 72. Conditions on lists and maps, and what a failed read throws (MOR-125, MOR-126, MOR-186)
+
+**Conditions.** `store()` writes a custom mapped value (`Instant`, `LocalDate`, `BigDecimal`, `BigInteger`, your own mapper) in a list, set, array or map as `{value: x}`, an enum in a `List<Object>` or `Map<String, Object>` as `{class_name, name}`; an update on a dotted path writes the bare value. `eq`, `ne`, `in`, `nin` and `not()` ask for both forms now. Conditions on a field are sent as before, and nothing that is written changed.
+
+**Affected:** `ne`, `nin` and negated conditions on such members leave out the documents that hold the `{value: x}` form, which they returned before. Counts change, and `delete` or `update` with such a condition touch a different set of documents. Filters you write by hand (`{"list.value": x}`, raw commands) are unchanged.
+
+**Newly refused** with `IllegalArgumentException`: a value of an `@Embedded` class in `eq`, `ne`, `in`, `nin` or a range (query its fields, or pass a `Map` with exactly the stored keys), and `lt`, `lte`, `gt`, `gte` with a `BigInteger` (it is stored as a document).
+
+**Still open:** ranges on list members and map values of custom mapped types see one form only. A `Map<String, Object>` does not know the type of a value: an `Instant` is read back as stored. Declare `Map<String, Instant>` or convert in the application.
+
+**A failed read** of one field raises a `MorphiumException` that names class, field and stored type, and neither message nor cause holds a value of the document. A cause is a stand-in that names the class of the original exception: code that tests for the class of a cause (`IllegalArgumentException`, `ClassCastException`) or parses the message has to change.
+
+**Do:** check `ne`/`nin` conditions on lists and maps, and exception handling around reads.
+
 ### 73. Filters, regular expressions, collations, hints and `$pull` answer as MongoDB does (#697)
 
 **Affected:** InMemoryDriver and PoppyDB. MongoDB behaved like this already.
@@ -1492,6 +1521,63 @@ A name that only differs in case from a field is found now. That changes results
 In JDQL an integer literal that an `int`, `short` or `byte` field cannot hold is refused for `=`, `<>`, `IN` and writes; `fl > 0.1` on a `Float` field no longer matches `0.1f`; a `BigInteger` literal matches the form Morphium stores, not a number written by others; a String id behind a dotted path is converted.
 
 **Do:** start the application and build the Quarkus application once, correct the refused names, and check `Sort` properties that come from outside.
+
+### 74. Aggregation: paths through arrays, missing values and accumulators (#697)
+
+On the InMemoryDriver and PoppyDB:
+
+- A field path through an array gives the values of its elements: with `arr: [{b: 1}, {b: 2}, {c: 3}]`, `"$arr.b"` is `[1, 2]` (was `null`). Elements without the field are left out, numbers in the path are no index (`"$arr.0.b"` is `[]`), arrays in arrays are not entered. This applies to expressions, also in `find` with `$expr`, and to `$group`, `$bucket`, `$bucketAuto`, `$sortByCount`, `$lookup` `let` and `$graphLookup` `startWith`. `$$ROOT` and `$$CURRENT` paths work now (they were `null`).
+- A missing value is not `null` where MongoDB keeps them apart: `$project`, `$addFields` (the field is removed) and document literals omit it, `$push` and `$addToSet` skip it, `$type` answers `"missing"`, a compound `_id` omits the key.
+- `$unwind: "$a.b"` over an array of documents gives nothing (it unwound through the array before).
+- `$setWindowFields` and `$fill` refuse an array as `partitionBy` (14), `$replaceRoot` a value that is no document (40228).
+- `$group`, `$bucket` and `$bucketAuto` take one accumulator per field: an expression such as `$abs`, a constant, or two operators are refused (15952, 40234, 40238), dotted and `$` names too (40235, 40236), also without documents. The `output` map of `Aggregator.bucket`/`bucketAuto` needs accumulators as well: `Expr.intExpr(1)` or `Expr.field("x")` there is refused.
+- New: `$count: {}` as accumulator, `$getField`, literal documents as the operand of an operator.
+- Error codes: more than 500000 documents generated by `$densify` is 5897900 (was 5733201), an array in a `$merge` `on` field is 51185.
+
+Also from #698:
+
+- Dotted names in `$project`, `$addFields`/`$set` and `$unset`, and in the pipeline of `$merge` `whenMatched`, are paths: they build nested documents and apply to each element of an array, arrays in arrays included. Before, `$project` and `$addFields` created a field with the dot in its name. Conflicting paths are refused (31249, 31250, in `$addFields` 40176).
+- Every numeric zero (`0`, `0L`, `0.0`, decimal zero) is false in `$cond`, `$and`, `$or`, `$not`, `$switch`, `$filter` and `$expr`. In `find` with `$expr` every other value is true (it had to be `true`, `1` or `"true"` in places).
+- `$eq`, `$ne`, `$lt`, `$lte`, `$gt`, `$gte`, `$cmp` and `$in` tell a missing field from `null`: `{$expr: {$eq: ["$f", null]}}` no longer finds documents without `f`. Use `{$lte: ["$f", null]}` to find both. `$arrayElemAt`, `$first` and `$last` out of range give a missing value.
+- `$firstN`, `$lastN`, `$minN`, `$maxN`, `$top`, `$bottom`, `$topN`, `$bottomN`, `$median` and `$percentile` work in `$group`, `$bucket` and `$bucketAuto`. `$mergeObjects` refuses a value that is no document (40400, as accumulator 5911200), an unknown operator is error 168.
+- A missing `on` field of `$merge` is `null` (was error 51132), unless the unique index is sparse.
+- The order of the fields is kept in documents built by `$addFields`, `$project`, `$mergeObjects` and a compound `_id`.
+
+Refused now, as MongoDB refuses it:
+
+- A wrong number of operands of an expression operator (16020, 28667 for a range, 50723 for `$toInt` and the like) and unknown or missing parameters of the operators that take a document (`$cond`, `$filter`, `$dateToString`, `$switch` and so on, each with its own code). `{$eq: ["$a"]}` answered `true` before. The Java API builders `Expr.eq/ne/lt/lte/gt/gte` with one argument and `Expr.atanh` with two build such expressions.
+- `$project` mixing inclusion and exclusion (31254, 31253, 31310, 31252; only `_id` may go the other way) and `$project: {}` (51272).
+- `$merge` whose `on` fields have no unique index on exactly these fields (51183), also when the target collection does not exist. Partial and hashed indexes and another collation do not count. Create the index before the pipeline runs.
+- `n` of `$firstN`, `$lastN`, `$minN`, `$maxN`, `$topN`, `$bottomN` that is no positive integer outside of `$group`/`$bucket` (5787902, 5787903, 5787908), and a reference in `n` in `$bucketAuto` (4544714).
+
+**Affected:** tests that expect `null` for such paths or for missing fields, or field names with dots from `$project`/`$addFields`; `$expr` filters that compare with `null`; pipelines that used an expression as accumulator; `$merge` on fields other than `_id` without a unique index; pipelines MongoDB refuses that ran in tests.
+
+**Do:** compare the results with a real MongoDB; wrap expressions in `$first`, `$sum` or another accumulator.
+
+### 75. The projection of `find` and `findAndModify` (#701)
+
+In 6.x (6.0.0 to 6.3.18) the InMemoryDriver and PoppyDB answered every field for `{_id: 0, a: 1}`, only without `_id`. A test that reads a field it did not ask for passed there and failed on a MongoDB server. In 6.3.18 `findAndModify` ignored `fields` altogether.
+
+On the InMemoryDriver and PoppyDB now, as on MongoDB:
+
+- An inclusion answers only the fields asked for, and `_id` unless it is `0`. They come in the order of the document, computed fields follow in the order of the projection.
+- Expressions (`{z: "$b"}`, `{z: {$add: [...]}}`, literals) are computed. `$slice` and `$elemMatch` work, also in `findAndModify`; `$elemMatch` without a match leaves the field out (it was an empty array). The positional `a.$` works.
+- Dotted names and their nested form go through arrays.
+- A tailable cursor projects the documents inserted later too (it delivered them whole).
+
+Refused, also when there is no document or no collection:
+
+- Inclusion mixed with exclusion (31254, 31253; only `_id` may go the other way), an expression in an exclusion (31252, 31310), colliding paths (31249, 31250), names with `$` or empty names (16410, 40352, 40353, 15998), an empty sub-document (51270), an unknown operator (31325).
+- A wrong `$slice` (28667, 28724), `$elemMatch` on a nested field (31275) or without a document (31274), a wrong positional projection (31394, 31395, 31276, 31256, 31308, 31271, and for a matching document 51246 or 51247; 2 in `findAndModify` with `new: true`).
+- `$meta` that is unknown (17308), no string (17307) or needs a score the query has none of (40218, sortKey without sort 2).
+
+Not provided: the values of `$meta` (`textScore`, `recordId`, `sortKey` and the others). The field is left out. Variables of the command's `let` are not known in the projection (17276).
+
+On every driver: `Query.hideFieldInProjection("_id")` leaves `_id` out now. Before, Morphium dropped the flag again.
+
+**Affected:** tests that read fields a projection did not ask for; projections MongoDB refuses.
+
+**Do:** ask for every field the code reads.
 
 ## Tests with the InMemoryDriver
 
@@ -1590,6 +1676,18 @@ unique **per element**, a filter with a value the wire encoder refuses is refuse
 #### Sort order
 
 Values of different types, `null`, missing fields and arrays are sorted in the BSON order of mongod (MOR-085, MOR-151). A descending sort puts a missing value and `null` last.
+
+#### Indexes
+
+`dropIndexes` answers as mongod does (#699): the index on `_id` is never dropped (error 72, also with `"*"`, which keeps it), an index is found by its name or by its keys, a list of names is accepted, an unknown name or key is no error, and a wrong argument or a missing collection raise errors 14, 40414 and 26. The index on `_id` is called `_id_` now (it was `_id_1`); `_id_1` is still taken for the same index. `{a: 1}` and `{a: 1.0}` are the same keys.
+
+**Do:** replace `_id_1` in code that compares index names, and drop an expectation of an error for an unknown index.
+
+#### Indexes
+
+`dropIndexes` answers as mongod does (#699): the index on `_id` is never dropped (error 72, also with `"*"`, which keeps it), an index is found by its name or by its keys, a list of names is accepted, an unknown name or key is no error, and a wrong argument or a missing collection raise errors 14, 40414 and 26. The index on `_id` is called `_id_` now (it was `_id_1`); `_id_1` is still taken for the same index. `{a: 1}` and `{a: 1.0}` are the same keys.
+
+**Do:** replace `_id_1` in code that compares index names, and drop an expectation of an error for an unknown index.
 
 #### Limits
 
@@ -1847,6 +1945,7 @@ No listener or answer callback is started after `terminate()`; one that is runni
 - [ ] (65) Search for `setHintString(`/`setHintMap(` on queries that call `distinct`: the hint has to name an existing index.
 - [ ] (66) Search for `.out(` and `.merge(` on aggregators whose target class has `@WriteSafety`.
 - [ ] (68) Check the names in derived repository methods, `@OrderBy` and `Sort`, and integer and `Float` literals in `@Query`.
+- [ ] (71) Search for `dropCollection(` with a `null` callback; with PoppyDB check the heap against `replay-buffer-budget`, and code that reads `codeName`.
 
 **Tests with the InMemoryDriver**
 
@@ -1855,7 +1954,10 @@ No listener or answer callback is started after `terminate()`; one that is runni
 - [ ] (49) Run the tests on the InMemoryDriver **and** on a real MongoDB; check the ones that use the operators of item 49, and updates the InMemoryDriver now rejects.
 - [ ] (50) Check entity collection names with `$` (nested `useFQN`), messaging topics with `$`, names over 255 bytes and user/role commands with an invalid `$db`; on PoppyDB check the startup WARNs for invalid namespaces.
 - [ ] (51) Search `$where` scripts for bare field names (use `this.field`), look for code that expects mapReduce JSON objects/strings or treats script errors as false, and start PoppyDB with `--server-side-javascript true` if its clients need scripts.
+- [ ] (72) Check `ne`/`nin` conditions on members of lists and values of maps, conditions with `@Embedded` values, `BigInteger` ranges and code that inspects the exceptions of a failed read.
 - [ ] (69) Search for `schemaDef` and for `validator`: invalid writes are now refused by the InMemoryDriver and PoppyDB.
+- [ ] (74) Check pipelines that read paths through arrays or unwind them, `$group`/`$bucket` fields without an accumulator, dotted names in `$project`/`$addFields`, `$expr` comparisons with `null`, and `$merge` `on` fields without a unique index.
+- [ ] (75) Check `find` and `findAndModify` projections: code that reads fields it did not ask for, and projections MongoDB refuses.
 - [ ] (58) Check for errors when indexes are created on the InMemoryDriver or PoppyDB, and for duplicates under unique indexes.
 - [ ] (67, 70) Search for casts to `Double` on aggregation results and for expressions that relied on null being skipped.
 - [ ] (73) Search for `hint`, collation locales, `$pull` with `$elemMatch`, `$text` without a text index and regular expressions on values that are no strings.

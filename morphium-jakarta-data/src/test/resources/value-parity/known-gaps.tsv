@@ -2,7 +2,6 @@
 # differently than Query.f(). A wrong cell without a line here fails the test, and a line that explains no cell fails it too. The ledger task is the place where the gap is decided;
 # remove the line when it is fixed. MOR-NEW-<n> is the placeholder of a gap whose task is not created yet.
 # ledger	flag(any|true|false)	case (regex)	way of asking (regex)	driver (regex)	the two answers the gap explains (regex)	note
-MOR-125	any	instants\[elem\]|bds\[elem\]|payload\.(when|e|bd)	.*\.(EQ|IN|BETWEEN|GTE)	.*	answer=none ref=none	custom-mapped values in a list and in a Map<String, Object> are not found by value: the mapper writes them as a sub-document; Query.f() does not find them either
-MOR-125	any	instants\[elem\]|bds\[elem\]|payload\.(when|e|bd)	.*\.NE	.*	answer=found ref=found	the same defect under a negation: the document that holds the value is not excluded
-MOR-126	any	cal	.*\.(EQ|IN|BETWEEN|GTE)	.*	answer=refused:AnnotationAndReflectionException ref=refused:AnnotationAndReflectionException	Calendar: stored as a date and matched, but the entity cannot be read back
-MOR-126	any	emb	.*	.*	answer=refused:RuntimeException ref=refused:RuntimeException	@Embedded equality: a filter with an embedded object is refused, by Query.f() as well
+MOR-125	any	instants\[elem\]|bds\[elem\]|payload\.(when|e|bd)	.*\.(BETWEEN|GTE)	.*	answer=none ref=none	decided: a range on a list element or map value of a custom mapped type does not find the {value} form of store()
+MOR-126	any	emb	.*	.*	answer=refused:IllegalArgumentException ref=refused:IllegalArgumentException	decided: an equality on an @Embedded value is refused, query its fields or pass a Map with the stored keys
+MOR-126	any	bi	.*\.(BETWEEN|GTE)	.*	answer=refused:IllegalArgumentException ref=refused:IllegalArgumentException	decided: BigInteger is stored as a document, a range is refused

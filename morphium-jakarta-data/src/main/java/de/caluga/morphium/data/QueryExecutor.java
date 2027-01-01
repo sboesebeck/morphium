@@ -3,6 +3,7 @@ package de.caluga.morphium.data;
 import de.caluga.morphium.FilterExpression;
 import de.caluga.morphium.Morphium;
 import de.caluga.morphium.query.Query;
+import de.caluga.morphium.query.StoredForms;
 import de.caluga.morphium.data.QueryDescriptor.*;
 
 
@@ -121,6 +122,8 @@ public final class QueryExecutor {
                                Morphium morphium,
                                Class entityClass) {
         PropertyResolver.Property property = new PropertyResolver(morphium.getARHelper(), entityClass).property(cond.field());
+        // the values as the caller gave them: an enum or a custom mapped value of a list or map has more than one stored form
+        Object[] given = args;
         args = marshallEnums(args, cond, morphium, property.leaf());
         args = convertIds(args, cond, morphium, property.leaf());
 
@@ -139,7 +142,7 @@ public final class QueryExecutor {
             // under the alias name), defeating the negation entirely.
             List<Map<String, Object>> aliasBranches = new ArrayList<>();
             for (String f : property.storedPaths()) {
-                aliasBranches.add(buildRawCondition(f, cond, args, morphium));
+                aliasBranches.add(buildRawCondition(f, property.storedPaths().get(0), cond, args, given, morphium, entityClass));
             }
             FilterExpression fe = new FilterExpression();
             fe.setField(isNegatingOperator(cond.operator()) ? "$and" : "$or");
@@ -149,7 +152,7 @@ public final class QueryExecutor {
             // No aliases — build raw condition and add as FilterExpression.
             // Uses the same buildRawCondition() as the alias path, keeping
             // operator handling in a single place.
-            addRawConditionToQuery(query, buildRawCondition(property.storedPaths().get(0), cond, args, morphium));
+            addRawConditionToQuery(query, buildRawCondition(property.storedPaths().get(0), property.storedPaths().get(0), cond, args, given, morphium, entityClass));
         }
     }
 
@@ -228,9 +231,12 @@ public final class QueryExecutor {
      * {@code Collection} itself never is.
      */
     private static Map<String, Object> buildRawCondition(String fieldName,
+                                                          String typedPath,
                                                           Condition cond,
                                                           Object[] args,
-                                                          Morphium morphium) {
+                                                          Object[] given,
+                                                          Morphium morphium,
+                                                          Class<?> type) {
         Map<String, Object> result = new LinkedHashMap<>();
 
         if (cond.ignoreCase() && buildIgnoreCaseCondition(fieldName, cond, args, result)) {
@@ -238,20 +244,20 @@ public final class QueryExecutor {
         }
 
         switch (cond.operator()) {
-            case EQ -> result.put(fieldName, mapValue(morphium, args[cond.paramIndex()]));
-            case NE -> result.put(fieldName, nullSafeOp("$ne", mapValue(morphium, args[cond.paramIndex()])));
-            case GT -> result.put(fieldName, nullSafeOp("$gt", mapValue(morphium, args[cond.paramIndex()])));
-            case GTE -> result.put(fieldName, nullSafeOp("$gte", mapValue(morphium, args[cond.paramIndex()])));
-            case LT -> result.put(fieldName, nullSafeOp("$lt", mapValue(morphium, args[cond.paramIndex()])));
-            case LTE -> result.put(fieldName, nullSafeOp("$lte", mapValue(morphium, args[cond.paramIndex()])));
+            // MOR-125: a member of a list or map is stored in another form than a field, a condition asks for all of them
+            case EQ, NE -> result.put(fieldName, equality(morphium, type, typedPath, cond.operator() == Operator.NE, args[cond.paramIndex()], given[cond.paramIndex()]));
+            case GT -> result.put(fieldName, nullSafeOp("$gt", rangeValue(morphium, args[cond.paramIndex()])));
+            case GTE -> result.put(fieldName, nullSafeOp("$gte", rangeValue(morphium, args[cond.paramIndex()])));
+            case LT -> result.put(fieldName, nullSafeOp("$lt", rangeValue(morphium, args[cond.paramIndex()])));
+            case LTE -> result.put(fieldName, nullSafeOp("$lte", rangeValue(morphium, args[cond.paramIndex()])));
             case BETWEEN -> {
                 Map<String, Object> range = new LinkedHashMap<>();
-                range.put("$gte", mapValue(morphium, args[cond.paramIndex()]));
-                range.put("$lte", mapValue(morphium, args[cond.paramIndex2()]));
+                range.put("$gte", rangeValue(morphium, args[cond.paramIndex()]));
+                range.put("$lte", rangeValue(morphium, args[cond.paramIndex2()]));
                 result.put(fieldName, range);
             }
-            case IN -> result.put(fieldName, nullSafeOp("$in", mapCollection(morphium, args[cond.paramIndex()])));
-            case NIN -> result.put(fieldName, nullSafeOp("$nin", mapCollection(morphium, args[cond.paramIndex()])));
+            case IN -> result.put(fieldName, nullSafeOp("$in", mapCollection(morphium, type, typedPath, true, args[cond.paramIndex()], given[cond.paramIndex()])));
+            case NIN -> result.put(fieldName, nullSafeOp("$nin", mapCollection(morphium, type, typedPath, false, args[cond.paramIndex()], given[cond.paramIndex()])));
             case LIKE -> {
                 String regex = likeToRegex(args[cond.paramIndex()].toString());
                 result.put(fieldName, Map.of("$regex", regex));
@@ -442,23 +448,56 @@ public final class QueryExecutor {
         return morphium.getMapper().marshallIfCustomMapped(value);
     }
 
+    /** the value of {@code eq} and, with {@code negated}, {@code ne}: one stored form, or all of them as {@code $in}/{@code $nin} */
+    private static Object equality(Morphium morphium, Class<?> type, String typedPath, boolean negated, Object value, Object given) {
+        StoredForms.check(morphium, given, false);
+        Object sent = mapValue(morphium, value);
+        List<Object> forms = StoredForms.of(morphium, type, typedPath, given, sent);
+
+        if (forms.isEmpty()) {
+            return negated ? nullSafeOp("$ne", sent) : sent;
+        }
+
+        return nullSafeOp(negated ? "$nin" : "$in", new StoredForms(forms, negated ? null : sent));
+    }
+
+    private static Object rangeValue(Morphium morphium, Object value) {
+        StoredForms.check(morphium, value, true);
+        return mapValue(morphium, value);
+    }
+
     /**
      * Same mapping as {@link #mapValue}, applied to every element of an {@code IN}/{@code
-     * NIN} argument individually. {@code marshallIfCustomMapped} only matches a value
+     * NIN} argument individually, with every stored form of each. {@code marshallIfCustomMapped} only matches a value
      * whose own runtime class is registered as a custom mapper — a {@code Collection}
      * itself never is, so mapping the collection as a whole would be a no-op and leave
      * every element unmapped.
      */
-    @SuppressWarnings("unchecked")
-    private static Object mapCollection(Morphium morphium, Object value) {
+    private static Object mapCollection(Morphium morphium, Class<?> type, String typedPath, boolean seeds, Object value, Object given) {
         if (!(value instanceof Collection<?> collection)) {
             return value;
         }
+        Iterator<?> originals = given instanceof Collection<?> g ? g.iterator() : collection.iterator();
         List<Object> mapped = new ArrayList<>(collection.size());
+        Object seed = null;
+        boolean several = false;
+
         for (Object element : collection) {
-            mapped.add(mapValue(morphium, element));
+            Object original = originals.next();
+            StoredForms.check(morphium, original, false);
+            Object sent = mapValue(morphium, element);
+            List<Object> forms = StoredForms.of(morphium, type, typedPath, original, sent);
+
+            if (forms.isEmpty()) {
+                mapped.add(sent);
+            } else {
+                several = true;
+                seed = sent;
+                forms.stream().filter(form -> !mapped.contains(form)).forEach(mapped::add);
+            }
         }
-        return mapped;
+
+        return several ? new StoredForms(mapped, seeds && collection.size() == 1 ? seed : null) : mapped;
     }
 
     /**

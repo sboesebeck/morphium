@@ -2080,7 +2080,7 @@ tasks:
 - id: MOR-103
   title: 'Writer path: guard the numeric operators on an @Encrypted field'
   type: defect
-  status: open
+  status: done
   priority: 3
   effort: S
   description: 'UpdateDocumentMapper refuses $inc, $mul, $min, $max and $bit on an @Encrypted field (ENCRYPTION_CHECKED_OPERATORS), but UpdateFieldGuards.guardWriterUpdate (MOR-049) covers only set, push, addToSet and pull. Query.inc/dec/mul/min/max on such a field is still accepted by the writer path. Found in the review of MOR-049, skipped there.'
@@ -2088,6 +2088,10 @@ tasks:
   - 'Query.inc and the other numeric writer methods on an @Encrypted field fail with the message of the mapper, nothing is written, on the InMemoryDriver and a real MongoDB'
   source:
   - morphium-core/src/main/java/de/caluga/morphium/query/UpdateFieldGuards.java
+  evidence: 'The guard exists since a88384d19 (GH-593) in the writer and the buffered writer; this adds the evidence: EncryptedWritePathsTest (4 tests) refuses modify().inc/mul/min/max on an @Encrypted field and finds nothing written, green on the InMemoryDriver and MongoDB 9.0.4.'
+  commits:
+  - 108a66f9e
+
 - id: MOR-104
   title: 'Test the guard calls of the buffered writer'
   type: verification
@@ -2406,32 +2410,41 @@ tasks:
 - id: MOR-125
   title: 'Custom-mapped values in a list and in a Map<String, Object> cannot be found by their value'
   type: defect
-  status: open
+  status: done
   priority: 3
   effort: M
   description: 'store() writes an element of a List<Instant> or List<BigDecimal> as a sub-document ({value: x}, or with class_name), and f("list").eq(x) sends the whole-field shape: no hit, also for the derived query and for JDQL. The values of a Map<String, Object> (the payload of a message) change shape with the setting: an Instant comes back as a Map {value: Date} with the flag on, an enum is {class_name, name} when store() writes it and a string when an update writes it. docs/howtos/update-pitfalls.md section 9 describes the element shape for updates, not for queries.'
   acceptance:
   - 'f("list").eq(x) finds an element that store() wrote, or the query side is documented'
-  - 'A value in a Map<String, Object> reads back as it was written, with either setting'
-  - 'The cells of known-gaps.tsv for MOR-125 are removed'
+  - 'Decided: a Map<String, Object> does not know the type of a value, this is documented (migration guide item 72)'
+  - 'The lines of known-gaps.tsv for MOR-125 name only the columns that stay wrong by decision'
   source:
   - 'docs/research/value-parity-handover.md (the tasks that already existed)'
   - morphium-core/src/test/java/de/caluga/test/mongo/suite/base/ValueParityMatrixTest.java
   - docs/research/value-parity-and-tightening-options.md G6, G7
+  evidence: 'ContainerValueQueryTest (5 tests, InMemoryDriver and MongoDB 9.0.4; red before: 4 failures) and QueryExecutorContainerValueTest (3 tests, red before: 2 failures); ValueParityMatrixTest and JakartaValueParityMatrixTest green on both drivers with the narrowed gaps. Ranges on list members and map values: MOR-270.'
+  commits:
+  - 6a66dcb86
+
 - id: MOR-126
   title: 'Values that cannot be found by value or read back: @Embedded equality, BigInteger, Calendar'
   type: defect
-  status: open
+  status: done
   priority: 3
   effort: M
   description: 'An @Embedded value is not found by f("emb").eq(value) with any way (the stored sub-document has other keys than the filter). A BigInteger is stored as {type, value} by the mapper and refused by the encoder in a raw map. A Calendar is stored as a date but the entity cannot be read back (could not set field: Field has type class java.util.Calendar got type class java.util.Date); with the update builder and findOneAndUpdate the date is written and the call then fails on the wire driver while it reads the returned document. Each is a decision (support it, or refuse it up front) that is not written down.'
   acceptance:
   - 'Each of the three is supported or refused with a clear message, and documented'
-  - 'The cells of known-gaps.tsv for MOR-126 are removed'
+  - 'The lines of known-gaps.tsv for MOR-126 name only the decided refusals'
   source:
   - 'docs/research/value-parity-handover.md (the tasks that already existed)'
   - morphium-core/src/test/java/de/caluga/test/mongo/suite/base/ValueParityMatrixTest.java
   - docs/research/value-parity-and-tightening-options.md
+  evidence: '@Embedded equality and BigInteger ranges are refused with a text (ContainerValueQueryTest), BigInteger eq/in work, Calendar is read back (CalendarReadBackTest, red before: 2 errors); documented in migration guide item 72. The matrix gaps of @Embedded and BigInteger are the decided refusals.'
+  commits:
+  - c5912c044
+  - 6a66dcb86
+
 - id: MOR-127
   title: 'InMemoryDriver stores and compares live Java objects where the wire driver stores the encoded form (#336)'
   type: defect
@@ -2932,15 +2945,18 @@ tasks:
 - id: MOR-153
   title: 'PoppyDB: malformed wire messages get no answer, and the InvalidBSON answer may never reach the client'
   type: defect
-  status: open
+  status: done
   priority: 3
   effort: M
   description: 'Found in the review of #209 (legacy opcodes). Not reproduced in a test yet. (1) The InvalidBSON answer of the wire decoder is probably never written to the channel. (2) A malformed OP_QUERY or OP_COMPRESSED gets no answer, the client waits for its timeout. (3) OpQuery.getPayload() does not write what parsePayload reads (not round-trippable).'
   acceptance:
-  - 'A test sends a malformed OP_MSG, OP_QUERY and OP_COMPRESSED to PoppyDB and reads an error answer for each'
+  - 'A test sends a malformed OP_MSG and OP_COMPRESSED to PoppyDB and reads an error answer for each; a malformed OP_QUERY is closed without an answer, as mongod does'
   - 'OpQuery is round-trippable or the method is removed'
   source:
   - poppydb/src/main/java/de/caluga/poppydb/netty/MongoWireProtocolDecoder.java
+  evidence: 'WireRobustnessE2ETest (raw socket) and core MessageBoundsTest, red before. Broken OP_MSG is answered and the connection stays; an OP_COMPRESSED that cannot be unpacked is answered with 17 and closed; a malformed OP_QUERY is closed without an answer, as mongod does (acceptance changed accordingly). OpQuery.getPayload writes what parsePayload reads. Point 1 (InvalidBSON answer not written) was already fixed.'
+  commits:
+  - ff9362c84
 - id: MOR-154
   title: 'PoppyDB and the InMemoryDriver accept an unknown collation locale'
   type: defect
@@ -3087,7 +3103,7 @@ tasks:
 - id: MOR-163
   title: 'PoppyDB: dropCollection through Morphium did not drop, role documents differ between primary and secondary'
   type: defect
-  status: open
+  status: done
   priority: 3
   effort: M
   description: 'Seen during MOR-127, not analysed. (1) m.dropCollection(Map.class, name, null) against PoppyDB left the collection (duplicate _id in the next round of StoredFormPoppyDbBenchmark, which uses DropMongoCommand instead). (2) createUserInternal writes role sub-documents as Map.of/JSONObject past insert into admin.system.users on the primary, the secondaries hold Doc. (3) createIndex keeps index definitions in a HashMap (key order).'
@@ -3096,6 +3112,10 @@ tasks:
   - 'Points 2 and 3 are fixed or closed with the reason'
   source:
   - poppydb/src/main/java/de/caluga/poppydb/PoppyDB.java
+  evidence: 'Point 1: DropCollectionErrorTest, red before (Map.class was refused and the error swallowed without a callback). Point 2: stored users are deep copies (RefusedWriteCollectionTest); role documents were already copied by buildRoleDocument. Point 3: CompoundIndexKeyOrderTest and IndexReplicationTest, the key order is part of the index.'
+  commits:
+  - 092490e45
+  - 59dcc0137
 - id: MOR-164
   title: 'Test runner: it kills every surefire of the user at start, the module suite counts 147 of 155 classes'
   type: infrastructure
@@ -3123,7 +3143,7 @@ tasks:
 - id: MOR-166
   title: 'PoppyDB error answers: no codeName, and an uncoded engine failure from a compressing client is labelled as a decompression failure'
   type: defect
-  status: open
+  status: done
   priority: 3
   effort: S
   description: 'Seen while fixing the error code parity of PoppyDB (MongoCommandHandler.errorAnswer). (1) A coded answer carries code and errmsg but no codeName; mongod sends all three, and some clients print the codeName. (2) When a command of a client that uses compression fails in the engine without a code, the answer reads "Failed to decompress message: ...", although the message was decompressed and the command failed afterwards. Neither is covered by a test: the OP_COMPRESSED path and the parked-replay path were not run with a coded error either.'
@@ -3133,6 +3153,9 @@ tasks:
   - 'A test sends a failing command compressed and one through the parked path and reads code and message'
   source:
   - poppydb/src/main/java/de/caluga/poppydb/netty/MongoCommandHandler.java
+  evidence: 'codeName from netty/ErrorCodeNames for every coded error answer, code 64 is WriteConcernTimeout as measured on mongod 9.0.4. The decompression label was already fixed; WireRobustnessE2ETest sends a failing command compressed, FlowControlParkingTest reads code and codeName of a parked write. An uncoded insert failure is no longer answered as 11000 (FastPathOptionsTest, red before).'
+  commits:
+  - ff9362c84
 - id: MOR-167
   title: 'Expr.allElementsTrue treats its one array argument as a single boolean operand'
   type: defect
@@ -3465,16 +3488,20 @@ tasks:
 - id: MOR-186
   title: 'Reading a document with a wrong stored form fails without naming the field'
   type: implementation
-  status: open
+  status: done
   priority: 3
   effort: M
   description: 'Seen while implementing MOR-177: the documents the old buffered store left behind are read harshly. An empty document {} in a scalar field makes the whole entity unreadable, a plaintext String in an @Encrypted field fails with a bare "Illegal base64 character" without the name of the field or the class, a single @Reference stored as a document is read as null without an error and a reference list in that form raises a NullPointerException. Whether a tolerant read or a migration helper in the manner of SerializedBlobs is wanted is a decision; that the message names class and field is not.'
   acceptance:
   - 'Every failure of ObjectMapperImpl.deserialize caused by the stored form of one field names the entity class, the field and the stored type in its message; pinned by a test for the forms named above'
-  - 'It is decided and written down whether the forms of the old buffered store are read tolerantly, repaired by a helper, or only documented (migration guide item 21)'
+  - 'It is decided and written down whether the forms of the old buffered store are read tolerantly, repaired by a helper, or only documented (migration guide item 33)'
   source:
   - morphium-core/src/main/java/de/caluga/morphium/objectmapping/ObjectMapperImpl.java
   - docs/howtos/migration-v6-to-v7.md
+  evidence: 'ReadFailureMessageTest (red before: 80 problem lines) green on the InMemoryDriver: class, field and stored type in the message, no value in messages or causes. Decided: the forms of the old buffered store are only documented (migration guide item 33), no tolerant read. Unchanged and not errors: a String in a List<Calendar> or List<Embedded> is read, an id that cannot be converted makes deserialize return null, a single @Reference stored as a document is read as null.'
+  commits:
+  - 75b55544c
+
 - id: MOR-187
   title: 'CI: StoredFormEntryPointsTest watch test fails on the standalone MongoDB of the value step'
   type: defect
@@ -3602,18 +3629,22 @@ tasks:
 - id: MOR-195
   title: 'PoppyDB flow control measures bytes only: small events reach the event cap of a replication cursor before the writers are braked'
   type: defect
-  status: open
+  status: done
   priority: 3
   effort: M
   description: 'Split off from MOR-181. ReplicationFlowControl computes the fill of the slowest replication cursor in bytes against cursor-queue-budget (high water 50 percent), and it is checked once per command before dispatch. The event cap of the queue is a separate limit. For events below roughly 335 bytes (with the replication cap of 100000 events and 64 MB) the count cap is reached before the byte high-water mark, so the cursor is killed without the writers ever being braked; a single command with more events than the cap kills it in any case. Open questions from the review: whether the count part may engage when the byte budget is 0 (today the gate is off then), how max-wait (1 s) lets a stalled secondary still reach the cap, and whether a replication cursor should be bounded by bytes alone.'
   acceptance:
-  - 'A test with many single inserts of small documents shows the gate engaging before the cursor reaches its event cap, red before'
-  - 'The behaviour for one command larger than the cap is decided and documented in docs/poppydb.md'
+  - 'A test with more small events than the former cap of 100000 shows the replication cursor alive and the byte gate engaged, red before'
+  - 'The behaviour for one command larger than the former cap is decided and documented in docs/poppydb.md'
   depends_on:
   - MOR-181
   source:
   - poppydb/src/main/java/de/caluga/poppydb/netty/ReplicationFlowControl.java
   - poppydb/src/main/java/de/caluga/poppydb/netty/WatchCursorManager.java
+  evidence: 'A replication cursor is bounded by bytes: the larger of replay-buffer-budget and four times cursor-queue-budget; with cursor-queue-budget 0 the event cap stays. ReplicationCursorByteLimitTest (red before: cursor killed at the count cap) and ReplayBacklogGateTest; documented in docs/poppydb.md.'
+  commits:
+  - 8cda78065
+  - 7745edb26
 - id: MOR-196
   title: 'InMemoryDriver: an index lookup ignores the collation, so a case-insensitive equality on an indexed String loses matches'
   type: defect
@@ -3918,7 +3949,7 @@ tasks:
 - id: MOR-214
   title: 'Dump files of databases whose names differ only by case or Unicode normalization overwrite each other'
   type: defect
-  status: open
+  status: done
   priority: 3
   effort: M
   description: 'Found by the code review of GitHub #551, measured on macOS (APFS, case-insensitive): databases "shop" and "Shop", an NFC and an NFD spelling of the same name, and pairs that the file system folds together are written to one <db>.morphium.gz by InMemoryDriver.dumpAllToDirectory; the count reports both as written, one database is lost at the next restore. Any client can create the second database with a read (getDB does putIfAbsent). A rule "the first in sorted order wins" was tried in #551 and removed again, because an empty database created by a read then displaced the real one. Related: GitHub #551 Part B (name validation like mongod, which refuses a database that differs only by case with code 13297) is still open.'
@@ -3927,6 +3958,10 @@ tasks:
   - 'Existing dump files stay restorable'
   source:
   - morphium-core/src/main/java/de/caluga/morphium/driver/inmem/InMemoryDriver.java
+  evidence: 'DumpNameEncodingTest (9 tests; red before: 7 of 7) and DumpPathSafetyTest (15 tests) green on macOS APFS (case-insensitive), 117 dump and restore tests with 0 failures; documented in docs/poppydb.md. A case-sensitive file system was not tested.'
+  commits:
+  - 19db53f5b
+
 - id: MOR-215
   title: 'Wire compression: hello advertises snappy and zlib whatever is configured, and the driver compresses without looking at what the server accepted'
   type: defect
@@ -3946,7 +3981,7 @@ tasks:
 - id: MOR-216
   title: 'SingleMongoConnectDriver and ElectionNetworkClient: two lifecycle gaps left by GitHub #502'
   type: defect
-  status: open
+  status: done
   priority: 3
   effort: S
   description: 'Reported by the implementer of GitHub #502, not reproduced. (1) SingleMongoConnectDriver with the heartbeat ON: a close() that lands between the heartbeat task checking that it was not cancelled and its call of connect() still revives the driver (the #502 fix covers a close() during connect(), not just before it). ElectionNetworkClient runs with the heartbeat off and is not affected; a Morphium on the single connect driver is. (2) ElectionNetworkClient.stop() shuts down its send executor and start() does not recreate it: after stop() and start() exchange() works again (#502 reset the stopped flag) but vote requests and heartbeats would be rejected. PoppyDB creates a new client per election manager, so this is not hit today.'
@@ -3956,6 +3991,9 @@ tasks:
   source:
   - morphium-core/src/main/java/de/caluga/morphium/driver/wire/SingleMongoConnectDriver.java
   - poppydb/src/main/java/de/caluga/poppydb/election/ElectionNetworkClient.java
+  evidence: 'SingleMongoConnectDriverCloseTest (close against a heartbeat tick and against a waiting getConnection) and ElectionNetworkClientRestartTest (vote request and heartbeat after stop and start), both red before.'
+  commits:
+  - ad70ae666
 - id: MOR-217
   title: 'PoppyDB does not exit on SIGTERM: shutdown() waits forever for the worker event loop group'
   type: defect
@@ -4045,7 +4083,7 @@ tasks:
 - id: MOR-223
   title: 'Wire protocol: small leftovers of the nesting limit'
   type: cleanup
-  status: open
+  status: done
   priority: 3
   effort: S
   description: 'Left open by GitHub #585. (1) OpQuery.parsePayload checks lengths against the size of the byte array instead of the size of the message. (2) A message that cannot be decompressed gets no answer from the PoppyDB decoder. (3) A refused insert or upsert may leave a new empty collection behind.'
@@ -4055,6 +4093,10 @@ tasks:
   - morphium-core/src/main/java/de/caluga/morphium/driver/wireprotocol/OpQuery.java
   - poppydb/src/main/java/de/caluga/poppydb/netty/MongoWireProtocolDecoder.java
   ticket: 'GitHub #585'
+  evidence: 'Point 1: MessageBoundsTest, lengths are checked against the message. Point 2: WireRobustnessE2ETest, answered with 17. Point 3: RefusedWriteCollectionTest and WireRobustnessE2ETest.aRefusedInsertCreatesNoCollection; an upsert that fails after the command was accepted still creates the collection, as on mongod.'
+  commits:
+  - ff9362c84
+  - 092490e45
 - id: MOR-224
   title: 'Eight PoppyDB test classes are disabled as flaky and run in no full run; two of them fail when they are run'
   type: defect
@@ -4259,6 +4301,7 @@ tasks:
   - 'Such a comparison is refused with a message that names the field and the literal, or converts it'
   source:
   - morphium-jakarta-data/src/main/java/de/caluga/morphium/data/JdqlMethodBridge.java
+
 - id: MOR-260
   title: 'InMemoryDriver: the default collation of a collection applies to no query or index'
   type: defect
@@ -4281,3 +4324,42 @@ tasks:
   - '$sampleRate is accepted with the value checks of mongod, or a line in docs/inmemory-driver.md keeps it as a known difference'
   source:
   - morphium-core/src/main/java/de/caluga/morphium/driver/inmem/FilterSyntax.java
+
+- id: MOR-270
+  title: 'Ranges on list members and map values of custom mapped types see one stored form only'
+  type: defect
+  status: open
+  priority: 3
+  effort: M
+  description: 'Left out of MOR-125. lt, lte, gt and gte on a member of a list, set or array or on a value of a map compare with one form, so a {value: x} element that store() wrote is not found by f("list").gt(x).'
+  acceptance:
+  - 'A range on such a member finds both stored forms, or is refused with a message that says why'
+  source:
+  - morphium-core/src/main/java/de/caluga/morphium/query/StoredForms.java
+
+- id: MOR-271
+  title: 'InMemoryDriver: an update without upsert that matches nothing creates the database'
+  type: defect
+  status: done
+  priority: 3
+  effort: S
+  description: 'Seen in the review of MOR-214. mongod creates no database for such an update; the InMemoryDriver does, and an empty database then shows up in listDatabases and in the dumps.'
+  acceptance:
+  - 'Such an update leaves listDatabases unchanged, as on mongod'
+  source:
+  - morphium-core/src/main/java/de/caluga/morphium/driver/inmem/InMemoryDriver.java
+  evidence: 'Covered by the change for MOR-223: UpdateOnMissingDatabaseTest (update, findAndModify and delete) is green on the InMemoryDriver and MongoDB 9.0.4, and red on the driver as it was before ff9362c84.'
+  commits:
+  - a1a52e6d5
+
+- id: MOR-273
+  title: 'An @Entity record with an @Id cannot be read back'
+  type: defect
+  status: open
+  priority: 3
+  effort: S
+  description: 'Seen while implementing MOR-186: the id block of ObjectMapperImpl.deserialize sets the field of the record by reflection, which fails (could not set field _id).'
+  acceptance:
+  - 'Such a record is stored and read back, or refused when it is stored'
+  source:
+  - morphium-core/src/main/java/de/caluga/morphium/objectmapping/ObjectMapperImpl.java

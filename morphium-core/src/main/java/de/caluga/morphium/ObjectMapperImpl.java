@@ -1,5 +1,6 @@
 package de.caluga.morphium;
 
+import de.caluga.morphium.driver.MorphiumDriverException;
 import de.caluga.morphium.driver.bson.BinaryData;
 import de.caluga.morphium.json.JsonParser;
 import de.caluga.morphium.driver.bson.MongoTimestamp;
@@ -226,6 +227,11 @@ public class ObjectMapperImpl implements MorphiumObjectMapper {
             && morphium.getConfig().objectMappingSettings().isUseBsonDecimal128();
     }
 
+    /** MOR-126: a calendar in a list or map is the date, as in a field. Before, store() raised for it, with Java serialization and without. */
+    private boolean isStoredAsDate(Object value) {
+        return value.getClass() == GregorianCalendar.class && !customMappers.containsKey(GregorianCalendar.class);
+    }
+
     private boolean objectSerializationEnabled() {
         return morphium != null && morphium.getConfig() != null
             && morphium.getConfig().objectMappingSettings().isObjectSerializationEnabled();
@@ -306,7 +312,7 @@ public class ObjectMapperImpl implements MorphiumObjectMapper {
      */
     private Object readSerialized(String b64) throws IOException, ClassNotFoundException {
         if (!objectSerializationEnabled()) {
-            throw new IllegalArgumentException("The document contains a Java serialization blob (_b64data), and reading it is switched off. Migrate the "
+            throw new ValueFreeRefusal("The document contains a Java serialization blob (_b64data), and reading it is switched off. Migrate the "
                 + "documents with SerializedBlobs, or mark the class with @JavaSerialized and switch on objectMappingSettings().setObjectSerializationEnabled(true).");
         }
 
@@ -327,7 +333,7 @@ public class ObjectMapperImpl implements MorphiumObjectMapper {
             return cls;
         }
 
-        throw new IllegalArgumentException("The document names the class " + typeId
+        throw new ValueFreeRefusal("The document names the class " + typeId
             + ", which is neither @Entity nor @Embedded, no enum and has no custom mapper");
     }
 
@@ -760,9 +766,13 @@ public class ObjectMapperImpl implements MorphiumObjectMapper {
         if (BinaryData.bytesOf(stored) != null) {
             encrypted = BinaryData.bytesOf(stored);
         } else if (stored instanceof String base64) {
-            encrypted = Base64.getDecoder().decode(base64);
+            try {
+                encrypted = Base64.getDecoder().decode(base64);
+            } catch (IllegalArgumentException e) {
+                throw new ValueFreeRefusal("Illegal base64 character: a String in an @Encrypted field is read as Base64 of the encrypted bytes, and this one is none");
+            }
         } else {
-            throw new RuntimeException("Decryption not possible, value is no byte array or base64 string!");
+            throw new ValueFreeRefusal("Decryption not possible, value is no byte array or base64 string!");
         }
 
         return EncryptedValues.decode(annotationHelper, fld, new String(provider.decrypt(encrypted)));
@@ -1226,6 +1236,8 @@ public class ObjectMapperImpl implements MorphiumObjectMapper {
                     lst.add(new ObjectId(((MorphiumId) lo).getBytes()));
                 } else if (lo instanceof Enum) {
                     lst.add(serializeEnum(elementClass, ((Enum) lo), storage));
+                } else if (isStoredAsDate(lo)) {
+                    lst.add(((Calendar) lo).getTime());
                 } else if (loClass.isPrimitive() || isWireType(loClass)) {
                     lst.add(lo);
                 } else if (loClass.isArray()) {
@@ -1337,6 +1349,8 @@ public class ObjectMapperImpl implements MorphiumObjectMapper {
                     }
                 } else if (mval instanceof Enum) {
                     mval = serializeEnum(elementClass, (Enum) mval, storage);
+                } else if (isStoredAsDate(mval)) {
+                    mval = ((Calendar) mval).getTime();
                 } else if (mval instanceof MorphiumId) {
                     mval = new ObjectId(((MorphiumId) mval).getBytes());
                 } else if (!mvalClass.isPrimitive() && !isWireType(mvalClass)) {
@@ -1497,9 +1511,9 @@ public class ObjectMapperImpl implements MorphiumObjectMapper {
             int ordinal = n.intValue();
 
             if (constants == null || ordinal != n.doubleValue() || ordinal < 0 || ordinal >= constants.length) {
-                throw new IllegalArgumentException(
+                throw new ValueFreeRefusal(
                         "Cannot deserialize enum" + (fieldName != null ? " field '" + fieldName + "'" : "") + " of type " + enumClass.getSimpleName()
-                                + ": the ordinal " + n + " is no constant (0 to " + (constants == null ? -1 : constants.length - 1) + ")");
+                                + ": the ordinal is no constant (0 to " + (constants == null ? -1 : constants.length - 1) + ")");
             }
 
             return (Enum<?>) constants[ordinal];
@@ -1511,21 +1525,27 @@ public class ObjectMapperImpl implements MorphiumObjectMapper {
             // Polymorphic format: {class_name: "...", name: "CONSTANT_NAME"}
             Object nameVal = map.get("name");
             if (nameVal == null) {
-                throw new IllegalArgumentException(
+                throw new ValueFreeRefusal(
                         "Cannot deserialize enum" + (fieldName != null ? " field '" + fieldName + "'" : "")
                                 + " of type " + enumClass.getSimpleName()
-                                + ": Map has no 'name' key. Keys: " + map.keySet());
+                                + ": Map has no 'name' key");
             }
             enumName = nameVal.toString();
         } else {
-            throw new IllegalArgumentException(
+            throw new ValueFreeRefusal(
                     "Cannot deserialize enum" + (fieldName != null ? " field '" + fieldName + "'" : "")
                             + " of type " + enumClass.getSimpleName()
                             + ": expected String or Map with 'name' key, but got "
-                            + valueFromDb.getClass().getSimpleName() + " = " + valueFromDb);
+                            + valueFromDb.getClass().getSimpleName());
         }
 
-        return Enum.valueOf((Class<? extends Enum>) enumClass, enumName);
+        try {
+            return Enum.valueOf((Class<? extends Enum>) enumClass, enumName);
+        } catch (IllegalArgumentException e) {
+            // the message of valueOf() names the stored value, so it is not passed on
+            throw new ValueFreeRefusal("Cannot deserialize enum" + (fieldName != null ? " field '" + fieldName + "'" : "")
+                    + " of type " + enumClass.getSimpleName() + ": the stored name is no constant");
+        }
     }
 
     @Override
@@ -1668,6 +1688,10 @@ public class ObjectMapperImpl implements MorphiumObjectMapper {
             List<String> flds = annotationHelper.getFields(cls);
 
             for (String f : flds) {
+                Object stored = objectMap.get(f);
+
+                // MOR-186: every failure below is one of this field, and is reported with its name
+                try {
                 Object valueFromDb = objectMap.get(f);
                 Field fld = annotationHelper.getField(cls, f);
 
@@ -1688,6 +1712,7 @@ public class ObjectMapperImpl implements MorphiumObjectMapper {
                     for (String s : al.value()) {
                         if (objectMap.containsKey(s)) {
                             valueFromDb = objectMap.get(s);
+                            stored = valueFromDb;
                             break;
                         }
                     }
@@ -1734,9 +1759,7 @@ public class ObjectMapperImpl implements MorphiumObjectMapper {
                     try {
                         setField(ret, sink, fld, fieldMapper.unmarshall(valueFromDb));
                     } catch (Exception e) {
-                        throw new RuntimeException("Deserialization failed for field '" + f + "' (type "
-                            + fldType.getName() + ") of " + cls.getName()
-                            + ": custom mapper could not unmarshall value " + valueFromDb, e);
+                        throw new MapperFailure(fldType, valueFromDb, e);
                     }
 
                     continue;
@@ -1935,7 +1958,7 @@ public class ObjectMapperImpl implements MorphiumObjectMapper {
                                 try {
                                     value = new MorphiumId((String) value);
                                 } catch (Exception e) {
-                                    log.error("Value and field type differ - Id conversion failed - setting returning null", e);
+                                    log.error("Value and field type differ - Id conversion failed - setting returning null ({})", e.getClass().getSimpleName());
                                     return null;
                                 }
                             }
@@ -1959,11 +1982,7 @@ public class ObjectMapperImpl implements MorphiumObjectMapper {
                     //                    lst.add(value);
                     //                    morphium.firePostLoad(lst);
                 } else if (Map.class.isAssignableFrom(fldType) && valueFromDb instanceof Map) {
-                    try {
-                        value = fillMap(fld.getGenericType(), (Map<String, Object>) valueFromDb);
-                    } catch (ElementReadException e) {
-                        throw e.forField(f, cls);
-                    }
+                    value = fillMap(fld.getGenericType(), (Map<String, Object>) valueFromDb);
                 } else if (Collection.class.isAssignableFrom(fldType) || fldType.isArray()) {
                     List<?> collection = null;
 
@@ -2002,11 +2021,7 @@ public class ObjectMapperImpl implements MorphiumObjectMapper {
                         collection = (List<?>) valueFromDb;
                     }
 
-                    try {
-                        value = fillCollection(fld.getAnnotation(Reference.class), fldType, fld.getGenericType(), collection);
-                    } catch (ElementReadException e) {
-                        throw e.forField(f, cls);
-                    }
+                    value = fillCollection(fld.getAnnotation(Reference.class), fldType, fld.getGenericType(), collection);
                 } else {
                     Class<?> superclass = fldType.getSuperclass();
 
@@ -2035,6 +2050,9 @@ public class ObjectMapperImpl implements MorphiumObjectMapper {
                 }
 
                 setNamedField(ret, sink, value, f);
+                } catch (Exception e) {
+                    throw fieldFailure(cls, f, stored, e);
+                }
             }
 
             if (entity != null) {
@@ -2047,6 +2065,8 @@ public class ObjectMapperImpl implements MorphiumObjectMapper {
                 Field field = annotationHelper.getField(cls, flds.get(0));
                 Class<?> fieldType = field.getType();
                 Object idValue = objectMap.get("_id");
+
+                try {
 
                 MorphiumTypeMapper idMapper = fieldType.equals(ObjectId.class) ? customMappers.get(ObjectId.class) : null;
 
@@ -2089,8 +2109,11 @@ public class ObjectMapperImpl implements MorphiumObjectMapper {
                         field.set(ret, (Boolean) idValue);
                     } else {
                         log.error("ID type missmatch");
-                        throw new IllegalArgumentException("ID type missmatch. Field in '" + ret.getClass().toString() + "' is '" + fieldType + "' but we got '" + idValueClass + "' from Mongo!");
+                        throw new ValueFreeRefusal("ID type missmatch. Field in '" + ret.getClass().toString() + "' is '" + fieldType + "' but we got '" + idValueClass + "' from Mongo!");
                     }
+                }
+                } catch (Exception e) {
+                    throw fieldFailure(cls, "_id", objectMap.get("_id"), e);
                 }
             }
 
@@ -2154,8 +2177,7 @@ public class ObjectMapperImpl implements MorphiumObjectMapper {
                 try {
                     value = NumberRead.toField(num, type);
                 } catch (IllegalArgumentException e) {
-                    throw new IllegalArgumentException("Cannot read component '" + components[i].getName() + "' of " + cls.getName() + " from the value " + num + ": "
-                        + e.getMessage(), e);
+                    throw fieldFailure(cls, components[i].getName(), num, e);
                 }
             }
 
@@ -2310,7 +2332,7 @@ public class ObjectMapperImpl implements MorphiumObjectMapper {
                 // The mapper could not take the whole map, so this is the scalar wrapper shape
                 // after all. Logged because the same catch would swallow a genuine mapper error
                 // on corrupt data, and that would otherwise surface far from its cause.
-                log.debug("Custom mapper rejected the wrapper map, falling back to the wrapped scalar", e);
+                log.debug("Custom mapper rejected the wrapper map ({}), falling back to the wrapped scalar", e.getClass().getSimpleName());
                 return mapper.unmarshall(wrapper.get("value"));
             }
         }
@@ -2414,37 +2436,140 @@ public class ObjectMapperImpl implements MorphiumObjectMapper {
      * A container element that the custom mapper of its declared type could not read (MOR-134).
      * It is raised where the element is read and collects the position on the way out (the index
      * in a list, the key in a map); the field read turns it into the message a field of a
-     * custom-mapped type gets.
+     * custom-mapped type gets. It neither holds nor names the value.
      */
     private static final class ElementReadException extends MorphiumException {
         private static final long serialVersionUID = 1L;
         private final String position;
         private final transient Class<?> elementClass;
-        private final transient Object value;
+        private final String storedType;
 
         ElementReadException(String position, Class<?> elementClass, Object value, Throwable cause) {
+            this(position, elementClass, typeName(value), sanitized(cause));
+        }
+
+        private ElementReadException(String position, Class<?> elementClass, String storedType, Throwable cause) {
             super("Deserialization failed for element " + position + " (element type " + elementClass.getName()
-                + "): " + problem(elementClass, value), cause);
+                + "): " + problem(elementClass, storedType), cause);
             this.position = position;
             this.elementClass = elementClass;
-            this.value = value;
+            this.storedType = storedType;
         }
 
         /** The same failure, seen from the container that holds the failing container at {@code outerPosition}. */
         ElementReadException inside(String outerPosition) {
-            return new ElementReadException(outerPosition + position, elementClass, value, getCause());
+            return new ElementReadException(outerPosition + position, elementClass, storedType, getCause());
         }
 
-        /** The failure as the read of a field reports it. */
-        RuntimeException forField(String field, Class<?> owner) {
-            return new RuntimeException("Deserialization failed for field '" + field + "' element " + position + " (element type "
-                + elementClass.getName() + ") of " + owner.getName() + ": " + problem(elementClass, value), getCause());
-        }
-
-        private static String problem(Class<?> elementClass, Object value) {
+        private static String problem(Class<?> elementClass, String storedType) {
             // a plain number is refused by the type conversion, everything else by a mapper
-            return (NumberRead.isPlainNumber(elementClass) && elementClass != Short.class ? "cannot read the value " : "custom mapper could not unmarshall value ") + value;
+            return (NumberRead.isPlainNumber(elementClass) && elementClass != Short.class ? "cannot read a value" : "custom mapper could not unmarshall value")
+                + " of type " + storedType;
         }
+    }
+
+    private static String typeName(Object value) {
+        return value == null ? "null" : value.getClass().getSimpleName();
+    }
+
+    /** the failure of the custom mapper of a field, on its way to {@link #fieldFailure} */
+    private static final class MapperFailure extends MorphiumException {
+        private static final long serialVersionUID = 1L;
+        private final transient Class<?> fieldType;
+        private final String storedType;
+
+        MapperFailure(Class<?> fieldType, Object value, Exception cause) {
+            super("custom mapper failed", cause);
+            this.fieldType = fieldType;
+            this.storedType = typeName(value);
+        }
+    }
+
+    /**
+     * What is left of the cause of a read failure: its class and its stack trace. Messages of the JDK and of mappers quote the value they could not read.
+     * An exception that this class raised itself (a nested document) has no value in it and is kept.
+     */
+    private static final class SanitizedCause extends RuntimeException {
+        private static final long serialVersionUID = 1L;
+        private transient Throwable owner;
+        /** the message is the one of a refusal that names no value, so the message of the read failure repeats it */
+        private boolean describes;
+
+        SanitizedCause(String message, Throwable cause) {
+            super(message, cause);
+        }
+    }
+
+    private static boolean isReadFailure(Throwable t) {
+        return t.getCause() instanceof SanitizedCause c && c.owner == t;
+    }
+
+    private static SanitizedCause sanitized(Throwable t) {
+        if (t instanceof SanitizedCause done) {
+            return done;
+        }
+
+        if (isReadFailure(t)) {
+            return new SanitizedCause("in a nested document", t);
+        }
+
+        boolean describes = t instanceof ValueFreeRefusal;
+        SanitizedCause copy = new SanitizedCause(describes ? t.getMessage() : t.getClass().getName(), t.getCause() == null || t.getCause() == t ? null : sanitized(t.getCause()));
+        copy.describes = describes;
+        copy.setStackTrace(t.getStackTrace());
+        return copy;
+    }
+
+    private static String detail(SanitizedCause cause) {
+        if (cause.describes) {
+            return ": " + cause.getMessage();
+        }
+
+        // a nested document: what its read said names the inner class and field
+        return cause.getCause() != null && isReadFailure(cause.getCause()) ? ": " + cause.getCause().getMessage() : "";
+    }
+
+    /**
+     * MOR-186: the failure of the read of one field, with the entity class, the field and the type of what is stored, never the value. A failure of a mapper stays a
+     * {@code RuntimeException}, every other one is an {@code AnnotationAndReflectionException}. A driver error (the load of a reference) and a veto go through as
+     * they are.
+     */
+    private RuntimeException fieldFailure(Class<?> cls, String field, Object stored, Exception e) {
+        if (e instanceof MorphiumDriverException || e instanceof MorphiumAccessVetoException || e instanceof EncryptedValues.MissingKey) {
+            return (RuntimeException) e;
+        }
+
+        String message;
+        SanitizedCause cause;
+        RuntimeException failure;
+
+        if (e instanceof ElementReadException element) {
+            cause = sanitized(element.getCause());
+            message = "Deserialization failed for field '" + field + "' element " + element.position + " (element type " + element.elementClass.getName()
+                + ") of " + cls.getName() + ": " + ElementReadException.problem(element.elementClass, element.storedType) + detail(cause);
+            failure = new RuntimeException(message, cause);
+        } else if (e instanceof MapperFailure mapper) {
+            cause = sanitized(mapper.getCause());
+            message = "Deserialization failed for field '" + field + "' (type " + mapper.fieldType.getName() + ") of " + cls.getName()
+                + ": custom mapper could not unmarshall value of type " + mapper.storedType + detail(cause);
+            failure = new RuntimeException(message, cause);
+        } else {
+            cause = sanitized(e);
+            Field declared = annotationHelper.getField(cls, field);
+            message = "could not set field " + field + ": cannot read field '" + (declared == null ? field : declared.getName()) + "' of " + cls.getName() + " from a stored " + typeName(stored) + detail(cause);
+            failure = AnnotationAndReflectionHelper.readFailure(message, cause);
+        }
+
+        // a cause that is kept from an inner read is wrapped by sanitized(), so the owner is always this failure
+        if (cause.owner != null) {
+            SanitizedCause again = new SanitizedCause(cause.getMessage(), cause.getCause());
+            again.describes = cause.describes;
+            again.setStackTrace(cause.getStackTrace());
+            cause = again;
+        }
+
+        cause.owner = failure;
+        return failure;
     }
 
     private Object unmarshallInternal(Object val) {
@@ -2917,7 +3042,8 @@ public class ObjectMapperImpl implements MorphiumObjectMapper {
                     Object converted = unmarshallScalarElement(elementClass, val, unmarshalled, "['" + stringKey + "']");
 
                     if (converted == unmarshalled) {
-                        log.warn("", e);
+                        // the message of the exception quotes the value
+                        log.warn("Could not convert a value of type {} to {}: {}", typeName(unmarshalled), elementClass.getName(), e.getClass().getSimpleName());
                     }
 
                     unmarshalled = converted;

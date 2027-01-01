@@ -545,7 +545,7 @@ retains its full document - bulk writes of large documents otherwise pin gigabyt
 | Option | Default | Bounds |
 |---|---|---|
 | `--replay-buffer` | `256m` | the change-stream replay buffer backing replication resume |
-| `--replay-buffer-events` | `100000` | count bound of the replay buffer and event capacity of a replication watch cursor |
+| `--replay-buffer-events` | `100000` | count bound of the replay buffer; event capacity of a replication watch cursor only with `--cursor-queue-budget 0` |
 | `--event-queue-budget` | `256m` | the secondary's queue of events waiting to be applied |
 
 `0` disables the byte bound and leaves only the count limit. They behave differently on
@@ -593,7 +593,7 @@ replay buffer frees nothing while a cursor still references the payload:
 |---|---|---|
 | `--cursor-queue-budget` | `64m` | one watch cursor's buffered, undelivered events |
 | `--cursor-queue-events` | `10000` | one CLIENT watch cursor's queue, as an event count; a resume whose replay would not fit either bound is answered `ChangeStreamHistoryLost` (286) up front |
-| `--replay-buffer-events` | `100000` | one REPLICATION watch cursor's queue, as an event count (the same cap as the replay buffer); in the standard wiring it sets both the history limit and the replication cap, so a replication resume is refused up front only by the byte bound |
+| `--replay-buffer-events` | `100000` | one REPLICATION watch cursor's queue, as an event count, only while `--cursor-queue-budget` is `0`; with a byte budget a replication cursor has no event count cap |
 | `--global-cursor-budget` | `0` (off) | the fleet total across ALL watch cursors |
 
 `0` disables the bound. On overflow a cursor is killed (the client sees it die and re-establishes
@@ -604,26 +604,32 @@ global budget kills the cursor that currently holds the most buffered bytes, not
 happened to receive the triggering event - the replication watch receives every event and is
 rarely the culprit, while a genuinely slow consumer is the largest holder. The per-cursor budget
 bounds a single slow consumer; the global budget bounds their sum, which the per-cursor bound alone
-cannot. Replication watch cursors have a larger event count cap (`--replay-buffer-events`, default
-100000) than client cursors (`--cursor-queue-events`, default 10000), so one large insert command
-does not overflow a live replication cursor while the byte budget still bounds memory. A single
-command with more events than the cap still kills the cursor; because the same
-`--replay-buffer-events` value bounds the replay buffer, such a command also exceeds the replay
-buffer and leads to a full re-sync. A replication resume whose replay backlog would exceed either
-bound is answered ChangeStreamHistoryLost up front instead of being admitted and then killed
-mid-replay (see the resume-window discussion above). In the standard wiring `replay-buffer-events`
-sets both the history limit and the replication cap, so a replication resume is refused up front
-only by the byte bound, not by the event cap (a backlog beyond the event cap has already been
-evicted from the history). That comparison is deliberately conservative - a live consumer
-can drain while the replay runs, so a backlog that would in practice fit can still trigger a
-re-sync; the node is not electable while it syncs, which is the accepted price of never admitting
-a replay that would livelock instead.
+cannot.
 
-**Upgrade note:** the replication cursor cap no longer follows `--cursor-queue-events`. A deployment
-that raised `--cursor-queue-events` above `--replay-buffer-events` to protect replication, or
-lowered `--replay-buffer-events` below 10000, gets a smaller replication cap than before and should
-set `--replay-buffer-events`. With `--cursor-queue-budget = 0` a replication cursor can now hold ten
-times as many events (100000 instead of 10000 by default).
+A replication watch cursor is bounded by bytes only. Its limit is the larger of
+`--cursor-queue-budget` and `--replay-buffer` (256 MB by default, because queued events share their
+documents with the replay buffer), or four times `--cursor-queue-budget` when `--replay-buffer` is
+`0`. `--cursor-queue-budget` stays the reference size of the flow control below, which brakes the
+writers long before the limit. With `--cursor-queue-budget 0` there is no byte limit and no brake,
+and `--replay-buffer-events` is the only bound.
+
+Every single `insert` command fits into the default limit. Commands are not split: an `updateMany`
+or `deleteMany` whose events exceed the limit still kills the replication cursor, and the
+secondary then does a full re-sync. The writers are held back for at most
+`--replication-flow-control-max-wait` per write, so a stalled secondary lets the queue grow by one
+command per writing connection and wait interval until the limit is reached. With
+`--global-cursor-budget` set, the replication cursor can also be killed as the largest holder.
+
+A replication resume whose replay backlog would exceed the replication limit (and the headroom of
+the global budget) is answered ChangeStreamHistoryLost up front instead of being admitted and then
+killed mid-replay (see the resume-window discussion above). That comparison is deliberately
+conservative - a live consumer can drain while the replay runs, so a backlog that would in
+practice fit can still trigger a re-sync; the node is not electable while it syncs, which is the
+accepted price of never admitting a replay that would livelock instead.
+
+**Upgrade note:** replication cursors no longer have an event count cap while
+`--cursor-queue-budget` is set, and their byte limit is no longer `--cursor-queue-budget` alone
+(default 256 MB instead of 64 MB). Plan the heap of the primary accordingly.
 
 ### Replication flow control
 
@@ -644,10 +650,8 @@ timeout.
 
 How it works: the signal is the queued bytes of the replication watch cursors (the aggregates a
 secondary registers with the `poppyReplicationWatch` marker), relative to `cursor-queue-budget`;
-the slowest secondary decides. Flow control measures bytes only, not the event count: with the
-default budgets (64m, high water 50 percent, 100000-event replication cap) an event below about
-335 bytes can still reach the count cap before the byte high-water mark, so a burst of very small
-events is bound by the count cap and the re-sync that follows a kill, not by the brake. Above
+the slowest secondary decides. Flow control measures bytes only, which is why a replication cursor
+has no event count cap beside it (see above). Above
 high-water the gate closes: data writes (`insert`, `update`, `delete`, `findAndModify`,
 `bulkWrite`) are parked before they are applied, the connection stops
 reading from its socket, and the client's driver simply sees a slower write. Everything behind a
@@ -685,6 +689,10 @@ monitoring guide for the full field list and what to alert on.
 ### Persistence (Periodic Snapshots)
 
 PoppyDB can periodically dump all databases to disk and restore them on startup. This provides basic persistence for development and testing scenarios.
+
+**File names.** A database whose name is plain printable ASCII without upper case letters and without characters or device names that a file system reserves is dumped to `<db>.morphium.gz`. Every other name is escaped, so that two databases never share a file: `~<hex of the UTF-8 name>.morphium.gz`, or `~h<SHA-256>.morphium.gz` for very long names. The name of the database is read from the content of the file. Files of older versions are restored and renamed with the next dump; a file that would be overwritten and cannot be assigned is set aside as `<name>.superseded[.n]`, never deleted. A database whose old file cannot be renamed is reported as skipped. An older version reads escaped files by their content and writes plain names again, so after a downgrade two such databases collide as before.
+
+**Dropped databases.** At the first dump after a `dropDatabase` (also one that a secondary received by replication) the file of the database is renamed to `<name>.dropped`, so it is not restored; rename it back to `<name>.morphium.gz` to restore it. Only one such file per database is kept, a later drop replaces it. The file of a database that was never loaded, for example after a failed restore, stays. The drop is remembered in memory: a node that crashes before the next dump restores the database again.
 
 **How it works:**
 - On startup: If dump files exist in the configured directory, they are automatically restored.

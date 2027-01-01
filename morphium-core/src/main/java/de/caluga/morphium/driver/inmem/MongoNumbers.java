@@ -27,6 +27,15 @@ public final class MongoNumbers {
     private MongoNumbers() {
     }
 
+    /** the truth of a value as mongod takes it: false, null and every numeric zero are false, everything else is true, NaN too */
+    public static boolean isTrue(Object value) {
+        if (value instanceof Number n) {
+            return n instanceof BigDecimal d ? d.signum() != 0 : n.doubleValue() != 0;
+        }
+
+        return value != null && !Boolean.FALSE.equals(value);
+    }
+
     public static int kind(Number n) {
         if (n instanceof Integer || n instanceof Short || n instanceof Byte || n instanceof AtomicInteger) {
             return INT;

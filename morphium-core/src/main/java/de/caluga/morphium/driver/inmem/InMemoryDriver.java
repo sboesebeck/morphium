@@ -5,6 +5,9 @@ import org.bson.types.Binary;
 import de.caluga.morphium.MorphiumException;
 
 import de.caluga.morphium.AnnotationAndReflectionHelper;
+import java.security.NoSuchAlgorithmException;
+import java.security.MessageDigest;
+import java.util.HexFormat;
 import java.io.BufferedInputStream;
 import java.io.BufferedReader;
 import java.io.ByteArrayInputStream;
@@ -78,6 +81,7 @@ import de.caluga.morphium.Utils;
 import de.caluga.morphium.UtilsMap;
 import de.caluga.morphium.aggregation.Aggregator;
 import de.caluga.morphium.aggregation.Expr;
+import de.caluga.morphium.aggregation.ExprPaths;
 import de.caluga.morphium.annotations.Driver;
 import de.caluga.morphium.driver.CommandStatus;
 import de.caluga.morphium.driver.Doc;
@@ -187,6 +191,8 @@ public class InMemoryDriver implements MorphiumDriver, MongoConnection {
     // If you want sharing between Morphium instances, enable it via
     // `cfg.driverSettings().setInMemorySharedDatabases(true)` which reuses the SAME driver instance.
     private final Map<String, Map<String, List<Map<String, Object>>>> database = new ConcurrentHashMap<>();
+    /** databases that were dropped, with the dump directories that know it already (#700) */
+    private final Map<String, Set<Path>> droppedDatabases = new ConcurrentHashMap<>();
     // Databases skipped or failed during the last dumpAllToDirectory pass (#551).
     private volatile List<String> lastDumpSkippedDatabases = List.of();
     // ReadWriteLocks per collection for fine-grained concurrency control
@@ -1045,12 +1051,12 @@ public class InMemoryDriver implements MorphiumDriver, MongoConnection {
         return byDb == null ? null : byDb.get(coll);
     }
 
-    private List<Map<String, Object>> indexesForRead(String db, String coll) {
+    List<Map<String, Object>> indexesForRead(String db, String coll) {
         List<Map<String, Object>> idx = existingIndexes(db, coll);
         if (idx != null) {
             return idx;
         }
-        return List.of(Doc.of("_id", 1, "$options", Doc.of("name", "_id_1")));
+        return List.of(Doc.of("_id", 1, "$options", Doc.of("name", CollectionIndexStore.ID_INDEX_NAME)));
     }
 
     private List<String> existingDatabaseNames() {
@@ -1781,6 +1787,264 @@ public class InMemoryDriver implements MorphiumDriver, MongoConnection {
         return lastDumpSkippedDatabases;
     }
 
+    private static final String DUMP_SUFFIX = ".morphium.gz";
+
+    private static final Set<String> RESERVED_DEVICE_NAMES = Set.of("con", "prn", "aux", "nul", "com1", "com2", "com3", "com4", "com5", "com6", "com7",
+            "com8", "com9", "lpt1", "lpt2", "lpt3", "lpt4", "lpt5", "lpt6", "lpt7", "lpt8", "lpt9");
+
+    /**
+     * The file name of the dump of a database. File systems fold names (upper and lower case, Unicode
+     * normalization), so only printable lower case ASCII names are used as they are. Every other name is
+     * written as {@code ~} and the hex of its UTF-8 bytes, or {@code ~h} and their SHA-256 when that
+     * would be too long. {@code null} for a name that UTF-8 cannot encode. The name of the database is
+     * always taken from the content of the file, never from the file name.
+     */
+    static String dumpFileName(String dbName) {
+        if (!StandardCharsets.UTF_8.newEncoder().canEncode(dbName)) {
+            return null;
+        }
+
+        if (isPlainDumpName(dbName)) {
+            return dbName + DUMP_SUFFIX;
+        }
+
+        byte[] utf8 = dbName.getBytes(StandardCharsets.UTF_8);
+
+        // "~" + 2 * 119 + ".morphium.gz.tmp" is 255 bytes
+        if (utf8.length <= 119) {
+            return "~" + HexFormat.of().formatHex(utf8) + DUMP_SUFFIX;
+        }
+
+        try {
+            return "~h" + HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(utf8)) + DUMP_SUFFIX;
+        } catch (NoSuchAlgorithmException e) {
+            throw new IllegalStateException(e);
+        }
+    }
+
+    private static boolean isPlainDumpName(String dbName) {
+        for (int i = 0; i < dbName.length(); i++) {
+            char c = dbName.charAt(i);
+
+            if (c < 0x20 || c > 0x7e || (c >= 'A' && c <= 'Z') || "/\\:*?\"<>|~".indexOf(c) >= 0) {
+                return false;
+            }
+        }
+
+        int dot = dbName.indexOf('.');
+        return !RESERVED_DEVICE_NAMES.contains(dot < 0 ? dbName : dbName.substring(0, dot));
+    }
+
+    /** What the head of a dump file says: the database and the time it was written. */
+    private record DumpHeader(String db, long created) {
+    }
+
+    private static final java.util.regex.Pattern DUMP_HEAD = java.util.regex.Pattern.compile(
+            "^\\s*\\{\\s*\"_id\"\\s*:\\s*(\\d{1,18})\\s*,\\s*\"db\"\\s*:\\s*\"([^\"\\\\]*)\"");
+
+    /** Reads the head only; a dump in another shape is parsed completely. {@code null}: not a readable dump. */
+    private DumpHeader readDumpHeader(File f) {
+        try (Reader in = new InputStreamReader(new GZIPInputStream(new FileInputStream(f)), StandardCharsets.UTF_8.newDecoder())) {
+            char[] head = new char[4096];
+            int length = 0;
+
+            for (int n = 0; length < head.length && n >= 0; length += Math.max(n, 0)) {
+                n = in.read(head, length, head.length - length);
+            }
+
+            java.util.regex.Matcher m = DUMP_HEAD.matcher(new String(head, 0, length));
+
+            if (m.find()) {
+                return new DumpHeader(m.group(2), Long.parseLong(m.group(1)));
+            }
+        } catch (IOException | RuntimeException e) {
+            log.debug("Could not read the head of dump file {}: {}", f.getName(), e.getClass().getSimpleName());
+        }
+
+        Map<String, Object> root = readDumpCompletely(f);
+
+        if (root == null || !(root.get("db") instanceof String db)) {
+            return null;
+        }
+
+        return new DumpHeader(db, root.get("_id") instanceof Number n ? n.longValue() : -1);
+    }
+
+    private Map<String, Object> readDumpCompletely(File f) {
+        try (InputStream in = new FileInputStream(f)) {
+            return parseDumpRoot(in, () -> new FileInputStream(f));
+        } catch (Exception | StackOverflowError e) {
+            log.debug("Not a readable dump: {} ({})", f.getName(), e.getClass().getSimpleName());
+            return null;
+        }
+    }
+
+    /** True when both names exist and the file system resolves them to one file. */
+    private static boolean isSameDumpFile(File a, File b) {
+        try {
+            return a.exists() && b.exists() && Files.isSameFile(a.toPath(), b.toPath());
+        } catch (IOException | java.nio.file.InvalidPathException e) {
+            return false;
+        }
+    }
+
+    /** Overridden by tests to make a rename fail. Atomic, so that a change of upper and lower case only happens too. */
+    void moveDumpFile(Path from, Path to) throws IOException {
+        Files.move(from, to, StandardCopyOption.ATOMIC_MOVE);
+    }
+
+    /** Takes a file out of the way of a restore without deleting it. */
+    private void setDumpAside(File f) throws IOException {
+        File aside = new File(f.getParentFile(), f.getName() + ".superseded");
+
+        for (int i = 1; aside.exists(); i++) {
+            aside = new File(f.getParentFile(), f.getName() + ".superseded." + i);
+        }
+
+        moveDumpFile(f.toPath(), aside.toPath());
+        log.warn("Dump file '{}' is not restored any more, it was renamed to '{}'", f.getName(), aside.getName());
+    }
+
+    /**
+     * The dump files of databases that were dropped would bring them back at the next restore (#700). They are renamed to {@code <name>.dropped}, once per
+     * directory, so that a file somebody renames back later stays. Nothing is deleted but the file set aside by an earlier drop of the same database: a database
+     * that is created and dropped all the time leaves one file.
+     *
+     * @return the databases whose file could not be renamed
+     */
+    private List<String> setDroppedDumpsAside(File dir) {
+        List<String> failed = new ArrayList<>();
+        Path directory = dir.toPath().toAbsolutePath().normalize();
+
+        for (var dropped : droppedDatabases.entrySet()) {
+            String db = dropped.getKey();
+
+            if (database.containsKey(db)) {
+                droppedDatabases.remove(db, dropped.getValue());
+                continue;
+            }
+
+            if (!isSafeDumpDatabaseName(dir, db, false) || dumpFileName(db) == null || !dropped.getValue().add(directory)) {
+                continue;
+            }
+
+            // shorter than the dump file, so it fits where that one did
+            String name = dumpFileName(db);
+            Path aside = directory.resolve(name.substring(0, name.length() - DUMP_SUFFIX.length()) + ".dropped");
+            Map<File, Long> files = new LinkedHashMap<>();
+
+            for (File f : new File[] {new File(dir, name), new File(dir, db + DUMP_SUFFIX)}) {
+                DumpHeader header = f.isFile() ? readDumpHeader(f) : null;
+
+                // the content says whose file it is: a file system may resolve the name to the file of another database
+                if (header != null && header.db().equals(db)) {
+                    files.put(f, header.created());
+                }
+            }
+
+            try {
+                // the newest last, it is the one that stays
+                for (File f : files.entrySet().stream().sorted(Map.Entry.comparingByValue()).map(Map.Entry::getKey).toList()) {
+                    if (f.isFile()) {
+                        moveDumpFile(f.toPath(), aside);
+                        log.warn("Database '{}' was dropped: its dump file '{}' is not restored any more, it was renamed to '{}'", db, f.getName(), aside.getFileName());
+                    }
+                }
+            } catch (IOException | RuntimeException e) {
+                log.error("Could not set the dump file of the dropped database '{}' aside - it would be restored", db, e);
+                dropped.getValue().remove(directory);
+                failed.add(db);
+            }
+        }
+
+        return failed;
+    }
+
+    /**
+     * Before a dump into {@code dir}: a file that an older version named after the database (or that the
+     * file system resolves to a file of this dump) is renamed to the name that belongs to the database in
+     * its content, so that no database has two files that would be restored and no file is overwritten
+     * with another database. Nothing is deleted. Copies under any other name stay as they are.
+     *
+     * @return the databases of {@code toWrite} that must not be written, because a rename failed
+     */
+    private Set<String> renameDumpFiles(File dir, List<String> toWrite) {
+        Set<String> blocked = new HashSet<>();
+        File[] files = dir.listFiles((d, name) -> name.endsWith(DUMP_SUFFIX));
+
+        if (files == null) {
+            return blocked;
+        }
+
+        Arrays.sort(files, Comparator.comparing(File::getName));
+        Set<String> visited = new HashSet<>();
+
+        for (File f : files) {
+            renameDumpFile(dir, f, toWrite, blocked, visited);
+        }
+
+        return blocked;
+    }
+
+    private void renameDumpFile(File dir, File f, List<String> toWrite, Set<String> blocked, Set<String> visited) {
+        if (!visited.add(f.getName()) || !f.isFile()) {
+            return;
+        }
+
+        DumpHeader header = readDumpHeader(f);
+        String name = header == null || !isSafeDumpDatabaseName(dir, header.db(), true) ? null : dumpFileName(header.db());
+
+        if (f.getName().equals(name)) {
+            return;
+        }
+
+        boolean legacy = name != null && isSameDumpFile(f, new File(dir, header.db() + DUMP_SUFFIX));
+        List<String> overwriting = toWrite.stream().filter(db -> isSameDumpFile(f, new File(dir, dumpFileName(db)))).toList();
+
+        if (!legacy && overwriting.isEmpty()) {
+            return;
+        }
+
+        try {
+            if (name == null || readDumpCompletely(f) == null) {
+                if (!overwriting.isEmpty()) {
+                    log.error("Dump file '{}' cannot be read, but the dump of {} would overwrite it", f.getName(), overwriting);
+                    setDumpAside(f);
+                }
+
+                return;
+            }
+
+            File target = new File(dir, name);
+
+            if (target.exists() && !isSameDumpFile(target, f)) {
+                // the target may itself belong somewhere else
+                renameDumpFile(dir, target, toWrite, blocked, visited);
+            }
+
+            if (target.exists() && !isSameDumpFile(target, f)) {
+                DumpHeader other = readDumpHeader(target);
+
+                if (other != null && other.db().equals(header.db()) && other.created() >= header.created()) {
+                    setDumpAside(f);
+                    return;
+                }
+
+                setDumpAside(target);
+            }
+
+            moveDumpFile(f.toPath(), target.toPath());
+            log.info("Renamed dump file '{}' of database '{}' to '{}'", f.getName(), header.db(), name);
+        } catch (IOException | RuntimeException e) {
+            log.error("Could not rename dump file '{}' - the databases that would collide with it are not dumped", f.getName(), e);
+            blocked.addAll(overwriting);
+
+            if (header != null && toWrite.contains(header.db())) {
+                blocked.add(header.db());
+            }
+        }
+    }
+
     /**
      * Whether {@code dbName} can be used safely as the base of a dump file name inside {@code dir}.
      * This is a path-safety rule, not mongod namespace validation (#551): it refuses nothing that
@@ -1800,7 +2064,12 @@ public class InMemoryDriver implements MorphiumDriver, MongoConnection {
                 return false;
             }
         }
-        String fileName = dbName + ".morphium.gz";
+        String fileName = forDump ? dumpFileName(dbName) : dbName + DUMP_SUFFIX;
+
+        if (fileName == null) {
+            return false;
+        }
+
         // Only when writing: the dump goes to <db>.morphium.gz.tmp first, and that name has to fit
         // into one path component (255 bytes on the common file systems). A name that is too long
         // is skipped like an unsafe one instead of failing every dump pass. A restore does not
@@ -1842,6 +2111,7 @@ public class InMemoryDriver implements MorphiumDriver, MongoConnection {
         Collections.sort(dbs);
         List<String> skipped = new ArrayList<>();
         List<String> failedWrites = new ArrayList<>();
+        List<String> toWrite = new ArrayList<>();
         Throwable firstCause = null;
         int count = 0;
         for (String dbName : dbs) {
@@ -1858,8 +2128,21 @@ public class InMemoryDriver implements MorphiumDriver, MongoConnection {
                 skipped.add(dbName);
                 continue;
             }
-            String fileName = dbName + ".morphium.gz";
-            File dbFile = new File(dir, fileName);
+            toWrite.add(dbName);
+        }
+
+        Set<String> blocked = renameDumpFiles(dir, toWrite);
+        List<String> notSetAside = setDroppedDumpsAside(dir);
+        skipped.addAll(notSetAside);
+        failedWrites.addAll(notSetAside);
+
+        for (String dbName : toWrite) {
+            if (blocked.contains(dbName)) {
+                skipped.add(dbName);
+                failedWrites.add(dbName);
+                continue;
+            }
+            File dbFile = new File(dir, dumpFileName(dbName));
             log.info("Dumping database '{}' to {}", dbName, dbFile.getAbsolutePath());
             try {
                 dumpToFile(dbName, dbFile);
@@ -1874,6 +2157,7 @@ public class InMemoryDriver implements MorphiumDriver, MongoConnection {
                 }
             }
         }
+        Collections.sort(skipped);
         lastDumpSkippedDatabases = List.copyOf(skipped);
         if (!failedWrites.isEmpty()) {
             throw new IOException("Failed to dump database(s) " + failedWrites + " to "
@@ -1963,6 +2247,32 @@ public class InMemoryDriver implements MorphiumDriver, MongoConnection {
     }
 
     /**
+     * The file that a restore takes for a database when several hold it: the one with the name that
+     * {@link #dumpFileName(String)} gives, or the one named after the database (as versions before 7.0
+     * wrote it). With both present the later dump wins: an older version that restored the new file
+     * dumps under the old name.
+     */
+    private String preferredDumpName(File dir, String db, Set<String> fileNames) {
+        String current = dumpFileName(db);
+        String legacy = db + DUMP_SUFFIX;
+
+        if (current == null || !fileNames.contains(current)) {
+            return legacy;
+        }
+
+        if (current.equals(legacy) || !fileNames.contains(legacy)) {
+            return current;
+        }
+
+        DumpHeader a = readDumpHeader(new File(dir, current));
+        DumpHeader b = readDumpHeader(new File(dir, legacy));
+        boolean legacyIsLater = b != null && b.db().equals(db) && (a == null || !a.db().equals(db) || b.created() > a.created());
+        String winner = legacyIsLater ? legacy : current;
+        log.warn("Two dump files for database '{}': '{}' and '{}' - restoring from the later one, '{}'", db, current, legacy, winner);
+        return winner;
+    }
+
+    /**
      * Restore all databases from a directory.
      * <p>
      * A broken dump file must never abort the whole restore (#306: a mid-loop exception silently
@@ -1970,8 +2280,9 @@ public class InMemoryDriver implements MorphiumDriver, MongoConnection {
      * try/catch: failures are logged on ERROR with the file name and full stack trace, the
      * remaining dumps are still attempted, and a summary line is ALWAYS emitted - INFO when
      * complete, an unmissable WARN with restored/total counts when partial. Two files carrying
-     * the same content database restore the one named exactly {@code <db>.morphium.gz} (or, if
-     * none has that name, the last in sorted order); losing copies are logged at WARN and not
+     * the same content database restore the one named like the dump of that database (see
+     * {@link #dumpFileName(String)}) or {@code <db>.morphium.gz}, the later one if both exist (or, if
+     * none has such a name, the last in sorted order); losing copies are logged at WARN and not
      * counted as failed (#551).
      *
      * @param dir Directory containing .morphium.gz dump files
@@ -2022,6 +2333,7 @@ public class InMemoryDriver implements MorphiumDriver, MongoConnection {
         // not as parsed content) when the exact file exists, and is read again only if that exact
         // file turned out to be unusable.
         Map<String, File> restoredFrom = new LinkedHashMap<>();
+        Map<String, String> preferredNames = new HashMap<>();
         Map<String, List<File>> deferredByDb = new LinkedHashMap<>();
 
         for (File dumpFile : dumpFiles) {
@@ -2029,7 +2341,7 @@ public class InMemoryDriver implements MorphiumDriver, MongoConnection {
                 Map<String, Object> root = parseDumpRoot(new FileInputStream(dumpFile),
                                                     () -> new FileInputStream(dumpFile));
                 String contentDb = checkedContentDb(dir, dumpFile, root);
-                String exactName = contentDb + ".morphium.gz";
+                String exactName = preferredNames.computeIfAbsent(contentDb, db -> preferredDumpName(dir, db, fileNames));
 
                 if (!dumpFile.getName().equals(exactName)) {
                     log.warn("Dump file name '{}' does not match the database name '{}' in its "
@@ -2058,11 +2370,14 @@ public class InMemoryDriver implements MorphiumDriver, MongoConnection {
 
         for (Map.Entry<String, List<File>> entry : deferredByDb.entrySet()) {
             String contentDb = entry.getKey();
+            // the other one of the two names of this database goes last: it wins over mere copies
+            entry.getValue().sort(Comparator.comparing((File f) -> f.getName().equals(dumpFileName(contentDb))
+                                                        || f.getName().equals(contentDb + DUMP_SUFFIX)));
 
             for (File dumpFile : entry.getValue()) {
                 File winner = restoredFrom.get(contentDb);
 
-                if (winner != null && winner.getName().equals(contentDb + ".morphium.gz")) {
+                if (winner != null && winner.getName().equals(preferredNames.get(contentDb))) {
                     log.warn("Ignoring duplicate dump file '{}' for database '{}': restoring from '{}' instead",
                             dumpFile.getName(), contentDb, winner.getName());
                     continue;
@@ -2378,6 +2693,7 @@ public class InMemoryDriver implements MorphiumDriver, MongoConnection {
     public void resetData() {
         log.info("resetData() called - clearing all data. Database had {} databases", database.size());
         database.clear();
+        droppedDatabases.clear();
         indicesByDbCollection.clear();
         cappedCollections.clear();
         validators.clear();
@@ -3650,6 +3966,8 @@ public class InMemoryDriver implements MorphiumDriver, MongoConnection {
             if (customData != null) {
                 doc.put("customData", customData);
             }
+            // the stored document must not alias the maps of the caller (MOR-163)
+            doc = copyOrdered(doc);
             // Resolved INSIDE the lock on purpose: getCollection() CREATES the collection when
             // it does not exist yet. Fetched before locking, two concurrent user writes each
             // created their own list, then checked that (empty) list and acted on it - the
@@ -3856,6 +4174,8 @@ public class InMemoryDriver implements MorphiumDriver, MongoConnection {
                     }
                 }
 
+                // the stored document must not alias the maps of the caller (MOR-163)
+                replacement = copyOrdered(replacement);
                 users.removeIf(doc -> id.equals(doc.get("_id")));
                 users.add(replacement);
                 // The user-write paths mutate this list directly, bypassing the generic
@@ -5035,6 +5355,10 @@ public class InMemoryDriver implements MorphiumDriver, MongoConnection {
                 }
                 skip = toNullableInt(innerCmd.get("skip"));
                 limit = toNullableInt(innerCmd.get("limit"));
+
+                if (innerCmd.get("projection") instanceof Map<?, ?> projection) {
+                    ProjectionSpec.find((Map<String, Object>) projection, query, sort, collation, java.util.function.Function.identity());
+                }
             } else if (innerCmd.containsKey("count")) {
                 innerName = "count";
                 Object q = innerCmd.get("query");
@@ -6354,7 +6678,7 @@ public class InMemoryDriver implements MorphiumDriver, MongoConnection {
         var indices = new ArrayList<Map<String, Object>>();
         if (idx != null)
             for (var i : idx) {
-                Map<String, Object> index = new HashMap<>();
+                Map<String, Object> index = new LinkedHashMap<>();
                 index.put("v", 2.0);
 
                 for (var e : i.entrySet()) {
@@ -6734,6 +7058,13 @@ public class InMemoryDriver implements MorphiumDriver, MongoConnection {
         requireEncodableCommand(cmd.getQuery(), cmd.getUpdate(), cmd.getSort(), cmd.getArrayFilters());
         // the projection is applied after the write, so it is checked before
         PathLimit.checkExpression(cmd.getFields(), PathLimit.OTHER);
+        ProjectionSpec fields = ProjectionSpec.find(cmd.getFields(), cmd.getQuery(), cmd.getSort(), cmd.getCollation(), InMemoryDriver::deepCopyValue);
+
+        if (fields != null && fields.isPositional() && cmd.isNewFlag() && !cmd.isRemove()) {
+            MorphiumDriverException ex = new MorphiumDriverException("cannot use a positional projection and return the new document");
+            ex.setMongoCode(2);
+            throw ex;
+        }
 
         try (var bypass = bypassDocumentValidation(cmd.isBypassDocumentValidation());
              JsCommandScope __jsScope = JsCommandScope.open(cmd.getMaxTimeMS() == null ? 0 : cmd.getMaxTimeMS(), serverSideJavascriptEnabled, javascriptTimeoutMs, serverSideJavascriptMaxEmitBytes)) {
@@ -6751,7 +7082,7 @@ public class InMemoryDriver implements MorphiumDriver, MongoConnection {
                 return ret;
             }
 
-            addResult(ret, prepareResult(Doc.of("value", deleted, "lastErrorObject", Doc.of("n", 1))));
+            addResult(ret, prepareResult(Doc.of("value", fields == null ? deleted : projected(fields, deleted), "lastErrorObject", Doc.of("n", 1))));
         } else {
             var res = findAndModifyUpdate(cmd.getDb(), cmd.getColl(), cmd.getQuery(), cmd.getUpdate(), cmd.getSort(),
                                           cmd.getCollation(), cmd.isUpsert(), cmd.isNewFlag(), cmd.getArrayFilters());
@@ -6762,7 +7093,7 @@ public class InMemoryDriver implements MorphiumDriver, MongoConnection {
                 lastErrorObject.put("upserted", res.upsertedId());
             }
 
-            addResult(ret, prepareResult(Doc.of("value", projectFindAndModifyValue(res.value(), cmd.getFields()), "lastErrorObject", lastErrorObject)));
+            addResult(ret, prepareResult(Doc.of("value", fields == null || res.value() == null ? res.value() : projected(fields, res.value()), "lastErrorObject", lastErrorObject)));
         }
         }
 
@@ -6802,133 +7133,120 @@ public class InMemoryDriver implements MorphiumDriver, MongoConnection {
         return ret;
     }
 
-    @SuppressWarnings("unchecked")
-    private int runCommand(DropIndexesCommand cmd) {
+    /** The name older versions gave the index on _id (#699): dumps, members and callers of that age still use it. */
+    private static final String OLD_ID_INDEX_NAME = "_id_1";
+
+    private int runCommand(DropIndexesCommand cmd) throws MorphiumDriverException {
         requireNoTransaction("dropIndexes");
         int ret = commandNumber.incrementAndGet();
         String db = cmd.getDb();
         String coll = cmd.getColl();
         Object index = cmd.getIndex();
+        checkDropIndexArgument(index);
+        int before;
 
-        if (index == null) {
-            addResult(ret, prepareResult(Doc.of("ok", 0, "errmsg", "index field is required")));
-            return ret;
-        }
-
-        String indexName;
-        if (index instanceof String) {
-            indexName = (String) index;
-        } else if (index instanceof Map) {
-            // Key specification - build index name from it
-            StringBuilder b = new StringBuilder();
-            for (var entry : ((Map<String, Object>) index).entrySet()) {
-                if (b.length() > 0) b.append("_");
-                b.append(entry.getKey()).append("_").append(entry.getValue());
-            }
-            indexName = b.toString();
-        } else {
-            addResult(ret, prepareResult(Doc.of("ok", 0, "errmsg", "invalid index specification")));
-            return ret;
-        }
-
-        // Get indexes for this collection
-        Map<String, List<Map<String, Object>>> indexesForDB = indicesByDbCollection.get(db);
-        if (indexesForDB == null) {
-            addResult(ret, prepareResult(Doc.of("ok", 0, "errmsg", "database not found: " + db)));
-            return ret;
-        }
-
-        List<Map<String, Object>> indexesForCollection = indexesForDB.get(coll);
-        if (indexesForCollection == null) {
-            addResult(ret, prepareResult(Doc.of("ok", 0, "errmsg", "collection not found: " + coll)));
-            return ret;
-        }
-
-        int droppedCount;
-        // mutation and event under the write lock, so that creating and dropping an index reach a secondary in their order (#607)
+        // mutation and events under the write lock, so that creating and dropping an index reach a secondary in their order (#607)
         java.util.concurrent.locks.Lock ddlLock = getCollectionLock(db, coll).writeLock();
         ddlLock.lock();
 
         try {
-            droppedCount = 0;
-            // what was actually removed - emitted as ONE dropIndexes event below (#386)
-            List<Map<String, Object>> dropped = new ArrayList<>();
+            if (existingCollection(db, coll) == null) {
+                throw commandError(26, "NamespaceNotFound", "ns not found " + db + "." + coll);
+            }
 
-            if ("*".equals(indexName)) {
-                // Drop all indexes except _id
-                List<Map<String, Object>> toRemove = new ArrayList<>();
-                for (Map<String, Object> idx : indexesForCollection) {
-                    // Index name is stored in $options.name
-                    String name = null;
-                    Map<String, Object> opts = (Map<String, Object>) idx.get("$options");
-                    if (opts != null) {
-                        name = (String) opts.get("name");
-                    }
-                    if (name == null) {
-                        name = (String) idx.get("name");  // Fallback to top-level
-                    }
-                    if (!"_id_".equals(name)) {
-                        toRemove.add(idx);
-                    }
-                }
-                indexesForCollection.removeAll(toRemove);
-                droppedCount = toRemove.size();
-                for (Map<String, Object> idx : toRemove) {
-                    dropped.add(indexEventSpec(idx));
-                }
-                // Structural index change - see createIndex()'s matching invalidateIndexStore call
-                // for why a full invalidate-and-lazily-rebuild (rather than store.removeIndex() calls
-                // here) is the chosen approach; this path pre-dates Task 4 and has never taken the
-                // collection's write lock, so mutating the store's structures directly here would not
-                // be safe against a concurrent reader.
+            List<Map<String, Object>> indexes = getIndexes(db, coll);
+            before = indexes.size();
+            // all of them are looked up first: a list that names the _id index drops nothing
+            List<Map<String, Object>> toRemove = indexesToDrop(indexes, index);
+
+            if (!toRemove.isEmpty()) {
+                indexes.removeAll(toRemove);
+                // a full invalidate and lazy rebuild, as createIndex() does
                 invalidateIndexStore(db, coll);
                 refreshTtlRegistration(db, coll);
 
-                log.info("Dropped {} indexes from {}.{}", droppedCount, db, coll);
-            } else {
-                // Drop specific index by name
-                Map<String, Object> toRemove = null;
-                for (Map<String, Object> idx : indexesForCollection) {
-                    // Index name is stored in $options.name
-                    String name = null;
-                    Map<String, Object> opts = (Map<String, Object>) idx.get("$options");
-                    if (opts != null) {
-                        name = (String) opts.get("name");
-                    }
-                    if (name == null) {
-                        name = (String) idx.get("name");  // Fallback to top-level
-                    }
-                    if (indexName.equals(name)) {
-                        toRemove = idx;
-                        break;
-                    }
+                // Replicated like the build (#386): a secondary drops the same indexes in order with the data. One event per index, as mongod has
+                // one oplog entry for each, naming the index that was dropped, however it was asked for.
+                for (Map<String, Object> idx : toRemove) {
+                    log.info("Dropped index {} from {}.{}", indexName(idx), db, coll);
+                    notifyIndexDdl(db, coll, "dropIndexes", List.of(indexEventSpec(idx)));
                 }
-
-                if (toRemove != null) {
-                    indexesForCollection.remove(toRemove);
-                    droppedCount = 1;
-                    dropped.add(indexEventSpec(toRemove));
-                    invalidateIndexStore(db, coll);
-                    refreshTtlRegistration(db, coll);
-
-                    log.info("Dropped index {} from {}.{}", indexName, db, coll);
-                } else {
-                    addResult(ret, prepareResult(Doc.of("ok", 0, "errmsg", "index not found: " + indexName)));
-                    return ret;
-                }
-            }
-
-            // Replicated like the build (#386): a secondary drops the same indexes in order with the
-            // data, instead of waiting for the periodic diff to notice they are gone on the primary.
-            if (!dropped.isEmpty()) {
-                notifyIndexDdl(db, coll, "dropIndexes", dropped);
             }
         } finally {
             ddlLock.unlock();
         }
 
-        addResult(ret, prepareResult(Doc.of("ok", 1.0, "nIndexesWas", indexesForCollection.size() + droppedCount)));
+        addResult(ret, prepareResult(Doc.of("ok", 1.0, "nIndexesWas", before)));
         return ret;
+    }
+
+    private static MorphiumDriverException commandError(int code, String codeName, String message) {
+        MorphiumDriverException e = new MorphiumDriverException(message);
+        e.setMongoCode(code);
+        e.setMongoReason(codeName);
+        return e;
+    }
+
+    /** a name, {@code *}, a key or a list of names */
+    private static void checkDropIndexArgument(Object index) throws MorphiumDriverException {
+        if (index == null) {
+            throw commandError(40414, "IDLFailedToParse", "BSON field 'dropIndexes.index' is missing but a required field");
+        }
+
+        boolean valid = index instanceof String || index instanceof Map
+                        || index instanceof List<?> list && list.stream().allMatch(name -> name instanceof String);
+
+        if (!valid) {
+            throw commandError(14, "TypeMismatch", "BSON field 'dropIndexes.index' is the wrong type, expected a name, a list of names or a key document");
+        }
+    }
+
+    /**
+     * The stored indexes a {@code dropIndexes} argument means, as mongod reads it: a name or a key that no index has means none, the index on _id is
+     * never dropped.
+     */
+    @SuppressWarnings("unchecked")
+    private List<Map<String, Object>> indexesToDrop(List<Map<String, Object>> indexes, Object index) throws MorphiumDriverException {
+        List<Map<String, Object>> ret = new ArrayList<>();
+
+        if (index instanceof Map<?, ?> key) {
+            Map<String, Object> wanted = (Map<String, Object>) key;
+
+            if (isIdKey(wanted) && sameIndexKeys(wanted, Doc.of("_id", 1))) {
+                throw commandError(72, "InvalidOptions", "cannot drop _id index");
+            }
+
+            // mongod stores other keys for a text index, its fields do not find it
+            if (!wanted.containsValue("text")) {
+                indexes.stream().filter(idx -> sameIndexKeys(idx, wanted)).findFirst().ifPresent(ret::add);
+            }
+
+            return ret;
+        }
+
+        List<?> names = index instanceof List<?> list ? list : List.of(index);
+
+        if (names.contains(CollectionIndexStore.ID_INDEX_NAME) || names.contains(OLD_ID_INDEX_NAME)) {
+            throw commandError(72, "InvalidOptions", "cannot drop _id index");
+        }
+
+        boolean all = names.contains("*");
+
+        for (Map<String, Object> idx : indexes) {
+            String name = indexName(idx);
+
+            if (all ? !CollectionIndexStore.ID_INDEX_NAME.equals(name) : names.contains(name)) {
+                ret.add(idx);
+            }
+        }
+
+        return ret;
+    }
+
+    @SuppressWarnings("unchecked")
+    private static String indexName(Map<String, Object> stored) {
+        Map<String, Object> options = (Map<String, Object>) stored.get("$options");
+        return (String) (options != null && options.get("name") != null ? options.get("name") : stored.get("name"));
     }
 
     private int runCommand(DistinctMongoCommand cmd) throws MorphiumDriverException {
@@ -9615,6 +9933,9 @@ public class InMemoryDriver implements MorphiumDriver, MongoConnection {
                 checkProjectionElemMatch(projection);
             }
 
+            // parsed once for the command, and refused whether there is a document or not
+            ProjectionSpec projectionSpec = ProjectionSpec.find(projection, query, sort, collation, InMemoryDriver::deepCopyValue);
+
             // GH-401: $near is no predicate, it filters and orders the candidates below
             Map<String, Object> wholeQuery = query;
             GeoMatching.Near near = GeoMatching.extractNear(query);
@@ -9787,86 +10108,8 @@ public class InMemoryDriver implements MorphiumDriver, MongoConnection {
 
                 // Only copy/project documents that matched
                 if (!internal) {
-                    // apply projection if requested
-                    if (projection != null && !projection.isEmpty()) {
-                        boolean hasInclude = projection.values().stream().anyMatch(v -> {
-                            if (v instanceof Number)
-                                return ((Number) v).intValue() == 1;
-                            if (v instanceof Boolean)
-                                return (Boolean) v;
-                            if (v instanceof Map && (((Map) v).containsKey("$slice")
-                                                     || ((Map) v).containsKey("$elemMatch") || ((Map) v).containsKey("$meta")))
-                                return true;
-                            return false;
-                        });
-                        boolean hasExclude = projection.values().stream().anyMatch(v -> {
-                            if (v instanceof Number)
-                                return ((Number) v).intValue() == 0;
-                            if (v instanceof Boolean)
-                                return !(Boolean) v;
-                            return false;
-                        });
-
-                        if (hasInclude && !hasExclude) {
-                            // include only specified fields - builds new map, no deepCopy needed
-                            // _id included by default unless explicitly set to 0
-                            Map<String, Object> projected = new HashMap<>();
-                            for (var e : projection.entrySet()) {
-                                var k = e.getKey();
-                                var v = e.getValue();
-                                boolean include = (v instanceof Number && ((Number) v).intValue() == 1)
-                                                  || (v instanceof Boolean && (Boolean) v) || (v instanceof Map);
-                                if (!include)
-                                    continue;
-
-                                if (v instanceof Map && ((Map) v).containsKey("$slice")) {
-                                    Object arr = getByPath(o, k);
-                                    Object sliced = applySlice(arr, ((Map) v).get("$slice"));
-                                    if (sliced != null)
-                                        setByPath(projected, k, deepCopyValue(sliced));
-                                    continue;
-                                }
-                                if (v instanceof Map && ((Map) v).containsKey("$elemMatch")) {
-                                    Object arr = getByPath(o, k);
-                                    Object em = applyElemMatchProjection(k, arr, (Map) ((Map) v).get("$elemMatch"));
-                                    if (em != null)
-                                        setByPath(projected, k, deepCopyValue(em));
-                                    continue;
-                                }
-                                Object val = getByPath(o, k);
-                                boolean fieldExists = containsByPath(o, k);
-                                if (fieldExists)
-                                    setByPath(projected, k, deepCopyValue(val));
-                            }
-                            if (!projection.containsKey("_id") || truthy(projection.get("_id"))) {
-                                if (o.containsKey("_id"))
-                                    projected.put("_id", deepCopyValue(o.get("_id")));
-                            }
-                            o = projected;
-                        } else {
-                            // exclusion style: copy only non-excluded fields
-                            // Build set of excluded top-level fields for O(1) lookup
-                            Set<String> excludedFields = new HashSet<>();
-                            Set<String> nestedExclusions = new HashSet<>();
-                            for (var e : projection.entrySet()) {
-                                var k = e.getKey();
-                                var v = e.getValue();
-                                boolean exclude = (v instanceof Number && ((Number) v).intValue() == 0)
-                                                  || (v instanceof Boolean && !(Boolean) v);
-                                if (exclude) {
-                                    if (k.contains(".")) {
-                                        nestedExclusions.add(k);
-                                    } else {
-                                        excludedFields.add(k);
-                                    }
-                                }
-                            }
-                            o = deepCopyDocExcluding(o, excludedFields, nestedExclusions);
-                        }
-                    } else {
-                        // No projection - need full deep copy for external callers
-                        o = deepCopyDocWithRetry(o);
-                    }
+                    // a full copy for external callers, or what the projection makes of the document
+                    o = projectionSpec == null ? deepCopyDocWithRetry(o) : projected(projectionSpec, o);
 
                     // Convert ObjectId after copy
                     if (o.get("_id") instanceof ObjectId) {
@@ -9894,8 +10137,35 @@ public class InMemoryDriver implements MorphiumDriver, MongoConnection {
         }
     }
 
-    // ---------- Projection helpers (dot-path include/exclude, $slice, $elemMatch)
+    // ---------- Projection of find and findAndModify, and dot-path helpers
     // ----------
+    private Map<String, Object> projected(ProjectionSpec spec, Map<String, Object> document) throws MorphiumDriverException {
+        return spec.project(document, InMemoryDriver::projectionValue);
+    }
+
+    /** the value of an expression of a projection for the stored document */
+    private static Object projectionValue(Object value, Map<String, Object> document) {
+        if (value instanceof String s && s.startsWith("$")) {
+            return s.startsWith("$$") ? Expr.field(s).evaluateOrMissing(new HashMap<>(document)) : ExprPaths.get(document, s.substring(1));
+        }
+
+        if (value instanceof Expr e) {
+            return e.evaluateOrMissing(new HashMap<>(document));
+        }
+
+        if (value instanceof List<?> l) {
+            List<Object> ret = new ArrayList<>(l.size());
+
+            for (Object element : l) {
+                Object item = projectionValue(element instanceof Map ? Expr.parse(element) : element, document);
+                ret.add(item == ExprPaths.MISSING ? null : item);
+            }
+
+            return ret;
+        }
+
+        return value;
+    }
     private static Object getByPath(Map<String, Object> doc, String path) {
         if (doc == null || path == null)
             return null;
@@ -10149,130 +10419,6 @@ public class InMemoryDriver implements MorphiumDriver, MongoConnection {
     }
 
     /**
-     * Deep copy a document while excluding specified fields.
-     * More efficient than copy-then-remove for exclusion projections.
-     *
-     * @param src source document
-     * @param excludedFields top-level fields to exclude (no dots)
-     * @param nestedExclusions nested paths to exclude (with dots, e.g., "a.b.c")
-     */
-    private static Map<String, Object> deepCopyDocExcluding(Map<String, Object> src,
-            Set<String> excludedFields, Set<String> nestedExclusions) {
-        final int maxRetries = 10;
-        for (int attempt = 0; attempt < maxRetries; attempt++) {
-            try {
-                return deepCopyDocExcludingInternal(src, excludedFields, nestedExclusions, "");
-            } catch (ConcurrentModificationException e) {
-                if (attempt == maxRetries - 1) {
-                    throw new RuntimeException("Failed to deep copy document after " + maxRetries + " attempts", e);
-                }
-                Thread.yield();
-                if (attempt > 2) {
-                    try {
-                        Thread.sleep(1L << (attempt - 2));
-                    } catch (InterruptedException ie) {
-                        Thread.currentThread().interrupt();
-                        throw new RuntimeException("Interrupted during deep copy retry", ie);
-                    }
-                }
-            }
-        }
-        throw new RuntimeException("Failed to deep copy document");
-    }
-
-    @SuppressWarnings("unchecked")
-    private static Map<String, Object> deepCopyDocExcludingInternal(Map<String, Object> src,
-            Set<String> excludedFields, Set<String> nestedExclusions, String currentPath) {
-        Map<String, Object> out = new LinkedHashMap<>((int) (src.size() / 0.75) + 1);
-        for (var e : src.entrySet()) {
-            String key = e.getKey();
-
-            // Check if this top-level field should be excluded
-            if (currentPath.isEmpty() && excludedFields.contains(key)) {
-                continue;
-            }
-
-            // Build the full path for nested exclusion checks
-            String fullPath = currentPath.isEmpty() ? key : currentPath + "." + key;
-
-            // Check if this exact path should be excluded
-            if (nestedExclusions.contains(fullPath)) {
-                continue;
-            }
-
-            Object v = e.getValue();
-            if (v instanceof Map) {
-                // Check if any nested exclusions apply to children of this field
-                boolean hasNestedExclusion = false;
-                String prefix = fullPath + ".";
-                for (String nested : nestedExclusions) {
-                    if (nested.startsWith(prefix)) {
-                        hasNestedExclusion = true;
-                        break;
-                    }
-                }
-                if (hasNestedExclusion) {
-                    // Recurse with exclusion handling
-                    v = deepCopyDocExcludingInternal((Map<String, Object>) v,
-                                                     Collections.emptySet(), nestedExclusions, fullPath);
-                } else {
-                    // No nested exclusions for this subtree, use regular deep copy
-                    v = deepCopyDoc((Map<String, Object>) v);
-                }
-            } else if (v instanceof List) {
-                v = deepCopyList((List) v);
-            }
-            out.put(key, v);
-        }
-        return out;
-    }
-
-    @SuppressWarnings("unchecked")
-    private static Object applySlice(Object arrayVal, Object sliceSpec) {
-        if (!(arrayVal instanceof List))
-            return null;
-        List lst = (List) arrayVal;
-        if (sliceSpec instanceof Number) {
-            int n = ((Number) sliceSpec).intValue();
-            if (n >= 0)
-                return new ArrayList(lst.subList(0, Math.min(n, lst.size())));
-            int from = Math.max(0, lst.size() + n);
-            return new ArrayList(lst.subList(from, lst.size()));
-        } else if (sliceSpec instanceof List && ((List) sliceSpec).size() == 2) {
-            Object s0 = ((List) sliceSpec).get(0);
-            Object s1 = ((List) sliceSpec).get(1);
-            if (s0 instanceof Number && s1 instanceof Number) {
-                int skip = ((Number) s0).intValue();
-                int lim = ((Number) s1).intValue();
-                int from = Math.max(0, Math.min(skip, lst.size()));
-                int to = Math.max(from, Math.min(from + lim, lst.size()));
-                return new ArrayList(lst.subList(from, to));
-            }
-        }
-        return null;
-    }
-
-    @SuppressWarnings("unchecked")
-    private static Object applyElemMatchProjection(String field, Object arrayVal, Map<String, Object> cond) {
-        if (!(arrayVal instanceof List))
-            return null;
-        List lst = (List) arrayVal;
-        for (Object el : lst) {
-            boolean matches;
-            if (el instanceof Map) {
-                matches = QueryHelper.matchesQuery(cond, (Map<String, Object>) el, null);
-            } else {
-                Map<String, Object> wrapper = Doc.of("value", el);
-                matches = QueryHelper.matchesQuery(Doc.of("value", cond), wrapper, null);
-            }
-            if (matches) {
-                return new ArrayList<>(List.of(el));
-            }
-        }
-        return new ArrayList<>();
-    }
-
-    /**
      * Returns the persistent {@link CollectionIndexStore} for {@code db.collection}, building it
      * on first access from every currently defined non-{@code _id} index
      * ({@link #isDefaultIdDefinition}) and the collection's current documents
@@ -10460,7 +10606,7 @@ public class InMemoryDriver implements MorphiumDriver, MongoConnection {
 
     /**
      * True for the default, driver-generated {@code {_id: 1}} descriptor every collection carries
-     * in {@link #getIndexes} (name {@code "_id_1"}, not unique - see {@link #getIndexes}). The
+     * in {@link #getIndexes} (name {@code "_id_"}, not unique - see {@link #getIndexes}). The
      * {@link CollectionIndexStore} already has its own unique {@code _id_} index built in, so this
      * redundant descriptor must be skipped when seeding a store from {@link #getIndexes}, or
      * {@code _id} lookups would plan against two competing definitions for the same field.
@@ -11431,6 +11577,14 @@ public class InMemoryDriver implements MorphiumDriver, MongoConnection {
             }
 
             removeWorkingListPositions(objs, origIdx, oversizedPos);
+
+            // mongod creates no collection for an insert it refuses as a whole (MOR-223)
+            if (objs.isEmpty() && (!tooDeep.isEmpty() || !writeErrors.isEmpty()) && existingCollection(db, collection) == null) {
+                writeErrors.addAll(tooDeep);
+                writeErrors.sort(Comparator.comparingInt(e -> (Integer) e.get("index")));
+                return writeErrors;
+            }
+
             // NO unique-index pre-check here anymore: CollectionIndexStore.onInsert (the loop
             // further down) is the single authority for uniqueness - committed-document conflicts
             // and intra-batch conflicts alike surface there as per-doc writeErrors, with mongod's
@@ -11488,7 +11642,9 @@ public class InMemoryDriver implements MorphiumDriver, MongoConnection {
 
                 if (o.get("_id") != null && indexStore.containsId(o.get("_id"))) {
                     if (ordered) {
-                        throw new MorphiumDriverException("Duplicate _id! " + o.get("_id"), null);
+                        MorphiumDriverException duplicate = new MorphiumDriverException("Duplicate _id! " + o.get("_id"), null);
+                        duplicate.setMongoCode(11000);
+                        throw duplicate;
                     }
                     // mongod's shape: keyPattern/keyValue name the violated index and key, the
                     // message names the index - the write retry's own-_id reconciliation
@@ -11583,16 +11739,6 @@ public class InMemoryDriver implements MorphiumDriver, MongoConnection {
         }
 
         return evicted;
-    }
-
-    private static boolean truthy(Object v) {
-        if (v == null)
-            return true;
-        if (v instanceof Number)
-            return ((Number) v).intValue() != 0;
-        if (v instanceof Boolean)
-            return (Boolean) v;
-        return true;
     }
 
     // Helper class to defer change stream notifications until after locks are
@@ -11959,12 +12105,14 @@ public class InMemoryDriver implements MorphiumDriver, MongoConnection {
         private final GeoMatching.Near near;
         private final Map<String, Object> wholeQuery;
         private final List<Map<String, Object>> nearIndexes;
+        private final ProjectionSpec projection;
 
         private TailMatcher(FindCommand find) throws MorphiumDriverException {
             wholeQuery = find.getFilter() == null ? Doc.of() : find.getFilter();
             near = GeoMatching.extractNear(wholeQuery);
             filter = CompiledQuery.compile(rewriteTextSearch(find.getDb(), find.getColl(), near == null ? wholeQuery : near.rest()), find.getCollation());
             nearIndexes = near == null ? null : new ArrayList<>(indexesForRead(find.getDb(), find.getColl()));
+            projection = ProjectionSpec.find(find.getProjection(), wholeQuery, find.getSort(), find.getCollation(), InMemoryDriver::deepCopyValue);
         }
 
         /** the document of an insert event that the filter matches, null for every other event */
@@ -11982,7 +12130,7 @@ public class InMemoryDriver implements MorphiumDriver, MongoConnection {
                 }
             }
 
-            return document;
+            return projection == null ? document : projected(projection, document);
         }
     }
 
@@ -13606,7 +13754,10 @@ public class InMemoryDriver implements MorphiumDriver, MongoConnection {
             // getIndexStore's lifecycle contract. The upsert-insert path does not need this: its
             // physical insert happens later via storeInternal(), which fetches/maintains the same
             // (keyed by db+"."+collection) store itself.
-            CollectionIndexStore indexStore = getIndexStore(db, collection);
+            // As on mongod an update without a match creates no collection (MOR-223), getIndexStore() would. An upsert does,
+            // also a refused one, as on mongod.
+            CollectionIndexStore indexStore = lst.isEmpty() && existingCollection(db, collection) == null
+                    ? new CollectionIndexStore() : getIndexStore(db, collection);
             // an upsert that inserts is checked by storeInternal
             CollectionValidator rule = validator(db, collection);
 
@@ -16634,7 +16785,7 @@ public class InMemoryDriver implements MorphiumDriver, MongoConnection {
 
         if (existing == null) {
             try {
-                createIndex(db, collection, Doc.of("_id", 1), Doc.of("name", "_id_1"));
+                createIndex(db, collection, Doc.of("_id", 1), Doc.of("name", CollectionIndexStore.ID_INDEX_NAME));
             } catch (MorphiumDriverException e) {
                 // already exists
             }
@@ -16824,7 +16975,10 @@ public class InMemoryDriver implements MorphiumDriver, MongoConnection {
     }
 
     private void dropDatabaseUnderLocks(String db) {
-        database.remove(db);
+        // only a database that was here: the file of one that was never loaded is not touched by a dump (#700)
+        if (database.remove(db) != null) {
+            droppedDatabases.put(db, ConcurrentHashMap.newKeySet());
+        }
 
         if (indicesByDbCollection.containsKey(db)) {
             indicesByDbCollection.remove(db);
@@ -17032,7 +17186,7 @@ public class InMemoryDriver implements MorphiumDriver, MongoConnection {
 
         if (existing == null) {
             CopyOnWriteArrayList<Map<String, Object>> value = new CopyOnWriteArrayList<>();
-            value.add(Doc.of("_id", 1, "$options", Doc.of("name", "_id_1")));
+            value.add(Doc.of("_id", 1, "$options", Doc.of("name", CollectionIndexStore.ID_INDEX_NAME)));
             existing = byCollection.putIfAbsent(collection, value);
 
             if (existing == null) {
@@ -17131,45 +17285,6 @@ public class InMemoryDriver implements MorphiumDriver, MongoConnection {
             boolean upsert, boolean newFlag, List<Map<String, Object>> arrayFilters)
     throws MorphiumDriverException {
         return findAndModifyUpdate(db, col, query, update, sort, collation, upsert, newFlag, arrayFilters).value();
-    }
-
-    /**
-     * The {@code fields} (projection) of a findAndModify applied to the returned document: inclusion keeps the listed (dotted) fields and {@code _id} unless it is
-     * excluded, exclusion removes the listed fields. {@code $slice}, {@code $elemMatch} and the other projection operators are not supported here. {@code null} or an
-     * empty projection returns the document as it is.
-     */
-    private Map<String, Object> projectFindAndModifyValue(Map<String, Object> doc, Map<String, Object> projection) {
-        if (doc == null || projection == null || projection.isEmpty()) {
-            return doc;
-        }
-
-        Map<String, Object> projected = new HashMap<>();
-        boolean inclusion = projection.entrySet().stream().anyMatch(e -> !"_id".equals(e.getKey()) && truthy(e.getValue()));
-
-        if (inclusion) {
-            for (var e : projection.entrySet()) {
-                if (!"_id".equals(e.getKey()) && truthy(e.getValue()) && containsByPath(doc, e.getKey())) {
-                    setByPath(projected, e.getKey(), deepCopyValue(getByPath(doc, e.getKey())));
-                }
-            }
-
-            if ((!projection.containsKey("_id") || truthy(projection.get("_id"))) && doc.containsKey("_id")) {
-                projected.put("_id", doc.get("_id"));
-            }
-
-            return projected;
-        }
-
-        Set<String> excluded = new HashSet<>();
-        Set<String> nested = new HashSet<>();
-
-        for (var e : projection.entrySet()) {
-            if (!truthy(e.getValue())) {
-                (e.getKey().contains(".") ? nested : excluded).add(e.getKey());
-            }
-        }
-
-        return deepCopyDocExcluding(doc, excluded, nested);
     }
 
     /**
@@ -17722,31 +17837,23 @@ public class InMemoryDriver implements MorphiumDriver, MongoConnection {
     }
 
     private static Map<String, Object> findIndexWithKeys(List<Map<String, Object>> indexes, Map<String, Object> indexDef) {
-
         for (var i : indexes) {
-            if (i.size() - 1 != indexDef.size()) {
-                continue;
-            }
-
-            boolean found = true;
-
-            for (var e : indexDef.entrySet()) {
-                if (e.getKey().startsWith("$")) {
-                    continue;
-                }
-
-                if (!i.containsKey(e.getKey()) || !i.get(e.getKey()).equals(e.getValue())) {
-                    found = false;
-                    break;
-                }
-            }
-
-            if (found) {
+            if (sameIndexKeys(i, indexDef)) {
                 return i;
             }
         }
 
         return null;
+    }
+
+    /** the same fields with the same values in the same order: {a: 1, b: 1} and {b: 1, a: 1} are two indexes, {a: 1} and {a: 1.0} are one, as on mongod */
+    private static boolean sameIndexKeys(Map<String, Object> first, Map<String, Object> second) {
+        return keyEntries(first).equals(keyEntries(second));
+    }
+
+    private static List<Map.Entry<String, Object>> keyEntries(Map<String, Object> index) {
+        return index.entrySet().stream().filter(e -> !e.getKey().startsWith("$"))
+               .map(e -> Map.entry(e.getKey(), e.getValue() instanceof Number n ? (Object) n.doubleValue() : e.getValue())).toList();
     }
 
     /**
@@ -17956,7 +18063,7 @@ public class InMemoryDriver implements MorphiumDriver, MongoConnection {
             Map<String, Object> keys = new LinkedHashMap<>(existing);
             keys.remove("$options");
 
-            if (keys.equals(indexDef)) {
+            if (sameIndexKeys(keys, indexDef)) {
                 return;
             }
         }
@@ -18338,7 +18445,7 @@ public class InMemoryDriver implements MorphiumDriver, MongoConnection {
 
             // 11000 as it is: retrying the transaction cannot succeed, so no TransientTransactionError
             checkDocuments(index.keys(), index.options(), changes.values().stream().map(c -> c.result).filter(Objects::nonNull).toList());
-            Map<String, Object> descriptor = new HashMap<>(index.keys());
+            Map<String, Object> descriptor = new LinkedHashMap<>(index.keys());
             descriptor.put("$options", index.options());
             known.add(descriptor);
         }

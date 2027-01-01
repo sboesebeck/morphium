@@ -2849,7 +2849,7 @@ public class MongoCommandHandler extends ChannelInboundHandlerAdapter {
                 || outcome == ReplicationCoordinator.WaitOutcome.NO_SECONDARIES) {
             answer.put("writeConcernError", Doc.of(
                 "code", 64,
-                "codeName", "WriteConcernFailed",
+                "codeName", "WriteConcernTimeout",
                 "errmsg", outcome == ReplicationCoordinator.WaitOutcome.NO_SECONDARIES
                         ? "no secondary has reported to this primary" : "waiting for replication timed out",
                 "errInfo", Doc.of("wtimeout", true)
@@ -3130,8 +3130,8 @@ public class MongoCommandHandler extends ChannelInboundHandlerAdapter {
      *
      * <p>Two bounds, both have to fit:
      * <ul>
-     *   <li>the count cap (the queue's capacity: {@code replay-buffer-events} for a replication
-     *       cursor, {@code cursor-queue-events} for a client cursor), and</li>
+     *   <li>the count cap ({@code cursor-queue-events} for a client cursor; a replication cursor
+     *       has one, {@code replay-buffer-events}, only without a byte budget), and</li>
      *   <li>the effective byte bound: the tighter of the per-cursor budget and the fleet headroom
      *       under the global budget (see WatchCursorManager). With {@code global-cursor-budget} the
      *       binding constraint is the headroom - a replay that fits this cursor but pushes the fleet
@@ -3147,7 +3147,9 @@ public class MongoCommandHandler extends ChannelInboundHandlerAdapter {
      */
     private Map<String, Object> replayBacklogGate(WatchCommand wcmd, long resumeSeq, boolean replicationResume,
                                                   String clientAddress) {
-        long cursorBudget = cursorManager.getCursorQueueByteBudget();
+        // a replication cursor has its own, larger byte limit and no count cap beside it
+        long cursorBudget = replicationResume ? cursorManager.replicationByteLimit()
+                : cursorManager.getCursorQueueByteBudget();
         long globalBudget = cursorManager.getGlobalCursorByteBudget();
         long effective = cursorBudget;
         String who = replicationResume
@@ -3165,9 +3167,9 @@ public class MongoCommandHandler extends ChannelInboundHandlerAdapter {
             effective = cursorBudget == 0 ? headroom : Math.min(cursorBudget, headroom);
         }
 
-        int maxEvents = replicationResume
-                ? cursorManager.getReplicationCursorQueueSize()
-                : cursorManager.getMaxCursorQueueSize();
+        long maxEvents = !replicationResume ? cursorManager.getMaxCursorQueueSize()
+                : cursorManager.replicationByteLimit() > 0 ? Long.MAX_VALUE
+                : cursorManager.getReplicationCursorQueueSize();
         String eventOption = replicationResume ? "replay-buffer-events" : "cursor-queue-events";
         InMemoryDriver.ReplayBacklog backlog = replicationResume
                 ? driver.estimateReplayBacklog(resumeSeq, null, null, maxEvents, effective)
@@ -3543,6 +3545,12 @@ public class MongoCommandHandler extends ChannelInboundHandlerAdapter {
         MongoTimestamp now = new MongoTimestamp((int) (System.currentTimeMillis() / 1000L), 1);
         answer.put("$clusterTime", Doc.of("clusterTime", now));
         answer.put("operationTime", now);
+
+        // every coded error answer names its code, as mongod does (MOR-166); write errors have no name there
+        if (answer.get("ok") instanceof Number ok && ok.doubleValue() == 0 && answer.get("code") instanceof Number code
+                && !answer.containsKey("codeName")) {
+            answer.put("codeName", ErrorCodeNames.of(code.intValue()));
+        }
 
         if (statement != null && statement.requestId == requestId) {
             judgeTransactionStatement(answer);
@@ -4281,7 +4289,7 @@ public class MongoCommandHandler extends ChannelInboundHandlerAdapter {
 
     @SuppressWarnings("unchecked")
     // package-private: exercised by FastPathOptionsTest (no server/socket needed)
-    Map<String, Object> processInsertDirect(Map<String, Object> doc) {
+    Map<String, Object> processInsertDirect(Map<String, Object> doc) throws MorphiumDriverException {
         String db = (String) doc.get("$db");
         String coll = (String) doc.get("insert");
         List<Map<String, Object>> docs = (List<Map<String, Object>>) doc.get("documents");
@@ -4298,9 +4306,14 @@ public class MongoCommandHandler extends ChannelInboundHandlerAdapter {
             }
             return answer;
         } catch (MorphiumDriverException e) {
-            // the driver sets a mongo code for typed failures (146 ExceededMemoryLimit from the
-            // memory watermark); everything untyped on this path is a duplicate-key error
-            Object code = e.getMongoCode() != null ? e.getMongoCode() : 11000;
+            // the driver sets a mongo code for typed failures (11000, 10334, 146 ExceededMemoryLimit from the
+            // memory watermark); a failure without a code is not a write error of one document
+            Object code = e.getMongoCode();
+
+            if (code == null) {
+                throw e;
+            }
+
             return Doc.of("ok", 1.0, "n", 0, "nModified", 0, "writeErrors",
                     List.of(Doc.of("index", 0, "code", code, "errmsg", e.getMessage())));
         }

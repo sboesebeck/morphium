@@ -160,4 +160,21 @@ public class IndexReplicationTest {
         assertTrue(byName(listIndexes(local, DB, "empty_coll"), "idx_empty").isPresent(),
                    "index on an empty primary collection must still be replicated");
     }
+
+    /** MOR-163: the same fields in two orders are two indexes, on the secondary with their keys in the same order. */
+    @Test
+    public void compoundIndexKeyOrderSurvivesReplication() throws Exception {
+        insertDoc(source, DB, COLL);
+        insertDoc(local, DB, COLL);
+        createIndex(source, DB, COLL, Doc.of("user_id", 1, "archived", 1), Doc.of("name", "forward"));
+        createIndex(source, DB, COLL, Doc.of("archived", 1, "user_id", 1), Doc.of("name", "backward"));
+
+        rm.syncIndexesFrom(source);
+
+        List<IndexDescription> localIdx = listIndexes(local, DB, COLL);
+        assertEquals(List.of("user_id", "archived"),
+                     List.copyOf(byName(localIdx, "forward").orElseThrow().getKey().keySet()));
+        assertEquals(List.of("archived", "user_id"),
+                     List.copyOf(byName(localIdx, "backward").orElseThrow().getKey().keySet()));
+    }
 }

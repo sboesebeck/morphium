@@ -304,6 +304,22 @@ public class EncryptedWritePathsTest extends MultiDriverTestBase {
             q(m).unset("number");
             m.inc(doc("x"), "number", NUMBER);
         });
+        refused("modify().inc(number)", m -> {
+            q(m).unset("number");
+            q(m).modify().inc("number", NUMBER).updateOne();
+        });
+        refused("modify().mul(number)", m -> {
+            q(m).unset("number");
+            q(m).modify().mul("number", NUMBER).updateOne();
+        });
+        refused("modify().min(number)", m -> {
+            q(m).unset("number");
+            q(m).modify().min("number", NUMBER).updateOne();
+        });
+        refused("modify().max(number)", m -> {
+            q(m).unset("number");
+            q(m).modify().max("number", NUMBER).updateOne();
+        });
         refused("buffered inc(number)", m -> {
             q(m).unset("number");
             bufferedWriter(m).inc(q(m), "number", NUMBER, false, false, null);
