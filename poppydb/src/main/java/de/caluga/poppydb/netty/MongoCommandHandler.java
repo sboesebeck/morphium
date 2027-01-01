@@ -4570,6 +4570,8 @@ public class MongoCommandHandler extends ChannelInboundHandlerAdapter {
         String db = (String) doc.get("$db");
         String coll = (String) doc.get("createIndexes");
         List<Map<String, Object>> indexes = (List<Map<String, Object>>) doc.get("indexes");
+        driver.checkIndexSpecifications(indexes);
+
         if (indexes != null) {
             List<InMemoryDriver.IndexRequest> requests = new ArrayList<>(indexes.size());
 

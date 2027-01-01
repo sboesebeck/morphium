@@ -7127,7 +7127,12 @@ public class InMemoryDriver implements MorphiumDriver, MongoConnection {
 
             // mongod stores other keys for a text index, its fields do not find it
             if (!wanted.containsValue("text")) {
-                indexes.stream().filter(idx -> sameIndexKeys(idx, wanted)).findFirst().ifPresent(ret::add);
+                indexes.stream().filter(idx -> sameIndexKeys(idx, wanted)).forEach(ret::add);
+            }
+
+            if (ret.size() > 1) {
+                throw commandError(181, "AmbiguousIndexKeyPattern", ret.size() + " indexes found for the key, identify by name instead: "
+                                   + ret.stream().map(InMemoryDriver::indexName).toList());
             }
 
             return ret;
@@ -7372,8 +7377,9 @@ public class InMemoryDriver implements MorphiumDriver, MongoConnection {
 
         List<IndexRequest> requests = new ArrayList<>();
 
+        checkIndexSpecifications(cmd.getIndexes());
+
         for (var idx : cmd.getIndexes()) {
-            IndexDescription.fromMap(idx);
             requests.add(new IndexRequest((Map<String, Object>) idx.get("key"), idx));
         }
 
@@ -17600,6 +17606,17 @@ public class InMemoryDriver implements MorphiumDriver, MongoConnection {
      * before anything is registered (#616).
      */
     public void createIndexes(String db, String collection, List<IndexRequest> requests) throws MorphiumDriverException {
+        // an index that was accepted once (dump, replication) is not looked at again
+        if (!asReceived.get()) {
+            List<IndexRequest> checked = new ArrayList<>(requests.size());
+
+            for (IndexRequest request : requests) {
+                checked.add(new IndexRequest(request.key(), IndexRules.check(request.key(), request.options(), false)));
+            }
+
+            requests = checked;
+        }
+
         for (IndexRequest request : requests) {
             if (request.options() != null && request.options().get("partialFilterExpression") != null) {
                 QueryHelper.rejectWhereInContext(request.options().get("partialFilterExpression"));
@@ -17623,6 +17640,18 @@ public class InMemoryDriver implements MorphiumDriver, MongoConnection {
         }
 
         if (isTransactionInProgress()) {
+            if (!asReceived.get()) {
+                List<Map<String, Object>> known = new ArrayList<>(indexesForRead(db, collection));
+
+                for (InMemTransactionContext.PendingIndex pending : currentTransaction.get().pendingIndexes()) {
+                    if (pending.db().equals(db) && pending.collection().equals(collection)) {
+                        known.add(describeIndex(pending.keys(), pending.options()));
+                    }
+                }
+
+                checkIndexConflicts(known, requests);
+            }
+
             for (IndexRequest request : requests) {
                 createIndexInTransaction(db, collection, request.key(), request.options());
             }
@@ -17646,6 +17675,10 @@ public class InMemoryDriver implements MorphiumDriver, MongoConnection {
         }
 
         try {
+            if (!asReceived.get()) {
+                checkIndexConflicts(new ArrayList<>(indexesForRead(db, collection)), requests);
+            }
+
             checkUniqueIndexes(db, collection, requests, indexes);
 
             for (int i = 0; i < requests.size(); i++) {
@@ -17688,19 +17721,100 @@ public class InMemoryDriver implements MorphiumDriver, MongoConnection {
         return index;
     }
 
-    /** whether one of the indexes has exactly these keys; creating it again is a no-op */
-    private static boolean hasIndexWithKeys(List<Map<String, Object>> indexes, Map<String, Object> indexDef) {
-        return findIndexWithKeys(indexes, indexDef) != null;
-    }
-
-    private static Map<String, Object> findIndexWithKeys(List<Map<String, Object>> indexes, Map<String, Object> indexDef) {
+    /**
+     * The stored index that creating this one would change nothing about: on the same key with the same signature, see {@link IndexRules}. One with the same key
+     * and name also, which only a dump or the primary can bring with another signature.
+     */
+    private static Map<String, Object> findSameIndex(List<Map<String, Object>> indexes, Map<String, Object> indexDef, Map<String, Object> options) {
         for (var i : indexes) {
-            if (sameIndexKeys(i, indexDef)) {
+            if (sameIndexKeys(i, indexDef) && (isIdKey(indexDef) || IndexRules.sameSignature(optionsOf(i), options)
+                                               || options != null && Objects.equals(options.get("name"), indexName(i)))) {
                 return i;
             }
         }
 
         return null;
+    }
+
+    @SuppressWarnings("unchecked")
+    private static Map<String, Object> optionsOf(Map<String, Object> stored) {
+        return (Map<String, Object>) stored.get("$options");
+    }
+
+    /**
+     * Refuses as MongoDB does what clashes with an existing index or with an earlier one of the same command, then a value of expireAfterSeconds.
+     *
+     * @param known the indexes of the collection; the new ones are added to it
+     */
+    private void checkIndexConflicts(List<Map<String, Object>> known, List<IndexRequest> requests) throws MorphiumDriverException {
+        int existing = known.size();
+
+        for (IndexRequest request : requests) {
+            if (!isIdKey(request.key())) {
+                checkIndexConflict(known, existing, request.key(), describeIndex(request.key(), request.options()));
+            }
+        }
+
+        for (IndexRequest request : requests) {
+            IndexRules.checkTtl(request.options());
+        }
+    }
+
+    private static void checkIndexConflict(List<Map<String, Object>> known, int existing, Map<String, Object> key, Map<String, Object> index)
+    throws MorphiumDriverException {
+        Map<String, Object> options = optionsOf(index);
+        String name = indexName(index);
+
+        for (int i = 0; i < known.size(); i++) {
+            Map<String, Object> other = known.get(i);
+
+            if (!isIdKey(keysOf(other)) && name.equals(indexName(other))) {
+                if (!sameIndexKeys(other, key) || !IndexRules.sameSignature(optionsOf(other), options)) {
+                    throw IndexRules.sameNameOtherIndex(name);
+                }
+
+                if (!IndexRules.sameOptions(optionsOf(other), options)) {
+                    throw IndexRules.sameNameOtherOptions(name);
+                }
+
+                if (i >= existing) {
+                    throw IndexRules.twiceInOneCommand(name);
+                }
+
+                return;
+            }
+        }
+
+        for (Map<String, Object> other : known) {
+            if (sameIndexKeys(other, key) && IndexRules.sameSignature(optionsOf(other), options)) {
+                throw IndexRules.otherName(indexName(other), name, !IndexRules.sameOptions(optionsOf(other), options));
+            }
+        }
+
+        known.add(index);
+    }
+
+    private static Map<String, Object> keysOf(Map<String, Object> stored) {
+        Map<String, Object> keys = new LinkedHashMap<>(stored);
+        keys.remove("$options");
+        return keys;
+    }
+
+    /**
+     * Refuses the indexes of a createIndexes command that MongoDB refuses for what they say themselves. Nothing of a dump or of the primary is refused.
+     */
+    public void checkIndexSpecifications(List<Map<String, Object>> specifications) throws MorphiumDriverException {
+        if (asReceived.get()) {
+            return;
+        }
+
+        if (specifications == null || specifications.isEmpty()) {
+            throw IndexRules.error(2, "BadValue", "Must specify at least one index to create");
+        }
+
+        for (Map<String, Object> specification : specifications) {
+            IndexRules.check(specification.get("key"), specification, true);
+        }
     }
 
     /** the same fields with the same values in the same order: {a: 1, b: 1} and {b: 1, a: 1} are two indexes, {a: 1} and {a: 1.0} are one, as on mongod */
@@ -17730,7 +17844,7 @@ public class InMemoryDriver implements MorphiumDriver, MongoConnection {
         for (int i = 0; i < requests.size(); i++) {
             Map<String, Object> key = requests.get(i).key();
 
-            if (hasIndexWithKeys(known, key)) {
+            if (findSameIndex(known, key, requests.get(i).options()) != null) {
                 continue;
             }
 
@@ -17755,7 +17869,7 @@ public class InMemoryDriver implements MorphiumDriver, MongoConnection {
     private void registerIndex(String db, String collection, Map<String, Object> indexDef, Map<String, Object> options,
                                Map<String, Object> index) throws MorphiumDriverException {
         List<Map<String, Object>> indexes = getIndexes(db, collection);
-        Map<String, Object> stored = findIndexWithKeys(indexes, indexDef);
+        Map<String, Object> stored = findSameIndex(indexes, indexDef, options);
 
         if (stored != null) {
             keepExistingIndex(db, collection, stored, options);
@@ -17815,27 +17929,10 @@ public class InMemoryDriver implements MorphiumDriver, MongoConnection {
         keys.remove("$options");
 
         // mongod ignores the options of the _id index
-        if (!isIdKey(keys) && !comparableIndexOptions(storedOptions).equals(comparableIndexOptions(options))) {
+        if (!isIdKey(keys) && !IndexRules.sameOptions(storedOptions, options)) {
             log.warn("Index {} on {}.{} exists already with other options - the request changes nothing, drop the index first",
                      storedOptions == null ? null : storedOptions.get("name"), db, collection);
         }
-    }
-
-    /** the options of an index as far as they say what it does: without key and housekeeping fields, false as absent, numbers by value */
-    private static Map<String, Object> comparableIndexOptions(Map<String, Object> options) {
-        Map<String, Object> ret = new HashMap<>();
-
-        if (options != null) {
-            for (var e : options.entrySet()) {
-                if (List.of("key", "v", "ns", "background").contains(e.getKey()) || Boolean.FALSE.equals(e.getValue())) {
-                    continue;
-                }
-
-                ret.put(e.getKey(), e.getValue() instanceof Number n ? (Object) n.doubleValue() : e.getValue());
-            }
-        }
-
-        return ret;
     }
 
     /**
@@ -17916,13 +18013,8 @@ public class InMemoryDriver implements MorphiumDriver, MongoConnection {
      */
     private void createIndexInTransaction(String db, String collection, Map<String, Object> indexDef, Map<String, Object> options)
     throws MorphiumDriverException {
-        for (Map<String, Object> existing : indexesForRead(db, collection)) {
-            Map<String, Object> keys = new LinkedHashMap<>(existing);
-            keys.remove("$options");
-
-            if (sameIndexKeys(keys, indexDef)) {
-                return;
-            }
+        if (findSameIndex(indexesForRead(db, collection), indexDef, options) != null) {
+            return;
         }
 
         List<Map<String, Object>> docs = existingCollection(db, collection);
@@ -18289,7 +18381,7 @@ public class InMemoryDriver implements MorphiumDriver, MongoConnection {
         List<Map<String, Object>> known = new ArrayList<>(indexesForRead(ns.db(), ns.collection()));
 
         for (InMemTransactionContext.PendingIndex index : ctx.pendingIndexes()) {
-            if (!name.equals(index.db() + "." + index.collection()) || hasIndexWithKeys(known, index.keys())) {
+            if (!name.equals(index.db() + "." + index.collection()) || findSameIndex(known, index.keys(), index.options()) != null) {
                 // an index with these keys is there by now, or an earlier one of this commit brings it: a no-op
                 continue;
             }
@@ -18302,9 +18394,11 @@ public class InMemoryDriver implements MorphiumDriver, MongoConnection {
 
             // 11000 as it is: retrying the transaction cannot succeed, so no TransientTransactionError
             checkDocuments(index.keys(), index.options(), changes.values().stream().map(c -> c.result).filter(Objects::nonNull).toList());
-            Map<String, Object> descriptor = new LinkedHashMap<>(index.keys());
-            descriptor.put("$options", index.options());
-            known.add(descriptor);
+            try {
+                checkIndexConflict(known, known.size(), index.keys(), describeIndex(index.keys(), index.options()));
+            } catch (MorphiumDriverException e) {
+                throw writeConflict("an index of " + name + " was created by someone else: " + e.getMessage());
+            }
         }
     }
 
