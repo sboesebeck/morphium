@@ -8,17 +8,15 @@ import com.ibm.icu.util.ULocale;
  * The only class that needs icu4j, reached from {@link Collations} after the lookup of the library. Only API of ICU 57.1 is used, the
  * version of mongod 9.0; an application that brings a newer one gets that one.
  */
-final class IcuCollations {
+final class IcuCollations implements Collations.Icu {
 
-    private IcuCollations() {
-    }
-
-    /** fails if the library or its data do not load */
-    static void probe() {
+    @Override
+    public void probe() {
         Collator.getInstance(ULocale.ROOT).compare("a", "b");
     }
 
-    static StringCollator create(Collations.Options options) {
+    @Override
+    public StringCollator create(Collations.Options options) {
         RuleBasedCollator collator;
 
         try {
@@ -80,7 +78,8 @@ final class IcuCollations {
         return new IcuStringCollator(collator);
     }
 
-    static Collations.Effective effective(StringCollator collator) {
+    @Override
+    public Collations.Effective effective(StringCollator collator) {
         RuleBasedCollator icu = ((IcuStringCollator) collator).collator();
         int strength = switch (icu.getStrength()) {
             case Collator.PRIMARY -> 1;
@@ -92,7 +91,8 @@ final class IcuCollations {
         return new Collations.Effective(strength, icu.isCaseLevel(), icu.isUpperCaseFirst() || icu.isLowerCaseFirst(), icu.isFrenchCollation());
     }
 
-    static Collations.Options spec(String locale, StringCollator collator) {
+    @Override
+    public Collations.Options spec(String locale, StringCollator collator) {
         RuleBasedCollator icu = ((IcuStringCollator) collator).collator();
         Collations.Effective effective = effective(collator);
         return new Collations.Options(locale, effective.strength(), effective.caseLevel(),

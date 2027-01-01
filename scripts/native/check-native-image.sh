@@ -5,7 +5,7 @@
 # Usage: scripts/native/check-native-image.sh [--zstd | --graaljs | --icu] [--skip-build]
 #   --zstd        the application also has zstd-jni and uses it
 #   --graaljs     the application also has GraalJS and uses it (does not build with Mandrel, see docs/howtos/native-image.md)
-#   --icu         the application also has icu4j and uses it for a collation (not tried yet)
+#   --icu         the application also has icu4j and uses it for a collation
 #   --skip-build  use the executable of the last build
 #
 # The image is built with the GraalVM or Mandrel that is on the PATH (native-image) or in GRAALVM_HOME; without one it is built in the Mandrel

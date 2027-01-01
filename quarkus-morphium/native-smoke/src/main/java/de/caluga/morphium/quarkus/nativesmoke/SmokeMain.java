@@ -77,7 +77,10 @@ public class SmokeMain {
 
             if (List.of(args).contains("icu")) {
                 // java.text.Collator holds the Cyrillic a and A for different at strength 2
-                System.out.println("SMOKE icu " + Collations.of(Map.of("locale", "en", "strength", 2)).equal("\u0430", "\u0410"));
+                // the second one needs the data file of the locale
+                boolean root = Collations.of(Map.of("locale", "en", "strength", 2)).equal("\u0430", "\u0410");
+                boolean german = Collations.of(Map.of("locale", "de@collation=phonebook", "strength", 1)).equal("\u00e4", "ae");
+                System.out.println("SMOKE icu " + (root && german));
             }
 
             return 0;

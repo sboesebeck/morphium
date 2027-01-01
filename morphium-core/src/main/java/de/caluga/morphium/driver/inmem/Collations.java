@@ -28,8 +28,9 @@ public final class Collations {
 
     private static final Map<Options, StringCollator> CACHE = new ConcurrentHashMap<>();
 
-    /** null until the first collator is asked for */
-    private static volatile Boolean icu;
+    /** whether ICU4J was looked for, which the first collator does, and what was found: null if it is not there */
+    private static volatile boolean icuLookedUp;
+    private static volatile Icu icu;
 
     private static final AtomicBoolean APPROXIMATION_WARNED = new AtomicBoolean();
 
@@ -51,7 +52,9 @@ public final class Collations {
 
         Options options = Options.of(collation);
 
-        if (!icuAvailable()) {
+        Icu library = icu();
+
+        if (library == null) {
             // a new one per call: RuleBasedCollator.compare is synchronized, a shared one would add contention
             return jdk(options);
         }
@@ -59,7 +62,7 @@ public final class Collations {
         StringCollator cached = CACHE.get(options);
 
         if (cached == null) {
-            cached = IcuCollations.create(options);
+            cached = library.create(options);
 
             if (CACHE.size() >= MAX_CACHED) {
                 CACHE.clear();
@@ -78,8 +81,10 @@ public final class Collations {
             return new Effective(3, false, false, false);
         }
 
-        if (icuAvailable()) {
-            return IcuCollations.effective(of(collation));
+        Icu library = icu();
+
+        if (library != null) {
+            return library.effective(of(collation));
         }
 
         Options options = Options.of(collation);
@@ -96,8 +101,10 @@ public final class Collations {
             return "simple";
         }
 
-        if (icuAvailable()) {
-            return IcuCollations.spec(Options.of(collation).locale(), of(collation));
+        Icu library = icu();
+
+        if (library != null) {
+            return library.spec(Options.of(collation).locale(), of(collation));
         }
 
         Options o = Options.of(collation);
@@ -107,30 +114,47 @@ public final class Collations {
                 Boolean.TRUE.equals(o.backwards()), Boolean.TRUE.equals(o.normalization()));
     }
 
-    /** the only way to {@link IcuCollations}: the lookup comes first, as for zstd, so a native image without ICU4J never reaches it */
-    private static boolean icuAvailable() {
-        Boolean known = icu;
-        return known != null ? known : lookUpIcu();
+    private static Icu icu() {
+        return icuLookedUp ? icu : lookUpIcu();
     }
 
-    private static synchronized boolean lookUpIcu() {
-        if (icu == null) {
-            boolean found = false;
+    /**
+     * The only place that names {@link IcuCollations}. The lookup comes right before it, as for zstd in {@code Compressors}: without the library it
+     * always fails in a native image, so what follows is unreachable there and the image builds. A flag that is checked elsewhere is not enough.
+     */
+    private static synchronized Icu lookUpIcu() {
+        if (!icuLookedUp) {
+            Icu found = null;
 
             try {
                 Class.forName("com.ibm.icu.text.Collator");
-                IcuCollations.probe();
-                found = true;
+                found = new IcuCollations();
+                found.probe();
             } catch (ClassNotFoundException e) {
                 // not on the class path: the optional dependency is not there
             } catch (LinkageError | RuntimeException e) {
+                found = null;
                 log.warn("icu4j is on the class path but does not work, collations fall back to java.text.Collator: {}", e.toString());
             }
 
             icu = found;
+            icuLookedUp = true;
         }
 
         return icu;
+    }
+
+    /** what {@link IcuCollations} does, without a type of the library */
+    interface Icu {
+
+        /** fails if the library or its data do not load */
+        void probe();
+
+        StringCollator create(Options options);
+
+        Effective effective(StringCollator collator);
+
+        Options spec(String locale, StringCollator collator);
     }
 
     private static StringCollator jdk(Options options) {

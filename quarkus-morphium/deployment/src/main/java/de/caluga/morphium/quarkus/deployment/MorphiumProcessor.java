@@ -280,6 +280,32 @@ public class MorphiumProcessor {
     }
 
     // ------------------------------------------------------------------
+    // icu4j in a native image (#709)
+    // ------------------------------------------------------------------
+
+    /**
+     * icu4j has no native-image configuration: a collator needs its data files, and ICU creates the service for the locales by reflection. Only what
+     * collations read is taken, the data for dates, currencies and regions stays out.
+     */
+    @BuildStep(onlyIf = NativeOrNativeSourcesBuild.class)
+    void registerIcuForNative(BuildProducer<NativeImageResourcePatternsBuildItem> resources, BuildProducer<ReflectiveClassBuildItem> reflection) {
+        produceIcuNativeItems(QuarkusClassLoader.isClassPresentAtRuntime("com.ibm.icu.text.Collator"), resources, reflection);
+    }
+
+    void produceIcuNativeItems(boolean icuPresent, BuildProducer<NativeImageResourcePatternsBuildItem> resources,
+            BuildProducer<ReflectiveClassBuildItem> reflection) {
+        if (!icuPresent) {
+            return;
+        }
+
+        String data = "com/ibm/icu/impl/data/icudt*/";
+        resources.produce(NativeImageResourcePatternsBuildItem.builder().includeGlobs(List.of("com/ibm/icu/ICUConfig.properties", data + "*.icu",
+                data + "*.nrm", data + "fullLocaleNames.lst", data + "res_index.res", data + "root.res", data + "pool.res", data + "keyTypeData.res",
+                data + "likelySubtags.res", data + "supplementalData.res", data + "metadata.res", data + "icuver.res", data + "coll/*")).build());
+        reflection.produce(ReflectiveClassBuildItem.builder("com.ibm.icu.text.CollatorServiceShim").constructors().build());
+    }
+
+    // ------------------------------------------------------------------
     // zstd-jni in a native image (MOR-230)
     // ------------------------------------------------------------------
 
