@@ -67,7 +67,22 @@ public class VoteRequest {
      */
     private long roundId;
 
+    /**
+     * The candidate's data position (#713), null if it has none to offer. Three optional fields on the
+     * wire: older nodes ignore them, and a request without them is judged as before.
+     */
+    private LogPosition position;
+
     public VoteRequest() {
+    }
+
+    public LogPosition getPosition() {
+        return position;
+    }
+
+    public VoteRequest setPosition(LogPosition position) {
+        this.position = position;
+        return this;
     }
 
     public VoteRequest(long term, String candidateId, long lastLogIndex, long lastLogTerm) {
@@ -164,6 +179,11 @@ public class VoteRequest {
             // javadoc for why that fallback is safe).
             map.put("preVote", true);
         }
+        if (position != null) {
+            map.put("positionLeader", position.leaderAddress());
+            map.put("positionTerm", position.leaderTerm());
+            map.put("positionSequence", position.sequence());
+        }
         return map;
     }
 
@@ -183,6 +203,10 @@ public class VoteRequest {
             req.setCandidatePriority(ElectionConfig.MAX_PRIORITY / 2);
         }
         req.setPreVote(Boolean.TRUE.equals(map.get("preVote")));
+        if (map.get("positionLeader") instanceof String leader && map.get("positionTerm") instanceof Number term
+                && map.get("positionSequence") instanceof Number sequence) {
+            req.setPosition(new LogPosition(leader, term.longValue(), sequence.longValue()));
+        }
         return req;
     }
 
@@ -195,6 +219,7 @@ public class VoteRequest {
                 ", lastLogTerm=" + lastLogTerm +
                 ", candidatePriority=" + candidatePriority +
                 ", preVote=" + preVote +
+                ", position=" + position +
                 '}';
     }
 }

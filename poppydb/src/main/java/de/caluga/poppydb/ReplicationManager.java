@@ -25,6 +25,7 @@ import java.util.*;
 import java.util.concurrent.*;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.function.BooleanSupplier;
+import java.util.function.LongPredicate;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicLong;
 
@@ -460,6 +461,9 @@ public class ReplicationManager {
     // Callback to notify when log index is updated (for election consistency)
     private java.util.function.BiConsumer<Long, Long> onLogIndexUpdate;
 
+    // Publishes an applied sequence as this node's data position (#713); false = do not acknowledge it
+    private volatile LongPredicate positionPublisher = sequence -> true;
+
     // Fired every time an initial sync COMPLETES successfully (the gate-opening moment where
     // initialSyncComplete flips true) - i.e. this node now holds an authoritative copy of the
     // primary's dataset. Wired by PoppyDB to release the partial-restore candidacy guard
@@ -525,6 +529,15 @@ public class ReplicationManager {
      */
     public void setOnLogIndexUpdate(java.util.function.BiConsumer<Long, Long> callback) {
         this.onLogIndexUpdate = callback;
+    }
+
+    /**
+     * Set the publisher of this node's data position (#713), bound to the leader this manager follows.
+     * It is called with the applied sequence before that sequence is acknowledged to the primary, and
+     * only once the sync is complete. Call before {@link #start()}.
+     */
+    public void setPositionPublisher(LongPredicate publisher) {
+        this.positionPublisher = publisher;
     }
 
     /**
@@ -1029,6 +1042,7 @@ public class ReplicationManager {
             return;
         }
         long currentSeq = lastAppliedSequence.get();
+        positionPublisher.test(currentSeq);
         if (onLogIndexUpdate != null && currentSeq > 0) {
             // Term is 0 for now - will be updated when we receive term from leader
             onLogIndexUpdate.accept(currentSeq, 0L);
@@ -1377,10 +1391,16 @@ public class ReplicationManager {
             return;
         }
 
+        // read before the sequence: a sync completing in between must not pass an older sequence as synced
+        boolean syncComplete = initialSyncComplete.get();
         long currentSeq = lastAppliedSequence.get();
         long now = System.currentTimeMillis();
-        if (!shouldReportProgress(currentSeq, lastReportedSequence.get(), initialSyncComplete.get(),
+        if (!shouldReportProgress(currentSeq, lastReportedSequence.get(), syncComplete,
                 now, lastReportAttemptAtMs.get())) {
+            return;
+        }
+        // published before acknowledged (#713): a vote given after the primary counted this must see it
+        if (!positionPublisher.test(currentSeq)) {
             return;
         }
         lastReportAttemptAtMs.set(now);

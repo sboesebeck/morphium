@@ -31,7 +31,7 @@ public class ElectionMemberCheckTest {
         drv.connect();
         // not started: a follower at term 0
         em = new ElectionManager("localhost:27017", List.of("localhost:27017", "localhost:27018"), new ElectionConfig());
-        em.setOnLeaderDiscovered(discovered::set);
+        em.setOnLeaderDiscovered((leader, term) -> discovered.set(leader));
     }
 
     @AfterEach
