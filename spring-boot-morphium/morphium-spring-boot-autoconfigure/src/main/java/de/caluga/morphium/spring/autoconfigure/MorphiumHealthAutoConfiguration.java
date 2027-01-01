@@ -1,13 +1,13 @@
 package de.caluga.morphium.spring.autoconfigure;
 
 import de.caluga.morphium.Morphium;
-import org.springframework.boot.actuate.autoconfigure.health.ConditionalOnEnabledHealthIndicator;
-import org.springframework.boot.actuate.health.Health;
-import org.springframework.boot.actuate.health.HealthIndicator;
 import org.springframework.boot.autoconfigure.AutoConfiguration;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnBean;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnClass;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnMissingBean;
+import org.springframework.boot.health.autoconfigure.contributor.ConditionalOnEnabledHealthIndicator;
+import org.springframework.boot.health.contributor.Health;
+import org.springframework.boot.health.contributor.HealthIndicator;
 import org.springframework.context.annotation.Bean;
 
 /**
@@ -17,9 +17,9 @@ import org.springframework.context.annotation.Bean;
  * ({@code @AutoConfiguration(after = MorphiumAutoConfiguration.class)}) and applies
  * only when all of the following hold:
  * <ul>
- *   <li>{@code org.springframework.boot.actuate.health.HealthIndicator} is on the
- *       classpath ({@code @ConditionalOnClass}) — i.e. {@code spring-boot-actuator}
- *       is present;</li>
+ *   <li>{@code org.springframework.boot.health.contributor.HealthIndicator} is on the
+ *       classpath ({@code @ConditionalOnClass}) - i.e. {@code spring-boot-health}
+ *       is present, as with {@code spring-boot-starter-actuator};</li>
  *   <li>a {@link Morphium} bean already exists in the context
  *       ({@code @ConditionalOnBean}) — there is nothing to report on otherwise.</li>
  * </ul>

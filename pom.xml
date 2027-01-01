@@ -129,7 +129,7 @@
          itself stays in spring-boot-morphium/pom.xml (see I4 and the
          dependencyManagement comment below); only the version property is
          centralized. -->
-    <spring-boot.version>3.4.13</spring-boot.version>
+    <spring-boot.version>4.2.1</spring-boot.version>
   </properties>
   <build>
     <pluginManagement>

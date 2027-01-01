@@ -12,7 +12,7 @@ import java.lang.annotation.*;
  *
  * <p>Requires a MongoDB replica set or Atlas cluster
  * ({@code morphium.replica-set-name}) — single-node standalone MongoDB does not
- * support multi-document transactions. Requires {@code spring-boot-starter-aop} on
+ * support multi-document transactions. Requires {@code spring-boot-starter-aspectj} on
  * the classpath for the aspect to be woven in; see {@link MorphiumTransactionAspect}
  * for the exact activation conditions.
  *
