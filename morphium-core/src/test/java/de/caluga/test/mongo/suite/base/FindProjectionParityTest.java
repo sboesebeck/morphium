@@ -6,6 +6,7 @@ import de.caluga.morphium.annotations.Id;
 import de.caluga.morphium.driver.MorphiumDriverException;
 import de.caluga.morphium.driver.commands.CreateCommand;
 import de.caluga.morphium.driver.commands.DropMongoCommand;
+import de.caluga.morphium.driver.commands.ExplainCommand.ExplainVerbosity;
 import de.caluga.morphium.driver.commands.FindAndModifyMongoCommand;
 import de.caluga.morphium.driver.commands.FindCommand;
 import de.caluga.morphium.driver.commands.GetMoreMongoCommand;
@@ -279,6 +280,9 @@ public class FindProjectionParityTest extends ExprParityTestBase {
             refusedProjection(m, 31271, doc("o.$", one));
             refusedProjection(m, 31256, doc("o", em, "arr.$", 1));
             refusedProjection(m, 31250, doc("arr.$", 1, "arr", 1));
+            MorphiumDriverException e = assertThrows(MorphiumDriverException.class, () -> with(m, con -> new FindCommand(con).setDb(m.getDatabase())
+                    .setColl(COLL).setProjection(doc("a", 1, "b", 0)).explain(ExplainVerbosity.queryPlanner)), "explain");
+            assertEquals(31254, ((Number) e.getMongoCode()).intValue(), e.getMessage());
         }
     }
 
