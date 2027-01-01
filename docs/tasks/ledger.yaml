@@ -4450,7 +4450,7 @@ tasks:
   - morphium-core/src/main/java/de/caluga/morphium/driver/inmem/InMemoryDriver.java
   - morphium-core/src/main/java/de/caluga/morphium/driver/inmem/InMemAggregator.java
 
-- id: MOR-280
+- id: MOR-282
   title: 'Query.f() drops the segments of a path behind a Java array'
   type: defect
   status: done
@@ -4465,7 +4465,7 @@ tasks:
   source:
   - morphium-core/src/main/java/de/caluga/morphium/query/Query.java
 
-- id: MOR-281
+- id: MOR-283
   title: 'InMemoryDriver: small differences of updates to mongod, found by comparing 105 probes'
   type: defect
   status: open

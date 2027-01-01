@@ -41,7 +41,7 @@ Status: open 30, blocked 2, done 214
 | MOR-235 | open | 3 | clarification | Decide the stored form of java.sql.Timestamp: a long (mapper) or a BSON date (raw map) | S |  | MOR-124 |
 | MOR-260 | open | 3 | defect | InMemoryDriver: the default collation of a collection applies to no query or index | M |  |  |
 | MOR-261 | open | 3 | implementation | InMemoryDriver: $sampleRate is not implemented | S |  |  |
-| MOR-281 | open | 3 | defect | InMemoryDriver: small differences of updates to mongod, found by comparing 105 probes | M |  |  |
+| MOR-283 | open | 3 | defect | InMemoryDriver: small differences of updates to mongod, found by comparing 105 probes | M |  |  |
 | MOR-001 | done | 1 | analysis | Decide the serialisation approach for update operator maps (options A to E) | S |  |  |
 | MOR-002 | done | 1 | defect | Option B: marshal every operator map in Query.findOneAndUpdate | M |  | MOR-001 |
 | MOR-003 | done | 1 | defect | findOneAndUpdate with a compound filter and upsert collides on _id (code 66) | S |  |  |
@@ -160,7 +160,7 @@ Status: open 30, blocked 2, done 214
 | MOR-217 | done | 2 | defect | PoppyDB does not exit on SIGTERM: shutdown() waits forever for the worker event loop group | M | GitHub #574 |  |
 | MOR-225 | done | 2 | infrastructure | No build checks that a Quarkus application with morphium still builds as a native image | M |  |  |
 | MOR-227 | done | 2 | defect | JDQL: >, >=, < and <= with the literal true compare with null | S |  | MOR-174 |
-| MOR-280 | done | 2 | defect | Query.f() drops the segments of a path behind a Java array | S |  |  |
+| MOR-282 | done | 2 | defect | Query.f() drops the segments of a path behind a Java array | S |  |  |
 | MOR-011 | done | 3 | implementation | Typed lease / try-acquire primitive | M |  | MOR-010 |
 | MOR-012 | done | 3 | implementation | Builder accepts type-safe field references | M |  | MOR-006 |
 | MOR-013 | done | 3 | implementation | findOneAndUpdate(Map) accepts a plain field map (auto $set) | S |  | MOR-002 |
@@ -4432,7 +4432,7 @@ Ticket: GitHub #355
 
 Commits: 54a6c1669
 
-### MOR-280 Query.f() drops the segments of a path behind a Java array
+### MOR-282 Query.f() drops the segments of a path behind a Java array
 
 Status **done**, priority 2, type defect, effort S
 
@@ -4448,7 +4448,7 @@ Source: morphium-core/src/main/java/de/caluga/morphium/query/Query.java
 
 Commits: 9f9b87f44
 
-### MOR-281 InMemoryDriver: small differences of updates to mongod, found by comparing 105 probes
+### MOR-283 InMemoryDriver: small differences of updates to mongod, found by comparing 105 probes
 
 Status **open**, priority 3, type defect, effort M
 
