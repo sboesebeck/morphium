@@ -1253,6 +1253,34 @@
 
               
             
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../poppydb-upgrade-v6-to-v7/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Upgrade v6.3→v7
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
           </ul>
         </nav>
       
@@ -2814,11 +2842,11 @@ accordingly:</p>
 </ul>
 <h2 id="8-upgrades">8. Upgrades<a class="headerlink" href="#8-upgrades" title="Permanent link">&para;</a></h2>
 <ul>
-<li>Pin the exact PoppyDB version in your deployment artifacts (same jar for all replica-set
-  members) — mixed-version replica sets are not tested.</li>
-<li>Rolling upgrade for a replica set: upgrade secondaries first (they resync from the current
-  primary on restart), then step down the primary (<code>replSetStepDown</code> or restart it last) so a
-  secondary takes over — verify <em>some</em> node became primary afterward rather than waiting for a
+<li><strong>From 6.3 to 7.0:</strong> follow <a href="../poppydb-upgrade-v6-to-v7/">Upgrading PoppyDB from 6.3 to 7.0</a>.</li>
+<li>Run the same PoppyDB version on all replica-set members. Different versions are meant for the time of a rolling upgrade only.</li>
+<li>Rolling upgrade for a replica set: upgrade the secondaries first, one at a time (they resync from the current
+  primary on restart), then step down the primary with <code>replSetStepDown</code> and stop it once it is a secondary. Do not just stop
+  the primary: a 6.3 primary loses acknowledged writes that way. Verify that <em>some</em> node became primary rather than waiting for a
   specific one (see <a href="../../poppydb/#stepdown-failover-behavior-replica-set">PoppyDB § StepDown/Failover Behavior</a>
   for why the original primary may not reclaim leadership).</li>
 <li>Take a manual snapshot immediately before upgrading (see §7) regardless of your regular dump

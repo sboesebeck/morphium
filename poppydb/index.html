@@ -1320,6 +1320,34 @@
 
               
             
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../howtos/poppydb-upgrade-v6-to-v7/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Upgrade v6.3→v7
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
           </ul>
         </nav>
       
@@ -3200,7 +3228,8 @@ stream sequences are local to a primary:</p>
 <p>The PreVote probe rides on the existing <code>requestVote</code> command and carries the sender's
 <em>current</em> term, so a node older than 6.3.2 reads it as an ordinary same-term request: harmless,
 and its answer still counts toward the majority. <strong>Rolling upgrades therefore work in both
-directions</strong>, mixed clusters included. For a rolling restart, restarting the highest-priority
+directions</strong>, mixed clusters included (tested between 6.3.18 and 7.0, see
+<a href="../howtos/poppydb-upgrade-v6-to-v7/">Upgrading PoppyDB from 6.3 to 7.0</a>). Step a primary down before you stop it. For a rolling restart, restarting the highest-priority
 node last is still the tidier order - nothing breaks otherwise, that is what these mechanisms
 are for, but it keeps a freshly started, still-syncing node with a priority advantage out of
 the critical path.</p>

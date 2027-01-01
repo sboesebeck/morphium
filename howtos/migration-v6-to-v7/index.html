@@ -15,7 +15,7 @@
         <link rel="canonical" href="https://sboesebeck.github.io/morphium/howtos/migration-v6-to-v7/">
       
       
-        <link rel="prev" href="../migration-mongodb-to-poppydb/">
+        <link rel="prev" href="../poppydb-upgrade-v6-to-v7/">
       
       
         <link rel="next" href="../migration-v6_2-to-v6_3/">
@@ -1078,6 +1078,34 @@
     
   
     Migrating from MongoDB
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../poppydb-upgrade-v6-to-v7/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Upgrade v6.3→v7
   
 
     
@@ -3573,6 +3601,7 @@
 like <code>store()</code> maps, a few things that used to run wrongly are refused. On the read side a count that failed is no longer 0 (item 35).
 Every item names what changed, how to find the code that is affected, and what to do. The list of all changes is the <code>CHANGELOG.md</code> ("7.0.0").</p>
 <p>Come from 6.2 or older? Do <a href="../migration-v6_2-to-v6_3/">6.2 to 6.3</a> first.</p>
+<p>You run PoppyDB servers? The order of the nodes and the way back are in <a href="../poppydb-upgrade-v6-to-v7/">Upgrading PoppyDB from 6.3 to 7.0</a>.</p>
 <h2 id="at-a-glance">At a glance<a class="headerlink" href="#at-a-glance" title="Permanent link">&para;</a></h2>
 <p><strong>Build breaks</strong></p>
 <table>
@@ -3955,6 +3984,12 @@ Every item names what changed, how to find the code that is affected, and what t
 <td>check TLS and login of the URL against the server</td>
 </tr>
 <tr>
+<td><a href="#60-querytail-goes-on-while-the-collection-is-quiet-and-raises-errors-676">60</a></td>
+<td><code>Query.tail()</code> goes on while the collection is quiet, and raises errors instead of returning</td>
+<td>you call <code>Query.tail()</code> against MongoDB or PoppyDB</td>
+<td>end it from the callback or by closing Morphium; catch the exceptions and start it again</td>
+</tr>
+<tr>
 <td><a href="#61-an-aggregation-with-merge-is-retried-like-a-write-667">61</a></td>
 <td>An aggregation with <code>$merge</code> is retried like a write; a lost reply raises <code>MorphiumWriteStateUnknownException</code></td>
 <td>you run aggregations with <code>$merge</code></td>
@@ -4075,6 +4110,12 @@ Every item names what changed, how to find the code that is affected, and what t
 <td>A unique index on existing duplicates is refused (InMemoryDriver, PoppyDB)</td>
 <td>you create unique indexes over documents that may hold duplicates</td>
 <td>remove the duplicates, then create the index</td>
+</tr>
+<tr>
+<td><a href="#63-capped-collections-report-their-evictions-and-create-checks-what-is-there-659">63</a></td>
+<td>A capped collection reports evicted documents as <code>delete</code> events; <code>create</code> refuses other options for an existing collection (InMemoryDriver, PoppyDB)</td>
+<td>you watch capped collections, or create a collection twice with different options</td>
+<td>handle <code>delete</code> events; handle error 48 of <code>create</code></td>
 </tr>
 <tr>
 <td><a href="#67-aggregation-expressions-answer-as-mongodb-does-693">67</a></td>
@@ -6146,7 +6187,7 @@ replicate <code>admin.system.roles</code>: create custom roles only after the wh
 </ul>
 <h2 id="new-in-7-opt-in">New in 7 (opt in)<a class="headerlink" href="#new-in-7-opt-in" title="Permanent link">&para;</a></h2>
 <p><code>Query.modify()</code> (atomic update builder), <code>LeaseManager</code> and the <a href="../conditional-writes/">conditional writes</a> pattern, <code>@AtomicUpdate</code> and <code>updateBy...</code> in Jakarta Data repositories, <code>@Query</code> with <code>UPDATE</code> and <code>DELETE</code>,
-<code>@Embedded</code> records and <code>SingleValueMapper</code>, <code>KeyRename</code> (<a href="../embedded-key-migration/">migrating key names</a>), named Quarkus instances, <code>MorphiumMessaging</code> as a CDI bean, the optional showcase module (its page "Atomic Updates" runs the update builder, a lease, <code>updateBy...</code> and a rejected write). Read
+<code>@Embedded</code> records and <code>SingleValueMapper</code>, <code>@Entity</code> records with a preset id (item 78), <code>KeyRename</code> (<a href="../embedded-key-migration/">migrating key names</a>), named Quarkus instances, <code>MorphiumMessaging</code> as a CDI bean, the optional showcase module (its page "Atomic Updates" runs the update builder, a lease, <code>updateBy...</code> and a rejected write). Read
 <a href="../update-pitfalls/">update pitfalls</a> before you touch update code.</p>
 <h2 id="checklist">Checklist<a class="headerlink" href="#checklist" title="Permanent link">&para;</a></h2>
 <p><strong>Build breaks</strong></p>
@@ -6211,7 +6252,12 @@ replicate <code>admin.system.roles</code>: create custom roles only after the wh
 <li>[ ] (46) If you use <code>--compressor</code> on PoppyDB, set the same compression type on the clients that should get compressed replies; with zstd add <code>com.github.luben:zstd-jni</code>.</li>
 <li>[ ] (53) With <code>CREATE_ON_STARTUP</code>, check the log of the first start for index errors and check for duplicates under unique indexes.</li>
 <li>[ ] (54) Search for <code>watchAsync</code> and <code>watchDbAsync</code>: check the connection pool size, the driver, the pipeline and the flag.</li>
+<li>[ ] (55) Search for <code>getBorrowedConnections()</code>: the keys are connections now, not ports.</li>
 <li>[ ] (59) <code>atlasUrl</code>: check that the server speaks TLS where the URL asks for it, and that the credentials of the URL are valid.</li>
+<li>[ ] (60) Search for <code>.tail(</code>: end it with a veto or by closing Morphium, catch the exceptions and restart it after a failover.</li>
+<li>[ ] (61) Search for <code>.merge(</code> on aggregators: handle <code>MorphiumWriteStateUnknownException</code> and check the target before you run the pipeline again.</li>
+<li>[ ] (62) Search the configuration for <code>localThreshold</code>: the value takes effect now.</li>
+<li>[ ] (64) Check the callbacks of async reads and tasks given to <code>queueTask</code> for shared state without synchronization.</li>
 <li>[ ] (65) Search for <code>setHintString(</code>/<code>setHintMap(</code> on queries that call <code>distinct</code>: the hint has to name an existing index.</li>
 <li>[ ] (66) Search for <code>.out(</code> and <code>.merge(</code> on aggregators whose target class has <code>@WriteSafety</code>.</li>
 <li>[ ] (68) Check the names in derived repository methods, <code>@OrderBy</code> and <code>Sort</code>, and integer and <code>Float</code> literals in <code>@Query</code>.</li>
@@ -6233,11 +6279,13 @@ replicate <code>admin.system.roles</code>: create custom roles only after the wh
 <li>[ ] (76) Run the tests that create indexes; on PoppyDB drop the <code>msg_*</code> indexes of old messaging collections if error 85 in the log bothers you.</li>
 <li>[ ] (81) Search for <code>setCollation(</code> and <code>collation</code> in tests and code that run on the InMemoryDriver or PoppyDB: add icu4j, check the results (also of <code>$group</code>, <code>$lookup</code>, <code>$merge</code> and the update operators), and <code>caseFirst</code>/<code>backwards</code> with strength 1 or 2.</li>
 <li>[ ] (58) Check for errors when indexes are created on the InMemoryDriver or PoppyDB, and for duplicates under unique indexes.</li>
+<li>[ ] (63) Search for watchers on capped collections and for repeated <code>create</code> with other options.</li>
 <li>[ ] (67, 70) Search for casts to <code>Double</code> on aggregation results and for expressions that relied on null being skipped.</li>
 <li>[ ] (73) Search for <code>hint</code>, collation locales, <code>$pull</code> with <code>$elemMatch</code>, <code>$text</code> without a text index and regular expressions on values that are no strings.</li>
 </ul>
 <p><strong>PoppyDB operators</strong></p>
 <ul>
+<li>[ ] Upgrade the servers as described in <a href="../poppydb-upgrade-v6-to-v7/">Upgrading PoppyDB from 6.3 to 7.0</a>: secondaries first, step the primary down before you stop it.</li>
 <li>[ ] (52) PoppyDB with <code>--auth</code>: list the users and assign the roles they need; check <code>replay-buffer-events</code> and the Netty dependencies of an embedded PoppyDB.</li>
 </ul>
 <p><strong>Messaging</strong></p>
