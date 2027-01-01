@@ -18381,8 +18381,20 @@ public class InMemoryDriver implements MorphiumDriver, MongoConnection {
         List<Map<String, Object>> known = new ArrayList<>(indexesForRead(ns.db(), ns.collection()));
 
         for (InMemTransactionContext.PendingIndex index : ctx.pendingIndexes()) {
-            if (!name.equals(index.db() + "." + index.collection()) || findSameIndex(known, index.keys(), index.options()) != null) {
-                // an index with these keys is there by now, or an earlier one of this commit brings it: a no-op
+            if (!name.equals(index.db() + "." + index.collection()) || isIdKey(index.keys())) {
+                continue;
+            }
+
+            int size = known.size();
+
+            try {
+                checkIndexConflict(known, size, index.keys(), describeIndex(index.keys(), index.options()));
+            } catch (MorphiumDriverException e) {
+                throw writeConflict("an index of " + name + " was created by someone else: " + e.getMessage());
+            }
+
+            if (known.size() == size) {
+                // the index is there by now, or an earlier one of this commit brings it: a no-op
                 continue;
             }
 
@@ -18394,11 +18406,6 @@ public class InMemoryDriver implements MorphiumDriver, MongoConnection {
 
             // 11000 as it is: retrying the transaction cannot succeed, so no TransientTransactionError
             checkDocuments(index.keys(), index.options(), changes.values().stream().map(c -> c.result).filter(Objects::nonNull).toList());
-            try {
-                checkIndexConflict(known, known.size(), index.keys(), describeIndex(index.keys(), index.options()));
-            } catch (MorphiumDriverException e) {
-                throw writeConflict("an index of " + name + " was created by someone else: " + e.getMessage());
-            }
         }
     }
 

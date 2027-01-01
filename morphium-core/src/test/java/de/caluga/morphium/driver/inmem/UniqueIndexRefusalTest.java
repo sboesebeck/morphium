@@ -162,7 +162,7 @@ public class UniqueIndexRefusalTest {
     @Test
     void aPendingIndexThatExistsByNowIsANoOp() throws Exception {
         drv.startTransaction(false);
-        drv.createIndex(DB, COLL, Doc.of("v", 1), Doc.of("unique", true));
+        drv.createIndex(DB, COLL, Doc.of("v", 1), Doc.of("name", "plain"));
         duplicates();
         var ctx = drv.getTransactionContext();
         drv.setTransactionContext(null);
@@ -173,15 +173,29 @@ public class UniqueIndexRefusalTest {
         assertThat(drv.find(DB, COLL, Doc.of(), null, null, 0, 0)).hasSize(2);
     }
 
+    /** #702: a unique index beside a plain one on the same key is a second index, it is built */
     @Test
-    void aPendingIndexBehindAnEarlierPendingOneOnTheSameKeysIsANoOp() throws Exception {
+    void aUniqueIndexBesideAPlainOneIsBuiltAtTheCommit() throws Exception {
         drv.startTransaction(false);
         drv.createIndex(DB, COLL, Doc.of("v", 1), Doc.of("name", "plain"));
         drv.createIndex(DB, COLL, Doc.of("v", 1), Doc.of("name", "unique", "unique", true));
         duplicates();
 
-        drv.commitTransaction();
-        assertThat(drv.find(DB, COLL, Doc.of(), null, null, 0, 0)).hasSize(2);
+        assertDuplicateKeyAtCommit();
+    }
+
+    /** #702: the same index under another name was created meanwhile, mongod refuses that */
+    @Test
+    void aPendingIndexThatExistsByNowUnderAnotherNameIsAWriteConflict() throws Exception {
+        drv.startTransaction(false);
+        drv.createIndex(DB, COLL, Doc.of("v", 1), Doc.of("name", "mine"));
+        var ctx = drv.getTransactionContext();
+        drv.setTransactionContext(null);
+        drv.createIndex(DB, COLL, Doc.of("v", 1), Doc.of("name", "theirs"));
+        drv.setTransactionContext(ctx);
+
+        MorphiumDriverException e = assertThrows(MorphiumDriverException.class, () -> drv.commitTransaction());
+        assertThat(code(e)).isEqualTo(112);
     }
 
     private static final String DUMP = "{ \"_id\" : 1723891234567, \"db\" : \"" + DB + "\", \"data\" : { \"" + COLL + "\" : [ "
