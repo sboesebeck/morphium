@@ -194,7 +194,7 @@ public class WhereBoundedTest extends MultiDriverTestBase {
 
                 MorphiumDriverException idx = assertThrows(MorphiumDriverException.class,
                         () -> new CreateIndexesCommand(con).setDb(m.getDatabase()).setColl(COLL)
-                            .addIndex(new IndexDescription().setKey(Doc.of("a", 1))
+                            .addIndex(new IndexDescription().setKey(Doc.of("a", 1)).setName("a_1")
                                 .setPartialFilterExpression(Doc.of("$where", "true")))
                             .execute());
                 assertEquals(2, code(idx));

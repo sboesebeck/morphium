@@ -31,7 +31,7 @@ public class IndexKeyMutableValueLeakTest {
         InMemoryDriver drv = new InMemoryDriver();
         drv.connect();
         new CreateIndexesCommand(drv).setDb(db).setColl(coll)
-                .addIndex(new IndexDescription().setKey(Doc.of(field, 1)))
+                .addIndex(new IndexDescription().setKey(Doc.of(field, 1)).setName(field + "_1"))
                 .execute();
         return drv;
     }

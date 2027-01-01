@@ -118,7 +118,7 @@ public class InMemCollationGapsTest {
     private InMemoryDriver indexedStrings() throws Exception {
         InMemoryDriver drv = seeded();
         new CreateIndexesCommand(drv).setDb(DB).setColl(COLL)
-                .addIndex(new IndexDescription().setKey(Doc.of("s", 1)))
+                .addIndex(new IndexDescription().setKey(Doc.of("s", 1)).setName("s_1"))
                 .execute();
         return drv;
     }
@@ -210,7 +210,7 @@ public class InMemCollationGapsTest {
         drv.connect();
         drivers.add(drv);
         new CreateIndexesCommand(drv).setDb(DB).setColl(COLL)
-                .addIndex(new IndexDescription().setKey(Doc.of("s", 1)))
+                .addIndex(new IndexDescription().setKey(Doc.of("s", 1)).setName("s_1"))
                 .execute();
         drv.insert(DB, COLL, List.of(
                 Doc.of("_id", "decomposed", "s", "e\u0301"),

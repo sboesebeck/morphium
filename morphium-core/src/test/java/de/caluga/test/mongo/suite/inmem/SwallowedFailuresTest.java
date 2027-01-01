@@ -62,6 +62,7 @@ public class SwallowedFailuresTest extends MorphiumInMemTestBase {
         assertThrows(IllegalArgumentException.class, () -> mapper.unmarshall("Point(1 2)"));
         assertThrows(IllegalArgumentException.class, () -> mapper.unmarshall(Map.of("coordinates", List.of(1.0, 2.0))));
         IllegalArgumentException unknown = assertThrows(IllegalArgumentException.class, () -> mapper.unmarshall(Map.of("type", "Circle", "coordinates", List.of(1.0, 2.0))));
-        assertTrue(unknown.getMessage().contains("Circle"), unknown.getMessage());
+        // the type is a value of the document, no message repeats it (MOR-186)
+        assertEquals("Unsupported geo type", unknown.getMessage());
     }
 }

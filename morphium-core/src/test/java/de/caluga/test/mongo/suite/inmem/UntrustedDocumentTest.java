@@ -175,6 +175,11 @@ public class UntrustedDocumentTest extends MorphiumInMemTestBase {
             if (c instanceof InvalidClassException && String.valueOf(c.getMessage()).contains("REJECTED")) {
                 return true;
             }
+
+            // the cause of a failed read of an entity is a copy with the name of its class as message (MOR-186); a stream that ends too early is an EOFException
+            if (InvalidClassException.class.getName().equals(c.getMessage())) {
+                return true;
+            }
         }
 
         return false;

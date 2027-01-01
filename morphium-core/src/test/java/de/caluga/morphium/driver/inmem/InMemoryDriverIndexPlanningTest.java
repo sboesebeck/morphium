@@ -30,7 +30,7 @@ public class InMemoryDriverIndexPlanningTest {
         InMemoryDriver drv = new InMemoryDriver();
         drv.connect();
         new CreateIndexesCommand(drv).setDb(db).setColl(coll)
-                .addIndex(new IndexDescription().setKey(Doc.of("counter", 1)))
+                .addIndex(new IndexDescription().setKey(Doc.of("counter", 1)).setName("counter_1"))
                 .execute();
 
         List<Map<String, Object>> docs = new ArrayList<>();
@@ -140,7 +140,7 @@ public class InMemoryDriverIndexPlanningTest {
         InMemoryDriver drv = new InMemoryDriver();
         drv.connect();
         new CreateIndexesCommand(drv).setDb(db).setColl(coll)
-                .addIndex(new IndexDescription().setKey(Doc.of("ref", 1, "ts", 1)))
+                .addIndex(new IndexDescription().setKey(Doc.of("ref", 1, "ts", 1)).setName("ref_1_ts_1"))
                 .execute();
 
         de.caluga.morphium.driver.MorphiumId owner = new de.caluga.morphium.driver.MorphiumId();
@@ -171,7 +171,7 @@ public class InMemoryDriverIndexPlanningTest {
         drv.drop(db, coll, null);
 
         new CreateIndexesCommand(drv).setDb(db).setColl(coll)
-                .addIndex(new IndexDescription().setKey(Doc.of("counter", 1)))
+                .addIndex(new IndexDescription().setKey(Doc.of("counter", 1)).setName("counter_1"))
                 .execute();
         new InsertMongoCommand(drv).setDb(db).setColl(coll)
                 .setDocuments(List.of(Doc.of("counter", 999))).execute();
@@ -199,7 +199,7 @@ public class InMemoryDriverIndexPlanningTest {
         InMemoryDriver drv = new InMemoryDriver();
         drv.connect();
         new CreateIndexesCommand(drv).setDb(db).setColl(coll)
-                .addIndex(new IndexDescription().setKey(Doc.of("counter", 1)))
+                .addIndex(new IndexDescription().setKey(Doc.of("counter", 1)).setName("counter_1"))
                 .execute();
 
         // Insert in reverse order so a correct result can only come from actually sorting
@@ -226,7 +226,7 @@ public class InMemoryDriverIndexPlanningTest {
         InMemoryDriver drv = new InMemoryDriver();
         drv.connect();
         new CreateIndexesCommand(drv).setDb(db).setColl(coll)
-                .addIndex(new IndexDescription().setKey(Doc.of("counter", 1)))
+                .addIndex(new IndexDescription().setKey(Doc.of("counter", 1)).setName("counter_1"))
                 .execute();
 
         List<Map<String, Object>> docs = new ArrayList<>();
@@ -275,7 +275,7 @@ public class InMemoryDriverIndexPlanningTest {
         InMemoryDriver drv = new InMemoryDriver();
         drv.connect();
         new CreateIndexesCommand(drv).setDb(db).setColl(coll)
-                .addIndex(new IndexDescription().setKey(Doc.of("group", 1, "counter", 1)))
+                .addIndex(new IndexDescription().setKey(Doc.of("group", 1, "counter", 1)).setName("group_1_counter_1"))
                 .execute();
 
         List<Map<String, Object>> docs = new ArrayList<>();
@@ -303,7 +303,7 @@ public class InMemoryDriverIndexPlanningTest {
         InMemoryDriver drv = new InMemoryDriver();
         drv.connect();
         new CreateIndexesCommand(drv).setDb(db).setColl(coll)
-                .addIndex(new IndexDescription().setKey(Doc.of("counter", 1)))
+                .addIndex(new IndexDescription().setKey(Doc.of("counter", 1)).setName("counter_1"))
                 .execute();
 
         List<Map<String, Object>> docs = new ArrayList<>();
@@ -335,7 +335,7 @@ public class InMemoryDriverIndexPlanningTest {
         InMemoryDriver drv = new InMemoryDriver();
         drv.connect();
         new CreateIndexesCommand(drv).setDb(db).setColl(coll)
-                .addIndex(new IndexDescription().setKey(Doc.of("counter", 1)))
+                .addIndex(new IndexDescription().setKey(Doc.of("counter", 1)).setName("counter_1"))
                 .execute();
 
         List<Map<String, Object>> docs = new ArrayList<>();
@@ -361,7 +361,7 @@ public class InMemoryDriverIndexPlanningTest {
         InMemoryDriver drv = new InMemoryDriver();
         drv.connect();
         new CreateIndexesCommand(drv).setDb(db).setColl(coll)
-                .addIndex(new IndexDescription().setKey(Doc.of("a", 1, "b", -1)))
+                .addIndex(new IndexDescription().setKey(Doc.of("a", 1, "b", -1)).setName("a_1_b_-1"))
                 .execute();
 
         List<Map<String, Object>> docs = new ArrayList<>();
@@ -395,7 +395,7 @@ public class InMemoryDriverIndexPlanningTest {
         InMemoryDriver drv = new InMemoryDriver();
         drv.connect();
         new CreateIndexesCommand(drv).setDb(db).setColl(coll)
-                .addIndex(new IndexDescription().setKey(Doc.of("a", 1, "b", -1)))
+                .addIndex(new IndexDescription().setKey(Doc.of("a", 1, "b", -1)).setName("a_1_b_-1"))
                 .execute();
 
         List<Map<String, Object>> docs = new ArrayList<>();
@@ -435,8 +435,8 @@ public class InMemoryDriverIndexPlanningTest {
         InMemoryDriver drv = new InMemoryDriver();
         drv.connect();
         new CreateIndexesCommand(drv).setDb(db).setColl(coll)
-                .addIndex(new IndexDescription().setKey(Doc.of("counter", 1)))
-                .addIndex(new IndexDescription().setKey(Doc.of("strValue", 1)))
+                .addIndex(new IndexDescription().setKey(Doc.of("counter", 1)).setName("counter_1"))
+                .addIndex(new IndexDescription().setKey(Doc.of("strValue", 1)).setName("strValue_1"))
                 .execute();
 
         List<Map<String, Object>> docs = new ArrayList<>();
@@ -632,7 +632,7 @@ public class InMemoryDriverIndexPlanningTest {
         InMemoryDriver drv = new InMemoryDriver();
         drv.connect();
         new CreateIndexesCommand(drv).setDb(db).setColl(coll)
-                .addIndex(new IndexDescription().setKey(Doc.of("counter", 1)))
+                .addIndex(new IndexDescription().setKey(Doc.of("counter", 1)).setName("counter_1"))
                 .execute();
 
         List<Map<String, Object>> docs = new ArrayList<>();
@@ -665,8 +665,8 @@ public class InMemoryDriverIndexPlanningTest {
         InMemoryDriver drv = new InMemoryDriver();
         drv.connect();
         new CreateIndexesCommand(drv).setDb(db).setColl(coll)
-                .addIndex(new IndexDescription().setKey(Doc.of("counter", 1)))
-                .addIndex(new IndexDescription().setKey(Doc.of("other", 1)))
+                .addIndex(new IndexDescription().setKey(Doc.of("counter", 1)).setName("counter_1"))
+                .addIndex(new IndexDescription().setKey(Doc.of("other", 1)).setName("other_1"))
                 .execute();
 
         List<Map<String, Object>> docs = new ArrayList<>();

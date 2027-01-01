@@ -51,7 +51,7 @@ public class ConnectionIndexTest extends ConnectionTestBase {
         //adding another index
 
         IndexDescription id = new IndexDescription().setKey(Doc.of("counter", -1, "str_value", 1)).setName("MyIdx");
-        IndexDescription id2 = new IndexDescription().setKey(Doc.of("timestamp", 1)).setExpireAfterSeconds(10).setName("ts_exp");
+        IndexDescription id2 = new IndexDescription().setKey(Doc.of("timestamp", 1)).setName("timestamp_1").setExpireAfterSeconds(10).setName("ts_exp");
         cic = new CreateIndexesCommand(con).setDb(db).setColl(coll)
                 .addIndex(id).addIndex(id2);
         var ret = cic.execute();

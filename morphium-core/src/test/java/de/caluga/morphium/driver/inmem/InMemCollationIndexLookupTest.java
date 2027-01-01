@@ -61,7 +61,7 @@ public class InMemCollationIndexLookupTest {
         drv.connect();
         drivers.add(drv);
         new CreateIndexesCommand(drv).setDb(DB).setColl(COLL)
-                .addIndex(new IndexDescription().setKey(Doc.of("s", 1)))
+                .addIndex(new IndexDescription().setKey(Doc.of("s", 1)).setName("s_1"))
                 .execute();
         drv.insert(DB, COLL, List.of(
                 Doc.of("_id", "A", "s", "A", "x", 0),

@@ -34,7 +34,7 @@ public class IndexMaintenanceTest {
         InMemoryDriver drv = new InMemoryDriver();
         drv.connect();
         new CreateIndexesCommand(drv).setDb(db).setColl(coll)
-                .addIndex(new IndexDescription().setKey(Doc.of("counter", 1)))
+                .addIndex(new IndexDescription().setKey(Doc.of("counter", 1)).setName("counter_1"))
                 .execute();
         return drv;
     }
@@ -122,7 +122,7 @@ public class IndexMaintenanceTest {
         drv.setExpireCheck(100);
         drv.connect();
         new CreateIndexesCommand(drv).setDb(db).setColl(coll)
-                .addIndex(new IndexDescription().setKey(Doc.of("counter", 1)))
+                .addIndex(new IndexDescription().setKey(Doc.of("counter", 1)).setName("counter_1"))
                 .execute();
         drv.createIndex(db, coll, Doc.of("expiresAt", 1), Doc.of("name", "ttl_1", "expireAfterSeconds", 0));
 

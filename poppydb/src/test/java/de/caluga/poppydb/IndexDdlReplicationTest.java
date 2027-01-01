@@ -333,4 +333,26 @@ public class IndexDdlReplicationTest {
         assertTrue(local.isCapped(DB, COLL));
     }
 
+
+    /** #702: two indexes on one key reach the secondary, and so does an index that a createIndexes command would not accept now */
+    @Test
+    public void whatThePrimaryHasIsBuiltWithoutTheChecks() throws Exception {
+        insertDoc(source);
+        insertDoc(local);
+        long before = source.getChangeStreamSequence();
+        createIndex(source, Doc.of("ended_on", 1), Doc.of("name", "plain"));
+        createIndex(source, Doc.of("ended_on", 1), Doc.of("name", "unique", "unique", true));
+
+        try (var scope = source.storeAsReceived()) {
+            createIndex(source, Doc.of("x", 1), Doc.of("name", "negative", "expireAfterSeconds", -1));
+        }
+
+        rm.applyEventsInOrder(eventsAfter(before, true, 3));
+        assertEquals(List.of("_id_", "negative", "plain", "unique"), listIndexes(local).stream().map(IndexDescription::getName).sorted().toList());
+
+        local.drop(DB, COLL, null);
+        insertDoc(local);
+        rm.applyIndexDiff(DB, COLL, listIndexes(source));
+        assertEquals(List.of("_id_", "negative", "plain", "unique"), listIndexes(local).stream().map(IndexDescription::getName).sorted().toList());
+    }
 }

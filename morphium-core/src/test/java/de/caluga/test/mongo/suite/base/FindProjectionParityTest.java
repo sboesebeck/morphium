@@ -270,6 +270,8 @@ public class FindProjectionParityTest extends ExprParityTestBase {
             refusedProjection(m, 31275, doc("c.arr", em));
             refusedProjection(m, 31275, doc("c", doc("arr", em)));
             refusedProjection(m, 31274, doc("o", doc("$elemMatch", 1)));
+            refusedProjection(m, 2, doc("o", doc("$elemMatch", doc("x", doc("$foo", 1)))));
+            refusedProjection(m, 2, doc("o", doc("$elemMatch", doc("$text", doc("$search", "x")))));
             refusedProjection(m, 31249, doc("o", em, "o.x", 1));
             refusedProjection(m, 31253, doc("a", 0, "o.$", 1));
             refusedProjection(m, 31395, doc("o.$", 0));

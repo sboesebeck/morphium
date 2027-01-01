@@ -34,7 +34,7 @@ public class UpdateRejectionTest {
         drv = new InMemoryDriver();
         drv.connect();
         new CreateIndexesCommand(drv).setDb(DB).setColl(COLL)
-            .addIndex(new IndexDescription().setKey(Doc.of("tag_list", 1)).setUnique(true))
+            .addIndex(new IndexDescription().setKey(Doc.of("tag_list", 1)).setName("tag_list_1").setUnique(true))
             .execute();
         drv.insert(DB, COLL, List.of(
             Doc.of("_id", "a", "scalar_value", 7, "tag_list", new ArrayList<>(List.of("a"))),

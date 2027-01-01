@@ -296,6 +296,8 @@ final class ProjectionSpec {
                     throw error(31274, "elemMatch: Invalid argument, object required");
                 }
 
+                // the operand is a filter
+                FilterSyntax.check(Map.of(path, value), FilterSyntax.Context.PROJECTION);
                 hasElemMatch = true;
                 leaf = new ElemMatch((Map<String, Object>) operand);
             }

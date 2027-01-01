@@ -40,7 +40,7 @@ public class UniqueIndexTest {
 
     private void createUniqueIndex(InMemoryDriver drv, String coll, String field) throws Exception {
         new CreateIndexesCommand(drv).setDb(db).setColl(coll)
-                .addIndex(new IndexDescription().setKey(Doc.of(field, 1)).setUnique(true))
+                .addIndex(new IndexDescription().setKey(Doc.of(field, 1)).setName(field + "_1").setUnique(true))
                 .execute();
     }
 
@@ -143,7 +143,7 @@ public class UniqueIndexTest {
         InMemoryDriver drv = freshDriver();
         String coll = "partialUnique";
         new CreateIndexesCommand(drv).setDb(db).setColl(coll)
-                .addIndex(new IndexDescription().setKey(Doc.of("msg_id", 1)).setUnique(true)
+                .addIndex(new IndexDescription().setKey(Doc.of("msg_id", 1)).setName("msg_id_1").setUnique(true)
                         .setPartialFilterExpression(Doc.of("msg_id", Doc.of("$type", "objectId"))))
                 .execute();
 
@@ -162,7 +162,7 @@ public class UniqueIndexTest {
         InMemoryDriver drv = freshDriver();
         String coll = "partialUniqueCovered";
         new CreateIndexesCommand(drv).setDb(db).setColl(coll)
-                .addIndex(new IndexDescription().setKey(Doc.of("msg_id", 1)).setUnique(true)
+                .addIndex(new IndexDescription().setKey(Doc.of("msg_id", 1)).setName("msg_id_1").setUnique(true)
                         .setPartialFilterExpression(Doc.of("msg_id", Doc.of("$type", "objectId"))))
                 .execute();
 
@@ -183,7 +183,7 @@ public class UniqueIndexTest {
         InMemoryDriver drv = freshDriver();
         String coll = "partialNonKeyFilter";
         new CreateIndexesCommand(drv).setDb(db).setColl(coll)
-                .addIndex(new IndexDescription().setKey(Doc.of("email", 1)).setUnique(true)
+                .addIndex(new IndexDescription().setKey(Doc.of("email", 1)).setName("email_1").setUnique(true)
                         .setPartialFilterExpression(Doc.of("active", true)))
                 .execute();
 
@@ -211,7 +211,7 @@ public class UniqueIndexTest {
         InMemoryDriver drv = freshDriver();
         String coll = "partialCoverageTransition";
         new CreateIndexesCommand(drv).setDb(db).setColl(coll)
-                .addIndex(new IndexDescription().setKey(Doc.of("email", 1)).setUnique(true)
+                .addIndex(new IndexDescription().setKey(Doc.of("email", 1)).setName("email_1").setUnique(true)
                         .setPartialFilterExpression(Doc.of("active", true)))
                 .execute();
 
@@ -238,7 +238,7 @@ public class UniqueIndexTest {
         InMemoryDriver drv = freshDriver();
         String coll = "partialCoverageTransitionFree";
         new CreateIndexesCommand(drv).setDb(db).setColl(coll)
-                .addIndex(new IndexDescription().setKey(Doc.of("email", 1)).setUnique(true)
+                .addIndex(new IndexDescription().setKey(Doc.of("email", 1)).setName("email_1").setUnique(true)
                         .setPartialFilterExpression(Doc.of("active", true)))
                 .execute();
 

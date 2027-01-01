@@ -383,6 +383,9 @@ This is in every release from 6.0.0 to 6.3.18. In 6.3.18 `findAndModify` also ig
 `$elemMatch`, the positional `a.$`, dotted names and paths through arrays, the order of the fields, and the inserts of a tailable cursor. What MongoDB refuses is
 refused with its codes, also on a missing collection. `Query.hideFieldInProjection("_id")` did nothing, on a MongoDB server too. Details: migration guide, item 75.
 
+#### `createIndexes` refuses what MongoDB refuses (#702)
+The InMemoryDriver and PoppyDB answered ok to index specifications that mongod refuses with 2, 9, 14, 67, 68, 85, 86 or 197. Two indexes on one key that differ in `unique`, `sparse`, filter or collation are both built now. Dumps and replication are not affected. PoppyDB names the indexes of messaging collections as Morphium does. See migration guide item 76.
+
 #### `dropIndexes` drops what MongoDB drops (#699)
 The InMemoryDriver and PoppyDB dropped the `_id` index on `"*"` and `{_id: 1}`, did not find an index by its keys unless it had the generated name, and refused a list of names. They answer as mongod does now, errors and codes included, and call the index on `_id` `_id_` (before `_id_1`, which is still accepted).
 
