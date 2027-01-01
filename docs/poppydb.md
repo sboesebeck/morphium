@@ -1479,7 +1479,7 @@ supports, so clients and tooling can adapt instead of discovering gaps at runtim
 ```json
 "poppyCapabilities": {
   "version": 1,
-  "retryableWrites": false,
+  "retryableWrites": "primary-only",
   "journal": false,
   "durability": "snapshot",
   "readConcern": "local",
@@ -1490,11 +1490,15 @@ supports, so clients and tooling can adapt instead of discovering gaps at runtim
 
 Practical consequences for non-Morphium drivers:
 
-- **Set `retryWrites=false` in the connection string.** PoppyDB advertises a replica set and
-  logical sessions, which makes modern drivers enable retryable writes by default — but
-  PoppyDB has no `(lsid, txnNumber)` deduplication yet, so a driver-side retry after a lost
-  acknowledgement would apply the write twice. (True retryable-write support is specced in
-  issue #293.)
+- **Retryable writes work on one node.** PoppyDB advertises a replica set and logical sessions,
+  so modern drivers enable retryable writes by default. A write with `lsid` and `txnNumber`
+  (`insert`, `update` and `delete` of single documents, `findAndModify`; acknowledged, outside
+  of a transaction) is executed once: a repetition of the same `(lsid, txnNumber)` gets the reply
+  of the first execution, also on another connection. The result ledger lives in the process
+  and is **not replicated** (`"retryableWrites": "primary-only"`): a retry that reaches another
+  node after a failover is executed there again. A client that cannot live with that sets
+  `retryWrites=false`. The ledger keeps the latest number of a session (a lower one is refused
+  with 225), forgets a session after 30 minutes without use and keeps at most 10000 sessions.
 - **`j: true` write concerns fail honestly** with `writeConcernError` code 2 (`BadValue`),
   like mongod running without journaling: PoppyDB persists via periodic snapshots, there is
   no journal to wait for. The write itself is still executed. Morphium's own client does not

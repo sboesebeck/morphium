@@ -1116,6 +1116,9 @@ are now read by the driver: `false` means one attempt, the error goes out at onc
 - **PoppyDB replication flow control** parks writes while the slowest secondary lags. Its `replication-flow-control-max-wait` default dropped from `10s` to `1s`
   so a parked write is released and answered **before** the client's default `maxWaitTime` (2000 ms) expires. **Keep `replication-flow-control-max-wait` below
   `maxWaitTime`**; with a value at or above 2000 ms PoppyDB warns at startup and clients with the default configuration see `MorphiumWriteStateUnknownException`.
+- **PoppyDB runs a write with a session and a transaction number once** (#568): a repetition of the same `(lsid, txnNumber)` gets the reply of the first execution. The ledger lives in
+  the process and is not replicated, so after a failover the repetition is executed again on the new primary; `hello` says `poppyCapabilities.retryableWrites: "primary-only"`. Morphium's
+  client does not send sessions yet: it still raises `MorphiumWriteStateUnknownException` for a lost reply.
 - **Idle pooled connections that the server closed** (restart, idle timeout, load balancer) are now detected before they are handed out (`PooledDriver` and
   `SingleMongoConnectDriver`): the connection is discarded and a fresh one is used, so the write is sent once and succeeds. If the connection dies *after* the
   request was sent, nothing changes: one send, and `MorphiumWriteStateUnknownException`.

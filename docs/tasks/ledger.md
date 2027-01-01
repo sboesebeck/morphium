@@ -4,7 +4,7 @@ As of 2026-10-15. Generated from `docs/tasks/ledger.yaml` with `python3 scripts/
 
 Sources: [reproduction](../research/reproduction-results.md), [jakarta-data](../research/jakarta-data-1.1.md), [other-clients](../research/other-clients.md)
 
-Status: open 35, blocked 2, done 207
+Status: open 36, blocked 2, done 208
 
 ## Overview
 
@@ -47,6 +47,7 @@ Status: open 35, blocked 2, done 207
 | MOR-261 | open | 3 | implementation | InMemoryDriver: $sampleRate is not implemented | S |  |  |
 | MOR-270 | open | 3 | defect | Ranges on list members and map values of custom mapped types see one stored form only | M |  |  |
 | MOR-273 | open | 3 | defect | An @Entity record with an @Id cannot be read back | S |  |  |
+| MOR-279 | open | 3 | implementation | Retryable writes, client half: lsid pool, txnNumber on single-document writes, one retry after a lost reply | L | GitHub #568 | MOR-278 |
 | MOR-001 | done | 1 | analysis | Decide the serialisation approach for update operator maps (options A to E) | S |  |  |
 | MOR-002 | done | 1 | defect | Option B: marshal every operator map in Query.findOneAndUpdate | M |  | MOR-001 |
 | MOR-003 | done | 1 | defect | findOneAndUpdate with a compound filter and upsert collides on _id (code 66) | S |  |  |
@@ -254,6 +255,7 @@ Status: open 35, blocked 2, done 207
 | MOR-275 | done | 3 | defect | InMemoryDriver: $unionWith is not executed, and Aggregator.unionWith(Aggregator) names the wrong collection | S | GitHub #337 |  |
 | MOR-276 | done | 3 | defect | InMemoryDriver: pipeline-style updates (u as an array) and findAndModify pipeline; mongod-shaped errors for a wrong update or query | M | GitHub #399 |  |
 | MOR-277 | done | 3 | defect | InMemoryDriver: count and countDocuments copy every matching document | S | GitHub #355 |  |
+| MOR-278 | done | 3 | implementation | PoppyDB: result ledger (lsid, txnNumber) -> reply, a retryable write runs once | M | GitHub #568 |  |
 
 ## Details
 
@@ -4405,4 +4407,36 @@ Source: morphium-core/src/main/java/de/caluga/morphium/driver/inmem/InMemoryDriv
 Ticket: GitHub #355
 
 Commits: 54a6c1669
+
+### MOR-278 PoppyDB: result ledger (lsid, txnNumber) -> reply, a retryable write runs once
+
+Status **done**, priority 3, type implementation, effort M
+
+Server half of phase 2 of #293. RetryableWriteLedger keeps the latest transaction number and reply per session (timeout 30 minutes, at most 10000 sessions, 225 for a lower number, a duplicate of a running write waits for it). MongoCommandHandler consults it before a retryable write runs and stores the reply in sendResponse; hello says retryableWrites primary-only. Not replicated.
+
+Evidence: RetryableWriteLedgerTest (10 tests) and RetryableWritesWireTest (8 tests over raw OP_MSG): 6 of 8 wire tests red before (counter 3 instead of 2, 12 instead of 11, no 225), green after; HelloCapabilitiesTest updated.
+
+Acceptance:
+
+- the same (lsid, txnNumber) sent twice, also on another connection, is applied once and answered the same
+- multi updates, delete with limit 0, unacknowledged writes and writes without a session are not deduplicated
+
+Source: morphium-core/src/main/java/de/caluga/morphium/driver/inmem/RetryableWriteLedger.java, poppydb/src/main/java/de/caluga/poppydb/netty/MongoCommandHandler.java
+
+Ticket: GitHub #568
+
+### MOR-279 Retryable writes, client half: lsid pool, txnNumber on single-document writes, one retry after a lost reply
+
+Status **open**, priority 3, type implementation, effort L
+
+The driver sends lsid and an increasing txnNumber with insert, update of one document, delete with limit 1 and findAndModify (not multi, not unacknowledged, not mixed batches), retries exactly once on the re-resolved primary also after a lost reply, and keeps MorphiumWriteStateUnknownException for servers without sessions and for writes that cannot be retried. Tests: a connection cut after the server applied an insert, on PoppyDB and on a MongoDB replica set with a step-down; retryWrites=false stays one attempt.
+
+Acceptance:
+
+- a connection cut after the server applied an insert gives one document and a normal reply; the same for inc
+- retryWrites=false still means one attempt
+
+Depends on: MOR-278
+
+Ticket: GitHub #568
 
