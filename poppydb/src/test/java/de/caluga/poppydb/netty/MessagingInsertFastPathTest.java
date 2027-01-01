@@ -1,5 +1,6 @@
 package de.caluga.poppydb.netty;
 
+import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.assertj.core.api.Assertions.assertThat;
 
 import java.util.List;
@@ -88,6 +89,15 @@ public class MessagingInsertFastPathTest {
         }
 
         throw new IllegalStateException("messaging indexes not built within 5s: " + drv.getIndexes(DB, COLL));
+    }
+
+    /** #702: the client creates the same indexes afterwards, under their default names */
+    @Test
+    public void theIndexesOfMsgDoNotClashWithTheOptimizer() throws Exception {
+        int before = drv.getIndexes(DB, COLL).size();
+        drv.createIndex(DB, COLL, Doc.of("timestamp", 1), Doc.of("name", "timestamp_1"));
+        drv.createIndex(DB, COLL, Doc.of("processed_by", 1), Doc.of("name", "processed_by_1"));
+        assertEquals(before, drv.getIndexes(DB, COLL).size());
     }
 
     @AfterEach

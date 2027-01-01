@@ -33,10 +33,12 @@ public class MessagingOptimizer {
     // Standard indexes for messaging - field name -> direction (1 or -1).
     // No locked_by/locked index: those fields no longer exist on Msg (locking moved to the
     // separate MsgLock collection), so such an index would only be dead insert overhead.
+    // The names are the default ones: Msg declares timestamp_1 and processed_by_1 itself, and the
+    // same key under another name is refused with error 85 (#702).
     public static final List<Map<String, Object>> MESSAGING_INDEXES = List.of(
-                        Doc.of("key", Doc.of("timestamp", 1), "name", "msg_timestamp_1"),
-                        Doc.of("key", Doc.of("sender", 1), "name", "msg_sender_1"),
-                        Doc.of("key", Doc.of("processed_by", 1), "name", "msg_processed_by_1")
+                        Doc.of("key", Doc.of("timestamp", 1), "name", "timestamp_1"),
+                        Doc.of("key", Doc.of("sender", 1), "name", "sender_1"),
+                        Doc.of("key", Doc.of("processed_by", 1), "name", "processed_by_1")
         );
 
     private final InMemoryDriver driver;
