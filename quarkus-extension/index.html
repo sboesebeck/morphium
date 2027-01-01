@@ -2677,7 +2677,7 @@ you are building a Quarkus application against MongoDB via Morphium.</p>
   container ID) at <code>/q/dev-ui/</code>.</li>
 <li><strong>GraalVM native-image support</strong> — every <code>@Entity</code>/<code>@Embedded</code> class (and Morphium's
   own reflection-dependent internals) is registered for reflection at build time; no
-  manual <code>reflect-config.json</code>. What works and what does not (zstd-jni, GraalJS) is in
+  manual <code>reflect-config.json</code>. What works and what does not (GraalJS) is in
   <a href="../howtos/native-image/">Morphium in a native image</a>.</li>
 <li><strong><code>MorphiumId</code> JSON serialization</strong> — entities with <code>@Id MorphiumId id</code> serialize to
   a plain 24-character hex string over REST (both Jackson and JSON-B), and parse back

@@ -1897,6 +1897,23 @@
     </span>
   </a>
   
+    <nav class="md-nav" aria-label="What works in a native image">
+      <ul class="md-nav__list">
+        
+          <li class="md-nav__item">
+  <a href="#zstd-jni" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        zstd-jni
+      
+    </span>
+  </a>
+  
+</li>
+        
+      </ul>
+    </nav>
+  
 </li>
       
     </ul>
@@ -2392,6 +2409,23 @@
     </span>
   </a>
   
+    <nav class="md-nav" aria-label="What works in a native image">
+      <ul class="md-nav__list">
+        
+          <li class="md-nav__item">
+  <a href="#zstd-jni" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        zstd-jni
+      
+    </span>
+  </a>
+  
+</li>
+        
+      </ul>
+    </nav>
+  
 </li>
       
     </ul>
@@ -2445,12 +2479,16 @@
 <td>works (checked by the script, #612)</td>
 </tr>
 <tr>
-<td>A Quarkus application without GraalJS and zstd-jni</td>
+<td>A Quarkus application without GraalJS</td>
 <td>builds and starts (#613)</td>
 </tr>
 <tr>
 <td>zstd-jni (<code>compressionType</code> ZSTD on a wire driver)</td>
-<td><strong>does not work</strong>: the image builds, but the first use fails with <code>UnsatisfiedLinkError: com.github.luben.zstd.Zstd.compressBound</code>, because the native library of zstd-jni is not part of the image. Morphium raises an <code>IllegalStateException</code> that names the library. Use <code>snappy</code> or <code>zlib</code> in a native image.</td>
+<td>works (checked by the script) with zstd-jni up to 1.5.7-17 (quarkus-bom 4.0.1: 1.5.7-16), see below; from 1.5.7-18 on it uses the foreign function API on Java 22+ and does not work, the build warns</td>
+</tr>
+<tr>
+<td>icu4j (collations of the InMemoryDriver)</td>
+<td>works: the extension registers the collation data, the image grows by about 6 MB. Without icu4j collations use <code>java.text.Collator</code></td>
 </tr>
 <tr>
 <td>GraalJS (server-side JavaScript of the InMemoryDriver and PoppyDB: <code>$where</code>, <code>$function</code>, <code>mapReduce</code>)</td>
@@ -2462,7 +2500,14 @@
 </tr>
 </tbody>
 </table>
-<p>Both optional libraries were tried with the script: <code>--zstd</code> and <code>--graaljs</code> add the library to the application and call it. Both fail as described, which is why they are not part of the workflow (MOR-230 is the task for zstd-jni).</p>
+<p>The optional libraries are tried with the script: <code>--zstd</code>, <code>--icu</code> and <code>--graaljs</code> add the library to the application and call it. Only GraalJS still fails, so the workflow runs the plain, the <code>--zstd</code> and the <code>--icu</code> variant, not <code>--graaljs</code>.</p>
+<h3 id="zstd-jni">zstd-jni<a class="headerlink" href="#zstd-jni" title="Permanent link">&para;</a></h3>
+<p>The extension registers what zstd-jni needs (runtime initialization, the native library, JNI access), there is nothing to configure (MOR-230). <code>--zstd</code> compresses and decompresses a message in the image. It was run with zstd-jni 1.5.7-6 (the version of Morphium's dependency management) and 1.5.7-16 (the version of quarkus-bom 4.0.1), on linux/aarch64; amd64 was not built locally, that is left to the workflow. The other versions up to 1.5.7-17 were not tried.</p>
+<ul>
+<li>zstd-jni unpacks its library to <code>java.io.tmpdir</code> at first use. That directory must be writable and must allow loading libraries; with a read-only or <code>noexec</code> <code>/tmp</code>, point <code>-DZstdTempFolder=...</code> to another directory.</li>
+<li>Static musl images are not supported (not tried).</li>
+<li>The libraries for <code>linux/amd64</code> and <code>linux/aarch64</code> are always part of the image (about 1.8 MB).</li>
+</ul>
 <p>The check was shown to work: with the <code>MorphiumId</code> of before the fix of #612 it fails and names the ids that two processes created.</p>
 
 

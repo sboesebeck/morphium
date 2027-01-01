@@ -3437,6 +3437,8 @@ what it cannot enforce is refused at <code>create</code>. <code>admin</code>, <c
 before you create validators</strong>: a member of an older version creates a plain collection, and after a failover to it the rule is gone. A member that receives a rule it
 cannot compile keeps it, refuses writes on that collection while it is primary and logs that once. The restore of a dump does the same.</p>
 <p><code>bypassDocumentValidation</code> needs the action of that name, which <code>dbAdmin</code>, <code>dbAdminAnyDatabase</code>, <code>dbOwner</code> and <code>root</code> have, <code>readWrite</code> does not.</p>
+<h3 id="collations">Collations<a class="headerlink" href="#collations" title="Permanent link">&para;</a></h3>
+<p>A collation that a command names compares as on MongoDB: PoppyDB brings ICU4J 57.1, the ICU of mongod 9.0, also in the CLI jar. An embedding application whose dependency management picks a newer ICU4J gets that one, and some results then differ. The default collation of a collection and the collations of indexes are not applied; the places that still compare binary are listed in <a href="../inmemory-driver/#collations">InMemory Driver</a>.</p>
 <h3 id="replication-buffer-sizing">Replication buffer sizing<a class="headerlink" href="#replication-buffer-sizing" title="Permanent link">&para;</a></h3>
 <p>Two buffers are bounded by bytes as well as by entry count, because every buffered event
 retains its full document - bulk writes of large documents otherwise pin gigabytes of heap:</p>

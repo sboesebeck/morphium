@@ -3099,6 +3099,7 @@ condition only. Equality, <code>Not</code>, <code>In</code>, <code>NotIn</code>,
 <h3 id="property-names">Property names<a class="headerlink" href="#property-names" title="Permanent link">&para;</a></h3>
 <p>A name in a derived method is the Java name of a field, ignoring case (<code>id</code> is the <code>@Id</code> field); the names <code>Query.f()</code> accepts work too. A name that no persistent field has is refused, for conditions, <code>OrderBy</code>, <code>@OrderBy</code> and <code>Sort</code>: Spring when the repository is created (a <code>Sort</code> on the call), Quarkus at build time or on the first call. The exception is a value whose fields are not known (an <code>@AdditionalData</code> class, <code>Object</code>, an interface): there the rest of the name is passed as written, also in a delete.</p>
 <p>Paths go through embedded objects, lists, arrays and maps with <code>String</code> keys: <code>findByAddress_City</code> or <code>findByAddressCity</code>. <code>_</code> (in a <code>Sort</code> or <code>@OrderBy</code> also <code>.</code>) stands between every pair of names or between none; a map key always needs it. A field of the whole name wins over a path, and a name with two readings is refused. A path cannot go through a <code>@Reference</code> or <code>@Encrypted</code> field.</p>
+<p>The names of <code>@Find</code> / <code>@Delete</code> parameters and <code>@By</code> values are resolved the same way, with one difference: a path needs <code>_</code> or <code>.</code> between its names (Jakarta Data 1.0, 3.2.2), <code>addressCity</code> is no path there.</p>
 <h2 id="jdql-via-query">JDQL via <code>@Query</code><a class="headerlink" href="#jdql-via-query" title="Permanent link">&para;</a></h2>
 <p>For queries that don't fit the method-name convention, annotate a method with
 <code>@jakarta.data.repository.Query("...")</code> using JDQL (Jakarta Data Query Language).
@@ -3145,6 +3146,7 @@ modified ones. A SET item maps to a classic update operator:</p>
 <p>Everything else, among it a field on the right side that is not the field itself (<code>a = b + 1</code>), <code>||</code> and functions like <code>UPPER</code>, would need an
 aggregation pipeline update and is refused, at build time in Quarkus and when the proxy is created in Spring, with a message that names the item. The same rules
 for return types, special parameters, <code>ORDER BY</code> and the entity name as for <code>DELETE</code> apply.</p>
+<p>Every field or path of a statement (conditions, <code>ORDER BY</code>, <code>SELECT</code>, aggregates, <code>GROUP BY</code>, <code>SET</code> targets, also of <code>@AtomicUpdate</code>) is translated to the stored names, through embedded objects, lists, arrays and maps with <code>String</code> keys. The delimiter is <code>.</code> (a dynamic <code>Sort</code> also takes <code>_</code>), and <code>id(this)</code> is the <code>@Id</code> field. A path that cannot be told from the classes (through a <code>@Reference</code>, the keys of an enum map, an unknown name) is sent as it is written. Only the current stored name is asked for, not the names of <code>@Aliases</code>. An update through a list or array needs a position (<code>items.0.name</code>); without one it is refused.</p>
 <p>The supported grammar for queries, verified against <code>JdqlParser.java</code>:</p>
 <div class="language-text highlight"><pre><span></span><code><span id="__span-3-1"><a id="__codelineno-3-1" name="__codelineno-3-1" href="#__codelineno-3-1"></a>[SELECT field1, field2 [FROM EntityName]]
 </span><span id="__span-3-2"><a id="__codelineno-3-2" name="__codelineno-3-2" href="#__codelineno-3-2"></a>[WHERE condition [AND|OR condition ...]]
@@ -3170,6 +3172,74 @@ for return types, special parameters, <code>ORDER BY</code> and the entity name 
 <li>Parenthesized groups with <code>AND</code>/<code>OR</code> nesting: <code>field1 = :a AND (field2 IS NULL OR field2 = '')</code>; <code>AND</code> binds stronger than <code>OR</code>
   (<code>a OR b AND c</code> is <code>a OR (b AND c)</code>); keywords are case-insensitive</li>
 </ul>
+<p>A literal has to fit the field it is compared with (<code>WHERE</code>, <code>HAVING</code>) or written to (<code>SET</code>, <code>@Assign(value = ...)</code>); otherwise the call fails with an <code>IllegalArgumentException</code> before anything runs. Parameters, <code>null</code> and types not listed are not checked, nor are <code>@Reference</code> / <code>@Encrypted</code> fields and types with an own mapper.</p>
+<table>
+<thead>
+<tr>
+<th>field type</th>
+<th>string literal</th>
+<th>number literal</th>
+<th>boolean literal</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>String</code></td>
+<td>yes</td>
+<td>no</td>
+<td>yes</td>
+</tr>
+<tr>
+<td>numbers (primitive, boxed, <code>BigInteger</code>, <code>BigDecimal</code>, atomic), <code>java.sql.Timestamp</code>, <code>LocalDate</code>, <code>LocalTime</code></td>
+<td>no</td>
+<td>yes</td>
+<td>yes</td>
+</tr>
+<tr>
+<td><code>Date</code>, <code>Calendar</code>, <code>Instant</code>, <code>LocalDateTime</code>, <code>UUID</code></td>
+<td>no</td>
+<td>no</td>
+<td>yes</td>
+</tr>
+<tr>
+<td><code>MorphiumId</code></td>
+<td>24 hex digits (not for the elements of a list)</td>
+<td>no</td>
+<td>yes</td>
+</tr>
+<tr>
+<td><code>ObjectId</code></td>
+<td>no</td>
+<td>no</td>
+<td>yes</td>
+</tr>
+<tr>
+<td><code>boolean</code>, <code>Boolean</code>, <code>AtomicBoolean</code></td>
+<td>no</td>
+<td>no</td>
+<td>yes</td>
+</tr>
+<tr>
+<td><code>char</code>, <code>Character</code></td>
+<td>one character</td>
+<td>yes</td>
+<td>yes</td>
+</tr>
+<tr>
+<td>enum stored by name</td>
+<td>a constant; any string for <code>&lt;</code>, <code>&gt;</code>, <code>BETWEEN</code></td>
+<td>no</td>
+<td>yes</td>
+</tr>
+<tr>
+<td>enum stored by ordinal</td>
+<td>a constant</td>
+<td>yes</td>
+<td>yes</td>
+</tr>
+</tbody>
+</table>
+<p><code>LIKE</code> with a literal is allowed on a <code>String</code>, an enum stored by name (the pattern is the text as written) and on types that are not in the table.</p>
 <p><code>SELECT field</code> with ONE field answers the values of that field when the method returns them: <code>List&lt;String&gt;</code>, <code>Optional&lt;Integer&gt;</code>, <code>Stream&lt;Long&gt;</code>, <code>Page&lt;String&gt;</code> or a single
 <code>String</code> (the value is converted to the declared type). On a method that returns the entity, the entity is returned with only that field filled. Several fields need a record
 (<code>GROUP BY</code>).</p>
@@ -3214,9 +3284,8 @@ dynamic <code>Sort</code>/<code>Order</code>/<code>Limit</code>/<code>PageReques
 </span><span id="__span-5-9"><a id="__codelineno-5-9" name="__codelineno-5-9" href="#__codelineno-5-9"></a><span class="w">    </span><span class="kt">void</span><span class="w"> </span><span class="nf">removeByCategory</span><span class="p">(</span><span class="nd">@By</span><span class="p">(</span><span class="s">"category"</span><span class="p">)</span><span class="w"> </span><span class="n">String</span><span class="w"> </span><span class="n">category</span><span class="p">);</span>
 </span><span id="__span-5-10"><a id="__codelineno-5-10" name="__codelineno-5-10" href="#__codelineno-5-10"></a><span class="p">}</span>
 </span></code></pre></div>
-<p><code>@Delete</code> with <code>@By</code> parameters loads matching entities and deletes them one by one via
-<code>morphium.delete(entity)</code> (<code>FindMethodBridge.java:251-254</code>) — unlike derived
-<code>deleteBy*</code> methods, which use a bulk <code>query.delete()</code>.</p>
+<p><code>@Delete</code> with <code>@By</code> parameters deletes with one bulk <code>query.delete()</code>, like the derived <code>deleteBy*</code> methods.</p>
+<p>The names are those of "Property names" above: a field, a stored name, or a path with <code>_</code> or <code>.</code> (<code>@By("address_City")</code>, <code>@By("items.productName")</code>, <code>@By("id(this)")</code>), also in <code>@OrderBy</code> and <code>Sort</code>. An unknown name is refused before anything runs. Only the current stored name is asked for, not the names of <code>@Aliases</code>. A condition parameter needs <code>@By</code> or a name: without <code>-parameters</code> the Quarkus build fails and the Spring repository refuses the call.</p>
 <p>Every parameter is bound as an equality, so the Jakarta Data 1.1 ways to say something else are refused instead of being run as an equality: a parameter with
 <code>@Is</code> (<code>@Is(AtLeast.class) int min</code> would become <code>price = min</code>), a parameter of a <code>jakarta.data.constraint</code> type or a <code>Restriction</code>, and a method with <code>@First</code>
 (also on <code>@Query</code>). The Quarkus build fails with a message that names the method; the Spring repository fails when its proxy is created. Use a derived query
