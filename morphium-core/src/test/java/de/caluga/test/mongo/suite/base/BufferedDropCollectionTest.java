@@ -309,10 +309,11 @@ public class BufferedDropCollectionTest extends MultiDriverTestBase {
     public void aDropThatIsNotBufferedIsDoneWhenTheCallReturns(Morphium m) throws Exception {
         try (m) {
             var slow = slowDrop();
-            // a writer without housekeeping, nothing is flushed behind the back of the test
+            // a writer without housekeeping, nothing is flushed behind the back of the test. setMorphium() starts the thread, close() waits for its end:
+            // closed before, the thread would still start and flush what is queued when it gets its turn
             BufferedMorphiumWriterImpl w = new BufferedMorphiumWriterImpl();
-            w.close();
             w.setMorphium(m);
+            w.close();
 
             for (Class<?> cls : List.of(WriteNew.class, NotBuffered.class)) {
                 List<String> events = new CopyOnWriteArrayList<>();
