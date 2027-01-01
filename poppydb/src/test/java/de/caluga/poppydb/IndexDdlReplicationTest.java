@@ -355,4 +355,21 @@ public class IndexDdlReplicationTest {
         rm.applyIndexDiff(DB, COLL, listIndexes(source));
         assertEquals(List.of("_id_", "negative", "plain", "unique"), listIndexes(local).stream().map(IndexDescription::getName).sorted().toList());
     }
+
+    /** #703: the sync of the indexes ended in a NullPointerException */
+    @Test
+    public void aWildcardIndexReachesTheSecondary() throws Exception {
+        insertDoc(source);
+        insertDoc(local);
+        long before = source.getChangeStreamSequence();
+        createIndex(source, Doc.of("$**", 1), Doc.of("name", "all"));
+        rm.applyEventsInOrder(eventsAfter(before, true, 1));
+        assertEquals(List.of("_id_", "all"), listIndexes(local).stream().map(IndexDescription::getName).sorted().toList());
+
+        local.drop(DB, COLL, null);
+        insertDoc(local);
+        rm.applyIndexDiff(DB, COLL, listIndexes(source));
+        IndexDescription all = listIndexes(local).stream().filter(i -> "all".equals(i.getName())).findFirst().orElseThrow();
+        assertEquals(java.util.Set.of("$**"), all.getKey().keySet());
+    }
 }

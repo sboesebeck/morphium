@@ -6683,7 +6683,8 @@ public class InMemoryDriver implements MorphiumDriver, MongoConnection {
                 index.put("v", 2.0);
 
                 for (var e : i.entrySet()) {
-                    if (e.getKey().startsWith("$")) {
+                    // not every field with a $: a wildcard index has the key $**
+                    if (e.getKey().equals("$options")) {
                         continue;
                     }
 
@@ -14933,7 +14934,7 @@ public class InMemoryDriver implements MorphiumDriver, MongoConnection {
     private static Map<String, Object> indexEventSpec(Map<String, Object> stored) {
         Map<String, Object> key = new LinkedHashMap<>();
         for (var e : stored.entrySet()) {
-            if (!e.getKey().startsWith("$")) {
+            if (!e.getKey().equals("$options")) {
                 key.put(e.getKey(), e.getValue());
             }
         }
@@ -17836,7 +17837,7 @@ public class InMemoryDriver implements MorphiumDriver, MongoConnection {
             StringBuilder name = new StringBuilder();
 
             for (String k : index.keySet()) {
-                if (k.startsWith("$")) {
+                if (k.equals("$options")) {
                     continue;
                 }
 
@@ -17953,7 +17954,7 @@ public class InMemoryDriver implements MorphiumDriver, MongoConnection {
     }
 
     private static List<Map.Entry<String, Object>> keyEntries(Map<String, Object> index) {
-        return index.entrySet().stream().filter(e -> !e.getKey().startsWith("$"))
+        return index.entrySet().stream().filter(e -> !e.getKey().equals("$options"))
                .map(e -> Map.entry(e.getKey(), e.getValue() instanceof Number n ? (Object) n.doubleValue() : e.getValue())).toList();
     }
 
@@ -18099,7 +18100,7 @@ public class InMemoryDriver implements MorphiumDriver, MongoConnection {
     /** a TTL index is a single-field index, as on mongod */
     private static boolean isCompoundTtl(Map<String, Object> key, Map<String, Object> options) {
         return options != null && options.containsKey("expireAfterSeconds")
-               && key.keySet().stream().filter(k -> !k.startsWith("$")).count() > 1;
+               && key.keySet().stream().filter(k -> !k.equals("$options")).count() > 1;
     }
 
     /** what the TTL sweep needs to know about an index, null if it is none */
@@ -18109,7 +18110,7 @@ public class InMemoryDriver implements MorphiumDriver, MongoConnection {
             return null;
         }
         for (String k : indexDef.keySet()) {
-            if (!k.startsWith("$")) {
+            if (!k.equals("$options")) {
                 Object expireVal = options.get("expireAfterSeconds");
                 int expireSeconds = (expireVal instanceof Number) ? ((Number) expireVal).intValue() : 0;
                 Map<String, Object> ttlPartialFilter =

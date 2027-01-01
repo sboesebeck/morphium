@@ -181,6 +181,38 @@ public class CreateIndexesParityTest extends MultiDriverTestBase {
         }
     }
 
+    /** #703: the key $** is a field of the index and not one of the driver's own fields */
+    @ParameterizedTest
+    @MethodSource("getMorphiumInstances")
+    public void wildcardIndexes(Morphium m) throws Exception {
+        try (m) {
+            try {
+                setup(m);
+                assertThat(create(m, COLL, spec(doc("$**", 1), "all"), spec(doc("b.$**", 1), "below"), spec(doc("$**", -1), "down"))).isZero();
+                Map<String, Object> keys = new LinkedHashMap<>();
+
+                for (IndexDescription index : on(m, con -> new ListIndexesCommand(con).setDb(db(m)).setColl(COLL).execute())) {
+                    index.getKey().forEach((field, direction) -> keys.put(index.getName() + " " + field, ((Number) direction).intValue()));
+                }
+
+                assertThat(keys).isEqualTo(doc("_id_ _id", 1, "one a", 1, "all $**", 1, "below b.$**", 1, "down $**", -1));
+                assertThat(create(m, COLL, spec(doc("$**", 1), "all"))).as("the same one").isZero();
+                assertThat(create(m, COLL, spec(doc("$**", 1), "other"))).as("another name").isEqualTo(85);
+
+                for (Row row : List.of(row(67, doc("c.$**", 1), "c", "unique", true), row(67, doc("c.$**", 1), "c", "sparse", true),
+                                       row(67, doc("c.$**", 1), "c", "expireAfterSeconds", 5), row(67, doc("$**", "hashed"), "c"),
+                                       row(0, doc("c.$**", 1), "c", "unique", false))) {
+                    assertThat(create(m, COLL, row.spec())).as("code of " + row.spec()).isEqualTo(row.code());
+                }
+
+                insert(m, doc("_id", 1, "b", doc("c", 2)));
+                assertThat(count(m, doc("b.c", 2))).isEqualTo(1);
+            } finally {
+                m.dropCollection(Object.class, COLL, null);
+            }
+        }
+    }
+
     private record Several(int code, Map<String, Object> first, Map<String, Object> second) {
     }
 
