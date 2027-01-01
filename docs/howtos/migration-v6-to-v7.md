@@ -1532,6 +1532,20 @@ Refused now, as MongoDB refuses it:
 
 **Do:** compare the results with a real MongoDB; wrap expressions in `$first`, `$sum` or another accumulator.
 
+### 76. createIndexes refuses what MongoDB refuses (#702)
+
+The InMemoryDriver and PoppyDB answered `ok` and kept the existing index, or built an index MongoDB would not. They answer as mongod does now:
+
+- The same key under another name, or another `expireAfterSeconds` or `hidden`: 85. The same name on another key, or with another `unique`, `sparse`, `partialFilterExpression` or collation: 86.
+- The same key with another `unique`, `sparse`, `partialFilterExpression` or collation under another name is a second index. A unique index beside a plain one is built and enforced now. `dropIndexes` by a key two indexes have answers 181.
+- `_id` indexes with a descending key or the name `_id_` on another key: 2; options on the `_id` index and unknown options: 197; bad key values and a bad `expireAfterSeconds`: 67; `unique` or `sparse` that is no boolean or number: 14.
+- The createIndexes command needs a name (9) and at least one index (2). `CreateIndexesCommand.addIndex(IndexDescription)` sends the description as it is, so set a name; `addIndex(key, options)`, `morphium.ensureIndex` and `@Index` generate one.
+- All indexes of one command are built or none; naming one twice is refused (68).
+
+Check tests that run against the InMemoryDriver only: they can contain index definitions MongoDB refuses. `ensureIndicesFor` logs error 85 and goes on, and throws error 86, as with MongoDB. Indexes of dump files and of a replication primary are built without these checks.
+
+PoppyDB creates the indexes of messaging collections under the default names (`timestamp_1` instead of `msg_timestamp_1`). Data that has the old names keeps them, and `ensureIndicesFor` logs 85 for those keys; drop the `msg_*` index to end that.
+
 ## Tests with the InMemoryDriver
 
 ### 47. The InMemoryDriver stores what a wire driver reads back
