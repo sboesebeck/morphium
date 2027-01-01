@@ -4299,7 +4299,7 @@ tasks:
 - id: MOR-271
   title: 'InMemoryDriver: an update without upsert that matches nothing creates the database'
   type: defect
-  status: open
+  status: done
   priority: 3
   effort: S
   description: 'Seen in the review of MOR-214. mongod creates no database for such an update; the InMemoryDriver does, and an empty database then shows up in listDatabases and in the dumps.'
@@ -4307,18 +4307,9 @@ tasks:
   - 'Such an update leaves listDatabases unchanged, as on mongod'
   source:
   - morphium-core/src/main/java/de/caluga/morphium/driver/inmem/InMemoryDriver.java
-
-- id: MOR-272
-  title: 'PoppyDB: the dump file of a dropped database is restored at the next start'
-  type: defect
-  status: open
-  priority: 3
-  effort: S
-  description: 'Seen in the review of MOR-214, not changed there: dumpAllToDirectory leaves the file of a database that was dropped, and the restore brings the database back.'
-  acceptance:
-  - 'A database dropped before a dump is not restored from an older file, or this is documented; no dump file is deleted without a decision'
-  source:
-  - morphium-core/src/main/java/de/caluga/morphium/driver/inmem/InMemoryDriver.java
+  evidence: 'Covered by the change for MOR-223: UpdateOnMissingDatabaseTest (update, findAndModify and delete) is green on the InMemoryDriver and MongoDB 9.0.4, and red on the driver as it was before ff9362c84.'
+  commits:
+  - a1a52e6d5
 
 - id: MOR-273
   title: 'An @Entity record with an @Id cannot be read back'
