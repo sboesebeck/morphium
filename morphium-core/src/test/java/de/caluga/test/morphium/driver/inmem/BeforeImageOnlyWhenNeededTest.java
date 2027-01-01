@@ -61,7 +61,7 @@ public class BeforeImageOnlyWhenNeededTest {
 
     private void createUniqueIndex(InMemoryDriver drv, String coll, String field) throws Exception {
         new CreateIndexesCommand(drv).setDb(db).setColl(coll)
-                .addIndex(new IndexDescription().setKey(Doc.of(field, 1)).setUnique(true))
+                .addIndex(new IndexDescription().setKey(Doc.of(field, 1)).setName(field + "_1").setUnique(true))
                 .execute();
     }
 

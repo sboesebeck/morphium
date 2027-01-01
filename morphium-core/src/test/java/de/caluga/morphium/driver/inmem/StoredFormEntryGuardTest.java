@@ -48,6 +48,8 @@ public class StoredFormEntryGuardTest {
         "InMemoryDriver.applyReplicatedCommit(List)",
         // PoppyDB only: sizes the documents of a batch, stores and compares nothing
         "InMemoryDriver.byteCappedCount(List, int)",
+        // index specifications of a createIndexes command: only looked at, nothing is stored
+        "InMemoryDriver.checkIndexSpecifications(List)",
         "InMemoryDriver.count(String, String, Map, Collation, ReadPreference)",
         "InMemoryDriver.countWithCollation(String, String, Map, Map, ReadPreference)",
         "InMemoryDriver.createIndex(String, String, Map, Map)",
