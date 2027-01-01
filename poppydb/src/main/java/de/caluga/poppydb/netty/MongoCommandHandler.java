@@ -20,6 +20,7 @@ import de.caluga.morphium.driver.inmem.InMemoryDriver;
 import de.caluga.morphium.driver.inmem.RetryableWriteLedger;
 import de.caluga.morphium.driver.inmem.JsCommandScope;
 import de.caluga.morphium.driver.inmem.NamespaceRules;
+import de.caluga.poppydb.PrimaryHandover;
 import de.caluga.poppydb.ReplicationCoordinator;
 import de.caluga.poppydb.WriteConcernWaitStats;
 import de.caluga.poppydb.auth.AuthenticatedUser;
@@ -98,6 +99,10 @@ public class MongoCommandHandler extends ChannelInboundHandlerAdapter {
     }
 
     private static final AttributeKey<LedgerWait> LEDGER_WAIT_KEY = AttributeKey.valueOf("poppyLedgerWait");
+
+    // #715: null where the handler is used without a PoppyDB
+    private PrimaryHandover handover;
+    private static final int MAX_CATCH_UP_SECS = 60;
 
 
     private static final Set<String> WRITE_COMMANDS = Set.of(
@@ -1080,6 +1085,11 @@ public class MongoCommandHandler extends ChannelInboundHandlerAdapter {
     private de.caluga.poppydb.LogRingBuffer logBuffer;
     private java.util.function.Supplier<List<String>> startupWarningsSupplier;
 
+    public MongoCommandHandler setPrimaryHandover(PrimaryHandover handover) {
+        this.handover = handover;
+        return this;
+    }
+
     /** What the {@code shutdown} command runs to stop this node - PoppyDB wires its
      * {@code shutdown()} (#356). The handler answers the client first and then runs the action
      * on a plain thread, never on the event loop: {@code PoppyDB.shutdown()} awaits the event
@@ -1490,7 +1500,12 @@ public class MongoCommandHandler extends ChannelInboundHandlerAdapter {
                 break;
 
             case "replSetStepDown":
-                answer = processReplSetStepDown(doc);
+                answer = processReplSetStepDown(ctx, doc, requestId);
+
+                if (answer == null) {
+                    return; // answered once the handover is over
+                }
+
                 break;
 
             case "replSetFreeze":
@@ -1748,6 +1763,25 @@ public class MongoCommandHandler extends ChannelInboundHandlerAdapter {
             // hit zero with commands still queued - the ticker stopped and max-wait silently
             // died for the rest of the run.
             cursorManager.noteFlowControlParkedWrite();
+
+            if (handover != null && handover.isHolding()) {
+                holdForHandover(ctx);
+            }
+
+            return true;
+        }
+
+        // #715: the primary is handing over, what changes data waits for the outcome
+        if (waitsForHandover(doc, cmd)) {
+            if (fifo == null) {
+                fifo = new java.util.ArrayDeque<>();
+                channel.attr(PARKED_WRITES_KEY).set(fifo);
+            }
+
+            fifo.addLast(new ParkedCommand(doc, cmd, requestId, cursorManager.flowControlNow()));
+            cursorManager.noteFlowControlParkedWrite();
+            holdForHandover(ctx);
+            channel.config().setAutoRead(false);
             return true;
         }
 
@@ -1789,6 +1823,24 @@ public class MongoCommandHandler extends ChannelInboundHandlerAdapter {
         return true;
     }
 
+    private boolean waitsForHandover(Map<String, Object> doc, String cmd) {
+        String lower = cmd.toLowerCase(Locale.ROOT);
+        return handover != null && handover.isHolding() && (lower.equals("committransaction") || changesData(lower, doc));
+    }
+
+    private void holdForHandover(ChannelHandlerContext ctx) {
+        Channel channel = ctx.channel();
+        channel.attr(PARKED_WRITES_HANDLER_KEY).set(this);
+        channel.attr(PARKED_WRITES_CTX_KEY).set(ctx);
+        handover.hold(channel, execute -> {
+            if (execute) {
+                drainParked(channel);
+            } else {
+                answerParkedWritesNotPrimary(channel);
+            }
+        });
+    }
+
     /**
      * Release path (the gate opened), on the channel's event loop: run the FIFO in wire order
      * through the normal dispatch, postWrite included. If the gate re-closes mid-way, the next
@@ -1822,6 +1874,11 @@ public class MongoCommandHandler extends ChannelInboundHandlerAdapter {
 
             if (head == null) {
                 channel.config().setAutoRead(true);
+                return;
+            }
+
+            if (waitsForHandover(head.doc(), head.cmd())) {
+                holdForHandover(ctx);
                 return;
             }
 
@@ -1873,15 +1930,25 @@ public class MongoCommandHandler extends ChannelInboundHandlerAdapter {
                 "ok", 0.0,
                 "code", 10107,
                 "codeName", "NotWritablePrimary",
-                "errmsg", "node is not primary - the write was parked for replication flow control");
+                "errmsg", "node is not primary - the write was waiting and has not been executed");
         int dropped = 0;
         ParkedCommand entry;
 
         while ((entry = fifo.poll()) != null) {
             dropped++;
+            String cmd = entry.cmd().toLowerCase(Locale.ROOT);
+
+            if (cmd.equals("committransaction")) {
+                // #715: not executed, and only the registry knows whether an earlier send of it was
+                Map<String, Object> answer = handleCommitTransaction(entry.doc());
+                boolean nothingCommitted = answer.get("errorLabels") instanceof List<?> labels
+                        && labels.contains(TransactionRegistry.TRANSIENT);
+                sendResponse(ctx, entry.requestId(), nothingCommitted ? notPrimaryForTransaction() : answer);
+                continue;
+            }
+
             // a transaction statement is answered as such: the client may restart the transaction (#658)
-            sendResponse(ctx, entry.requestId(), isTransactionStatement(entry.doc(), entry.cmd().toLowerCase(Locale.ROOT))
-                    ? notPrimaryForTransaction() : error);
+            sendResponse(ctx, entry.requestId(), isTransactionStatement(entry.doc(), cmd) ? notPrimaryForTransaction() : error);
         }
 
         cursorManager.noteFlowControlUnparkedWrites(dropped);
@@ -1941,18 +2008,62 @@ public class MongoCommandHandler extends ChannelInboundHandlerAdapter {
                         "errmsg", "the first execution of this retryable write is still running"));
             } else {
                 wait.timeout.cancel(false);
-                executeParkedCommand(ctx, wait.command);
-            }
-        } finally {
-            // executing it may have started the next wait
-            if (channel.attr(LEDGER_WAIT_KEY).get() == null) {
-                if (channel.attr(PARKED_WRITES_KEY).get() == null) {
-                    channel.config().setAutoRead(true);
+
+                if (waitsForHandover(wait.command.doc(), wait.command.cmd())) {
+                    // #715: ahead of what queued behind it
+                    java.util.ArrayDeque<ParkedCommand> fifo = channel.attr(PARKED_WRITES_KEY).get();
+
+                    if (fifo == null) {
+                        fifo = new java.util.ArrayDeque<>();
+                        channel.attr(PARKED_WRITES_KEY).set(fifo);
+                    }
+
+                    fifo.addFirst(wait.command);
+                    cursorManager.noteFlowControlParkedWrite();
+                    holdForHandover(ctx);
                 } else {
-                    drainParked(channel);
+                    executeParkedCommand(ctx, wait.command);
                 }
             }
+        } finally {
+            resumeAfterWait(channel);
         }
+    }
+
+    private void resumeAfterWait(Channel channel) {
+        // executing may have started the next wait
+        if (channel.attr(LEDGER_WAIT_KEY).get() == null) {
+            if (channel.attr(PARKED_WRITES_KEY).get() == null) {
+                channel.config().setAutoRead(true);
+            } else {
+                drainParked(channel);
+            }
+        }
+    }
+
+    // -- #715: commands answered once a handover is over --
+
+    /**
+     * Runs the reply on this channel's event loop once the handover is over. Later commands of the connection queue behind, as behind
+     * a waiting repetition. The reply runs also when the connection is gone.
+     */
+    private void answerAfterHandover(ChannelHandlerContext ctx, CompletableFuture<PrimaryHandover.Outcome> done,
+                                     java.util.function.Consumer<PrimaryHandover.Outcome> reply) {
+        Channel channel = ctx.channel();
+        channel.attr(PARKED_WRITES_HANDLER_KEY).set(this);
+        channel.attr(PARKED_WRITES_CTX_KEY).set(ctx);
+        LedgerWait wait = new LedgerWait(null);
+        channel.attr(LEDGER_WAIT_KEY).set(wait);
+        channel.config().setAutoRead(false);
+        done.whenComplete((outcome, error) -> channel.eventLoop().execute(() -> {
+            try {
+                reply.accept(outcome);
+            } finally {
+                if (channel.attr(LEDGER_WAIT_KEY).compareAndSet(wait, null)) {
+                    resumeAfterWait(channel);
+                }
+            }
+        }));
     }
 
     private ReplicationFlowControl flowControlGate() {
@@ -2171,13 +2282,10 @@ public class MongoCommandHandler extends ChannelInboundHandlerAdapter {
      *
      * <p>On a primary the node steps down first unless {@code force} is set, so a scripted
      * rolling restart hands leadership over instead of black-holing writes for a full election
-     * timeout. The step-down is immediate: it relinquishes leadership and refuses re-election for
-     * 60s, so this node cannot win the election it just triggered while its shutdown is still
-     * running. There is NO secondary catch-up wait - {@code ElectionManager.stepDown} has that as
-     * an unimplemented TODO - so the last writes not yet replicated can still be lost by a rolling
-     * restart. {@code timeoutSecs} (mongod default 15) is accepted for wire compatibility and
-     * handed to the step-down, where it currently has no effect. Static-config primaries (no
-     * election manager) have nothing to hand over to and stop right away.
+     * timeout. Before the step-down the node parks new writes and waits for its secondaries to catch
+     * up (see {@link PrimaryHandover}), at most {@code timeoutSecs} (mongod default 15, capped at 60);
+     * it refuses re-election for 60s afterwards. Static-config primaries (no election manager) have
+     * nothing to hand over to and stop right away.
      *
      * <p>Authentication: this is deliberately not a pre-auth command, so with {@code --auth} only
      * an authenticated connection can stop the node. Auth is binary here - there is no role
@@ -2196,6 +2304,29 @@ public class MongoCommandHandler extends ChannelInboundHandlerAdapter {
         String client = String.valueOf(ctx.channel().remoteAddress());
         log.info("shutdown requested over the wire by {} (force={}, timeoutSecs={})", client, force, timeoutSecs);
 
+        if (force && handover != null) {
+            handover.skipOnShutdown();
+        }
+
+        if (!force && handover != null && electionManager != null && electionManager.isLeader() && electionManager.getPeerCount() > 0) {
+            long catchUpMs = Math.clamp(timeoutSecs, 0, MAX_CATCH_UP_SECS) * 1000L;
+            CompletableFuture<PrimaryHandover.Outcome> done = handover.startForShutdown(60, catchUpMs);
+
+            if (done == null) {
+                sendResponse(ctx, requestId, handoverRunning());
+                return;
+            }
+
+            answerAfterHandover(ctx, done, outcome -> {
+                if (electionManager.isLeader()) {
+                    sendResponse(ctx, requestId, couldNotStepDown());
+                } else {
+                    answerShutdown(ctx, requestId, client);
+                }
+            });
+            return;
+        }
+
         if (!force && electionManager != null && electionManager.isLeader()) {
             // 60s no-election window like replSetStepDown's default: this node is going away,
             // it must not win the election it just triggered while the shutdown is still running
@@ -2209,13 +2340,25 @@ public class MongoCommandHandler extends ChannelInboundHandlerAdapter {
             }
 
             if (!steppedDown) {
-                sendResponse(ctx, requestId, Doc.of("ok", 0.0, "code", 262, "codeName", "ExceededTimeLimit",
-                        "errmsg", "shutdown failed: could not step down - retry with force:true to stop "
-                        + "without handing over"));
+                sendResponse(ctx, requestId, couldNotStepDown());
                 return;
             }
         }
 
+        answerShutdown(ctx, requestId, client);
+    }
+
+    private static Map<String, Object> couldNotStepDown() {
+        return Doc.of("ok", 0.0, "code", 262, "codeName", "ExceededTimeLimit",
+                "errmsg", "shutdown failed: could not step down - retry with force:true to stop without handing over");
+    }
+
+    private static Map<String, Object> handoverRunning() {
+        return Doc.of("ok", 0.0, "code", 117, "codeName", "ConflictingOperationInProgress",
+                "errmsg", "a handover of the primary is already in progress");
+    }
+
+    private void answerShutdown(ChannelHandlerContext ctx, int requestId, String client) {
         // The listener fires once the reply is written (or the write failed - the client is gone
         // either way and the node still stops). From there the action runs on a plain thread.
         sendResponse(ctx, requestId, Doc.of("ok", 1.0)).addListener(written -> {
@@ -4352,8 +4495,10 @@ public class MongoCommandHandler extends ChannelInboundHandlerAdapter {
      *   secondaryCatchUpPeriodSecs: <seconds>,// Time to wait for secondaries to catch up
      *   force: <boolean>                      // Force stepdown even if no eligible secondary
      * }
+     *
+     * @return the answer, or null if it is sent once the handover is over
      */
-    private Map<String, Object> processReplSetStepDown(Map<String, Object> doc) {
+    private Map<String, Object> processReplSetStepDown(ChannelHandlerContext ctx, Map<String, Object> doc, int requestId) {
         if (electionManager == null) {
             return Doc.of("ok", 0.0, "errmsg", "Election not enabled on this server", "code", 76);
         }
@@ -4381,6 +4526,20 @@ public class MongoCommandHandler extends ChannelInboundHandlerAdapter {
 
         log.info("Processing replSetStepDown: stepDownSecs={}, catchUpSecs={}, force={}",
                 stepDownSecs, catchUpSecs, force);
+
+        if (handover != null && electionManager.getPeerCount() > 0) {
+            CompletableFuture<PrimaryHandover.Outcome> done = handover.start(stepDownSecs,
+                    Math.clamp(catchUpSecs, 0, MAX_CATCH_UP_SECS) * 1000L);
+
+            if (done == null) {
+                return handoverRunning();
+            }
+
+            answerAfterHandover(ctx, done, outcome -> sendResponse(ctx, requestId,
+                    outcome == PrimaryHandover.Outcome.STEPPED_DOWN ? Doc.of("ok", 1.0)
+                    : Doc.of("ok", 0.0, "errmsg", "Step down failed", "code", 189)));
+            return null;
+        }
 
         try {
             // Perform graceful stepdown
@@ -4482,7 +4641,7 @@ public class MongoCommandHandler extends ChannelInboundHandlerAdapter {
         // #568: a repetition that waits for its first execution goes with the connection. The first execution is not touched, it tells the ledger itself.
         LedgerWait ledgerWait = ctx.channel().attr(LEDGER_WAIT_KEY).getAndSet(null);
 
-        if (ledgerWait != null) {
+        if (ledgerWait != null && ledgerWait.timeout != null) {
             ledgerWait.timeout.cancel(false);
         }
 

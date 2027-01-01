@@ -211,6 +211,9 @@ public class PoppyDB {
     // Set at the start of shutdown(): no new dump may be started from here on, however it is
     // triggered - the driver is about to be reset.
     private volatile boolean shuttingDown = false;
+    // #715: hands the leadership over before a primary stops or steps down
+    private final PrimaryHandover handover;
+    private static final int SHUTDOWN_STEP_DOWN_SECS = 60;
     // Exactly one shutdown runs, whoever asks: the CLI's SIGTERM hook, an embedding application
     // and the wire-level shutdown command (#356) may all call shutdown() and may race each other.
     private final java.util.concurrent.atomic.AtomicBoolean shutdownStarted =
@@ -335,6 +338,9 @@ public class PoppyDB {
         this.messagingOptimizer = new MessagingOptimizer(driver);
         // Wire up messaging optimizer with cursor manager for fast-path notifications
         messagingOptimizer.setWatchCursorManager(cursorManager);
+        handover = new PrimaryHandover(() -> electionManager, replicationCoordinatorRef::get,
+                driver::getChangeStreamSequence, () -> workerGroup, () -> shuttingDown);
+        messagingOptimizer.setIndexCreationHeld(handover::isHolding);
         driver.connect();
         // Enable server mode to prevent internal Morphium instances from shutting down the driver
         driver.setServerMode(true);
@@ -434,6 +440,10 @@ public class PoppyDB {
     /** Test hook: the server's cursor manager, e.g. to observe cursor kills (#322 test). */
     de.caluga.poppydb.netty.WatchCursorManager getCursorManagerForTest() {
         return cursorManager;
+    }
+
+    PrimaryHandover getHandoverForTest() {
+        return handover;
     }
 
     /** Test hook: the server's messaging registry, to verify registerMessagingCollection. */
@@ -642,6 +652,7 @@ public class PoppyDB {
                          // handler on its own thread, never on this event loop), the log tail
                          // behind getLog:"global" and the real startup warnings
                          .setShutdownAction(PoppyDB.this::shutdown)
+                         .setPrimaryHandover(handover)
                          .setLogBuffer(logBuffer)
                          .setStartupWarningsSupplier(PoppyDB.this::startupWarnings)
                          .setCmdLineOpts(cmdLineOpts));
@@ -665,6 +676,7 @@ public class PoppyDB {
         ChannelFuture future = bootstrap.bind(host, port).sync();
         serverChannel = future.channel();
         shutdownStarted.set(false);
+        handover.reset();
         running = true;
         startMemberAddressResolver(memberAddressesResolved);
 
@@ -757,6 +769,9 @@ public class PoppyDB {
         log.info("Shutting down PoppyDB...");
         running = false;
         shuttingDown = true;
+
+        // #715: while the node is still the primary. After running=false, so it does not follow the next one
+        handOverBeforeShutdown();
 
         // Stop election system
         stopElection();
@@ -861,6 +876,21 @@ public class PoppyDB {
         driver.forceShutdown();
 
         log.info("PoppyDB shutdown complete");
+    }
+
+    private void handOverBeforeShutdown() {
+        if (electionManager == null) {
+            return;
+        }
+
+        boolean wasLeader = electionManager.isLeader();
+        handover.beforeShutdown(SHUTDOWN_STEP_DOWN_SECS, electionConfig.getShutdownCatchUpTimeoutMs());
+
+        if (wasLeader && !electionManager.isLeader()) {
+            // stopElection() may drop the callback of the step down before it has run
+            applyLeadershipFlip(false);
+            cursorManager.failParkedWritesNotPrimary();
+        }
     }
 
     private void stopEventLoops() {
@@ -1517,7 +1547,7 @@ public class PoppyDB {
      * but {@link #REPLICATION_RETRY_INITIAL_DELAY_MS}.
      */
     private synchronized void startReplicationToLeader(String leaderId, long leaderTerm, long delayOnFailureMs) {
-        if (!running) {
+        if (!running || handover.isLeaving()) {
             // Shutdown already ran (it flips running=false before stopReplication()): a late
             // election/discovery callback must not install and start a fresh ReplicationManager
             // that nothing will ever stop - its daemon threads would hammer the force-shutdown
