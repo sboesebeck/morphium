@@ -12,6 +12,7 @@ import de.caluga.morphium.driver.wire.RetryableWriteSupport;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
+import java.util.concurrent.TimeUnit;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
@@ -41,6 +42,7 @@ final class RetryableWrite {
     private boolean unnumberable;
     private String processId;
     private MorphiumDriverException lost;
+    private long firstLossNanos;
     private int sends;
 
     RetryableWrite(WriteMongoCommand<?> cmd, MorphiumDriver drv) {
@@ -118,14 +120,22 @@ final class RetryableWrite {
         return lost != null;
     }
 
+    /**
+     * The server applies the number once, however often it gets it. What limits the repetitions is the time: one which waited for its reply in vain is
+     * the last, one whose connection broke is not - after a failover the pool can still hold connections to the dead server.
+     */
     boolean mayRepeat() {
-        return numbered && lost == null;
+        return numbered && (lost == null || System.nanoTime() - firstLossNanos < TimeUnit.MILLISECONDS.toNanos(drv.getMaxWaitTime()));
     }
 
-    /** @return true when the write whose reply was lost is to be sent again, once */
+    /** @return true when the write whose reply was lost is to be sent again */
     boolean repeatAfter(MorphiumDriverException lostReply) {
         if (!mayRepeat()) {
             return false;
+        }
+
+        if (lost == null) {
+            firstLossNanos = System.nanoTime();
         }
 
         lost = lostReply;

@@ -44,7 +44,7 @@ public abstract class WriteMongoCommand<T extends MongoCommand> extends MongoCom
 
     /**
      * Disable retries when a lost reply would make a non-idempotent write ambiguous. A retryable write (#568) is not ambiguous there: it is
-     * still sent once more after a lost reply, as the server applies it only once.
+     * still sent again after a lost reply, as the server applies it only once.
      */
     public void setRetryNetworkErrors(boolean retryNetworkErrors) {
         this.retryNetworkErrors = retryNetworkErrors;
@@ -389,12 +389,13 @@ public abstract class WriteMongoCommand<T extends MongoCommand> extends MongoCom
                     // #293: one classification, one table - the network branch above is gone.
                     // NETWORK_SEND_FAILED (the request never fully reached the server) retries on
                     // the re-resolved primary as before; REPLY_LOST (sent, no usable reply) must
-                    // NOT be re-sent blindly - only a write with a transaction number is sent once more (#568),
+                    // NOT be re-sent blindly - only a write with a transaction number is sent again (#568),
                     // everything else fails loudly (spec decision 5).
                     ErrorClassification cls = ErrorClassifier.classify(e, null, e.getFailurePhase(),
                             drv.isTransactionInProgress());
                     if (cls.category() == ErrorCategory.REPLY_LOST) {
-                        if (!retryable.repeatAfter(e)) {
+                        // the first repetition is outside of the budget, every further one counts
+                        if (retryable.replyLost() && attempts++ >= maxAttempts || !retryable.repeatAfter(e)) {
                             throw retryable.unknown(e);
                         }
 

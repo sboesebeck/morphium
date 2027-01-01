@@ -150,16 +150,46 @@ public class RetryableWriteStubServerTest {
 
     @ParameterizedTest
     @ValueSource(booleans = {true, false})
-    public void aSecondLostReplyIsUnknownAndTheSessionIsDropped(boolean pooled) throws Exception {
+    public void aRepetitionWhoseConnectionBreaksIsSentAgain(boolean pooled) throws Exception {
+        // after a failover the pool can hand out a second connection to the dead server
         connect(pooled);
         server.answer(ScriptedStubServer.DROP, ScriptedStubServer.DROP);
 
+        assertThat(run(insert()).get("ok")).isEqualTo(1.0);
+
+        assertThat(server.received).hasSize(3);
+        assertSameWrite(sent(0), sent(1));
+        assertSameWrite(sent(0), sent(2));
+    }
+
+    @ParameterizedTest
+    @ValueSource(booleans = {true, false})
+    public void repliesLostUntilTheBudgetIsUsedUpAreUnknownAndTheSessionIsDropped(boolean pooled) throws Exception {
+        connect(pooled);
+
+        for (int i = 0; i < 50; i++) {
+            server.answer(ScriptedStubServer.DROP);
+        }
+
         assertThatThrownBy(() -> run(insert())).isInstanceOf(MorphiumWriteStateUnknownException.class);
+        assertThat(server.received.size()).isBetween(3, 20);
+        server.received.forEach(c -> assertSameWrite(sent(0), c));
+
+        server.clearScript();
+        run(insert());
+        assertThat(lsid(sent(server.received.size() - 1))).isNotEqualTo(lsid(sent(0)));
+    }
+
+    @Test
+    public void aRepetitionThatTimesOutIsTheLast() throws Exception {
+        connect(true);
+        driver.setMaxWaitTime(500);
+        server.answer(ScriptedStubServer.HOLD, ScriptedStubServer.HOLD);
+
+        assertThatThrownBy(() -> run(insert())).isInstanceOf(MorphiumWriteStateUnknownException.class);
+
         assertThat(server.received).hasSize(2);
         assertSameWrite(sent(0), sent(1));
-
-        run(insert());
-        assertThat(lsid(sent(2))).isNotEqualTo(lsid(sent(0)));
     }
 
     @Test
@@ -436,7 +466,7 @@ public class RetryableWriteStubServerTest {
 
     @ParameterizedTest
     @ValueSource(booleans = {true, false})
-    public void withoutRetryOfNetworkErrorsANumberedWriteStillGetsItsOneRepetition(boolean store) throws Exception {
+    public void withoutRetryOfNetworkErrorsANumberedWriteIsStillRepeated(boolean store) throws Exception {
         connect(true);
         server.answer(ScriptedStubServer.DROP);
         WriteMongoCommand<?> cmd = store ? new StoreMongoCommand(driver.getPrimaryConnection(null)).setDb("db").setColl("coll")
@@ -448,7 +478,10 @@ public class RetryableWriteStubServerTest {
         assertThat(server.received).hasSize(2);
         assertSameWrite(sent(0), sent(1));
 
-        server.answer(ScriptedStubServer.DROP, ScriptedStubServer.DROP);
+        for (int i = 0; i < 50; i++) {
+            server.answer(ScriptedStubServer.DROP);
+        }
+
         InsertMongoCommand again = insert();
         again.setRetryNetworkErrors(false);
         assertThatThrownBy(() -> run(again)).isInstanceOf(MorphiumWriteStateUnknownException.class);

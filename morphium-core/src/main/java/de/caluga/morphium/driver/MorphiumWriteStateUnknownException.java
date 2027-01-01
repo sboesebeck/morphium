@@ -7,7 +7,7 @@ package de.caluga.morphium.driver;
  * <p><b>The write may or may not have been applied; the caller must reconcile or make the
  * operation idempotent.</b> The operation is never re-sent on this exception: sending it again could apply it twice.
  *
- * <p>A retryable write (#568, {@code retryWrites}, on a replica set, a mongos or a PoppyDB which deduplicates) is sent once more with the same
+ * <p>A retryable write (#568, {@code retryWrites}, on a replica set, a mongos or a PoppyDB which deduplicates) is sent again with the same
  * {@code (lsid, txnNumber)} after a lost reply, and the server applies it only once. This exception is left for the cases where that does not
  * help: the reply of the repetition is lost as well (a write slower than {@code maxWaitTime} usually ends here, after two timeouts), the
  * repetition could not be sent to a server which would recognise it (no primary, another PoppyDB process), or it was answered with something

@@ -62,6 +62,10 @@ class ScriptedStubServer implements AutoCloseable {
         script.addAll(List.of(answers));
     }
 
+    final void clearScript() {
+        script.clear();
+    }
+
     static Map<String, Object> error(int code) {
         return Doc.of("ok", 0.0, "code", code, "errmsg", "scripted error " + code);
     }

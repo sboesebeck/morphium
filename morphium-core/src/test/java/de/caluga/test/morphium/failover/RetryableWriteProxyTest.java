@@ -2,7 +2,6 @@ package de.caluga.test.morphium.failover;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
-import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assumptions.assumeTrue;
 
 import java.util.ArrayList;
@@ -23,7 +22,6 @@ import de.caluga.morphium.annotations.caching.WriteBuffer;
 import de.caluga.morphium.driver.Doc;
 import de.caluga.morphium.driver.MorphiumDriver;
 import de.caluga.morphium.driver.MorphiumId;
-import de.caluga.morphium.driver.MorphiumWriteStateUnknownException;
 import de.caluga.morphium.driver.commands.DeleteMongoCommand;
 import de.caluga.morphium.driver.commands.DropDatabaseMongoCommand;
 import de.caluga.morphium.driver.commands.FindAndModifyMongoCommand;
@@ -347,21 +345,21 @@ public class RetryableWriteProxyTest {
 
     @ParameterizedTest
     @ValueSource(strings = {"pooled", "single"})
-    public void aReplyLostTwiceIsUnknownAndAppliedOnce(String drv) throws Exception {
+    public void aReplyLostTwiceIsRepeatedTwiceAndAppliedOnce(String drv) throws Exception {
         connect(drv);
         run(insert(List.of(Doc.of("_id", 1, "v", 0))));
 
         proxy.dropNext("insert", 2);
-        assertThrows(MorphiumWriteStateUnknownException.class, () -> run(insert(List.of(Doc.of("_id", 2, "v", 0)))));
+        run(insert(List.of(Doc.of("_id", 2, "v", 0))));
         assertEquals(2, proxy.dropped.get());
 
         proxy.dropNext("update", 2);
-        assertThrows(MorphiumWriteStateUnknownException.class, () -> run(inc(1)));
+        run(inc(1));
         assertEquals(4, proxy.dropped.get());
 
         proxy.dropNext("findAndModify", 2);
-        assertThrows(MorphiumWriteStateUnknownException.class, () -> run(new FindAndModifyMongoCommand(driver.getPrimaryConnection(null))
-            .setDb(DB).setColl(COLL).setQuery(Doc.of("_id", 1)).setUpdate(Doc.of("$inc", Doc.of("v", 1)))));
+        run(new FindAndModifyMongoCommand(driver.getPrimaryConnection(null))
+            .setDb(DB).setColl(COLL).setQuery(Doc.of("_id", 1)).setUpdate(Doc.of("$inc", Doc.of("v", 1))));
         assertEquals(6, proxy.dropped.get());
 
         var docs = find();

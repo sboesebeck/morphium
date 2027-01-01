@@ -126,7 +126,7 @@ public class DriverSettings extends Settings {
      * Default true. Writes are retried after rejections (step-down, write conflict) and send failures; false: one attempt, the error goes out at once.
      * <p>On a replica set, a mongos or a PoppyDB which deduplicates them, single-document writes are also retryable writes (#568): insert, an update
      * without a {@code multi} statement, a delete where every statement has limit 1, findAndModify. They carry a session and a transaction number, and a
-     * write whose reply is lost is sent once more; the server applies it once. A read timeout counts as a lost reply and the repetition waits
+     * write whose reply is lost is sent again; the server applies it once. This ends with the retry budget, or with the first repetition that waits for its reply in vain. A read timeout counts as a lost reply and the repetition waits
      * as long again, so a write slower than {@code maxWaitTime} usually ends with {@code MorphiumWriteStateUnknownException} after two timeouts.
      * Not retryable: writes inside a transaction, with {@code w: 0}, to the databases admin, config and local, on a standalone mongod or CosmosDB,
      * findAndModify on a time series collection (mongod refuses it, it is sent without a number then), and anything sent with

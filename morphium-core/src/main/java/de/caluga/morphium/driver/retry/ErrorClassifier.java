@@ -24,7 +24,7 @@ import java.util.Map;
  *   <li>{@link ErrorCategory#REPLY_LOST} - the failure happened while awaiting the reply: the
  *       command may or may not have been executed. Reads retry (idempotent), a write is not
  *       blindly re-executed: only a retryable write (#568, with {@code lsid} and {@code txnNumber})
- *       is sent once more, everything else fails loudly.</li>
+ *       is sent again, everything else fails loudly.</li>
  *   <li>{@link ErrorCategory#TRANSIENT_TXN} - 251 inside a transaction, a WriteConflict inside a
  *       transaction (112), or a {@code TransientTransactionError} label: the transaction
  *       restarts as a whole.</li>
