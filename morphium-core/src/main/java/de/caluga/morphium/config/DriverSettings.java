@@ -129,7 +129,8 @@ public class DriverSettings extends Settings {
      * write whose reply is lost is sent once more; the server applies it once. A read timeout counts as a lost reply and the repetition waits
      * as long again, so a write slower than {@code maxWaitTime} usually ends with {@code MorphiumWriteStateUnknownException} after two timeouts.
      * Not retryable: writes inside a transaction, with {@code w: 0}, to the databases admin, config and local, on a standalone mongod or CosmosDB,
-     * and anything sent with {@code executeAsync()}, a {@code GenericCommand} or {@code sendCommand} directly.
+     * findAndModify on a time series collection (mongod refuses it, it is sent without a number then), and anything sent with
+     * {@code executeAsync()}, a {@code GenericCommand} or {@code sendCommand} directly.
      */
     public DriverSettings setRetryWrites(boolean retryWrites) {
         this.retryWrites = retryWrites;
