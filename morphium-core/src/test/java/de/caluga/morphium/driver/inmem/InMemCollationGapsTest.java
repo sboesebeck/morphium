@@ -468,6 +468,24 @@ public class InMemCollationGapsTest {
     }
 
     @Test
+    void collatedExprEqNullMatchesTheUncollatedPathWithoutThrowing() throws Exception {
+        InMemoryDriver drv = exprSeeded();
+        Map<String, Object> query = Doc.of("$expr", Doc.of("$eq", java.util.Arrays.asList("$n", null)));
+        List<Object> uncollated = drv.find(DB, COLL, query, Doc.of("_id", 1), null, null, 0, 0)
+                .stream().map(d -> d.get("_id")).collect(Collectors.toList());
+        List<Object> collated = drv.find(DB, COLL, query, Doc.of("_id", 1), null, ciCollation(), 0, 0)
+                .stream().map(d -> d.get("_id")).collect(Collectors.toList());
+        assertEquals(uncollated, collated, "$expr {$eq: null} under a collation behaves like without a collation");
+        List<Object> interpreted = new ArrayList<>();
+        for (Map<String, Object> doc : drv.find(DB, COLL, Doc.of(), Doc.of("_id", 1), null, null, 0, 0)) {
+            if (QueryHelper.matchesQueryInterpreted(query, doc, ciCollation())) {
+                interpreted.add(doc.get("_id"));
+            }
+        }
+        assertEquals(uncollated, interpreted, "interpreted $expr {$eq: null} under a collation behaves like without a collation");
+    }
+
+    @Test
     void collatedExprWithOneOperandOfEqIsRefusedLikeWithoutACollation() throws Exception {
         InMemoryDriver drv = exprSeeded();
         Map<String, Object> query = Doc.of("$expr", Doc.of("$eq", null));

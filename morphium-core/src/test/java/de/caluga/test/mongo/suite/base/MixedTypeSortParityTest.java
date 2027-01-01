@@ -3,6 +3,7 @@ package de.caluga.test.mongo.suite.base;
 import de.caluga.morphium.Morphium;
 import de.caluga.morphium.driver.Doc;
 import de.caluga.morphium.driver.MorphiumId;
+import de.caluga.morphium.driver.bson.MongoMaxKey;
 import de.caluga.morphium.driver.bson.MongoMinKey;
 import de.caluga.morphium.driver.bson.MongoTimestamp;
 import de.caluga.morphium.driver.commands.AggregateMongoCommand;
@@ -291,6 +292,116 @@ public class MixedTypeSortParityTest extends MultiDriverTestBase {
             assertEquals(reversed(flat), names(find(m, COLL + "_flat", Doc.of("name", Doc.of("$ne", "missing")), Doc.of("v", -1))), "index on v serves the sort, descending");
             assertEquals(flat.subList(4, 12), names(find(m, COLL + "_flat", Doc.of("name", Doc.of("$ne", "missing")), Doc.of("v", 1), 4, 8)), "index on v serves the sort, skip and limit");
             drop(m, COLL + "_flat");
+        }
+    }
+
+    // ---- MOR-229: an operator on _id answers in the order of the _id -----------------------------------------------------------------
+
+    private static final List<String> ID_ORDER = List.of("num:1", "num:2", "num:2.5", "num:3", "num:10", "str:A", "str:a", "str:b", "doc:x=num:1", "bool:true");
+
+    private static List<String> ids(List<Map<String, Object>> docs) {
+        return docs.stream().map(d -> text(d.get("_id"))).collect(Collectors.toList());
+    }
+
+    private static void fillIds(Morphium m, String coll) throws Exception {
+        drop(m, coll);
+
+        for (Object id : List.of("b", 3, "A", 1, 2L, Doc.of("x", 1), true, "a", 10, 2.5)) {
+            insert(m, coll, Doc.of("_id", id, "k", 1));
+        }
+    }
+
+    @ParameterizedTest
+    @MethodSource("getMorphiumInstancesNoSingle")
+    public void anOperatorOnIdAnswersInTheOrderOfTheId(Morphium m) throws Exception {
+        try (m) {
+            String coll = COLL + "_ids";
+            List<Object> all = List.of(10, 1, "b", "a", "A", 3, 2, 2.5, true, Doc.of("x", 1), 1L, 1.0);
+
+            for (boolean secondIndex : new boolean[] {false, true}) {
+                fillIds(m, coll);
+
+                if (secondIndex) {
+                    createIndex(m, coll, Doc.of("other", 1));
+                }
+
+                String how = secondIndex ? "two indexes" : "_id index only";
+                assertEquals(ID_ORDER.stream().filter(i -> !i.startsWith("doc:")).toList(),
+                        ids(find(m, coll, Doc.of("_id", Doc.of("$in", all.stream().filter(v -> !(v instanceof Map)).toList())), null)), how + ": $in");
+                assertEquals(List.of("num:2.5", "num:3", "num:10"), ids(find(m, coll, Doc.of("_id", Doc.of("$gt", 2)), null)), how + ": $gt");
+                assertEquals(List.of("num:2", "num:2.5", "num:3"), ids(find(m, coll, Doc.of("_id", Doc.of("$gte", 2, "$lt", 10)), null)), how + ": two sided");
+                assertEquals(List.of("str:A", "str:a", "str:b"), ids(find(m, coll, Doc.of("_id", Doc.of("$gt", "")), null)), how + ": $gt a string");
+                assertEquals(List.of(), ids(find(m, coll, Doc.of("_id", Doc.of("$gt", 0, "$lt", "z")), null)), how + ": two types");
+                assertEquals(List.of("num:1", "num:3"), ids(find(m, coll, Doc.of("_id", Doc.of("$in", List.of(3, 1)), "k", 1), null)), how + ": $in and a field");
+                assertEquals(List.of("num:2", "num:3"), ids(find(m, coll, Doc.of("_id", Doc.of("$in", List.of(3, 1, 2))), null, 1, 2)), how + ": skip and limit");
+                assertEquals(List.of("num:3", "num:2", "num:1"),
+                        ids(find(m, coll, Doc.of("_id", Doc.of("$in", List.of(3, 1, 2))), Doc.of("_id", -1))), how + ": a sort wins");
+                assertEquals(List.of("num:1", "num:2", "num:3"),
+                        ids(aggregate(m, coll, List.of(Doc.of("$match", Doc.of("_id", Doc.of("$in", List.of(3, 2, 1))))))), how + ": $match");
+
+                // one document writes hit the smallest _id of the list
+                update(m, coll, Doc.of("_id", Doc.of("$in", List.of(3, 1, 2))), Doc.of("$set", Doc.of("hit", true)));
+                assertEquals(List.of("num:1"), ids(find(m, coll, Doc.of("hit", true), null)), how + ": updateOne");
+                var del = new de.caluga.morphium.driver.commands.DeleteMongoCommand(m.getDriver().getPrimaryConnection(null)).setDb(m.getDatabase()).setColl(coll);
+
+                try {
+                    del.addDelete(Doc.of("q", Doc.of("_id", Doc.of("$in", List.of(10, 3))), "limit", 1));
+                    del.execute();
+                } finally {
+                    del.releaseConnection();
+                }
+
+                assertEquals(List.of("num:10"), ids(find(m, coll, Doc.of("_id", Doc.of("$in", List.of(3, 10))), null)), how + ": deleteOne");
+            }
+
+            drop(m, coll);
+        }
+    }
+
+    @ParameterizedTest
+    @MethodSource("getMorphiumInstancesNoSingle")
+    public void minKeyAndMaxKeyCompareAcrossTheTypes(Morphium m) throws Exception {
+        try (m) {
+            String coll = COLL + "_minmax";
+            drop(m, coll);
+            List<Map<String, Object>> docs = new ArrayList<>();
+            docs.add(Doc.of("_id", 1, "a", new MongoMinKey()));
+            docs.add(Doc.of("_id", 2, "a", new MongoMaxKey()));
+            docs.add(Doc.of("_id", 3, "a", null));
+            docs.add(Doc.of("_id", 4));
+            docs.add(Doc.of("_id", 5, "a", 1));
+            docs.add(Doc.of("_id", 6, "a", "x"));
+            docs.add(Doc.of("_id", 7, "a", List.of()));
+            docs.add(Doc.of("_id", 8, "a", List.of(1, new MongoMaxKey())));
+            docs.add(Doc.of("_id", 9, "a", Doc.of("b", 1)));
+
+            for (Map<String, Object> d : docs) {
+                insert(m, coll, d);
+            }
+
+            MongoMinKey min = new MongoMinKey();
+            MongoMaxKey max = new MongoMaxKey();
+            Map<List<Object>, List<Integer>> expected = new java.util.LinkedHashMap<>();
+            expected.put(List.of("$gt", min), List.of(2, 3, 4, 5, 6, 7, 8, 9));
+            expected.put(List.of("$gt", max), List.of());
+            expected.put(List.of("$gte", min), List.of(1, 2, 3, 4, 5, 6, 7, 8, 9));
+            expected.put(List.of("$gte", max), List.of(2, 8));
+            expected.put(List.of("$lt", min), List.of());
+            expected.put(List.of("$lt", max), List.of(1, 3, 4, 5, 6, 7, 8, 9));
+            expected.put(List.of("$lte", min), List.of(1));
+            expected.put(List.of("$lte", max), List.of(1, 2, 3, 4, 5, 6, 7, 8, 9));
+
+            for (var e : expected.entrySet()) {
+                Map<String, Object> filter = Doc.of("a", Doc.of((String) e.getKey().get(0), e.getKey().get(1)));
+                List<Integer> got = find(m, coll, filter, Doc.of("_id", 1)).stream().map(d -> ((Number) d.get("_id")).intValue()).toList();
+                assertEquals(e.getValue(), got, "a " + e.getKey().get(0) + " " + e.getKey().get(1).getClass().getSimpleName());
+            }
+
+            fillIds(m, coll);
+            assertEquals(ID_ORDER, ids(find(m, coll, Doc.of("_id", Doc.of("$gt", min)), null)), "_id $gt MinKey");
+            assertEquals(ID_ORDER, ids(find(m, coll, Doc.of("_id", Doc.of("$lt", max)), null)), "_id $lt MaxKey");
+            assertEquals(ID_ORDER, ids(find(m, coll, Doc.of("_id", Doc.of("$gt", min, "$lt", max)), null)), "_id between MinKey and MaxKey");
+            drop(m, coll);
         }
     }
 

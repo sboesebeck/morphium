@@ -115,8 +115,9 @@ public class UpdateOperatorTest {
                 "$push on an explicitly-null field must fail like mongod");
     }
 
+    /** MOR-183: $elemMatch looks into elements that are arrays, so it removes no document element; #249 expected otherwise, mongod does not */
     @Test
-    public void pullWithElemMatch_removesMatchingElements() throws Exception {
+    public void pullWithElemMatch_leavesDocumentElements() throws Exception {
         MorphiumId id = seed(Doc.of("results", new ArrayList<>(List.of(
             Doc.of("item", "A", "score", 5),
             Doc.of("item", "B", "score", 8),
@@ -124,10 +125,13 @@ public class UpdateOperatorTest {
         ))));
 
         update(id, Doc.of("$pull", Doc.of("results", Doc.of("$elemMatch", Doc.of("score", 8, "item", "B")))));
+        assertEquals(3, ((List<?>) reload(id).get("results")).size());
+
+        update(id, Doc.of("$pull", Doc.of("results", Doc.of("score", 8, "item", "B"))));
 
         @SuppressWarnings("unchecked")
         List<Map<String, Object>> results = (List<Map<String, Object>>) reload(id).get("results");
-        assertEquals(2, results.size(), "$pull with $elemMatch must remove the matching element");
+        assertEquals(2, results.size(), "the query on the element removes it");
         assertTrue(results.stream().noneMatch(r -> "B".equals(r.get("item"))), "element B must be gone");
     }
 

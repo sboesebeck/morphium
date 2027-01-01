@@ -533,7 +533,7 @@ what it cannot enforce is refused at `create`. `admin`, `local`, `config` and `s
 
 The rule travels with the `create` and `modify` events, the initial sync and the periodic sync; a secondary applies replicated writes without checking them. **Upgrade all members
 before you create validators**: a member of an older version creates a plain collection, and after a failover to it the rule is gone. A member that receives a rule it
-cannot compile keeps it, refuses writes on that collection while it is primary and logs that once.
+cannot compile keeps it, refuses writes on that collection while it is primary and logs that once. The restore of a dump does the same.
 
 `bypassDocumentValidation` needs the action of that name, which `dbAdmin`, `dbAdminAnyDatabase`, `dbOwner` and `root` have, `readWrite` does not.
 

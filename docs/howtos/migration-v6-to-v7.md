@@ -111,6 +111,7 @@ Come from 6.2 or older? Do [6.2 to 6.3](migration-v6_2-to-v6_3.md) first.
 | [69](#69-collection-validators-are-enforced-630) | InMemoryDriver and PoppyDB enforce the validator of a collection and refuse unsupported `create` options | you use `schemaDef` or create collections with a `validator` | correct the documents or the rule; upgrade every PoppyDB member before you create a validator |
 | [70](#70-more-operators-and-conversions-answer-as-mongodb-does-696) | InMemoryDriver and PoppyDB: `$range`, `$split`, `$objectToArray`, `$substr*`, roots and logarithms and more answer and refuse as MongoDB does | you use these operators on the InMemoryDriver or PoppyDB | check expectations and error handling |
 | [71](#71-errors-and-limits-that-show-up-now-dropcollection-indexes-poppydb-wire-and-replication) | `dropCollection` raises real errors; compound index order counts; PoppyDB limits a replication cursor by bytes and names code 64 `WriteConcernTimeout` | you call `dropCollection` without a callback, or run PoppyDB | handle the exception; check the PoppyDB heap |
+| [73](#73-filters-regular-expressions-collations-hints-and-pull-answer-as-mongodb-does-697) | InMemoryDriver and PoppyDB refuse invalid filters, unknown collations and hints; regular expressions, `$pull` with `$elemMatch` and `_id` queries answer as MongoDB does | you use the InMemoryDriver or PoppyDB | run your tests; correct filters, collations and hints |
 | [74](#74-aggregation-paths-through-arrays-missing-values-and-accumulators-697) | InMemoryDriver and PoppyDB: `"$a.b"` through an array gives the values of the elements, `$unwind` does not go through arrays, `$group` refuses what is no accumulator, dotted names are paths, a missing field is not `null` in `$expr` | your pipelines or `$expr` filters read paths through arrays or use other expressions as accumulators | check the results; use an accumulator in every `$group`/`$bucket` field |
 | [75](#75-the-projection-of-find-and-findandmodify-701) | InMemoryDriver and PoppyDB: an inclusion with `_id: 0` no longer answers every field, projections MongoDB refuses are refused | your tests use projections | ask for every field the code reads |
 
@@ -1457,25 +1458,6 @@ On the InMemoryDriver and PoppyDB:
 
 **Do:** check expectations of these operators and catch `MorphiumDriverException`.
 
-### 68. Jakarta Data: unknown property names of derived methods are refused, JDQL literals take the field type (#695)
-
-**Affected:** repositories with derived methods (`findBy...`, `countBy...`, `existsBy...`, `deleteBy...`). Spring Boot passed any name to the database, where `deleteBy<typo>IsNull` or `deleteBy<typo>Not` matched every document. Spring now fails when the repository is created, Quarkus at build time or on the first call; a wrong `Sort` fails on the call.
-
-Newly refused, in conditions, `OrderBy`, `@OrderBy` and `Sort` of derived methods:
-
-- a name that no persistent field has, also `static`, `transient` and `@Transient` fields
-- a name that can be read as several paths (`addressCityName`): write `_` between the names
-- a path with `_` between some of its names only
-- a path through a `@Reference` or `@Encrypted` field, or through a map whose keys are no Strings
-- a field whose name ends in an operator word and is read as the operator (`findByCheckIn` reads `check` + `In`): the message says how it was read
-- `updateBy...` (new in 7): a condition through a list or map
-
-A name that only differs in case from a field is found now. That changes results: `findByZipcodeNot` on a field `zipCode` returned everything and now leaves out the matches. On an `@AdditionalData` entity unknown names are still passed as written.
-
-In JDQL an integer literal that an `int`, `short` or `byte` field cannot hold is refused for `=`, `<>`, `IN` and writes; `fl > 0.1` on a `Float` field no longer matches `0.1f`; a `BigInteger` literal matches the form Morphium stores, not a number written by others; a String id behind a dotted path is converted.
-
-**Do:** start the application and build the Quarkus application once, correct the refused names, and check `Sort` properties that come from outside.
-
 ### 71. Errors and limits that show up now: `dropCollection`, indexes, PoppyDB wire and replication
 
 **Affected:** code that calls `dropCollection` without a callback; tests on the InMemoryDriver and PoppyDB; PoppyDB operators.
@@ -1500,6 +1482,45 @@ In JDQL an integer literal that an `int`, `short` or `byte` field cannot hold is
 **A failed read** of one field raises a `MorphiumException` that names class, field and stored type, and neither message nor cause holds a value of the document. A cause is a stand-in that names the class of the original exception: code that tests for the class of a cause (`IllegalArgumentException`, `ClassCastException`) or parses the message has to change.
 
 **Do:** check `ne`/`nin` conditions on lists and maps, and exception handling around reads.
+
+### 73. Filters, regular expressions, collations, hints and `$pull` answer as MongoDB does (#697)
+
+**Affected:** InMemoryDriver and PoppyDB. MongoDB behaved like this already.
+
+- A filter that MongoDB refuses is refused with its code, also for a missing collection: among others an empty `$and`/`$or`/`$nor`, `$size: "x"`, `$all: 5`,
+  `$elemMatch: 5` and an unknown operator in a later aggregation stage.
+- `$text` needs a text index (error 27). Without one all string fields were searched.
+- A regular expression matches strings and a stored regular expression with the same pattern and options. It matched the `toString()` of numbers, dates and booleans.
+- `$pull: {results: {$elemMatch: {...}}}` looks into elements that are arrays, so it removes no document element. Write `$pull: {results: {score: 8, item: "B"}}`.
+- An unknown collation locale is refused, `de_DE` and `en-US` among them (MongoDB wants `de`, `de_AT`, `en_US`). The ids `de_AT`, `fr_CA` or `zh_Hant` now sort as
+  their locale, not as the root locale. The JDK has no tailoring for most `@collation=` types (`phonebook` and the like), their order differs from MongoDB.
+- A `hint` has to name an index, by name or by the key in its order. The engine still chooses its plan itself, so a hint of a partial index does not limit the result
+  to the indexed documents, and `{$natural: -1}` reverses only a `find`.
+- A query on `_id` with `$in`, `$eq` or a range answers in the order of the `_id`.
+- `mapReduce` applies its `limit`.
+
+A dump or a replica set member with a validator, partial filter or index collation that is refused now still restores and replicates.
+
+**Do:** run your tests; correct filters, locales and hints.
+
+### 68. Jakarta Data: unknown property names of derived methods are refused, JDQL literals take the field type (#695)
+
+**Affected:** repositories with derived methods (`findBy...`, `countBy...`, `existsBy...`, `deleteBy...`). Spring Boot passed any name to the database, where `deleteBy<typo>IsNull` or `deleteBy<typo>Not` matched every document. Spring now fails when the repository is created, Quarkus at build time or on the first call; a wrong `Sort` fails on the call.
+
+Newly refused, in conditions, `OrderBy`, `@OrderBy` and `Sort` of derived methods:
+
+- a name that no persistent field has, also `static`, `transient` and `@Transient` fields
+- a name that can be read as several paths (`addressCityName`): write `_` between the names
+- a path with `_` between some of its names only
+- a path through a `@Reference` or `@Encrypted` field, or through a map whose keys are no Strings
+- a field whose name ends in an operator word and is read as the operator (`findByCheckIn` reads `check` + `In`): the message says how it was read
+- `updateBy...` (new in 7): a condition through a list or map
+
+A name that only differs in case from a field is found now. That changes results: `findByZipcodeNot` on a field `zipCode` returned everything and now leaves out the matches. On an `@AdditionalData` entity unknown names are still passed as written.
+
+In JDQL an integer literal that an `int`, `short` or `byte` field cannot hold is refused for `=`, `<>`, `IN` and writes; `fl > 0.1` on a `Float` field no longer matches `0.1f`; a `BigInteger` literal matches the form Morphium stores, not a number written by others; a String id behind a dotted path is converted.
+
+**Do:** start the application and build the Quarkus application once, correct the refused names, and check `Sort` properties that come from outside.
 
 ### 74. Aggregation: paths through arrays, missing values and accumulators (#697)
 
@@ -1939,6 +1960,7 @@ No listener or answer callback is started after `terminate()`; one that is runni
 - [ ] (75) Check `find` and `findAndModify` projections: code that reads fields it did not ask for, and projections MongoDB refuses.
 - [ ] (58) Check for errors when indexes are created on the InMemoryDriver or PoppyDB, and for duplicates under unique indexes.
 - [ ] (67, 70) Search for casts to `Double` on aggregation results and for expressions that relied on null being skipped.
+- [ ] (73) Search for `hint`, collation locales, `$pull` with `$elemMatch`, `$text` without a text index and regular expressions on values that are no strings.
 
 **PoppyDB operators**
 

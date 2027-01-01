@@ -29,6 +29,8 @@ import java.util.Set;
  * query shape and the available {@link IndexDefinition}s, which makes it trivial to unit test in
  * isolation.
  *
+ * <p>{@code {field: {$eq: v}}} counts as the equality {@code {field: v}}; a lower and an upper bound on one field are one scan.
+ *
  * <h2>Supported shapes (this phase)</h2>
  * <ul>
  *   <li>Top-level equality on an index prefix (all fields of a prefix bound by plain equality,
@@ -132,7 +134,7 @@ public final class IndexPlanner {
             if (!query.containsKey(field)) {
                 break;
             }
-            Object v = query.get(field);
+            Object v = plainEquality(query.get(field));
             if (v instanceof Map || v instanceof java.util.regex.Pattern || v instanceof List) {
                 // Operator expression (or a nested-document equality value - not distinguished,
                 // both are conservatively treated as "can't extend the equality prefix here").
@@ -150,6 +152,11 @@ public final class IndexPlanner {
                 if (rangeOp != null) {
                     IndexPlan rangePlan = buildRangeScan(def, equalityValues, rangeOp);
                     return new Candidate(equalityCount + 1, rangePlan);
+                }
+
+                IndexPlan twoSided = twoSidedRange(def, equalityValues, opMap);
+                if (twoSided != null) {
+                    return new Candidate(equalityCount + 1, twoSided);
                 }
 
                 List<?> inList = singleInList(opMap);
@@ -170,6 +177,53 @@ public final class IndexPlanner {
             return new Candidate(equalityCount, new RangeScan(def, from, true, to, true, false));
         }
         return null;
+    }
+
+    /** the operand of {@code {$eq: v}} if it is a value an index can look up, else the condition as it is */
+    private static Object plainEquality(Object condition) {
+        if (condition instanceof Map<?, ?> m && m.size() == 1 && m.containsKey("$eq")) {
+            Object operand = m.get("$eq");
+
+            if (!(operand instanceof Map || operand instanceof List || operand instanceof java.util.regex.Pattern)) {
+                return operand;
+            }
+        }
+
+        return condition;
+    }
+
+    /** a lower and an upper bound on the same field, as one scan between the two; null if the map is not exactly that */
+    private static IndexPlan twoSidedRange(IndexDefinition def, List<Object> equalityValues, Map<?, ?> raw) {
+        if (raw.size() != 2) {
+            return null;
+        }
+
+        RangeOp lower = null;
+        RangeOp upper = null;
+
+        for (Map.Entry<?, ?> e : raw.entrySet()) {
+            if (!(e.getKey() instanceof String op) || !RANGE_OPS.contains(op) || e.getValue() instanceof List || e.getValue() instanceof Map) {
+                return null;
+            }
+
+            if (op.startsWith("$gt")) {
+                lower = new RangeOp(op, e.getValue());
+            } else {
+                upper = new RangeOp(op, e.getValue());
+            }
+        }
+
+        if (lower == null || upper == null) {
+            return null;
+        }
+
+        RangeScan low = (RangeScan) buildRangeScan(def, equalityValues, lower);
+        RangeScan high = (RangeScan) buildRangeScan(def, equalityValues, upper);
+        // of a descending field the values above the lower bound are on the other side of the index order, see buildRangeScan
+        boolean ascending = def.direction(def.fields().get(equalityValues.size())) == 1;
+        RangeScan from = ascending ? low : high;
+        RangeScan to = ascending ? high : low;
+        return new RangeScan(def, from.from(), from.fromInclusive(), to.to(), to.toInclusive(), false);
     }
 
     private static Object toKeyValue(Object v) {
@@ -300,6 +354,8 @@ public final class IndexPlanner {
             full.add(toKeyValue(raw));
             keys.add(IndexKey.of(full));
         }
+        // MOR-229: the documents come back in the order of the index, not in the order of the list
+        keys.sort(IndexKey.comparator(def));
         return new InUnion(def, keys);
     }
 }

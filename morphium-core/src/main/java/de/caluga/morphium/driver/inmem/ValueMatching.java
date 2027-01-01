@@ -3,6 +3,8 @@ package de.caluga.morphium.driver.inmem;
 import de.caluga.morphium.MongoType;
 import de.caluga.morphium.driver.Doc;
 import de.caluga.morphium.driver.MorphiumDriverException;
+import de.caluga.morphium.driver.bson.MongoMaxKey;
+import de.caluga.morphium.driver.bson.MongoMinKey;
 
 import java.math.BigDecimal;
 import java.math.BigInteger;
@@ -95,6 +97,30 @@ final class ValueMatching {
 
         QueryHelper.LookupResult lookup = QueryHelper.resolveValuesForPath(doc, path, 0);
         return lookup.pathExists ? lookup.values : Arrays.asList((Object) null);
+    }
+
+    // ---- ranges bounded by MinKey or MaxKey ------------------------------------------------------------------------------
+
+    /** a range operator with MinKey or MaxKey compares across the types, unlike every other operand (no type bracketing) */
+    static boolean isExtremeRange(String op, Object operand) {
+        return (operand instanceof MongoMinKey || operand instanceof MongoMaxKey)
+               && ("$gt".equals(op) || "$gte".equals(op) || "$lt".equals(op) || "$lte".equals(op));
+    }
+
+    /** true when one of the candidates, the field as a whole, one of its elements or null for a missing field, is in the range */
+    static boolean matchesExtremeRange(String op, Object operand, List<Object> candidates) {
+        boolean greater = op.startsWith("$gt");
+        boolean orEqual = op.endsWith("e");
+
+        for (Object c : candidates) {
+            int order = BsonOrder.compare(c, operand);
+
+            if (greater ? order > 0 || orEqual && order == 0 : order < 0 || orEqual && order == 0) {
+                return true;
+            }
+        }
+
+        return false;
     }
 
     // ---- equality with null ---------------------------------------------------------------------------------------------
@@ -240,7 +266,7 @@ final class ValueMatching {
     /** the elements of an array are candidates of their own; an array never matches a regular expression */
     private static boolean anyMatches(List<Object> candidates, Pattern pattern) {
         for (Object c : candidates) {
-            if (c != null && !(c instanceof List) && pattern.matcher(c.toString()).find()) {
+            if (QueryHelper.regexMatchesValue(pattern, c)) {
                 return true;
             }
         }
@@ -355,7 +381,7 @@ final class ValueMatching {
         Map<String, Object> conditions = (Map<String, Object>) spec;
         String first = conditions.isEmpty() ? "" : conditions.keySet().iterator().next();
 
-        if (first.startsWith("$") && !LOGICAL.contains(first)) {
+        if (first.startsWith("$") && !FilterSyntax.QUERY_KEYS.contains(first)) {
             return valueCondition(conditions, collation);
         }
 

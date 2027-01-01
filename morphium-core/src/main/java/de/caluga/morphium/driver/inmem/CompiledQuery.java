@@ -265,6 +265,13 @@ public final class CompiledQuery {
                 return doc -> !inner.test(doc);
             }
 
+            case "$comment":
+            case "$alwaysTrue":
+                return TrueNode.INSTANCE;
+
+            case "$alwaysFalse":
+                return doc -> false;
+
             case "$expr": {
                 if (ctx.collUnchecked != null) {
                     Collator exprCollator = ctx.collUnchecked;
@@ -475,6 +482,10 @@ public final class CompiledQuery {
 
         if (operand == null && ("$gte".equals(op) || "$lte".equals(op))) {
             return compileSingleOp(key, "$eq", Doc.of("$eq", null), ctx);
+        }
+
+        if (ValueMatching.isExtremeRange(op, operand)) {
+            return doc -> ValueMatching.matchesExtremeRange(op, operand, ValueMatching.nullCandidates(doc, key, path));
         }
 
         if (ValueMatching.asksForNull(op, operand)) {

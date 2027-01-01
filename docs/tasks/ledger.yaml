@@ -2175,7 +2175,7 @@ tasks:
 - id: MOR-110
   title: 'PoppyDB: an unknown hint is accepted and ignored, mongod rejects it'
   type: defect
-  status: open
+  status: done
   priority: 3
   effort: M
   description: 'mongod answers a findAndModify (and a find, update or delete) whose hint names no
@@ -2195,6 +2195,9 @@ tasks:
   - poppydb/src/main/java/de/caluga/poppydb/netty/MongoCommandHandler.java
   - morphium-core/src/test/java/de/caluga/test/mongo/suite/base/ModifyOptionsTest.java
   ticket: 'GitHub #584'
+  evidence: 'HintParityTest (names, keys in order, hidden/text/sparse, $natural, every command, missing collection), green on mongod 9.0.4 and the InMemoryDriver, red 3 of 3 before; the skip in ModifyOptionsTest is removed. A hint chooses no plan: a partial index hint does not restrict the result and {$natural: -1} reverses only a find (both in the migration guide, item 73). The stored form of an index keeps the field order.'
+  commits:
+  - 80ba12795
 - id: MOR-111
   title: 'Messaging without a journal: MsgLock asks for waitForJournalCommit'
   type: defect
@@ -2957,7 +2960,7 @@ tasks:
 - id: MOR-154
   title: 'PoppyDB and the InMemoryDriver accept an unknown collation locale'
   type: defect
-  status: open
+  status: done
   priority: 3
   effort: S
   description: 'mongod refuses a command with a collation whose locale it does not know. The InMemoryDriver and PoppyDB accept every locale. ExceptionModelTest.aFailedDistinctWithACollationRaisesTheDriverExceptionItself asserts the refusal against MongoDB only for that reason.'
@@ -2967,6 +2970,9 @@ tasks:
   source:
   - morphium-core/src/test/java/de/caluga/test/mongo/suite/base/ExceptionModelTest.java
   ticket: 'GitHub #584'
+  evidence: 'CollationRefusalParityTest (values and every command, also missing collection), green on mongod 9.0.4 and the InMemoryDriver, red 2 of 2 before; the condition in ExceptionModelTest is removed. Locales are the measured list of mongod. Dump and replication keep stored collations (DumpOldFilterRulesTest). Not the same as mongod: the JDK has no tailoring for most @collation= types (docs/inmemory-driver.md).'
+  commits:
+  - 135ab2855
 - id: MOR-155
   title: 'InMemoryDriver: commands that answer differently from mongod (createIndexes, distinct, $literal, aggregation $match)'
   type: defect
@@ -2987,7 +2993,7 @@ tasks:
 - id: MOR-156
   title: 'Regular expressions and array ranges: remaining differences between the InMemoryDriver and mongod'
   type: defect
-  status: open
+  status: done
   priority: 3
   effort: M
   description: 'Left over from MOR-133 and MOR-151. (1) $eq with a Pattern compares by identity on the InMemoryDriver. (2) $regex on a value that is no String matches its toString(). (3) $regex over a dotted path through arrays differs. (4) Expr.compileRegex combines the flags of the pattern and of options, mongod refuses that (51107). (5) MongoFieldImpl.matches(String, String) does not check the options. (6) The flag l of a stored regex is lost in a read-modify-write. (7) The matcher never compares whole arrays in a range.'
@@ -2997,6 +3003,9 @@ tasks:
   - morphium-core/src/main/java/de/caluga/morphium/driver/bson/RegexOptions.java
   - morphium-core/src/main/java/de/caluga/morphium/driver/inmem/CompiledQuery.java
   ticket: 'GitHub #584'
+  evidence: 'RegexParityTest, green on mongod 9.0.4 and the InMemoryDriver, red 2 of 3 before (ranges over whole arrays were already equal). Point 5 (client builder): no check there, the server answers 51108. Point 6 (flag l): java.util.regex.Pattern cannot hold it, a line in docs/inmemory-driver.md.'
+  commits:
+  - 68838b4fa
 - id: MOR-157
   title: 'Failures that are still swallowed: aggregate with a callback, complexQueryOne, messaging reread, two mappers'
   type: defect
@@ -3428,7 +3437,7 @@ tasks:
 - id: MOR-183
   title: 'InMemoryDriver: $pull with a top-level $elemMatch removes document elements, mongod does not'
   type: defect
-  status: open
+  status: done
   priority: 3
   effort: S
   description: 'Measured while implementing MOR-179 on mongod 9.0.4: {$pull: {arr: {$elemMatch: {score: 8, item: "B"}}}} applies $elemMatch to the elements of arr, so it matches elements that are arrays themselves; a document element {score: 8, item: "B"} is NOT removed. The InMemoryDriver (path of GitHub #249 in the $pull case of the update code) removes the matching document element, and UpdateOperatorTest depends on that. MOR-179 left the path unchanged on purpose; PullConditionParityTest.row10 only pins criteria that match nothing, where both agree. PoppyDB runs the same code.'
@@ -3439,6 +3448,9 @@ tasks:
   - morphium-core/src/main/java/de/caluga/morphium/driver/inmem/InMemoryDriver.java
   - morphium-core/src/test/java/de/caluga/test/mongo/suite/base/PullConditionParityTest.java
   ticket: 'GitHub #584'
+  evidence: 'PullOperatorParityTest, green on mongod 9.0.4 and the InMemoryDriver, red before. GitHub #249 asked that $pull with $elemMatch removes matching document elements; mongod does not ($elemMatch looks into elements that are arrays), the test in UpdateOperatorTest pinned the wrong expectation and is adapted.'
+  commits:
+  - 0f1f29bc4
 - id: MOR-184
   title: 'Buffered writer: @Version is written as a plain field and store(T) sets no auto values'
   type: defect
@@ -3723,7 +3735,7 @@ tasks:
 - id: MOR-201
   title: 'InMemoryDriver: distinct merges sub-documents with another key order and keeps 1, 1L and 1.0 apart; the mapReduce command ignores its limit'
   type: defect
-  status: open
+  status: done
   priority: 3
   effort: S
   description: 'Found during the review of MOR-197, independent of a collation. distinct keys its values by QueryHelper.contentKey: {x: "A", y: 1} and {y: 1, x: "A"} are one value (mongod: two), and 1, 1L and 1.0 are three values (mongod: one). runCommand(MapReduceCommand) does not pass cmd.getLimit() to mapReduceInternal. State on 2026-12-29: distinct tells key orders apart and counts 1, 1L and 1.0 as one value (50d0f2731, measured against mongod); the limit of the mapReduce command is left.'
@@ -3733,6 +3745,9 @@ tasks:
   source:
   - morphium-core/src/main/java/de/caluga/morphium/driver/inmem/InMemoryDriver.java
   ticket: 'GitHub #584'
+  evidence: 'MapReduceLimitParityTest, green on mongod 9.0.4 and the InMemoryDriver, red before. The distinct part was fixed earlier (50d0f2731).'
+  commits:
+  - e0bc2436a
 - id: MOR-202
   title: 'No read-your-writes on a MongoDB replica set with the defaults: WAIT_FOR_ALL_SLAVES acknowledges without j, the entity reads with read concern majority'
   type: defect
@@ -4174,7 +4189,7 @@ tasks:
 - id: MOR-229
   title: 'InMemoryDriver: _id with an operator map ($in, $eq, a range) is a collection scan when only the _id index exists'
   type: implementation
-  status: open
+  status: done
   priority: 3
   effort: S
   description: 'Left open by MOR-161. planQuery() uses the _id index for a plain top level _id equality only; an operator map or a list keeps scanning, because with one plannable index the candidates would come in index order and not in the order of the collection. Measured on the InMemoryDriver at 40000 documents: {_id: {$in: [one id]}} 549 us per call against 11 us for {_id: id}. mongod answers an _id $in in the order of the index. Decide the order (index order like mongod, or the order of the collection) and then plan $in, $eq and a range on _id.'
@@ -4184,6 +4199,9 @@ tasks:
   - morphium-core/src/main/java/de/caluga/morphium/driver/inmem/InMemoryDriver.java
   depends_on:
   - MOR-161
+  evidence: 'MixedTypeSortParityTest and InMemIdIndexOnlyLookupTest, green on mongod 9.0.4 and the InMemoryDriver. Decided: $ne and $nin keep the scan, so their order without a sort can differ from mongod.'
+  commits:
+  - bbaafb96e
 - id: MOR-230
   title: 'Native image: zstd-jni builds but cannot be used (UnsatisfiedLinkError at the first call)'
   type: defect
@@ -4283,6 +4301,29 @@ tasks:
   - 'Such a comparison is refused with a message that names the field and the literal, or converts it'
   source:
   - morphium-jakarta-data/src/main/java/de/caluga/morphium/data/JdqlMethodBridge.java
+
+- id: MOR-260
+  title: 'InMemoryDriver: the default collation of a collection applies to no query or index'
+  type: defect
+  status: open
+  priority: 3
+  effort: M
+  description: 'Found while implementing #697. create with a collation only logs that the validator alone uses it; mongod compares queries, sorts and unique indexes of the collection under it. Doing it for one operator only ($in on _id) would be inconsistent, and a delete of replication by _id under a case insensitive default collation could hit another document than on the primary while unique indexes are binary.'
+  acceptance:
+  - 'Either queries and unique indexes of a collection with a default collation compare under it, on both drivers, or create refuses the option with a message that says so'
+  source:
+  - morphium-core/src/main/java/de/caluga/morphium/driver/inmem/InMemoryDriver.java
+- id: MOR-261
+  title: 'InMemoryDriver: $sampleRate is not implemented'
+  type: implementation
+  status: open
+  priority: 3
+  effort: S
+  description: 'mongod knows the query operator $sampleRate; the InMemoryDriver and PoppyDB refuse it as an unknown operator. $alwaysTrue and $alwaysFalse were added with #697.'
+  acceptance:
+  - '$sampleRate is accepted with the value checks of mongod, or a line in docs/inmemory-driver.md keeps it as a known difference'
+  source:
+  - morphium-core/src/main/java/de/caluga/morphium/driver/inmem/FilterSyntax.java
 
 - id: MOR-270
   title: 'Ranges on list members and map values of custom mapped types see one stored form only'

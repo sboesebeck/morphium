@@ -547,13 +547,13 @@ public class QueryHelperTest extends MorphiumInMemTestBase {
     @Test
     public void validateQueryStillRejectsUnknownTopLevelOperator() {
         Map<String, Object> query = Map.of("$bogusOperator", 1);
-        assertThrows(IllegalArgumentException.class, () -> QueryHelper.validateQuery(query));
+        assertThrows(de.caluga.morphium.driver.MorphiumDriverException.class, () -> QueryHelper.validateQuery(query));
     }
 
     @Test
     public void validateQueryStillRejectsUnknownFieldOperator() {
         Map<String, Object> query = Map.of("field", Map.of("$bogusOperator", 1));
-        assertThrows(IllegalArgumentException.class, () -> QueryHelper.validateQuery(query));
+        assertThrows(de.caluga.morphium.driver.MorphiumDriverException.class, () -> QueryHelper.validateQuery(query));
     }
 
     // #251: query-operator correctness cluster.

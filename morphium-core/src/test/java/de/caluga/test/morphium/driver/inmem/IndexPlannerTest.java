@@ -16,6 +16,7 @@ import java.util.List;
 import java.util.Map;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertInstanceOf;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -302,30 +303,48 @@ public class IndexPlannerTest {
     }
 
     @Test
-    void combinedRangeOperatorsOnOnlyFieldPlanFullScan() {
+    void aLowerAndAnUpperBoundOnOneFieldAreOneRangeScan() {
         IndexDefinition idx = index("counter_1", "counter", 1);
-        Map<String, Object> query = new LinkedHashMap<>();
         Map<String, Object> range = new LinkedHashMap<>();
         range.put("$gte", 1);
         range.put("$lt", 10);
-        query.put("counter", range);
-        assertInstanceOf(FullScan.class, IndexPlanner.plan(query, List.of(idx)));
+        RangeScan rs = assertInstanceOf(RangeScan.class, IndexPlanner.plan(Map.of("counter", range), List.of(idx)));
+        assertEquals(IndexKey.of(List.of(1)), rs.from());
+        assertTrue(rs.fromInclusive());
+        assertEquals(IndexKey.of(List.of(10)), rs.to());
+        assertFalse(rs.toInclusive());
     }
 
     @Test
-    void combinedRangeOperatorsFallBackToLeadingEqualityPrefix() {
+    void aLowerAndAnUpperBoundOnADescendingFieldSwapTheSides() {
+        IndexDefinition idx = index("counter_-1", "counter", -1);
+        RangeScan rs = assertInstanceOf(RangeScan.class, IndexPlanner.plan(Map.of("counter", Map.of("$gt", 1, "$lte", 10)), List.of(idx)));
+        assertEquals(IndexKey.of(List.of(10)), rs.from());
+        assertTrue(rs.fromInclusive());
+        assertEquals(IndexKey.of(List.of(1)), rs.to());
+        assertFalse(rs.toInclusive());
+    }
+
+    @Test
+    void aRangeBehindAnEqualityPrefixIsBounded() {
         IndexDefinition idx = compoundIndex("x_1_counter_1", "x", 1, "counter", 1);
         Map<String, Object> query = new LinkedHashMap<>();
         Map<String, Object> range = new LinkedHashMap<>();
         range.put("$gte", 1);
         range.put("$lt", 10);
-        query.put("x", 1);
+        query.put("x", Map.of("$eq", 1));
         query.put("counter", range);
-        IndexPlan plan = IndexPlanner.plan(query, List.of(idx));
 
-        RangeScan rs = assertInstanceOf(RangeScan.class, plan);
-        assertEquals(IndexKey.prefixLow(idx, List.of(1)), rs.from());
-        assertEquals(IndexKey.prefixHigh(idx, List.of(1)), rs.to());
+        RangeScan rs = assertInstanceOf(RangeScan.class, IndexPlanner.plan(query, List.of(idx)));
+        assertEquals(IndexKey.of(List.of(1, 1)), rs.from());
+        assertEquals(IndexKey.of(List.of(1, 10)), rs.to());
+    }
+
+    @Test
+    void twoBoundsOfTheSameSidePlanFullScan() {
+        IndexDefinition idx = index("counter_1", "counter", 1);
+        assertInstanceOf(FullScan.class, IndexPlanner.plan(Map.of("counter", Map.of("$gt", 1, "$gte", 2)), List.of(idx)));
+        assertInstanceOf(FullScan.class, IndexPlanner.plan(Map.of("counter", Map.of("$gt", 1, "$ne", 2)), List.of(idx)));
     }
 
     @Test
