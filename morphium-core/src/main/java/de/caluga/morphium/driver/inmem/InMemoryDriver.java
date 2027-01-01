@@ -12055,7 +12055,7 @@ public class InMemoryDriver implements MorphiumDriver, MongoConnection {
         ctx.log().add(new InMemTransactionContext.Change(change.op, change.db, change.collection,
                       before == null ? null : copyOrdered(before), after == null ? null : copyOrdered(after),
                       change.updatedFields == null ? null : copyOrdered(change.updatedFields),
-                      change.removedFields == null ? null : new ArrayList<>(change.removedFields)));
+                      change.removedFields == null ? null : new ArrayList<>(change.removedFields), change.truncatedArrays));
     }
 
     /** the position in the log of the current transaction, for {@link #rollbackStatement} */
@@ -14324,7 +14324,8 @@ public class InMemoryDriver implements MorphiumDriver, MongoConnection {
                     // follows there either. "modified" was filled with exactly that condition above.
                     if (!insert && modified.contains(obj.get("_id"))) {
                         if (delta != null && !delta.replacement) {
-                            queueChange(pendingNotifications, new PendingNotification(db, collection, "update", obj, delta.updatedFields,
+                            // a copy: the delta refers to values that are in the store now, and a later write changes them in place
+                            queueChange(pendingNotifications, new PendingNotification(db, collection, "update", obj, copyOrdered(delta.updatedFields),
                                                      delta.removedFields, original, originalIsExclusiveDeepCopy).truncated(delta.truncatedArrays));
                         } else {
                             queueChange(pendingNotifications, new PendingNotification(db, collection, "replace", obj,
@@ -18739,7 +18740,7 @@ public class InMemoryDriver implements MorphiumDriver, MongoConnection {
                 for (InMemTransactionContext.Change change : ctx.log()) {
                     boolean delete = "delete".equals(change.op());
                     notifyWatchers(change.db(), change.collection(), change.op(), delete ? change.before() : change.after(), change.updatedFields(),
-                                   change.removedFields(), change.before());
+                                   change.removedFields(), change.before(), false, change.truncatedArrays());
                 }
 
                 publishCommit(scope);

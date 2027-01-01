@@ -100,16 +100,20 @@ public class PipelineUpdateWireTest {
     private Map<String, Object> command(int port, Map<String, Object> cmd) throws Exception {
         try (Socket sock = new Socket()) {
             sock.connect(new InetSocketAddress("localhost", port), 2000);
-            sock.setSoTimeout(15_000);
-            OpMsg msg = new OpMsg();
-            msg.setMessageId(MSG_ID.incrementAndGet());
-            msg.setFlags(0);
-            msg.setFirstDoc(cmd);
-            sock.getOutputStream().write(msg.bytes());
-            sock.getOutputStream().flush();
-            OpMsg reply = (OpMsg) WireProtocolMessage.parseFromStream(sock.getInputStream());
-            return reply.getFirstDoc();
+            return command(sock, cmd);
         }
+    }
+
+    private Map<String, Object> command(Socket sock, Map<String, Object> cmd) throws Exception {
+        sock.setSoTimeout(15_000);
+        OpMsg msg = new OpMsg();
+        msg.setMessageId(MSG_ID.incrementAndGet());
+        msg.setFlags(0);
+        msg.setFirstDoc(cmd);
+        sock.getOutputStream().write(msg.bytes());
+        sock.getOutputStream().flush();
+        OpMsg reply = (OpMsg) WireProtocolMessage.parseFromStream(sock.getInputStream());
+        return reply.getFirstDoc();
     }
 
     private static List<Object> list(Object... o) {
@@ -190,6 +194,44 @@ public class PipelineUpdateWireTest {
         assertEquals(40415, code(command(port, Doc.of("aggregate", "c", "pipeline", list(Doc.of("$unionWith", Doc.of("coll", "o", "foo", 1))),
                 "cursor", Doc.of(), "$db", DB))));
         assertEquals(40157, code(command(port, Doc.of("aggregate", "c", "pipeline", list(Doc.of("$count", "")), "cursor", Doc.of(), "$db", DB))));
+    }
+
+    /** an event that nobody has read yet keeps what the update wrote, whatever happens to the document afterwards */
+    @Test
+    @SuppressWarnings("unchecked")
+    public void aLaterWriteDoesNotChangeAnEventThatWasNotReadYet() throws Exception {
+        int port = start();
+        String big = "x".repeat(300);
+        command(port, Doc.of("insert", "c", "documents", list(Doc.of("_id", 9, "big", big, "l", list(big, 2, 3))), "$db", DB));
+
+        // a cursor lives as long as its connection
+        try (Socket sock = new Socket("localhost", port)) {
+            Map<String, Object> opened = command(sock, Doc.of("aggregate", "c", "pipeline", list(Doc.of("$changeStream", Doc.of())), "cursor", Doc.of(), "$db", DB));
+            long cursor = ((Number) ((Map<String, Object>) opened.get("cursor")).get("id")).longValue();
+
+            update(port, statement(Doc.of("_id", 9), list(Doc.of("$set", Doc.of("e", Doc.of("$literal", Doc.of("x", 1, "l", list(1))))))));
+            update(port, statement(Doc.of("_id", 9), Doc.of("$inc", Doc.of("e.x", 5), "$push", Doc.of("e.l", 9))));
+            Map<String, Object> session = Doc.of("id", java.util.UUID.randomUUID());
+            Map<String, Object> inTransaction = Doc.of("update", "c", "updates",
+                    list(statement(Doc.of("_id", 9), list(Doc.of("$set", Doc.of("l", Doc.of("$slice", list("$l", 1))))))), "lsid", session, "txnNumber", 1L);
+            inTransaction.putAll(Doc.of("startTransaction", true, "autocommit", false, "$db", DB));
+            command(port, inTransaction);
+            command(port, Doc.of("commitTransaction", 1, "lsid", session, "txnNumber", 1L, "autocommit", false, "$db", "admin"));
+
+            List<Map<String, Object>> descriptions = new ArrayList<>();
+            assertTrue(poll(10_000, () -> {
+                Map<String, Object> reply = command(sock, Doc.of("getMore", cursor, "collection", "c", "maxTimeMS", 200, "$db", DB));
+
+                for (Map<String, Object> event : (List<Map<String, Object>>) ((Map<String, Object>) reply.get("cursor")).get("nextBatch")) {
+                    assertEquals("update", event.get("operationType"), event.toString());
+                    descriptions.add((Map<String, Object>) event.get("updateDescription"));
+                }
+
+                return descriptions.size() >= 3;
+            }), "three events: " + descriptions.size());
+            assertEquals(Doc.of("e", Doc.of("x", 1, "l", List.of(1))), descriptions.get(0).get("updatedFields"));
+            assertEquals(List.of(Doc.of("field", "l", "newSize", 1)), descriptions.get(2).get("truncatedArrays"));
+        }
     }
 
     @Test
