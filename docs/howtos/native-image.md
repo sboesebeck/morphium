@@ -24,11 +24,19 @@ The workflow `.github/workflows/native-image.yml` runs it every Monday, for a re
 |---|---|
 | InMemoryDriver, entities, `store()` and queries | works (checked by the script) |
 | `MorphiumId` in several processes of one image | works (checked by the script, #612) |
-| A Quarkus application without GraalJS and zstd-jni | builds and starts (#613) |
-| zstd-jni (`compressionType` ZSTD on a wire driver) | **does not work**: the image builds, but the first use fails with `UnsatisfiedLinkError: com.github.luben.zstd.Zstd.compressBound`, because the native library of zstd-jni is not part of the image. Morphium raises an `IllegalStateException` that names the library. Use `snappy` or `zlib` in a native image. |
+| A Quarkus application without GraalJS | builds and starts (#613) |
+| zstd-jni (`compressionType` ZSTD on a wire driver) | works (checked by the script) with zstd-jni up to 1.5.7-17 (quarkus-bom 4.0.1: 1.5.7-16), see below; from 1.5.7-18 on it uses the foreign function API on Java 22+ and does not work, the build warns |
 | GraalJS (server-side JavaScript of the InMemoryDriver and PoppyDB: `$where`, `$function`, `mapReduce`) | **does not build with Mandrel**: `Unknown name in option specification: macro:truffle-svm`. Truffle needs a GraalVM distribution that has it; this was not tried with one. Leave `org.graalvm.polyglot` out of a native application. |
 | `@Reference(lazyLoading = true)` | does not work (#613) |
 
-Both optional libraries were tried with the script: `--zstd` and `--graaljs` add the library to the application and call it. Both fail as described, which is why they are not part of the workflow (MOR-230 is the task for zstd-jni).
+Both optional libraries are tried with the script: `--zstd` and `--graaljs` add the library to the application and call it. Only GraalJS still fails, so the workflow runs the plain and the `--zstd` variant, not `--graaljs`.
+
+### zstd-jni
+
+The extension registers what zstd-jni needs (runtime initialization, the native library, JNI access), there is nothing to configure (MOR-230). `--zstd` compresses and decompresses a message in the image. It was run with zstd-jni 1.5.7-6 (the version of Morphium's dependency management) and 1.5.7-16 (the version of quarkus-bom 4.0.1), on linux/aarch64; amd64 was not built locally, that is left to the workflow. The other versions up to 1.5.7-17 were not tried.
+
+- zstd-jni unpacks its library to `java.io.tmpdir` at first use. That directory must be writable and must allow loading libraries; with a read-only or `noexec` `/tmp`, point `-DZstdTempFolder=...` to another directory.
+- Static musl images are not supported (not tried).
+- The libraries for `linux/amd64` and `linux/aarch64` are always part of the image (about 1.8 MB).
 
 The check was shown to work: with the `MorphiumId` of before the fix of #612 it fails and names the ids that two processes created.

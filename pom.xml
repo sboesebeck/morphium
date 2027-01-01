@@ -130,6 +130,8 @@
          dependencyManagement comment below); only the version property is
          centralized. -->
     <spring-boot.version>4.2.1</spring-boot.version>
+    <!-- a property so that the native-image check can be run with another version: -Dzstd-jni.version=... -->
+    <zstd-jni.version>1.5.7-6</zstd-jni.version>
   </properties>
   <build>
     <pluginManagement>
@@ -237,7 +239,7 @@
       <dependency>
         <groupId>com.github.luben</groupId>
         <artifactId>zstd-jni</artifactId>
-        <version>1.5.7-6</version>
+        <version>${zstd-jni.version}</version>
       </dependency>
       <dependency>
         <groupId>org.xerial.snappy</groupId>
