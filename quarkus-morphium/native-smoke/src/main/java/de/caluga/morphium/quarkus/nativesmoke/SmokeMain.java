@@ -10,6 +10,8 @@ import io.quarkus.runtime.QuarkusApplication;
 import io.quarkus.runtime.annotations.QuarkusMain;
 import jakarta.inject.Inject;
 
+import java.nio.charset.StandardCharsets;
+import java.util.Arrays;
 import java.util.List;
 
 /**
@@ -19,7 +21,7 @@ import java.util.List;
  * <ul>
  * <li>{@code SMOKE ids}: five {@link MorphiumId}s created by the process (#612: all processes of one image created the same ones)
  * <li>{@code SMOKE stored} and {@code SMOKE found}: an entity is stored and read back through the InMemoryDriver
- * <li>{@code SMOKE js} with the argument {@code js}, and {@code SMOKE zstd} with the argument {@code zstd}: the optional library is in the image and works
+ * <li>{@code SMOKE js} with the argument {@code js}, and {@code SMOKE zstd roundtrip} with the argument {@code zstd}: the optional library is in the image and works
  * </ul>
  */
 @QuarkusMain
@@ -34,7 +36,7 @@ public class SmokeMain {
         Morphium morphium;
 
         @Override
-        public int run(String... args) {
+        public int run(String... args) throws Exception {
             StringBuilder ids = new StringBuilder();
 
             for (int i = 0; i < 5; i++) {
@@ -58,7 +60,16 @@ public class SmokeMain {
 
             if (List.of(args).contains("zstd")) {
                 Compressors.requireAvailable(OpCompressed.COMPRESSOR_ZSTD);
-                System.out.println("SMOKE zstd available");
+                byte[] data = "smoke-zstd ".repeat(1000).getBytes(StandardCharsets.UTF_8);
+                OpCompressed out = new OpCompressed();
+                out.setOriginalOpCode(2013);
+                out.setUncompressedSize(data.length);
+                out.setCompressorId(OpCompressed.COMPRESSOR_ZSTD);
+                out.setCompressedMessage(data);          // getPayload() compresses
+                byte[] payload = out.getPayload();
+                OpCompressed in = new OpCompressed();
+                in.parsePayload(payload, 0);             // decompresses with ZstdInputStreamNoFinalizer
+                System.out.println("SMOKE zstd roundtrip " + (payload.length < data.length && Arrays.equals(data, in.getCompressedMessage())));
             }
 
             return 0;

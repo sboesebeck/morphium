@@ -363,6 +363,9 @@ One atomic conditional update or upsert per repository method (`where`, `set`, `
 
 ### Fixed
 
+#### zstd-jni works in a Quarkus native image (MOR-230)
+A native image with zstd-jni built, but the first use failed with `UnsatisfiedLinkError`, because the native library was not in the image. The Quarkus extension now registers the library, the runtime initialization and the JNI access that zstd-jni needs. This holds for zstd-jni up to 1.5.7-17; from 1.5.7-18 on it uses the foreign function API on Java 22+, which is not supported, and the native build logs a warning.
+
 #### InMemoryDriver and PoppyDB: a count no longer deep-copies the documents it counts (#355, MOR-277)
 The `count` command copied every matching document to throw the copies away, and `countDocuments` of the mongo shell (the aggregation `[{$match: filter}, {$group: {_id: 1, n: {$sum: 1}}}]`, also `$count`) copied the whole collection as the input of the pipeline: on a large collection that cost seconds of CPU and a copy of the collection on the heap, and a plain `countDocuments({})` ended in an `OutOfMemoryError` on the read path. The `count` command reads the stored documents under the read lock without copying them, and a pipeline whose first stage after the leading `$match` only counts (`$count`, or a `$group` by a constant whose accumulators are `{$sum: <number>}`) gets one empty stand-in per match instead of the copies; every other pipeline is unchanged. The other two parts of #355 (streaming the source of all other pipelines, compiling the `$group` spec once) are not part of this change.
 

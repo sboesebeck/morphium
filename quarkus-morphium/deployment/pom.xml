@@ -120,6 +120,12 @@
       <artifactId>quarkus-junit-internal</artifactId>
       <scope>test</scope>
     </dependency>
+    <!-- MorphiumProcessorZstdNativeTest compares what is registered for native images with this jar (MOR-230) -->
+    <dependency>
+      <groupId>com.github.luben</groupId>
+      <artifactId>zstd-jni</artifactId>
+      <scope>test</scope>
+    </dependency>
   </dependencies>
 
   <build>

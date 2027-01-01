@@ -10,6 +10,7 @@
 # The image is built with the GraalVM or Mandrel that is on the PATH (native-image) or in GRAALVM_HOME; without one it is built in the Mandrel
 # builder container (Docker): NATIVE_BUILDER_IMAGE names it, default quay.io/quarkus/ubi9-quarkus-mandrel-builder-image:jdk-25.
 # Not on Linux, the executable is a Linux executable: it is run in that container too.
+# Extra Maven arguments go in MAVEN_ARGS, which Maven (3.9 and later) reads itself.
 set -euo pipefail
 
 cd "$(dirname "$0")/../.."
@@ -74,7 +75,7 @@ for out in "$OUT1" "$OUT2"; do
     if [ "$OPTIONAL" = js ]; then
         grep -q '^SMOKE js 42$' "$out" || { echo "FAILED: GraalJS did not answer 42 ($out)" >&2; fail=1; }
     elif [ "$OPTIONAL" = zstd ]; then
-        grep -q '^SMOKE zstd available$' "$out" || { echo "FAILED: zstd-jni is not available ($out)" >&2; fail=1; }
+        grep -q '^SMOKE zstd roundtrip true$' "$out" || { echo "FAILED: zstd-jni did not compress and decompress ($out)" >&2; fail=1; }
     fi
 done
 

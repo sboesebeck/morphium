@@ -33,6 +33,7 @@ import de.caluga.morphium.encryption.AESEncryptionProvider;
 import de.caluga.morphium.IndexDescription;
 import io.quarkus.arc.deployment.AdditionalBeanBuildItem;
 import io.quarkus.arc.deployment.SyntheticBeanBuildItem;
+import io.quarkus.bootstrap.classloading.QuarkusClassLoader;
 import io.quarkus.deployment.Capabilities;
 import io.quarkus.deployment.Capability;
 import io.quarkus.deployment.annotations.BuildProducer;
@@ -42,9 +43,15 @@ import io.quarkus.deployment.annotations.Record;
 import io.quarkus.deployment.builditem.CombinedIndexBuildItem;
 import io.quarkus.deployment.builditem.FeatureBuildItem;
 import io.quarkus.deployment.builditem.IndexDependencyBuildItem;
+import io.quarkus.deployment.builditem.nativeimage.JniRuntimeAccessBuildItem;
+import io.quarkus.deployment.builditem.nativeimage.JniRuntimeAccessFieldBuildItem;
+import io.quarkus.deployment.builditem.nativeimage.NativeImageResourcePatternsBuildItem;
 import io.quarkus.deployment.builditem.nativeimage.ReflectiveClassBuildItem;
 import io.quarkus.deployment.builditem.nativeimage.RuntimeInitializedClassBuildItem;
 import io.quarkus.deployment.builditem.nativeimage.RuntimeInitializedPackageBuildItem;
+import io.quarkus.deployment.pkg.builditem.CurateOutcomeBuildItem;
+import io.quarkus.deployment.pkg.steps.NativeOrNativeSourcesBuild;
+import io.quarkus.maven.dependency.ResolvedDependency;
 import io.quarkus.smallrye.health.deployment.spi.HealthBuildItem;
 import de.caluga.morphium.quarkus.MorphiumProducer;
 import de.caluga.morphium.quarkus.transaction.MorphiumTransactionalInterceptor;
@@ -56,10 +63,15 @@ import org.jboss.jandex.ClassInfo;
 import org.jboss.jandex.IndexView;
 import org.jboss.logging.Logger;
 
+import java.io.IOException;
+import java.nio.file.Files;
+import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.LinkedHashSet;
 import java.util.List;
+import java.util.Locale;
 import java.util.Set;
+import java.util.zip.ZipFile;
 
 /**
  * Quarkus build-time processor for the Morphium extension.
@@ -264,6 +276,122 @@ public class MorphiumProcessor {
                 .addBeanClass("de.caluga.morphium.quarkus.observability.MorphiumMetricsBinder")
                 .setUnremovable()
                 .build());
+        }
+    }
+
+    // ------------------------------------------------------------------
+    // zstd-jni in a native image (MOR-230)
+    // ------------------------------------------------------------------
+
+    private static final String ZSTD_PACKAGE = "com.github.luben.zstd";
+
+    /**
+     * The fields that the C code of zstd-jni (src/main/native/jni_*.c) looks up by name, by simple class name. Written by hand;
+     * MorphiumProcessorZstdNativeTest compares them with the jar.
+     */
+    private static final String[][] ZSTD_JNI_FIELDS = {
+        {"ZstdInputStreamNoFinalizer", "srcPos", "dstPos"},
+        {"ZstdOutputStreamNoFinalizer", "srcPos", "dstPos"},
+        // the base class of ZstdBufferDecompressingStreamNoFinalizer and ZstdDirectBufferDecompressingStreamNoFinalizer:
+        // the C code asks the subclass, but the fields are declared here
+        {"BaseZstdBufferDecompressingStreamNoFinalizer", "consumed", "produced"},
+        {"ZstdDirectBufferCompressingStreamNoFinalizer", "consumed", "produced"},
+        {"ZstdDictCompress", "nativePtr"},
+        {"ZstdDictDecompress", "nativePtr"},
+    };
+
+    /** A resolved jar of com.github.luben:zstd-jni. */
+    record ZstdJar(String version, Path path) {}
+
+    /**
+     * zstd-jni has no native-image configuration of its own, and Quarkus has none that makes it work: its classes load the
+     * native library in their static initializer, so they have to be initialized at run time, the library has to be in the
+     * image, and what the C code looks up has to be registered for JNI.
+     */
+    @BuildStep(onlyIf = NativeOrNativeSourcesBuild.class)
+    void registerZstdForNative(CurateOutcomeBuildItem curateOutcome,
+            BuildProducer<RuntimeInitializedPackageBuildItem> runtimePackages,
+            BuildProducer<RuntimeInitializedClassBuildItem> runtimeClasses,
+            BuildProducer<NativeImageResourcePatternsBuildItem> resources,
+            BuildProducer<JniRuntimeAccessFieldBuildItem> jniFields,
+            BuildProducer<JniRuntimeAccessBuildItem> jniClasses) {
+        List<ZstdJar> jars = new ArrayList<>();
+
+        for (ResolvedDependency dependency : curateOutcome.getApplicationModel().getDependencies()) {
+            if ("com.github.luben".equals(dependency.getGroupId()) && "zstd-jni".equals(dependency.getArtifactId())) {
+                for (Path path : dependency.getResolvedPaths()) {
+                    jars.add(new ZstdJar(dependency.getVersion(), path));
+                }
+            }
+        }
+
+        produceZstdNativeItems(QuarkusClassLoader.isClassPresentAtRuntime(ZSTD_PACKAGE + ".Zstd"),
+                QuarkusClassLoader.isClassPresentAtRuntime("io.netty.handler.codec.compression.Zstd"),
+                System.getProperty("os.name"), jars, runtimePackages, runtimeClasses, resources, jniFields, jniClasses);
+    }
+
+    void produceZstdNativeItems(boolean zstdPresent, boolean nettyZstdPresent, String osName, List<ZstdJar> jars,
+            BuildProducer<RuntimeInitializedPackageBuildItem> runtimePackages,
+            BuildProducer<RuntimeInitializedClassBuildItem> runtimeClasses,
+            BuildProducer<NativeImageResourcePatternsBuildItem> resources,
+            BuildProducer<JniRuntimeAccessFieldBuildItem> jniFields,
+            BuildProducer<JniRuntimeAccessBuildItem> jniClasses) {
+        if (!zstdPresent) {
+            return;
+        }
+
+        runtimePackages.produce(new RuntimeInitializedPackageBuildItem(ZSTD_PACKAGE));
+
+        if (nettyZstdPresent) {
+            for (String name : List.of("Zstd", "ZstdOptions", "ZstdConstants")) {
+                runtimeClasses.produce(new RuntimeInitializedClassBuildItem("io.netty.handler.codec.compression." + name));
+            }
+        }
+
+        // Both Linux libraries, whatever the host is: a container build may target the other architecture. The library of the
+        // host is needed for a build with a local GraalVM.
+        List<String> globs = new ArrayList<>(List.of("linux/amd64/libzstd-jni-*.so", "linux/aarch64/libzstd-jni-*.so"));
+        String os = osName.toLowerCase(Locale.ROOT);
+
+        if (os.startsWith("mac")) {
+            globs.add("darwin/*/libzstd-jni-*.dylib");
+        } else if (os.startsWith("windows")) {
+            globs.add("win/*/libzstd-jni-*.dll");
+        }
+
+        resources.produce(NativeImageResourcePatternsBuildItem.builder().includeGlobs(globs).build());
+
+        for (String[] entry : ZSTD_JNI_FIELDS) {
+            for (int i = 1; i < entry.length; i++) {
+                jniFields.produce(new JniRuntimeAccessFieldBuildItem(ZSTD_PACKAGE + "." + entry[0], entry[i]));
+            }
+        }
+
+        // created by the C code
+        jniClasses.produce(new JniRuntimeAccessBuildItem(true, false, false, ZSTD_PACKAGE + ".ZstdFrameProgression"));
+
+        for (ZstdJar jar : jars) {
+            if (usesFfm(jar.path())) {
+                log.warnf("zstd-jni %s uses the foreign function API, which this extension does not register: zstd will not work in "
+                        + "the native image. Use com.github.luben:zstd-jni:1.5.7-16.", jar.version());
+            }
+        }
+    }
+
+    /**
+     * Whether a zstd-jni jar replaces its JNI classes by ones that use the foreign function API on Java 22 and later (1.5.7-18 on).
+     * The jar is read as a plain zip file: the build may run on a Java version that does not see the versioned entries.
+     */
+    static boolean usesFfm(Path jar) {
+        if (!Files.isRegularFile(jar)) {
+            return false;
+        }
+
+        try (ZipFile zip = new ZipFile(jar.toFile())) {
+            return zip.getEntry("META-INF/versions/22/com/github/luben/zstd/ZstdBinding.class") != null;
+        } catch (IOException e) {
+            log.warnf("could not read %s to check the zstd-jni version: %s", jar, e.getMessage());
+            return false;
         }
     }
 

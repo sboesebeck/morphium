@@ -3,6 +3,7 @@ name: Native image
 # MOR-225: the tests of the build run on the JVM. A native image failed twice (#612: all processes of one image created the same ids, #613: the build
 # stopped) while every test was green. This builds the native image of a small Quarkus application with morphium (quarkus-morphium/native-smoke), starts it
 # twice, and fails if it does not start or if both processes create ids that differ in the time only. See scripts/native/check-native-image.sh and docs/howtos/native-image.md.
+# It runs twice: the plain application and the one that also uses zstd-jni (--zstd, MOR-230).
 on:
   schedule:
     - cron: "17 3 * * 1"   # every Monday
@@ -29,7 +30,12 @@ jobs:
     timeout-minutes: 40
     permissions:
       contents: read
-    name: native image
+    strategy:
+      fail-fast: false
+      matrix:
+        variant: ["", "--zstd"]
+    # the plain variant keeps the name "native image", a variant gets its argument as a suffix
+    name: native image${{ matrix.variant && format(' {0}', matrix.variant) || '' }}
 
     steps:
       - name: Checkout
@@ -44,4 +50,4 @@ jobs:
 
       # No native-image on the runner: the script builds in the Mandrel builder container (Docker is on the runner)
       - name: Build the native image, start it twice, compare the ids
-        run: scripts/native/check-native-image.sh
+        run: scripts/native/check-native-image.sh ${{ matrix.variant }}
