@@ -1902,6 +1902,23 @@
     </span>
   </a>
   
+    <nav class="md-nav" aria-label="Query Derivation">
+      <ul class="md-nav__list">
+        
+          <li class="md-nav__item">
+  <a href="#property-names" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Property names
+      
+    </span>
+  </a>
+  
+</li>
+        
+      </ul>
+    </nav>
+  
 </li>
       
         <li class="md-nav__item">
@@ -2669,6 +2686,23 @@
     </span>
   </a>
   
+    <nav class="md-nav" aria-label="Query Derivation">
+      <ul class="md-nav__list">
+        
+          <li class="md-nav__item">
+  <a href="#property-names" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Property names
+      
+    </span>
+  </a>
+  
+</li>
+        
+      </ul>
+    </nav>
+  
 </li>
       
         <li class="md-nav__item">
@@ -3062,6 +3096,9 @@ accordingly (<code>QueryMethodBridge.java:84-108</code>).</p>
 <p><code>IgnoreCase</code> in front of an operator compares without case: <code>findByCodeIgnoreCaseBetween</code>, <code>findByStatusIgnoreCaseNotIn</code>, <code>findByNameIgnoreCaseContains</code>, <code>...IgnoreCaseGreaterThan</code>. It applies to its own
 condition only. Equality, <code>Not</code>, <code>In</code>, <code>NotIn</code>, <code>Like</code>, <code>Contains</code>, <code>StartsWith</code>, <code>EndsWith</code> and <code>Matches</code> use a regular expression with the option <code>i</code>; the ranges compare the lower-cased values
 (<code>$expr</code> with <code>$toLower</code>, so only ASCII letters are folded). <code>findByNameIgnoreCase</code> alone still means "equals, ignoring case".</p>
+<h3 id="property-names">Property names<a class="headerlink" href="#property-names" title="Permanent link">&para;</a></h3>
+<p>A name in a derived method is the Java name of a field, ignoring case (<code>id</code> is the <code>@Id</code> field); the names <code>Query.f()</code> accepts work too. A name that no persistent field has is refused, for conditions, <code>OrderBy</code>, <code>@OrderBy</code> and <code>Sort</code>: Spring when the repository is created (a <code>Sort</code> on the call), Quarkus at build time or on the first call. The exception is a value whose fields are not known (an <code>@AdditionalData</code> class, <code>Object</code>, an interface): there the rest of the name is passed as written, also in a delete.</p>
+<p>Paths go through embedded objects, lists, arrays and maps with <code>String</code> keys: <code>findByAddress_City</code> or <code>findByAddressCity</code>. <code>_</code> (in a <code>Sort</code> or <code>@OrderBy</code> also <code>.</code>) stands between every pair of names or between none; a map key always needs it. A field of the whole name wins over a path, and a name with two readings is refused. A path cannot go through a <code>@Reference</code> or <code>@Encrypted</code> field.</p>
 <h2 id="jdql-via-query">JDQL via <code>@Query</code><a class="headerlink" href="#jdql-via-query" title="Permanent link">&para;</a></h2>
 <p>For queries that don't fit the method-name convention, annotate a method with
 <code>@jakarta.data.repository.Query("...")</code> using JDQL (Jakarta Data Query Language).

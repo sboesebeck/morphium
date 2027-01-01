@@ -1917,6 +1917,17 @@
 </li>
       
         <li class="md-nav__item">
+  <a href="#supported-spring-boot-versions" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Supported Spring Boot versions
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
   <a href="#installation" class="md-nav__link">
     <span class="md-ellipsis">
       
@@ -2489,6 +2500,17 @@
 </li>
       
         <li class="md-nav__item">
+  <a href="#supported-spring-boot-versions" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Supported Spring Boot versions
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
   <a href="#installation" class="md-nav__link">
     <span class="md-ellipsis">
       
@@ -2663,20 +2685,52 @@ you are building a Spring Boot application against MongoDB via Morphium.</p>
 <li><strong>Declarative transactions</strong> — <code>@MorphiumTransactional</code> on a Spring bean method
   wraps the method body in <code>startTransaction()</code>/<code>commitTransaction()</code>/
   <code>abortTransaction()</code> via an AspectJ <code>@Around</code> advice, active only when
-  <code>spring-boot-starter-aop</code> is on the classpath.</li>
+  <code>spring-boot-starter-aspectj</code> is on the classpath.</li>
 <li><strong>Actuator health</strong> — a <code>HealthIndicator</code> reporting live MongoDB connection status
   (database, driver, replica-set state) under <code>/actuator/health</code>, active only when
-  <code>spring-boot-actuator</code> is present and a <code>Morphium</code> bean already exists.</li>
+  <code>spring-boot-health</code> is present (it comes with <code>spring-boot-starter-actuator</code>) and a <code>Morphium</code> bean already exists.</li>
 <li><strong>Test support</strong> — the companion <code>morphium-spring-boot-test</code> module provides
   <code>@MorphiumTest</code>, a composite annotation that wires <code>InMemDriver</code> (Morphium's
   in-memory MongoDB emulation) into a <code>@SpringBootTest</code>, so repository tests run
   without a MongoDB instance or container.</li>
 </ul>
+<h2 id="supported-spring-boot-versions">Supported Spring Boot versions<a class="headerlink" href="#supported-spring-boot-versions" title="Permanent link">&para;</a></h2>
+<p>The starter of Morphium 7.0 is built and tested with <strong>Spring Boot 4.2.1</strong> and needs <strong>Spring Boot 4.1 or newer</strong>. A sample application (repository, transaction,
+health endpoint, <code>@MorphiumTest</code>) ran on 4.2.1 and 4.1.4.</p>
+<table>
+<thead>
+<tr>
+<th>Spring Boot of the application</th>
+<th>What happens</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>4.1, 4.2</td>
+<td>Supported.</td>
+</tr>
+<tr>
+<td>4.0</td>
+<td>Not supported: 4.0 has had no open source support since 2026-12-31. The sample ran on 4.0.11.</td>
+</tr>
+<tr>
+<td>3.5 with the Boot parent or BOM</td>
+<td>Not supported. The sample starts, repositories and <code>@MorphiumTransactional</code> work, but <strong>the <code>morphium</code> health indicator is silently missing</strong>: Boot 3 has no <code>spring-boot-health</code> module. The BOM also downgrades Commons Lang to 3.17.0 (CVE-2025-48924, fixed in 3.18.0).</td>
+</tr>
+<tr>
+<td>3.5 without the Boot BOM</td>
+<td>Not supported. The sample does not start (<code>Could not find class [org.springframework.boot.thread.Threading]</code>): the starter brings <code>spring-boot-autoconfigure</code> 4.2.1 into the application.</td>
+</tr>
+</tbody>
+</table>
+<p>Applications on 3.x use the Morphium core (<code>de.caluga:morphium</code>) with a <code>@Bean</code> of their own, or stay on the 6.3 starter.</p>
+<p>Import the Spring Boot parent or BOM (<code>spring-boot-dependencies</code>). Without it, <code>spring-boot-autoconfigure</code> 4.2.1 from the starter can win over the version the
+application declares (it did in the sample, where the Morphium starter was declared first).</p>
 <h2 id="installation">Installation<a class="headerlink" href="#installation" title="Permanent link">&para;</a></h2>
 <div class="language-xml highlight"><pre><span></span><code><span id="__span-0-1"><a id="__codelineno-0-1" name="__codelineno-0-1" href="#__codelineno-0-1"></a><span class="nt">&lt;dependency&gt;</span>
 </span><span id="__span-0-2"><a id="__codelineno-0-2" name="__codelineno-0-2" href="#__codelineno-0-2"></a><span class="w">  </span><span class="nt">&lt;groupId&gt;</span>de.caluga<span class="nt">&lt;/groupId&gt;</span>
 </span><span id="__span-0-3"><a id="__codelineno-0-3" name="__codelineno-0-3" href="#__codelineno-0-3"></a><span class="w">  </span><span class="nt">&lt;artifactId&gt;</span>morphium-spring-boot-starter<span class="nt">&lt;/artifactId&gt;</span>
-</span><span id="__span-0-4"><a id="__codelineno-0-4" name="__codelineno-0-4" href="#__codelineno-0-4"></a><span class="w">  </span><span class="nt">&lt;version&gt;</span>6.3.9<span class="nt">&lt;/version&gt;</span>
+</span><span id="__span-0-4"><a id="__codelineno-0-4" name="__codelineno-0-4" href="#__codelineno-0-4"></a><span class="w">  </span><span class="nt">&lt;version&gt;</span>7.0.0<span class="nt">&lt;/version&gt;</span>
 </span><span id="__span-0-5"><a id="__codelineno-0-5" name="__codelineno-0-5" href="#__codelineno-0-5"></a><span class="nt">&lt;/dependency&gt;</span>
 </span></code></pre></div>
 <p>This module follows Morphium's regular release versioning — it is versioned and
@@ -2885,12 +2939,15 @@ standalone MongoDB node rejects multi-document transactions.</p>
 </span><span id="__span-4-11"><a id="__codelineno-4-11" name="__codelineno-4-11" href="#__codelineno-4-11"></a><span class="p">}</span>
 </span></code></pre></div>
 <p><code>@MorphiumTransactional</code> is picked up by an AspectJ <code>@Around</code> advice
-(<code>MorphiumTransactionAspect</code>) that is only active when <code>spring-boot-starter-aop</code> is on
+(<code>MorphiumTransactionAspect</code>) that is only active when <code>spring-boot-starter-aspectj</code> is on
 the classpath and a <code>Morphium</code> bean exists in the context. It starts a transaction
 before the advised method runs, commits on normal return, and aborts (rethrowing the
 original exception unchanged) if the method throws.</p>
+<p><code>spring-boot-starter-aspectj</code> comes with the Morphium starter since 7.0. Do not exclude it: without it, annotated methods run <strong>without a transaction and without
+a warning</strong>. An application that depends on <code>morphium-spring-boot-autoconfigure</code> only has to declare it. (It is the successor of <code>spring-boot-starter-aop</code>, which
+Spring Boot 4 does not have any more.)</p>
 <h2 id="health-actuator">Health / Actuator<a class="headerlink" href="#health-actuator" title="Permanent link">&para;</a></h2>
-<p>When <code>spring-boot-actuator</code> is on the classpath and a <code>Morphium</code> bean already exists,
+<p>When <code>spring-boot-health</code> is on the classpath (<code>spring-boot-starter-actuator</code> brings it) and a <code>Morphium</code> bean already exists,
 <code>MorphiumHealthAutoConfiguration</code> registers a <code>HealthIndicator</code> under
 <code>/actuator/health</code>:</p>
 <div class="language-json highlight"><pre><span></span><code><span id="__span-5-1"><a id="__codelineno-5-1" name="__codelineno-5-1" href="#__codelineno-5-1"></a><span class="p">{</span>

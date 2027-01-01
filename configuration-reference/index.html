@@ -3240,7 +3240,7 @@
 <tr>
 <td><code>setMinConnections(int)</code></td>
 <td>1</td>
-<td>Minimum connections per host</td>
+<td>Minimum connections per host. <code>PooledDriver</code> keeps one pooled connection per host also with 0, for its heartbeat</td>
 </tr>
 <tr>
 <td><code>setMaxConnections(int)</code></td>
@@ -3431,8 +3431,8 @@ TXT record, default.</p>
 </tr>
 <tr>
 <td><code>setLocalThreshold(int)</code></td>
-<td>15</td>
-<td>Local threshold for server selection (ms)</td>
+<td>-1 (off)</td>
+<td>Latency window in ms for <code>SECONDARY</code> and <code>SECONDARY_PREFERRED</code> (also when <code>NEAREST</code> or <code>PRIMARY_PREFERRED</code> fall back to a secondary): only secondaries whose average ping is within this much of the fastest reachable one are used. 0 or less: off. Before 7.0 the value had no effect</td>
 </tr>
 <tr>
 <td><code>setMaxConnectionIdleTime(int)</code></td>
@@ -3683,12 +3683,12 @@ before <code>start()</code>; an unset monitor inherits <code>driverSettings().ge
 <tr>
 <td><code>setThreadPoolMessagingCoreSize(int)</code></td>
 <td>0</td>
-<td>Thread pool core size</td>
+<td>Number of listener threads. 0: as many as the maximum; above 0: exactly that many</td>
 </tr>
 <tr>
 <td><code>setThreadPoolMessagingMaxSize(int)</code></td>
 <td>100</td>
-<td>Thread pool max size</td>
+<td>Number of listener threads if the core size is 0; without effect otherwise</td>
 </tr>
 <tr>
 <td><code>setThreadPoolMessagingKeepAliveTime(long)</code></td>
@@ -3713,20 +3713,21 @@ before <code>start()</code>; an unset monitor inherits <code>driverSettings().ge
 <tr>
 <td><code>setThreadPoolAsyncOpCoreSize(int)</code></td>
 <td>1</td>
-<td>Core thread pool size</td>
+<td>Lower bound of the pool size</td>
 </tr>
 <tr>
 <td><code>setThreadPoolAsyncOpMaxSize(int)</code></td>
 <td>1000</td>
-<td>Maximum thread pool size</td>
+<td>Upper bound of async operations running at the same time (1: one after the other)</td>
 </tr>
 <tr>
 <td><code>setThreadPoolAsyncOpKeepAliveTime(long)</code></td>
 <td>1000</td>
-<td>Thread keep-alive time (ms)</td>
+<td>Idle time after which a thread ends (ms)</td>
 </tr>
 </tbody>
 </table>
+<p>The pool has <code>min(max, max(core, maxConnections / 4))</code> threads (at least 1), 62 with the defaults. With the <code>SingleMongoConnectDriver</code> it has <code>core</code> threads.</p>
 <h2 id="writer-settings">Writer Settings<a class="headerlink" href="#writer-settings" title="Permanent link">&para;</a></h2>
 <p>Configure write operation behavior.</p>
 <div class="language-java highlight"><pre><span></span><code><span id="__span-16-1"><a id="__codelineno-16-1" name="__codelineno-16-1" href="#__codelineno-16-1"></a><span class="n">cfg</span><span class="p">.</span><span class="na">writerSettings</span><span class="p">()</span>

@@ -1179,6 +1179,17 @@
 </li>
         
           <li class="md-nav__item">
+  <a href="#tailable-cursors" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Tailable Cursors
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
   <a href="#transactions" class="md-nav__link">
     <span class="md-ellipsis">
       
@@ -2645,6 +2656,17 @@
 </li>
         
           <li class="md-nav__item">
+  <a href="#tailable-cursors" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Tailable Cursors
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
   <a href="#transactions" class="md-nav__link">
     <span class="md-ellipsis">
       
@@ -3310,6 +3332,46 @@ waits are acknowledged again. A step-down logs one INFO with the number of waits
 1. Start a primary node
 2. Store initial test data
 3. Start secondary nodes and verify data replication</p>
+<h3 id="tailable-cursors">Tailable Cursors<a class="headerlink" href="#tailable-cursors" title="Permanent link">&para;</a></h3>
+<p>A tailable <code>find</code> returns the matching documents that exist, and the <code>getMore</code>s then every matching document that is inserted, once and in the order of
+the writes, no matter which command wrote it (<code>insert</code>, an upsert, <code>findAndModify</code>, <code>bulkWrite</code>, <code>$merge</code>, a committed transaction, replication on a
+secondary). Updates, replaces and deletes are not delivered, refused documents neither. The first batch of the <code>find</code> holds at most <code>batchSize</code>
+documents (101 without one, none with 0), a <code>getMore</code> at most <code>batchSize</code> (100 without one or with 0); both stay below the maximum BSON size. What does
+not fit into the first batch comes with the <code>getMore</code>s, before the documents inserted later, and does not count for the 10000 unread documents below.
+<code>limit</code> cuts the result of the <code>find</code>; unlike mongod, documents inserted later are delivered beyond it. <code>singleBatch</code> is refused (2). The cursor on an
+empty capped collection stays open (mongod answers with the id 0). A drop or rename does not end the cursor: it goes on with a collection created again under the name.</p>
+<p>A cursor that the server cannot continue ends, and its <code>getMore</code> fails (kept for 10 seconds) instead of looking exhausted:</p>
+<table>
+<thead>
+<tr>
+<th>Code</th>
+<th>Name</th>
+<th>When</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>136</td>
+<td><code>CappedPositionLost</code></td>
+<td>more than 10000 documents were waiting to be read</td>
+</tr>
+<tr>
+<td>175</td>
+<td><code>QueryPlanKilled</code></td>
+<td>the filter failed on a document, or the node is re-syncing its data</td>
+</tr>
+<tr>
+<td>237</td>
+<td><code>CursorKilled</code></td>
+<td>a waiting <code>getMore</code> whose cursor was killed</td>
+</tr>
+<tr>
+<td>11600</td>
+<td><code>InterruptedAtShutdown</code></td>
+<td>a waiting <code>getMore</code> at the shutdown of the server</td>
+</tr>
+</tbody>
+</table>
 <h3 id="transactions">Transactions<a class="headerlink" href="#transactions" title="Permanent link">&para;</a></h3>
 <p>A transaction belongs to the logical session (<code>lsid</code>, per authenticated user) and its <code>txnNumber</code>, so a pooled client
 may send its statements and the commit over any connection. It works on a copy of the data taken at its start; the
@@ -3360,6 +3422,21 @@ periodic diff alone used to lose (#386).</p>
 <p>The DDL events follow mongod semantics: a change stream only sees them when it was opened with
 <code>showExpandedEvents: true</code>. Application change streams, messaging and cache synchronisation do not
 ask for them and keep seeing data events only.</p>
+<p>Capped collections are replicated with their options (#659): the creation of one is an expanded <code>create</code> event, and the initial sync, the consistency check after a
+restart and the periodic index sync copy the options of those that exist. There is no <code>create</code> event for a plain collection. A secondary does not evict on its own:
+the primary's evictions arrive as <code>delete</code> events, so all members hold the same documents. A secondary that runs an older version ignores the <code>create</code> event and keeps
+a plain collection.</p>
+<h3 id="collection-validators">Collection validators<a class="headerlink" href="#collection-validators" title="Permanent link">&para;</a></h3>
+<p><code>create</code> and <code>collMod</code> take <code>validator</code>, <code>validationLevel</code> and <code>validationAction</code> as mongod does, and every write on the primary is checked (#630): insert, update, upsert,
+findAndModify, bulkWrite, <code>$out</code>, <code>$merge</code> and transactions. Not supported: the <code>$jsonSchema</code> keyword <code>dependencies</code> (refused), update pipelines, and in <code>collMod</code> everything
+but the rule (<code>index</code>, <code>cappedSize</code>, <code>cappedMax</code> and views are refused with 115). <code>create</code> refuses views, <code>clusteredIndex</code>, <code>encryptedFields</code> (115), <code>expireAfterSeconds</code>
+without time series (72) and unknown options (40415). The level <code>constraint</code> is reached with <code>collMod</code> as on mongod 9: from <code>strict</code>,
+after <code>prepareConstraintValidationLevel: true</code>, with valid data. <code>collMod</code> needs <code>dbAdmin</code> and is not allowed in a transaction. The collation of a collection is used by its validator only. A validator needs a query this engine can evaluate;
+what it cannot enforce is refused at <code>create</code>. <code>admin</code>, <code>local</code>, <code>config</code> and <code>system.</code> collections take none.</p>
+<p>The rule travels with the <code>create</code> and <code>modify</code> events, the initial sync and the periodic sync; a secondary applies replicated writes without checking them. <strong>Upgrade all members
+before you create validators</strong>: a member of an older version creates a plain collection, and after a failover to it the rule is gone. A member that receives a rule it
+cannot compile keeps it, refuses writes on that collection while it is primary and logs that once. The restore of a dump does the same.</p>
+<p><code>bypassDocumentValidation</code> needs the action of that name, which <code>dbAdmin</code>, <code>dbAdminAnyDatabase</code>, <code>dbOwner</code> and <code>root</code> have, <code>readWrite</code> does not.</p>
 <h3 id="replication-buffer-sizing">Replication buffer sizing<a class="headerlink" href="#replication-buffer-sizing" title="Permanent link">&para;</a></h3>
 <p>Two buffers are bounded by bytes as well as by entry count, because every buffered event
 retains its full document - bulk writes of large documents otherwise pin gigabytes of heap:</p>
@@ -3380,7 +3457,7 @@ retains its full document - bulk writes of large documents otherwise pin gigabyt
 <tr>
 <td><code>--replay-buffer-events</code></td>
 <td><code>100000</code></td>
-<td>count bound of the replay buffer and event capacity of a replication watch cursor</td>
+<td>count bound of the replay buffer; event capacity of a replication watch cursor only with <code>--cursor-queue-budget 0</code></td>
 </tr>
 <tr>
 <td><code>--event-queue-budget</code></td>
@@ -3467,7 +3544,7 @@ replay buffer frees nothing while a cursor still references the payload:</p>
 <tr>
 <td><code>--replay-buffer-events</code></td>
 <td><code>100000</code></td>
-<td>one REPLICATION watch cursor's queue, as an event count (the same cap as the replay buffer); in the standard wiring it sets both the history limit and the replication cap, so a replication resume is refused up front only by the byte bound</td>
+<td>one REPLICATION watch cursor's queue, as an event count, only while <code>--cursor-queue-budget</code> is <code>0</code>; with a byte budget a replication cursor has no event count cap</td>
 </tr>
 <tr>
 <td><code>--global-cursor-budget</code></td>
@@ -3484,25 +3561,28 @@ global budget kills the cursor that currently holds the most buffered bytes, not
 happened to receive the triggering event - the replication watch receives every event and is
 rarely the culprit, while a genuinely slow consumer is the largest holder. The per-cursor budget
 bounds a single slow consumer; the global budget bounds their sum, which the per-cursor bound alone
-cannot. Replication watch cursors have a larger event count cap (<code>--replay-buffer-events</code>, default
-100000) than client cursors (<code>--cursor-queue-events</code>, default 10000), so one large insert command
-does not overflow a live replication cursor while the byte budget still bounds memory. A single
-command with more events than the cap still kills the cursor; because the same
-<code>--replay-buffer-events</code> value bounds the replay buffer, such a command also exceeds the replay
-buffer and leads to a full re-sync. A replication resume whose replay backlog would exceed either
-bound is answered ChangeStreamHistoryLost up front instead of being admitted and then killed
-mid-replay (see the resume-window discussion above). In the standard wiring <code>replay-buffer-events</code>
-sets both the history limit and the replication cap, so a replication resume is refused up front
-only by the byte bound, not by the event cap (a backlog beyond the event cap has already been
-evicted from the history). That comparison is deliberately conservative - a live consumer
-can drain while the replay runs, so a backlog that would in practice fit can still trigger a
-re-sync; the node is not electable while it syncs, which is the accepted price of never admitting
-a replay that would livelock instead.</p>
-<p><strong>Upgrade note:</strong> the replication cursor cap no longer follows <code>--cursor-queue-events</code>. A deployment
-that raised <code>--cursor-queue-events</code> above <code>--replay-buffer-events</code> to protect replication, or
-lowered <code>--replay-buffer-events</code> below 10000, gets a smaller replication cap than before and should
-set <code>--replay-buffer-events</code>. With <code>--cursor-queue-budget = 0</code> a replication cursor can now hold ten
-times as many events (100000 instead of 10000 by default).</p>
+cannot.</p>
+<p>A replication watch cursor is bounded by bytes only. Its limit is the larger of
+<code>--cursor-queue-budget</code> and <code>--replay-buffer</code> (256 MB by default, because queued events share their
+documents with the replay buffer), or four times <code>--cursor-queue-budget</code> when <code>--replay-buffer</code> is
+<code>0</code>. <code>--cursor-queue-budget</code> stays the reference size of the flow control below, which brakes the
+writers long before the limit. With <code>--cursor-queue-budget 0</code> there is no byte limit and no brake,
+and <code>--replay-buffer-events</code> is the only bound.</p>
+<p>Every single <code>insert</code> command fits into the default limit. Commands are not split: an <code>updateMany</code>
+or <code>deleteMany</code> whose events exceed the limit still kills the replication cursor, and the
+secondary then does a full re-sync. The writers are held back for at most
+<code>--replication-flow-control-max-wait</code> per write, so a stalled secondary lets the queue grow by one
+command per writing connection and wait interval until the limit is reached. With
+<code>--global-cursor-budget</code> set, the replication cursor can also be killed as the largest holder.</p>
+<p>A replication resume whose replay backlog would exceed the replication limit (and the headroom of
+the global budget) is answered ChangeStreamHistoryLost up front instead of being admitted and then
+killed mid-replay (see the resume-window discussion above). That comparison is deliberately
+conservative - a live consumer can drain while the replay runs, so a backlog that would in
+practice fit can still trigger a re-sync; the node is not electable while it syncs, which is the
+accepted price of never admitting a replay that would livelock instead.</p>
+<p><strong>Upgrade note:</strong> replication cursors no longer have an event count cap while
+<code>--cursor-queue-budget</code> is set, and their byte limit is no longer <code>--cursor-queue-budget</code> alone
+(default 256 MB instead of 64 MB). Plan the heap of the primary accordingly.</p>
 <h3 id="replication-flow-control">Replication flow control<a class="headerlink" href="#replication-flow-control" title="Permanent link">&para;</a></h3>
 <p>The budgets above are the last line of defence. Before a <em>replication</em> watch gets anywhere near
 its budget, a primary brakes the writers instead - the same idea as MongoDB's flow control (4.2+),
@@ -3544,10 +3624,8 @@ timeout.</p>
 </table>
 <p>How it works: the signal is the queued bytes of the replication watch cursors (the aggregates a
 secondary registers with the <code>poppyReplicationWatch</code> marker), relative to <code>cursor-queue-budget</code>;
-the slowest secondary decides. Flow control measures bytes only, not the event count: with the
-default budgets (64m, high water 50 percent, 100000-event replication cap) an event below about
-335 bytes can still reach the count cap before the byte high-water mark, so a burst of very small
-events is bound by the count cap and the re-sync that follows a kill, not by the brake. Above
+the slowest secondary decides. Flow control measures bytes only, which is why a replication cursor
+has no event count cap beside it (see above). Above
 high-water the gate closes: data writes (<code>insert</code>, <code>update</code>, <code>delete</code>, <code>findAndModify</code>,
 <code>bulkWrite</code>) are parked before they are applied, the connection stops
 reading from its socket, and the client's driver simply sees a slower write. Everything behind a
@@ -3579,6 +3657,8 @@ database, the same trust level the <code>poppyResumeSequence</code> resume marke
 monitoring guide for the full field list and what to alert on.</p>
 <h3 id="persistence-periodic-snapshots">Persistence (Periodic Snapshots)<a class="headerlink" href="#persistence-periodic-snapshots" title="Permanent link">&para;</a></h3>
 <p>PoppyDB can periodically dump all databases to disk and restore them on startup. This provides basic persistence for development and testing scenarios.</p>
+<p><strong>File names.</strong> A database whose name is plain printable ASCII without upper case letters and without characters or device names that a file system reserves is dumped to <code>&lt;db&gt;.morphium.gz</code>. Every other name is escaped, so that two databases never share a file: <code>~&lt;hex of the UTF-8 name&gt;.morphium.gz</code>, or <code>~h&lt;SHA-256&gt;.morphium.gz</code> for very long names. The name of the database is read from the content of the file. Files of older versions are restored and renamed with the next dump; a file that would be overwritten and cannot be assigned is set aside as <code>&lt;name&gt;.superseded[.n]</code>, never deleted. A database whose old file cannot be renamed is reported as skipped. An older version reads escaped files by their content and writes plain names again, so after a downgrade two such databases collide as before.</p>
+<p><strong>Dropped databases.</strong> At the first dump after a <code>dropDatabase</code> (also one that a secondary received by replication) the file of the database is renamed to <code>&lt;name&gt;.dropped</code>, so it is not restored; rename it back to <code>&lt;name&gt;.morphium.gz</code> to restore it. Only one such file per database is kept, a later drop replaces it. The file of a database that was never loaded, for example after a failed restore, stays. The drop is remembered in memory: a node that crashes before the next dump restores the database again.</p>
 <p><strong>How it works:</strong>
 - On startup: If dump files exist in the configured directory, they are automatically restored.
 - During runtime: If <code>--dump-interval</code> is set, databases are dumped periodically.
@@ -3621,7 +3701,8 @@ unbounded again.</p>
 <p>Restoring over an already-populated dataset (an in-process restore rather than a fresh
 start) makes the dump the source of truth: index definitions, TTL and capped bookkeeping of
 the replaced contents are discarded with the data they described, and whatever the dump
-carries is recreated in their place. Before 6.3.7 the pre-restore index state silently
+carries is recreated in their place. The options of capped collections are in the dump since
+7.0 (section <code>capped</code>); a collection restored from an older dump is a plain one. Before 6.3.7 the pre-restore index state silently
 survived such a restore and kept answering queries for documents that no longer existed.</p>
 <p>A BSON timestamp is stored, dumped and replicated as a timestamp (since 7.0): it sorts after
 the dates and matches no number, as on mongod. Values that an older version stored or dumped as
@@ -4350,7 +4431,9 @@ supports, so clients and tooling can adapt instead of discovering gaps at runtim
   (default <code>primaryPreferred</code>) and is unaffected.</li>
 <li><strong>A secondary refuses everything that changes data</strong> with <code>NotWritablePrimary</code> (10107), whatever
   the read preference says: the write commands, <code>collMod</code> and an aggregation with <code>$out</code> or
-  <code>$merge</code> at any position of the pipeline. Morphium sends such an aggregation to the primary.</li>
+  <code>$merge</code> at any position of the pipeline. Morphium sends such an aggregation to the primary, with the write
+  concern of the target class: PoppyDB waits for it as for any other write. On a single node <code>w</code> above 1 is
+  answered with a plain <code>ok:1</code>, where mongod reports <code>writeConcernError</code> 100.</li>
 </ul>
 <h3 id="java-morphium">Java (Morphium)<a class="headerlink" href="#java-morphium" title="Permanent link">&para;</a></h3>
 <div class="language-java highlight"><pre><span></span><code><span id="__span-28-1"><a id="__codelineno-28-1" name="__codelineno-28-1" href="#__codelineno-28-1"></a><span class="n">MorphiumConfig</span><span class="w"> </span><span class="n">cfg</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="k">new</span><span class="w"> </span><span class="n">MorphiumConfig</span><span class="p">();</span>

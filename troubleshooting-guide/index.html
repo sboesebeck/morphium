@@ -3454,7 +3454,7 @@ semantics of each level.</p>
 - Tailable cursor <code>getMore</code> returns immediately with no data on PoppyDB
 - Works fine on real MongoDB</p>
 <p><strong>Cause (fixed in 6.2.2):</strong> <code>getMore</code> for tailable cursors did not send <code>maxTimeMS</code>, causing PoppyDB to return immediately instead of waiting for new data.</p>
-<p><strong>Solution:</strong> Upgrade to 6.2.2+. The tailable cursor now sends <code>maxTimeMS=5000</code> (5s polling interval) by default.</p>
+<p><strong>Solution:</strong> Upgrade to 6.2.2+. Since 7.0 every <code>getMore</code> of <code>Query.tail()</code> carries <code>maxTimeMS</code>: the <code>maxWait</code> of the call, at most 10000 ms.</p>
 <h2 id="getting-help">Getting Help<a class="headerlink" href="#getting-help" title="Permanent link">&para;</a></h2>
 <p>When reporting issues, include:</p>
 <ol>

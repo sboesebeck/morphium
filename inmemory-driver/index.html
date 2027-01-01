@@ -1265,6 +1265,17 @@
 </li>
       
         <li class="md-nav__item">
+  <a href="#type-conversions" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Type conversions
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
   <a href="#geo-queries" class="md-nav__link">
     <span class="md-ellipsis">
       
@@ -1314,6 +1325,28 @@
     <span class="md-ellipsis">
       
         Performance Considerations
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#options-it-accepts-and-ignores" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Options it accepts and ignores
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#known-differences-in-matching" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Known differences in matching
       
     </span>
   </a>
@@ -3330,6 +3363,17 @@
 </li>
       
         <li class="md-nav__item">
+  <a href="#type-conversions" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Type conversions
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
   <a href="#geo-queries" class="md-nav__link">
     <span class="md-ellipsis">
       
@@ -3379,6 +3423,28 @@
     <span class="md-ellipsis">
       
         Performance Considerations
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#options-it-accepts-and-ignores" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Options it accepts and ignores
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#known-differences-in-matching" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Known differences in matching
       
     </span>
   </a>
@@ -3615,10 +3681,13 @@
 <h3 id="tailable-cursors">Tailable Cursors<a class="headerlink" href="#tailable-cursors" title="Permanent link">&para;</a></h3>
 <p><code>Query.tail()</code> and a tailable <code>find</code> deliver the matching documents that exist and then every matching document that is inserted, in the order of the writes.
 - Only inserts are delivered (an upsert that inserts is one). Updates, replaces and deletes are not.
+- A capped collection evicts after the insert, as mongod does, and a change stream gets a <code>delete</code> event for every evicted document. An upsert does not evict, the next <code>insert</code> does.
 - Documents that are inserted later are matched with the filter and collation of the query. The projection is applied to the first batch only.
+- The first batch holds the whole result of the <code>find</code>, <code>batchSize</code> does not apply to it; <code>singleBatch</code> is refused as on mongod.
 - A cursor holds at most 100000 unread documents (<code>InMemoryDriver.setTailCursorLimit</code>). With more it ends, and the <code>getMore</code> fails with code 136 (<code>CappedPositionLost</code>).
 - A cursor ends with <code>killCursors</code>, <code>resetData</code>, a shutdown of the driver, or when the connection that opened it is released. A drop or rename does not end it: it goes on with a collection that is created again under the name.
-- In server mode (PoppyDB) the driver keeps no tailable cursor, the server does.</p>
+- A <code>getMore</code> waits for documents for its <code>maxTimeMS</code>, within the read timeout of the caller; without one for the read timeout.
+- In server mode (PoppyDB) the server owns the cursor; the driver runs its <code>find</code> and reports the later inserts to it (<code>openServerTail</code>), see <a href="../poppydb/#tailable-cursors">PoppyDB, Tailable Cursors</a>.</p>
 <h3 id="messaging-system-v61">Messaging System (v6.1)<a class="headerlink" href="#messaging-system-v61" title="Permanent link">&para;</a></h3>
 <ul>
 <li>✅ <strong>StandardMessaging</strong>: Single-collection messaging with change streams</li>
@@ -3631,6 +3700,7 @@
 <ul>
 <li>✅ <strong>Single Field Indexes</strong>: Basic indexing support</li>
 <li>⚠️ <strong>Compound Indexes</strong>: Limited support</li>
+<li><strong>TTL indexes</strong>: single-field, several per collection; a document expires with the earliest one that covers it (<code>partialFilterExpression</code>). A compound index with <code>expireAfterSeconds</code> is refused with error 67 as on mongod; one that a dump or a node of an older version brings along is created without TTL (WARN)</li>
 <li>✅ <strong>Text Indexes</strong>: Full text search support with MongoDB-compatible <code>$text</code> queries (v6.1)</li>
 <li><strong>Geo indexes</strong>: <code>2d</code> and <code>2dsphere</code> decide which geo queries are answered, see <a href="#geo-queries">Geo queries</a> (they do not speed a query up)</li>
 <li><strong>Creating an index on keys that have one already</strong> changes nothing, also with other options (mongod answers error 85 there, this driver answers ok and logs a WARN). To turn an index into a TTL index or to change <code>expireAfterSeconds</code>, drop it first</li>
@@ -3933,6 +4003,8 @@ answer mongod's type/parse errors (<code>$out: 5</code> 16990, <code>$out: {}</c
 <code>$merge: {into: 5}</code> 51178, <code>$merge: {into: {coll missing}}</code> 5786801, <code>$lookup.from: 5</code> 9,
 <code>$unionWith.coll: 5</code> 14, <code>getMore.collection: 5</code> 14) instead of 73 or a cast error.
 The string form <code>{$merge: "coll"}</code> is accepted and executed like <code>{into: "coll"}</code>.
+<code>$out</code> and <code>$merge</code> are only accepted as the last stage, with mongod's codes (40601; inside
+<code>$facet</code> 40600, <code>$lookup</code> 51047, <code>$unionWith</code> 31441), also with the namespace checks off.
 <code>mapReduce.out</code> checks <code>replace</code>/<code>merge</code>/<code>reduce</code> and a <code>db</code> override; a <code>system.*</code> rename
 source is refused with 20 even when it exists. Deeply nested pipelines and <code>explain</code> of an
 <code>explain</code> are refused with mongod's codes (15 and 20) without overflowing the stack. Refusals
@@ -4061,8 +4133,19 @@ unusable bit mask raises a <code>MorphiumDriverException</code> with MongoDB's c
 <code>$all</code> is one condition per element. A null condition matches a missing field of a document on the path, not an array without documents.</p>
 <h2 id="timestamps-and-dates">Timestamps and dates<a class="headerlink" href="#timestamps-and-dates" title="Permanent link">&para;</a></h2>
 <p><code>$currentDate</code> can store a BSON timestamp, and replies carry <code>operationTime</code> and <code>$clusterTime</code> as timestamps. Conversions and arithmetic on dates and
-timestamps in aggregation expressions answer and refuse as on MongoDB (#401). <code>$convert</code> converts dates and timestamps only, other values are handed on as
-they are. Change events keep <code>clusterTime</code> as epoch milliseconds.</p>
+timestamps in aggregation expressions answer and refuse as on MongoDB (#401). Change events keep <code>clusterTime</code> as epoch milliseconds.</p>
+<h2 id="type-conversions">Type conversions<a class="headerlink" href="#type-conversions" title="Permanent link">&para;</a></h2>
+<p><code>$convert</code> and <code>$toBool</code>, <code>$toDate</code>, <code>$toDecimal</code>, <code>$toDouble</code>, <code>$toInt</code>, <code>$toLong</code>, <code>$toObjectId</code>, <code>$toString</code>, <code>$toUUID</code>, <code>$toArray</code> and <code>$toObject</code>
+answer as MongoDB 9.0, including <code>base</code>, <code>format</code>, <code>byteOrder</code>, the vector format (binData subtype 9) and the error codes (#629). An impossible
+conversion is error 241, the only one <code>onError</code> catches.</p>
+<p>Differences to MongoDB:</p>
+<ul>
+<li>A string is read as a date with the parser of <code>$toDate</code>: ISO-8601 with <code>T</code>. MongoDB also reads <code>2026-12-31 10:20:30</code> and <code>20261231</code>; here that is error 241.</li>
+<li>A number string of more than 10,000 characters is not converted to decimal (error 241).</li>
+<li><code>$toString</code> of a document escapes a quote in a key; MongoDB writes it as it is.</li>
+<li><code>$substr*</code> of a timestamp answers <code>Timestamp(t, i)</code>; MongoDB answers a date in the local time of the server.</li>
+<li>A binData of the old UUID subtype 3 is read as a <code>UUID</code> by a wire driver and counts as subtype 4.</li>
+</ul>
 <h2 id="geo-queries">Geo queries<a class="headerlink" href="#geo-queries" title="Permanent link">&para;</a></h2>
 <p>Supported as on MongoDB (#401):</p>
 <ul>
@@ -4239,6 +4322,16 @@ must use the same value, an instance that disagrees is refused with an
   <code>Query.setCollation(...)</code> and the collation of a command put a collation into a query; <code>@Collation</code> on an entity
   and the <code>locale</code> of an <code>@Index</code> do not, so queries without <code>setCollation</code> keep using their indexes. A unique index
   with a collation is enforced binary ("a" and "A" are two values).</li>
+</ul>
+<h3 id="options-it-accepts-and-ignores">Options it accepts and ignores<a class="headerlink" href="#options-it-accepts-and-ignores" title="Permanent link">&para;</a></h3>
+<p><code>querySettings</code>, <code>allowPartialResults</code> and the write concern of an aggregation with <code>$out</code> or <code>$merge</code>. A <code>hint</code> is checked like MongoDB does (MOR-110) but
+chooses no plan: a hint of a partial index does not limit the result, and <code>{$natural: -1}</code> reverses only a <code>find</code>.</p>
+<h3 id="known-differences-in-matching">Known differences in matching<a class="headerlink" href="#known-differences-in-matching" title="Permanent link">&para;</a></h3>
+<ul>
+<li>The option <code>l</code> of a stored regular expression cannot be held by <code>java.util.regex.Pattern</code> and is lost when it is read and written back.</li>
+<li>The <code>@collation=</code> types of a locale are accepted, but the JDK has no tailoring for most of them, so the order differs.</li>
+<li>The default collation of a collection is used by its validator only, not by queries and indexes (MOR-260).</li>
+<li><code>$sampleRate</code> is refused (MOR-261).</li>
 </ul>
 <h2 id="testing-strategies">Testing Strategies<a class="headerlink" href="#testing-strategies" title="Permanent link">&para;</a></h2>
 <h3 id="unit-tests">Unit Tests<a class="headerlink" href="#unit-tests" title="Permanent link">&para;</a></h3>

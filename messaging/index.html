@@ -1704,6 +1704,28 @@
   
 </li>
         
+          <li class="md-nav__item">
+  <a href="#waiting-for-an-answer-inside-a-listener" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Waiting for an answer inside a listener
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#a-stalled-direct-message-stream-dualchannelmessaging" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        A stalled direct message stream (DualChannelMessaging)
+      
+    </span>
+  </a>
+  
+</li>
+        
       </ul>
     </nav>
   
@@ -2561,6 +2583,28 @@
   
 </li>
         
+          <li class="md-nav__item">
+  <a href="#waiting-for-an-answer-inside-a-listener" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Waiting for an answer inside a listener
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#a-stalled-direct-message-stream-dualchannelmessaging" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        A stalled direct message stream (DualChannelMessaging)
+      
+    </span>
+  </a>
+  
+</li>
+        
       </ul>
     </nav>
   
@@ -2828,6 +2872,21 @@ without adding latency at low traffic. See
 <p>Change stream callbacks and message dispatch run on platform threads. Virtual threads were
 tried here but rolled back in 6.2.x: JDK 21's <code>synchronized</code> pinning caused deadlocks under
 load. Re-evaluation is planned once JEP 491 (JDK 24+) is the baseline.</p>
+<h3 id="waiting-for-an-answer-inside-a-listener">Waiting for an answer inside a listener<a class="headerlink" href="#waiting-for-an-answer-inside-a-listener" title="Permanent link">&para;</a></h3>
+<p>A listener may call <code>sendAndAwaitFirstAnswer</code> / <code>sendAndAwaitAnswers</code>, also with <code>multithreadded=false</code> or
+when all threads of the pool wait: an awaited answer is handed to its caller by the thread that received it
+(change stream or poll) and needs no listener thread. Its <code>processed_by</code> mark is written afterwards.</p>
+<p>This is <strong>not</strong> true for the callbacks of <code>sendAndAwaitAsync</code>. A callback is user code and runs on a listener
+thread (with <code>multithreadded=false</code>: on the messaging thread, or the thread that received the answer). A
+listener that waits for something a callback does - a latch, a future the callback completes - can wait
+for ever once no thread is free for the callback. Use <code>sendAndAwait*</code> there.</p>
+<h3 id="a-stalled-direct-message-stream-dualchannelmessaging">A stalled direct message stream (DualChannelMessaging)<a class="headerlink" href="#a-stalled-direct-message-stream-dualchannelmessaging" title="Permanent link">&para;</a></h3>
+<p>The stream of the direct messages is not restarted when it stops delivering; the fallback poll
+(<code>messagingFallbackPollInterval</code>) finds what it misses. When three fallback polls in a row find direct
+messages that no event announced, over at least two intervals, while the stream claims to be live, this is
+logged as one WARN (<code>... claims to be live, but ... fallback polls in a row found direct messages it did not announce</code>). Direct messages and answers then take up to one interval. The next WARN comes only after the
+stream has delivered an event again. A single such line can be a false alarm; if it recurs, check the change
+stream (server log, network) or restart the instance.</p>
 <h2 id="built-in-status-monitoring">Built-in Status Monitoring<a class="headerlink" href="#built-in-status-monitoring" title="Permanent link">&para;</a></h2>
 <p><strong>Every Morphium messaging instance automatically includes a status listener</strong> that responds to queries on the <code>morphium_status</code> topic. This provides comprehensive monitoring without any configuration.</p>
 <h3 id="status-query-levels">Status Query Levels<a class="headerlink" href="#status-query-levels" title="Permanent link">&para;</a></h3>
