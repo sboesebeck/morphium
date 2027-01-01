@@ -72,26 +72,13 @@ public final class FindMethodBridge {
         Query query = morphium.createQueryFor(entityClass);
 
         // Apply equality conditions from @By parameters
-        if (!conditionsSpec.isEmpty()) {
-            for (String part : conditionsSpec.split(",")) {
-                String[] fieldAndIdx = part.split(":");
-                String javaField = fieldAndIdx[0];
-                int paramIdx = Integer.parseInt(fieldAndIdx[1]);
-                String mongoField = resolveMongoField(morphium, entityClass, javaField);
-                query.f(mongoField).eq(args[paramIdx]);
-            }
-        }
+        applyEquals(query, morphium, entityClass, conditionsSpec, args);
 
         // The static @OrderBy first, then every dynamic Sort / Sort... / Order in the order of the parameters (MOR-081). The merged list is also the keyset of a CursoredPage.
-        List<SortPlan.Entry> dynamicEntries = SortPlan.dynamic(args);
-        List<SortPlan.Entry> allSorts = SortPlan.merge(SortPlan.fromSpec(orderBySpec), dynamicEntries);
-        SortPlan.apply(query, allSorts, morphium, entityClass);
-        List<CursorHelper.SortSpec> dynamicSortSpecs = new ArrayList<>();
-        if (!dynamicEntries.isEmpty()) {
-            for (SortPlan.Entry e : allSorts) {
-                dynamicSortSpecs.add(new CursorHelper.SortSpec(e.property(), e.ascending()));
-            }
-        }
+        // Every property is the Java path of the resolver, so that address_City and address.city are one sort and the cursor can read the value; an unknown one is refused.
+        PropertyResolver resolver = new PropertyResolver(morphium.getARHelper(), entityClass);
+        List<SortPlan.Entry> allSorts = SortPlan.merge(javaPaths(resolver, SortPlan.fromSpec(orderBySpec)), javaPaths(resolver, SortPlan.dynamic(args)));
+        SortPlan.apply(query, allSorts, property -> resolver.property(property).storedPaths().get(0));
 
         // Apply Limit parameter
         if (limitParamIndex >= 0 && args[limitParamIndex] != null) {
@@ -105,8 +92,9 @@ public final class FindMethodBridge {
             PageRequest pageRequest = (PageRequest) args[pageRequestParamIndex];
 
             if (returnsCursoredPage) {
-                return executeCursoredFind(query, pageRequest, conditionsSpec, orderBySpec,
-                        morphium, entityClass, args, dynamicSortSpecs);
+                return executeCursoredFind(query, pageRequest, conditionsSpec,
+                        morphium, entityClass, args,
+                        allSorts.stream().map(e -> new CursorHelper.SortSpec(e.property(), e.ascending())).toList());
             }
 
             int size = pageRequest.size();
@@ -119,13 +107,7 @@ public final class FindMethodBridge {
             if (pageRequest.requestTotal()) {
                 // Re-create query for total count (without skip/limit)
                 Query countQuery = morphium.createQueryFor(entityClass);
-                if (!conditionsSpec.isEmpty()) {
-                    for (String p : conditionsSpec.split(",")) {
-                        String[] fieldAndIdx = p.split(":");
-                        String mongoField = resolveMongoField(morphium, entityClass, fieldAndIdx[0]);
-                        countQuery.f(mongoField).eq(args[Integer.parseInt(fieldAndIdx[1])]);
-                    }
-                }
+                applyEquals(countQuery, morphium, entityClass, conditionsSpec, args);
                 totalElements = countQuery.countAll();
             }
             return new MorphiumPage<>(content, totalElements, pageRequest);
@@ -148,44 +130,23 @@ public final class FindMethodBridge {
      * Executes the cursor-paged branch of {@link #executeFind} for {@code @Find} methods
      * returning {@code CursoredPage<T>}.
      *
-     * @param query           the base query with conditions and static ordering already applied
-     * @param pageRequest     the requested page (cursor/offset mode, size, whether to compute totals)
-     * @param conditionsSpec  encoded conditions, used to rebuild an unrestricted count query
-     * @param orderBySpec     encoded static {@code @OrderBy} ordering, used as the keyset fallback
-     *                        when no dynamic {@code Sort}/{@code Order} argument was supplied
-     * @param morphium        the Morphium instance
-     * @param entityClass     the entity class
-     * @param args            the method arguments (for re-applying conditions to the count query)
-     * @param dynamicSortSpecs the sort fields already derived from a dynamic {@code Sort}/{@code Order}
-     *                         method parameter and applied to {@code query} by {@link #executeFind},
-     *                         empty if no such parameter was present
+     * @param query          the base query with conditions and ordering already applied
+     * @param pageRequest    the requested page (cursor/offset mode, size, whether to compute totals)
+     * @param conditionsSpec encoded conditions, used to rebuild an unrestricted count query
+     * @param morphium       the Morphium instance
+     * @param entityClass    the entity class
+     * @param args           the method arguments (for re-applying conditions to the count query)
+     * @param sortSpecs      the keyset: the static {@code @OrderBy} and every dynamic sort, as Java paths
      * @return the cursored page of results
      * @throws IllegalArgumentException if {@code pageRequest} requires a cursor but none is present
      */
     @SuppressWarnings({"unchecked", "rawtypes"})
-    private static Object executeCursoredFind(Query query, PageRequest pageRequest,
-                                               String conditionsSpec, String orderBySpec,
+    private static Object executeCursoredFind(Query query, PageRequest pageRequest, String conditionsSpec,
                                                Morphium morphium, Class entityClass,
-                                               Object[] args, List<CursorHelper.SortSpec> dynamicSortSpecs) {
-        // The keyset for cursor pagination can come from two independent sources: a dynamic
-        // Sort/Order method parameter (already applied to `query` by executeFind() above) and the
-        // static @OrderBy annotation (orderBySpec). Using only orderBySpec here (as before) silently
-        // dropped a dynamic Sort/Order argument, leaving the cursor without the actual sort key that
-        // was applied to the query. Decision: a dynamic Sort/Order parameter, when present, wins over
-        // the static @OrderBy annotation — it is the caller's explicit, per-call choice and mirrors
-        // how query.sort() itself is applied last (overwriting any static sort) in executeFind().
-        List<CursorHelper.SortSpec> sortSpecs = !dynamicSortSpecs.isEmpty()
-                ? dynamicSortSpecs
-                : CursorHelper.parseSortSpecs(orderBySpec);
+                                               Object[] args, List<CursorHelper.SortSpec> sortSpecs) {
         return CursorHelper.page(query, pageRequest, sortSpecs, () -> {
             Query countQuery = morphium.createQueryFor(entityClass);
-            if (!conditionsSpec.isEmpty()) {
-                for (String p : conditionsSpec.split(",")) {
-                    String[] fieldAndIdx = p.split(":");
-                    String mongoField = resolveMongoField(morphium, entityClass, fieldAndIdx[0]);
-                    countQuery.f(mongoField).eq(args[Integer.parseInt(fieldAndIdx[1])]);
-                }
-            }
+            applyEquals(countQuery, morphium, entityClass, conditionsSpec, args);
             return countQuery;
         }, morphium, entityClass);
     }
@@ -225,15 +186,7 @@ public final class FindMethodBridge {
         Class entityClass = repo.getMetadata().entityClass();
         Query query = morphium.createQueryFor(entityClass);
 
-        if (!conditionsSpec.isEmpty()) {
-            for (String part : conditionsSpec.split(",")) {
-                String[] fieldAndIdx = part.split(":");
-                String javaField = fieldAndIdx[0];
-                int paramIdx = Integer.parseInt(fieldAndIdx[1]);
-                String mongoField = resolveMongoField(morphium, entityClass, javaField);
-                query.f(mongoField).eq(args[paramIdx]);
-            }
-        }
+        applyEquals(query, morphium, entityClass, conditionsSpec, args);
 
         // Query-based delete (single round-trip, server-side) instead of loading every matching
         // entity into memory and deleting one by one: more efficient for large deletes, and more
@@ -283,12 +236,42 @@ public final class FindMethodBridge {
                 repo.getAsyncExecutor());
     }
 
-    @SuppressWarnings("unchecked")
-    private static String resolveMongoField(Morphium morphium, Class entityClass, String javaFieldName) {
-        try {
-            return morphium.getARHelper().getMongoFieldName(entityClass, javaFieldName);
-        } catch (Exception e) {
-            return javaFieldName;
+    /**
+     * The equality conditions of the {@code @By} / named parameters of a method. Every name is resolved before a condition is added, so an unknown one leaves nothing executed
+     * (MOR-236). A field of the entity keeps {@code f(...)}, which converts references and ids; a path is asked for under its stored name.
+     */
+    @SuppressWarnings({"unchecked", "rawtypes"})
+    private static void applyEquals(Query query, Morphium morphium, Class entityClass, String conditionsSpec, Object[] args) {
+        if (conditionsSpec.isEmpty()) {
+            return;
         }
+
+        PropertyResolver resolver = new PropertyResolver(morphium.getARHelper(), entityClass);
+        List<Object[]> resolved = new ArrayList<>();
+
+        for (String part : conditionsSpec.split(",")) {
+            String[] fieldAndIdx = part.split(":");
+
+            // {$comment: ...} and the like are no condition: the statement would run without it
+            if (fieldAndIdx[0].startsWith("$")) {
+                throw new IllegalArgumentException("'" + fieldAndIdx[0] + "' is no property of " + entityClass.getSimpleName());
+            }
+
+            resolved.add(new Object[] {resolver.parameterProperty(fieldAndIdx[0]), args[Integer.parseInt(fieldAndIdx[1])]});
+        }
+
+        for (Object[] condition : resolved) {
+            PropertyResolver.Property property = (PropertyResolver.Property) condition[0];
+
+            if (property.path().indexOf('.') < 0 && morphium.getARHelper().getField(entityClass, property.path()) != null) {
+                query.f(property.path()).eq(condition[1]);
+            } else {
+                QueryExecutor.applyEquals(query, property, condition[1], morphium, entityClass);
+            }
+        }
+    }
+
+    private static List<SortPlan.Entry> javaPaths(PropertyResolver resolver, List<SortPlan.Entry> entries) {
+        return entries.stream().map(e -> new SortPlan.Entry(resolver.property(e.property()).path(), e.ascending())).toList();
     }
 }

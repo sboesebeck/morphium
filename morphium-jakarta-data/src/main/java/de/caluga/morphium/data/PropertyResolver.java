@@ -20,6 +20,7 @@ import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 import java.util.TreeSet;
 
 /**
@@ -66,12 +67,12 @@ public final class PropertyResolver {
      * @throws IllegalArgumentException if the entity has no such property, or if the name can be read in several ways
      */
     public String resolve(String name) {
-        return find(MethodNameParser.decapitalize(name), true).path();
+        return find(MethodNameParser.decapitalize(name), true, true, true).path();
     }
 
     /** {@link #resolve} for the condition of an {@code updateBy} method: the update is a JDQL statement, which does not translate names behind a list or map */
     public String resolveUpdateCondition(String name) {
-        Property property = find(MethodNameParser.decapitalize(name), true);
+        Property property = find(MethodNameParser.decapitalize(name), true, true, true);
 
         if (property.throughContainer()) {
             throw new IllegalArgumentException("The condition of an updateBy method cannot name the path '" + property.path() + "' through a list or map; use @AtomicUpdate or @Query");
@@ -86,11 +87,67 @@ public final class PropertyResolver {
      * @throws IllegalArgumentException as {@link #resolve}
      */
     public Property property(String name) {
-        return find(name, false);
+        return find(name, false, true, true);
     }
 
-    private Property find(String name, boolean methodName) {
-        Walk root = new Walk(entity, new HashMap<>(), List.of(), List.of(""), null, false);
+    /**
+     * The property of a {@code @Find} / {@code @Delete} parameter or {@code @By} value (MOR-236): the name as written, with the delimiter {@code _} or {@code .} between the names of a
+     * path. Names written together ({@code addressCity} for {@code address.city}) are no path here (Jakarta Data 1.0, 3.2.2).
+     *
+     * @throws IllegalArgumentException as {@link #resolve}
+     */
+    public Property parameterProperty(String name) {
+        return find(name, false, false, true);
+    }
+
+    /**
+     * The property that a JDQL statement names (MOR-237): a field or a path with the delimiter {@code .}.
+     *
+     * @return empty if the entity has no such property, or a path that cannot be translated: the statement is then sent as it is written
+     */
+    public Optional<Property> statementProperty(String path) {
+        if (path.startsWith("$") || path.indexOf('.') < 0 && step(root(), path, false) == null) {
+            return Optional.empty();
+        }
+
+        try {
+            return Optional.of(find(path, false, false, false));
+        } catch (IllegalArgumentException e) {
+            return Optional.empty();
+        }
+    }
+
+    /** whether the path goes on behind a list or array without naming a position: {@code items.productName}, as far as the classes tell */
+    public boolean crossesListWithoutPosition(String path) {
+        Walk walk = root();
+
+        for (String part : path.split("\\.", -1)) {
+            Walk value = elements(walk);
+
+            if (value != walk && (part.isEmpty() || !part.chars().allMatch(Character::isDigit))) {
+                return true;
+            }
+
+            try {
+                walk = step(walk, part, false);
+            } catch (IllegalArgumentException e) {
+                return false;
+            }
+
+            if (walk == null) {
+                return false;
+            }
+        }
+
+        return false;
+    }
+
+    private Walk root() {
+        return new Walk(entity, new HashMap<>(), List.of(), List.of(""), null, false);
+    }
+
+    private Property find(String name, boolean methodName, boolean compoundNames, boolean asWrittenForAdditionalData) {
+        Walk root = root();
         // $natural and the like are no property
         if (name.startsWith("$")) {
             return new Property(name, List.of(name), null, false, null);
@@ -122,7 +179,7 @@ public final class PropertyResolver {
             if (walk != null) {
                 return property(walk);
             }
-        } else {
+        } else if (compoundNames) {
             Map<String, Property> readings = new LinkedHashMap<>();
             List<String> blocked = new ArrayList<>();
             compound(root, camelCaseWords(name), 0, readings, blocked);
@@ -141,7 +198,7 @@ public final class PropertyResolver {
             }
         }
 
-        if (helper.hasAdditionalData(entity)) {
+        if (asWrittenForAdditionalData && helper.hasAdditionalData(entity)) {
             return new Property(name, List.of(name), null, false, null);
         }
 
@@ -433,7 +490,7 @@ public final class PropertyResolver {
         }
 
         // "id(this)" is By.ID of Jakarta Data
-        if (name.equalsIgnoreCase("id") || name.equals("id(this)")) {
+        if (name.equalsIgnoreCase("id") || name.equalsIgnoreCase("id(this)")) {
             for (Field f : helper.getAllFields(type)) {
                 if (f.isAnnotationPresent(Id.class)) {
                     return new Hit(type, f);

@@ -183,6 +183,8 @@ A name in a derived method is the Java name of a field, ignoring case (`id` is t
 
 Paths go through embedded objects, lists, arrays and maps with `String` keys: `findByAddress_City` or `findByAddressCity`. `_` (in a `Sort` or `@OrderBy` also `.`) stands between every pair of names or between none; a map key always needs it. A field of the whole name wins over a path, and a name with two readings is refused. A path cannot go through a `@Reference` or `@Encrypted` field.
 
+The names of `@Find` / `@Delete` parameters and `@By` values are resolved the same way, with one difference: a path needs `_` or `.` between its names (Jakarta Data 1.0, 3.2.2), `addressCity` is no path there.
+
 ## JDQL via `@Query`
 
 For queries that don't fit the method-name convention, annotate a method with
@@ -298,9 +300,9 @@ public interface ProductRepository extends MorphiumRepository<Product, MorphiumI
 }
 ```
 
-`@Delete` with `@By` parameters loads matching entities and deletes them one by one via
-`morphium.delete(entity)` (`FindMethodBridge.java:251-254`) — unlike derived
-`deleteBy*` methods, which use a bulk `query.delete()`.
+`@Delete` with `@By` parameters deletes with one bulk `query.delete()`, like the derived `deleteBy*` methods.
+
+The names are those of "Property names" above: a field, a stored name, or a path with `_` or `.` (`@By("address_City")`, `@By("items.productName")`, `@By("id(this)")`), also in `@OrderBy` and `Sort`. An unknown name is refused before anything runs. Only the current stored name is asked for, not the names of `@Aliases`. A condition parameter needs `@By` or a name: without `-parameters` the Quarkus build fails and the Spring repository refuses the call.
 
 Every parameter is bound as an equality, so the Jakarta Data 1.1 ways to say something else are refused instead of being run as an equality: a parameter with
 `@Is` (`@Is(AtLeast.class) int min` would become `price = min`), a parameter of a `jakarta.data.constraint` type or a `Restriction`, and a method with `@First`

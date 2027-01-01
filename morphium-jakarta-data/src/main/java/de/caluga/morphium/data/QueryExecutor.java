@@ -137,6 +137,16 @@ public final class QueryExecutor {
         }
     }
 
+    /** the equality of {@code property} with {@code value}, under its current stored name only: a {@code @Find} or {@code @Delete} parameter (MOR-236) */
+    @SuppressWarnings("rawtypes")
+    static void applyEquals(Query query, PropertyResolver.Property property, Object value, Morphium morphium, Class<?> entityClass) {
+        Condition cond = new Condition(property.path(), Operator.EQ, 0);
+        Object[] given = {value};
+        Object[] args = convertIds(marshallEnums(given, cond, morphium, property.leaf()), cond, morphium, property.leaf());
+        String stored = property.storedPaths().get(0);
+        addRawConditionToQuery(query, buildRawCondition(stored, stored, cond, args, given, morphium, entityClass));
+    }
+
     /**
      * The condition on a field with {@code @Aliases}, over the current mongo name and all aliases. A document holds the value under one of the names, the others are missing there, so
      * a condition that a missing field satisfies ({@code IsNull}, equals null, a negated value) has to hold for EVERY name ({@code $and}): with {@code $or} it would be true for almost

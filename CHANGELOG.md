@@ -363,6 +363,9 @@ One atomic conditional update or upsert per repository method (`where`, `set`, `
 
 ### Fixed
 
+#### Jakarta Data: `@Find`, `@Delete` and `@By` ask for the stored names (MOR-236)
+A path (`address_City`, `address.city`, through lists, arrays and maps) was sent as written or refused by `Query.f()`, so it found and deleted nothing when a stored name differs from the Java name. The names are resolved like in derived methods (names written together, `addressCity`, are no path here), `@OrderBy` and `Sort` too, and an unknown name is refused before anything runs. The Quarkus build fails for a condition parameter that has neither `@By` nor a name (compiled without `-parameters`): it was left out, so a `@Delete` ran without that condition.
+
 #### `Query.f()` dropped the segments of a path behind a Java array
 `f("parts.name")` on a field declared as `Part[]` sent `{parts: ...}`: the query asked the array field itself for the value, so a condition on it matched other documents than asked for, also for `delete()`. The rest of the path is taken as written, as behind a `List`.
 
