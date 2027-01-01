@@ -1478,22 +1478,6 @@ public class PoppyDB {
     }
 
     /**
-     * (Re-)point replication at {@code leaderId}, tearing down any existing ReplicationManager
-     * first. Called from both {@link #onLeaderDiscovered} (follower learns of a new leader via
-     * heartbeat - the common case) and {@link #onLeadershipChange} stepping-down-from-leader path
-     * (this node just got demoted and needs to catch up on a leader that discovery already raced
-     * past - see the comment there). Idempotent for repeated calls: a leaderId equal to the one
-     * already being replicated from, a null/malformed id, or a call while this node is itself
-     * primary, are all safe no-ops - so it tolerates being invoked redundantly from both paths for
-     * the same leader without re-tearing-down a healthy ReplicationManager.
-     *
-     * <p>{@code leaderTerm} is the term of the AppendEntries that made the leader known; together with the
-     * address it labels the data position of the new manager for its whole life (#713).
-     * {@code delayOnFailureMs} is the delay before the next retry if this attempt fails (Finding B
-     * hardening) - see {@link #scheduleReplicationRetry(long)}; only the retry chain passes anything
-     * but {@link #REPLICATION_RETRY_INITIAL_DELAY_MS}.
-     */
-    /**
      * Wires the callbacks through which a ReplicationManager reports to the node it serves. One
      * place for both creation sites (the election path and static mode), so the two cannot
      * drift. Every callback is bound to THIS manager instance: a superseded manager firing late
@@ -1516,6 +1500,22 @@ public class PoppyDB {
         rm.setOnLocalDataCleared(() -> onLocalDataClearedForSync(rm));
     }
 
+    /**
+     * (Re-)point replication at {@code leaderId}, tearing down any existing ReplicationManager
+     * first. Called from both {@link #onLeaderDiscovered} (follower learns of a new leader via
+     * heartbeat - the common case) and {@link #onLeadershipChange} stepping-down-from-leader path
+     * (this node just got demoted and needs to catch up on a leader that discovery already raced
+     * past - see the comment there). Idempotent for repeated calls: a leaderId equal to the one
+     * already being replicated from, a null/malformed id, or a call while this node is itself
+     * primary, are all safe no-ops - so it tolerates being invoked redundantly from both paths for
+     * the same leader without re-tearing-down a healthy ReplicationManager.
+     *
+     * <p>{@code leaderTerm} is the term of the AppendEntries that made the leader known; together with the
+     * address it labels the data position of the new manager for its whole life (#713).
+     * {@code delayOnFailureMs} is the delay before the next retry if this attempt fails (Finding B
+     * hardening) - see {@link #scheduleReplicationRetry(long)}; only the retry chain passes anything
+     * but {@link #REPLICATION_RETRY_INITIAL_DELAY_MS}.
+     */
     private synchronized void startReplicationToLeader(String leaderId, long leaderTerm, long delayOnFailureMs) {
         if (!running) {
             // Shutdown already ran (it flips running=false before stopReplication()): a late
