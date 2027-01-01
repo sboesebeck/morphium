@@ -22,8 +22,9 @@ import java.util.Map;
  *   <li>{@link ErrorCategory#NETWORK_SEND_FAILED} - the failure happened while connecting or
  *       sending: the command never fully reached the server.</li>
  *   <li>{@link ErrorCategory#REPLY_LOST} - the failure happened while awaiting the reply: the
- *       command may or may not have been executed. Reads retry (idempotent), a write in phase 1
- *       fails loudly instead of being blindly re-executed.</li>
+ *       command may or may not have been executed. Reads retry (idempotent), a write is not
+ *       blindly re-executed: only a retryable write (#568, with {@code lsid} and {@code txnNumber})
+ *       is sent once more, everything else fails loudly.</li>
  *   <li>{@link ErrorCategory#TRANSIENT_TXN} - 251 inside a transaction, a WriteConflict inside a
  *       transaction (112), or a {@code TransientTransactionError} label: the transaction
  *       restarts as a whole.</li>
@@ -35,9 +36,9 @@ import java.util.Map;
  * NETWORK_SEND_FAILED or REPLY_LOST strictly by <b>phase</b>, never by code alone. At
  * {@code POST_REPLY} the server answered with such a code - a deterministic answer, FATAL;
  * never retried. Error labels
- * are a corroborating signal only: {@code RetryableWriteError} guarantees retry safety only
- * together with session-based dedup (phase 2), so in phase 1 the label can only lift a
- * rejection it accompanies, never turn an unknown state into a retry. Message-substring
+ * are a corroborating signal only: the label {@code RetryableWriteError} lifts a rejection it
+ * accompanies, it never turns an unknown state into a retry - what is safe to send again is decided
+ * by the write's own session and number. Message-substring
  * matching ({@code "not primary"}, {@code "being dropped"}) is kept as a fallback for
  * pre-label servers and PoppyDB; codes and labels take precedence.
  */

@@ -13,7 +13,7 @@ public enum ErrorCategory {
     NETWORK_SEND_FAILED,
     /** The failure happened in {@link FailurePhase#AWAITING_REPLY}: the command may or may not
      *  have been executed. Reads retry (idempotent); in phase 1 a write fails loudly with
-     *  {@code MorphiumWriteStateUnknownException} instead of being blindly re-executed. */
+     *  {@code MorphiumWriteStateUnknownException} instead of being blindly re-executed; a retryable write (#568) is sent once more first. */
     REPLY_LOST,
     /** The transaction must be restarted as a whole - never retried here, propagated up. */
     TRANSIENT_TXN,

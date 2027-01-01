@@ -5,11 +5,14 @@ package de.caluga.morphium.driver;
  * not have been executed (#293, section 5.4, phase 1).
  *
  * <p><b>The write may or may not have been applied; the caller must reconcile or make the
- * operation idempotent.</b> The operation is never re-sent on this exception - without
- * server-side deduplication ({@code (lsid, txnNumber)}, phase 2 of #293) a re-send could apply
- * it twice, so phase 1 fails loudly instead of guessing. This replaces the old at-least-once
- * behaviour, which re-sent every lost-reply write and hid the ambiguity behind an
- * E11000-reconciliation on the {@code _id}.
+ * operation idempotent.</b> The operation is never re-sent on this exception: sending it again could apply it twice.
+ *
+ * <p>A retryable write (#568, {@code retryWrites}, on a replica set, a mongos or a PoppyDB which deduplicates) is sent once more with the same
+ * {@code (lsid, txnNumber)} after a lost reply, and the server applies it only once. This exception is left for the cases where that does not
+ * help: the reply of the repetition is lost as well (a write slower than {@code maxWaitTime} usually ends here, after two timeouts), the
+ * repetition could not be sent to a server which would recognise it (no primary, another PoppyDB process), or it was answered with something
+ * which does not tell what became of the first send. Writes which are not retryable end here with the first lost reply: {@code multi} updates
+ * and deletes, {@code w: 0}, a standalone mongod, {@code retryWrites=false}, and anything sent with {@code executeAsync()} or a generic command.
  *
  * <p>Extends {@link MorphiumDriverNetworkException} so existing {@code catch} blocks keep
  * working; callers that want to distinguish it can.

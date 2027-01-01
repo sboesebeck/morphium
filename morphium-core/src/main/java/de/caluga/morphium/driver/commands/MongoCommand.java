@@ -531,7 +531,9 @@ public abstract class MongoCommand<T extends MongoCommand> {
     }
 
     /**
-     * executes the command asynchronously
+     * executes the command asynchronously. A write sent this way is not a retryable write (#568): it carries no transaction number and is not
+     * sent again after a lost reply.
+     *
      * @return message id
      * @throws MorphiumDriverException in case of error
      */
