@@ -3164,11 +3164,28 @@ case/separator-insensitive) — flags without one are CLI-only (there is nothing
 <li>Start at least one node, write the test data you need, then bring additional members online—they will clone the existing data automatically.</li>
 <li>Keep in mind that this is still meant for testing: persistence and durability are unchanged.</li>
 </ol>
-<p><strong>Log-recency voting, PreVote and candidacy restraint.</strong> Elections compare the candidates'
-replication position per Raft: a node that is behind loses the vote against a more caught-up
-peer, and the denial is logged (<code>denied vote to &lt;peer&gt; (candidate log behind: candidateIndex=0 &lt; myIndex=422831)</code>). <code>ReplicationManager</code> reports its position to the election layer whenever
-it can have changed - including right after the initial sync seeds it - so a freshly synced
-node does not report 0 and lock itself out.</p>
+<p><strong>Data-aware voting, PreVote and candidacy restraint.</strong> A node without any data (replication
+position 0) never wins against a voter that has data; the denial is logged (<code>denied vote to &lt;peer&gt; (candidate log behind: candidateIndex=0 &lt; myIndex=422831)</code>). On top of that a voter
+refuses a candidate whose data is older than its own (<code>denied vote to &lt;peer&gt; (candidate data is older: ...)</code>), so that a write acknowledged with <code>w: "majority"</code> survives the loss of the primary,
+also when the member that lags behind has the higher priority. A node that is behind does not
+refuse an up-to-date candidate because of its lower priority either.</p>
+<p><strong>Limits of that guarantee</strong> - it is not the full Raft log comparison, because PoppyDB's change
+stream sequences are local to a primary:</p>
+<ul>
+<li>Positions are compared only between members that followed (or were) the same leader under the
+  same election term. Across different leaders or terms nothing is compared, and the rules
+  above for data/no data and priority decide alone. This includes a leader that was re-elected
+  while some members kept replicating from it and others were restarted in between.</li>
+<li>A member that restarted has no position until it has synced again; one that lost its data
+  counts as lost, like a dead member. While a member's store is emptied for a full sync, it still
+  votes by what it knew before, but offers no position of its own.</li>
+<li>The refusal is bounded: once the set has been without a leader for five maximum election
+  timeouts (20 s with the defaults), a voter grants the vote anyway and logs a WARN naming both
+  positions. Then availability wins and acknowledged writes may be lost - for example when the
+  only member holding them cannot become primary (priority 0, frozen, just stepped down).</li>
+<li>The guarantee needs all members upgraded: an older node sends no position and refuses nothing.</li>
+<li><code>w: 1</code> writes that no other member copied can still be lost, as on MongoDB.</li>
+</ul>
 <p>Two mechanisms build on that:</p>
 <ul>
 <li><strong>PreVote.</strong> Before a real election, a node asks a majority whether they <em>would</em> grant it a
@@ -3259,6 +3276,8 @@ next is rejected - keeps the episode open instead of logging every freed slot.</
 <li>In a replica set <strong>with elections</strong> there is no such shortcut: a new primary has just been elected by a majority, its secondaries report once they have connected. A wait ends with their reports, at <code>wtimeout</code> (also without one, or with <code>wtimeout: 0</code>: after 10 s) or when the primary steps down</li>
 <li>Once secondaries connect, writes will properly wait for replication acknowledgment</li>
 </ul>
+<p>A write acknowledged with <code>w: "majority"</code> is protected against a primary failover within the limits
+listed under "Data-aware voting" above.</p>
 <p>On MongoDB, <code>WAIT_FOR_ALL_SLAVES</code> also sends <code>j: true</code> (see "Write Safety" in <code>developer-guide.md</code>). PoppyDB
 never gets that implied flag: it has no journal (<code>MorphiumDriver.hasJournal()</code> is <code>false</code>), so the write
 concern stays <code>w: &lt;reachable members&gt;</code> without <code>j</code>, and no warning is logged for it.</p>
@@ -3638,8 +3657,8 @@ the usual cursor kill applies - flow control delays the kill for a live secondar
 protect a dead one.</p>
 <p><strong>Keep <code>replication-flow-control-max-wait</code> below the client's <code>connectionSettings.maxWaitTime</code></strong>
 (default 2000 ms). The default is 1s, leaving room for the execution. A client whose <code>maxWaitTime</code>
-expires while its write is still parked gives up; since 7.0 a write whose reply is lost is not
-re-sent and ends in <code>MorphiumWriteStateUnknownException</code>. The server warns at startup when
+expires while its write is still parked gives up; since 7.0 it repeats a
+retryable write once, waits as long again, and ends in <code>MorphiumWriteStateUnknownException</code>. The server warns at startup when
 max-wait is 2000 ms or more. Processing time longer than the client's <code>maxWaitTime</code> has the same
 effect: the write may still execute on the server after the client has given up. A client that
 closes the connection while its write is parked is noticed only when the server answers, because
@@ -4397,21 +4416,41 @@ election mode), never live.</p>
 supports, so clients and tooling can adapt instead of discovering gaps at runtime:</p>
 <div class="language-json highlight"><pre><span></span><code><span id="__span-27-1"><a id="__codelineno-27-1" name="__codelineno-27-1" href="#__codelineno-27-1"></a><span class="nt">"poppyCapabilities"</span><span class="p">:</span><span class="w"> </span><span class="p">{</span>
 </span><span id="__span-27-2"><a id="__codelineno-27-2" name="__codelineno-27-2" href="#__codelineno-27-2"></a><span class="w">  </span><span class="nt">"version"</span><span class="p">:</span><span class="w"> </span><span class="mi">1</span><span class="p">,</span>
-</span><span id="__span-27-3"><a id="__codelineno-27-3" name="__codelineno-27-3" href="#__codelineno-27-3"></a><span class="w">  </span><span class="nt">"retryableWrites"</span><span class="p">:</span><span class="w"> </span><span class="kc">false</span><span class="p">,</span>
+</span><span id="__span-27-3"><a id="__codelineno-27-3" name="__codelineno-27-3" href="#__codelineno-27-3"></a><span class="w">  </span><span class="nt">"retryableWrites"</span><span class="p">:</span><span class="w"> </span><span class="s2">"primary-only"</span><span class="p">,</span>
 </span><span id="__span-27-4"><a id="__codelineno-27-4" name="__codelineno-27-4" href="#__codelineno-27-4"></a><span class="w">  </span><span class="nt">"journal"</span><span class="p">:</span><span class="w"> </span><span class="kc">false</span><span class="p">,</span>
 </span><span id="__span-27-5"><a id="__codelineno-27-5" name="__codelineno-27-5" href="#__codelineno-27-5"></a><span class="w">  </span><span class="nt">"durability"</span><span class="p">:</span><span class="w"> </span><span class="s2">"snapshot"</span><span class="p">,</span>
 </span><span id="__span-27-6"><a id="__codelineno-27-6" name="__codelineno-27-6" href="#__codelineno-27-6"></a><span class="w">  </span><span class="nt">"readConcern"</span><span class="p">:</span><span class="w"> </span><span class="s2">"local"</span><span class="p">,</span>
 </span><span id="__span-27-7"><a id="__codelineno-27-7" name="__codelineno-27-7" href="#__codelineno-27-7"></a><span class="w">  </span><span class="nt">"transactions"</span><span class="p">:</span><span class="w"> </span><span class="s2">"partial"</span><span class="p">,</span>
-</span><span id="__span-27-8"><a id="__codelineno-27-8" name="__codelineno-27-8" href="#__codelineno-27-8"></a><span class="w">  </span><span class="nt">"textSearch"</span><span class="p">:</span><span class="w"> </span><span class="s2">"simplified"</span>
-</span><span id="__span-27-9"><a id="__codelineno-27-9" name="__codelineno-27-9" href="#__codelineno-27-9"></a><span class="p">}</span>
+</span><span id="__span-27-8"><a id="__codelineno-27-8" name="__codelineno-27-8" href="#__codelineno-27-8"></a><span class="w">  </span><span class="nt">"processId"</span><span class="p">:</span><span class="w"> </span><span class="s2">"0b8f0c0e-6a1d-4a43-9d55-2f8a3c1e7b10"</span><span class="p">,</span>
+</span><span id="__span-27-9"><a id="__codelineno-27-9" name="__codelineno-27-9" href="#__codelineno-27-9"></a><span class="w">  </span><span class="nt">"textSearch"</span><span class="p">:</span><span class="w"> </span><span class="s2">"simplified"</span>
+</span><span id="__span-27-10"><a id="__codelineno-27-10" name="__codelineno-27-10" href="#__codelineno-27-10"></a><span class="p">}</span>
 </span></code></pre></div>
+<p><code>processId</code> is random per server process and constant for its life. The result ledger of retryable
+writes lives in that process, so a client repeats a write only on a connection that reports the
+same <code>processId</code> as the one of the first send. <code>"retryableWrites": "primary-only"</code> does not cover
+<code>bulkWrite</code>: it is not deduplicated.</p>
 <p>Practical consequences for non-Morphium drivers:</p>
 <ul>
-<li><strong>Set <code>retryWrites=false</code> in the connection string.</strong> PoppyDB advertises a replica set and
-  logical sessions, which makes modern drivers enable retryable writes by default — but
-  PoppyDB has no <code>(lsid, txnNumber)</code> deduplication yet, so a driver-side retry after a lost
-  acknowledgement would apply the write twice. (True retryable-write support is specced in
-  issue #293.)</li>
+<li><strong>Retryable writes work on one node.</strong> PoppyDB advertises a replica set and logical sessions,
+  so modern drivers enable retryable writes by default. A write with <code>lsid</code> and <code>txnNumber</code>
+  (<code>insert</code>, <code>update</code> and <code>delete</code> of single documents, <code>findAndModify</code>; acknowledged, outside
+  of a transaction) is executed once: a repetition of the same <code>(lsid, txnNumber)</code> gets the reply
+  of the first execution, also on another connection, and then waits for its own write concern.
+  A repetition that arrives while the first execution still runs waits for it (24 <code>LockTimeout</code>
+  after 30 seconds); later commands of its connection wait behind it. <code>bulkWrite</code> is <strong>not</strong>
+  deduplicated: a repeated <code>bulkWrite</code> runs again.</li>
+<li><strong>A repetition can be refused with 217 (<code>IncompleteTransactionHistory</code>).</strong> It is then not
+  executed, and whether the first execution holds is for the client to find out. This happens if
+  the execution ended in a failure that does not tell what it changed, if the stored reply was
+  dropped to keep the ledger within its bound (64 MB of stored replies, estimated), or if the
+  write was applied under an earlier leadership of the node or before a re-sync emptied its store.</li>
+<li><strong>The ledger is per process and not replicated</strong> (<code>"retryableWrites": "primary-only"</code>): a retry
+  that reaches another node after a failover, or a restarted node, is executed there again. A
+  client that cannot live with that compares <code>processId</code> or sets <code>retryWrites=false</code>. The ledger
+  keeps the latest number of a session (a lower one is refused with 225) and forgets a session
+  after 30 minutes without use. It keeps at most 10000 sessions and forgets the least recently
+  used one beyond that: a repetition of a forgotten session's write runs again. A session whose
+  write is still running is never forgotten.</li>
 <li><strong><code>j: true</code> write concerns fail honestly</strong> with <code>writeConcernError</code> code 2 (<code>BadValue</code>),
   like mongod running without journaling: PoppyDB persists via periodic snapshots, there is
   no journal to wait for. The write itself is still executed. Morphium's own client does not
