@@ -177,7 +177,7 @@ final class ValidatorSyntax {
     }
 
     /** every $$variable of an expression is a system variable or bound by $let, $map, $filter or $reduce around it */
-    private static void variables(Object value, Set<String> bound) throws MorphiumDriverException {
+    static void variables(Object value, Set<String> bound) throws MorphiumDriverException {
         if (value instanceof String s && s.startsWith("$$")) {
             String name = s.substring(2).split("\\.", 2)[0];
 

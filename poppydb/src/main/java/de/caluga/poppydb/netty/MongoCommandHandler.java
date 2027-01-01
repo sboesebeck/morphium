@@ -4445,6 +4445,13 @@ public class MongoCommandHandler extends ChannelInboundHandlerAdapter {
         List<Map<String, Object>> updates = (List<Map<String, Object>>) doc.get("updates");
         if (updates == null) return Doc.of("ok", 1.0, "n", 0, "nModified", 0);
 
+        // as mongod: a statement of the wrong shape fails the command before any statement has run
+        try {
+            InMemoryDriver.checkUpdateStatements(updates);
+        } catch (MorphiumDriverException e) {
+            return errorAnswer(e, "");
+        }
+
         // like mongod: an ordered update (the default) stops at the first rejected statement, ordered:false goes on (MOR-069)
         boolean ordered = !(Boolean.FALSE.equals(doc.get("ordered")));
         int totalN = 0, totalModified = 0;
@@ -4454,7 +4461,9 @@ public class MongoCommandHandler extends ChannelInboundHandlerAdapter {
         for (int i = 0; i < updates.size(); i++) {
             var upd = updates.get(i);
             Map<String, Object> q = (Map<String, Object>) upd.get("q");
-            Map<String, Object> u = (Map<String, Object>) upd.get("u");
+            // u is an update document, a replacement, or an array of stages (a pipeline-style update)
+            List<Map<String, Object>> pipeline = upd.get("u") instanceof List<?> stages ? (List<Map<String, Object>>) stages : null;
+            Map<String, Object> u = pipeline == null ? (Map<String, Object>) upd.get("u") : null;
             boolean multi = Boolean.TRUE.equals(upd.get("multi"));
             boolean upsert = Boolean.TRUE.equals(upd.get("upsert"));
 
@@ -4470,9 +4479,10 @@ public class MongoCommandHandler extends ChannelInboundHandlerAdapter {
                     driver.checkHint(db, coll, upd.get("hint"), upd.get("collation"), q, upsert);
                 }
 
-                var result = driver.update(db, coll, q, (Map<String, Object>) upd.get("sort"), u, multi, upsert,
-                                           collationOf(upd), null,
-                                           (List<Map<String, Object>>) upd.get("arrayFilters"));
+                var result = driver.update(db, coll, q, (Map<String, Object>) upd.get("sort"), u, pipeline, multi, upsert,
+                                           collationOf(upd), null, (List<Map<String, Object>>) upd.get("arrayFilters"),
+                                           pipeline == null ? null
+                                           : InMemoryDriver.updateVariables((Map<String, Object>) doc.get("let"), (Map<String, Object>) upd.get("c")));
                 if (result != null) {
                     totalN += result.getOrDefault("n", 0) instanceof Number ? ((Number) result.get("n")).intValue() : 0;
                     totalModified += result.getOrDefault("nModified", 0) instanceof Number ? ((Number) result.get("nModified")).intValue() : 0;
@@ -4493,6 +4503,8 @@ public class MongoCommandHandler extends ChannelInboundHandlerAdapter {
                         }
                     }
                 }
+            } catch (InMemoryDriver.UpdateCommandRefusal e) {
+                return errorAnswer(e, "");
             } catch (Exception e) {
                 Map<String, Object> writeError = Doc.of("index", i, "code", rejectionCode(e), "errmsg", e.getMessage());
                 putErrInfo(writeError, e);
@@ -4580,7 +4592,11 @@ public class MongoCommandHandler extends ChannelInboundHandlerAdapter {
         // The client's collation was hardcoded to null here (#252).
         long n = driver.countWithCollation(db, coll, query, collationOf(doc), null);
         // Return as int to match MongoDB wire protocol (CountMongoCommand.getCount casts to Integer)
-        return Doc.of("ok", 1.0, "n", (int) n);
+        try {
+            return Doc.of("ok", 1.0, "n", InMemoryDriver.countOf(n, doc));
+        } catch (MorphiumDriverException e) {
+            return errorAnswer(e, "");
+        }
     }
 
     @SuppressWarnings("unchecked")
