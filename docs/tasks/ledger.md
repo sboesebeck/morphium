@@ -4,7 +4,7 @@ As of 2026-10-15. Generated from `docs/tasks/ledger.yaml` with `python3 scripts/
 
 Sources: [reproduction](../research/reproduction-results.md), [jakarta-data](../research/jakarta-data-1.1.md), [other-clients](../research/other-clients.md)
 
-Status: open 35, blocked 2, done 207
+Status: open 30, blocked 2, done 214
 
 ## Overview
 
@@ -35,18 +35,13 @@ Status: open 35, blocked 2, done 207
 | MOR-220 | open | 3 | implementation | Server-side JavaScript: cheaper object construction for $where, off the Netty event loop, memory limit, $function over the wire | M | GitHub #550 |  |
 | MOR-221 | open | 3 | defect | Server-side JavaScript: small differences to mongod left after #550 | S | GitHub #550 |  |
 | MOR-222 | open | 3 | infrastructure | Tests: election tests still use fixed ports | S |  |  |
-| MOR-230 | open | 3 | defect | Native image: zstd-jni builds but cannot be used (UnsatisfiedLinkError at the first call) | M |  | MOR-225 |
 | MOR-231 | open | 3 | cleanup | Tests: replace the remaining sleep and assert pairs with condition waits | M |  |  |
 | MOR-233 | open | 3 | cleanup | One place that formats and parses the change stream resume token | S |  |  |
 | MOR-234 | open | 3 | defect | InMemoryDriver: the insert and the replace path store the same document with another field order | S |  |  |
 | MOR-235 | open | 3 | clarification | Decide the stored form of java.sql.Timestamp: a long (mapper) or a BSON date (raw map) | S |  | MOR-124 |
-| MOR-236 | open | 3 | defect | Jakarta Data: @Find/@Delete parameter names and @By with _ do not resolve a path | S |  |  |
-| MOR-237 | open | 3 | defect | JDQL: a path behind a list or map is sent untranslated and finds nothing | S |  |  |
-| MOR-238 | open | 3 | defect | JDQL: refuse a literal that the field can never equal | S |  |  |
 | MOR-260 | open | 3 | defect | InMemoryDriver: the default collation of a collection applies to no query or index | M |  |  |
 | MOR-261 | open | 3 | implementation | InMemoryDriver: $sampleRate is not implemented | S |  |  |
-| MOR-270 | open | 3 | defect | Ranges on list members and map values of custom mapped types see one stored form only | M |  |  |
-| MOR-273 | open | 3 | defect | An @Entity record with an @Id cannot be read back | S |  |  |
+| MOR-281 | open | 3 | defect | InMemoryDriver: small differences of updates to mongod, found by comparing 105 probes | M |  |  |
 | MOR-001 | done | 1 | analysis | Decide the serialisation approach for update operator maps (options A to E) | S |  |  |
 | MOR-002 | done | 1 | defect | Option B: marshal every operator map in Query.findOneAndUpdate | M |  | MOR-001 |
 | MOR-003 | done | 1 | defect | findOneAndUpdate with a compound filter and upsert collides on _id (code 66) | S |  |  |
@@ -165,6 +160,7 @@ Status: open 35, blocked 2, done 207
 | MOR-217 | done | 2 | defect | PoppyDB does not exit on SIGTERM: shutdown() waits forever for the worker event loop group | M | GitHub #574 |  |
 | MOR-225 | done | 2 | infrastructure | No build checks that a Quarkus application with morphium still builds as a native image | M |  |  |
 | MOR-227 | done | 2 | defect | JDQL: >, >=, < and <= with the literal true compare with null | S |  | MOR-174 |
+| MOR-280 | done | 2 | defect | Query.f() drops the segments of a path behind a Java array | S |  |  |
 | MOR-011 | done | 3 | implementation | Typed lease / try-acquire primitive | M |  | MOR-010 |
 | MOR-012 | done | 3 | implementation | Builder accepts type-safe field references | M |  | MOR-006 |
 | MOR-013 | done | 3 | implementation | findOneAndUpdate(Map) accepts a plain field map (auto $set) | S |  | MOR-002 |
@@ -249,7 +245,13 @@ Status: open 35, blocked 2, done 207
 | MOR-223 | done | 3 | cleanup | Wire protocol: small leftovers of the nesting limit | S | GitHub #585 |  |
 | MOR-228 | done | 3 | defect | InMemoryDriver expressions: $add with a null operand and $arrayElemAt with a negative index | S |  | MOR-155 |
 | MOR-229 | done | 3 | implementation | InMemoryDriver: _id with an operator map ($in, $eq, a range) is a collection scan when only the _id index exists | S |  | MOR-161 |
+| MOR-230 | done | 3 | defect | Native image: zstd-jni builds but cannot be used (UnsatisfiedLinkError at the first call) | M |  | MOR-225 |
+| MOR-236 | done | 3 | defect | Jakarta Data: @Find/@Delete parameter names and @By with _ do not resolve a path | S |  |  |
+| MOR-237 | done | 3 | defect | JDQL: a path behind a list or map is sent untranslated and finds nothing | S |  |  |
+| MOR-238 | done | 3 | defect | JDQL: refuse a literal that the field can never equal | S |  |  |
+| MOR-270 | done | 3 | defect | Ranges on list members and map values of custom mapped types see one stored form only | M |  |  |
 | MOR-271 | done | 3 | defect | InMemoryDriver: an update without upsert that matches nothing creates the database | S |  |  |
+| MOR-273 | done | 3 | defect | An @Entity record with an @Id cannot be read back | S |  |  |
 | MOR-274 | done | 3 | defect | InMemoryDriver: explain of a delete, update, findAndModify, distinct, aggregate or mapReduce ignores its filter | S | GitHub #584 |  |
 | MOR-275 | done | 3 | defect | InMemoryDriver: $unionWith is not executed, and Aggregator.unionWith(Aggregator) names the wrong collection | S | GitHub #337 |  |
 | MOR-276 | done | 3 | defect | InMemoryDriver: pipeline-style updates (u as an array) and findAndModify pipeline; mongod-shaped errors for a wrong update or query | M | GitHub #399 |  |
@@ -3628,7 +3630,7 @@ Commits: 5e856db44, 03bb6e951, d5f33e31b
 
 Status **open**, priority 3, type implementation, effort L
 
-IndexDefinition.fromIndexMap does not keep the collation of an index and CollectionIndexStore builds binary keys. Two consequences. (1) A unique index with {locale: "en", strength: 2} accepts "a" and "A" (probe during MOR-196: second insert accepted, count 2); mongod rejects the second with code 11000. (2) Since MOR-196 every query with a collation is a collection scan, also on an indexed field, because no index can answer it; mongod uses an index whose collation equals the one of the query. PoppyDB runs the same code.
+IndexDefinition.fromIndexMap does not keep the collation of an index and CollectionIndexStore builds binary keys. Two consequences. (1) A unique index with {locale: "en", strength: 2} accepts "a" and "A" (probe during MOR-196: second insert accepted, count 2); mongod rejects the second with code 11000. (2) Since MOR-196 every query with a collation is a collection scan, also on an indexed field, because no index can answer it; mongod uses an index whose collation equals the one of the query. PoppyDB runs the same code. Planned for 7.1 together with MOR-260.
 
 Acceptance:
 
@@ -4165,9 +4167,11 @@ Commits: bbaafb96e
 
 ### MOR-230 Native image: zstd-jni builds but cannot be used (UnsatisfiedLinkError at the first call)
 
-Status **open**, priority 3, type defect, effort M
+Status **done**, priority 3, type defect, effort M
 
 Found by MOR-225. A Quarkus native image with zstd-jni on the class path builds, and Compressors.requireAvailable(COMPRESSOR_ZSTD) fails at run time with UnsatisfiedLinkError: com.github.luben.zstd.Zstd.compressBound(J)J: the native library of zstd-jni is not in the image and the JNI methods are not registered. Reproduce: scripts/native/check-native-image.sh --zstd. compressionType ZSTD on a wire driver is unusable in a native image until the extension registers the resource of the library and the JNI access of the zstd classes (or the build says so).
+
+Evidence: Native runs on aarch64: red before (UnsatisfiedLinkError), green with zstd-jni 1.5.7-6 and 1.5.7-16, the plain variant green; JVM tests runtime 88 and deployment 66 without failure. amd64 is covered by the workflow only; zstd-jni from 1.5.7-18 on is not supported, the native build warns.
 
 Acceptance:
 
@@ -4177,6 +4181,8 @@ Acceptance:
 Depends on: MOR-225
 
 Source: quarkus-morphium/deployment/src/main/java/de/caluga/morphium/quarkus/deployment/MorphiumProcessor.java, morphium-core/src/main/java/de/caluga/morphium/driver/wireprotocol/Compressors.java
+
+Commits: 92c037ab1
 
 ### MOR-231 Tests: replace the remaining sleep and assert pairs with condition waits
 
@@ -4234,9 +4240,11 @@ Source: morphium-core/src/main/java/de/caluga/morphium/objectmapping/TimestampMa
 
 ### MOR-236 Jakarta Data: @Find/@Delete parameter names and @By with _ do not resolve a path
 
-Status **open**, priority 3, type defect, effort S
+Status **done**, priority 3, type defect, effort S
 
 Left out of GitHub #695. Derived methods resolve address_City through PropertyResolver; a parameter name or @By value of @Find and @Delete with _ goes to Query.f(), which throws Field not found. Not destructive, the call fails.
+
+Evidence: FindByPathTest: 10 of 12 red before, green after in memory and on mongod 9.0.4; the nameless parameter test of the Quarkus build 2 of 3 red before.
 
 Acceptance:
 
@@ -4244,11 +4252,15 @@ Acceptance:
 
 Source: morphium-jakarta-data/src/main/java/de/caluga/morphium/data/FindMethodBridge.java
 
+Commits: decbe2749
+
 ### MOR-237 JDQL: a path behind a list or map is sent untranslated and finds nothing
 
-Status **open**, priority 3, type defect, effort S
+Status **done**, priority 3, type defect, effort S
 
 Left out of GitHub #695. Query.f() stops translating names behind a List or Map, so a JDQL path such as items.productName is sent as written although it is stored as items.product_name under camel case translation. Derived methods translate each segment through PropertyResolver; JDQL does not use it for the path yet.
+
+Evidence: JdqlPathTest: 12 of 16 red before, green after in memory and on mongod 9.0.4; QueryExecutorContainerRangeTest covers ranges behind a translated path. An update through a list without a position is refused.
 
 Acceptance:
 
@@ -4256,11 +4268,15 @@ Acceptance:
 
 Source: morphium-jakarta-data/src/main/java/de/caluga/morphium/data/JdqlMethodBridge.java, morphium-jakarta-data/src/main/java/de/caluga/morphium/data/PropertyResolver.java
 
+Commits: b552c742e, a80965bd3
+
 ### MOR-238 JDQL: refuse a literal that the field can never equal
 
-Status **open**, priority 3, type defect, effort S
+Status **done**, priority 3, type defect, effort S
 
 Left out of GitHub #695. A string or number literal compared with a Date, Instant, LocalDate, LocalDateTime or UUID field is sent as written and finds nothing, without an error.
+
+Evidence: JdqlLiteralRefusalTest: 12 of 14 red before, green after in memory and on mongod 9.0.4.
 
 Acceptance:
 
@@ -4268,11 +4284,13 @@ Acceptance:
 
 Source: morphium-jakarta-data/src/main/java/de/caluga/morphium/data/JdqlMethodBridge.java
 
+Commits: 7a264ca6a
+
 ### MOR-260 InMemoryDriver: the default collation of a collection applies to no query or index
 
 Status **open**, priority 3, type defect, effort M
 
-Found while implementing #697. create with a collation only logs that the validator alone uses it; mongod compares queries, sorts and unique indexes of the collection under it. Doing it for one operator only ($in on _id) would be inconsistent, and a delete of replication by _id under a case insensitive default collation could hit another document than on the primary while unique indexes are binary.
+Found while implementing #697. create with a collation only logs that the validator alone uses it; mongod compares queries, sorts and unique indexes of the collection under it. Doing it for one operator only ($in on _id) would be inconsistent, and a delete of replication by _id under a case insensitive default collation could hit another document than on the primary while unique indexes are binary. Planned for 7.1. Explicit collations are GitHub #709 (7.0); the default collation of a collection needs the indexes of MOR-198 with it.
 
 Acceptance:
 
@@ -4294,15 +4312,19 @@ Source: morphium-core/src/main/java/de/caluga/morphium/driver/inmem/FilterSyntax
 
 ### MOR-270 Ranges on list members and map values of custom mapped types see one stored form only
 
-Status **open**, priority 3, type defect, effort M
+Status **done**, priority 3, type defect, effort M
 
 Left out of MOR-125. lt, lte, gt and gte on a member of a list, set or array or on a value of a map compare with one form, so a {value: x} element that store() wrote is not found by f("list").gt(x).
+
+Evidence: ContainerRangeQueryTest: 6 of 7 red before, QueryExecutorContainerRangeTest 2 of 2 red before; both green after in memory and on mongod 9.0.4, 16 cells of each value parity matrix changed from not found to found.
 
 Acceptance:
 
 - A range on such a member finds both stored forms, or is refused with a message that says why
 
 Source: morphium-core/src/main/java/de/caluga/morphium/query/StoredForms.java
+
+Commits: 3d1344bd4, 1a660d280
 
 ### MOR-271 InMemoryDriver: an update without upsert that matches nothing creates the database
 
@@ -4322,15 +4344,19 @@ Commits: a1a52e6d5
 
 ### MOR-273 An @Entity record with an @Id cannot be read back
 
-Status **open**, priority 3, type defect, effort S
+Status **done**, priority 3, type defect, effort S
 
 Seen while implementing MOR-186: the id block of ObjectMapperImpl.deserialize sets the field of the record by reflection, which fails (could not set field _id).
+
+Evidence: RecordEntityIdTest: 12 of 13 red before, green after in memory and on mongod 9.0.4. Writes that would change the record are refused, write support is GitHub #116.
 
 Acceptance:
 
 - Such a record is stored and read back, or refused when it is stored
 
 Source: morphium-core/src/main/java/de/caluga/morphium/objectmapping/ObjectMapperImpl.java
+
+Commits: 81dc9810a
 
 ### MOR-274 InMemoryDriver: explain of a delete, update, findAndModify, distinct, aggregate or mapReduce ignores its filter
 
@@ -4405,4 +4431,32 @@ Source: morphium-core/src/main/java/de/caluga/morphium/driver/inmem/InMemoryDriv
 Ticket: GitHub #355
 
 Commits: 54a6c1669
+
+### MOR-280 Query.f() drops the segments of a path behind a Java array
+
+Status **done**, priority 2, type defect, effort S
+
+Found by MOR-237. f("parts.name") on a field declared as an array sent a condition on parts, so a query or delete matched other documents than asked for. Behind a List the rest of the path was kept.
+
+Evidence: QueryArrayPathTest: red before in memory and on mongod 9.0.4, green after on both.
+
+Acceptance:
+
+- A path behind an array field is sent like one behind a List
+
+Source: morphium-core/src/main/java/de/caluga/morphium/query/Query.java
+
+Commits: 9f9b87f44
+
+### MOR-281 InMemoryDriver: small differences of updates to mongod, found by comparing 105 probes
+
+Status **open**, priority 3, type defect, effort M
+
+Found while reviewing #704 to #707 against mongod 9.0.4. (1) The change event of an operator update that sets a new document names its leaves (e.x, e.l.0) instead of the field e; messaging uses this path. (2) $setField is not implemented in the aggregation. (3) Constants c without a pipeline are ignored, mongod answers 51198. (4) A replacement by an identical document counts nModified 0 and sends no event, mongod 9 counts 1 and sends replace. (5) An upsert by replacement can store _id behind other fields. (6) Pipeline updates inside the bulkWrite command are not checked.
+
+Acceptance:
+
+- Each point answers like mongod in a parity test, or is documented as a difference
+
+Source: morphium-core/src/main/java/de/caluga/morphium/driver/inmem/InMemoryDriver.java
 
