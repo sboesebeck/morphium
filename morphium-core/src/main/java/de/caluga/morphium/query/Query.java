@@ -1134,7 +1134,8 @@ public class Query<T> implements Cloneable {
                 throw new RuntimeException("Projection cannot add _and_ remove fields!");
             }
 
-            if (negative) {
+            // the _id added above, not one the caller hid
+            if (negative && !fieldList.containsKey("_id")) {
                 lst.remove("_id");
             }
         } else {

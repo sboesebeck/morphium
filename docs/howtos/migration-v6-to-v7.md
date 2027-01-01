@@ -112,6 +112,7 @@ Come from 6.2 or older? Do [6.2 to 6.3](migration-v6_2-to-v6_3.md) first.
 | [70](#70-more-operators-and-conversions-answer-as-mongodb-does-696) | InMemoryDriver and PoppyDB: `$range`, `$split`, `$objectToArray`, `$substr*`, roots and logarithms and more answer and refuse as MongoDB does | you use these operators on the InMemoryDriver or PoppyDB | check expectations and error handling |
 | [71](#71-errors-and-limits-that-show-up-now-dropcollection-indexes-poppydb-wire-and-replication) | `dropCollection` raises real errors; compound index order counts; PoppyDB limits a replication cursor by bytes and names code 64 `WriteConcernTimeout` | you call `dropCollection` without a callback, or run PoppyDB | handle the exception; check the PoppyDB heap |
 | [74](#74-aggregation-paths-through-arrays-missing-values-and-accumulators-697) | InMemoryDriver and PoppyDB: `"$a.b"` through an array gives the values of the elements, `$unwind` does not go through arrays, `$group` refuses what is no accumulator, dotted names are paths, a missing field is not `null` in `$expr` | your pipelines or `$expr` filters read paths through arrays or use other expressions as accumulators | check the results; use an accumulator in every `$group`/`$bucket` field |
+| [75](#75-the-projection-of-find-and-findandmodify-701) | InMemoryDriver and PoppyDB: an inclusion with `_id: 0` no longer answers every field, projections MongoDB refuses are refused | your tests use projections | ask for every field the code reads |
 
 **PoppyDB operators**
 
@@ -1532,6 +1533,31 @@ Refused now, as MongoDB refuses it:
 
 **Do:** compare the results with a real MongoDB; wrap expressions in `$first`, `$sum` or another accumulator.
 
+### 75. The projection of `find` and `findAndModify` (#701)
+
+In 6.x (6.0.0 to 6.3.18) the InMemoryDriver and PoppyDB answered every field for `{_id: 0, a: 1}`, only without `_id`. A test that reads a field it did not ask for passed there and failed on a MongoDB server. In 6.3.18 `findAndModify` ignored `fields` altogether.
+
+On the InMemoryDriver and PoppyDB now, as on MongoDB:
+
+- An inclusion answers only the fields asked for, and `_id` unless it is `0`. They come in the order of the document, computed fields follow in the order of the projection.
+- Expressions (`{z: "$b"}`, `{z: {$add: [...]}}`, literals) are computed. `$slice` and `$elemMatch` work, also in `findAndModify`; `$elemMatch` without a match leaves the field out (it was an empty array). The positional `a.$` works.
+- Dotted names and their nested form go through arrays.
+- A tailable cursor projects the documents inserted later too (it delivered them whole).
+
+Refused, also when there is no document or no collection:
+
+- Inclusion mixed with exclusion (31254, 31253; only `_id` may go the other way), an expression in an exclusion (31252, 31310), colliding paths (31249, 31250), names with `$` or empty names (16410, 40352, 40353, 15998), an empty sub-document (51270), an unknown operator (31325).
+- A wrong `$slice` (28667, 28724), `$elemMatch` on a nested field (31275) or without a document (31274), a wrong positional projection (31394, 31395, 31276, 31256, 31308, 31271, and for a matching document 51246 or 51247; 2 in `findAndModify` with `new: true`).
+- `$meta` that is unknown (17308), no string (17307) or needs a score the query has none of (40218, sortKey without sort 2).
+
+Not provided: the values of `$meta` (`textScore`, `recordId`, `sortKey` and the others). The field is left out. Variables of the command's `let` are not known in the projection (17276).
+
+On every driver: `Query.hideFieldInProjection("_id")` leaves `_id` out now. Before, Morphium dropped the flag again.
+
+**Affected:** tests that read fields a projection did not ask for; projections MongoDB refuses.
+
+**Do:** ask for every field the code reads.
+
 ## Tests with the InMemoryDriver
 
 ### 47. The InMemoryDriver stores what a wire driver reads back
@@ -1910,6 +1936,7 @@ No listener or answer callback is started after `terminate()`; one that is runni
 - [ ] (72) Check `ne`/`nin` conditions on members of lists and values of maps, conditions with `@Embedded` values, `BigInteger` ranges and code that inspects the exceptions of a failed read.
 - [ ] (69) Search for `schemaDef` and for `validator`: invalid writes are now refused by the InMemoryDriver and PoppyDB.
 - [ ] (74) Check pipelines that read paths through arrays or unwind them, `$group`/`$bucket` fields without an accumulator, dotted names in `$project`/`$addFields`, `$expr` comparisons with `null`, and `$merge` `on` fields without a unique index.
+- [ ] (75) Check `find` and `findAndModify` projections: code that reads fields it did not ask for, and projections MongoDB refuses.
 - [ ] (58) Check for errors when indexes are created on the InMemoryDriver or PoppyDB, and for duplicates under unique indexes.
 - [ ] (67, 70) Search for casts to `Double` on aggregation results and for expressions that relied on null being skipped.
 
