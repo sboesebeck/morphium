@@ -246,6 +246,16 @@ Server-side JavaScript (`$where`, `$function`, mapReduce) on the InMemoryDriver 
 </dependency>
 ```
 
+Collations of the InMemoryDriver match MongoDB only with ICU4J, which is optional; without it `java.text.Collator` approximates them ([details](docs/inmemory-driver.md#collations)):
+
+```xml
+<dependency>
+  <groupId>com.ibm.icu</groupId>
+  <artifactId>icu4j</artifactId>
+  <version>57.1</version>
+</dependency>
+```
+
 ### Object mapping example
 
 ```java

@@ -58,8 +58,8 @@
       </properties>
     </profile>
     <!--
-      Whether GraalJS and zstd-jni work in a native image (MOR-225): the application gets one of them, and the check calls it.
-      mvn -Dnative -Pwith-zstd-jni ...   or   mvn -Dnative -Pwith-graaljs ...
+      Whether GraalJS, zstd-jni and icu4j work in a native image (MOR-225, GH-709): the application gets one of them, and the check calls it.
+      mvn -Dnative -Pwith-zstd-jni ...   or   mvn -Dnative -Pwith-icu4j ...   or   mvn -Dnative -Pwith-graaljs ...
       The versions and the exclusions come from the dependency management of morphium-parent.
     -->
     <profile>
@@ -68,6 +68,16 @@
         <dependency>
           <groupId>com.github.luben</groupId>
           <artifactId>zstd-jni</artifactId>
+        </dependency>
+      </dependencies>
+    </profile>
+    <!-- GH-709: icu4j in a native image has not been tried yet -->
+    <profile>
+      <id>with-icu4j</id>
+      <dependencies>
+        <dependency>
+          <groupId>com.ibm.icu</groupId>
+          <artifactId>icu4j</artifactId>
         </dependency>
       </dependencies>
     </profile>

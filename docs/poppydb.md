@@ -537,6 +537,10 @@ cannot compile keeps it, refuses writes on that collection while it is primary a
 
 `bypassDocumentValidation` needs the action of that name, which `dbAdmin`, `dbAdminAnyDatabase`, `dbOwner` and `root` have, `readWrite` does not.
 
+### Collations
+
+A collation that a command names compares as on MongoDB: PoppyDB brings ICU4J 57.1, the ICU of mongod 9.0, also in the CLI jar. An embedding application whose dependency management picks a newer ICU4J gets that one, and some results then differ. The default collation of a collection and the collations of indexes are not applied; the places that still compare binary are listed in [InMemory Driver](inmemory-driver.md#collations).
+
 ### Replication buffer sizing
 
 Two buffers are bounded by bytes as well as by entry count, because every buffered event

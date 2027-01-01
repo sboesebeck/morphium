@@ -132,6 +132,8 @@
     <spring-boot.version>4.2.1</spring-boot.version>
     <!-- a property so that the native-image check can be run with another version: -Dzstd-jni.version=... -->
     <zstd-jni.version>1.5.7-6</zstd-jni.version>
+    <!-- the ICU of mongod 9.0 (collation version 57.1), GH-709 -->
+    <icu4j.version>57.1</icu4j.version>
   </properties>
   <build>
     <pluginManagement>
@@ -240,6 +242,11 @@
         <groupId>com.github.luben</groupId>
         <artifactId>zstd-jni</artifactId>
         <version>${zstd-jni.version}</version>
+      </dependency>
+      <dependency>
+        <groupId>com.ibm.icu</groupId>
+        <artifactId>icu4j</artifactId>
+        <version>${icu4j.version}</version>
       </dependency>
       <dependency>
         <groupId>org.xerial.snappy</groupId>

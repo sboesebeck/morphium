@@ -91,6 +91,11 @@
       <groupId>com.github.luben</groupId>
       <artifactId>zstd-jni</artifactId>
     </dependency>
+    <!-- collations that match MongoDB, optional in morphium: a server has to answer what clients ask for -->
+    <dependency>
+      <groupId>com.ibm.icu</groupId>
+      <artifactId>icu4j</artifactId>
+    </dependency>
     <!-- Server-side JavaScript (server-side-javascript, off by default). Optional in morphium-core,
          declared here so that PoppyDB and its CLI jar keep it. -->
     <dependency>

@@ -2,6 +2,7 @@ package de.caluga.morphium.quarkus.nativesmoke;
 
 import de.caluga.morphium.Morphium;
 import de.caluga.morphium.driver.MorphiumId;
+import de.caluga.morphium.driver.inmem.Collations;
 import de.caluga.morphium.driver.inmem.JsSandbox;
 import de.caluga.morphium.driver.wireprotocol.Compressors;
 import de.caluga.morphium.driver.wireprotocol.OpCompressed;
@@ -13,6 +14,7 @@ import jakarta.inject.Inject;
 import java.nio.charset.StandardCharsets;
 import java.util.Arrays;
 import java.util.List;
+import java.util.Map;
 
 /**
  * MOR-225: what a native image of a Morphium application has to do, and nothing else. It prints lines that start with {@code SMOKE }; scripts/native/check-native-image.sh
@@ -22,6 +24,7 @@ import java.util.List;
  * <li>{@code SMOKE ids}: five {@link MorphiumId}s created by the process (#612: all processes of one image created the same ones)
  * <li>{@code SMOKE stored} and {@code SMOKE found}: an entity is stored and read back through the InMemoryDriver
  * <li>{@code SMOKE js} with the argument {@code js}, and {@code SMOKE zstd roundtrip} with the argument {@code zstd}: the optional library is in the image and works
+ * <li>{@code SMOKE icu} with the argument {@code icu}: a collation compares with icu4j, not with {@code java.text.Collator}
  * </ul>
  */
 @QuarkusMain
@@ -70,6 +73,11 @@ public class SmokeMain {
                 OpCompressed in = new OpCompressed();
                 in.parsePayload(payload, 0);             // decompresses with ZstdInputStreamNoFinalizer
                 System.out.println("SMOKE zstd roundtrip " + (payload.length < data.length && Arrays.equals(data, in.getCompressedMessage())));
+            }
+
+            if (List.of(args).contains("icu")) {
+                // java.text.Collator holds the Cyrillic a and A for different at strength 2
+                System.out.println("SMOKE icu " + Collations.of(Map.of("locale", "en", "strength", 2)).equal("\u0430", "\u0410"));
             }
 
             return 0;

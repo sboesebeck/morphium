@@ -18,6 +18,8 @@ on:
       - "morphium-core/src/main/java/de/caluga/morphium/driver/wireprotocol/Compressors.java"
       - "morphium-core/src/main/java/de/caluga/morphium/driver/wireprotocol/ZstdCodec.java"
       - "morphium-core/src/main/java/de/caluga/morphium/driver/inmem/JsSandbox.java"
+      - "morphium-core/src/main/java/de/caluga/morphium/driver/inmem/Collations.java"
+      - "morphium-core/src/main/java/de/caluga/morphium/driver/inmem/IcuCollations.java"
   workflow_dispatch:
 
 concurrency:

@@ -5,19 +5,19 @@ import de.caluga.morphium.driver.commands.FindCommand;
 import de.caluga.morphium.driver.commands.InsertMongoCommand;
 import de.caluga.morphium.driver.inmem.InMemoryDriver;
 import de.caluga.morphium.driver.inmem.QueryHelper;
+import de.caluga.morphium.driver.inmem.StringCollator;
 import org.junit.jupiter.api.Tag;
 import org.junit.jupiter.api.Test;
 
-import java.text.Collator;
 import java.util.List;
 import java.util.Map;
 
 import static org.junit.jupiter.api.Assertions.*;
 
 /**
- * MongoDB collation strength is 1-5 (primary..identical), java.text.Collator strength is
- * 0-3 (PRIMARY..IDENTICAL). Passing the mongo value through unmapped shifts every level by
- * one (mongo 1 became SECONDARY) and made strength 4/5 throw IllegalArgumentException.
+ * MongoDB collation strength is 1-5 (primary..identical). Passing the mongo value through to a
+ * collator unmapped shifts every level by one (mongo 1 became SECONDARY) and made strength 4/5
+ * throw IllegalArgumentException.
  */
 @Tag("inmemory")
 public class CollationStrengthTest {
@@ -25,14 +25,19 @@ public class CollationStrengthTest {
     private final String coll = "docs";
 
     @Test
-    public void mongoStrengthMapsToJavaCollatorStrength() {
-        assertEquals(Collator.PRIMARY, QueryHelper.getCollator(Doc.of("locale", "en", "strength", 1)).getStrength());
-        assertEquals(Collator.SECONDARY, QueryHelper.getCollator(Doc.of("locale", "en", "strength", 2)).getStrength());
-        assertEquals(Collator.TERTIARY, QueryHelper.getCollator(Doc.of("locale", "en", "strength", 3)).getStrength());
-        // java.text.Collator has no quaternary level - 4 and 5 both map to IDENTICAL,
-        // the closest level that is at least as strong as what mongo promises.
-        assertEquals(Collator.IDENTICAL, QueryHelper.getCollator(Doc.of("locale", "en", "strength", 4)).getStrength());
-        assertEquals(Collator.IDENTICAL, QueryHelper.getCollator(Doc.of("locale", "en", "strength", 5)).getStrength());
+    public void mongoStrengthSelectsTheLevel() {
+        StringCollator primary = QueryHelper.getCollator(Doc.of("locale", "en", "strength", 1));
+        assertTrue(primary.equal("a", "A"));
+        assertTrue(primary.equal("e", "\u00e9"));
+        StringCollator secondary = QueryHelper.getCollator(Doc.of("locale", "en", "strength", 2));
+        assertTrue(secondary.equal("a", "A"));
+        assertFalse(secondary.equal("e", "\u00e9"));
+
+        for (int strength = 3; strength <= 5; strength++) {
+            StringCollator coll = QueryHelper.getCollator(Doc.of("locale", "en", "strength", strength));
+            assertFalse(coll.equal("a", "A"), "strength " + strength);
+            assertFalse(coll.equal("e", "\u00e9"), "strength " + strength);
+        }
     }
 
     @Test

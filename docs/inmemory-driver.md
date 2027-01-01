@@ -719,13 +719,41 @@ cfg.driverSettings().setInMemoryStoresEncodedForm(false);   // deprecated, 7.x o
   and the `locale` of an `@Index` do not, so queries without `setCollation` keep using their indexes. A unique index
   with a collation is enforced binary ("a" and "A" are two values).
 
+### Collations
+
+A collation that a command names is applied to filters and sorts, to `$group`, `$sortByCount`, `$bucket`, `$lookup`,
+`$graphLookup`, `$merge` and their accumulators `$addToSet`, `$setUnion`, `$min` and `$max`, and to the update
+operators, `arrayFilters` and the positional `$`, also in `findAndModify` and `bulkWrite`. It is applied by MongoDB's
+own rules only with ICU4J on the class path. It is an optional dependency:
+
+```xml
+<dependency>
+  <groupId>com.ibm.icu</groupId>
+  <artifactId>icu4j</artifactId>
+  <version>57.1</version>
+</dependency>
+```
+
+57.1 is the ICU of mongod 9.0, and against mongod 9.0.4 the two agree on all characters of the basic multilingual plane (measured for `en`, `de@collation=phonebook`, `zh` and `da`; the supplementary planes were not measured systematically). Only the options that the document names are set, the others keep the defaults of the locale, as on mongod.
+
+Without ICU4J `java.text.Collator` approximates the collation, and one warning per JVM says so. It differs from MongoDB in many places: most case pairs of the basic multilingual plane still differ at strength 2, the sharp s and `ss` are equal at strength 2, hyphens and spaces are ignored at strength 1, and `numericOrdering`, `alternate`, `maxVariable`, `caseLevel`, `backwards`, `normalization` and the `@collation=` types have no effect.
+
+Differences that remain with ICU4J:
+
+- `caseLevel: true` with strength 1: mongod holds the sharp s and `ss` for equal, ICU4J 57.1 does not.
+- A newer ICU4J (through the dependency management of the application) knows other data: 72.1 puts 591 characters of the basic multilingual plane into another class than 57.1 for `en`.
+- These still compare binary: aggregation expressions outside the top level of `$expr` (also the stages of a
+  pipeline-style update, whose query does use the collation), the accumulators `$minN`, `$maxN`, `$top`, `$bottom` and
+  their N forms, `$bucketAuto` boundaries, `$setWindowFields` and the keys of `mapReduce`.
+- The default collation of a collection (MOR-260) and collations of indexes are not applied, unique indexes compare binary.
+
 ### Options it accepts and ignores
 `querySettings`, `allowPartialResults` and the write concern of an aggregation with `$out` or `$merge`. A `hint` is checked like MongoDB does (MOR-110) but
 chooses no plan: a hint of a partial index does not limit the result, and `{$natural: -1}` reverses only a `find`.
 
 ### Known differences in matching
 - The option `l` of a stored regular expression cannot be held by `java.util.regex.Pattern` and is lost when it is read and written back.
-- The `@collation=` types of a locale are accepted, but the JDK has no tailoring for most of them, so the order differs.
+- Without icu4j a collation is only approximated, see [Collations](#collations).
 - The default collation of a collection is used by its validator only, not by queries and indexes (MOR-260).
 - `$sampleRate` is refused (MOR-261).
 

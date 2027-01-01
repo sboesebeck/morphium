@@ -62,6 +62,7 @@ public class CollationRefusalParityTest extends MultiDriverTestBase {
         rows.put(Doc.of("locale", "de", "strength", 0), "2");
         rows.put(Doc.of("locale", "de", "strength", 6), "2");
         rows.put(Doc.of("locale", "de", "strength", 2.5), "ok");
+        rows.put(Doc.of("locale", "de", "strength", null), "ok");
         rows.put(Doc.of("locale", "de", "strength", "2"), "14");
         rows.put(Doc.of("locale", "de", "caseLevel", 1), "14");
         rows.put(Doc.of("locale", "de", "backwards", "x"), "14");
@@ -71,6 +72,20 @@ public class CollationRefusalParityTest extends MultiDriverTestBase {
         rows.put(Doc.of("locale", "de", "maxVariable", "x"), "2");
         rows.put(Doc.of("locale", "de", "caseFirst", "upper", "strength", 1), "2");
         rows.put(Doc.of("locale", "de", "caseFirst", "upper", "strength", 1, "caseLevel", true), "ok");
+        // GH-709: on the effective collator, the defaults of the locale included (da: upper first, fr_CA: backwards)
+        rows.put(Doc.of("locale", "en", "caseFirst", "upper", "strength", 2), "2");
+        rows.put(Doc.of("locale", "en", "caseFirst", "lower", "strength", 1), "2");
+        rows.put(Doc.of("locale", "en", "caseFirst", "lower", "strength", 2, "caseLevel", true), "ok");
+        rows.put(Doc.of("locale", "en", "caseFirst", "off", "strength", 1), "ok");
+        rows.put(Doc.of("locale", "da"), "ok");
+        rows.put(Doc.of("locale", "da", "strength", 1), "2");
+        rows.put(Doc.of("locale", "da", "strength", 2), "2");
+        rows.put(Doc.of("locale", "da", "strength", 2, "caseFirst", "off"), "ok");
+        rows.put(Doc.of("locale", "en", "strength", 1, "backwards", true), "2");
+        rows.put(Doc.of("locale", "en", "strength", 2, "backwards", true), "ok");
+        rows.put(Doc.of("locale", "fr_CA", "strength", 1), "2");
+        rows.put(Doc.of("locale", "fr_CA", "strength", 1, "backwards", false), "ok");
+        rows.put(Doc.of("locale", "simple", "strength", 1, "backwards", true, "caseFirst", "upper"), "ok");
         rows.put(Doc.of("locale", "de", "version", "57.1"), "ok");
         rows.put(Doc.of("locale", "de", "version", "1"), "161");
 

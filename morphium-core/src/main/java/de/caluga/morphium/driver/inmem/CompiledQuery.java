@@ -1,6 +1,5 @@
 package de.caluga.morphium.driver.inmem;
 
-import java.text.Collator;
 import java.util.ArrayList;
 import java.util.HashSet;
 import java.util.LinkedHashMap;
@@ -22,7 +21,7 @@ import de.caluga.morphium.driver.MorphiumId;
  * documents (e.g. scanning a collection) does not repeat per-document work the interpreter
  * ({@link QueryHelper#matchesQueryInterpreted}) does on every single call: splitting dotted paths
  * via regex, compiling regex patterns, building $in/$nin HashSets, parsing {@link Expr} trees, and
- * resolving the collation Collator.
+ * resolving the collation.
  *
  * <p>CORRECTNESS CONTRACT: {@link #matches(Map)} must behave bit-identically to
  * {@code QueryHelper.matchesQueryInterpreted} for every query/document pair, including its known
@@ -141,17 +140,17 @@ public final class CompiledQuery {
     }
 
     // ------------------------------------------------------------------
-    // Compile-time context: the collation map is resolved to Collator variants once. Since MOR-197
+    // Compile-time context: the collation map is resolved to StringCollator variants once. Since MOR-197
     // QueryHelper.getCollator returns null for null, an empty map and locale "simple", both
     // variants resolve to null for those, so the checked and unchecked interpreter branches agree:
     // they compare binary. The two fields mirror the two guard spellings of the interpreter.
     // ------------------------------------------------------------------
     static final class Ctx {
         final Map<String, Object> collationMap;
-        /** Collator for the branches that check {@code collation != null && !collation.isEmpty()}. */
-        final Collator collChecked;
-        /** Collator for the branches that check only {@code collation != null}; still null for an empty map. */
-        final Collator collUnchecked;
+        /** StringCollator for the branches that check {@code collation != null && !collation.isEmpty()}. */
+        final StringCollator collChecked;
+        /** StringCollator for the branches that check only {@code collation != null}; still null for an empty map. */
+        final StringCollator collUnchecked;
         /** $expr by truthiness instead of only Boolean true */
 
         Ctx(Map<String, Object> collationMap) {
@@ -274,7 +273,7 @@ public final class CompiledQuery {
 
             case "$expr": {
                 if (ctx.collUnchecked != null) {
-                    Collator exprCollator = ctx.collUnchecked;
+                    StringCollator exprCollator = ctx.collUnchecked;
                     return doc -> MongoNumbers.isTrue(QueryHelper.evaluateExprWithCollation(value, doc, exprCollator));
                 }
                 Expr expr = Expr.parse(value);
@@ -489,7 +488,7 @@ public final class CompiledQuery {
         }
 
         if (ValueMatching.asksForNull(op, operand)) {
-            Collator nullCollator = ctx.collChecked;
+            StringCollator nullCollator = ctx.collChecked;
             return doc -> ValueMatching.matches(op, operand, null, ValueMatching.nullCandidates(doc, key, path), nullCollator);
         }
 
@@ -534,7 +533,7 @@ public final class CompiledQuery {
         }
 
         Pattern regex = op.startsWith("$reg") ? QueryHelper.buildRegexPattern(commandMap, QueryHelper.regexOptionFlags(commandMap)) : null;
-        Collator coll = ctx.collChecked;
+        StringCollator coll = ctx.collChecked;
         return doc -> arrayOperand || ValueMatching.crossesArray(doc, path)
                ? ValueMatching.matches(op, operand, regex, ValueMatching.candidates(doc, key, path), coll)
                : plain.test(doc);
@@ -544,7 +543,7 @@ public final class CompiledQuery {
     private static Node compilePlainOp(String key, String op, Map<String, Object> commandMap, Ctx ctx) {
         Object operand = commandMap.get(op);
         String[] path = key.contains(".") ? key.split("\\.") : null;
-        Collator coll = ctx.collChecked;
+        StringCollator coll = ctx.collChecked;
 
         switch (op) {
             case "$eq": {
@@ -850,7 +849,7 @@ public final class CompiledQuery {
 
         if (key.contains(".")) {
             String[] path = key.split("\\.");
-            Collator coll = ctx.collChecked; // dotted branch DOES check collation.isEmpty()
+            StringCollator coll = ctx.collChecked; // dotted branch DOES check collation.isEmpty()
             return doc -> {
                 QueryHelper.LookupResult lookup = QueryHelper.resolveValuesForPath(doc, path, 0);
                 if (!lookup.pathExists) {
@@ -880,7 +879,7 @@ public final class CompiledQuery {
         // The non-dotted branch checks `collation != null` without the `!collation.isEmpty()` guard
         // the other branches use, but since MOR-197 QueryHelper.getCollator returns null for an
         // empty map, an empty collation map still compares binary here (no divergence).
-        Collator collUnchecked = ctx.collUnchecked;
+        StringCollator collUnchecked = ctx.collUnchecked;
         Map<String, Object> collationMap = ctx.collationMap;
         // one conversion for the whole scan; the stored id is a MorphiumId (MOR-127). A String never equals an id (GH-604).
         Object expectedId = expected instanceof ObjectId o ? new MorphiumId(o) : expected;
@@ -907,7 +906,7 @@ public final class CompiledQuery {
                 if (collationMap != null && expected instanceof String) {
                     if (collUnchecked != null) {
                         for (Object v2 : lst) {
-                            if (v2 instanceof String && collUnchecked.equals((String) v2, (String) expected)) {
+                            if (v2 instanceof String && collUnchecked.equal((String) v2, (String) expected)) {
                                 return true;
                             }
                         }
@@ -934,7 +933,7 @@ public final class CompiledQuery {
 
             if (collationMap != null && docValue instanceof String && expected instanceof String) {
                 if (collUnchecked != null) {
-                    return collUnchecked.equals((String) docValue, (String) expected);
+                    return collUnchecked.equal((String) docValue, (String) expected);
                 }
             }
 

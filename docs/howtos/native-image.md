@@ -26,6 +26,7 @@ The workflow `.github/workflows/native-image.yml` runs it every Monday, for a re
 | `MorphiumId` in several processes of one image | works (checked by the script, #612) |
 | A Quarkus application without GraalJS | builds and starts (#613) |
 | zstd-jni (`compressionType` ZSTD on a wire driver) | works (checked by the script) with zstd-jni up to 1.5.7-17 (quarkus-bom 4.0.1: 1.5.7-16), see below; from 1.5.7-18 on it uses the foreign function API on Java 22+ and does not work, the build warns |
+| icu4j (collations of the InMemoryDriver) | not tried. Without it a native image builds and collations use `java.text.Collator`; `--icu` of the script is meant to try it with it |
 | GraalJS (server-side JavaScript of the InMemoryDriver and PoppyDB: `$where`, `$function`, `mapReduce`) | **does not build with Mandrel**: `Unknown name in option specification: macro:truffle-svm`. Truffle needs a GraalVM distribution that has it; this was not tried with one. Leave `org.graalvm.polyglot` out of a native application. |
 | `@Reference(lazyLoading = true)` | does not work (#613) |
 
