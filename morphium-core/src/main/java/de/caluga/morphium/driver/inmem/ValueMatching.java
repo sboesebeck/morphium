@@ -9,7 +9,6 @@ import de.caluga.morphium.driver.bson.MongoMinKey;
 import java.math.BigDecimal;
 import java.math.BigInteger;
 import java.nio.ByteBuffer;
-import java.text.Collator;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collections;
@@ -189,7 +188,7 @@ final class ValueMatching {
         return segment.length() < 10 ? Integer.parseInt(segment) : Integer.MAX_VALUE;
     }
 
-    static boolean matches(String op, Object operand, Pattern regex, List<Object> candidates, Collator coll) {
+    static boolean matches(String op, Object operand, Pattern regex, List<Object> candidates, StringCollator coll) {
         switch (op) {
             case "$eq":
                 return anyEquals(candidates, operand, coll);
@@ -239,7 +238,7 @@ final class ValueMatching {
         }
     }
 
-    private static boolean anyEquals(List<Object> candidates, Object operand, Collator coll) {
+    private static boolean anyEquals(List<Object> candidates, Object operand, StringCollator coll) {
         for (Object c : candidates) {
             if (QueryHelper.compareValues(c, operand, coll)) {
                 return true;
@@ -249,7 +248,7 @@ final class ValueMatching {
         return false;
     }
 
-    private static boolean anyIn(List<Object> candidates, List<?> wanted, Collator coll) {
+    private static boolean anyIn(List<Object> candidates, List<?> wanted, StringCollator coll) {
         for (Object w : wanted) {
             if (w instanceof Pattern) {
                 if (anyMatches(candidates, QueryHelper.regexElements(List.of(w)).get(0))) {
@@ -451,7 +450,7 @@ final class ValueMatching {
         }
 
         CompiledQuery asField = CompiledQuery.compile(Doc.of("v", single), collation);
-        Collator coll = QueryHelper.getCollator(collation);
+        StringCollator coll = QueryHelper.getCollator(collation);
         return element -> {
             if (!(element instanceof List<?> list)) {
                 return asField.matches(Collections.singletonMap("v", element));

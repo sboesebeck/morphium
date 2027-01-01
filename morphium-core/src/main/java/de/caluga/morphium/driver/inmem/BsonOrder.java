@@ -12,7 +12,6 @@ import org.bson.types.ObjectId;
 
 import java.lang.reflect.Array;
 import java.nio.ByteBuffer;
-import java.text.Collator;
 import java.util.ArrayList;
 import java.util.Calendar;
 import java.util.Collection;
@@ -153,7 +152,7 @@ public final class BsonOrder {
         return rank != OTHER || a.getClass().equals(b.getClass()) && a instanceof Comparable;
     }
 
-    /** as {@link #compare(Object, Object, Collator)} without a collation */
+    /** as {@link #compare(Object, Object, StringCollator)} without a collation */
     public static int compare(Object a, Object b) {
         return compare(a, b, null);
     }
@@ -165,7 +164,7 @@ public final class BsonOrder {
      * @param coll the collation for two strings, also inside documents and arrays, or null
      */
     @SuppressWarnings({"unchecked", "rawtypes"})
-    public static int compare(Object a, Object b, Collator coll) {
+    public static int compare(Object a, Object b, StringCollator coll) {
         // Two values of one of the classes nearly every key and every sort value has: no ranks, no cascade. This is the path of every comparison in the ordered map of
         // an index (IndexKey lifts integral numbers to Long), so it is taken for every insert and every range. Each line gives what the general path below gives for
         // the pair (BsonSortOrderTest holds them against each other).
@@ -299,7 +298,7 @@ public final class BsonOrder {
      * mongod; an empty array by a key that is before null. Everything else is compared as it is. This is for the sort of documents only: inside an array
      * ({@code $push} with {@code $sort}, {@code $sortArray}) an array is an array.
      */
-    public static Object sortKey(Object value, boolean descending, Collator coll) {
+    public static Object sortKey(Object value, boolean descending, StringCollator coll) {
         if (!(value instanceof Collection<?> c)) {
             return value;
         }
@@ -324,13 +323,13 @@ public final class BsonOrder {
     }
 
     /** {@link #compare} of the {@link #sortKey sort keys} of two field values, with the direction applied: what a sort of documents by one field does */
-    public static int compareForSort(Object a, Object b, boolean descending, Collator coll) {
+    public static int compareForSort(Object a, Object b, boolean descending, StringCollator coll) {
         int c = compare(sortKey(a, descending, coll), sortKey(b, descending, coll), coll);
         return descending ? -c : c;
     }
 
     @SuppressWarnings("rawtypes")
-    private static int compareDocuments(Map a, Map b, Collator coll) {
+    private static int compareDocuments(Map a, Map b, StringCollator coll) {
         Iterator<Map.Entry> ia = a.entrySet().iterator();
         Iterator<Map.Entry> ib = b.entrySet().iterator();
 
@@ -368,7 +367,7 @@ public final class BsonOrder {
      * wire driver write for it: {@code {sec, n}}, {@code {type: "instant", seconds, nanos}}. Two of them, and one against the stored form, order chronologically that
      * way, and the order stays total, which an index needs: an order of its own for live values next to the order of documents is not transitive.
      */
-    private static int compareTemporalDocuments(Object a, Object b, Collator coll) {
+    private static int compareTemporalDocuments(Object a, Object b, StringCollator coll) {
         return compareDocuments(encodedTemporal(a), encodedTemporal(b), coll);
     }
 

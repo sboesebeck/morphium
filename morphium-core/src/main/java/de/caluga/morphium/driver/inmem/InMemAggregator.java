@@ -19,7 +19,6 @@ import de.caluga.morphium.query.Query;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
-import java.text.Collator;
 import java.util.*;
 import java.util.stream.Collectors;
 
@@ -1698,7 +1697,7 @@ public class InMemAggregator<T, R> implements Aggregator<T, R> {
                 @SuppressWarnings("unchecked")
                 Map<String, Object> keysToSortBy = (Map<String, Object>) step.get(stage);
                 List<Map<String, Object>> sortedList = new ArrayList<>(data);
-                Collator sortCollator = QueryHelper.getCollator(collationMap());
+                StringCollator sortCollator = QueryHelper.getCollator(collationMap());
 
                 sortedList.sort((o1, o2) -> {
                     for (Map.Entry<String, Object> entry : keysToSortBy.entrySet()) {

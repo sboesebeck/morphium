@@ -39,7 +39,6 @@ import java.nio.charset.CodingErrorAction;
 import java.nio.charset.StandardCharsets;
 import java.lang.reflect.Method;
 import java.lang.reflect.Modifier;
-import java.text.Collator;
 import java.util.*;
 import java.util.concurrent.BlockingQueue;
 import java.util.concurrent.Callable;
@@ -9940,7 +9939,7 @@ public class InMemoryDriver implements MorphiumDriver, MongoConnection {
      * array by its smallest element (its largest when descending), two strings by the collation
      * if there is one. A dotted path is resolved through sub-documents.
      */
-    private static Comparator<Map<String, Object>> buildSortComparator(Map<String, Object> sort, Collator coll) {
+    private static Comparator<Map<String, Object>> buildSortComparator(Map<String, Object> sort, StringCollator coll) {
         int n = sort.size();
         String[] fields = new String[n];
         boolean[] dotted = new boolean[n];
@@ -10102,7 +10101,7 @@ public class InMemoryDriver implements MorphiumDriver, MongoConnection {
                 // documents that compare equal under `sort` (MongoDB documents no stability
                 // guarantee for non-$natural sorts either), and heap-based selection can reorder
                 // such ties differently than a full sort would.
-                Collator coll = QueryHelper.getCollator(collation);
+                StringCollator coll = QueryHelper.getCollator(collation);
                 Comparator<Map<String, Object>> sortComparator = buildSortComparator(sort, coll);
                 int capacity = skip + limit;
                 PriorityQueue<Map<String, Object>> heap = new PriorityQueue<>(capacity, sortComparator.reversed());
@@ -10135,7 +10134,7 @@ public class InMemoryDriver implements MorphiumDriver, MongoConnection {
                 // sort. Of the documents that MATCH only (MOR-151): until then the whole candidate
                 // set was sorted and filtered afterwards, which gave the same answer and compared
                 // (and paid for) every document the filter was about to drop.
-                Collator coll = QueryHelper.getCollator(collation);
+                StringCollator coll = QueryHelper.getCollator(collation);
                 List<Map<String, Object>> data = new ArrayList<>();
 
                 for (Map<String, Object> o : partialHitData != null ? partialHitData : getCollection(db, collection)) {
@@ -17308,7 +17307,7 @@ public class InMemoryDriver implements MorphiumDriver, MongoConnection {
         List<Map<String, Object>> list = find(db, collection, filter, null, null, collation, 0, 0);
         // keyed by contentKey (MOR-137) or, under a collation, by the collation key (MOR-197):
         // Strings the collator calls equal are one value, the first in scan order is kept.
-        java.text.Collator collator = QueryHelper.getCollator(collation);
+        StringCollator collator = QueryHelper.getCollator(collation);
         Map<Object, Object> distinctValues = new LinkedHashMap<>();
 
         if (list != null && !list.isEmpty()) {

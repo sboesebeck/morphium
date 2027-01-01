@@ -23,7 +23,6 @@ import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Tag;
 import org.junit.jupiter.api.Test;
 
-import java.text.Collator;
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.HashSet;
@@ -167,15 +166,17 @@ public class InMemCollationGapsTest {
                 "the old enum map and the wire form encode to the same bytes when normalization is unset");
     }
 
+    private static void assertSecondary(StringCollator coll, String message) {
+        assertTrue(coll.equal("a", "A"), message + ": case is ignored");
+        assertTrue(!coll.equal("e", "\u00e9"), message + ": accents count");
+    }
+
     @Test
     void getCollatorReadsStrengthAsNumberOrEnumAndCaseFirstAsStringOrEnum() {
-        assertEquals(Collator.SECONDARY, QueryHelper.getCollator(Doc.of("locale", "en", "strength", 2L)).getStrength(),
-                "strength as a Long");
-        assertEquals(Collator.SECONDARY,
-                QueryHelper.getCollator(Doc.of("locale", "en", "strength", Collation.Strength.SECONDARY)).getStrength(),
-                "strength as the enum");
-        Collator upperString = QueryHelper.getCollator(Doc.of("locale", "en", "strength", 3, "caseFirst", "upper"));
-        Collator upperEnum = QueryHelper.getCollator(Doc.of("locale", "en", "strength", 3, "caseFirst", Collation.CaseFirst.UPPER));
+        assertSecondary(QueryHelper.getCollator(Doc.of("locale", "en", "strength", 2L)), "strength as a Long");
+        assertSecondary(QueryHelper.getCollator(Doc.of("locale", "en", "strength", Collation.Strength.SECONDARY)), "strength as the enum");
+        StringCollator upperString = QueryHelper.getCollator(Doc.of("locale", "en", "strength", 3, "caseFirst", "upper"));
+        StringCollator upperEnum = QueryHelper.getCollator(Doc.of("locale", "en", "strength", 3, "caseFirst", Collation.CaseFirst.UPPER));
         assertNotNull(upperString);
         assertNotNull(upperEnum);
         assertTrue(upperString.compare("A", "a") < 0, "caseFirst upper as string puts the upper case first");

@@ -74,6 +74,7 @@ public final class CollationRules {
      * @param collation the collation of a command; null and the empty document are none
      * @throws MorphiumDriverException with the code of mongod
      */
+    @SuppressWarnings("unchecked")
     public static void check(Object collation) throws MorphiumDriverException {
         if (collation == null) {
             return;
@@ -131,9 +132,7 @@ public final class CollationRules {
         oneOf("alternate", map.get("alternate") instanceof Collation.Alternate a ? a.getMongoText() : map.get("alternate"), "non-ignorable", "shifted");
         oneOf("maxVariable", map.get("maxVariable") instanceof Collation.MaxVariable v ? v.getMongoText() : map.get("maxVariable"), "punct", "space");
 
-        if ("upper".equals(caseFirst) && strength instanceof Number n && n.intValue() == 1 && !Boolean.TRUE.equals(map.get("caseLevel"))) {
-            throw refused(2, "'caseFirst' is invalid unless case level is on or the strength is greater than 2");
-        }
+        checkEffective((Map<String, Object>) map);
 
         Object version = map.get("version");
 
@@ -145,6 +144,22 @@ public final class CollationRules {
             if (!"57.1".equals(version)) {
                 throw refused(161, "Requested collation version is not available");
             }
+        }
+    }
+
+    /**
+     * GH-709: mongod judges the options of the collator it builds, so the defaults of the locale count too (with ICU4J; without it only
+     * what the document says). {@code da} sorts upper case first, {@code fr_CA} is backwards.
+     */
+    private static void checkEffective(Map<String, Object> collation) throws MorphiumDriverException {
+        Collations.Effective effective = Collations.effective(collation);
+
+        if (effective.strength() == 1 && effective.backwards()) {
+            throw refused(2, "'backwards' is invalid with 'strength' of 1");
+        }
+
+        if (effective.strength() <= 2 && !effective.caseLevel() && effective.caseFirst()) {
+            throw refused(2, "'caseFirst' is invalid unless 'caseLevel' is on or 'strength' is greater than 2");
         }
     }
 
