@@ -7785,7 +7785,15 @@ public class InMemoryDriver implements MorphiumDriver, MongoConnection {
             FilterSyntax.check(cmd.getQuery());
             cnt = 0;
         } else {
-            cnt = find(cmd.getDb(), cmd.getColl(), cmd.getQuery(), null, null, cmd.getCollation(), 0, 0, false).size();
+            // #355: a count asks for the size, never for a document: the matches stay the stored ones (internal = no copy), under the read lock
+            java.util.concurrent.locks.ReadWriteLock countLock = getCollectionLock(cmd.getDb(), cmd.getColl());
+            countLock.readLock().lock();
+
+            try {
+                cnt = find(cmd.getDb(), cmd.getColl(), cmd.getQuery(), null, null, cmd.getCollation(), 0, 0, true).size();
+            } finally {
+                countLock.readLock().unlock();
+            }
         }
 
         m.put("n", cnt);
@@ -10449,11 +10457,19 @@ public class InMemoryDriver implements MorphiumDriver, MongoConnection {
         return dot < 0 ? path : path.substring(0, dot);
     }
 
+    /** How many stored documents were handed out as deep copies: a read that only counts must not add to it (#355). A test hook. */
+    private static final java.util.concurrent.atomic.LongAdder DOCUMENT_COPIES = new java.util.concurrent.atomic.LongAdder();
+
+    static long documentCopies() {
+        return DOCUMENT_COPIES.sum();
+    }
+
     /**
      * Deep copy with retry logic for handling concurrent modifications.
      * Uses exponential backoff with a maximum number of retries.
      */
     private static Map<String, Object> deepCopyDocWithRetry(Map<String, Object> src) {
+        DOCUMENT_COPIES.increment();
         final int maxRetries = 10;
         for (int attempt = 0; attempt < maxRetries; attempt++) {
             try {
@@ -11164,6 +11180,18 @@ public class InMemoryDriver implements MorphiumDriver, MongoConnection {
      */
     public AggregationInput findAggregationInput(String db, String collection, Map<String, Object> leadingMatch,
             Map<String, Object> collation) throws MorphiumDriverException {
+        return findAggregationInput(db, collection, leadingMatch, collation, false);
+    }
+
+    /** The stand-in of a document for a stage that only counts its input (#355): it has no content and is never changed. */
+    private static final Map<String, Object> EMPTY_DOCUMENT = Collections.emptyMap();
+
+    /**
+     * @param countOnly the stages after the leading {@code $match} only count their input (see {@code InMemAggregator#countsOnly}): the documents are not copied, the
+     *                  input is one empty stand-in for each match, which is all that such a stage reads
+     */
+    public AggregationInput findAggregationInput(String db, String collection, Map<String, Object> leadingMatch,
+            Map<String, Object> collation, boolean countOnly) throws MorphiumDriverException {
         java.util.concurrent.locks.ReadWriteLock lock = getCollectionLock(db, collection);
         lock.readLock().lock();
         try {
@@ -11199,6 +11227,19 @@ public class InMemoryDriver implements MorphiumDriver, MongoConnection {
             }
 
             CompiledQuery compiledQuery = CompiledQuery.compile(query, collation);
+
+            if (countOnly) {
+                int matches = 0;
+
+                for (Map<String, Object> o : source) {
+                    if (compiledQuery.matches(o)) {
+                        matches++;
+                    }
+                }
+
+                return new AggregationInput(Collections.nCopies(matches, EMPTY_DOCUMENT), stage, source.size());
+            }
+
             List<Map<String, Object>> documents = new ArrayList<>();
 
             for (Map<String, Object> o : source) {

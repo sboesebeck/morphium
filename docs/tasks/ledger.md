@@ -4,7 +4,7 @@ As of 2026-10-15. Generated from `docs/tasks/ledger.yaml` with `python3 scripts/
 
 Sources: [reproduction](../research/reproduction-results.md), [jakarta-data](../research/jakarta-data-1.1.md), [other-clients](../research/other-clients.md)
 
-Status: open 35, blocked 2, done 206
+Status: open 35, blocked 2, done 207
 
 ## Overview
 
@@ -253,6 +253,7 @@ Status: open 35, blocked 2, done 206
 | MOR-274 | done | 3 | defect | InMemoryDriver: explain of a delete, update, findAndModify, distinct, aggregate or mapReduce ignores its filter | S | GitHub #584 |  |
 | MOR-275 | done | 3 | defect | InMemoryDriver: $unionWith is not executed, and Aggregator.unionWith(Aggregator) names the wrong collection | S | GitHub #337 |  |
 | MOR-276 | done | 3 | defect | InMemoryDriver: pipeline-style updates (u as an array) and findAndModify pipeline; mongod-shaped errors for a wrong update or query | M | GitHub #399 |  |
+| MOR-277 | done | 3 | defect | InMemoryDriver: count and countDocuments copy every matching document | S | GitHub #355 |  |
 
 ## Details
 
@@ -4385,4 +4386,21 @@ Source: morphium-core/src/main/java/de/caluga/morphium/driver/inmem/InMemoryDriv
 Ticket: GitHub #399
 
 Commits: 2f6327630
+
+### MOR-277 InMemoryDriver: count and countDocuments copy every matching document
+
+Status **done**, priority 3, type defect, effort S
+
+runCommand(CountMongoCommand) was find(...).size(), which deep-copies each match, and an aggregation fed its input with a deep copy of every document selected by the leading $match, also when the next stage only counts. countDocuments of the mongo shell is such a pipeline; on a large collection it ended in an OutOfMemoryError. Scope: the count command and the counting pipelines ($count, $group by a constant with $sum of a number). The streaming source for all other pipelines and the compiled $group spec of #355 are not done.
+
+Evidence: InMemCountWithoutCopyTest (6 tests): 3 red before (600 documents copied for 500 stored, the counts of two commands), 0 copies after; related count and aggregation tests green.
+
+Acceptance:
+
+- count and countDocuments return the same numbers and copy no stored document
+- a pipeline that reads the documents is unchanged
+
+Source: morphium-core/src/main/java/de/caluga/morphium/driver/inmem/InMemoryDriver.java, morphium-core/src/main/java/de/caluga/morphium/driver/inmem/InMemAggregator.java
+
+Ticket: GitHub #355
 

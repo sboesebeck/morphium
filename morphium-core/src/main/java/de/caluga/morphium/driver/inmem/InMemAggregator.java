@@ -2663,7 +2663,7 @@ public class InMemAggregator<T, R> implements Aggregator<T, R> {
 
                 try {
                     InMemoryDriver.AggregationInput input = drv.findAggregationInput(q.getDB(), q.getCollectionName(),
-                            leadingMatch, collationMap());
+                            leadingMatch, collationMap(), countsOnly(pipeline, firstStage));
                     result = input.documents();
                     lastInputStage = input.stage();
                     lastInputDocsExamined = input.docsExamined();
@@ -2685,6 +2685,51 @@ public class InMemAggregator<T, R> implements Aggregator<T, R> {
         }
 
         return result;
+    }
+
+    /**
+     * #355: true if the stage at {@code index} only counts its input, so that the input needs no content: {@code $count}, and a {@code $group} by a constant that
+     * only adds up numbers ({@code {_id: 1, n: {$sum: 1}}}, the {@code countDocuments} of the mongo shell). Such a stage is given one empty stand-in for each document.
+     */
+    static boolean countsOnly(List<Map<String, Object>> pipeline, int index) {
+        if (index >= pipeline.size() || pipeline.get(index).size() != 1) {
+            return false;
+        }
+
+        Object stage = pipeline.get(index).values().iterator().next();
+
+        switch (pipeline.get(index).keySet().iterator().next()) {
+            case "$count":
+                return stage instanceof String;
+
+            case "$group":
+                if (!(stage instanceof Map<?, ?> group) || group.size() < 2) {
+                    return false;
+                }
+
+                Object id = group.get("_id");
+
+                // a constant: a number, a boolean or null, and no field path, no operator, no document
+                if (!(id == null || id instanceof Number || id instanceof Boolean) || !group.containsKey("_id")) {
+                    return false;
+                }
+
+                for (Map.Entry<?, ?> field : group.entrySet()) {
+                    if ("_id".equals(field.getKey())) {
+                        continue;
+                    }
+
+                    if (!(field.getValue() instanceof Map<?, ?> accumulator) || accumulator.size() != 1
+                            || !(accumulator.get("$sum") instanceof Number)) {
+                        return false;
+                    }
+                }
+
+                return true;
+
+            default:
+                return false;
+        }
     }
 
     /**

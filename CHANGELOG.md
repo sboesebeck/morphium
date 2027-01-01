@@ -363,6 +363,9 @@ One atomic conditional update or upsert per repository method (`where`, `set`, `
 
 ### Fixed
 
+#### InMemoryDriver and PoppyDB: a count no longer deep-copies the documents it counts (#355, MOR-277)
+The `count` command copied every matching document to throw the copies away, and `countDocuments` of the mongo shell (the aggregation `[{$match: filter}, {$group: {_id: 1, n: {$sum: 1}}}]`, also `$count`) copied the whole collection as the input of the pipeline: on a large collection that cost seconds of CPU and a copy of the collection on the heap, and a plain `countDocuments({})` ended in an `OutOfMemoryError` on the read path. The `count` command reads the stored documents under the read lock without copying them, and a pipeline whose first stage after the leading `$match` only counts (`$count`, or a `$group` by a constant whose accumulators are `{$sum: <number>}`) gets one empty stand-in per match instead of the copies; every other pipeline is unchanged. The other two parts of #355 (streaming the source of all other pipelines, compiling the `$group` spec once) are not part of this change.
+
 #### InMemoryDriver and PoppyDB: pipeline-style updates, and a statement of the wrong shape is refused with the code of mongod (#399, MOR-276)
 An `update` whose `u` is an array of stages (`$set`, `$unset`, `$project`, `$addFields`, `$replaceRoot`, `$replaceWith`, MongoDB 4.2) failed with a raw `RuntimeException` ("Update document must be a Map"); so did a `u` or `q` of any other type. The stages run on every matched document (or on the document an upsert seeds) and replace it; `_id` stays immutable (66), a stage that selects, groups or joins is refused with 72, a stage that is no document with 14, `arrayFilters` with a pipeline with 9. A `u` that is neither document nor array is answered with 9 and a missing `u` or `q` with 40414, as mongod does, as a `MorphiumDriverException`.
 

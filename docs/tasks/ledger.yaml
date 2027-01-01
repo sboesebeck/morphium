@@ -4412,3 +4412,18 @@ tasks:
   - morphium-core/src/main/java/de/caluga/morphium/driver/inmem/InMemoryDriver.java
   - morphium-core/src/main/java/de/caluga/morphium/driver/commands/FindAndModifyMongoCommand.java
   - morphium-core/src/main/java/de/caluga/morphium/driver/inmem/InMemAggregator.java
+- id: MOR-277
+  title: 'InMemoryDriver: count and countDocuments copy every matching document'
+  type: defect
+  status: done
+  priority: 3
+  effort: S
+  ticket: 'GitHub #355'
+  description: 'runCommand(CountMongoCommand) was find(...).size(), which deep-copies each match, and an aggregation fed its input with a deep copy of every document selected by the leading $match, also when the next stage only counts. countDocuments of the mongo shell is such a pipeline; on a large collection it ended in an OutOfMemoryError. Scope: the count command and the counting pipelines ($count, $group by a constant with $sum of a number). The streaming source for all other pipelines and the compiled $group spec of #355 are not done.'
+  acceptance:
+  - 'count and countDocuments return the same numbers and copy no stored document'
+  - 'a pipeline that reads the documents is unchanged'
+  evidence: 'InMemCountWithoutCopyTest (6 tests): 3 red before (600 documents copied for 500 stored, the counts of two commands), 0 copies after; related count and aggregation tests green.'
+  source:
+  - morphium-core/src/main/java/de/caluga/morphium/driver/inmem/InMemoryDriver.java
+  - morphium-core/src/main/java/de/caluga/morphium/driver/inmem/InMemAggregator.java
