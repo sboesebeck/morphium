@@ -627,7 +627,9 @@ public Properties asProperties() // contains secrets in clear text
 
 **Records and value objects** (MOR-035). A `record` annotated with `@Embedded` is an embedded value in a field, a list or a map, and it is read, written, set and queried like any other embedded document. The
 final fields of a record are not set; the mapper collects the components and calls the canonical constructor, a component that is missing in the document is `null` (the zero of a primitive).
-A record is not an entity (it has no identity to write the generated `_id` back to; GitHub #116 stays open for that), and an `@Embedded` record is the case that works:
+An `@Entity` record is only partly supported (MOR-273): it is read, written with a preset id, deleted and updated by queries, but nothing is written back into it. A write with a `null` id, with `@Version`,
+`@LastChange` or an unset `@AutoSequence` field, `setInEntity`, `inc`, `push`, `reread` and a lazy `@Reference` to a record raise `IllegalArgumentException` (GitHub #116 stays open for write support,
+see [migration guide, item 78](howtos/migration-v6-to-v7.md#78-entity-records-mor-273)). An `@Embedded` record has no such limits:
 ```java
 @Embedded public record Money(String currency, long cents) {}
 @Embedded public record Line(String sku, int quantity, Money price) {}

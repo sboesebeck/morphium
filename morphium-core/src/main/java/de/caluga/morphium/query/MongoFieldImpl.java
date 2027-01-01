@@ -280,34 +280,46 @@ public class MongoFieldImpl<T> implements MongoField<T> {
 
     @Override
     public Query<T> lt(Object val) {
-        StoredForms.check(mapper.getMorphium(), val, true);
-        val = checkValue(val);
-        add("$lt", val);
+        addRange("$lt", val);
         return query;
     }
 
     @Override
     public Query<T> lte(Object val) {
-        StoredForms.check(mapper.getMorphium(), val, true);
-        val = checkValue(val);
-        add("$lte", val);
+        addRange("$lte", val);
         return query;
     }
 
     @Override
     public Query<T> gt(Object val) {
-        StoredForms.check(mapper.getMorphium(), val, true);
-        val = checkValue(val);
-        add("$gt", val);
+        addRange("$gt", val);
         return query;
     }
 
     @Override
     public Query<T> gte(Object val) {
-        StoredForms.check(mapper.getMorphium(), val, true);
-        val = checkValue(val);
-        add("$gte", val);
+        addRange("$gte", val);
         return query;
+    }
+
+    /** MOR-270: a member of a list or map has two stored forms, a range has to compare both */
+    private void addRange(String operator, Object given) {
+        StoredForms.check(mapper.getMorphium(), given, true);
+        Object sent = checkValue(given);
+        String name = mapper.getMorphium().getARHelper().getMongoFieldName(query.getType(), fldStr);
+        StoredForms.RangeCondition range = StoredForms.range(mapper.getMorphium(), query.getType(), fldStr, name, operator, given, sent, not);
+
+        if (!range.isLogical()) {
+            add(operator, range.operand());
+            return;
+        }
+
+        // an expression of its own: this field object may be used again
+        FilterExpression either = new FilterExpression();
+        either.setField(range.key());
+        either.setValue(range.value());
+        query.addChild(either);
+        not = false;
     }
 
     @Override

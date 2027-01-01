@@ -1,5 +1,6 @@
 package de.caluga.morphium.writer;
 
+import de.caluga.morphium.RecordEntityGuard;
 import de.caluga.morphium.annotations.encryption.Encrypted;
 import de.caluga.morphium.MorphiumException;
 
@@ -269,6 +270,8 @@ public class MorphiumWriterImpl implements MorphiumWriter, ShutdownListener {
 
     @Override
     public <T> void insert(List<T> lst, String cn, AsyncOperationCallback<T> callback) {
+        RecordEntityGuard.checkWrite(morphium, lst);
+
         if (!lst.isEmpty()) {
             WriterTask r = new WriterTask() {
                 private AsyncOperationCallback<T> callback;
@@ -547,6 +550,8 @@ public class MorphiumWriterImpl implements MorphiumWriter, ShutdownListener {
      */
     @Override
     public <T> void store(final List<T> lst, String cln, AsyncOperationCallback<T> callback) {
+        RecordEntityGuard.checkWrite(morphium, lst);
+
         if (!lst.isEmpty()) {
             WriterTask r = new WriterTask() {
                 private AsyncOperationCallback<T> callback;
@@ -928,6 +933,7 @@ public class MorphiumWriterImpl implements MorphiumWriter, ShutdownListener {
     @Override
     @SuppressWarnings({"unchecked", "rawtypes"})
     public <T> List<FailedStore<T>> storeList(List<T> lst, String cln, boolean continueOnError) {
+        RecordEntityGuard.checkWrite(morphium, lst);
         List<FailedStore<T>> failures = new ArrayList<>();
         if (lst.isEmpty()) {
             return failures;

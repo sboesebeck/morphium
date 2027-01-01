@@ -1,5 +1,6 @@
 package de.caluga.morphium.writer;
 
+import de.caluga.morphium.RecordEntityGuard;
 import static de.caluga.morphium.annotations.caching.WriteBuffer.STRATEGY.JUST_WARN;
 
 import de.caluga.morphium.query.StoredForms;
@@ -639,6 +640,8 @@ public class BufferedMorphiumWriterImpl implements MorphiumWriter, ShutdownListe
 
     @Override
     public <T> void insert(T o, String collection, AsyncOperationCallback<T> c) {
+        RecordEntityGuard.checkWrite(morphium, o);
+
         if (isWrittenDirectly(o)) {
             directWriter.insert(o, collection, c);
             return;
@@ -658,6 +661,8 @@ public class BufferedMorphiumWriterImpl implements MorphiumWriter, ShutdownListe
             try {
                 setIdIfNull(o);
             } catch (IllegalAccessException e) {
+                // the document must not be written with an id the caller never learns of
+                throw new MorphiumException(e);
             }
             objToInsert.add(Doc.of(morphium.getMapper().serialize(o)));
             InsertBulkRequest ins = ctx.addInsertBulkRequest(objToInsert);
@@ -701,6 +706,8 @@ public class BufferedMorphiumWriterImpl implements MorphiumWriter, ShutdownListe
 
     @Override
     public <T> void insert(List<T> lst, String collectionName, AsyncOperationCallback<T> c) {
+        RecordEntityGuard.checkWrite(morphium, lst);
+
         if (isWrittenDirectly(lst)) {
             directWriter.insert(lst, collectionName, c);
             return;
@@ -800,6 +807,8 @@ public class BufferedMorphiumWriterImpl implements MorphiumWriter, ShutdownListe
     @Override
     @SuppressWarnings("unchecked")
     public <T> void store(final T o, final String collection, AsyncOperationCallback<T> c) {
+        RecordEntityGuard.checkWrite(morphium, o);
+
         if (isWrittenDirectly(o)) {
             directWriter.store(o, collection, c);
             return;
@@ -854,6 +863,8 @@ public class BufferedMorphiumWriterImpl implements MorphiumWriter, ShutdownListe
     @SuppressWarnings("unchecked")
     @Override
     public <T> void store(final List<T> lst, final String collectionName, AsyncOperationCallback<T> c) {
+        RecordEntityGuard.checkWrite(morphium, lst);
+
         if (isWrittenDirectly(lst)) {
             directWriter.store(lst, collectionName, c);
             return;

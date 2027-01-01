@@ -63,6 +63,7 @@ Come from 6.2 or older? Do [6.2 to 6.3](migration-v6_2-to-v6_3.md) first.
 | [32](#32-findoneanddelete-does-not-use-the-read-cache-605) | `findOneAndDelete` always goes to the server | you call it on a `@Cache` class and rely on remove callbacks, cascades or cache clear messages | see the item |
 | [33](#33-the-buffered-store-of-an-existing-entity) | The buffered store of an existing entity writes what `store()` writes; before, it stored an `@Encrypted` String in plaintext, a null as `{}`, a reference as the whole document, a `List<MorphiumId>` as `{"morphium id": ...}` documents, and lost writes with a `Map`, a list of Strings, a `Date` or an enum. An entity with `@Version` is written directly instead of buffered, and the single buffered store sets the auto values | an entity has `@WriteBuffer` and is stored again after it has an id, or you call `storeBuffered()`; an entity has `@WriteBuffer` and `@Version` | look for the old forms in those collections and store the documents again; set the version of documents with `version` 0, null or missing to 1 and check the ordering limit |
 | [34](#34-wait_for_all_slaves-waits-for-the-journal) | `WAIT_FOR_ALL_SLAVES` sends `j: true` on a replica set | you write many entities of that level one by one, or use the in-memory storage engine of mongod | write lists, or choose another level |
+| [78](#78-entity-records-mor-273) | `@Entity` records are readable; a write that would have to change the record is refused | you declare a `record` with `@Entity` | set the id before writing, use query based updates, no `@Version`/`@LastChange` |
 
 **Reads, errors, connection, configuration**
 
@@ -91,6 +92,7 @@ Come from 6.2 or older? Do [6.2 to 6.3](migration-v6_2-to-v6_3.md) first.
 | [66](#66-an-aggregation-with-out-or-merge-waits-for-the-write-concern-and-can-throw-687) | `$out`/`$merge` carry the write concern of the target class | you aggregate into an entity with `@WriteSafety` | set a `timeout`, handle `WriteConcernNotSatisfiedException` |
 | [68](#68-jakarta-data-unknown-property-names-of-derived-methods-are-refused-jdql-literals-take-the-field-type-695) | A derived repository method, `@OrderBy` or `Sort` with an unknown property is refused; JDQL literals take the type of the field | you use repositories of Spring Boot or Quarkus | start the application once, build the Quarkus application once, correct the refused names |
 | [72](#72-conditions-on-lists-and-maps-and-what-a-failed-read-throws-mor-125-mor-126-mor-186) | Conditions on members of lists and values of maps find both stored forms; `@Embedded` values and `BigInteger` ranges are refused; a failed read raises other exceptions and texts | you use `ne`/`nin` on lists or maps, or inspect the exceptions of a read | check the conditions and the exception handling |
+| [79](#79-ranges-on-members-of-lists-and-values-of-maps-mor-270) | Ranges on typed lists and maps compare both stored forms and are exact at the boundary; a range on a member that an own mapper stores as a document is refused | you use `lt`, `lte`, `gt`, `gte`, `Between` or `GreaterThan` on list members or map values | check the results; index `path.value`, no positional `$` with such a range |
 
 **Messaging**
 
@@ -679,8 +681,8 @@ A `java.time` value takes the form that `store()` writes, and that depends on `u
 | `true` | BSON date | BSON date | BSON date |
 
 A `java.util.Date` is a BSON date with both settings. Embedded values carry `class_name`. `store()`, the update paths, filters built with `f(...)` and, since 7.0, the `java.time` values in the maps of raw
-commands use the form of the setting for a field that holds one value. **A list is the exception** (MOR-125): `store()` and the update methods write an element in another form than a raw command does,
-and `f("list").eq(instant)` finds only the elements a raw command wrote, not the ones `store()` wrote.
+commands use the form of the setting for a field that holds one value. **A list or map is the exception** (MOR-125): `store()` writes an element in another form than an update on a dotted path or a raw command does.
+Conditions built with `f(...)` ask for both forms, `eq`, `ne`, `in`, `nin` (item 72) and `lt`, `lte`, `gt`, `gte` (item 79); a filter written by hand sees only the form it names.
 
 #### Reading container elements (MOR-134)
 
@@ -1029,6 +1031,28 @@ acknowledged write could miss it. A backend without a journal (PoppyDB, InMemory
 - A `mongod` with the in-memory storage engine answers `j: true` with a `writeConcernError` (code 2), so these writes raise a `WriteConcernNotSatisfiedException` (item 19).
 
 **Do:** write such entities as a list, or choose another level. Use `MAJORITY` on the in-memory storage engine.
+
+### 78. `@Entity` records (MOR-273)
+
+A `record` annotated with `@Entity` could not be read in 6.x and in the 7.0 snapshots (`could not set field _id`), and some writes failed with raw reflection errors, some changed the database and left
+the object behind. Reading works now, and so does an `@Embedded` class or record as the type of the id. Records as entities are **partly** supported: nothing is ever written back into a record (GitHub
+#116 stays open).
+
+**Works:** reading, `store`/`insert`/`storeList` with a preset id (also with a preset `@AutoSequence` value, and with `@CreationTime` without `checkForNew`, which then stays as set), `delete`,
+`unsetInEntity`, `updateUsingFields` and all query based updates.
+
+**Refused** with `IllegalArgumentException`, before anything is written or a sequence number is taken, also with a callback and with `continueOnError`, for the whole list:
+
+- a write of a record whose id is `null`. A buffered `store`/`insert` wrote it with a server generated id that the application never learned, check for such documents;
+- every write of a record class with a `@Version` field, and of one with `@LastChange` while auto values are enabled. Some of these writes went through before (with a stale value), they are refused now;
+- a write with an unset `@AutoSequence` field, or of a class with `@CreationTime(checkForNew = true)` while `isCheckForNew()` is on;
+- `setInEntity`, `inc`/`dec` with an entity, `push(entity, ...)` and `reread`: use the query based update, or `findById`;
+- `@Reference(lazyLoading = true)` to a record (the proxy is a subclass, and a record is final).
+
+A `@PreStore` method or a listener cannot change a record component, that is Java; nothing checks it.
+
+**Find it:** `@Entity` on a `record`.
+
 
 ## Reads, errors, connection, configuration
 
@@ -1493,11 +1517,32 @@ On the InMemoryDriver and PoppyDB:
 
 **Newly refused** with `IllegalArgumentException`: a value of an `@Embedded` class in `eq`, `ne`, `in`, `nin` or a range (query its fields, or pass a `Map` with exactly the stored keys), and `lt`, `lte`, `gt`, `gte` with a `BigInteger` (it is stored as a document).
 
-**Still open:** ranges on list members and map values of custom mapped types see one form only. A `Map<String, Object>` does not know the type of a value: an `Instant` is read back as stored. Declare `Map<String, Instant>` or convert in the application.
+Ranges on list members and map values are item 79. **Still open:** a container that is declared as `Object` (`List<Object>`, `Map<String, Object>`): a range sees one form only, and such a map does not know the type of a value: an `Instant` is read back as stored. Declare `Map<String, Instant>` or convert in the application.
 
 **A failed read** of one field raises a `MorphiumException` that names class, field and stored type, and neither message nor cause holds a value of the document. A cause is a stand-in that names the class of the original exception: code that tests for the class of a cause (`IllegalArgumentException`, `ClassCastException`) or parses the message has to change.
 
 **Do:** check `ne`/`nin` conditions on lists and maps, and exception handling around reads.
+
+### 79. Ranges on members of lists and values of maps (MOR-270)
+
+`store()` writes a member of a typed list, set or array and a value of a typed map as `{value: x}` (`LocalDate`, `LocalTime`, `BigDecimal`, `Character`, `Timestamp`, `AtomicInteger`/`AtomicLong`/`AtomicBoolean`,
+`Instant` and `LocalDateTime` with `useBsonDateForJavaTime`, your own mapper that returns a scalar), an update on a dotted path writes `x`. `lt`, `lte`, `gt`, `gte` of `Query`, of JDQL and of derived
+Jakarta Data and Spring Data methods (`GreaterThan`, `LessThanEqual`, `Between`, ...) compare both now.
+
+**Affected:**
+
+- Such a range found nothing that `store()` had written. Now it does: results and counts change, and `delete` or `update` with it touch a different set of documents.
+- `Instant` and `LocalDateTime` as documents (the default): `gt` returned elements equal to the bound and `lte` left them out. Both are exact now.
+- A range on a member that a mapper of yours stores as a document (`Map`) raises `IllegalArgumentException`: use `eq`/`in`.
+- Integers, Strings, `Date`, plain fields and containers declared as `Object` are unchanged.
+
+**Index.** For the `{value: x}` types the filter is `{$or: [{path: {$gt: v}}, {"path.value": {$gt: v}}]}` (`not()`: `$nor`). An index on `path` alone does not serve it (a collection scan), create
+indexes on `path` **and** on `path.value`.
+
+**Positional `$`.** MongoDB (and the InMemoryDriver) refuses `set("path.$", ...)` when the only condition on the array is such a range ("The positional operator did not find the match needed from the
+query"). Nothing is written. Add an equality on the array, or use `arrayFilters`.
+
+**Do:** check ranges on lists and maps, create the `path.value` index where the query has to be fast, and look for positional updates with such a range.
 
 ### 73. Filters, regular expressions, collations, hints and `$pull` answer as MongoDB does (#697)
 
@@ -1956,6 +2001,7 @@ No listener or answer callback is started after `terminate()`; one that is runni
 - [ ] (32) Search for `findOneAndDelete` on `@Cache` classes.
 - [ ] (33) For every entity with `@WriteBuffer` (and every `storeBuffered()` call): look for the old forms in its collection and store those documents again. Search for classes with `@WriteBuffer` and `@Version`: set the version of their documents of 6.x to 1 (`{version: {$in: [0, null]}}`).
 - [ ] (34) Search for `WAIT_FOR_ALL_SLAVES`: batch single writes, or choose another level.
+- [ ] (78) Search for `record` classes with `@Entity`: set the id before every write, remove `@Version`/`@LastChange`, replace entity based updates, and look for documents a buffered store wrote with an id the application does not know.
 
 **Reads, errors, connection, configuration**
 
@@ -1987,6 +2033,7 @@ No listener or answer callback is started after `terminate()`; one that is runni
 - [ ] (50) Check entity collection names with `$` (nested `useFQN`), messaging topics with `$`, names over 255 bytes and user/role commands with an invalid `$db`; on PoppyDB check the startup WARNs for invalid namespaces.
 - [ ] (51) Search `$where` scripts for bare field names (use `this.field`), look for code that expects mapReduce JSON objects/strings or treats script errors as false, and start PoppyDB with `--server-side-javascript true` if its clients need scripts.
 - [ ] (72) Check `ne`/`nin` conditions on members of lists and values of maps, conditions with `@Embedded` values, `BigInteger` ranges and code that inspects the exceptions of a failed read.
+- [ ] (79) Search for ranges (`lt`, `lte`, `gt`, `gte`, `Between`) on list members and map values: check counts, deletes and updates, index `path` and `path.value`, and look for positional `$` updates with them.
 - [ ] (69) Search for `schemaDef` and for `validator`: invalid writes are now refused by the InMemoryDriver and PoppyDB.
 - [ ] (74) Check pipelines that read paths through arrays or unwind them, `$group`/`$bucket` fields without an accumulator, dotted names in `$project`/`$addFields`, `$expr` comparisons with `null`, and `$merge` `on` fields without a unique index.
 - [ ] (75) Check `find` and `findAndModify` projections: code that reads fields it did not ask for, and projections MongoDB refuses.

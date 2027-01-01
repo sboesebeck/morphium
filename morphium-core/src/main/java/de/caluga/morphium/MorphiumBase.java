@@ -437,6 +437,8 @@ public abstract class MorphiumBase {
             throw new RuntimeException("Cannot update null!");
         }
 
+        RecordEntityGuard.refuseChange(getARHelper(), toSet);
+
         if (getId(toSet) == null) {
             log.debug("just storing object as it is new...");
             store(toSet);
@@ -454,6 +456,8 @@ public abstract class MorphiumBase {
         if (toSet == null) {
             throw new RuntimeException("Cannot update null!");
         }
+
+        RecordEntityGuard.refuseChange(getARHelper(), toSet);
 
         if (getId(toSet) == null) {
             log.debug("just storing object as it is new...");
@@ -473,6 +477,8 @@ public abstract class MorphiumBase {
             throw new RuntimeException("Cannot update null!");
         }
 
+        RecordEntityGuard.refuseChange(getARHelper(), toSet);
+
         if (getId(toSet) == null) {
             log.debug("just storing object as it is new...");
             store(toSet);
@@ -490,6 +496,8 @@ public abstract class MorphiumBase {
         if (toSet == null) {
             throw new RuntimeException("Cannot update null!");
         }
+
+        RecordEntityGuard.refuseChange(getARHelper(), toSet);
 
         if (getId(toSet) == null) {
             log.debug("just storing object as it is new...");
