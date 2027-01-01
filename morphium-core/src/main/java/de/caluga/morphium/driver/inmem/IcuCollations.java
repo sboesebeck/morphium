@@ -92,6 +92,16 @@ final class IcuCollations {
         return new Collations.Effective(strength, icu.isCaseLevel(), icu.isUpperCaseFirst() || icu.isLowerCaseFirst(), icu.isFrenchCollation());
     }
 
+    static Collations.Options spec(String locale, StringCollator collator) {
+        RuleBasedCollator icu = ((IcuStringCollator) collator).collator();
+        Collations.Effective effective = effective(collator);
+        return new Collations.Options(locale, effective.strength(), effective.caseLevel(),
+                icu.isUpperCaseFirst() ? "upper" : icu.isLowerCaseFirst() ? "lower" : "off", icu.getNumericCollation(),
+                icu.isAlternateHandlingShifted() ? "shifted" : "non-ignorable",
+                icu.getMaxVariable() == Collator.ReorderCodes.SPACE ? "space" : "punct", effective.backwards(),
+                icu.getDecomposition() == Collator.CANONICAL_DECOMPOSITION);
+    }
+
     private record IcuStringCollator(RuleBasedCollator collator) implements StringCollator {
 
         @Override

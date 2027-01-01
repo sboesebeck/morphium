@@ -8042,6 +8042,17 @@ public class InMemoryDriver implements MorphiumDriver, MongoConnection {
         return BsonOrder.compare(a, b);
     }
 
+    /** the keys of the values under a collation (GH-709): two values the collation holds for equal have one key */
+    static Set<Object> collationKeys(Collection<?> values, StringCollator coll) {
+        Set<Object> keys = new HashSet<>();
+
+        for (Object value : values) {
+            keys.add(QueryHelper.collationKey(value, coll));
+        }
+
+        return keys;
+    }
+
     /** BSON equality for {@code $addToSet}: numbers by value across number types, documents with the same fields in the same order, arrays element by element */
     @SuppressWarnings({"unchecked", "rawtypes"})
     static boolean bsonEquals(Object a, Object b) {
@@ -12729,7 +12740,7 @@ public class InMemoryDriver implements MorphiumDriver, MongoConnection {
         int statement = statementStart();
         try (JsCommandScope __jsScope = JsCommandScope.open(0, serverSideJavascriptEnabled, javascriptTimeoutMs, serverSideJavascriptMaxEmitBytes)) {
             try {
-                result = updateInternal(db, collection, query, sort, op, pipeline, multiple, upsert, collation, wc,
+                result = updateInternal(db, collection, query, sort, op, pipeline, multiple, upsert, collation, collation, wc,
                                         arrayFilters, variables, query, pendingNotifications);
             } catch (RuntimeException e) {
                 rollbackStatement(db, collection, statement);
@@ -13035,12 +13046,12 @@ public class InMemoryDriver implements MorphiumDriver, MongoConnection {
      * sub-documents), matching MongoDB. Elements of different types are ordered by the BSON type (MOR-151).
      */
     @SuppressWarnings({"unchecked", "rawtypes"})
-    private void sortPushedArray(List v, Object sortSpec) {
+    private void sortPushedArray(List v, Object sortSpec, StringCollator coll) {
         Comparator<Object> comparator;
 
         if (sortSpec instanceof Number) {
             int dir = ((Number) sortSpec).intValue() < 0 ? -1 : 1;
-            comparator = (a, b) -> dir * compareForSort(a, b);
+            comparator = (a, b) -> dir * compareForSort(a, b, coll);
         } else if (sortSpec instanceof Map) {
             Map<String, Object> spec = (Map<String, Object>) sortSpec;
             comparator = (a, b) -> {
@@ -13048,7 +13059,7 @@ public class InMemoryDriver implements MorphiumDriver, MongoConnection {
                     int dir = (e.getValue() instanceof Number && ((Number) e.getValue()).intValue() < 0) ? -1 : 1;
                     Object av = a instanceof Map ? getByPath((Map<String, Object>) a, e.getKey()) : null;
                     Object bv = b instanceof Map ? getByPath((Map<String, Object>) b, e.getKey()) : null;
-                    int c = dir * compareForSort(av, bv);
+                    int c = dir * compareForSort(av, bv, coll);
 
                     if (c != 0) {
                         return c;
@@ -13065,8 +13076,8 @@ public class InMemoryDriver implements MorphiumDriver, MongoConnection {
     }
 
     /** the elements of an array as mongod orders them: by the BSON type, then by the value; an array is an array here, not its smallest element (MOR-151) */
-    private int compareForSort(Object a, Object b) {
-        return BsonOrder.compare(a, b);
+    private int compareForSort(Object a, Object b, StringCollator coll) {
+        return BsonOrder.compare(a, b, coll);
     }
 
     @SuppressWarnings("unchecked")
@@ -13390,14 +13401,14 @@ public class InMemoryDriver implements MorphiumDriver, MongoConnection {
 
     /** Evaluates one arrayFilters filter document against a single array element. */
     @SuppressWarnings("unchecked")
-    private boolean matchesArrayFilter(Map<String, Object> filter, String id, Object elem)
+    private boolean matchesArrayFilter(Map<String, Object> filter, String id, Object elem, Map<String, Object> collation)
     throws MorphiumDriverException {
         for (Map.Entry<String, Object> e : filter.entrySet()) {
             String k = e.getKey();
 
             if ("$and".equals(k)) {
                 for (Object branch : (List<Object>) e.getValue()) {
-                    if (!matchesArrayFilter((Map<String, Object>) branch, id, elem)) {
+                    if (!matchesArrayFilter((Map<String, Object>) branch, id, elem, collation)) {
                         return false;
                     }
                 }
@@ -13405,7 +13416,7 @@ public class InMemoryDriver implements MorphiumDriver, MongoConnection {
                 boolean any = false;
 
                 for (Object branch : (List<Object>) e.getValue()) {
-                    if (matchesArrayFilter((Map<String, Object>) branch, id, elem)) {
+                    if (matchesArrayFilter((Map<String, Object>) branch, id, elem, collation)) {
                         any = true;
                         break;
                     }
@@ -13416,13 +13427,13 @@ public class InMemoryDriver implements MorphiumDriver, MongoConnection {
                 }
             } else if ("$nor".equals(k)) {
                 for (Object branch : (List<Object>) e.getValue()) {
-                    if (matchesArrayFilter((Map<String, Object>) branch, id, elem)) {
+                    if (matchesArrayFilter((Map<String, Object>) branch, id, elem, collation)) {
                         return false;
                     }
                 }
             } else if (k.equals(id)) {
                 // condition on the array element itself
-                if (!QueryHelper.matchesQuery(Doc.of("v", e.getValue()), Doc.of("v", elem), null)) {
+                if (!QueryHelper.matchesQuery(Doc.of("v", e.getValue()), Doc.of("v", elem), collation)) {
                     return false;
                 }
             } else if (k.startsWith(id + ".")) {
@@ -13430,7 +13441,7 @@ public class InMemoryDriver implements MorphiumDriver, MongoConnection {
                 String sub = k.substring(id.length() + 1);
 
                 if (!(elem instanceof Map)
-                        || !QueryHelper.matchesQuery(Doc.of(sub, e.getValue()), (Map<String, Object>) elem, null)) {
+                        || !QueryHelper.matchesQuery(Doc.of(sub, e.getValue()), (Map<String, Object>) elem, collation)) {
                     return false;
                 }
             } else {
@@ -13449,7 +13460,7 @@ public class InMemoryDriver implements MorphiumDriver, MongoConnection {
      * top-level and $and-nested predicates.
      */
     @SuppressWarnings("rawtypes")
-    private int findPositionalMatchIndex(Map<String, Object> query, String arrayPath, List arr)
+    private int findPositionalMatchIndex(Map<String, Object> query, String arrayPath, List arr, Map<String, Object> collation)
     throws MorphiumDriverException {
         List<Map.Entry<String, Object>> predicates = new ArrayList<>();
         collectArrayPredicates(query, arrayPath, predicates);
@@ -13464,7 +13475,7 @@ public class InMemoryDriver implements MorphiumDriver, MongoConnection {
             boolean all = true;
 
             for (Map.Entry<String, Object> pred : predicates) {
-                if (!predicateMatchesElement(pred.getKey(), pred.getValue(), arrayPath, arr.get(i))) {
+                if (!predicateMatchesElement(pred.getKey(), pred.getValue(), arrayPath, arr.get(i), collation)) {
                     all = false;
                     break;
                 }
@@ -13501,7 +13512,7 @@ public class InMemoryDriver implements MorphiumDriver, MongoConnection {
     }
 
     @SuppressWarnings({"unchecked", "rawtypes"})
-    private boolean predicateMatchesElement(String qKey, Object qVal, String arrayPath, Object elem) {
+    private boolean predicateMatchesElement(String qKey, Object qVal, String arrayPath, Object elem, Map<String, Object> collation) {
         if (qKey.equals(arrayPath)) {
             if (qVal instanceof Map && ((Map) qVal).containsKey("$elemMatch")) {
                 Map<String, Object> em = (Map<String, Object>) ((Map) qVal).get("$elemMatch");
@@ -13509,18 +13520,18 @@ public class InMemoryDriver implements MorphiumDriver, MongoConnection {
 
                 if (allOperators) {
                     // {arr: {$elemMatch: {$gt: 5}}} — conditions on the element value itself
-                    return QueryHelper.matchesQuery(Doc.of("v", em), Doc.of("v", elem), null);
+                    return QueryHelper.matchesQuery(Doc.of("v", em), Doc.of("v", elem), collation);
                 }
 
-                return elem instanceof Map && QueryHelper.matchesQuery(em, (Map<String, Object>) elem, null);
+                return elem instanceof Map && QueryHelper.matchesQuery(em, (Map<String, Object>) elem, collation);
             }
 
-            return QueryHelper.matchesQuery(Doc.of("v", qVal), Doc.of("v", elem), null);
+            return QueryHelper.matchesQuery(Doc.of("v", qVal), Doc.of("v", elem), collation);
         }
 
         // predicate on a sub-field of the (document-valued) element, e.g. {"items.name": "b"}
         String sub = qKey.substring(arrayPath.length() + 1);
-        return elem instanceof Map && QueryHelper.matchesQuery(Doc.of(sub, qVal), (Map<String, Object>) elem, null);
+        return elem instanceof Map && QueryHelper.matchesQuery(Doc.of(sub, qVal), (Map<String, Object>) elem, collation);
     }
 
     /**
@@ -13531,7 +13542,8 @@ public class InMemoryDriver implements MorphiumDriver, MongoConnection {
      */
     @SuppressWarnings("unchecked")
     private Map<String, Object> resolvePositionalPaths(Map<String, Object> op, Map<String, Object> doc,
-            Map<String, Object> query, Map<String, Map<String, Object>> filtersById) throws MorphiumDriverException {
+            Map<String, Object> query, Map<String, Map<String, Object>> filtersById, Map<String, Object> collation)
+    throws MorphiumDriverException {
         Map<String, Object> resolved = new LinkedHashMap<>();
 
         for (Map.Entry<String, Object> opEntry : op.entrySet()) {
@@ -13561,7 +13573,7 @@ public class InMemoryDriver implements MorphiumDriver, MongoConnection {
                                     "The source and target field for $rename must not be dynamic: " + key);
                 }
 
-                for (String concrete : expandPositionalKey(doc, key, query, filtersById)) {
+                for (String concrete : expandPositionalKey(doc, key, query, filtersById, collation)) {
                     newCmd.put(concrete, e.getValue());
                 }
             }
@@ -13580,7 +13592,7 @@ public class InMemoryDriver implements MorphiumDriver, MongoConnection {
      */
     @SuppressWarnings({"rawtypes", "unchecked"})
     private List<String> expandPositionalKey(Map<String, Object> doc, String key, Map<String, Object> query,
-            Map<String, Map<String, Object>> filtersById) throws MorphiumDriverException {
+            Map<String, Map<String, Object>> filtersById, Map<String, Object> collation) throws MorphiumDriverException {
         String[] parts = key.split("\\.");
         List<String> paths = new ArrayList<>();
         List<Object> values = new ArrayList<>();
@@ -13602,7 +13614,7 @@ public class InMemoryDriver implements MorphiumDriver, MongoConnection {
                     }
 
                     List l = (List) cur;
-                    int idx = findPositionalMatchIndex(query, pathSoFar, l);
+                    int idx = findPositionalMatchIndex(query, pathSoFar, l, collation);
                     nextPaths.add(prefix + idx);
                     nextValues.add(l.get(idx));
                 } else if ("$[]".equals(p)) {
@@ -13633,7 +13645,7 @@ public class InMemoryDriver implements MorphiumDriver, MongoConnection {
                     List l = (List) cur;
 
                     for (int i = 0; i < l.size(); i++) {
-                        if (matchesArrayFilter(filter, id, l.get(i))) {
+                        if (matchesArrayFilter(filter, id, l.get(i), collation)) {
                             nextPaths.add(prefix + i);
                             nextValues.add(l.get(i));
                         }
@@ -14079,19 +14091,22 @@ public class InMemoryDriver implements MorphiumDriver, MongoConnection {
             Map<String, Object> collation, Map<String, Object> wc, List<Map<String, Object>> arrayFilters,
             Map<String, Object> positionalQuery, List<PendingNotification> pendingNotifications)
     throws MorphiumDriverException {
-        return updateInternal(db, collection, query, sort, op, null, multiple, upsert, collation, wc, arrayFilters, null, positionalQuery,
-                              pendingNotifications);
+        return updateInternal(db, collection, query, sort, op, null, multiple, upsert, collation, collation, wc, arrayFilters, null,
+                              positionalQuery, pendingNotifications);
     }
 
     /**
      * @param pipeline the stages of a pipeline-style update (#399), or null. It replaces {@code op}: every matched document (or the document an upsert
      *                 seeds) is run through the stages and then replaced by the result, as mongod does.
+     * @param collation the collation the documents are matched under
+     * @param operatorCollation the collation of the command for the update operators, arrayFilters and the positional {@code $} (GH-709). It is the
+     *                 same as {@code collation} but for findAndModify, which matches the {@code _id} it pinned binary.
      */
     @SuppressWarnings({"ConstantConditions", "unchecked"})
     private Map<String, Object> updateInternal(String db, String collection, Map<String, Object> query,
             Map<String, Object> sort, Map<String, Object> op, List<Map<String, Object>> pipeline, boolean multiple, boolean upsert,
-            Map<String, Object> collation, Map<String, Object> wc, List<Map<String, Object>> arrayFilters, Map<String, Object> variables,
-            Map<String, Object> positionalQuery, List<PendingNotification> pendingNotifications)
+            Map<String, Object> collation, Map<String, Object> operatorCollation, Map<String, Object> wc, List<Map<String, Object>> arrayFilters,
+            Map<String, Object> variables, Map<String, Object> positionalQuery, List<PendingNotification> pendingNotifications)
     throws MorphiumDriverException {
         // This method is called with the write lock already held (either by update() or
         // findAndOneAndUpdate())
@@ -14104,6 +14119,10 @@ public class InMemoryDriver implements MorphiumDriver, MongoConnection {
             } else {
                 validateUpdate(op);
             }
+
+            // null without a collation, or with the locale simple: the operators compare binary then
+            StringCollator operatorColl = QueryHelper.getCollator(operatorCollation);
+            Map<String, Object> matchCollation = operatorColl == null ? null : operatorCollation;
 
             List<Map<String, Object>> writeErrors = new ArrayList<>();
             List<Map<String, Object>> lst = find(db, collection, query, sort, null, collation, 0, multiple ? 0 : 1,
@@ -14338,7 +14357,7 @@ public class InMemoryDriver implements MorphiumDriver, MongoConnection {
                 // contents, so they are rewritten to concrete numeric paths per document before
                 // the operator dispatch runs.
                 Map<String, Object> docOp = updateHasPositional
-                                            ? resolvePositionalPaths(op, obj, positionalQuery, filtersById)
+                                            ? resolvePositionalPaths(op, obj, positionalQuery, filtersById, matchCollation)
                                             : op;
 
                 // A statement is atomic per document: whatever fails below - an exception or a write error - restores the document, so that it
@@ -14516,7 +14535,7 @@ public class InMemoryDriver implements MorphiumDriver, MongoConnection {
                                     }
 
                                     // BSON comparison order across types, numbers by value (MOR-055)
-                                    if (compareBson(value, entry.getValue()) > 0) {
+                                    if (BsonOrder.compare(value, entry.getValue(), operatorColl) > 0) {
                                         modified.add(obj.get("_id"));
                                         writePathValue(obj, entry.getKey(), entry.getValue());
                                     }
@@ -14542,7 +14561,7 @@ public class InMemoryDriver implements MorphiumDriver, MongoConnection {
                                     }
 
                                     // BSON comparison order across types, numbers by value (MOR-055)
-                                    if (compareBson(value, entry.getValue()) < 0) {
+                                    if (BsonOrder.compare(value, entry.getValue(), operatorColl) < 0) {
                                         writePathValue(obj, entry.getKey(), entry.getValue());
                                         modified.add(obj.get("_id"));
                                     }
@@ -14583,15 +14602,20 @@ public class InMemoryDriver implements MorphiumDriver, MongoConnection {
                                     String matchField = entry.getKey().indexOf('.') < 0 ? entry.getKey() : "v";
                                     Map<String, Object> subquery = Doc.of(matchField, condition);
                                     List filteredValues = new ArrayList();
+                                    // under a collation matchesQuery compiles anew on every call: once for the whole array
+                                    CompiledQuery collated = matchCollation == null ? null
+                                                             : CompiledQuery.compile(conditionIsDocumentQuery ? (Map<String, Object>) condition : subquery,
+                                                                     matchCollation);
 
                                     for (Object value : values) {
                                         boolean matches;
 
                                         if (conditionIsDocumentQuery) {
-                                            matches = value instanceof Map
-                                                      && QueryHelper.matchesQuery((Map<String, Object>) condition, (Map<String, Object>) value, null);
+                                            matches = value instanceof Map && (collated != null ? collated.matches((Map<String, Object>) value)
+                                                      : QueryHelper.matchesQuery((Map<String, Object>) condition, (Map<String, Object>) value, null));
                                         } else {
-                                            matches = QueryHelper.matchesQuery(subquery, Doc.of(matchField, value), null);
+                                            matches = collated != null ? collated.matches(Doc.of(matchField, value))
+                                                      : QueryHelper.matchesQuery(subquery, Doc.of(matchField, value), null);
                                         }
 
                                         if (!matches) {
@@ -14628,7 +14652,14 @@ public class InMemoryDriver implements MorphiumDriver, MongoConnection {
                                     List objectsToBeDeleted = (List) entry.getValue();
                                     // BSON equality, as $addToSet (MOR-055, MOR-137): List.contains/removeAll
                                     // compare a byte[] by identity and would never pull an equal array
-                                    boolean valueIsChanged = v.removeIf(existing -> objectsToBeDeleted.stream().anyMatch(toDelete -> bsonEquals(existing, toDelete)));
+                                    boolean valueIsChanged;
+
+                                    if (operatorColl == null) {
+                                        valueIsChanged = v.removeIf(existing -> objectsToBeDeleted.stream().anyMatch(toDelete -> bsonEquals(existing, toDelete)));
+                                    } else {
+                                        Set<Object> keys = collationKeys(objectsToBeDeleted, operatorColl);
+                                        valueIsChanged = v.removeIf(existing -> keys.contains(QueryHelper.collationKey(existing, operatorColl)));
+                                    }
 
                                     if (valueIsChanged) {
                                         modified.add(obj.get("_id"));
@@ -14772,7 +14803,16 @@ public class InMemoryDriver implements MorphiumDriver, MongoConnection {
                                         valuesToAdd.add(rawValue);
                                     }
 
-                                    if (operand.equals("$addToSet")) {
+                                    if (operand.equals("$addToSet") && operatorColl != null) {
+                                        Set<Object> present = collationKeys(v, operatorColl);
+
+                                        for (Object elem : valuesToAdd) {
+                                            if (present.add(QueryHelper.collationKey(elem, operatorColl))) {
+                                                v.add(elem);
+                                                changed = true;
+                                            }
+                                        }
+                                    } else if (operand.equals("$addToSet")) {
                                         for (Object elem : valuesToAdd) {
                                             // BSON equality (MOR-055): 1 and 1.0 are the same value, a document is the same only with the same field order
                                             if (v.stream().noneMatch(existingElem -> bsonEquals(existingElem, elem))) {
@@ -14796,7 +14836,7 @@ public class InMemoryDriver implements MorphiumDriver, MongoConnection {
 
                                         // MongoDB applies the modifiers in the order $each -> $sort -> $slice.
                                         if (sortSpec != null) {
-                                            sortPushedArray(v, sortSpec);
+                                            sortPushedArray(v, sortSpec, operatorColl);
                                             changed = true;
                                         }
 
@@ -17740,8 +17780,9 @@ public class InMemoryDriver implements MorphiumDriver, MongoConnection {
             // array predicate, so positional-$ updates would otherwise fail to find their match.
             // MOR-196: the pinned _id is matched binary. Under the collation it could match another document as well
             // ("a" and "A"), and the scan a collation query runs would update the first of them, not the one found above.
-            var updateResult = updateInternal(db, col, updateQuery, null, update, pipeline, false, upsert, matchedId != null ? null : collation, null,
-                                              arrayFilters, variables, query, pendingNotifications);
+            // GH-709: the operators, arrayFilters and the positional $ still run under the collation of the command
+            var updateResult = updateInternal(db, col, updateQuery, null, update, pipeline, false, upsert, matchedId != null ? null : collation,
+                                              collation, null, arrayFilters, variables, query, pendingNotifications);
 
             // updateInternal reports a write error in its result, like the update command. findAndModify has no such reply: it fails, and the document
             // is left as it was (updateInternal restored it, and did not insert)

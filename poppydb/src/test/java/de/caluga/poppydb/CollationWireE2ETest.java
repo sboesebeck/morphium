@@ -47,7 +47,7 @@ public class CollationWireE2ETest {
     }
 
     private Map<String, Object> send(Socket socket, Map<String, Object> command) throws Exception {
-        command.put("$db", DB);
+        command.putIfAbsent("$db", DB);
         OpMsg msg = new OpMsg();
         msg.setMessageId(++requestId);
         msg.setFirstDoc(command);
@@ -78,6 +78,41 @@ public class CollationWireE2ETest {
         send(socket, Doc.of("drop", "c"));
         send(socket, Doc.of("insert", "c", "documents", List.of(Doc.of("_id", 1, "s", "\u0430"), Doc.of("_id", 2, "s", "\u0410"),
                             Doc.of("_id", 3, "s", "ss"), Doc.of("_id", 4, "s", "\u00df"))));
+    }
+
+    /** {@code $group}, and the update operators of update, findAndModify (which matches the pinned _id binary) and bulkWrite */
+    private void stagesAndOperators(Socket socket) throws Exception {
+        fill(socket);
+        Map<String, Object> grouped = send(socket, Doc.of("aggregate", "c", "pipeline",
+                                           List.of(Doc.of("$group", Doc.of("_id", "$s", "n", Doc.of("$sum", 1)))), "cursor", Doc.of(), "collation", STRENGTH_2));
+        assertEquals(3, ((List<?>) ((Map<String, Object>) grouped.get("cursor")).get("firstBatch")).size());
+
+        send(socket, Doc.of("drop", "c"));
+        send(socket, Doc.of("insert", "c", "documents", List.of(Doc.of("_id", 1, "a", List.of("\u0430", "\u0410", "b")))));
+        Map<String, Object> positional = Doc.of("q", Doc.of("a", "B"), "u", Doc.of("$set", Doc.of("a.$", "c")), "collation", STRENGTH_2);
+        send(socket, Doc.of("update", "c", "updates", List.of(positional)));
+        assertEquals(List.of("\u0430", "\u0410", "c"), array(socket));
+        send(socket, Doc.of("update", "c", "updates", List.of(Doc.of("q", Doc.of("_id", 1), "u", Doc.of("$addToSet", Doc.of("a", "C")), "collation", STRENGTH_2))));
+        assertEquals(List.of("\u0430", "\u0410", "c"), array(socket));
+
+        Map<String, Object> pulled = send(socket, Doc.of("findAndModify", "c", "query", Doc.of("_id", 1), "update",
+                                          Doc.of("$pull", Doc.of("a", "\u0410")), "new", true, "collation", STRENGTH_2));
+        assertEquals(List.of("c"), ((Map<String, Object>) pulled.get("value")).get("a"));
+        Map<String, Object> filtered = Doc.of("findAndModify", "c", "query", Doc.of("_id", 1), "update", Doc.of("$set", Doc.of("a.$[e]", "d")),
+                                              "new", true, "collation", STRENGTH_2);
+        filtered.put("arrayFilters", List.of(Doc.of("e", "C")));
+        assertEquals(List.of("d"), ((Map<String, Object>) send(socket, filtered).get("value")).get("a"));
+
+        Map<String, Object> bulk = Doc.of("bulkWrite", 1, "ops", List.of(Doc.of("update", 0, "filter", Doc.of("_id", 1), "updateMods",
+                                          Doc.of("$pull", Doc.of("a", "D")), "collation", STRENGTH_2)), "nsInfo", List.of(Doc.of("ns", DB + ".c")));
+        bulk.put("$db", "admin");
+        send(socket, bulk);
+        assertEquals(List.of(), array(socket));
+    }
+
+    private Object array(Socket socket) throws Exception {
+        Map<String, Object> answer = send(socket, Doc.of("find", "c", "filter", Doc.of()));
+        return ((List<Map<String, Object>>) ((Map<String, Object>) answer.get("cursor")).get("firstBatch")).get(0).get("a");
     }
 
     @Test
@@ -114,6 +149,8 @@ public class CollationWireE2ETest {
                                                List.of(Doc.of("q", Doc.of("s", "ss"), "limit", 0, "collation", STRENGTH_2))));
             assertEquals(1, ((Number) deleted.get("n")).intValue());
             assertEquals(List.of(1, 2, 4), ids(socket, Doc.of()));
+
+            stagesAndOperators(socket);
         } finally {
             srv.shutdown();
         }

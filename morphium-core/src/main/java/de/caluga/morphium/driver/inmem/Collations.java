@@ -87,6 +87,26 @@ public final class Collations {
                 "upper".equals(options.caseFirst()) || "lower".equals(options.caseFirst()), Boolean.TRUE.equals(options.backwards()));
     }
 
+    /**
+     * The whole collation with the defaults filled in, as mongod holds it on an index: two documents mean the same collation if these
+     * are equal. With ICU4J the defaults of the locale count ({@code da} is the same as {@code da} with upper case first).
+     */
+    static Object effectiveSpec(Map<String, Object> collation) {
+        if (collation == null || collation.isEmpty() || "simple".equals(collation.get("locale"))) {
+            return "simple";
+        }
+
+        if (icuAvailable()) {
+            return IcuCollations.spec(Options.of(collation).locale(), of(collation));
+        }
+
+        Options o = Options.of(collation);
+        return new Options(o.locale(), o.strength() == null ? 3 : o.strength(), Boolean.TRUE.equals(o.caseLevel()),
+                o.caseFirst() == null ? "off" : o.caseFirst(), Boolean.TRUE.equals(o.numericOrdering()),
+                o.alternate() == null ? "non-ignorable" : o.alternate(), o.maxVariable() == null ? "punct" : o.maxVariable(),
+                Boolean.TRUE.equals(o.backwards()), Boolean.TRUE.equals(o.normalization()));
+    }
+
     /** the only way to {@link IcuCollations}: the lookup comes first, as for zstd, so a native image without ICU4J never reaches it */
     private static boolean icuAvailable() {
         Boolean known = icu;

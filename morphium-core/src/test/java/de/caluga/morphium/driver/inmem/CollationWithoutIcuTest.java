@@ -92,6 +92,13 @@ public class CollationWithoutIcuTest {
             assertFalse((boolean) equal.invoke(secondary, "e", "\u00e9"));
             assertTrue((boolean) equal.invoke(primary, "e", "\u00e9"));
 
+            // what $merge compares an index collation by: explicit defaults are absent ones
+            Method spec = collations.getDeclaredMethod("effectiveSpec", Map.class);
+            spec.setAccessible(true);
+            assertEquals(spec.invoke(null, Map.of("locale", "en")), spec.invoke(null, Map.of("locale", "en", "strength", 3, "numericOrdering", false)));
+            assertFalse(spec.invoke(null, Map.of("locale", "en")).equals(spec.invoke(null, Map.of("locale", "en", "strength", 2))));
+            assertEquals("simple", spec.invoke(null, Map.of("locale", "simple")));
+
             Class<?> driverClass = without.loadClass(InMemoryDriver.class.getName());
             Object driver = driverClass.getConstructor().newInstance();
 

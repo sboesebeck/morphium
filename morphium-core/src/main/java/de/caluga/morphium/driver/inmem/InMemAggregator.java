@@ -1211,6 +1211,10 @@ public class InMemAggregator<T, R> implements Aggregator<T, R> {
 
                 refuseArrayFormAccumulators(group);
 
+                StringCollator groupColl = QueryHelper.getCollator(collationMap());
+                // the keys of the $addToSet lists under a collation
+                Map<List<?>, Set<Object>> setKeys = new IdentityHashMap<>();
+
                 for (Map<String, Object> obj : data) {
                     // No per-document copy here (#354): this block only ever READS from the
                     // document (o.get / Expr.evaluate), it never writes to it, and the incoming
@@ -1230,7 +1234,7 @@ public class InMemAggregator<T, R> implements Aggregator<T, R> {
                             var expr = Expr.parse(id);
                             var result = expr.evaluate(obj);
                             // the group is keyed by content (MOR-137): equal byte[] values are one group
-                            id = QueryHelper.valueKey(result);
+                            id = QueryHelper.collationKey(result, groupColl);
                             res.putIfAbsent(id, new LinkedHashMap<>());
                             res.get(id).putIfAbsent("_id", result);
                         } else {
@@ -1251,7 +1255,7 @@ public class InMemAggregator<T, R> implements Aggregator<T, R> {
                                 }
                             }
 
-                            id = QueryHelper.valueKey(newIdMap);
+                            id = QueryHelper.collationKey(newIdMap, groupColl);
                             res.putIfAbsent(id, new LinkedHashMap<>());
                             res.get(id).putIfAbsent("_id", newIdMap);
                         }
@@ -1268,7 +1272,7 @@ public class InMemAggregator<T, R> implements Aggregator<T, R> {
                         // The group is keyed by content (MOR-137): two documents with an equal
                         // byte[] are one group, as on mongod. The _id of the group stays the value.
                         final Object gid = id;
-                        id = QueryHelper.valueKey(gid);
+                        id = QueryHelper.collationKey(gid, groupColl);
                         res.computeIfAbsent(id, k -> new LinkedHashMap<>()).putIfAbsent("_id", gid);
                     }
 
@@ -1309,7 +1313,12 @@ public class InMemAggregator<T, R> implements Aggregator<T, R> {
                                         // List.contains compares a byte[] by identity
                                         final Object candidate = setValue;
 
-                                        if (l.stream().noneMatch(existing -> InMemoryDriver.bsonEquals(existing, candidate))) {
+                                        // under a collation the keys of a set are kept beside it: a collation key costs more than a comparison
+                                        boolean added = groupColl == null
+                                                        ? l.stream().noneMatch(existing -> InMemoryDriver.bsonEquals(existing, candidate))
+                                                        : setKeys.computeIfAbsent(l, k -> new HashSet<>()).add(QueryHelper.collationKey(candidate, groupColl));
+
+                                        if (added) {
                                             //noinspection unchecked
                                             l.add(setValue);
                                         }
@@ -1339,7 +1348,7 @@ public class InMemAggregator<T, R> implements Aggregator<T, R> {
                                         res.get(id).putIfAbsent(fld, oVal);
 
                                         //noinspection unchecked
-                                        if (compareAccumulated(res.get(id).get(fld), oVal) < 0) {
+                                        if (compareAccumulated(res.get(id).get(fld), oVal, groupColl) < 0) {
                                             res.get(id).put(fld, oVal);
                                         }
                                     }
@@ -1355,7 +1364,7 @@ public class InMemAggregator<T, R> implements Aggregator<T, R> {
                                         res.get(id).putIfAbsent(fld, oVal);
 
                                         //noinspection unchecked
-                                        if (compareAccumulated(res.get(id).get(fld), oVal) > 0) {
+                                        if (compareAccumulated(res.get(id).get(fld), oVal, groupColl) > 0) {
                                             res.get(id).put(fld, oVal);
                                         }
                                     }
@@ -1377,7 +1386,7 @@ public class InMemAggregator<T, R> implements Aggregator<T, R> {
                                 case "$setUnion":
                                 case "$concatArrays":
                                     ArrayAccumulator arrays = (ArrayAccumulator) res.get(id)
-                                        .computeIfAbsent(fld, k -> new ArrayAccumulator("$setUnion".equals(op)));
+                                        .computeIfAbsent(fld, k -> new ArrayAccumulator("$setUnion".equals(op), groupColl));
                                     arrays.add(op, ((Map <?, ? >) opValue).get(op), o);
                                     break;
 
@@ -1823,6 +1832,8 @@ public class InMemAggregator<T, R> implements Aggregator<T, R> {
                     break;
                 }
 
+                StringCollator lookupColl = QueryHelper.getCollator(collationMap());
+
                 for (Map<String, Object> doc : data) {
                     // dotted paths and array-valued join keys are both supported (#395)
                     Object localValue = extractValueByPath(doc, localField);
@@ -1840,7 +1851,7 @@ public class InMemAggregator<T, R> implements Aggregator<T, R> {
                     for (Map<String, Object> foreignDoc : foreignCollection) {
                         Object foreignValue = extractValueByPath(foreignDoc, foreignField);
 
-                        if (lookupValuesEqual(localValue, foreignValue)) {
+                        if (lookupValuesEqual(localValue, foreignValue, lookupColl)) {
                             matches.add(new HashMap<>(foreignDoc));
                         }
                     }
@@ -1959,6 +1970,8 @@ public class InMemAggregator<T, R> implements Aggregator<T, R> {
 
                 // a missing "on" field is null, but not for an index that leaves such documents out
                 boolean sparse = checkMergeIndex(mergeDriver, mergeDb, mergeColl, onFields);
+                // the index on _id is binary, and so is the match on it: as on mongod, "a" and "A" are two documents there
+                Map<String, Object> matchCollation = Set.of("_id").equals(new HashSet<>(onFields)) ? null : collationMap();
 
                 for (Map<String, Object> doc : data) {
                     Map<String, Object> onQuery = new HashMap<>();
@@ -1988,7 +2001,7 @@ public class InMemAggregator<T, R> implements Aggregator<T, R> {
                     targetLock.lock();
 
                     try {
-                        List<Map<String, Object>> matches = mergeDriver.find(mergeDb, mergeColl, onQuery, null, null, 0, 0);
+                        List<Map<String, Object>> matches = mergeDriver.find(mergeDb, mergeColl, onQuery, null, null, matchCollation, 0, 0);
 
                         if (matches.isEmpty()) {
                             if ("discard".equals(whenNotMatched)) {
@@ -2192,6 +2205,7 @@ public class InMemAggregator<T, R> implements Aggregator<T, R> {
                     }
 
                     Map<Object, List<Map<String, Object>>> buckets = new LinkedHashMap<>();
+                    StringCollator bucketColl = QueryHelper.getCollator(collationMap());
 
                     // Initialize buckets
                     for (int i = 0; i < evaluatedBoundaries.size() - 1; i++) {
@@ -2219,8 +2233,8 @@ public class InMemAggregator<T, R> implements Aggregator<T, R> {
                             Object lowerBound = evaluatedBoundaries.get(i);
                             Object upperBound = evaluatedBoundaries.get(i + 1);
 
-                            if (compareValues(groupValue, lowerBound) >= 0 &&
-                                    compareValues(groupValue, upperBound) < 0) {
+                            if (BsonOrder.compare(groupValue, lowerBound, bucketColl) >= 0 &&
+                                    BsonOrder.compare(groupValue, upperBound, bucketColl) < 0) {
                                 buckets.get(lowerBound).add(doc);
                                 assigned = true;
                                 break;
@@ -2246,7 +2260,7 @@ public class InMemAggregator<T, R> implements Aggregator<T, R> {
                                     String outputField = outputEntry.getKey();
                                     Object outputExpr = outputEntry.getValue();
 
-                                    Object result = computeGroupValue(outputExpr, bucketEntry.getValue());
+                                    Object result = computeGroupValue(outputExpr, bucketEntry.getValue(), bucketColl);
                                     bucketResult.put(outputField, result);
                                 }
                             } else {
@@ -2336,7 +2350,7 @@ public class InMemAggregator<T, R> implements Aggregator<T, R> {
                                         String outputField = outputEntry.getKey();
                                         Object outputExpr = outputEntry.getValue();
 
-                                        Object result = computeGroupValue(outputExpr, bucketDocs);
+                                        Object result = computeGroupValue(outputExpr, bucketDocs, QueryHelper.getCollator(collationMap()));
                                         bucketResult.put(outputField, result);
                                     }
                                 } else {
@@ -2359,6 +2373,7 @@ public class InMemAggregator<T, R> implements Aggregator<T, R> {
                 // grouped by value as $group does it (1, 1L and 1.0 are one group); the _id is the first value seen
                 Map<Object, Integer> counts = new HashMap<>();
                 Map<Object, Object> firstValues = new HashMap<>();
+                StringCollator countColl = QueryHelper.getCollator(collationMap());
 
                 // Count occurrences
                 for (Map<String, Object> doc : data) {
@@ -2371,7 +2386,7 @@ public class InMemAggregator<T, R> implements Aggregator<T, R> {
                         value = op;
                     }
 
-                    Object key = QueryHelper.valueKey(value);
+                    Object key = QueryHelper.collationKey(value, countColl);
                     firstValues.putIfAbsent(key, value);
                     counts.merge(key, 1, Integer::sum);
                 }
@@ -2409,6 +2424,11 @@ public class InMemAggregator<T, R> implements Aggregator<T, R> {
                     List<Map<String, Object>> foreignCollection = database == null ? null : database.get(fromCollection);
 
                     if (foreignCollection != null) {
+                        StringCollator graphColl = QueryHelper.getCollator(collationMap());
+                        // under a collation matchesQuery compiles anew on every call: once for the stage
+                        CompiledQuery restrict = graphColl == null || restrictSearchWithMatch == null ? null
+                                                 : CompiledQuery.compile(restrictSearchWithMatch, collationMap());
+
                         for (Map<String, Object> doc : data) {
                             List<Map<String, Object>> graphResults = new ArrayList<>();
 
@@ -2436,21 +2456,21 @@ public class InMemAggregator<T, R> implements Aggregator<T, R> {
                             while (!toVisit.isEmpty()) {
                                 GraphSearch current = toVisit.poll();
 
-                                if (visited.contains(current.value)) {
+                                // without a collation the value itself, with one its key: "a" and "A" are visited once
+                                if (!visited.add(graphColl == null ? current.value : QueryHelper.collationKey(current.value, graphColl))) {
                                     continue;
                                 }
 
-                                visited.add(current.value);
-
                                 for (Map<String, Object> foreignDoc : foreignCollection) {
                                     if (restrictSearchWithMatch != null
-                                            && !QueryHelper.matchesQuery(restrictSearchWithMatch, foreignDoc, null)) {
+                                            && !(restrict != null ? restrict.matches(foreignDoc)
+                                                    : QueryHelper.matchesQuery(restrictSearchWithMatch, foreignDoc, null))) {
                                         continue;
                                     }
 
                                     Object connectToValue = extractValueByPath(foreignDoc, connectToField);
 
-                                    if (graphValuesEqual(current.value, connectToValue)) {
+                                    if (graphValuesEqual(current.value, connectToValue, graphColl)) {
                                         // mongod emits each foreign document once even when several
                                         // values reach it - dedupe by _id
                                         Object id = foreignDoc.get("_id");
@@ -2473,7 +2493,8 @@ public class InMemAggregator<T, R> implements Aggregator<T, R> {
                                             for (Object connectFromElement : asValueList(extractValueByPath(foreignDoc, connectFromField))) {
                                                 Object connectFromValue = normalizeGraphValue(connectFromElement);
 
-                                                if (connectFromValue != null && !visited.contains(connectFromValue)) {
+                                                if (connectFromValue != null && !visited.contains(graphColl == null ? connectFromValue
+                                                        : QueryHelper.collationKey(connectFromValue, graphColl))) {
                                                     toVisit.add(new GraphSearch(connectFromValue, current.depth + 1));
                                                 }
                                             }
@@ -2750,11 +2771,11 @@ public class InMemAggregator<T, R> implements Aggregator<T, R> {
         return value;
     }
 
-    private boolean graphValuesEqual(Object a, Object b) {
+    private boolean graphValuesEqual(Object a, Object b, StringCollator coll) {
         // an array on either side matches if any element matches (array-valued connect fields)
         if (a instanceof List) {
             for (Object x : (List<?>) a) {
-                if (graphValuesEqual(x, b)) {
+                if (graphValuesEqual(x, b, coll)) {
                     return true;
                 }
             }
@@ -2764,7 +2785,7 @@ public class InMemAggregator<T, R> implements Aggregator<T, R> {
 
         if (b instanceof List) {
             for (Object y : (List<?>) b) {
-                if (graphValuesEqual(a, y)) {
+                if (graphValuesEqual(a, y, coll)) {
                     return true;
                 }
             }
@@ -2778,6 +2799,10 @@ public class InMemAggregator<T, R> implements Aggregator<T, R> {
 
         if (a instanceof Number && b instanceof Number) {
             return Double.compare(((Number) a).doubleValue(), ((Number) b).doubleValue()) == 0;
+        }
+
+        if (coll != null && a instanceof String x && b instanceof String y) {
+            return coll.equal(x, y);
         }
 
         return Objects.equals(a, b);
@@ -2806,8 +2831,8 @@ public class InMemAggregator<T, R> implements Aggregator<T, R> {
      * of mongod ({@link BsonOrder}), also for two values of different types (MOR-151) and for a {@code byte[]}
      * (MOR-137).
      */
-    private static int compareAccumulated(Object current, Object candidate) {
-        return BsonOrder.compare(current, candidate);
+    private static int compareAccumulated(Object current, Object candidate, StringCollator coll) {
+        return BsonOrder.compare(current, candidate, coll);
     }
 
 
@@ -3259,14 +3284,21 @@ public class InMemAggregator<T, R> implements Aggregator<T, R> {
 
     /**
      * $merge needs a unique index on exactly its "on" fields: no hashed or partial one, and one with the collation of the pipeline.
-     * The index on _id is always there.
+     * The index on _id is always there, and binary: under a collation it serves only a target that does not exist yet, as on mongod.
      *
      * @return whether every index that serves is sparse
      */
+    @SuppressWarnings("unchecked")
     private boolean checkMergeIndex(InMemoryDriver driver, String db, String collection, Collection<String> fields) {
         Set<String> on = new HashSet<>(fields);
 
+        Object collation = Collations.effectiveSpec(collationMap());
+
         if (on.equals(Set.of("_id"))) {
+            if (!Collations.effectiveSpec(null).equals(collation) && driver.exists(db, collection)) {
+                throw mongoCommandError(51183, "Cannot find index to verify that join fields will be unique");
+            }
+
             return false;
         }
 
@@ -3280,7 +3312,7 @@ public class InMemAggregator<T, R> implements Aggregator<T, R> {
             if (keys.equals(on) && keys.stream().allMatch(k -> index.get(k) instanceof Number)
                     && index.get("$options") instanceof Map<?, ?> options && MongoNumbers.isTrue(options.get("unique"))
                     && options.get("partialFilterExpression") == null
-                    && localeOf(options.get("collation")).equals(localeOf(collationMap()))) {
+                    && Collations.effectiveSpec((Map<String, Object>) options.get("collation")).equals(collation)) {
                 found = true;
                 sparse &= MongoNumbers.isTrue(options.get("sparse"));
             }
@@ -3293,11 +3325,6 @@ public class InMemAggregator<T, R> implements Aggregator<T, R> {
         return sparse;
     }
 
-    private static String localeOf(Object collation) {
-        Object locale = collation instanceof Map<?, ?> m ? m.get("locale") : null;
-        return locale == null ? "simple" : locale.toString();
-    }
-
     /**
      * $setUnion and $concatArrays as accumulators (MongoDB 8.1) of $group, $bucket, $bucketAuto and $setWindowFields: they take the
      * arrays of all documents. A missing field is skipped, null and every other value that is no array are refused.
@@ -3306,8 +3333,11 @@ public class InMemAggregator<T, R> implements Aggregator<T, R> {
         private final List<Object> elements = new ArrayList<>();
         private final Set<Object> seen;
 
-        private ArrayAccumulator(boolean distinct) {
+        private final StringCollator coll;
+
+        private ArrayAccumulator(boolean distinct, StringCollator coll) {
             seen = distinct ? new HashSet<>() : null;
+            this.coll = coll;
         }
 
         private void add(String op, Object operand, Map<String, Object> doc) {
@@ -3322,7 +3352,7 @@ public class InMemAggregator<T, R> implements Aggregator<T, R> {
             }
 
             for (Object element : (List<?>) value) {
-                if (seen == null || seen.add(QueryHelper.valueKey(element))) {
+                if (seen == null || seen.add(QueryHelper.collationKey(element, coll))) {
                     elements.add(element);
                 }
             }
@@ -3594,14 +3624,14 @@ public class InMemAggregator<T, R> implements Aggregator<T, R> {
      * Helper method to compute group values for aggregation operations like $sum, $avg, etc.
      */
     @SuppressWarnings("unchecked")
-    private Object computeGroupValue(Object valueSpec, List<Map<String, Object>> groupDocs) {
+    private Object computeGroupValue(Object valueSpec, List<Map<String, Object>> groupDocs, StringCollator coll) {
         if (valueSpec instanceof Expr) {
             // For Expr objects, convert to Map representation and handle as Map
             Expr expr = (Expr) valueSpec;
             Object queryObj = expr.toQueryObject();
 
             if (queryObj instanceof Map) {
-                return computeGroupValue(queryObj, groupDocs);
+                return computeGroupValue(queryObj, groupDocs, coll);
             }
 
             // Fallback: Check if it's a simple integer (likely a count)
@@ -3650,7 +3680,7 @@ public class InMemAggregator<T, R> implements Aggregator<T, R> {
                     for (Map<String, Object> doc : groupDocs) {
                         Object value = accumulatorOperand(operand, doc);
 
-                        if (value != null && (best == null || direction * compareAccumulated(best, value) > 0)) {
+                        if (value != null && (best == null || direction * compareAccumulated(best, value, coll) > 0)) {
                             best = value;
                         }
                     }
@@ -3688,7 +3718,7 @@ public class InMemAggregator<T, R> implements Aggregator<T, R> {
                         Object value = computedValueOrMissing(operand, doc);
 
                         if (value != ExprPaths.MISSING) {
-                            uniqueSet.putIfAbsent(QueryHelper.valueKey(value), value);
+                            uniqueSet.putIfAbsent(QueryHelper.collationKey(value, coll), value);
                         }
                     }
                     return new ArrayList<>(uniqueSet.values());
@@ -3726,7 +3756,7 @@ public class InMemAggregator<T, R> implements Aggregator<T, R> {
 
                 case "$setUnion":
                 case "$concatArrays":
-                    ArrayAccumulator arrays = new ArrayAccumulator("$setUnion".equals(operation));
+                    ArrayAccumulator arrays = new ArrayAccumulator("$setUnion".equals(operation), coll);
 
                     for (Map<String, Object> doc : groupDocs) {
                         arrays.add(operation, operand, doc);
@@ -3897,10 +3927,10 @@ public class InMemAggregator<T, R> implements Aggregator<T, R> {
      * matches. This is what makes a {@code localField} holding an array join against a scalar
      * {@code foreignField} (and vice versa), like mongod.
      */
-    private static boolean lookupValuesEqual(Object localValue, Object foreignValue) {
+    private static boolean lookupValuesEqual(Object localValue, Object foreignValue, StringCollator coll) {
         if (localValue instanceof List) {
             for (Object l : (List<?>) localValue) {
-                if (lookupValuesEqual(l, foreignValue)) {
+                if (lookupValuesEqual(l, foreignValue, coll)) {
                     return true;
                 }
             }
@@ -3910,7 +3940,7 @@ public class InMemAggregator<T, R> implements Aggregator<T, R> {
 
         if (foreignValue instanceof List) {
             for (Object f : (List<?>) foreignValue) {
-                if (lookupValuesEqual(localValue, f)) {
+                if (lookupValuesEqual(localValue, f, coll)) {
                     return true;
                 }
             }
@@ -3918,7 +3948,7 @@ public class InMemAggregator<T, R> implements Aggregator<T, R> {
             return false;
         }
 
-        return QueryHelper.compareValues(localValue, foreignValue, null);
+        return QueryHelper.compareValues(localValue, foreignValue, coll);
     }
 
     @SuppressWarnings("unchecked")
@@ -5158,7 +5188,7 @@ public class InMemAggregator<T, R> implements Aggregator<T, R> {
 
             case "$setUnion":
             case "$concatArrays": {
-                ArrayAccumulator arrays = new ArrayAccumulator("$setUnion".equals(fn));
+                ArrayAccumulator arrays = new ArrayAccumulator("$setUnion".equals(fn), null);
 
                 for (int j = lo; j <= hi; j++) {
                     arrays.add(fn, arg, docs.get(j));
