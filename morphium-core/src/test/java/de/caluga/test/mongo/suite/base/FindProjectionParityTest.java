@@ -197,6 +197,13 @@ public class FindProjectionParityTest extends ExprParityTestBase {
 
             // refused only when a document is there
             assertEquals(List.of(), find(m, MISSING, doc("arr.$", 1), doc("a", 1)));
+
+            // but $expr never goes with it
+            for (String coll : List.of(COLL, MISSING)) {
+                MorphiumDriverException e = assertThrows(MorphiumDriverException.class,
+                        () -> find(m, coll, doc("arr.$", 1), doc("$expr", doc("$eq", list(1, 1)), "arr", 3)));
+                assertEquals(224, ((Number) e.getMongoCode()).intValue(), coll + ": " + e.getMessage());
+            }
         }
     }
 

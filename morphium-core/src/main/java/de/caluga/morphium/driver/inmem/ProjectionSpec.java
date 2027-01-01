@@ -123,6 +123,10 @@ final class ProjectionSpec {
             throw error(31256, "Cannot specify positional operator and $elemMatch.");
         }
 
+        if (ret.positionalPath != null && mentions(ret.filter, "$expr")) {
+            throw error(224, "$expr is not allowed in this context");
+        }
+
         ret.checkMeta(ret.root, sort != null && !sort.isEmpty());
         return ret;
     }
@@ -138,7 +142,7 @@ final class ProjectionSpec {
             } else if (child instanceof Meta meta) {
                 switch (meta.name()) {
                     case "textScore" -> {
-                        if (!mentionsText(filter)) {
+                        if (!mentions(filter, "$text")) {
                             throw error(40218, "query requires text score metadata, but it is not available");
                         }
                     }
@@ -157,12 +161,12 @@ final class ProjectionSpec {
         }
     }
 
-    private static boolean mentionsText(Object filter) {
+    private static boolean mentions(Object filter, String operator) {
         if (filter instanceof Map<?, ?> m) {
-            return m.containsKey("$text") || m.values().stream().anyMatch(ProjectionSpec::mentionsText);
+            return m.containsKey(operator) || m.values().stream().anyMatch(v -> mentions(v, operator));
         }
 
-        return filter instanceof List<?> l && l.stream().anyMatch(ProjectionSpec::mentionsText);
+        return filter instanceof List<?> l && l.stream().anyMatch(v -> mentions(v, operator));
     }
 
     static ProjectionSpec addFields(Map<String, Object> spec) {
@@ -740,8 +744,6 @@ final class ProjectionSpec {
                             index = below == null ? index : below;
                         }
                     }
-                } else if (key.equals("$expr")) {
-                    throw unchecked(error(224, "$expr is not allowed in this context"));
                 }
             } else {
                 index = matchedIndex(key, condition.getValue());
