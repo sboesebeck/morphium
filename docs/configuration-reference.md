@@ -103,7 +103,7 @@ cfg.driverSettings()
 | `setServerSelectionTimeout(int)` | 30000 | Server selection timeout (ms) |
 | `setHeartbeatFrequency(int)` | 1000 | Heartbeat frequency (ms) |
 | `setRetryReads(boolean)` | true | Retry read operations (7.0) |
-| `setRetryWrites(boolean)` | true | Retry write operations (7.0) |
+| `setRetryWrites(boolean)` | true | Retry write operations; on a replica set also after a lost reply (retryable writes, 7.0) |
 | `setLocalThreshold(int)` | -1 (off) | Latency window in ms for `SECONDARY` and `SECONDARY_PREFERRED` (also when `NEAREST` or `PRIMARY_PREFERRED` fall back to a secondary): only secondaries whose average ping is within this much of the fastest reachable one are used. 0 or less: off. Before 7.0 the value had no effect |
 | `setMaxConnectionIdleTime(int)` | 30000 | Max connection idle time (ms) |
 | `setMaxConnectionLifeTime(int)` | 600000 | Max connection lifetime (ms) |
@@ -375,7 +375,7 @@ cfg.connectionSettings()
 | `setSleepBetweenNetworkErrorRetries(int)` | 100 | Sleep between error retries (ms) - copied to the driver (#394) |
 | `setChangeStreamReRegistrationPause(int)` | 1000 | Pause before the ChangeStreamMonitor re-registers a watch after a transient failure (#394) |
 
-Retry flags live on `driverSettings()`: with `setRetryReads(false)` or `setRetryWrites(false)` an operation gets exactly one attempt and the error goes out at once (both default to `true` since 7.0, #293). A write whose reply is lost is not re-sent - it raises `MorphiumWriteStateUnknownException`: the write may or may not have been applied.
+Retry flags live on `driverSettings()`: with `setRetryReads(false)` or `setRetryWrites(false)` an operation gets exactly one attempt and the error goes out at once (both default to `true` since 7.0, #293). A write whose reply is lost is re-sent if it carries a session and a transaction number, so that the server applies it once (retryable writes: single-document writes on a replica set, a mongos or a PoppyDB, #568). Any other raises `MorphiumWriteStateUnknownException`: the write may or may not have been applied.
 
 ## Configuration Sources
 

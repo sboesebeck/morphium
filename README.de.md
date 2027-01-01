@@ -27,7 +27,7 @@ Morphium ist eine umfassende Datenschicht-Lösung für MongoDB mit:
 > ### ⬆️ Umstieg von Morphium 6? Zuerst [Migrating from 6 to 7](docs/howtos/migration-v6-to-v7.md) lesen (englisch)
 >
 > 7.0 behält das Speicherformat, und die meisten Anwendungen kompilieren unverändert. **Schreibzugriffe verhalten sich aber anders**:
-> Abgelehnte Writes werfen eine Exception, und ein Write, dessen Antwort verloren geht, wird nicht mehr erneut gesendet. Die Seite nennt
+> Abgelehnte Writes werfen eine Exception, und ein Write, dessen Antwort verloren geht, wird nur noch dort erneut gesendet, wo der Server ihn einmal ausführt. Die Seite nennt
 > jede Änderung, wie man betroffenen Code findet und was zu tun ist. Was 7.0 dafür bringt: [Neu in Version 7.0](#-neu-in-version-70).
 >
 > 7.0 ist der Stand auf `develop`. Die Dependency-Beispiele auf dieser Seite nennen das letzte Release.
@@ -225,8 +225,10 @@ In 7.0 geht es um Schreibzugriffe, auf die man sich verlassen kann. **[Migrating
 - **Ein abgelehnter Write wirft eine Exception.** Ein verletzter Unique-Index, ein `$pull` auf etwas, das kein Array ist, oder ein Pfad unter
   einem skalaren Wert standen bisher nur in der Antwort des Servers und wurden ignoriert. Jetzt werfen `Query.set`, `inc`, `push`, `remove`,
   `store()` einer vorhandenen Entity und der Bulk-Kontext eine `MorphiumDriverException`.
-- **Eine verlorene Antwort ist ein unklarer Zustand.** Bricht die Verbindung nach dem Senden ab, sendet Morphium den Write nicht noch einmal,
-  denn das konnte ein `inc` doppelt zählen. Stattdessen kommt eine `MorphiumWriteStateUnknownException`, und die Anwendung entscheidet.
+- **Retryable Writes.** Bricht die Verbindung nach dem Senden ab, sendet Morphium einen Write auf ein einzelnes Dokument mit derselben
+  Transaktionsnummer noch einmal, und ein Replica Set führt ihn nur einmal aus. Wo der Server das nicht erkennen kann (viele Dokumente,
+  einzelner mongod), wird nicht erneut gesendet, denn das konnte ein `inc` doppelt zählen. Dann kommt eine
+  `MorphiumWriteStateUnknownException`, und die Anwendung entscheidet.
 - **Ein Retry-Mechanismus.** Fehler werden danach eingeordnet, ob das Kommando den Server erreicht haben kann. `retryReads` und `retryWrites`
   wirken jetzt, und die Retry-Einstellungen der Konfiguration kommen beim Treiber an.
 - **Tote Pool-Verbindungen fallen vor der Nutzung auf.** Hat der Server oder ein Load Balancer eine ruhende Verbindung geschlossen, wird sie

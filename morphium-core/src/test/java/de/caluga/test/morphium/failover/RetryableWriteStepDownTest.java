@@ -16,6 +16,7 @@ import java.util.concurrent.atomic.AtomicLong;
 import org.junit.jupiter.api.Tag;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
+import org.junit.jupiter.api.extension.ExtendWith;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
@@ -33,9 +34,10 @@ import de.caluga.test.morphium.testutil.proxy.ReplyDroppingProxy;
  * Retryable writes (#568) through step downs of the primary with replies lost on top: no write has an unknown outcome and every counter equals the
  * number of calls which returned. A step down can interrupt the wait for the write concern: that call reports an applied write whose majority is not
  * confirmed, it is never repeated, and the counter may or may not contain it. Needs a replica set of two data bearing members or more without authentication in {@code -Dmorphium.uri}.
- * It steps the primary down, so nothing else may use that replica set meanwhile.
+ * Not on PoppyDB: its result ledger is not replicated, a lost reply is unknown after a step down there.
  */
 @Tag("wire-failover")
+@ExtendWith(ReplicaSetLock.class)
 public class RetryableWriteStepDownTest {
 
     private static final Logger log = LoggerFactory.getLogger(RetryableWriteStepDownTest.class);
@@ -52,6 +54,7 @@ public class RetryableWriteStepDownTest {
         String originalPrimary;
 
         try (ControlChannel control = new ControlChannel(hp[0], Integer.parseInt(hp[1]), "admin", null, null)) {
+            assumeTrue(!Boolean.TRUE.equals(control.command(Doc.of("hello", 1, "$db", "admin")).get("poppyDB")), "needs a MongoDB");
             List<Map<String, Object>> members = control.members();
             assumeTrue(members.stream().filter(m -> List.of("PRIMARY", "SECONDARY").contains(m.get("stateStr"))).count() > 1,
                 "needs a replica set with a member to fail over to");

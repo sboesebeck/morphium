@@ -4490,19 +4490,25 @@ tasks:
   evidence: 'RetryableWriteLedgerTest (10 tests) and RetryableWritesWireTest (8 tests over raw OP_MSG): 6 of 8 wire tests red before (counter 3 instead of 2, 12 instead of 11, no 225), green after; HelloCapabilitiesTest updated.'
   commits:
   - 90e5c147c
+  - 5f8a4fd5b
   source:
   - morphium-core/src/main/java/de/caluga/morphium/driver/inmem/RetryableWriteLedger.java
   - poppydb/src/main/java/de/caluga/poppydb/netty/MongoCommandHandler.java
 - id: MOR-279
   title: 'Retryable writes, client half: lsid pool, txnNumber on single-document writes, one retry after a lost reply'
   type: implementation
-  status: in_progress
+  status: done
   priority: 1
   effort: L
   ticket: 'GitHub #568'
   depends_on:
   - MOR-278
-  description: 'The driver sends lsid and an increasing txnNumber with insert, update of one document, delete with limit 1 and findAndModify (not multi, not unacknowledged, not mixed batches), retries exactly once on the re-resolved primary also after a lost reply, and keeps MorphiumWriteStateUnknownException for servers without sessions and for writes that cannot be retried. Tests: a connection cut after the server applied an insert, on PoppyDB and on a MongoDB replica set with a step-down; retryWrites=false stays one attempt.'
+  description: 'The driver sends lsid and an increasing txnNumber with insert, update of one document, delete with limit 1 and findAndModify (not multi, not unacknowledged, not mixed batches), retries on the re-resolved primary also after a lost reply, and keeps MorphiumWriteStateUnknownException for servers without sessions and for writes that cannot be retried. Tests: a connection cut after the server applied an insert, on PoppyDB and on a MongoDB replica set with a step-down; retryWrites=false stays one attempt.'
   acceptance:
   - 'a connection cut after the server applied an insert gives one document and a normal reply; the same for inc'
   - 'retryWrites=false still means one attempt'
+  evidence: 'RetryableWriteStubServerTest (44), RetryableSessionsTest (4), RetryableWriteAfterLostReplyTest (4); RetryableWriteProxyTest (18) green against a one-node replica set of MongoDB 9.0.4 and against PoppyDB, red with the repetition switched off; RetryableWriteStepDownTest: 3 step-downs, 198 lost replies, 198 repetitions, 0 unknown, counters right; primary killed under load (16 writers, MongoDB, two runs): 0 unknown, before 16 and 17. Cost on PoppyDB: 5 percent with one thread, below 3 percent with 20; on MongoDB not measurable.'
+  commits:
+  - bde4e5a2a
+  - 8afb29d2a
+  - b26321545

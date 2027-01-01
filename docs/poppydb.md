@@ -667,8 +667,8 @@ protect a dead one.
 
 **Keep `replication-flow-control-max-wait` below the client's `connectionSettings.maxWaitTime`**
 (default 2000 ms). The default is 1s, leaving room for the execution. A client whose `maxWaitTime`
-expires while its write is still parked gives up; since 7.0 a write whose reply is lost is not
-re-sent and ends in `MorphiumWriteStateUnknownException`. The server warns at startup when
+expires while its write is still parked gives up; since 7.0 it repeats a
+retryable write once, waits as long again, and ends in `MorphiumWriteStateUnknownException`. The server warns at startup when
 max-wait is 2000 ms or more. Processing time longer than the client's `maxWaitTime` has the same
 effect: the write may still execute on the server after the client has given up. A client that
 closes the connection while its write is parked is noticed only when the server answers, because

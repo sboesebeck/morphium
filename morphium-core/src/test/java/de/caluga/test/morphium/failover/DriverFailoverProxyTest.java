@@ -16,6 +16,7 @@ import java.util.concurrent.atomic.AtomicInteger;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Tag;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.extension.ExtendWith;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
@@ -38,6 +39,7 @@ import de.caluga.test.morphium.testutil.proxy.WireProxy;
  * docs/superpowers/specs/2026-08-05-failover-proxy-test-design.md for the full design.
  */
 @Tag("wire-failover")
+@ExtendWith(ReplicaSetLock.class)
 public class DriverFailoverProxyTest {
 
     private static final Logger log = LoggerFactory.getLogger(DriverFailoverProxyTest.class);

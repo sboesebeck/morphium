@@ -28,7 +28,7 @@ Available languages: English and [Deutsch](README.de.md)
 > ### ⬆️ Coming from Morphium 6? Read [Migrating from 6 to 7](docs/howtos/migration-v6-to-v7.md) first
 >
 > 7.0 keeps the storage format and most applications compile unchanged, but the **write path behaves differently**: rejected
-> writes raise, and a write whose reply is lost is no longer sent again. The page lists every change, how to find the affected
+> writes raise, and a write whose reply is lost is only sent again where the server applies it once. The page lists every change, how to find the affected
 > code, and what to do. What you get in return: [What’s new in 7.0](#-whats-new-in-v70).
 >
 > 7.0 is the version on `develop`. The dependency snippets on this page name the last release.
@@ -448,8 +448,9 @@ by step; the [CHANGELOG](CHANGELOG.md) has every detail.
 - **A rejected write raises.** A violated unique index, a `$pull` on something that is no array or a path below a scalar used to come
   back in the server's reply and was ignored. Now `Query.set`, `inc`, `push`, `remove`, `store()` of an existing entity and the bulk
   context throw a `MorphiumDriverException`.
-- **A lost reply is an unknown state.** If the connection dies after a write was sent, Morphium no longer sends it again, which could
-  count an `inc` twice. You get a `MorphiumWriteStateUnknownException` and decide.
+- **Retryable writes.** If the connection dies after a write was sent, Morphium sends a single-document write again with the same
+  transaction number: a replica set applies it once. Where the server cannot tell (many documents, a standalone mongod), it is not
+  sent again, which could count an `inc` twice: you get a `MorphiumWriteStateUnknownException` and decide.
 - **One retry mechanism.** Failures are classified by whether the command can have reached the server. `retryReads` and `retryWrites`
   take effect now, and the retry settings of the configuration reach the driver.
 - **Dead pool connections are found before use.** A connection that the server or a load balancer closed while it was idle is

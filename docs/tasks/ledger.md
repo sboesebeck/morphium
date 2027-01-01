@@ -4,13 +4,12 @@ As of 2026-10-15. Generated from `docs/tasks/ledger.yaml` with `python3 scripts/
 
 Sources: [reproduction](../research/reproduction-results.md), [jakarta-data](../research/jakarta-data-1.1.md), [other-clients](../research/other-clients.md)
 
-Status: open 30, in_progress 1, blocked 2, done 215
+Status: open 30, blocked 2, done 216
 
 ## Overview
 
 | ID | Status | Prio | Type | Title | Effort | Ticket | Depends on |
 |---|---|---|---|---|---|---|---|
-| MOR-279 | in_progress | 1 | implementation | Retryable writes, client half: lsid pool, txnNumber on single-document writes, one retry after a lost reply | L | GitHub #568 | MOR-278 |
 | MOR-219 | open | 2 | implementation | Server-side JavaScript: run scripts on worker threads with a large stack and give up on a wedged evaluation | L | GitHub #550 |  |
 | MOR-232 | open | 2 | infrastructure | Tests: invariant harness for change streams and replication under load instead of counting assertions | L |  |  |
 | MOR-015 | blocked | 3 | implementation | Option D: opt-in INHERIT mode for @Embedded translateCamelCase | L |  | MOR-001, MOR-014 |
@@ -61,6 +60,7 @@ Status: open 30, in_progress 1, blocked 2, done 215
 | MOR-187 | done | 1 | defect | CI: StoredFormEntryPointsTest watch test fails on the standalone MongoDB of the value step | S |  |  |
 | MOR-224 | done | 1 | defect | Eight PoppyDB test classes are disabled as flaky and run in no full run; two of them fail when they are run | L |  |  |
 | MOR-226 | done | 1 | defect | DumpGuardTest fails under load: it looks for a gap between two dumps that does not exist | S |  |  |
+| MOR-279 | done | 1 | implementation | Retryable writes, client half: lsid pool, txnNumber on single-document writes, one retry after a lost reply | L | GitHub #568 | MOR-278 |
 | MOR-005 | done | 2 | verification | Audit Query.set/inc/push write paths for swallowed writeErrors and missing name translation | S |  |  |
 | MOR-007 | done | 2 | implementation | Option A extension: min, max, mul, rename, currentDate, addToSet/push with each | M |  | MOR-006 |
 | MOR-008 | done | 2 | implementation | Options object for findAndModify and a defined result for upsert without returnNew | S |  | MOR-006 |
@@ -4479,13 +4479,15 @@ Source: morphium-core/src/main/java/de/caluga/morphium/driver/inmem/RetryableWri
 
 Ticket: GitHub #568
 
-Commits: 90e5c147c
+Commits: 90e5c147c, 5f8a4fd5b
 
 ### MOR-279 Retryable writes, client half: lsid pool, txnNumber on single-document writes, one retry after a lost reply
 
-Status **in_progress**, priority 1, type implementation, effort L
+Status **done**, priority 1, type implementation, effort L
 
-The driver sends lsid and an increasing txnNumber with insert, update of one document, delete with limit 1 and findAndModify (not multi, not unacknowledged, not mixed batches), retries exactly once on the re-resolved primary also after a lost reply, and keeps MorphiumWriteStateUnknownException for servers without sessions and for writes that cannot be retried. Tests: a connection cut after the server applied an insert, on PoppyDB and on a MongoDB replica set with a step-down; retryWrites=false stays one attempt.
+The driver sends lsid and an increasing txnNumber with insert, update of one document, delete with limit 1 and findAndModify (not multi, not unacknowledged, not mixed batches), retries on the re-resolved primary also after a lost reply, and keeps MorphiumWriteStateUnknownException for servers without sessions and for writes that cannot be retried. Tests: a connection cut after the server applied an insert, on PoppyDB and on a MongoDB replica set with a step-down; retryWrites=false stays one attempt.
+
+Evidence: RetryableWriteStubServerTest (44), RetryableSessionsTest (4), RetryableWriteAfterLostReplyTest (4); RetryableWriteProxyTest (18) green against a one-node replica set of MongoDB 9.0.4 and against PoppyDB, red with the repetition switched off; RetryableWriteStepDownTest: 3 step-downs, 198 lost replies, 198 repetitions, 0 unknown, counters right; primary killed under load (16 writers, MongoDB, two runs): 0 unknown, before 16 and 17. Cost on PoppyDB: 5 percent with one thread, below 3 percent with 20; on MongoDB not measurable.
 
 Acceptance:
 
@@ -4495,4 +4497,6 @@ Acceptance:
 Depends on: MOR-278
 
 Ticket: GitHub #568
+
+Commits: bde4e5a2a, 8afb29d2a, b26321545
 

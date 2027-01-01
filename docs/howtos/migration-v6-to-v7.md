@@ -70,7 +70,7 @@ Come from 6.2 or older? Do [6.2 to 6.3](migration-v6_2-to-v6_3.md) first.
 | # | Change | You are affected if | Do |
 |---|---|---|---|
 | [35](#35-a-read-that-could-not-be-executed-raises) | A read that could not be executed raises: `Query.countAll()` no longer answers 0 for a failed command; the InMemoryDriver refuses a filter the wire encoder refuses | you read 0 from `countAll()`, `getCount()` or a repository `count`/`exists` as "nothing there" during an outage; unit tests put an `Optional`, a `BigInteger` or a POJO into a query | catch `MorphiumDriverException`; convert the value before it goes into the query |
-| [36](#36-retries-follow-the-error-phase-a-lost-reply-is-an-unknown-write-state) | A write whose reply is lost raises `MorphiumWriteStateUnknownException`; retries follow the error phase; slower server replies, PoppyDB flow control and idle dead connections count here too; the retry settings reach the driver (default 5 / 100 ms) | you retry a write after a network error or timeout, wait on the server longer than `maxWaitTime`, run PoppyDB flow control, or set `retryReads`/`retryWrites` to false, or set `retriesOnNetworkError` | reconcile or make the write idempotent; keep `replication-flow-control-max-wait` below the client's `maxWaitTime`; set the flags to false for single attempts |
+| [36](#36-retries-follow-the-error-phase-a-lost-reply-is-an-unknown-write-state) | A write whose reply is lost is sent again only if the server applies it once (retryable writes); otherwise it raises `MorphiumWriteStateUnknownException`; retries follow the error phase; slower server replies, PoppyDB flow control and idle dead connections count here too; the retry settings reach the driver (default 5 / 100 ms) | you retry a write after a network error or timeout, wait on the server longer than `maxWaitTime`, run PoppyDB flow control, or set `retryReads`/`retryWrites` to false, or set `retriesOnNetworkError` | reconcile or make the write idempotent; keep `replication-flow-control-max-wait` below the client's `maxWaitTime`; set the flags to false for single attempts |
 | [37](#37-transactions-599-601-602) | Transactions are applied by the commit, as a whole, with conflicts and a write concern | you use transactions, on the InMemoryDriver, PoppyDB or (commit errors in the driver) MongoDB | rerun on `TransientTransactionError`, see the item |
 | [38](#38-regular-expressions-accepted-before-refused-now) | Regular expressions: a `Pattern` flag without a MongoDB option is refused; the InMemoryDriver refuses the `$options` mongod refuses | a `Pattern` with `LITERAL`, `CANON_EQ` or `UNICODE_CHARACTER_CLASS` in a query or a document; tests on the InMemoryDriver with `$options: "I"` or another unknown letter | `Pattern.quote(...)` instead of `LITERAL`; lower-case option letters |
 | [39](#39-jakarta-data-refused-queries-sort-order-and-ids) | JDQL: `AND` binds stronger than `OR`, `@Is`/`Restriction`/`@First` are refused; static and dynamic sort are combined, String ids are converted | `@Query` with `OR`, Jakarta Data 1.1 types, a method with a static order and a `Sort`, derived queries with id Strings | check the queries, use `@Query` |
@@ -1128,26 +1128,32 @@ try {
 7.0 has one classification of a failure (`ErrorClassifier`, #293) and one retry executor for reads and admin commands. `retryReads`/`retryWrites` (default **true**)
 are now read by the driver: `false` means one attempt, the error goes out at once.
 
-- **A write whose reply is lost raises `MorphiumWriteStateUnknownException`** (`MorphiumDriverException`): the connection failed after the request was sent or the
-  reply did not arrive in time. The write **may or may not** have been applied and is **not** re-sent (6.x retried it at least once, which could apply an `inc`
-  twice). Reconcile, or make the operation idempotent, before you send it again. A failure while connecting or sending, a step-down rejection, a database that is
-  being dropped, a heap-watermark refuse, and a WriteConflict or NoSuchTransaction outside a transaction are retried.
+- **A write whose reply is lost is sent again if the server applies it only once** (retryable writes, #568). On a MongoDB replica set or a mongos, and on a PoppyDB
+  7.0 while the same server process answers, `insert`, an update of one document, a delete of one document and `findAndModify` carry a session id and a
+  transaction number. The repetition has the same number, the server applies the write once and answers as it did the first time.
+- **Any other write whose reply is lost raises `MorphiumWriteStateUnknownException`** (`MorphiumDriverException`): the connection failed after the request was sent or
+  the reply did not arrive in time. The write **may or may not** have been applied and is **not** sent again (6.x repeated it at least once, which could apply an
+  `inc` twice). Reconcile, or make the operation idempotent, before you send it again. This holds for updates and deletes of many documents, on a standalone
+  mongod and CosmosDB, for a write with `w: 0` or to `admin`, `config` and `local`, for `$merge`, for `findAndModify` on a time series collection, for
+  `executeAsync()` and a `GenericCommand`, with `retryWrites=false`, when a PoppyDB fails over or restarts, and when the repetitions get no answer either. A
+  write inside a transaction is not repeated, the transaction is.
+- **Rejected or never sent:** a failure while connecting or sending, a step-down rejection, a database that is being dropped, a heap-watermark refuse, and a
+  WriteConflict or NoSuchTransaction outside a transaction are retried. A missed write concern is never repeated.
 - **251 outside a transaction** is retried on a fresh connection (poisoned session), inside a transaction it propagates to the transaction layer like 112.
 - **The writer no longer repeats a failed task.** Whatever the task raises is reported once and as it is (no `RuntimeException` around it, item 9); retrying a
   network error is the driver's job.
-- **A write that takes longer on the server than the client's `connectionSettings.maxWaitTime`** (default 2000 ms) ends the same way: the client times out waiting
-  for the reply and throws `MorphiumWriteStateUnknownException`; the server may still execute it. That is not a retry, it is the same unknown state as a lost
-  connection. A write with a write concern `wtimeout` is different: the client waits `maxWaitTime + wtimeout` for its reply, so such a call may block longer than
+- **A write that takes longer on the server than the client's `connectionSettings.maxWaitTime`** (default 2000 ms) counts as a lost reply: a retryable write is sent
+  once more and waits as long again, then, and for any other write at once, `MorphiumWriteStateUnknownException` is thrown; the server may still execute the write.
+  Set `maxWaitTime` above your slowest write. A write with a write concern `wtimeout` is different: the client waits `maxWaitTime + wtimeout` for its reply, so such a call may block longer than
   `maxWaitTime`.
 - **PoppyDB replication flow control** parks writes while the slowest secondary lags. Its `replication-flow-control-max-wait` default dropped from `10s` to `1s`
   so a parked write is released and answered **before** the client's default `maxWaitTime` (2000 ms) expires. **Keep `replication-flow-control-max-wait` below
   `maxWaitTime`**; with a value at or above 2000 ms PoppyDB warns at startup and clients with the default configuration see `MorphiumWriteStateUnknownException`.
-- **PoppyDB runs a write with a session and a transaction number once** (#568): a repetition of the same `(lsid, txnNumber)` gets the reply of the first execution. The ledger lives in
-  the process and is not replicated, so after a failover the repetition is executed again on the new primary; `hello` says `poppyCapabilities.retryableWrites: "primary-only"`. Morphium's
-  client does not send sessions yet: it still raises `MorphiumWriteStateUnknownException` for a lost reply.
+- **The result ledger of PoppyDB lives in the process and is not replicated** (`poppyCapabilities.retryableWrites: "primary-only"` in `hello`). Morphium compares the
+  `processId` and repeats only on the same process; drivers of other vendors do not, their repetition is executed again on a new primary.
 - **Idle pooled connections that the server closed** (restart, idle timeout, load balancer) are now detected before they are handed out (`PooledDriver` and
-  `SingleMongoConnectDriver`): the connection is discarded and a fresh one is used, so the write is sent once and succeeds. If the connection dies *after* the
-  request was sent, nothing changes: one send, and `MorphiumWriteStateUnknownException`.
+  `SingleMongoConnectDriver`): the connection is discarded and a fresh one is used, so the write is sent once and succeeds. A connection that dies *after* the
+  request was sent is a lost reply, see above.
 
 **Find it:** `catch (MorphiumDriverException` around writes that followed a timeout, and configurations that set `retryReads`/`retryWrites` or
 `replication-flow-control-max-wait`.
