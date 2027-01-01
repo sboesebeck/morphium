@@ -2,6 +2,7 @@ package de.caluga.morphium.driver.inmem;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 
 import java.io.File;
 import java.util.Date;
@@ -12,15 +13,17 @@ import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Tag;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.function.Executable;
 import org.junit.jupiter.api.io.TempDir;
 
 import de.caluga.morphium.driver.Doc;
+import de.caluga.morphium.driver.MorphiumDriverException;
 import de.caluga.morphium.driver.commands.InsertMongoCommand;
 import de.caluga.morphium.driver.commands.RenameCollectionCommand;
 
 /**
- * #656: createIndexes on keys that have an index already is ignored, so it must not make that
- * index (or the collection) expire documents.
+ * #656, #702: createIndexes on keys that have an index already with other options is refused
+ * with error 85, so it must not make that index (or the collection) expire documents.
  */
 @Tag("inmemory")
 public class IgnoredTtlIndexRequestTest {
@@ -58,11 +61,16 @@ public class IgnoredTtlIndexRequestTest {
         drv.createIndex(db, collection, Doc.of("createdAt", 1), Doc.of("name", "ttl", "expireAfterSeconds", seconds));
     }
 
+    private static void assertRefused(Executable request) {
+        var refused = assertThrows(MorphiumDriverException.class, request);
+        assertEquals(85, ((Number) refused.getMongoCode()).intValue());
+    }
+
     @Test
     public void ignoredTtlRequestDeletesNothing() throws Exception {
         drv.createIndex(db, coll, Doc.of("createdAt", 1), Doc.of("name", "plain"));
 
-        drv.createIndex(db, coll, Doc.of("createdAt", 1), Doc.of("name", "ttl", "expireAfterSeconds", 0));
+        assertRefused(() -> createTtl(coll, 0));
         insert(coll); // documents written after the request are the ones it used to expire
 
         assertEquals(2, countAfterSweep(coll), "the ignored request must not delete documents");
@@ -73,7 +81,7 @@ public class IgnoredTtlIndexRequestTest {
     @Test
     public void ttlIndexCreatedAgainWithOtherValueKeepsItsOwn() throws Exception {
         createTtl(coll, 3600);
-        createTtl(coll, 0);
+        assertRefused(() -> createTtl(coll, 0));
         insert(coll);
 
         assertEquals(1, countAfterSweep(coll), "expires by the stored 3600 seconds");
@@ -106,7 +114,7 @@ public class IgnoredTtlIndexRequestTest {
         dropIndex("ttl2"); // takes the registration of the collection with it
         insert(coll);
 
-        createTtl(coll, 0);
+        assertRefused(() -> createTtl(coll, 0));
 
         assertEquals(1, countAfterSweep(coll), "expires again, by the stored 3600 seconds");
     }
@@ -117,7 +125,7 @@ public class IgnoredTtlIndexRequestTest {
         insert(coll);
         drv.runCommand(new RenameCollectionCommand(drv).setDb(db).setColl(coll).setTo("renamed"));
 
-        createTtl("renamed", 0);
+        assertRefused(() -> createTtl("renamed", 0));
 
         assertEquals(1, countAfterSweep("renamed"));
     }
@@ -131,7 +139,7 @@ public class IgnoredTtlIndexRequestTest {
         drv.resetData();
         drv.restoreFromFile(dump);
 
-        createTtl(coll, 0);
+        assertRefused(() -> createTtl(coll, 0));
 
         assertEquals(1, countAfterSweep(coll));
     }

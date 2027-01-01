@@ -41,7 +41,7 @@ public class InMemDriverTest extends MorphiumInMemTestBase {
         var hello = cmd.execute();
 
         log.info(hello.toString());
-        CreateIndexesCommand cimd = new CreateIndexesCommand(drv).addIndex(new IndexDescription().setKey(Doc.of("counter", 1)));
+        CreateIndexesCommand cimd = new CreateIndexesCommand(drv).addIndex(new IndexDescription().setKey(Doc.of("counter", 1)).setName("counter_1"));
         cimd.setDb(db).setColl("testcoll1");
         cimd.execute();
 //        drv.createIndex(db,"testcoll1", Doc.of("counter",1),Doc.of());
@@ -102,7 +102,7 @@ public class InMemDriverTest extends MorphiumInMemTestBase {
         assertEquals(4, distinctResult.size());
 
         CreateIndexesCommand createIndexesCommand = new CreateIndexesCommand(drv).setDb(db).setColl(coll);
-        createIndexesCommand.addIndex(new IndexDescription().setKey(Doc.of("strVal", 1)));
+        createIndexesCommand.addIndex(new IndexDescription().setKey(Doc.of("strVal", 1)).setName("strVal_1"));
         createIndexesCommand.execute();
         createIndexesCommand.releaseConnection();
         CollStatsCommand collStatsCommand = new CollStatsCommand((MongoConnection) drv).setDb(db).setColl(coll);
@@ -155,7 +155,7 @@ public class InMemDriverTest extends MorphiumInMemTestBase {
         var insertResult = insert.execute();
         CreateIndexesCommand indexesCommand = new CreateIndexesCommand(drv)
         .setDb(db).setColl(coll)
-        .addIndex(new IndexDescription().setKey(Doc.of("timestamp", 1)).setExpireAfterSeconds(8));
+        .addIndex(new IndexDescription().setKey(Doc.of("timestamp", 1)).setName("timestamp_1").setExpireAfterSeconds(8));
         indexesCommand.execute();
         Thread.sleep(1500);
         int cnt = 0;
@@ -178,7 +178,7 @@ public class InMemDriverTest extends MorphiumInMemTestBase {
                 var insertResult = insert.execute();
                 CreateIndexesCommand indexesCommand = new CreateIndexesCommand(drv)
                 .setDb(db).setColl(coll)
-                .addIndex(new IndexDescription().setKey(Doc.of("value", 1)).setUnique(true));
+                .addIndex(new IndexDescription().setKey(Doc.of("value", 1)).setName("value_1").setUnique(true));
                 indexesCommand.execute();
                 insert = new InsertMongoCommand(drv).setColl(coll).setDb(db);
                 insert.setDocuments(Arrays.asList(Doc.of("_id", new MorphiumId(), "value", 13),

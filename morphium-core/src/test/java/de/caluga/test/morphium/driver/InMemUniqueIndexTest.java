@@ -24,7 +24,7 @@ public class InMemUniqueIndexTest {
         var drv = new InMemoryDriver();
         drv.connect();
         new CreateIndexesCommand(drv).setDb(db).setColl(coll)
-            .addIndex(new de.caluga.morphium.IndexDescription().setKey(Doc.of("u", 1)).setUnique(true))
+            .addIndex(new de.caluga.morphium.IndexDescription().setKey(Doc.of("u", 1)).setName("u_1").setUnique(true))
             .execute();
 
         new InsertMongoCommand(drv).setDb(db).setColl(coll)
@@ -44,7 +44,7 @@ public class InMemUniqueIndexTest {
         var drv = new InMemoryDriver();
         drv.connect();
         new CreateIndexesCommand(drv).setDb(db).setColl(coll)
-            .addIndex(new de.caluga.morphium.IndexDescription().setKey(Doc.of("u", 1)).setUnique(true))
+            .addIndex(new de.caluga.morphium.IndexDescription().setKey(Doc.of("u", 1)).setName("u_1").setUnique(true))
             .execute();
 
         var docs = new InsertMongoCommand(drv).setDb(db).setColl(coll)

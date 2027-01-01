@@ -48,7 +48,7 @@ public class MultikeyUniqueIndexTest {
 
     private void unique(String coll, String field) throws Exception {
         new CreateIndexesCommand(drv).setDb(DB).setColl(coll)
-            .addIndex(new IndexDescription().setKey(Doc.of(field, 1)).setUnique(true))
+            .addIndex(new IndexDescription().setKey(Doc.of(field, 1)).setName(field + "_1").setUnique(true))
             .execute();
     }
 

@@ -175,7 +175,7 @@ public class InMemIdIndexOnlyLookupTest {
     void multikeySecondIndexStillUsesIdIndexForPlanning() throws Exception {
         InMemoryDriver drv = newDriver();
         new CreateIndexesCommand(drv).setDb(DB).setColl(COLL)
-                .addIndex(new IndexDescription().setKey(Doc.of("tags", 1)))
+                .addIndex(new IndexDescription().setKey(Doc.of("tags", 1)).setName("tags_1"))
                 .execute();
         drv.insert(DB, COLL, List.of(Doc.of("_id", "id-1", "tags", List.of("a", "b"))), null);
 

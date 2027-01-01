@@ -117,7 +117,7 @@ public class IndexHotPathBenchmark {
         drv.connect();
 
         try {
-            new CreateIndexesCommand(drv).setDb(DB).setColl(COLL).addIndex(new IndexDescription().setKey(Doc.of("l", 1))).addIndex(new IndexDescription().setKey(Doc.of("s", 1))).execute();
+            new CreateIndexesCommand(drv).setDb(DB).setColl(COLL).addIndex(new IndexDescription().setKey(Doc.of("l", 1)).setName("l_1")).addIndex(new IndexDescription().setKey(Doc.of("s", 1)).setName("s_1")).execute();
             List<List<Map<String, Object>>> batches = new ArrayList<>();
 
             for (int i = 0; i < DOCS; i += BATCH) {

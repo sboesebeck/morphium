@@ -35,7 +35,7 @@ public class ExplainCommandTest {
         InMemoryDriver drv = new InMemoryDriver();
         drv.connect();
         new CreateIndexesCommand(drv).setDb(db).setColl(coll)
-                .addIndex(new IndexDescription().setKey(Doc.of("counter", 1)))
+                .addIndex(new IndexDescription().setKey(Doc.of("counter", 1)).setName("counter_1"))
                 .execute();
 
         List<Map<String, Object>> docs = new ArrayList<>();

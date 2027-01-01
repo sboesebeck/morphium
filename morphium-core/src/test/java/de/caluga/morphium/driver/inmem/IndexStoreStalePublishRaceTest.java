@@ -131,7 +131,7 @@ public class IndexStoreStalePublishRaceTest {
         drv.insert(db, coll, List.of(Doc.of("_id", "doc1")), null);
         // Structural invalidate so the racing getIndexStore below has to build from scratch.
         new CreateIndexesCommand(drv).setDb(db).setColl(coll)
-                .addIndex(new IndexDescription().setKey(Doc.of("counter", 1)))
+                .addIndex(new IndexDescription().setKey(Doc.of("counter", 1)).setName("counter_1"))
                 .execute();
 
         // The whole-DB drop removes the collection's store WITHOUT invalidateIndexStore - a

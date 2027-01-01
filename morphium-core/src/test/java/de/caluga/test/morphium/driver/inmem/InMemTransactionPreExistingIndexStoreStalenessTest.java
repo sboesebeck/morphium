@@ -43,7 +43,7 @@ public class InMemTransactionPreExistingIndexStoreStalenessTest {
         drv.connect();
         try {
             new CreateIndexesCommand(drv).setDb(DB).setColl(COLL)
-                    .addIndex(new IndexDescription().setKey(Doc.of("k", 1)).setUnique(true))
+                    .addIndex(new IndexDescription().setKey(Doc.of("k", 1)).setName("k_1").setUnique(true))
                     .execute();
             drv.insert(DB, COLL, List.of(Doc.of("_id", 1, "k", "key-1", "status", "created")),
                     null, true);
@@ -95,7 +95,7 @@ public class InMemTransactionPreExistingIndexStoreStalenessTest {
         drv.connect();
         try {
             new CreateIndexesCommand(drv).setDb(DB).setColl(COLL)
-                    .addIndex(new IndexDescription().setKey(Doc.of("k", 1)).setUnique(true))
+                    .addIndex(new IndexDescription().setKey(Doc.of("k", 1)).setName("k_1").setUnique(true))
                     .execute();
             drv.insert(DB, COLL, List.of(Doc.of("_id", 1, "k", "key-1", "status", "created")),
                     null, true);
@@ -173,7 +173,7 @@ public class InMemTransactionPreExistingIndexStoreStalenessTest {
         drv.connect();
         try {
             new CreateIndexesCommand(drv).setDb(DB).setColl(COLL)
-                    .addIndex(new IndexDescription().setKey(Doc.of("k", 1)).setUnique(true))
+                    .addIndex(new IndexDescription().setKey(Doc.of("k", 1)).setName("k_1").setUnique(true))
                     .execute();
             drv.insert(DB, COLL, List.of(Doc.of("_id", 1, "k", "key-1", "status", "created")),
                     null, true);

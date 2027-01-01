@@ -2,6 +2,7 @@ package de.caluga.poppydb.netty;
 
 import de.caluga.morphium.IndexDescription;
 import de.caluga.morphium.driver.Doc;
+import de.caluga.morphium.driver.MorphiumDriverException;
 import de.caluga.morphium.driver.commands.ListIndexesCommand;
 import de.caluga.morphium.driver.inmem.InMemoryDriver;
 import org.junit.jupiter.api.AfterEach;
@@ -57,15 +58,28 @@ public class CreateIndexesFastPathTest {
                .anyMatch(k -> k.toString().equals("Namespace[db=" + db + ", collection=" + coll + "]"));
     }
 
-    /** #656: the request is ignored, so nothing may expire. */
+    /** #656, #702: the request is refused, so nothing may expire. */
     @Test
-    public void createIndexesDirect_ignoredTtlRequestRegistersNoTtl() throws Exception {
+    public void createIndexesDirect_refusedTtlRequestRegistersNoTtl() throws Exception {
         handler().processCreateIndexesDirect(Doc.of("$db", db, "createIndexes", coll,
             "indexes", List.of(Doc.of("key", Doc.of("expireAt", 1), "name", "plain"))));
-        handler().processCreateIndexesDirect(Doc.of("$db", db, "createIndexes", coll,
-            "indexes", List.of(Doc.of("key", Doc.of("expireAt", 1), "name", "ttl", "expireAfterSeconds", 0))));
+        var refused = assertThrows(MorphiumDriverException.class, () -> handler().processCreateIndexesDirect(Doc.of("$db", db, "createIndexes", coll,
+            "indexes", List.of(Doc.of("key", Doc.of("expireAt", 1), "name", "ttl", "expireAfterSeconds", 0)))));
 
-        assertFalse(ttlRegistered(), "an ignored index must not expire documents");
+        assertEquals(85, ((Number) refused.getMongoCode()).intValue());
+        assertFalse(ttlRegistered(), "a refused index must not expire documents");
+    }
+
+    /** #702: what mongod answers to an index without a name, and to no index at all */
+    @Test
+    public void createIndexesDirect_refusesAsTheCommandDoes() {
+        var noName = assertThrows(MorphiumDriverException.class, () -> handler().processCreateIndexesDirect(Doc.of("$db", db, "createIndexes", coll,
+            "indexes", List.of(Doc.of("key", Doc.of("a", 1))))));
+        var none = assertThrows(MorphiumDriverException.class, () -> handler().processCreateIndexesDirect(Doc.of("$db", db, "createIndexes", coll,
+            "indexes", List.of())));
+
+        assertEquals(9, ((Number) noName.getMongoCode()).intValue());
+        assertEquals(2, ((Number) none.getMongoCode()).intValue());
     }
 
     @Test
