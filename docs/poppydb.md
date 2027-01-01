@@ -1488,9 +1488,15 @@ supports, so clients and tooling can adapt instead of discovering gaps at runtim
   "durability": "snapshot",
   "readConcern": "local",
   "transactions": "partial",
+  "processId": "0b8f0c0e-6a1d-4a43-9d55-2f8a3c1e7b10",
   "textSearch": "simplified"
 }
 ```
+
+`processId` is random per server process and constant for its life. The result ledger of retryable
+writes lives in that process, so a client repeats a write only on a connection that reports the
+same `processId` as the one of the first send. `"retryableWrites": "primary-only"` does not cover
+`bulkWrite`: it is not deduplicated.
 
 Practical consequences for non-Morphium drivers:
 
@@ -1498,11 +1504,22 @@ Practical consequences for non-Morphium drivers:
   so modern drivers enable retryable writes by default. A write with `lsid` and `txnNumber`
   (`insert`, `update` and `delete` of single documents, `findAndModify`; acknowledged, outside
   of a transaction) is executed once: a repetition of the same `(lsid, txnNumber)` gets the reply
-  of the first execution, also on another connection. The result ledger lives in the process
-  and is **not replicated** (`"retryableWrites": "primary-only"`): a retry that reaches another
-  node after a failover is executed there again. A client that cannot live with that sets
-  `retryWrites=false`. The ledger keeps the latest number of a session (a lower one is refused
-  with 225), forgets a session after 30 minutes without use and keeps at most 10000 sessions.
+  of the first execution, also on another connection, and then waits for its own write concern.
+  A repetition that arrives while the first execution still runs waits for it (24 `LockTimeout`
+  after 30 seconds); later commands of its connection wait behind it. `bulkWrite` is **not**
+  deduplicated: a repeated `bulkWrite` runs again.
+- **A repetition can be refused with 217 (`IncompleteTransactionHistory`).** It is then not
+  executed, and whether the first execution holds is for the client to find out. This happens if
+  the execution ended in a failure that does not tell what it changed, if the stored reply was
+  dropped to keep the ledger within its bound (64 MB of stored replies, estimated), or if the
+  write was applied under an earlier leadership of the node or before a re-sync emptied its store.
+- **The ledger is per process and not replicated** (`"retryableWrites": "primary-only"`): a retry
+  that reaches another node after a failover, or a restarted node, is executed there again. A
+  client that cannot live with that compares `processId` or sets `retryWrites=false`. The ledger
+  keeps the latest number of a session (a lower one is refused with 225) and forgets a session
+  after 30 minutes without use. It keeps at most 10000 sessions and forgets the least recently
+  used one beyond that: a repetition of a forgotten session's write runs again. A session whose
+  write is still running is never forgotten.
 - **`j: true` write concerns fail honestly** with `writeConcernError` code 2 (`BadValue`),
   like mongod running without journaling: PoppyDB persists via periodic snapshots, there is
   no journal to wait for. The write itself is still executed. Morphium's own client does not

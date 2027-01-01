@@ -39,6 +39,8 @@ import java.util.UUID;
 import java.util.HexFormat;
 import java.util.*;
 import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.ScheduledFuture;
+import java.util.concurrent.TimeUnit;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.function.BooleanSupplier;
@@ -85,6 +87,18 @@ public class MongoCommandHandler extends ChannelInboundHandlerAdapter {
      *  FIRST park (spec 3.4 step 5: re-parking never restarts it). */
     private static record ParkedCommand(Map<String, Object> doc, String cmd, int requestId, long parkedAtMs) {}
 
+    /** #568: the repetition of a retryable write whose first execution is still running. It is the head of the connection's queue, outside of the FIFO. */
+    private static final class LedgerWait {
+        private final ParkedCommand command;
+        private ScheduledFuture<?> timeout;
+
+        private LedgerWait(ParkedCommand command) {
+            this.command = command;
+        }
+    }
+
+    private static final AttributeKey<LedgerWait> LEDGER_WAIT_KEY = AttributeKey.valueOf("poppyLedgerWait");
+
 
     private static final Set<String> WRITE_COMMANDS = Set.of(
             "insert", "update", "delete", "findandmodify",
@@ -124,8 +138,8 @@ public class MongoCommandHandler extends ChannelInboundHandlerAdapter {
     // per-connection authentication state. Enforcement is strictly opt-in via setAuthRequired.
     private volatile boolean authRequired = false;
     private volatile AuthenticatedUser authenticatedUser = null;
-    /** #568: the retryable write this connection is executing; its reply goes to the ledger (see {@link #sendResponse}) */
-    private RetryableWriteLedger.Ticket pendingRetryableWrite;
+    // #568: how long a repetition waits for the first execution of its write
+    private volatile long retryableWaitMillis = RetryableWriteLedger.DEFAULT_WAIT_MILLIS;
     // pending SASL conversations of this connection, by conversationId: a saslContinue promotes
     // only the (db, name) that the saslStart of THAT conversation announced
     private final Map<Integer, AuthenticatedUser> pendingAuthConversations = new ConcurrentHashMap<>();
@@ -1286,27 +1300,56 @@ public class MongoCommandHandler extends ChannelInboundHandlerAdapter {
             }
         }
 
-        // #568: a write with a session and a transaction number runs once: the repetition of one whose reply was lost gets that reply
-        if (isRetryableWrite(cmd, doc)) {
-            try {
-                RetryableWriteLedger.Begin begin = driver.retryableWriteLedger().begin(ledgerSessionKey(doc), ((Number) doc.get("txnNumber")).longValue());
-
-                if (begin.replay() != null) {
-                    sendResponse(ctx, requestId, begin.replay());
-                    return;
-                }
-
-                pendingRetryableWrite = begin.ticket();
-            } catch (MorphiumDriverException e) {
-                sendResponse(ctx, requestId, Doc.of("ok", 0.0, "code", e.getMongoCode() instanceof Number c ? c.intValue() : 8, "errmsg", e.getMessage()));
-                return;
-            }
-        }
-
-        Map<String, Object> answer;
-
         // the leadership the write is applied under, see postWrite
         ReplicationCoordinator coordinatorAtApply = replicationCoordinator();
+        RetryableExecution retryable = null;
+
+        // #568: a write with a session and a transaction number runs once: the repetition of one whose reply was lost gets that reply
+        if (isRetryableWrite(cmd, doc)) {
+            RetryableWriteLedger.Begin begin;
+
+            try {
+                begin = driver.retryableWriteLedger().begin(ledgerSessionKey(doc), ((Number) doc.get("txnNumber")).longValue(), coordinatorAtApply);
+            } catch (MorphiumDriverException e) {
+                sendResponse(ctx, requestId, errorAnswer(e, ""));
+                return;
+            }
+
+            if (begin.running() != null) {
+                awaitFirstExecution(ctx, new ParkedCommand(doc, cmd, requestId, System.currentTimeMillis()), begin.running());
+                return;
+            }
+
+            if (begin.replay() != null) {
+                // as on mongod the repetition waits for its own write concern
+                if (!postWrite(ctx, doc, cmd, begin.replay(), requestId, coordinatorAtApply)) {
+                    sendResponse(ctx, requestId, begin.replay());
+                }
+
+                return;
+            }
+
+            retryable = new RetryableExecution(begin.ticket());
+        }
+
+        try {
+            executeCommand(ctx, doc, cmd, requestId, coordinatorAtApply, retryable);
+        } catch (Exception e) {
+            if (retryable != null) {
+                retryable.failed(e, errorAnswer(e, ""));
+            }
+
+            throw e;
+        } finally {
+            if (retryable != null) {
+                retryable.close();
+            }
+        }
+    }
+
+    private void executeCommand(ChannelHandlerContext ctx, Map<String, Object> doc, String cmd, int requestId,
+                                ReplicationCoordinator coordinatorAtApply, RetryableExecution retryable) throws Exception {
+        Map<String, Object> answer;
 
         switch (cmd) {
             case "getCmdLineOpts":
@@ -1473,7 +1516,7 @@ public class MongoCommandHandler extends ChannelInboundHandlerAdapter {
                 answer = processFindDirect(ctx, doc, requestId);
                 if (answer == null) {
                     // Tailable cursor — fall through to generic path
-                    processDefaultCommandAsync(ctx, doc, cmd, requestId);
+                    processDefaultCommandAsync(ctx, doc, cmd, requestId, null);
                     return;
                 }
                 break;
@@ -1482,6 +1525,12 @@ public class MongoCommandHandler extends ChannelInboundHandlerAdapter {
                 break;
             case "delete":
                 answer = processDeleteDirect(doc);
+
+                // ahead of the notification, which may fail after the delete has happened
+                if (retryable != null) {
+                    retryable.answered(answer);
+                }
+
                 // Must happen HERE, not only in processDefaultCommandAsync: since direct dispatch
                 // took over "delete", the generic path is unreachable for it - and with it the
                 // only producer of "lock_released". MultiCollectionMessaging skips its own lock
@@ -1510,7 +1559,7 @@ public class MongoCommandHandler extends ChannelInboundHandlerAdapter {
                     answer = processCurrentOpAggregation(doc);
                     break;
                 }
-                processDefaultCommandAsync(ctx, doc, cmd, requestId);
+                processDefaultCommandAsync(ctx, doc, cmd, requestId, null);
                 return; // aggregate is complex, keep generic path
 
             case "currentOp":
@@ -1587,8 +1636,13 @@ public class MongoCommandHandler extends ChannelInboundHandlerAdapter {
 
             default:
                 // Fallback: GenericCommand reflection path for less common commands
-                processDefaultCommandAsync(ctx, doc, cmd, requestId);
+                processDefaultCommandAsync(ctx, doc, cmd, requestId, retryable);
                 return; // Async response
+        }
+
+        // before the replication wait: the write is applied, a repetition must not run it while this one waits or after its connection is gone
+        if (retryable != null) {
+            retryable.answered(answer);
         }
 
         if (cmd.equalsIgnoreCase("commitTransaction") && awaitCommit(ctx, doc, answer, requestId)) {
@@ -1681,7 +1735,12 @@ public class MongoCommandHandler extends ChannelInboundHandlerAdapter {
         Channel channel = ctx.channel();
         java.util.ArrayDeque<ParkedCommand> fifo = channel.attr(PARKED_WRITES_KEY).get();
 
-        if (fifo != null && !fifo.isEmpty()) {
+        if (channel.attr(LEDGER_WAIT_KEY).get() != null || fifo != null && !fifo.isEmpty()) {
+            if (fifo == null) {
+                fifo = new java.util.ArrayDeque<>();
+                channel.attr(PARKED_WRITES_KEY).set(fifo);
+            }
+
             fifo.addLast(new ParkedCommand(doc, cmd, requestId, cursorManager.flowControlNow()));
             // Counted like the first park: the max-wait ticker must stay alive while ANY command
             // of ANY connection is queued, and every queued command is decremented once when it
@@ -1741,7 +1800,8 @@ public class MongoCommandHandler extends ChannelInboundHandlerAdapter {
         java.util.ArrayDeque<ParkedCommand> fifo = channel.attr(PARKED_WRITES_KEY).get();
         ChannelHandlerContext ctx = channel.attr(PARKED_WRITES_CTX_KEY).get();
 
-        if (fifo == null || ctx == null) {
+        // #568: a waiting repetition is ahead of everything here, reading stays off until it is answered
+        if (fifo == null || ctx == null || channel.attr(LEDGER_WAIT_KEY).get() != null) {
             return;
         }
 
@@ -1753,6 +1813,11 @@ public class MongoCommandHandler extends ChannelInboundHandlerAdapter {
         ReplicationFlowControl gate = flowControlGate();
 
         while (true) {
+            // #568: the repetition of a running write is ahead of everything here
+            if (channel.attr(LEDGER_WAIT_KEY).get() != null) {
+                return;
+            }
+
             ParkedCommand head = fifo.peek();
 
             if (head == null) {
@@ -1799,7 +1864,8 @@ public class MongoCommandHandler extends ChannelInboundHandlerAdapter {
         java.util.ArrayDeque<ParkedCommand> fifo = channel.attr(PARKED_WRITES_KEY).get();
         ChannelHandlerContext ctx = channel.attr(PARKED_WRITES_CTX_KEY).get();
 
-        if (fifo == null || ctx == null || fifo.isEmpty()) {
+        // behind a waiting repetition nothing is answered here, that keeps the order: they are refused as not primary when their turn comes
+        if (fifo == null || ctx == null || fifo.isEmpty() || channel.attr(LEDGER_WAIT_KEY).get() != null) {
             return;
         }
 
@@ -1835,6 +1901,57 @@ public class MongoCommandHandler extends ChannelInboundHandlerAdapter {
             // too - otherwise the next command from another channel on this loop would inherit
             // this client's open-transaction snapshot.
             driver.setTransactionContext(null);
+        }
+    }
+
+    // -- retryable writes: a repetition waiting for the first execution (#568) --
+
+    /** package-private: tests shorten it */
+    void setRetryableWaitMillis(long millis) {
+        this.retryableWaitMillis = millis;
+    }
+
+    /**
+     * Holds the repetition of a running write back without blocking the event loop. Later commands of the connection queue behind it (see
+     * {@link #parkFlowControlledWrite}); it runs again, or is answered 24, on this channel's event loop.
+     */
+    private void awaitFirstExecution(ChannelHandlerContext ctx, ParkedCommand command, CompletableFuture<Void> running) {
+        Channel channel = ctx.channel();
+        // the gate's release looks for both when what queued behind this is parked again
+        channel.attr(PARKED_WRITES_HANDLER_KEY).set(this);
+        channel.attr(PARKED_WRITES_CTX_KEY).set(ctx);
+        LedgerWait wait = new LedgerWait(command);
+        channel.attr(LEDGER_WAIT_KEY).set(wait);
+        channel.config().setAutoRead(false);
+        wait.timeout = channel.eventLoop().schedule(() -> endLedgerWait(ctx, wait, true), retryableWaitMillis, TimeUnit.MILLISECONDS);
+        running.whenComplete((ignored, error) -> channel.eventLoop().execute(() -> endLedgerWait(ctx, wait, false)));
+    }
+
+    private void endLedgerWait(ChannelHandlerContext ctx, LedgerWait wait, boolean timedOut) {
+        Channel channel = ctx.channel();
+
+        // already ended, or the connection is gone
+        if (!channel.attr(LEDGER_WAIT_KEY).compareAndSet(wait, null)) {
+            return;
+        }
+
+        try {
+            if (timedOut) {
+                sendResponse(ctx, wait.command.requestId(), Doc.of("ok", 0.0, "code", 24, "codeName", "LockTimeout",
+                        "errmsg", "the first execution of this retryable write is still running"));
+            } else {
+                wait.timeout.cancel(false);
+                executeParkedCommand(ctx, wait.command);
+            }
+        } finally {
+            // executing it may have started the next wait
+            if (channel.attr(LEDGER_WAIT_KEY).get() == null) {
+                if (channel.attr(PARKED_WRITES_KEY).get() == null) {
+                    channel.config().setAutoRead(true);
+                } else {
+                    drainParked(channel);
+                }
+            }
         }
     }
 
@@ -2386,7 +2503,7 @@ public class MongoCommandHandler extends ChannelInboundHandlerAdapter {
      */
     @SuppressWarnings("unchecked")
     private void processDefaultCommandAsync(ChannelHandlerContext ctx, Map<String, Object> doc,
-                                            String cmd, int requestId) {
+                                            String cmd, int requestId, RetryableExecution retryable) {
         try {
             // The primary/readPreference/transaction middleware (preDispatch) has already
             // run in processOpMsg before this generic path was chosen — do not repeat it here.
@@ -2418,6 +2535,10 @@ public class MongoCommandHandler extends ChannelInboundHandlerAdapter {
 
             Map<String, Object> answer = Doc.of("ok", 1.0);
             if (result != null) answer.putAll(result);
+
+            if (retryable != null) {
+                retryable.answered(answer);
+            }
 
             // a cursor the generic path created (aggregate, listCollections, ...) remembers its owner
             if (answer.get("cursor") instanceof Map<?, ?> cursorDoc
@@ -2527,7 +2648,13 @@ public class MongoCommandHandler extends ChannelInboundHandlerAdapter {
             String duplicateKeyMsg = findDuplicateKeyError(e);
             if (duplicateKeyMsg != null) {
                 var writeError = Doc.of("index", 0, "code", 11000, "errmsg", "E11000 duplicate key error: " + duplicateKeyMsg);
-                sendResponse(ctx, requestId, Doc.of("ok", 1.0, "n", 0, "writeErrors", List.of(writeError)));
+                Map<String, Object> duplicate = Doc.of("ok", 1.0, "n", 0, "writeErrors", List.of(writeError));
+
+                if (retryable != null) {
+                    retryable.answered(duplicate);
+                }
+
+                sendResponse(ctx, requestId, duplicate);
                 return;
             }
 
@@ -2550,6 +2677,11 @@ public class MongoCommandHandler extends ChannelInboundHandlerAdapter {
                 putCodeName(response, e);
             }
             putErrInfo(response, e);
+
+            if (retryable != null) {
+                retryable.failed(e, response);
+            }
+
             sendResponse(ctx, requestId, response);
         }
     }
@@ -3420,13 +3552,15 @@ public class MongoCommandHandler extends ChannelInboundHandlerAdapter {
         Doc capabilities = Doc.of(
             "version", 1,
             // #568: a write with a session and a transaction number runs once, a repetition gets the first reply. The ledger lives in this process and is
-            // not replicated: a repetition that reaches another node after a failover is executed again there.
+            // not replicated: a repetition that reaches another node after a failover is executed again there. bulkWrite is not deduplicated.
             "retryableWrites", "primary-only",
             "journal", false,
             "durability", "snapshot",
             "readConcern", "local",
             "transactions", "partial"
         );
+        // #568: a client repeats a write only on a server process that has the ledger of the first send
+        capabilities.put("processId", driver.retryableWriteLedger().processId());
         capabilities.put("textSearch", "simplified");
         answer.put("poppyCapabilities", capabilities);
         String compressor = Compressors.name(compressorId);
@@ -3558,18 +3692,6 @@ public class MongoCommandHandler extends ChannelInboundHandlerAdapter {
     }
 
     private io.netty.channel.ChannelFuture sendResponse(ChannelHandlerContext ctx, int requestId, Map<String, Object> answer) {
-        // #568: what a retryable write answered is what its repetition gets - before the cluster time of THIS reply is put on it
-        if (pendingRetryableWrite != null) {
-            RetryableWriteLedger.Ticket ticket = pendingRetryableWrite;
-            pendingRetryableWrite = null;
-
-            if (nothingWasApplied(answer)) {
-                driver.retryableWriteLedger().abandon(ticket);
-            } else {
-                driver.retryableWriteLedger().complete(ticket, answer);
-            }
-        }
-
         // A BSON timestamp's high 32 bits are epoch SECONDS. The raw-value constructor with
         // currentTimeMillis() produced a "valid" timestamp claiming ~1970 (millis >> 32 is a
         // few hundred seconds) - right type, nonsense value. Seconds-based encoding is also
@@ -3633,15 +3755,54 @@ public class MongoCommandHandler extends ChannelInboundHandlerAdapter {
         return extractSessionId(doc) + "|" + (authenticatedUser == null ? "" : authenticatedUser.db() + "." + authenticatedUser.name());
     }
 
-    /** a refusal, or one of the heap watermark (146): the write did not happen, its repetition has to run */
-    private static boolean nothingWasApplied(Map<String, Object> answer) {
-        if (!(answer.get("ok") instanceof Number ok) || ok.doubleValue() != 1.0) {
-            return true;
+    /**
+     * #568: one execution of a retryable write, a local of its command. It tells the ledger how the execution ended; whether data was changed is recorded by
+     * the driver, the shape of the reply does not say it. {@link #close} without an outcome means the outcome is unknown.
+     */
+    private final class RetryableExecution implements AutoCloseable {
+        private RetryableWriteLedger.Ticket ticket;
+
+        private RetryableExecution(RetryableWriteLedger.Ticket ticket) {
+            this.ticket = ticket;
+            driver.startChangeRecording();
         }
 
-        return answer.get("writeErrors") instanceof List<?> errors && !errors.isEmpty()
-               && errors.stream().allMatch(e -> e instanceof Map<?, ?> m && m.get("code") instanceof Number c && c.intValue() == 146)
-               && !(answer.get("n") instanceof Number n && n.intValue() > 0);
+        /** the reply the execution produced, before a write concern has been waited for. A later call does nothing. */
+        void answered(Map<String, Object> answer) {
+            if (ticket == null) {
+                return;
+            }
+
+            boolean refused = !(answer.get("ok") instanceof Number ok) || ok.doubleValue() != 1.0
+                    || answer.get("writeErrors") instanceof List<?> errors && !errors.isEmpty();
+
+            if (driver.stopChangeRecording() || !refused) {
+                Map<String, Object> stored = new LinkedHashMap<>(answer);
+                stored.remove("writeConcernError");
+                driver.retryableWriteLedger().complete(ticket, stored);
+            } else {
+                // refused and nothing changed: the repetition runs, as on mongod
+                driver.retryableWriteLedger().abandon(ticket);
+            }
+
+            ticket = null;
+        }
+
+        /** the execution threw: only a refusal of the engine, with its code, says what happened */
+        void failed(Exception e, Map<String, Object> answer) {
+            if (deepestMongoCode(e) != null || findDuplicateKeyError(e) != null) {
+                answered(answer);
+            }
+        }
+
+        @Override
+        public void close() {
+            if (ticket != null) {
+                driver.stopChangeRecording();
+                driver.retryableWriteLedger().unknown(ticket);
+                ticket = null;
+            }
+        }
     }
 
     private void sendError(ChannelHandlerContext ctx, int requestId, String message) {
@@ -4318,10 +4479,11 @@ public class MongoCommandHandler extends ChannelInboundHandlerAdapter {
     public void channelInactive(ChannelHandlerContext ctx) throws Exception {
         log.debug("Channel inactive, cleaning up ({} cursors to kill)", channelCursors.size());
 
-        // #568: a write that was being executed for this connection does not answer any more: its repetition has to run
-        if (pendingRetryableWrite != null) {
-            driver.retryableWriteLedger().abandon(pendingRetryableWrite);
-            pendingRetryableWrite = null;
+        // #568: a repetition that waits for its first execution goes with the connection. The first execution is not touched, it tells the ledger itself.
+        LedgerWait ledgerWait = ctx.channel().attr(LEDGER_WAIT_KEY).getAndSet(null);
+
+        if (ledgerWait != null) {
+            ledgerWait.timeout.cancel(false);
         }
 
         // Replication flow control: a dropped connection discards its parked writes - nothing

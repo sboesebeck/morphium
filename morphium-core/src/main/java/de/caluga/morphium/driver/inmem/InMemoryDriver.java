@@ -2692,6 +2692,7 @@ public class InMemoryDriver implements MorphiumDriver, MongoConnection {
 
     public void resetData() {
         log.info("resetData() called - clearing all data. Database had {} databases", database.size());
+        retryableWriteLedger.invalidate();
         database.clear();
         droppedDatabases.clear();
         indicesByDbCollection.clear();
@@ -10657,6 +10658,29 @@ public class InMemoryDriver implements MorphiumDriver, MongoConnection {
     /** #568: the replies of retryable writes, shared by everything that talks to this driver (PoppyDB connections); the session timeout advertised in hello is 30 minutes */
     private final RetryableWriteLedger retryableWriteLedger = new RetryableWriteLedger(30L * 60_000, 10_000);
 
+    /** #568: set by every change of a document on this thread while a caller records it */
+    private final ThreadLocal<boolean[]> changeMark = new ThreadLocal<>();
+
+    /** starts to record whether the writes of this thread change data */
+    public void startChangeRecording() {
+        changeMark.set(new boolean[1]);
+    }
+
+    /** ends the recording; true if a document was, or may have been, changed since {@link #startChangeRecording} */
+    public boolean stopChangeRecording() {
+        boolean[] mark = changeMark.get();
+        changeMark.remove();
+        return mark != null && mark[0];
+    }
+
+    private void markChanged() {
+        boolean[] mark = changeMark.get();
+
+        if (mark != null) {
+            mark[0] = true;
+        }
+    }
+
     public RetryableWriteLedger retryableWriteLedger() {
         return retryableWriteLedger;
     }
@@ -11966,6 +11990,7 @@ public class InMemoryDriver implements MorphiumDriver, MongoConnection {
                 Map<String, Object> o = objs.get(objIdx);
                 try {
                     indexStore.onInsert(o);
+                    markChanged();
                 } catch (MorphiumDriverException ex) {
                     writeErrors.add(Doc.of(
                         "index", origIdx.get(objIdx),
@@ -12254,6 +12279,7 @@ public class InMemoryDriver implements MorphiumDriver, MongoConnection {
                 // duplicate-key exception, so the old separate enforceUniqueOrThrow() scan-based
                 // pre-check (removed) was pure redundant work.
                 indexStore.onInsert(o);
+                markChanged();
                 getCollection(db, collection).add(o);
                 cappedOnInsert(db, collection, o);
                 ttlEnqueue(db, collection, o);
@@ -12284,6 +12310,7 @@ public class InMemoryDriver implements MorphiumDriver, MongoConnection {
                 // this is a replace-by-_id, not an in-place mutation, so the store must see it
                 // as a remove-then-insert (CollectionIndexStore.onUpdate assumes "after" is the
                 // very same object already referenced by its buckets, which does not hold here).
+                markChanged();
                 indexStore.onRemove(previous);
 
                 try {
@@ -12303,6 +12330,7 @@ public class InMemoryDriver implements MorphiumDriver, MongoConnection {
                 queueChange(pendingNotifications, new PendingNotification(db, collection, "update", o, null, null, previous));
             } else {
                 indexStore.onInsert(o);
+                markChanged();
                 queueChange(pendingNotifications, new PendingNotification(db, collection, "insert", o));
                 inserted++;
             }
@@ -14310,6 +14338,11 @@ public class InMemoryDriver implements MorphiumDriver, MongoConnection {
                     original = buildPartialBeforeImage(obj, obj.keySet());
                 } else {
                     original = buildPartialBeforeImage(obj, touchedTopLevelKeys);
+                }
+
+                // before the document is touched: a failure half way through must not look like nothing happened (#568)
+                if (!insert) {
+                    markChanged();
                 }
 
                 // Handle replacement document: replace entire document except _id
@@ -17242,6 +17275,7 @@ public class InMemoryDriver implements MorphiumDriver, MongoConnection {
             // Remove all found documents in one operation
             int deleted = deletedDocs.size();
             if (deleted > 0) {
+                markChanged();
                 removeByIdentity(collectionData, deletedDocs);
                 // Incremental index maintenance (Phase B1, Task 4) - replaces the old
                 // indexDataByDBCollection bucket cleanup.

@@ -485,4 +485,36 @@ public class FlowControlParkingTest {
         assertThat(reply.get("codeName")).isEqualTo("TypeMismatch");
         assertThat((String) reply.get("errmsg")).contains("$inc");
     }
+
+    /**
+     * #568: what queued behind a waiting repetition of a retryable write is still subject to the gate afterwards, and the gate's release has to find it.
+     */
+    @Test
+    public void aWriteQueuedBehindAWaitingRepetitionIsReleasedByTheGate() throws Exception {
+        // one leadership for the whole test, the ledger compares it
+        ReplicationCoordinator coordinator = new ReplicationCoordinator(3);
+        MessagingOptimizer optimizer = new MessagingOptimizer(drv);
+        optimizer.setWatchCursorManager(cursorManager);
+        ch.finishAndReleaseAll();
+        ch = new EmbeddedChannel(new MongoCommandHandler(drv, cursorManager, new FindCursorRegistry(), optimizer, msgId, "0.0.0.0", 27017, "my-rs",
+                List.of("localhost:27017"), true, "localhost:27017", 0, () -> coordinator, null, syncing::get));
+        java.util.UUID lsid = java.util.UUID.randomUUID();
+        var first = drv.retryableWriteLedger().begin(lsid + "|", 1L, coordinator);
+        Map<String, Object> repetition = insertDoc(1);
+        repetition.put("lsid", Doc.of("id", lsid));
+        repetition.put("txnNumber", 1L);
+        assertThat(sendCommand(repetition)).as("waits for the first execution").isNull();
+        long cursorId = engageGate();
+        assertThat(sendCommand(insertDoc(2))).isNull();
+
+        drv.retryableWriteLedger().abandon(first.ticket());
+        ch.runPendingTasks();
+        assertThat(awaitReply()).as("the repetition").isNotNull();
+        assertThat(countWithId(2)).as("the write behind it waits for the gate").isZero();
+
+        releaseGate(cursorId);
+        assertThat(awaitReply()).as("released").isNotNull();
+        assertThat(countWithId(2)).isEqualTo(1);
+        assertThat(ch.config().isAutoRead()).isTrue();
+    }
 }

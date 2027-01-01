@@ -57,6 +57,8 @@ public class HelloCapabilitiesTest {
         assertNotNull(caps, "hello must carry the poppyCapabilities document");
         assertEquals("primary-only", caps.get("retryableWrites"),
             "(lsid, txnNumber) dedup exists since #568, but its ledger is not replicated");
+        assertEquals(drv.retryableWriteLedger().processId(), caps.get("processId"),
+            "a client repeats a write only where the ledger of the first send is");
         assertEquals(Boolean.FALSE, caps.get("journal"), "PoppyDB has no journal");
         assertEquals("snapshot", caps.get("durability"));
         assertEquals("local", caps.get("readConcern"));

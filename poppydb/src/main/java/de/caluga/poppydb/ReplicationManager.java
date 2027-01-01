@@ -2690,6 +2690,8 @@ public class ReplicationManager {
         // pessimistic on purpose: an IO failure mid-loop has emptied part of the store.
         assertStillCurrentApplier("pre-sync clear of the local databases");
         onLocalDataCleared.run();
+        // #568: what stored replies of retryable writes speak of is about to be dropped
+        localDriver.retryableWriteLedger().invalidate();
         for (String dbName : localDriver.listDatabases()) {
             // admin/local/config are never dropped wholesale: they hold node-local state beyond
             // the replicated admin system collections (admin.system.users and
