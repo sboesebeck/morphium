@@ -2,9 +2,10 @@
 # MOR-225: builds the native image of a small Quarkus application with morphium (quarkus-morphium/native-smoke), starts it twice, and fails if it does not
 # start, if it does not store and find its entity, or if the two processes create MorphiumIds that differ in the time only (GitHub #612).
 #
-# Usage: scripts/native/check-native-image.sh [--zstd | --graaljs] [--skip-build]
+# Usage: scripts/native/check-native-image.sh [--zstd | --graaljs | --icu] [--skip-build]
 #   --zstd        the application also has zstd-jni and uses it
 #   --graaljs     the application also has GraalJS and uses it (does not build with Mandrel, see docs/howtos/native-image.md)
+#   --icu         the application also has icu4j and uses it for a collation (not tried yet)
 #   --skip-build  use the executable of the last build
 #
 # The image is built with the GraalVM or Mandrel that is on the PATH (native-image) or in GRAALVM_HOME; without one it is built in the Mandrel
@@ -22,6 +23,7 @@ for arg in "$@"; do
     case "$arg" in
         --zstd) OPTIONAL="zstd"; PROFILE="with-zstd-jni" ;;
         --graaljs) OPTIONAL="js"; PROFILE="with-graaljs" ;;
+        --icu) OPTIONAL="icu"; PROFILE="with-icu4j" ;;
         --skip-build) BUILD=0 ;;
         *) echo "unknown argument: $arg" >&2; exit 2 ;;
     esac
@@ -76,6 +78,8 @@ for out in "$OUT1" "$OUT2"; do
         grep -q '^SMOKE js 42$' "$out" || { echo "FAILED: GraalJS did not answer 42 ($out)" >&2; fail=1; }
     elif [ "$OPTIONAL" = zstd ]; then
         grep -q '^SMOKE zstd roundtrip true$' "$out" || { echo "FAILED: zstd-jni did not compress and decompress ($out)" >&2; fail=1; }
+    elif [ "$OPTIONAL" = icu ]; then
+        grep -q '^SMOKE icu true$' "$out" || { echo "FAILED: the collation did not compare with icu4j ($out)" >&2; fail=1; }
     fi
 done
 
