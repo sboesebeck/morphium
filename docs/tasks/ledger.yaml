@@ -4376,3 +4376,5 @@ tasks:
   evidence: 'InMemMongodDifferencesTest (pooled and inmem): red before on the InMemoryDriver (delete, update, findAndModify, distinct, aggregate planned {}), green after; executionStats of the same commands answer; a capped collection without max takes inserts on both drivers.'
   source:
   - morphium-core/src/main/java/de/caluga/morphium/driver/inmem/InMemoryDriver.java
+  commits:
+  - 94b615219
