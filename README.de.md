@@ -193,7 +193,8 @@ try (Morphium morphium = new Morphium(cfg)) {          // cfg zeigt auf localhos
 📖 **Vertiefung:** [Online-Doku](https://sboesebeck.github.io/morphium/poppydb/) ·
 [PoppyDB-Guide](docs/poppydb.md) ·
 [Production-Deployment-Playbook](docs/howtos/poppydb-deployment.md) ·
-[Migration von MongoDB](docs/howtos/migration-mongodb-to-poppydb.md)
+[Migration von MongoDB](docs/howtos/migration-mongodb-to-poppydb.md) ·
+[PoppyDB-Upgrade von 6.3 auf 7.0](docs/howtos/poppydb-upgrade-v6-to-v7.md)
 
 ## 📚 Dokumentation
 

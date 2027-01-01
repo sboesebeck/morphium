@@ -9,6 +9,8 @@ Every item names what changed, how to find the code that is affected, and what t
 
 Come from 6.2 or older? Do [6.2 to 6.3](migration-v6_2-to-v6_3.md) first.
 
+You run PoppyDB servers? The order of the nodes and the way back are in [Upgrading PoppyDB from 6.3 to 7.0](poppydb-upgrade-v6-to-v7.md).
+
 ## At a glance
 
 **Build breaks**
@@ -2112,6 +2114,7 @@ No listener or answer callback is started after `terminate()`; one that is runni
 
 **PoppyDB operators**
 
+- [ ] Upgrade the servers as described in [Upgrading PoppyDB from 6.3 to 7.0](poppydb-upgrade-v6-to-v7.md): secondaries first, step the primary down before you stop it.
 - [ ] (52) PoppyDB with `--auth`: list the users and assign the roles they need; check `replay-buffer-events` and the Netty dependencies of an embedded PoppyDB.
 
 **Messaging**

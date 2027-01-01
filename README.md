@@ -195,7 +195,8 @@ try (Morphium morphium = new Morphium(cfg)) {          // cfg points at localhos
 📖 **Deep dives:** [Online documentation](https://sboesebeck.github.io/morphium/poppydb/) ·
 [PoppyDB guide](docs/poppydb.md) ·
 [Production deployment playbook](docs/howtos/poppydb-deployment.md) ·
-[Migrating from MongoDB](docs/howtos/migration-mongodb-to-poppydb.md)
+[Migrating from MongoDB](docs/howtos/migration-mongodb-to-poppydb.md) ·
+[Upgrading from 6.3 to 7.0](docs/howtos/poppydb-upgrade-v6-to-v7.md)
 
 ## ✅ Requirements
 - Java 21 or newer

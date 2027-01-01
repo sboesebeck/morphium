@@ -252,11 +252,11 @@ accordingly:
 
 ## 8. Upgrades
 
-- Pin the exact PoppyDB version in your deployment artifacts (same jar for all replica-set
-  members) — mixed-version replica sets are not tested.
-- Rolling upgrade for a replica set: upgrade secondaries first (they resync from the current
-  primary on restart), then step down the primary (`replSetStepDown` or restart it last) so a
-  secondary takes over — verify *some* node became primary afterward rather than waiting for a
+- **From 6.3 to 7.0:** follow [Upgrading PoppyDB from 6.3 to 7.0](poppydb-upgrade-v6-to-v7.md).
+- Run the same PoppyDB version on all replica-set members. Different versions are meant for the time of a rolling upgrade only.
+- Rolling upgrade for a replica set: upgrade the secondaries first, one at a time (they resync from the current
+  primary on restart), then step down the primary with `replSetStepDown` and stop it once it is a secondary. Do not just stop
+  the primary: a 6.3 primary loses acknowledged writes that way. Verify that *some* node became primary rather than waiting for a
   specific one (see [PoppyDB § StepDown/Failover Behavior](../poppydb.md#stepdown-failover-behavior-replica-set)
   for why the original primary may not reclaim leadership).
 - Take a manual snapshot immediately before upgrading (see §7) regardless of your regular dump

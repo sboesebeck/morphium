@@ -339,7 +339,8 @@ Two mechanisms build on that:
 The PreVote probe rides on the existing `requestVote` command and carries the sender's
 *current* term, so a node older than 6.3.2 reads it as an ordinary same-term request: harmless,
 and its answer still counts toward the majority. **Rolling upgrades therefore work in both
-directions**, mixed clusters included. For a rolling restart, restarting the highest-priority
+directions**, mixed clusters included (tested between 6.3.18 and 7.0, see
+[Upgrading PoppyDB from 6.3 to 7.0](howtos/poppydb-upgrade-v6-to-v7.md)). Step a primary down before you stop it. For a rolling restart, restarting the highest-priority
 node last is still the tidier order - nothing breaks otherwise, that is what these mechanisms
 are for, but it keeps a freshly started, still-syncing node with a priority advantage out of
 the critical path.
