@@ -4378,3 +4378,17 @@ tasks:
   - morphium-core/src/main/java/de/caluga/morphium/driver/inmem/InMemoryDriver.java
   commits:
   - 94b615219
+- id: MOR-275
+  title: 'InMemoryDriver: $unionWith is not executed, and Aggregator.unionWith(Aggregator) names the wrong collection'
+  type: defect
+  status: done
+  priority: 3
+  effort: S
+  ticket: 'GitHub #337'
+  description: 'The Aggregator API declares unionWith(String) and unionWith(Aggregator), the InMemAggregator executor had no case for the stage (40324). Found on the way: AggregatorImpl.unionWith(Aggregator) and the same method of InMemAggregator wrote the collection of the outer aggregator into the stage, so the union was the collection with itself, on mongod as well.'
+  acceptance:
+  - 'unionWith(collection) and unionWith(sub-pipeline) give the same result on mongod and the InMemoryDriver'
+  evidence: 'UnionWithParityTest (7 tests, pooled and inmem): 6 of 7 red on the InMemoryDriver before (40324), the builder test red on mongod too (wrong collection); green after on both.'
+  source:
+  - morphium-core/src/main/java/de/caluga/morphium/driver/inmem/InMemAggregator.java
+  - morphium-core/src/main/java/de/caluga/morphium/aggregation/AggregatorImpl.java

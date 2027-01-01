@@ -1071,7 +1071,7 @@ public class InMemAggregator<T, R> implements Aggregator<T, R> {
 
     @Override
     public Aggregator<T, R> unionWith(Aggregator agg) {
-        addOperator(UtilsMap.of("$unionWith", UtilsMap.of("coll", (Object) collectionName, "pipeline", agg.getPipeline())));
+        addOperator(UtilsMap.of("$unionWith", UtilsMap.of("coll", (Object) agg.getCollectionName(), "pipeline", agg.getPipeline())));
         return this;
     }
 
@@ -2118,7 +2118,50 @@ public class InMemAggregator<T, R> implements Aggregator<T, R> {
                 }
                 break;
 
-            // NOTE: $planCacheStats/$redact/$unionWith/$currentOp/$listLocalSessions/$findAndModyfy/
+            case "$unionWith": {
+                // #337: the documents of another collection, or the result of a sub-pipeline on it, are appended to the
+                // stream as it is; the stages before this one do not touch them and the stages after it see all of them
+                Object spec = step.get(stage);
+                String unionColl;
+                List<?> unionStages = List.of();
+
+                if (spec instanceof String name) {
+                    unionColl = name;
+                } else if (spec instanceof Map<?, ?> unionSpec) {
+                    if (!(unionSpec.get("coll") instanceof String name)) {
+                        throw mongoCommandError(9, "$unionWith stage without explicit collection must have a pipeline with $documents as first stage");
+                    }
+
+                    unionColl = name;
+
+                    if (unionSpec.get("pipeline") instanceof List<?> pl) {
+                        unionStages = pl;
+                    } else if (unionSpec.get("pipeline") != null) {
+                        throw mongoCommandError(9, "$unionWith 'pipeline' must be an array");
+                    }
+                } else {
+                    throw mongoCommandError(9, "the $unionWith stage specification must be an object or string");
+                }
+
+                InMemoryDriver unionDriver = (InMemoryDriver) morphium.getDriver();
+                List<Map<String, Object>> unioned;
+
+                try {
+                    unioned = new ArrayList<>(unionDriver.find(morphium.getConfig().connectionSettings().getDatabase(), unionColl, new HashMap<>(), null, null, 0, 0));
+                } catch (MorphiumDriverException e) {
+                    throw new IllegalArgumentException(e.getMessage(), e);
+                }
+
+                for (Object unionStage : unionStages) {
+                    unioned = execStep((Map<String, Object>) unionStage, unioned);
+                }
+
+                ret = new ArrayList<>(data);
+                ret.addAll(unioned);
+                break;
+            }
+
+            // NOTE: $planCacheStats/$redact/$currentOp/$listLocalSessions/$findAndModyfy/
             // $update were previously mis-grouped onto the $bucket case body and silently ran $bucket
             // logic (or returned an empty result) instead of a real implementation. They are not
             // implemented by the in-memory driver, so they now fall through to the default case and

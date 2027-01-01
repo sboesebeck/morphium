@@ -4,7 +4,7 @@ As of 2026-10-15. Generated from `docs/tasks/ledger.yaml` with `python3 scripts/
 
 Sources: [reproduction](../research/reproduction-results.md), [jakarta-data](../research/jakarta-data-1.1.md), [other-clients](../research/other-clients.md)
 
-Status: open 35, blocked 2, done 204
+Status: open 35, blocked 2, done 205
 
 ## Overview
 
@@ -251,6 +251,7 @@ Status: open 35, blocked 2, done 204
 | MOR-229 | done | 3 | implementation | InMemoryDriver: _id with an operator map ($in, $eq, a range) is a collection scan when only the _id index exists | S |  | MOR-161 |
 | MOR-271 | done | 3 | defect | InMemoryDriver: an update without upsert that matches nothing creates the database | S |  |  |
 | MOR-274 | done | 3 | defect | InMemoryDriver: explain of a delete, update, findAndModify, distinct, aggregate or mapReduce ignores its filter | S | GitHub #584 |  |
+| MOR-275 | done | 3 | defect | InMemoryDriver: $unionWith is not executed, and Aggregator.unionWith(Aggregator) names the wrong collection | S | GitHub #337 |  |
 
 ## Details
 
@@ -4346,4 +4347,20 @@ Source: morphium-core/src/main/java/de/caluga/morphium/driver/inmem/InMemoryDriv
 Ticket: GitHub #584
 
 Commits: 94b615219
+
+### MOR-275 InMemoryDriver: $unionWith is not executed, and Aggregator.unionWith(Aggregator) names the wrong collection
+
+Status **done**, priority 3, type defect, effort S
+
+The Aggregator API declares unionWith(String) and unionWith(Aggregator), the InMemAggregator executor had no case for the stage (40324). Found on the way: AggregatorImpl.unionWith(Aggregator) and the same method of InMemAggregator wrote the collection of the outer aggregator into the stage, so the union was the collection with itself, on mongod as well.
+
+Evidence: UnionWithParityTest (7 tests, pooled and inmem): 6 of 7 red on the InMemoryDriver before (40324), the builder test red on mongod too (wrong collection); green after on both.
+
+Acceptance:
+
+- unionWith(collection) and unionWith(sub-pipeline) give the same result on mongod and the InMemoryDriver
+
+Source: morphium-core/src/main/java/de/caluga/morphium/driver/inmem/InMemAggregator.java, morphium-core/src/main/java/de/caluga/morphium/aggregation/AggregatorImpl.java
+
+Ticket: GitHub #337
 

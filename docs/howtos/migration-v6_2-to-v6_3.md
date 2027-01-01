@@ -175,8 +175,8 @@ because they were relying on previously-wrong lenient behavior.
 - **`$group`'s `$avg` no longer leaks a `$_calc_<field>` key** into every group output document
   (#238) — group results lose a field that was never meant to be there.
 - **Unimplemented stages and commands fail instead of quietly doing something else.**
-  `$planCacheStats`, `$redact`, `$unionWith`, `$currentOp`, `$listLocalSessions`, `$findAndModyfy`
-  and `$update` shared a `switch` body with `$bucket` and silently ran *its* logic (#237);
+  `$planCacheStats`, `$redact`, `$currentOp`, `$listLocalSessions`, `$findAndModyfy`
+  and `$update` shared a `switch` body with `$bucket` and silently ran *its* logic (#237; `$unionWith` is executed since #337);
   `$indexStats` silently ran `$geoNear` (#243). All of them now return "Unrecognized pipeline stage
   name" (40324). Unknown *commands* are answered mongod-shaped with
   `{ok: 0, code: 59, codeName: "CommandNotFound"}` instead of `InMemoryDriver.runCommand` throwing

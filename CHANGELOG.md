@@ -363,6 +363,9 @@ One atomic conditional update or upsert per repository method (`where`, `set`, `
 
 ### Fixed
 
+#### InMemoryDriver and PoppyDB: `$unionWith` works; `Aggregator.unionWith(Aggregator)` names the collection of the inner aggregator (#337)
+`Aggregator.unionWith(...)` is part of the API, but the in-memory executor answered every `$unionWith` with "Unrecognized pipeline stage name" (40324). It appends the documents of the other collection, or the result of a sub-pipeline on it, to the stream as it is: the stages before it do not touch them, the stages after it see all of them; a collection that does not exist adds nothing, a malformed specification is refused with code 9 as on mongod. `unionWith(Aggregator)` wrote the collection of the *outer* aggregator into the stage, on every driver, so it united a collection with itself; it takes the collection of the inner aggregator now.
+
 #### InMemoryDriver and PoppyDB: `explain` of a write, `findAndModify`, `distinct`, `aggregate` or `mapReduce` plans its filter (#584)
 Only `find` and `count` were planned; `explain` of the others answered the plan of an empty query (`COLLSCAN`, `parsedQuery: {}`) whatever the filter was, and did not refuse a filter that mongod refuses. The filter of the first statement of a `delete` or `update` (one document unless `multi` or a limit other than 1), the `query` of `findAndModify`, `distinct` and `mapReduce` and a leading `$match` of an `aggregate` are planned now, with their collation, and `executionStats` runs that filter. A capped collection without `max` takes inserts (pinned by a test).
 
