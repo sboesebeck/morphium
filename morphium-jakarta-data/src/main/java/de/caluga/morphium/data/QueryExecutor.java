@@ -128,26 +128,7 @@ public final class QueryExecutor {
         args = convertIds(args, cond, morphium, property.leaf());
 
         if (property.storedPaths().size() > 1) {
-            // Field has @Aliases — build a boolean combination over the current mongo
-            // name + all aliases.
-            //
-            // For POSITIVE operators (EQ, LIKE, CONTAINS, ...) we need "matches under
-            // ANY of the names", i.e. $or.
-            //
-            // For NEGATING operators (NE, NIN, NOT_CONTAINS, IS_NOT_NULL, IS_NOT_EMPTY —
-            // anything expressing "not X") we need "does NOT match under ANY of the
-            // names", i.e. the condition must hold for EVERY alias branch ($and). Using
-            // $or here would be wrong: "field != X OR alias != X" is true for almost any
-            // document (e.g. one that has X under the current name but no value at all
-            // under the alias name), defeating the negation entirely.
-            List<Map<String, Object>> aliasBranches = new ArrayList<>();
-            for (String f : property.storedPaths()) {
-                aliasBranches.add(buildRawCondition(f, property.storedPaths().get(0), cond, args, given, morphium, entityClass));
-            }
-            FilterExpression fe = new FilterExpression();
-            fe.setField(isNegatingOperator(cond.operator()) ? "$and" : "$or");
-            fe.setValue(aliasBranches);
-            query.addChild(fe);
+            addAliasCondition(query, property, cond, args, given, morphium, entityClass);
         } else {
             // No aliases — build raw condition and add as FilterExpression.
             // Uses the same buildRawCondition() as the alias path, keeping
@@ -157,18 +138,69 @@ public final class QueryExecutor {
     }
 
     /**
-     * Returns {@code true} if the given operator expresses a negation (i.e. its raw
-     * condition relies on a {@code $}-prefixed MongoDB negation operator such as
-     * {@code $ne}, {@code $nin}, or an equivalent {@code $nor}/exclusion semantic).
-     * Used by {@link #applyCondition} to decide whether alias branches must be
-     * combined with {@code $and} (all names must satisfy the negation) instead of
-     * {@code $or} (which would be trivially true for negated conditions).
+     * The condition on a field with {@code @Aliases}, over the current mongo name and all aliases. A document holds the value under one of the names, the others are missing there, so
+     * a condition that a missing field satisfies ({@code IsNull}, equals null, a negated value) has to hold for EVERY name ({@code $and}): with {@code $or} it would be true for almost
+     * every document, and a {@code deleteBy} would remove them all. A condition that a missing field does not satisfy holds if ONE name satisfies it ({@code $or}).
      */
-    private static boolean isNegatingOperator(Operator operator) {
-        return switch (operator) {
-            case NE, NIN, NOT_CONTAINS, IS_NOT_NULL, IS_NOT_EMPTY -> true;
+    @SuppressWarnings("rawtypes")
+    private static void addAliasCondition(Query query, PropertyResolver.Property property, Condition cond, Object[] args, Object[] given, Morphium morphium, Class<?> type) {
+        // "not in [a, null]" is "not a under any name, and not null under one of them"
+        if (cond.operator() == Operator.NIN && !cond.ignoreCase() && containsNull(args[cond.paramIndex()])) {
+            Object[] rest = withoutNulls(args, cond.paramIndex());
+            addAliasBranches(query, "$and", property, cond, rest, withoutNulls(given, cond.paramIndex()), morphium, type);
+            addAliasBranches(query, "$or", property, new Condition(cond.field(), Operator.IS_NOT_NULL, -1), args, given, morphium, type);
+            return;
+        }
+
+        addAliasBranches(query, everyName(cond, args) ? "$and" : "$or", property, cond, args, given, morphium, type);
+    }
+
+    @SuppressWarnings("rawtypes")
+    private static void addAliasBranches(Query query, String combinator, PropertyResolver.Property property, Condition cond, Object[] args, Object[] given, Morphium morphium,
+                                         Class<?> type) {
+        List<Map<String, Object>> branches = new ArrayList<>();
+
+        for (String name : property.storedPaths()) {
+            branches.add(buildRawCondition(name, property.storedPaths().get(0), cond, args, given, morphium, type));
+        }
+
+        FilterExpression fe = new FilterExpression();
+        fe.setField(combinator);
+        fe.setValue(branches);
+        query.addChild(fe);
+    }
+
+    /** whether the condition has to hold under every name: it is a negation of a value, or a missing field satisfies it */
+    private static boolean everyName(Condition cond, Object[] args) {
+        Object first = cond.paramIndex() >= 0 && cond.paramIndex() < args.length ? args[cond.paramIndex()] : null;
+
+        return switch (cond.operator()) {
+            case NIN, NOT_CONTAINS, IS_NOT_EMPTY, IS_NULL -> true;
+            case NE -> first != null;
+            case EQ -> first == null;
+            case IN -> !cond.ignoreCase() && containsNull(first);
+            // with IgnoreCase a range compares $toLower of the field, which is "" for a missing one
+            case LT -> cond.ignoreCase() && first != null && !text(first).isEmpty();
+            case LTE -> first == null || cond.ignoreCase();
+            case GT -> false;
+            case GTE -> first == null || cond.ignoreCase() && text(first).isEmpty();
+            case BETWEEN -> cond.ignoreCase() && first != null ? text(first).isEmpty() : first == null && args[cond.paramIndex2()] == null;
             default -> false;
         };
+    }
+
+    private static boolean containsNull(Object value) {
+        return value instanceof Collection<?> collection && collection.stream().anyMatch(Objects::isNull);
+    }
+
+    private static Object[] withoutNulls(Object[] args, int index) {
+        Object[] copy = args.clone();
+
+        if (copy[index] instanceof Collection<?> collection) {
+            copy[index] = collection.stream().filter(Objects::nonNull).toList();
+        }
+
+        return copy;
     }
 
     /**

@@ -435,8 +435,8 @@ class QueryExecutorAliasTest {
     }
 
     @Test
-    @DisplayName("IS_NOT_NULL on aliased field generates $and over negated branches for each alias")
-    void isNotNullOperatorOnAliasedFieldGeneratesAnd() {
+    @DisplayName("IS_NOT_NULL on aliased field generates $or, one name holding a value is enough (GH-710)")
+    void isNotNullOperatorOnAliasedFieldGeneratesOr() {
         QueryDescriptor descriptor = new QueryDescriptor(
                 Prefix.FIND,
                 List.of(new Condition("otaUpdateId", Operator.IS_NOT_NULL, -1)),
@@ -448,15 +448,15 @@ class QueryExecutorAliasTest {
         Query<?> query = buildQuery(descriptor, new Object[]{});
         Map<String, Object> queryObj = query.toQueryObject();
 
-        assertThat(queryObj).doesNotContainKey("$or");
-        assertThat(queryObj).containsKey("$and");
+        assertThat(queryObj).doesNotContainKey("$and");
+        assertThat(queryObj).containsKey("$or");
 
         @SuppressWarnings("unchecked")
-        List<Map<String, Object>> andList = (List<Map<String, Object>>) queryObj.get("$and");
-        assertThat(andList).hasSize(2);
+        List<Map<String, Object>> orList = (List<Map<String, Object>>) queryObj.get("$or");
+        assertThat(orList).hasSize(2);
 
         Set<String> queriedFields = new HashSet<>();
-        for (Map<String, Object> sub : andList) {
+        for (Map<String, Object> sub : orList) {
             for (Map.Entry<String, Object> e : sub.entrySet()) {
                 queriedFields.add(e.getKey());
                 @SuppressWarnings("unchecked")

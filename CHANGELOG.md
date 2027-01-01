@@ -363,6 +363,9 @@ One atomic conditional update or upsert per repository method (`where`, `set`, `
 
 ### Fixed
 
+#### Jakarta Data: asking an `@Aliases` field for null matched, and deleted, documents that hold the value (#710)
+A derived condition on a field with `@Aliases` combined the names with `$or`, so `IsNull`, equals null, `In` with a null and ranges with a null bound were true for every document that lacks one of the keys, and `deleteByNameIsNull` removed documents that have a name. Such a condition (also a range with `IgnoreCase` that a missing field satisfies) now has to hold under every name. `IsNotNull` and `Not` with null are true if one name holds a value (they required every name and matched next to nothing), and `NotIn` with a null excludes the listed values under every name and asks for a value under one.
+
 #### InMemoryDriver and PoppyDB: a count no longer deep-copies the documents it counts (#355, MOR-277)
 The `count` command copied every matching document to throw the copies away, and `countDocuments` of the mongo shell (the aggregation `[{$match: filter}, {$group: {_id: 1, n: {$sum: 1}}}]`, also `$count`) copied the whole collection as the input of the pipeline: on a large collection that cost seconds of CPU and a copy of the collection on the heap, and a plain `countDocuments({})` ended in an `OutOfMemoryError` on the read path. The `count` command reads the stored documents under the read lock without copying them, and a pipeline whose first stage after the leading `$match` only counts (`$count`, or a `$group` by a constant whose accumulators are `{$sum: <number>}`) gets one empty stand-in per match instead of the copies; every other pipeline is unchanged. The other two parts of #355 (streaming the source of all other pipelines, compiling the `$group` spec once) are not part of this change.
 
