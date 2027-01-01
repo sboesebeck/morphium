@@ -798,7 +798,13 @@ public final class NamespaceRules {
                                 return r;
                             }
                         } else if (value instanceof Map<?, ?> map) {
-                            if (map.containsKey("coll")) {
+                            for (Object field : map.keySet()) {
+                                if (!"coll".equals(field) && !"pipeline".equals(field)) {
+                                    return refusal(40415, "BSON field '$unionWith." + field + "' is an unknown field.");
+                                }
+                            }
+
+                            if (map.get("coll") != null) {
                                 Object collValue = map.get("coll");
                                 if (!(collValue instanceof String coll)) {
                                     return refusal(14, "BSON field '$unionWith.coll' is the wrong type '"

@@ -2129,16 +2129,11 @@ public class InMemAggregator<T, R> implements Aggregator<T, R> {
                 if (spec instanceof String name) {
                     unionColl = name;
                 } else if (spec instanceof Map<?, ?> unionSpec) {
-                    if (!(unionSpec.get("coll") instanceof String name)) {
-                        throw mongoCommandError(9, "$unionWith stage without explicit collection must have a pipeline with $documents as first stage");
-                    }
-
-                    unionColl = name;
+                    // checked by FilterSyntax.checkPipeline: without coll the sub-pipeline starts with $documents
+                    unionColl = (String) unionSpec.get("coll");
 
                     if (unionSpec.get("pipeline") instanceof List<?> pl) {
                         unionStages = pl;
-                    } else if (unionSpec.get("pipeline") != null) {
-                        throw mongoCommandError(9, "$unionWith 'pipeline' must be an array");
                     }
                 } else {
                     throw mongoCommandError(9, "the $unionWith stage specification must be an object or string");

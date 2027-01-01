@@ -157,4 +157,39 @@ public class UnionWithParityTest extends MultiDriverTestBase {
         byAggregator.unionWith(inner).sort("_id");
         assertEquals(List.of(1, 2, 3, 12), byAggregator.aggregate().stream().map(r -> r.get("_id")).toList());
     }
+
+    private int codeOf(Morphium m, String coll, Map<String, Object> stage) {
+        return ((Number) org.junit.jupiter.api.Assertions.assertThrows(de.caluga.morphium.driver.MorphiumDriverException.class,
+                () -> ids(m, coll, List.of(stage)), stage.toString()).getMongoCode()).intValue();
+    }
+
+    @ParameterizedTest
+    @MethodSource("getMorphiumInstancesNoSingle")
+    public void wrongSpecificationsAreRefusedAlsoWithoutDocuments(Morphium m) throws Exception {
+        fill(m);
+
+        for (String coll : List.of(A, "union_missing_337")) {
+            assertEquals(40156, codeOf(m, coll, Doc.of("$count", 5)));
+            assertEquals(40157, codeOf(m, coll, Doc.of("$count", "")));
+            assertEquals(40158, codeOf(m, coll, Doc.of("$count", "$x")));
+            assertEquals(40160, codeOf(m, coll, Doc.of("$count", "a.b")));
+            assertEquals(40415, codeOf(m, coll, Doc.of("$unionWith", Doc.of("coll", "union_missing_337", "foo", 1))));
+            assertEquals(40415, codeOf(m, coll, Doc.of("$unionWith", Doc.of("foo", 1))));
+            assertEquals(14, codeOf(m, coll, Doc.of("$unionWith", Doc.of("coll", "union_missing_337", "pipeline", Doc.of()))));
+            assertEquals(14, codeOf(m, coll, Doc.of("$unionWith", Doc.of("coll", "union_missing_337", "pipeline", List.of("x")))));
+            assertEquals(9, codeOf(m, coll, Doc.of("$unionWith", Doc.of("coll", null, "pipeline", List.of()))));
+            assertEquals(2, codeOf(m, coll, Doc.of("$unionWith", Doc.of("coll", "union_missing_337", "pipeline",
+                    List.of(Doc.of("$match", Doc.of("a", Doc.of("$foo", 1))))))));
+            assertEquals(40157, codeOf(m, coll, Doc.of("$unionWith", Doc.of("coll", "union_missing_337", "pipeline", List.of(Doc.of("$count", ""))))));
+        }
+    }
+
+    @ParameterizedTest
+    @MethodSource("getMorphiumInstancesNoSingle")
+    public void documentsWithoutACollectionAreAppended(Morphium m) throws Exception {
+        fill(m);
+        assertEquals(List.of(1, 2, 3, 100, 101), ids(m, A, List.of(
+            Doc.of("$unionWith", Doc.of("pipeline", List.of(Doc.of("$documents", List.of(Doc.of("_id", 100), Doc.of("_id", 101)))))),
+            sortById())));
+    }
 }
