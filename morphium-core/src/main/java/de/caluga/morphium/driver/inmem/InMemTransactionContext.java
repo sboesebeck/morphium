@@ -20,7 +20,7 @@ import de.caluga.morphium.driver.wire.MorphiumTransactionContextImpl;
 public class InMemTransactionContext implements MorphiumTransactionContext {
     /** One change of one document. {@code before} is null for an insert, {@code after} for a delete; all maps are private copies. */
     record Change(String op, String db, String collection, Map<String, Object> before, Map<String, Object> after,
-                  Map<String, Object> updatedFields, List<String> removedFields) {
+                  Map<String, Object> updatedFields, List<String> removedFields, List<Map<String, Object>> truncatedArrays) {
         Object id() {
             return (after != null ? after : before).get("_id");
         }

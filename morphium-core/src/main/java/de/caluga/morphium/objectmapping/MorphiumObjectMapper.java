@@ -163,6 +163,14 @@ public interface MorphiumObjectMapper {
     Object marshallUpdateValue(Object value);
 
     /**
+     * MOR-270: whether the document this mapper stores for a value of the class compares in the order of the values, as the built-in mappers of {@code Instant} and
+     * {@code LocalDateTime} write it. A range on a member of a list or map is only possible then.
+     */
+    default boolean isStoredAsOrderedDocument(Class<?> cls) {
+        return false;
+    }
+
+    /**
      * As {@link #marshallUpdateValue(Object)}, for a value that is ONE ELEMENT of a container ({@code $push}, {@code $addToSet}, {@code $pull}, {@code $each} members,
      * and the target of a positional path such as {@code list.$}): it has the shape {@code store()} gives the elements of a container. A custom-mapped scalar
      * is wrapped as {@code {"value": scalar}}, a map-returning mapper gets {@code class_name}, a {@code MorphiumId} becomes an {@code ObjectId}; types that

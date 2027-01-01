@@ -123,6 +123,71 @@ public final class StoredForms extends ArrayList<Object> {
     }
 
     /**
+     * The condition of a range ({@code $lt}, {@code $lte}, {@code $gt}, {@code $gte}). MOR-270: on a member of a list, set or array and on a value of a map both
+     * stored forms have to be compared.
+     * <p>
+     * A scalar mapped value is stored as {@code x} by an update and as {@code {value: x}} by {@code store()}: the condition becomes {@code $or} (negated:
+     * {@code $nor}) of a range on the path and one on {@code path.value}. For {@code Instant} and {@code LocalDateTime} as documents both forms are documents
+     * with the same keys, and the one of {@code store()} has {@code class_name} appended: {@code $gt} and {@code $lte} compare with that form, {@code $gte} and
+     * {@code $lt} with the bare one, which is exact for both. A member that is declared as {@code Object} keeps the single form, its type is not known.
+     *
+     * @param path    the path as the caller gave it
+     * @param name    the stored name of the path
+     * @param given   the value as the caller gave it
+     * @param sent    the value as the condition sends it for a field
+     * @throws IllegalArgumentException for a mapper of the application that stores the value as a document
+     */
+    public static RangeCondition range(Morphium morphium, Class<?> type, String path, String name, String operator, Object given, Object sent, boolean negated) {
+        List<Object> forms = of(morphium, type, path, given, sent);
+
+        if (forms.isEmpty() || given instanceof Enum || isObjectMember(morphium, type, path)) {
+            return plain(name, operator, sent, negated);
+        }
+
+        Object stored = forms.get(1);
+
+        if (!(stored instanceof Map<?, ?> document)) {
+            return plain(name, operator, sent, negated);
+        }
+
+        if (document.size() == 1 && document.containsKey("value")) {
+            Map<String, Object> bare = new LinkedHashMap<>();
+            bare.put(name, UtilsMap.of(operator, sent));
+            Map<String, Object> wrapped = new LinkedHashMap<>();
+            wrapped.put(name + ".value", UtilsMap.of(operator, document.get("value")));
+            return new RangeCondition(negated ? "$nor" : "$or", new ArrayList<>(List.of(bare, wrapped)), null);
+        }
+
+        if (morphium.getMapper().isStoredAsOrderedDocument(given.getClass())) {
+            boolean withClassName = operator.equals("$gt") || operator.equals("$lte");
+            return plain(name, operator, withClassName ? stored : sent, negated);
+        }
+
+        throw new IllegalArgumentException(given.getClass().getName() + " is stored as a document in a list or map, a range would compare documents in an order that "
+                                           + "is not known; use eq/in");
+    }
+
+    private static RangeCondition plain(String name, String operator, Object operand, boolean negated) {
+        Map<String, Object> condition = UtilsMap.of(operator, operand);
+        return new RangeCondition(name, negated ? UtilsMap.of("$not", condition) : condition, operand);
+    }
+
+    private static boolean isObjectMember(Morphium morphium, Class<?> type, String path) {
+        Type member = UpdateFieldGuards.memberTypeAt(morphium.getARHelper(), type, path);
+        return member != null && UpdateFieldGuards.rawClass(member) == Object.class;
+    }
+
+    /**
+     * One entry of a filter. For a range on the path itself {@code key} is the stored name and {@code operand} what its operator is compared with; otherwise
+     * {@code key} is {@code $or} or {@code $nor}, {@code value} the list of the two conditions and there is no operand.
+     */
+    public record RangeCondition(String key, Object value, Object operand) {
+        public boolean isLogical() {
+            return key.startsWith("$");
+        }
+    }
+
+    /**
      * Adds to the update of an upsert what the equality conditions of its filter put into the new document when they were one equality: a {@code $setOnInsert} of the
      * value at the path. A path the update touches (itself, a parent or a child of it) is left to the update.
      *

@@ -2,7 +2,6 @@ package de.caluga.morphium.query;
 
 import de.caluga.morphium.MorphiumException;
 
-import java.lang.reflect.Array;
 import java.lang.reflect.Field;
 import java.text.SimpleDateFormat;
 import java.util.ArrayList;
@@ -1378,7 +1377,7 @@ public class Query<T> implements Cloneable {
                     fieldPath.append('.');
                     clz = field.getType();
 
-                    if (List.class.isAssignableFrom(clz) || Collection.class.isAssignableFrom(clz) || Array.class.isAssignableFrom(clz) || Set.class.isAssignableFrom(clz)
+                    if (List.class.isAssignableFrom(clz) || Collection.class.isAssignableFrom(clz) || clz.isArray() || Set.class.isAssignableFrom(clz)
                             || Map.class.isAssignableFrom(clz)) {
                         if (log.isDebugEnabled()) {
                             log.debug("Cannot check fields in generic lists or maps");

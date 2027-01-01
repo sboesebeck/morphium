@@ -30,6 +30,13 @@ public interface TestEntityRepository extends MorphiumRepository<TestEntity, Mor
     @Find
     List<TestEntity> byStatus(@By("status") String status);
 
+    /** MOR-236: a path with the delimiter of Jakarta Data */
+    @Find
+    List<TestEntity> byLabel(@By("label_text") String text);
+
+    @Delete
+    long deleteByUnknown(@By("nope") String value);
+
     // --- Regression coverage: dynamic Sort/PageRequest on a derived query (review finding 1) ---
 
     /** A dynamic {@link Sort} argument must actually reach the query, not be dropped. */

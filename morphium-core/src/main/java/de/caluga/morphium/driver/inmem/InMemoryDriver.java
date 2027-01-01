@@ -3593,6 +3593,90 @@ public class InMemoryDriver implements MorphiumDriver, MongoConnection {
         }
     }
 
+    /** an update that fails the whole command, also an unordered one; the statements before it have run */
+    public static final class UpdateCommandRefusal extends MorphiumDriverException {
+        UpdateCommandRefusal(int code, String message) {
+            super(message);
+            setMongoCode(code);
+        }
+    }
+
+    /**
+     * The checks mongod makes while it parses an update command, for all statements before the first one runs: the shape of {@code q}, {@code u} and
+     * {@code c}. PoppyDB uses them for the updates of the wire.
+     */
+    public static void checkUpdateStatements(List<?> statements) throws MorphiumDriverException {
+        if (statements == null) {
+            return;
+        }
+
+        for (Object o : statements) {
+            if (!(o instanceof Map<?, ?> statement)) {
+                continue;
+            }
+
+            requireObject(statement, "q");
+            Object u = statement.get("u");
+
+            if (!statement.containsKey("u")) {
+                throw commandError(40414, "IDLFailedToParse", "BSON field 'update.updates.u' is missing but a required field");
+            }
+
+            if (u instanceof List<?> stages) {
+                for (Object stage : stages) {
+                    if (!(stage instanceof Map)) {
+                        throw commandError(14, "TypeMismatch", "Each element of the 'pipeline' array must be an object");
+                    }
+                }
+            } else if (!(u instanceof Map)) {
+                throw commandError(9, "FailedToParse", "Update argument must be either an object or an array");
+            }
+
+            if (statement.get("c") != null) {
+                requireObject(statement, "c");
+            }
+        }
+    }
+
+    private static void requireObject(Map<?, ?> statement, String field) throws MorphiumDriverException {
+        Object value = statement.get(field);
+
+        if (value == null) {
+            throw commandError(40414, "IDLFailedToParse", "BSON field 'update.updates." + field + "' is missing but a required field");
+        }
+
+        if (!(value instanceof Map)) {
+            throw commandError(14, "TypeMismatch", "BSON field 'update.updates." + field + "' is the wrong type '" + bsonTypeName(value)
+                               + "', expected type 'object'");
+        }
+    }
+
+    /**
+     * The variables of a pipeline-style update: the {@code let} of the command, whose values are expressions, and the constants {@code c} of the
+     * statement. The names are without "$$".
+     */
+    public static Map<String, Object> updateVariables(Map<String, Object> let, Map<String, Object> constants) {
+        Map<String, Object> variables = new LinkedHashMap<>();
+
+        if (let != null) {
+            for (Map.Entry<String, Object> e : let.entrySet()) {
+                Object value = e.getValue();
+
+                if (value instanceof Map || value instanceof String s && s.startsWith("$")) {
+                    value = Expr.parse(value).evaluate(new HashMap<>());
+                }
+
+                variables.put(e.getKey(), value);
+            }
+        }
+
+        if (constants != null) {
+            variables.putAll(constants);
+        }
+
+        return variables;
+    }
+
     /** a write that is refused per statement: it goes into writeErrors also for an ordered command */
     private static final class ValidationRefusal extends MorphiumDriverException {
         ValidationRefusal(String message, int code, String codeName) {
@@ -5375,6 +5459,9 @@ public class InMemoryDriver implements MorphiumDriver, MongoConnection {
                 boolean delete = innerCmd.containsKey("delete");
                 innerName = delete ? "delete" : "update";
                 Object statements = innerCmd.get(delete ? "deletes" : "updates");
+                if (statements instanceof List<?> batch && batch.size() != 1) {
+                    throw commandError(16, "InvalidLength", "explained write batches must be of size 1");
+                }
                 if (statements instanceof List<?> list && !list.isEmpty() && list.get(0) instanceof Map<?, ?> first) {
                     Map<String, Object> statement = (Map<String, Object>) first;
                     if (statement.get("q") instanceof Map) {
@@ -5527,7 +5614,10 @@ public class InMemoryDriver implements MorphiumDriver, MongoConnection {
         long startNanos = System.nanoTime();
         long nReturned;
         // MOR-196: the explained command runs with its collation, as the plan above was made with it
-        if ("count".equals(innerName)) {
+        if ("delete".equals(innerName) || "update".equals(innerName)) {
+            // a write returns no documents, as on mongod
+            nReturned = 0;
+        } else if ("count".equals(innerName)) {
             nReturned = countInternal(db, coll, query, collation, null);
         } else {
             List<Map<String, Object>> result = find(db, coll, query, sort, null, collation,
@@ -5740,6 +5830,11 @@ public class InMemoryDriver implements MorphiumDriver, MongoConnection {
             // implement (mongosh sends atlasVersion on every connect to detect Atlas) and
             // expect the CommandNotFound error shape to handle the reply gracefully
             return errorResult(59, "CommandNotFound", "no such command: '" + commandName + "'");
+        }
+
+        if (commandName.equalsIgnoreCase("findAndModify") && cmdMap.containsKey("update")
+                && !(cmdMap.get("update") instanceof Map) && !(cmdMap.get("update") instanceof List)) {
+            return errorResult(9, "FailedToParse", "Update argument must be either an object or an array");
         }
 
         try {
@@ -6236,6 +6331,7 @@ public class InMemoryDriver implements MorphiumDriver, MongoConnection {
             }
         }
 
+        checkUpdateStatements(cmd.getUpdates());
         Map<String, Object> stats = new HashMap<>();
         int totalMatched = 0;
         int totalModified = 0;
@@ -6269,26 +6365,10 @@ public class InMemoryDriver implements MorphiumDriver, MongoConnection {
                 arrayFilters = (List<Map<String, Object>>) update.get("arrayFilters");
             }
 
-            // Debug type checking
             Object queryObj = update.get("q");
             Object updateObj = update.get("u");
-            // as mongod: a statement of the wrong shape fails the whole command, with the code of mongod, not with a raw exception
-            if (queryObj == null) {
-                throw commandError(40414, "IDLFailedToParse", "BSON field 'updates.q' is missing but a required field");
-            }
-            if (!(queryObj instanceof Map)) {
-                throw commandError(14, "TypeMismatch", "BSON field 'updates.q' is the wrong type '" + bsonTypeName(queryObj) + "', expected type 'object'");
-            }
-            if (updateObj == null) {
-                throw commandError(40414, "IDLFailedToParse", "BSON field 'updates.u' is missing but a required field");
-            }
             // #399: u is an update document, a replacement, or an array of stages (a pipeline-style update)
-            List<Map<String, Object>> updatePipeline = null;
-            if (updateObj instanceof List<?> stages) {
-                updatePipeline = (List<Map<String, Object>>) stages;
-            } else if (!(updateObj instanceof Map)) {
-                throw commandError(9, "FailedToParse", "Update argument must be either an object or an array");
-            }
+            List<Map<String, Object>> updatePipeline = updateObj instanceof List<?> stages ? (List<Map<String, Object>>) stages : null;
 
             // as mongod: the whole command fails at this statement, also an unordered one; the statements before it have run
             if (multi && update.get("sort") != null) {
@@ -6318,9 +6398,12 @@ public class InMemoryDriver implements MorphiumDriver, MongoConnection {
             try {
                 res = update(cmd.getDb(), cmd.getColl(), (Map<String, Object>) queryObj, (Map<String, Object>) update.get("sort"),
                              updatePipeline == null ? (Map<String, Object>) updateObj : null, updatePipeline, multi, upsert, collation,
-                             cmd.getWriteConcern(), arrayFilters);
+                             cmd.getWriteConcern(), arrayFilters,
+                             updatePipeline == null ? null : updateVariables(cmd.getLet(), (Map<String, Object>) update.get("c")));
             } catch (MorphiumDriverException e) {
-                if (e instanceof ValidationRefusal) {
+                if (e instanceof UpdateCommandRefusal) {
+                    throw e;
+                } else if (e instanceof ValidationRefusal) {
                     res = Doc.of("n", 0, "nModified", 0, "writeErrors", List.of(writeErrorOf(0, e)));
                 } else if (e.getMongoCode() instanceof Number n && (n.intValue() == 139 || PathLimit.isPathError(n))) {
                     res = Doc.of("n", 0, "nModified", 0, "writeErrors", List.of(Doc.of("code", n, "errmsg", e.getMessage())));
@@ -7113,6 +7196,16 @@ public class InMemoryDriver implements MorphiumDriver, MongoConnection {
         // log.info(cmd.getCommandName() + " - incoming (" +
         // cmd.getClass().getSimpleName() + ")");
         int ret = commandNumber.incrementAndGet();
+        boolean hasUpdate = cmd.getUpdate() != null || cmd.getPipeline() != null;
+
+        if (cmd.isRemove() && hasUpdate) {
+            throw commandError(9, "FailedToParse", "Cannot specify both an 'update' and 'remove'=true");
+        }
+
+        if (!cmd.isRemove() && !hasUpdate) {
+            throw commandError(9, "FailedToParse", "Either an update or remove=true must be specified");
+        }
+
         requireEncodableCommand(cmd.getQuery(), cmd.getUpdate(), cmd.getPipeline(), cmd.getSort(), cmd.getArrayFilters());
         // the projection is applied after the write, so it is checked before
         PathLimit.checkExpression(cmd.getFields(), PathLimit.OTHER);
@@ -7143,7 +7236,8 @@ public class InMemoryDriver implements MorphiumDriver, MongoConnection {
             addResult(ret, prepareResult(Doc.of("value", fields == null ? deleted : projected(fields, deleted), "lastErrorObject", Doc.of("n", 1))));
         } else {
             var res = findAndModifyUpdate(cmd.getDb(), cmd.getColl(), cmd.getQuery(), cmd.getUpdate(), cmd.getPipeline(), cmd.getSort(),
-                                          cmd.getCollation(), cmd.isUpsert(), cmd.isNewFlag(), cmd.getArrayFilters());
+                                          cmd.getCollation(), cmd.isUpsert(), cmd.isNewFlag(), cmd.getArrayFilters(),
+                                          cmd.getPipeline() == null ? null : updateVariables(cmd.getLet(), null));
             // like mongod: updatedExisting tells an update of a document from an insert or no match, upserted carries the _id of an insert
             Map<String, Object> lastErrorObject = Doc.of("updatedExisting", res.updatedExisting(), "n", res.updatedExisting() || res.upsertedId() != null ? 1 : 0);
 
@@ -7772,6 +7866,9 @@ public class InMemoryDriver implements MorphiumDriver, MongoConnection {
         int ret = commandNumber.incrementAndGet();
         try (JsCommandScope __jsScope = JsCommandScope.open(cmd.getMaxTimeMS() == null ? 0 : cmd.getMaxTimeMS(), serverSideJavascriptEnabled, javascriptTimeoutMs, serverSideJavascriptMaxEmitBytes)) {
         requireEncodableCommand(cmd.getQuery());
+        if (cmd.getSkip() != null) {
+            checkCountSkip(cmd.getSkip());
+        }
         var m = prepareResult();
         if (cmd.getHint() != null) {
             checkHint(cmd.getDb(), cmd.getColl(), cmd.getHint(), cmd.getCollation(), cmd.getQuery(), false);
@@ -7795,6 +7892,7 @@ public class InMemoryDriver implements MorphiumDriver, MongoConnection {
             }
         }
 
+        cnt = applySkipAndLimit(cnt, cmd.getSkip(), cmd.getLimit());
         m.put("n", cnt);
         m.put("count", cnt);
         addResult(ret, m);
@@ -7802,6 +7900,40 @@ public class InMemoryDriver implements MorphiumDriver, MongoConnection {
         return ret;
     }
 
+
+    private static void checkCountSkip(long skip) throws MorphiumDriverException {
+        if (skip < 0) {
+            throw commandError(2, "BadValue", "BSON field 'skip' value must be >= 0, actual value '" + skip + "'");
+        }
+    }
+
+    /** the {@code count} of a count command with {@code skip} and {@code limit}; a negative limit is its absolute value, 0 is none */
+    private static int applySkipAndLimit(int matches, Number skip, Number limit) {
+        long count = Math.max(0, matches - (skip == null ? 0 : skip.longValue()));
+        long max = limit == null ? 0 : Math.abs(limit.longValue());
+        return (int) (max == 0 ? count : Math.min(count, max));
+    }
+
+    /** the count of a count command as it arrives on the wire (PoppyDB): the number of matches with the {@code skip} and {@code limit} of the command */
+    public static int countOf(long matches, Map<String, Object> command) throws MorphiumDriverException {
+        Object skip = command.get("skip");
+        Object limit = command.get("limit");
+
+        if (skip != null && !(skip instanceof Number)) {
+            throw commandError(14, "TypeMismatch", "BSON field 'count.skip' is the wrong type '" + bsonTypeName(skip)
+                               + "', expected types '[int, long, decimal, double]'");
+        }
+
+        if (limit != null && !(limit instanceof Number)) {
+            throw commandError(2, "BadValue", "limit value is not a valid number");
+        }
+
+        if (skip != null) {
+            checkCountSkip(((Number) skip).longValue());
+        }
+
+        return applySkipAndLimit((int) matches, (Number) skip, (Number) limit);
+    }
 
     /**
      * Orders two values the way mongod does: by the BSON type first (MOR-151: a number before a string before a
@@ -11844,6 +11976,13 @@ public class InMemoryDriver implements MorphiumDriver, MongoConnection {
         final Map<String, Object> beforeDocument;
         /** See {@link #notifyWatchers(String, String, String, Map, Map, List, Map, boolean)}. */
         final boolean beforeDocumentIsExclusiveCopy;
+        /** of an "update", null for none */
+        List<Map<String, Object>> truncatedArrays;
+
+        PendingNotification truncated(List<Map<String, Object>> arrays) {
+            truncatedArrays = arrays;
+            return this;
+        }
 
         PendingNotification(String db, String collection, String op, Map<String, Object> doc) {
             this(db, collection, op, doc, null, null, null);
@@ -11915,7 +12054,7 @@ public class InMemoryDriver implements MorphiumDriver, MongoConnection {
         ctx.log().add(new InMemTransactionContext.Change(change.op, change.db, change.collection,
                       before == null ? null : copyOrdered(before), after == null ? null : copyOrdered(after),
                       change.updatedFields == null ? null : copyOrdered(change.updatedFields),
-                      change.removedFields == null ? null : new ArrayList<>(change.removedFields)));
+                      change.removedFields == null ? null : new ArrayList<>(change.removedFields), change.truncatedArrays));
     }
 
     /** the position in the log of the current transaction, for {@link #rollbackStatement} */
@@ -12570,6 +12709,14 @@ public class InMemoryDriver implements MorphiumDriver, MongoConnection {
                                       Map<String, Object> op, List<Map<String, Object>> pipeline, boolean multiple, boolean upsert,
                                       Map<String, Object> collation, Map<String, Object> wc,
                                       List<Map<String, Object>> arrayFilters) throws MorphiumDriverException {
+        return update(db, collection, query, sort, op, pipeline, multiple, upsert, collation, wc, arrayFilters, null);
+    }
+
+    /** {@code variables} are the ones of a pipeline-style update, see {@link #updateVariables} */
+    public Map<String, Object> update(String db, String collection, Map<String, Object> query, Map<String, Object> sort,
+                                      Map<String, Object> op, List<Map<String, Object>> pipeline, boolean multiple, boolean upsert,
+                                      Map<String, Object> collation, Map<String, Object> wc,
+                                      List<Map<String, Object>> arrayFilters, Map<String, Object> variables) throws MorphiumDriverException {
         if (multiple && sort != null && !sort.isEmpty()) {
             throw updateError(9, SORT_WITH_MULTI);
         }
@@ -12583,7 +12730,7 @@ public class InMemoryDriver implements MorphiumDriver, MongoConnection {
         try (JsCommandScope __jsScope = JsCommandScope.open(0, serverSideJavascriptEnabled, javascriptTimeoutMs, serverSideJavascriptMaxEmitBytes)) {
             try {
                 result = updateInternal(db, collection, query, sort, op, pipeline, multiple, upsert, collation, wc,
-                                        arrayFilters, query, pendingNotifications);
+                                        arrayFilters, variables, query, pendingNotifications);
             } catch (RuntimeException e) {
                 rollbackStatement(db, collection, statement);
                 throw e;
@@ -13533,26 +13680,98 @@ public class InMemoryDriver implements MorphiumDriver, MongoConnection {
     /** the stages mongod allows in a pipeline-style update: they change a document, they do not select, group or join */
     private static final Set<String> UPDATE_PIPELINE_STAGES = Set.of("$addFields", "$set", "$project", "$unset", "$replaceRoot", "$replaceWith");
 
-    /** #399: what mongod refuses in a pipeline-style update before it touches a document */
-    private static void validatePipelineUpdate(List<Map<String, Object>> pipeline, List<Map<String, Object>> arrayFilters) {
-        if (arrayFilters != null && !arrayFilters.isEmpty()) {
-            throw updateError(9, "arrayFilters may not be specified for pipeline-style updates");
-        }
+    /** the other stages of an aggregation, which mongod knows and refuses in an update */
+    private static final Set<String> OTHER_STAGES = Set.of("$bucket", "$bucketAuto", "$changeStream", "$changeStreamSplitLargeEvent", "$collStats",
+            "$count", "$currentOp", "$densify", "$documents", "$facet", "$fill", "$geoNear", "$graphLookup", "$group", "$indexStats", "$limit",
+            "$listLocalSessions", "$listSampledQueries", "$listSearchIndexes", "$listSessions", "$lookup", "$match", "$merge", "$out",
+            "$planCacheStats", "$querySettings", "$queryStats", "$rankFusion", "$redact", "$sample", "$scoreFusion", "$search", "$searchMeta",
+            "$setWindowFields", "$shardedDataDistribution", "$skip", "$sort", "$sortByCount", "$unionWith", "$unwind", "$vectorSearch");
 
+    /** the variables every expression of an update has */
+    private static final Set<String> SYSTEM_VARIABLES = Set.of("ROOT", "CURRENT", "REMOVE", "NOW", "CLUSTER_TIME", "DESCEND", "PRUNE", "KEEP",
+            "SEARCH_META", "USER_ROLES");
+
+    /** #399: what mongod refuses in a pipeline-style update before it touches a document, also when none matches */
+    private static void validatePipelineUpdate(List<Map<String, Object>> pipeline, List<Map<String, Object>> arrayFilters,
+            Map<String, Object> variables) throws MorphiumDriverException {
         for (Object stage : pipeline) {
             if (!(stage instanceof Map<?, ?> spec)) {
-                throw updateError(14, "Each element of the 'pipeline' array must be an object");
+                throw new UpdateCommandRefusal(14, "Each element of the 'pipeline' array must be an object");
             }
 
             if (spec.size() != 1) {
-                throw updateError(40323, "A pipeline stage specification object must contain exactly one field.");
+                throw new UpdateCommandRefusal(40323, "A pipeline stage specification object must contain exactly one field.");
             }
 
             String name = String.valueOf(spec.keySet().iterator().next());
 
+            if (!UPDATE_PIPELINE_STAGES.contains(name) && !OTHER_STAGES.contains(name)) {
+                throw new UpdateCommandRefusal(40324, "Unrecognized pipeline stage name: '" + name + "'");
+            }
+        }
+
+        if (arrayFilters != null && !arrayFilters.isEmpty()) {
+            throw updateError(9, "arrayFilters may not be specified for pipeline-style updates");
+        }
+
+        Set<String> bound = new HashSet<>(SYSTEM_VARIABLES);
+
+        if (variables != null) {
+            bound.addAll(variables.keySet());
+        }
+
+        for (Map<String, Object> stage : pipeline) {
+            String name = stage.keySet().iterator().next();
+
             if (!UPDATE_PIPELINE_STAGES.contains(name)) {
                 throw updateError(72, name + " is not allowed to be used within an update");
             }
+
+            validateUpdateStage(name, stage.get(name), bound);
+        }
+    }
+
+    @SuppressWarnings("unchecked")
+    private static void validateUpdateStage(String name, Object body, Set<String> bound) throws MorphiumDriverException {
+        try {
+            ValidatorSyntax.variables(body, bound);
+        } catch (MorphiumDriverException e) {
+            throw updateError(17276, e.getMessage());
+        }
+
+        try {
+            switch (name) {
+                case "$unset" -> ProjectionSpec.unset(body, f -> f);
+                case "$replaceWith" -> Expr.parse(body);
+                case "$replaceRoot" -> {
+                    if (!(body instanceof Map<?, ?> spec)) {
+                        throw updateError(40229, "expected an object as specification for $replaceRoot stage, got " + bsonTypeName(body));
+                    }
+
+                    if (!spec.containsKey("newRoot")) {
+                        throw updateError(40414, "BSON field '$replaceRoot.newRoot' is missing but a required field");
+                    }
+
+                    Expr.parse(spec.get("newRoot"));
+                }
+                default -> {
+                    if (!(body instanceof Map)) {
+                        throw updateError(40272, name + " specification stage must be an object, got " + bsonTypeName(body));
+                    }
+
+                    if (name.equals("$project")) {
+                        ProjectionSpec.project((Map<String, Object>) body);
+                    } else {
+                        ProjectionSpec.addFields((Map<String, Object>) body);
+                    }
+                }
+            }
+        } catch (RuntimeException e) {
+            if (e instanceof MorphiumDriverException coded && coded.getMongoCode() != null) {
+                throw coded;
+            }
+
+            throw updateError(168, "Invalid " + name + ": unrecognized expression");
         }
     }
 
@@ -13563,17 +13782,13 @@ public class InMemoryDriver implements MorphiumDriver, MongoConnection {
         return agg;
     }
 
-    /** #399: the document a pipeline-style update makes of {@code doc}; the stages work on a copy, {@code doc} is not changed */
+    /**
+     * #399: the document a pipeline-style update makes of {@code doc}. {@code doc} is not changed and the result shares nothing with it, with the
+     * pipeline or with itself: a literal or a field value that the stages put into two places is two values.
+     */
     private Map<String, Object> applyUpdatePipeline(InMemAggregator<Map<String, Object>, Map<String, Object>> executor, List<Map<String, Object>> pipeline,
-                                                     Map<String, Object> doc) {
-        List<Map<String, Object>> data = new ArrayList<>();
-        data.add(deepClone(doc));
-
-        for (Map<String, Object> stage : pipeline) {
-            data = executor.execStep(stage, data);
-        }
-
-        return data.isEmpty() ? new LinkedHashMap<>() : data.get(0);
+                                                     Map<String, Object> doc, Map<String, Object> variables) {
+        return deepCopyDoc(executor.applyUpdatePipeline(pipeline, deepClone(doc), variables));
     }
 
     /** the name of the BSON type of a value, for error messages */
@@ -13864,7 +14079,7 @@ public class InMemoryDriver implements MorphiumDriver, MongoConnection {
             Map<String, Object> collation, Map<String, Object> wc, List<Map<String, Object>> arrayFilters,
             Map<String, Object> positionalQuery, List<PendingNotification> pendingNotifications)
     throws MorphiumDriverException {
-        return updateInternal(db, collection, query, sort, op, null, multiple, upsert, collation, wc, arrayFilters, positionalQuery,
+        return updateInternal(db, collection, query, sort, op, null, multiple, upsert, collation, wc, arrayFilters, null, positionalQuery,
                               pendingNotifications);
     }
 
@@ -13875,7 +14090,7 @@ public class InMemoryDriver implements MorphiumDriver, MongoConnection {
     @SuppressWarnings({"ConstantConditions", "unchecked"})
     private Map<String, Object> updateInternal(String db, String collection, Map<String, Object> query,
             Map<String, Object> sort, Map<String, Object> op, List<Map<String, Object>> pipeline, boolean multiple, boolean upsert,
-            Map<String, Object> collation, Map<String, Object> wc, List<Map<String, Object>> arrayFilters,
+            Map<String, Object> collation, Map<String, Object> wc, List<Map<String, Object>> arrayFilters, Map<String, Object> variables,
             Map<String, Object> positionalQuery, List<PendingNotification> pendingNotifications)
     throws MorphiumDriverException {
         // This method is called with the write lock already held (either by update() or
@@ -13884,7 +14099,7 @@ public class InMemoryDriver implements MorphiumDriver, MongoConnection {
             InMemAggregator<Map<String, Object>, Map<String, Object>> pipelineExecutor = null;
 
             if (pipeline != null) {
-                validatePipelineUpdate(pipeline, arrayFilters);
+                validatePipelineUpdate(pipeline, arrayFilters, variables);
                 pipelineExecutor = pipelineExecutor(db);
             } else {
                 validateUpdate(op);
@@ -14020,7 +14235,7 @@ public class InMemoryDriver implements MorphiumDriver, MongoConnection {
                 if (isReplacement) {
                     Object idValue = obj.get("_id");
                     // a pipeline-style update: the stages turn the document into its replacement
-                    Map<String, Object> replacement = pipelineExecutor == null ? op : applyUpdatePipeline(pipelineExecutor, pipeline, obj);
+                    Map<String, Object> replacement = pipelineExecutor == null ? op : applyUpdatePipeline(pipelineExecutor, pipeline, obj, variables);
 
                     // an upsert that inserts has an _id only if the filter named it
                     if ((!insert || idValue != null) && replacement.containsKey("_id") && !Objects.equals(replacement.get("_id"), idValue)) {
@@ -14031,6 +14246,9 @@ public class InMemoryDriver implements MorphiumDriver, MongoConnection {
                     obj.clear();
                     if (idValue != null) {
                         obj.put("_id", idValue);
+                    } else if (pipeline != null && replacement.containsKey("_id")) {
+                        // the _id a pipeline-style upsert sets is the first field, as on mongod
+                        obj.put("_id", replacement.get("_id"));
                     }
                     obj.putAll(replacement);  // Copy all fields from replacement document
 
@@ -14041,8 +14259,13 @@ public class InMemoryDriver implements MorphiumDriver, MongoConnection {
                         break;
                     }
 
-                    // Track modifications for watchers
-                    if (!obj.equals(original)) {
+                    // Track modifications for watchers. A pipeline-style update compares like mongod and logs what changed.
+                    // mongod logs and compares what the stages made, before the _id is put back in its place: a dropped or moved _id counts. An
+                    // empty result changes nothing.
+                    UpdateDelta delta = pipeline == null || insert || replacement.isEmpty() ? null : UpdateDelta.of(original, replacement);
+
+                    // an insert modifies nothing
+                    if (!insert && (pipeline == null ? !obj.equals(original) : delta != null)) {
                         modified.add(obj.get("_id"));
                         modifiedCount++;
                     }
@@ -14099,8 +14322,14 @@ public class InMemoryDriver implements MorphiumDriver, MongoConnection {
                     // entry for a replacement that leaves the document identical, so no event
                     // follows there either. "modified" was filled with exactly that condition above.
                     if (!insert && modified.contains(obj.get("_id"))) {
-                        queueChange(pendingNotifications, new PendingNotification(db, collection, "replace", obj,
-                                                 null, null, original, originalIsExclusiveDeepCopy));
+                        if (delta != null && !delta.replacement) {
+                            // a copy: the delta refers to values that are in the store now, and a later write changes them in place
+                            queueChange(pendingNotifications, new PendingNotification(db, collection, "update", obj, copyOrdered(delta.updatedFields),
+                                                     delta.removedFields, original, originalIsExclusiveDeepCopy).truncated(delta.truncatedArrays));
+                        } else {
+                            queueChange(pendingNotifications, new PendingNotification(db, collection, "replace", obj,
+                                                     null, null, original, originalIsExclusiveDeepCopy));
+                        }
                     }
                     continue;  // Skip to next document, no need to process as update operators
                 }
@@ -14801,7 +15030,7 @@ public class InMemoryDriver implements MorphiumDriver, MongoConnection {
     private void notifyWatchers(PendingNotification notification) {
         notifyWatchers(notification.db, notification.collection, notification.op, notification.doc,
                        notification.updatedFields, notification.removedFields, notification.beforeDocument,
-                       notification.beforeDocumentIsExclusiveCopy);
+                       notification.beforeDocumentIsExclusiveCopy, notification.truncatedArrays);
     }
 
     /**
@@ -14850,6 +15079,12 @@ public class InMemoryDriver implements MorphiumDriver, MongoConnection {
     private void notifyWatchers(String db, String collection, String op, Map doc, Map<String, Object> updatedFields,
                                 List<String> removedFields, Map<String, Object> beforeDocument,
                                 boolean beforeDocumentIsExclusiveCopy) {
+        notifyWatchers(db, collection, op, doc, updatedFields, removedFields, beforeDocument, beforeDocumentIsExclusiveCopy, null);
+    }
+
+    private void notifyWatchers(String db, String collection, String op, Map doc, Map<String, Object> updatedFields,
+                                List<String> removedFields, Map<String, Object> beforeDocument,
+                                boolean beforeDocumentIsExclusiveCopy, List<Map<String, Object>> truncatedArrays) {
         // Writes inside a suppressChangeStreamEvents() scope (replication initial sync: wipe +
         // snapshot copy) are never observable via the change stream - neither recorded into the
         // history nor dispatched to live subscribers. See the scope's javadoc for why.
@@ -14862,7 +15097,7 @@ public class InMemoryDriver implements MorphiumDriver, MongoConnection {
 
         try {
             eventInfo = buildChangeStreamEvent(db, collection, op, doc, updatedFields, removedFields,
-                                               beforeDocument, beforeDocumentIsExclusiveCopy);
+                                               beforeDocument, beforeDocumentIsExclusiveCopy, truncatedArrays);
         } catch (RuntimeException | Error e) {
             eventLost(db, collection, op, e);
             throw e;
@@ -15157,7 +15392,7 @@ public class InMemoryDriver implements MorphiumDriver, MongoConnection {
     @SuppressWarnings("unchecked")
     private ChangeStreamEventInfo buildChangeStreamEvent(String db, String collection, String op, Map doc,
             Map<String, Object> updatedFields, List<String> removedFields, Map<String, Object> beforeDocument,
-            boolean beforeDocumentIsExclusiveCopy) {
+            boolean beforeDocumentIsExclusiveCopy, List<Map<String, Object>> truncatedArrays) {
         if (isExpandedEvent(op) || "rename".equals(op)) {
             // DDL: `doc` is the operationDescription, not a document (see notifyIndexDdl)
             return buildExpandedEvent(db, collection, op, (Map<String, Object>) doc);
@@ -15241,6 +15476,7 @@ public class InMemoryDriver implements MorphiumDriver, MongoConnection {
             Map<String, Object> description = new LinkedHashMap<>();
             description.put("updatedFields", updated == null ? Map.of() : updated);
             description.put("removedFields", removed == null ? List.of() : removed);
+            description.put("truncatedArrays", truncatedArrays == null ? List.of() : truncatedArrays);
             event.put("updateDescription", description);
         }
 
@@ -17453,7 +17689,7 @@ public class InMemoryDriver implements MorphiumDriver, MongoConnection {
             Map<String, Object> update, Map<String, Object> sort, Map<String, Object> collation,
             boolean upsert, boolean newFlag, List<Map<String, Object>> arrayFilters)
     throws MorphiumDriverException {
-        return findAndModifyUpdate(db, col, query, update, null, sort, collation, upsert, newFlag, arrayFilters).value();
+        return findAndModifyUpdate(db, col, query, update, null, sort, collation, upsert, newFlag, arrayFilters, null).value();
     }
 
     /**
@@ -17466,7 +17702,7 @@ public class InMemoryDriver implements MorphiumDriver, MongoConnection {
     /** the implementation of {@link #findAndOneAndUpdate(String, String, Map, Map, Map, Map, boolean, boolean, List)}, which also tells what happened */
     private FindAndModifyUpdateResult findAndModifyUpdate(String db, String col, Map<String, Object> query,
             Map<String, Object> update, List<Map<String, Object>> pipeline, Map<String, Object> sort, Map<String, Object> collation,
-            boolean upsert, boolean newFlag, List<Map<String, Object>> arrayFilters)
+            boolean upsert, boolean newFlag, List<Map<String, Object>> arrayFilters, Map<String, Object> variables)
     throws MorphiumDriverException {
         // NOTE: In MongoDB, findAndModify is atomic. We implement this by holding the
         // write lock for both find and update.
@@ -17482,7 +17718,7 @@ public class InMemoryDriver implements MorphiumDriver, MongoConnection {
             if (ret.isEmpty() && !upsert) {
                 // like mongod, reject a statement that cannot be applied even if it would not change anything
                 if (pipeline != null) {
-                    validatePipelineUpdate(pipeline, arrayFilters);
+                    validatePipelineUpdate(pipeline, arrayFilters, variables);
                 } else {
                     validateUpdate(update);
                 }
@@ -17505,7 +17741,7 @@ public class InMemoryDriver implements MorphiumDriver, MongoConnection {
             // MOR-196: the pinned _id is matched binary. Under the collation it could match another document as well
             // ("a" and "A"), and the scan a collation query runs would update the first of them, not the one found above.
             var updateResult = updateInternal(db, col, updateQuery, null, update, pipeline, false, upsert, matchedId != null ? null : collation, null,
-                                              arrayFilters, query, pendingNotifications);
+                                              arrayFilters, variables, query, pendingNotifications);
 
             // updateInternal reports a write error in its result, like the update command. findAndModify has no such reply: it fails, and the document
             // is left as it was (updateInternal restored it, and did not insert)
@@ -18503,7 +18739,7 @@ public class InMemoryDriver implements MorphiumDriver, MongoConnection {
                 for (InMemTransactionContext.Change change : ctx.log()) {
                     boolean delete = "delete".equals(change.op());
                     notifyWatchers(change.db(), change.collection(), change.op(), delete ? change.before() : change.after(), change.updatedFields(),
-                                   change.removedFields(), change.before());
+                                   change.removedFields(), change.before(), false, change.truncatedArrays());
                 }
 
                 publishCommit(scope);

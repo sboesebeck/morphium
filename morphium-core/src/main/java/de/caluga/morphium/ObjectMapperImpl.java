@@ -381,6 +381,13 @@ public class ObjectMapperImpl implements MorphiumObjectMapper {
     }
 
     @Override
+    public boolean isStoredAsOrderedDocument(Class<?> cls) {
+        // exactly the built-in classes: what a mapper of the application writes, a subclass of them too, has an order nobody knows
+        MorphiumTypeMapper<?> mapper = cls == null ? null : customMappers.get(cls);
+        return mapper != null && (mapper.getClass() == InstantMapper.class || mapper.getClass() == LocalDateTimeMapper.class);
+    }
+
+    @Override
     public Object marshallIfCustomMapped(Object value) {
         if (value == null) return null;
         MorphiumTypeMapper mapper = customMappers.get(value.getClass());
@@ -2079,34 +2086,37 @@ public class ObjectMapperImpl implements MorphiumObjectMapper {
                     Class<?> idValueClass = idValue.getClass();
 
                     if (idValueClass.equals(fieldType) || fieldType.isAssignableFrom(idValueClass)) {
-                        field.set(ret, idValue);
+                        setField(ret, sink, field, idValue);
+                    } else if (idValue instanceof Map && annotationHelper.isAnnotationPresentInHierarchy(fieldType, Embedded.class)) {
+                        // MOR-273: an @Embedded id (class or record) is a document
+                        setField(ret, sink, field, deserialize(fieldType, (Map<String, Object>) idValue));
                     } else if (idValue instanceof MongoTimestamp || idValue instanceof Binary || fieldType.equals(Binary.class) && idValue instanceof byte[]
                                    || fieldType.equals(ObjectId.class)) {
                         // for an ObjectId: converts a MorphiumId and refuses everything else, a hex String too (#581)
-                        field.set(ret, AnnotationAndReflectionHelper.convertType(idValue, "_id", fieldType));
+                        setField(ret, sink, field, AnnotationAndReflectionHelper.convertType(idValue, "_id", fieldType));
                     } else if (fieldType.equals(String.class) && idValueClass.equals(MorphiumId.class)) {
                         log.warn("ID type missmatch - field is string but got objectId from mongo - converting");
-                        field.set(ret, idValue.toString());
+                        setField(ret, sink, field, idValue.toString());
                     } else if (fieldType.equals(MorphiumId.class) && idValueClass.equals(ObjectId.class)) {
-                        field.set(ret, new MorphiumId(((ObjectId) idValue).toByteArray()));
+                        setField(ret, sink, field, new MorphiumId(((ObjectId) idValue).toByteArray()));
                     } else if (fieldType.equals(MorphiumId.class) && idValueClass.equals(String.class)) {
                         // log.warn("ID type missmatch - field is objectId but got string from db - trying conversion");
-                        field.set(ret, new MorphiumId((String) idValue));
+                        setField(ret, sink, field, new MorphiumId((String) idValue));
                     } else if (fieldType.equals(UUID.class) && idValueClass.equals(byte[].class)) {
                         // Convert Java Legacy UUID from byte array to object
                         ByteBuffer bb = ByteBuffer.wrap((byte[]) idValue);
-                        field.set(ret, new UUID(bb.getLong(), bb.getLong()));
+                        setField(ret, sink, field, new UUID(bb.getLong(), bb.getLong()));
                         // The following cases are more commen with Aggregation
                     } else if (fieldType.equals(int.class) && idValueClass.equals(Integer.class)) {
-                        field.set(ret, (Integer) idValue);
+                        setField(ret, sink, field, (Integer) idValue);
                     } else if (fieldType.equals(long.class) && idValueClass.equals(Long.class)) {
-                        field.set(ret, (Long) idValue);
+                        setField(ret, sink, field, (Long) idValue);
                     } else if (fieldType.equals(double.class) && idValueClass.equals(Double.class)) {
-                        field.set(ret, (Double) idValue);
+                        setField(ret, sink, field, (Double) idValue);
                     } else if (fieldType.equals(float.class) && idValueClass.equals(Float.class)) {
-                        field.set(ret, (Float) idValue);
+                        setField(ret, sink, field, (Float) idValue);
                     } else if (fieldType.equals(boolean.class) && idValueClass.equals(Boolean.class)) {
-                        field.set(ret, (Boolean) idValue);
+                        setField(ret, sink, field, (Boolean) idValue);
                     } else {
                         log.error("ID type missmatch");
                         throw new ValueFreeRefusal("ID type missmatch. Field in '" + ret.getClass().toString() + "' is '" + fieldType + "' but we got '" + idValueClass + "' from Mongo!");

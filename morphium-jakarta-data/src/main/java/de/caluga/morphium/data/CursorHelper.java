@@ -126,7 +126,7 @@ public final class CursorHelper {
             // All preceding fields must be equal
             for (int j = 0; j < i; j++) {
                 String mongoField = resolveMongoField(morphium, entityClass, sortSpecs.get(j).javaField());
-                sub.f(mongoField).eq(cursor.get(j));
+                field(sub, morphium, mongoField).eq(cursor.get(j));
             }
 
             // The i-th field uses a comparison operator
@@ -140,9 +140,9 @@ public final class CursorHelper {
             boolean useGt = isForward == spec.ascending();
 
             if (useGt) {
-                sub.f(mongoField).gt(cursorValue);
+                field(sub, morphium, mongoField).gt(cursorValue);
             } else {
-                sub.f(mongoField).lt(cursorValue);
+                field(sub, morphium, mongoField).lt(cursorValue);
             }
 
             orQueries.add(sub);
@@ -150,6 +150,12 @@ public final class CursorHelper {
 
         // a filter of its own, ANDed with the conditions of the method (MOR-091)
         OrFilter.add(query, orQueries);
+    }
+
+    /** the field of a key: a stored path is not translated again by {@code f()} */
+    @SuppressWarnings("rawtypes")
+    private static de.caluga.morphium.query.MongoField field(Query query, Morphium morphium, String mongoField) {
+        return mongoField.indexOf('.') >= 0 ? StoredField.of(query, morphium, mongoField) : query.f(mongoField);
     }
 
     /**

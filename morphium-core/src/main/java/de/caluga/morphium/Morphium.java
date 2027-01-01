@@ -2,6 +2,7 @@
  */
 package de.caluga.morphium;
 
+import de.caluga.morphium.objectmapping.ValueFreeRefusal;
 import de.caluga.morphium.config.Secrets;
 import de.caluga.morphium.aggregation.Aggregator;
 import de.caluga.morphium.aggregation.Expr;
@@ -1781,6 +1782,7 @@ public class Morphium extends MorphiumBase implements AutoCloseable {
     // }
     @SuppressWarnings("rawtypes")
     public void push(Object entity, String collection, String field, Object value, boolean upsert) {
+        RecordEntityGuard.refuseChange(getARHelper(), entity);
         Object id = getId(entity);
 
         if (!upsert || id != null) {
@@ -1856,6 +1858,8 @@ public class Morphium extends MorphiumBase implements AutoCloseable {
     //
 
     public <T> void saveList(List<T> lst, final AsyncOperationCallback<T> callback) {
+        // the whole list first: nothing of it is written if one element is refused
+        RecordEntityGuard.checkWrite(this, lst);
         // have to sort list - might have different objects
         List<T> storeDirect = new ArrayList<>();
         List<T> insertDirect = new ArrayList<>();
@@ -1939,6 +1943,8 @@ public class Morphium extends MorphiumBase implements AutoCloseable {
         if (entity == null) {
             throw new RuntimeException("Cannot update null!");
         }
+
+        RecordEntityGuard.refuseChange(getARHelper(), entity);
 
         if (getId(entity) == null) {
             log.debug("just storing object as it is new...");
@@ -2054,6 +2060,7 @@ public class Morphium extends MorphiumBase implements AutoCloseable {
             return null;
         }
 
+        RecordEntityGuard.refuseReread(this, o);
         Object id = getId(o);
 
         if (id == null) {
@@ -2964,7 +2971,7 @@ public class Morphium extends MorphiumBase implements AutoCloseable {
      *       as unset, consistent with how {@code @CreationTime} treats zero timestamps.</li>
      * </ul>
      */
-    private boolean isAutoSequenceUnset(Field f, Object o) throws IllegalAccessException {
+    boolean isAutoSequenceUnset(Field f, Object o) throws IllegalAccessException {
         Object current = f.get(o);
         if (f.getType().isPrimitive()) {
             return current instanceof Number && ((Number) current).longValue() == 0L;
@@ -3538,6 +3545,7 @@ public class Morphium extends MorphiumBase implements AutoCloseable {
     public <T> void insertList(@SuppressWarnings("rawtypes") List lst, String collection, AsyncOperationCallback<T> callback) {
         Map < Class<?>, MorphiumWriter> writers = new HashMap<>();
         Map < Class<?>, List<Object >> values = new HashMap<>();
+        RecordEntityGuard.checkWrite(this, lst);
 
         for (Object o : lst) {
             writers.putIfAbsent(o.getClass(), getWriterForClass(o.getClass()));
@@ -3686,6 +3694,8 @@ public class Morphium extends MorphiumBase implements AutoCloseable {
      * @param callback   optional callback ({@code null}: the direct writer writes in the calling thread)
      */
     public <T> void saveList(List<T> lst, String collection, AsyncOperationCallback<T> callback) {
+        // before the split by class, and synchronously also with a callback
+        RecordEntityGuard.checkWrite(this, lst);
         // insertion order: the classes are written in the order of their first occurrence in the list
         Map < Class<?>, MorphiumWriter> writers = new LinkedHashMap<>();
         Map < Class<?>, List<Object >> values = new LinkedHashMap<>();
@@ -3716,6 +3726,7 @@ public class Morphium extends MorphiumBase implements AutoCloseable {
         if (lst == null || lst.isEmpty()) {
             return List.of();
         }
+        RecordEntityGuard.checkWrite(this, lst);
         // Group by writer class to handle mixed-type lists correctly
         Map<MorphiumWriter, List<T>> byWriter = new LinkedHashMap<>();
         for (T o : lst) {
@@ -4035,6 +4046,11 @@ public class Morphium extends MorphiumBase implements AutoCloseable {
 
     @SuppressWarnings("unchecked")
     public <T> T createLazyLoadedEntity(Class <? extends T > cls, Object id, String collectionName) {
+        if (cls.isRecord()) {
+            // the proxy is a subclass, and a record has none; also the proxy for a circle of references
+            throw new ValueFreeRefusal(cls.getName() + ": a record cannot be lazy loaded (it is final); use lazyLoading=false");
+        }
+
         try {
             Class<?> proxyClass = proxyClassCache.computeIfAbsent(cls, c ->
                     // Byte Buddy refuses to run on a JVM newer than it knows (Java 25 on 1.15.x

@@ -128,26 +128,7 @@ public final class QueryExecutor {
         args = convertIds(args, cond, morphium, property.leaf());
 
         if (property.storedPaths().size() > 1) {
-            // Field has @Aliases — build a boolean combination over the current mongo
-            // name + all aliases.
-            //
-            // For POSITIVE operators (EQ, LIKE, CONTAINS, ...) we need "matches under
-            // ANY of the names", i.e. $or.
-            //
-            // For NEGATING operators (NE, NIN, NOT_CONTAINS, IS_NOT_NULL, IS_NOT_EMPTY —
-            // anything expressing "not X") we need "does NOT match under ANY of the
-            // names", i.e. the condition must hold for EVERY alias branch ($and). Using
-            // $or here would be wrong: "field != X OR alias != X" is true for almost any
-            // document (e.g. one that has X under the current name but no value at all
-            // under the alias name), defeating the negation entirely.
-            List<Map<String, Object>> aliasBranches = new ArrayList<>();
-            for (String f : property.storedPaths()) {
-                aliasBranches.add(buildRawCondition(f, property.storedPaths().get(0), cond, args, given, morphium, entityClass));
-            }
-            FilterExpression fe = new FilterExpression();
-            fe.setField(isNegatingOperator(cond.operator()) ? "$and" : "$or");
-            fe.setValue(aliasBranches);
-            query.addChild(fe);
+            addAliasCondition(query, property, cond, args, given, morphium, entityClass);
         } else {
             // No aliases — build raw condition and add as FilterExpression.
             // Uses the same buildRawCondition() as the alias path, keeping
@@ -156,19 +137,80 @@ public final class QueryExecutor {
         }
     }
 
+    /** the equality of {@code property} with {@code value}, under its current stored name only: a {@code @Find} or {@code @Delete} parameter (MOR-236) */
+    @SuppressWarnings("rawtypes")
+    static void applyEquals(Query query, PropertyResolver.Property property, Object value, Morphium morphium, Class<?> entityClass) {
+        Condition cond = new Condition(property.path(), Operator.EQ, 0);
+        Object[] given = {value};
+        Object[] args = convertIds(marshallEnums(given, cond, morphium, property.leaf()), cond, morphium, property.leaf());
+        String stored = property.storedPaths().get(0);
+        addRawConditionToQuery(query, buildRawCondition(stored, stored, cond, args, given, morphium, entityClass));
+    }
+
     /**
-     * Returns {@code true} if the given operator expresses a negation (i.e. its raw
-     * condition relies on a {@code $}-prefixed MongoDB negation operator such as
-     * {@code $ne}, {@code $nin}, or an equivalent {@code $nor}/exclusion semantic).
-     * Used by {@link #applyCondition} to decide whether alias branches must be
-     * combined with {@code $and} (all names must satisfy the negation) instead of
-     * {@code $or} (which would be trivially true for negated conditions).
+     * The condition on a field with {@code @Aliases}, over the current mongo name and all aliases. A document holds the value under one of the names, the others are missing there, so
+     * a condition that a missing field satisfies ({@code IsNull}, equals null, a negated value) has to hold for EVERY name ({@code $and}): with {@code $or} it would be true for almost
+     * every document, and a {@code deleteBy} would remove them all. A condition that a missing field does not satisfy holds if ONE name satisfies it ({@code $or}).
      */
-    private static boolean isNegatingOperator(Operator operator) {
-        return switch (operator) {
-            case NE, NIN, NOT_CONTAINS, IS_NOT_NULL, IS_NOT_EMPTY -> true;
+    @SuppressWarnings("rawtypes")
+    private static void addAliasCondition(Query query, PropertyResolver.Property property, Condition cond, Object[] args, Object[] given, Morphium morphium, Class<?> type) {
+        // "not in [a, null]" is "not a under any name, and not null under one of them"
+        if (cond.operator() == Operator.NIN && !cond.ignoreCase() && containsNull(args[cond.paramIndex()])) {
+            Object[] rest = withoutNulls(args, cond.paramIndex());
+            addAliasBranches(query, "$and", property, cond, rest, withoutNulls(given, cond.paramIndex()), morphium, type);
+            addAliasBranches(query, "$or", property, new Condition(cond.field(), Operator.IS_NOT_NULL, -1), args, given, morphium, type);
+            return;
+        }
+
+        addAliasBranches(query, everyName(cond, args) ? "$and" : "$or", property, cond, args, given, morphium, type);
+    }
+
+    @SuppressWarnings("rawtypes")
+    private static void addAliasBranches(Query query, String combinator, PropertyResolver.Property property, Condition cond, Object[] args, Object[] given, Morphium morphium,
+                                         Class<?> type) {
+        List<Map<String, Object>> branches = new ArrayList<>();
+
+        for (String name : property.storedPaths()) {
+            branches.add(buildRawCondition(name, property.storedPaths().get(0), cond, args, given, morphium, type));
+        }
+
+        FilterExpression fe = new FilterExpression();
+        fe.setField(combinator);
+        fe.setValue(branches);
+        query.addChild(fe);
+    }
+
+    /** whether the condition has to hold under every name: it is a negation of a value, or a missing field satisfies it */
+    private static boolean everyName(Condition cond, Object[] args) {
+        Object first = cond.paramIndex() >= 0 && cond.paramIndex() < args.length ? args[cond.paramIndex()] : null;
+
+        return switch (cond.operator()) {
+            case NIN, NOT_CONTAINS, IS_NOT_EMPTY, IS_NULL -> true;
+            case NE -> first != null;
+            case EQ -> first == null;
+            case IN -> !cond.ignoreCase() && containsNull(first);
+            // with IgnoreCase a range compares $toLower of the field, which is "" for a missing one
+            case LT -> cond.ignoreCase() && first != null && !text(first).isEmpty();
+            case LTE -> first == null || cond.ignoreCase();
+            case GT -> false;
+            case GTE -> first == null || cond.ignoreCase() && text(first).isEmpty();
+            case BETWEEN -> cond.ignoreCase() && first != null ? text(first).isEmpty() : first == null && args[cond.paramIndex2()] == null;
             default -> false;
         };
+    }
+
+    private static boolean containsNull(Object value) {
+        return value instanceof Collection<?> collection && collection.stream().anyMatch(Objects::isNull);
+    }
+
+    private static Object[] withoutNulls(Object[] args, int index) {
+        Object[] copy = args.clone();
+
+        if (copy[index] instanceof Collection<?> collection) {
+            copy[index] = collection.stream().filter(Objects::nonNull).toList();
+        }
+
+        return copy;
     }
 
     /**
@@ -246,15 +288,35 @@ public final class QueryExecutor {
         switch (cond.operator()) {
             // MOR-125: a member of a list or map is stored in another form than a field, a condition asks for all of them
             case EQ, NE -> result.put(fieldName, equality(morphium, type, typedPath, cond.operator() == Operator.NE, args[cond.paramIndex()], given[cond.paramIndex()]));
-            case GT -> result.put(fieldName, nullSafeOp("$gt", rangeValue(morphium, args[cond.paramIndex()])));
-            case GTE -> result.put(fieldName, nullSafeOp("$gte", rangeValue(morphium, args[cond.paramIndex()])));
-            case LT -> result.put(fieldName, nullSafeOp("$lt", rangeValue(morphium, args[cond.paramIndex()])));
-            case LTE -> result.put(fieldName, nullSafeOp("$lte", rangeValue(morphium, args[cond.paramIndex()])));
+            case GT -> {
+                var range = rangeCondition(morphium, type, typedPath, fieldName, "$gt", args[cond.paramIndex()], given[cond.paramIndex()]);
+                result.put(range.key(), range.value());
+            }
+            case GTE -> {
+                var range = rangeCondition(morphium, type, typedPath, fieldName, "$gte", args[cond.paramIndex()], given[cond.paramIndex()]);
+                result.put(range.key(), range.value());
+            }
+            case LT -> {
+                var range = rangeCondition(morphium, type, typedPath, fieldName, "$lt", args[cond.paramIndex()], given[cond.paramIndex()]);
+                result.put(range.key(), range.value());
+            }
+            case LTE -> {
+                var range = rangeCondition(morphium, type, typedPath, fieldName, "$lte", args[cond.paramIndex()], given[cond.paramIndex()]);
+                result.put(range.key(), range.value());
+            }
             case BETWEEN -> {
-                Map<String, Object> range = new LinkedHashMap<>();
-                range.put("$gte", rangeValue(morphium, args[cond.paramIndex()]));
-                range.put("$lte", rangeValue(morphium, args[cond.paramIndex2()]));
-                result.put(fieldName, range);
+                var from = rangeCondition(morphium, type, typedPath, fieldName, "$gte", args[cond.paramIndex()], given[cond.paramIndex()]);
+                var to = rangeCondition(morphium, type, typedPath, fieldName, "$lte", args[cond.paramIndex2()], given[cond.paramIndex2()]);
+
+                if (from.isLogical() || to.isLogical()) {
+                    // MOR-270: each bound asks for both stored forms on its own
+                    result.put("$and", List.of(Map.of(from.key(), from.value()), Map.of(to.key(), to.value())));
+                } else {
+                    Map<String, Object> range = new LinkedHashMap<>();
+                    range.put("$gte", from.operand());
+                    range.put("$lte", to.operand());
+                    result.put(fieldName, range);
+                }
             }
             case IN -> result.put(fieldName, nullSafeOp("$in", mapCollection(morphium, type, typedPath, true, args[cond.paramIndex()], given[cond.paramIndex()])));
             case NIN -> result.put(fieldName, nullSafeOp("$nin", mapCollection(morphium, type, typedPath, false, args[cond.paramIndex()], given[cond.paramIndex()])));
@@ -461,9 +523,11 @@ public final class QueryExecutor {
         return nullSafeOp(negated ? "$nin" : "$in", new StoredForms(forms, negated ? null : sent));
     }
 
-    private static Object rangeValue(Morphium morphium, Object value) {
-        StoredForms.check(morphium, value, true);
-        return mapValue(morphium, value);
+    /** the condition of {@code lt}, {@code lte}, {@code gt} and {@code gte}, with every stored form of a member of a list or map (MOR-270) */
+    private static StoredForms.RangeCondition rangeCondition(Morphium morphium, Class<?> type, String typedPath, String fieldName, String operator, Object value,
+                                                             Object given) {
+        StoredForms.check(morphium, given, true);
+        return StoredForms.range(morphium, type, typedPath, fieldName, operator, given, mapValue(morphium, value), false);
     }
 
     /**

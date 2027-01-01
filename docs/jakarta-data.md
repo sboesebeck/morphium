@@ -183,6 +183,8 @@ A name in a derived method is the Java name of a field, ignoring case (`id` is t
 
 Paths go through embedded objects, lists, arrays and maps with `String` keys: `findByAddress_City` or `findByAddressCity`. `_` (in a `Sort` or `@OrderBy` also `.`) stands between every pair of names or between none; a map key always needs it. A field of the whole name wins over a path, and a name with two readings is refused. A path cannot go through a `@Reference` or `@Encrypted` field.
 
+The names of `@Find` / `@Delete` parameters and `@By` values are resolved the same way, with one difference: a path needs `_` or `.` between its names (Jakarta Data 1.0, 3.2.2), `addressCity` is no path there.
+
 ## JDQL via `@Query`
 
 For queries that don't fit the method-name convention, annotate a method with
@@ -216,6 +218,8 @@ Everything else, among it a field on the right side that is not the field itself
 aggregation pipeline update and is refused, at build time in Quarkus and when the proxy is created in Spring, with a message that names the item. The same rules
 for return types, special parameters, `ORDER BY` and the entity name as for `DELETE` apply.
 
+Every field or path of a statement (conditions, `ORDER BY`, `SELECT`, aggregates, `GROUP BY`, `SET` targets, also of `@AtomicUpdate`) is translated to the stored names, through embedded objects, lists, arrays and maps with `String` keys. The delimiter is `.` (a dynamic `Sort` also takes `_`), and `id(this)` is the `@Id` field. A path that cannot be told from the classes (through a `@Reference`, the keys of an enum map, an unknown name) is sent as it is written. Only the current stored name is asked for, not the names of `@Aliases`. An update through a list or array needs a position (`items.0.name`); without one it is refused.
+
 The supported grammar for queries, verified against `JdqlParser.java`:
 
 ```
@@ -243,6 +247,22 @@ Condition grammar (`JdqlParser.java:14-33`):
   `NOT (cond1 OR cond2)`
 - Parenthesized groups with `AND`/`OR` nesting: `field1 = :a AND (field2 IS NULL OR field2 = '')`; `AND` binds stronger than `OR`
   (`a OR b AND c` is `a OR (b AND c)`); keywords are case-insensitive
+
+A literal has to fit the field it is compared with (`WHERE`, `HAVING`) or written to (`SET`, `@Assign(value = ...)`); otherwise the call fails with an `IllegalArgumentException` before anything runs. Parameters, `null` and types not listed are not checked, nor are `@Reference` / `@Encrypted` fields and types with an own mapper.
+
+| field type | string literal | number literal | boolean literal |
+|---|---|---|---|
+| `String` | yes | no | yes |
+| numbers (primitive, boxed, `BigInteger`, `BigDecimal`, atomic), `java.sql.Timestamp`, `LocalDate`, `LocalTime` | no | yes | yes |
+| `Date`, `Calendar`, `Instant`, `LocalDateTime`, `UUID` | no | no | yes |
+| `MorphiumId` | 24 hex digits (not for the elements of a list) | no | yes |
+| `ObjectId` | no | no | yes |
+| `boolean`, `Boolean`, `AtomicBoolean` | no | no | yes |
+| `char`, `Character` | one character | yes | yes |
+| enum stored by name | a constant; any string for `<`, `>`, `BETWEEN` | no | yes |
+| enum stored by ordinal | a constant | yes | yes |
+
+`LIKE` with a literal is allowed on a `String`, an enum stored by name (the pattern is the text as written) and on types that are not in the table.
 
 `SELECT field` with ONE field answers the values of that field when the method returns them: `List<String>`, `Optional<Integer>`, `Stream<Long>`, `Page<String>` or a single
 `String` (the value is converted to the declared type). On a method that returns the entity, the entity is returned with only that field filled. Several fields need a record
@@ -298,9 +318,9 @@ public interface ProductRepository extends MorphiumRepository<Product, MorphiumI
 }
 ```
 
-`@Delete` with `@By` parameters loads matching entities and deletes them one by one via
-`morphium.delete(entity)` (`FindMethodBridge.java:251-254`) — unlike derived
-`deleteBy*` methods, which use a bulk `query.delete()`.
+`@Delete` with `@By` parameters deletes with one bulk `query.delete()`, like the derived `deleteBy*` methods.
+
+The names are those of "Property names" above: a field, a stored name, or a path with `_` or `.` (`@By("address_City")`, `@By("items.productName")`, `@By("id(this)")`), also in `@OrderBy` and `Sort`. An unknown name is refused before anything runs. Only the current stored name is asked for, not the names of `@Aliases`. A condition parameter needs `@By` or a name: without `-parameters` the Quarkus build fails and the Spring repository refuses the call.
 
 Every parameter is bound as an equality, so the Jakarta Data 1.1 ways to say something else are refused instead of being run as an equality: a parameter with
 `@Is` (`@Is(AtLeast.class) int min` would become `price = min`), a parameter of a `jakarta.data.constraint` type or a `Restriction`, and a method with `@First`
