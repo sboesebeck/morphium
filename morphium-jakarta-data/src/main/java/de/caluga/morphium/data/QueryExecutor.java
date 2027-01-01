@@ -131,21 +131,21 @@ public final class QueryExecutor {
             // Field has @Aliases — build a boolean combination over the current mongo
             // name + all aliases.
             //
-            // For POSITIVE operators (EQ, LIKE, CONTAINS, ...) we need "matches under
-            // ANY of the names", i.e. $or.
-            //
-            // For NEGATING operators (NE, NIN, NOT_CONTAINS, IS_NOT_NULL, IS_NOT_EMPTY —
-            // anything expressing "not X") we need "does NOT match under ANY of the
-            // names", i.e. the condition must hold for EVERY alias branch ($and). Using
-            // $or here would be wrong: "field != X OR alias != X" is true for almost any
-            // document (e.g. one that has X under the current name but no value at all
-            // under the alias name), defeating the negation entirely.
+            // How the branches combine depends on what a branch does with a document that
+            // lacks ITS name (the value is normally stored under one name only):
+            //  - a branch that does NOT match such a document (EQ x, GT, LIKE, IS_NOT_NULL, ...)
+            //    says "the value is there and fits": it has to hold under ANY name, $or.
+            //  - a branch that DOES match it (NE x, NIN, NOT_CONTAINS, IS_NULL, EQ null,
+            //    IS_NOT_EMPTY, ...) says "nothing is wrong with it": it has to hold under
+            //    EVERY name, $and. With $or the name that is not there makes it true for almost
+            //    any document: "field != X OR alias != X", and "field is null OR alias is null"
+            //    (deleteByXIsNull deleted the documents whose x was set, #710).
             List<Map<String, Object>> aliasBranches = new ArrayList<>();
             for (String f : property.storedPaths()) {
                 aliasBranches.add(buildRawCondition(f, property.storedPaths().get(0), cond, args, given, morphium, entityClass));
             }
             FilterExpression fe = new FilterExpression();
-            fe.setField(isNegatingOperator(cond.operator()) ? "$and" : "$or");
+            fe.setField(matchesMissingField(cond, args) ? "$and" : "$or");
             fe.setValue(aliasBranches);
             query.addChild(fe);
         } else {
@@ -157,16 +157,47 @@ public final class QueryExecutor {
     }
 
     /**
-     * Returns {@code true} if the given operator expresses a negation (i.e. its raw
-     * condition relies on a {@code $}-prefixed MongoDB negation operator such as
-     * {@code $ne}, {@code $nin}, or an equivalent {@code $nor}/exclusion semantic).
-     * Used by {@link #applyCondition} to decide whether alias branches must be
-     * combined with {@code $and} (all names must satisfy the negation) instead of
-     * {@code $or} (which would be trivially true for negated conditions).
+     * Whether the condition is true for a document that has no value under the name it is asked on (a missing field reads as null). That decides how the
+     * branches of a field with {@code @Aliases} are combined, see {@link #applyCondition}: {@code $and} if it is, {@code $or} if it is not. It follows what
+     * {@link #buildRawCondition} builds, for each operator and for a {@code null} in the arguments.
      */
-    private static boolean isNegatingOperator(Operator operator) {
-        return switch (operator) {
-            case NE, NIN, NOT_CONTAINS, IS_NOT_NULL, IS_NOT_EMPTY -> true;
+    private static boolean matchesMissingField(Condition cond, Object[] args) {
+        Object arg = cond.paramIndex() >= 0 && cond.paramIndex() < args.length ? args[cond.paramIndex()] : null;
+
+        // an ignore-case comparison of a null is the plain one (buildIgnoreCaseCondition)
+        if (cond.ignoreCase() && arg instanceof CharSequence) {
+            switch (cond.operator()) {
+                case NE, NOT_CONTAINS, NIN:
+                    return true; // $not of a regex, $nor of regexes
+                case GT, GTE, LT, LTE, BETWEEN:
+                    // $expr on the lower-cased value: a missing one reads as the empty string
+                    return compareEmpty(cond, args);
+                default:
+                    break;
+            }
+        }
+
+        return switch (cond.operator()) {
+            case IS_NULL -> true;
+            case EQ -> arg == null;
+            case NE -> arg != null;
+            case IN -> arg instanceof Collection<?> values && values.contains(null);
+            case NIN -> !(arg instanceof Collection<?> values && values.contains(null));
+            case NOT_CONTAINS, IS_NOT_EMPTY -> true;
+            default -> false;
+        };
+    }
+
+    /** an ignore-case range on a missing field: {@code ""} against the bound(s), as {@code $toLower} of a missing field gives it */
+    private static boolean compareEmpty(Condition cond, Object[] args) {
+        String bound = String.valueOf(args[cond.paramIndex()]).toLowerCase(Locale.ROOT);
+
+        return switch (cond.operator()) {
+            case GT -> "".compareTo(bound) > 0;
+            case GTE -> "".compareTo(bound) >= 0;
+            case LT -> "".compareTo(bound) < 0;
+            case LTE -> "".compareTo(bound) <= 0;
+            case BETWEEN -> "".compareTo(bound) >= 0 && "".compareTo(String.valueOf(args[cond.paramIndex2()]).toLowerCase(Locale.ROOT)) <= 0;
             default -> false;
         };
     }

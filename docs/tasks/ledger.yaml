@@ -4459,3 +4459,16 @@ tasks:
   acceptance:
   - 'a connection cut after the server applied an insert gives one document and a normal reply; the same for inc'
   - 'retryWrites=false still means one attempt'
+- id: MOR-280
+  title: 'Jakarta Data / Spring: deleteBy...IsNull on a field with @Aliases deletes documents whose field is set'
+  type: defect
+  status: done
+  priority: 1
+  effort: S
+  ticket: 'GitHub #710'
+  description: 'QueryExecutor.applyCondition combined the alias branches by operator name (isNegatingOperator): IS_NULL and EQ null became an $or, so a document with the value under the current name and none under the alias matched and deleteByXIsNull deleted it; IS_NOT_NULL and NE null became an $and and found nothing. The rule is now what a branch does with a document that lacks its name: true for it means $and, false means $or.'
+  acceptance:
+  - 'IsNull / EQ null find the documents without a value under every name, IsNotNull / NE null those with a value under any name, deleteByIsNull keeps the documents with a value'
+  evidence: 'QueryExecutorAliasNullTest (11 tests on a 9-document table against the InMemoryDriver): 5 red before (IsNull, EQ null, IsNotNull, NE null, deleteByIsNull), green after; the module (265 tests) green, the test that pinned IS_NOT_NULL as $and corrected.'
+  source:
+  - morphium-jakarta-data/src/main/java/de/caluga/morphium/data/QueryExecutor.java

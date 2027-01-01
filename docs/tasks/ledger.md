@@ -4,7 +4,7 @@ As of 2026-10-15. Generated from `docs/tasks/ledger.yaml` with `python3 scripts/
 
 Sources: [reproduction](../research/reproduction-results.md), [jakarta-data](../research/jakarta-data-1.1.md), [other-clients](../research/other-clients.md)
 
-Status: open 36, blocked 2, done 208
+Status: open 36, blocked 2, done 209
 
 ## Overview
 
@@ -66,6 +66,7 @@ Status: open 36, blocked 2, done 208
 | MOR-187 | done | 1 | defect | CI: StoredFormEntryPointsTest watch test fails on the standalone MongoDB of the value step | S |  |  |
 | MOR-224 | done | 1 | defect | Eight PoppyDB test classes are disabled as flaky and run in no full run; two of them fail when they are run | L |  |  |
 | MOR-226 | done | 1 | defect | DumpGuardTest fails under load: it looks for a gap between two dumps that does not exist | S |  |  |
+| MOR-280 | done | 1 | defect | Jakarta Data / Spring: deleteBy...IsNull on a field with @Aliases deletes documents whose field is set | S | GitHub #710 |  |
 | MOR-005 | done | 2 | verification | Audit Query.set/inc/push write paths for swallowed writeErrors and missing name translation | S |  |  |
 | MOR-007 | done | 2 | implementation | Option A extension: min, max, mul, rename, currentDate, addToSet/push with each | M |  | MOR-006 |
 | MOR-008 | done | 2 | implementation | Options object for findAndModify and a defined result for upsert without returnNew | S |  | MOR-006 |
@@ -4441,4 +4442,20 @@ Acceptance:
 Depends on: MOR-278
 
 Ticket: GitHub #568
+
+### MOR-280 Jakarta Data / Spring: deleteBy...IsNull on a field with @Aliases deletes documents whose field is set
+
+Status **done**, priority 1, type defect, effort S
+
+QueryExecutor.applyCondition combined the alias branches by operator name (isNegatingOperator): IS_NULL and EQ null became an $or, so a document with the value under the current name and none under the alias matched and deleteByXIsNull deleted it; IS_NOT_NULL and NE null became an $and and found nothing. The rule is now what a branch does with a document that lacks its name: true for it means $and, false means $or.
+
+Evidence: QueryExecutorAliasNullTest (11 tests on a 9-document table against the InMemoryDriver): 5 red before (IsNull, EQ null, IsNotNull, NE null, deleteByIsNull), green after; the module (265 tests) green, the test that pinned IS_NOT_NULL as $and corrected.
+
+Acceptance:
+
+- IsNull / EQ null find the documents without a value under every name, IsNotNull / NE null those with a value under any name, deleteByIsNull keeps the documents with a value
+
+Source: morphium-jakarta-data/src/main/java/de/caluga/morphium/data/QueryExecutor.java
+
+Ticket: GitHub #710
 
