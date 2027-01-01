@@ -4406,6 +4406,8 @@ tasks:
   - 'update with u as an array of stages, and findAndModify with a pipeline, give the same documents and the same error codes on mongod and the InMemoryDriver'
   - 'a u that is neither document nor array is refused with code 9, a stage that selects with 72, a stage that is no document with 14, a change of _id with 66'
   evidence: 'PipelineUpdateParityTest (12 tests, pooled and inmem) and FindAndModifyPipelineCommandTest (4 tests): the probe on the unfixed code answered every pipeline and wrong-shape statement with the raw RuntimeException; green on both drivers after.'
+  commits:
+  - 2f6327630
   source:
   - morphium-core/src/main/java/de/caluga/morphium/driver/inmem/InMemoryDriver.java
   - morphium-core/src/main/java/de/caluga/morphium/driver/commands/FindAndModifyMongoCommand.java
