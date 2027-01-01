@@ -4,7 +4,7 @@ As of 2026-10-15. Generated from `docs/tasks/ledger.yaml` with `python3 scripts/
 
 Sources: [reproduction](../research/reproduction-results.md), [jakarta-data](../research/jakarta-data-1.1.md), [other-clients](../research/other-clients.md)
 
-Status: open 41, blocked 2, done 196
+Status: open 39, blocked 2, done 197
 
 ## Overview
 
@@ -50,8 +50,6 @@ Status: open 41, blocked 2, done 196
 | MOR-237 | open | 3 | defect | JDQL: a path behind a list or map is sent untranslated and finds nothing | S |  |  |
 | MOR-238 | open | 3 | defect | JDQL: refuse a literal that the field can never equal | S |  |  |
 | MOR-270 | open | 3 | defect | Ranges on list members and map values of custom mapped types see one stored form only | M |  |  |
-| MOR-271 | open | 3 | defect | InMemoryDriver: an update without upsert that matches nothing creates the database | S |  |  |
-| MOR-272 | open | 3 | defect | PoppyDB: the dump file of a dropped database is restored at the next start | S |  |  |
 | MOR-273 | open | 3 | defect | An @Entity record with an @Id cannot be read back | S |  |  |
 | MOR-001 | done | 1 | analysis | Decide the serialisation approach for update operator maps (options A to E) | S |  |  |
 | MOR-002 | done | 1 | defect | Option B: marshal every operator map in Query.findOneAndUpdate | M |  | MOR-001 |
@@ -249,6 +247,7 @@ Status: open 41, blocked 2, done 196
 | MOR-218 | done | 3 | defect | JMS adapter: sends with a Map, byte[] or Serializable body send nothing, most setProperty overloads drop the value, setJMSExpiration looks reversed | M | GitHub #573 |  |
 | MOR-223 | done | 3 | cleanup | Wire protocol: small leftovers of the nesting limit | S | GitHub #585 |  |
 | MOR-228 | done | 3 | defect | InMemoryDriver expressions: $add with a null operand and $arrayElemAt with a negative index | S |  | MOR-155 |
+| MOR-271 | done | 3 | defect | InMemoryDriver: an update without upsert that matches nothing creates the database | S |  |  |
 
 ## Details
 
@@ -4253,9 +4252,11 @@ Source: morphium-core/src/main/java/de/caluga/morphium/query/StoredForms.java
 
 ### MOR-271 InMemoryDriver: an update without upsert that matches nothing creates the database
 
-Status **open**, priority 3, type defect, effort S
+Status **done**, priority 3, type defect, effort S
 
 Seen in the review of MOR-214. mongod creates no database for such an update; the InMemoryDriver does, and an empty database then shows up in listDatabases and in the dumps.
+
+Evidence: Covered by the change for MOR-223: UpdateOnMissingDatabaseTest (update, findAndModify and delete) is green on the InMemoryDriver and MongoDB 9.0.4, and red on the driver as it was before ff9362c84.
 
 Acceptance:
 
@@ -4263,17 +4264,7 @@ Acceptance:
 
 Source: morphium-core/src/main/java/de/caluga/morphium/driver/inmem/InMemoryDriver.java
 
-### MOR-272 PoppyDB: the dump file of a dropped database is restored at the next start
-
-Status **open**, priority 3, type defect, effort S
-
-Seen in the review of MOR-214, not changed there: dumpAllToDirectory leaves the file of a database that was dropped, and the restore brings the database back.
-
-Acceptance:
-
-- A database dropped before a dump is not restored from an older file, or this is documented; no dump file is deleted without a decision
-
-Source: morphium-core/src/main/java/de/caluga/morphium/driver/inmem/InMemoryDriver.java
+Commits: a1a52e6d5
 
 ### MOR-273 An @Entity record with an @Id cannot be read back
 

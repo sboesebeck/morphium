@@ -359,6 +359,12 @@ One atomic conditional update or upsert per repository method (`where`, `set`, `
 
 ### Fixed
 
+#### `dropIndexes` drops what MongoDB drops (#699)
+The InMemoryDriver and PoppyDB dropped the `_id` index on `"*"` and `{_id: 1}`, did not find an index by its keys unless it had the generated name, and refused a list of names. They answer as mongod does now, errors and codes included, and call the index on `_id` `_id_` (before `_id_1`, which is still accepted).
+
+#### A dropped database does not come back after a restart (#700)
+The dump of the InMemoryDriver and PoppyDB left the file of a dropped database, and the restore read it. The next dump renames it to `<name>.dropped` now. A crash before that dump still brings it back.
+
 #### PoppyDB: a replication cursor is bounded by bytes, not by the number of events
 Many small events reached the cap of 100000 events and killed the cursor before the flow control braked any writer. The limit is now the larger of `replay-buffer-budget` and four times `cursor-queue-budget` in bytes; with `cursor-queue-budget 0` the event cap applies as before.
 

@@ -1630,6 +1630,18 @@ unique **per element**, a filter with a value the wire encoder refuses is refuse
 
 Values of different types, `null`, missing fields and arrays are sorted in the BSON order of mongod (MOR-085, MOR-151). A descending sort puts a missing value and `null` last.
 
+#### Indexes
+
+`dropIndexes` answers as mongod does (#699): the index on `_id` is never dropped (error 72, also with `"*"`, which keeps it), an index is found by its name or by its keys, a list of names is accepted, an unknown name or key is no error, and a wrong argument or a missing collection raise errors 14, 40414 and 26. The index on `_id` is called `_id_` now (it was `_id_1`); `_id_1` is still taken for the same index. `{a: 1}` and `{a: 1.0}` are the same keys.
+
+**Do:** replace `_id_1` in code that compares index names, and drop an expectation of an error for an unknown index.
+
+#### Indexes
+
+`dropIndexes` answers as mongod does (#699): the index on `_id` is never dropped (error 72, also with `"*"`, which keeps it), an index is found by its name or by its keys, a list of names is accepted, an unknown name or key is no error, and a wrong argument or a missing collection raise errors 14, 40414 and 26. The index on `_id` is called `_id_` now (it was `_id_1`); `_id_1` is still taken for the same index. `{a: 1}` and `{a: 1.0}` are the same keys.
+
+**Do:** replace `_id_1` in code that compares index names, and drop an expectation of an error for an unknown index.
+
 #### Limits
 
 - A stored document may be nested at most 180 levels (#585), an aggregation result at most 200.

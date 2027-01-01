@@ -227,7 +227,7 @@ public class DumpIndexPersistenceTest {
         assertEquals(1, target.getDatabase("fx_old").get("coll").size());
         List<Map<String, Object>> indexes = target.getIndexes("fx_old", "coll");
         assertEquals(1, indexes.size(), "an old-format dump must yield only the _id index, got: " + indexes);
-        assertNotNull(indexByName(indexes, "_id_1"));
+        assertNotNull(indexByName(indexes, "_id_"));
     }
 
     /**
