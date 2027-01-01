@@ -381,17 +381,23 @@ public class IteratorTest extends MultiDriverTestBase {
             MorphiumIterator<UncachedObject>[] toTest = new MorphiumIterator[] {qu.asIterable(107)};
 
             for (MorphiumIterator<UncachedObject> it : toTest) {
+                // sorted by _id, not by the order of insertion: the counter of an id has 24 bits and starts at random. When it wraps, later ids of the
+                // same second sort before the earlier ones, as with the ObjectId of MongoDB
                 int read = 0;
-                UncachedObject u = new UncachedObject();
+                MorphiumId last = null;
+                BitSet seen = new BitSet();
 
                 while (it.hasNext()) {
-                    u = it.next();
-                    log.info("Object: " + u.getCounter());
-                    assertTrue((u.getCounter() == read), String.valueOf("Expected counter " + read + " but got " + u.getCounter())); // 0-based counters
+                    UncachedObject u = it.next();
+                    assertTrue(last == null || last.compareTo(u.getMorphiumId()) < 0, "Element " + read + ": " + u.getMorphiumId() + " after " + last);
+                    assertFalse(seen.get(u.getCounter()), "Read twice: " + u.getCounter());
+                    seen.set(u.getCounter());
+                    last = u.getMorphiumId();
                     read++;
                 }
 
-                assertTrue((read == 10000), String.valueOf("Count wrong: " + read)); // Should have read 10000 objects
+                assertEquals(10000, read);
+                assertEquals(10000, seen.nextClearBit(0), "an object is missing");
                 log.info("Took " + (System.currentTimeMillis() - start) + " ms");
             }
         }
