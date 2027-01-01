@@ -5997,6 +5997,12 @@ public class InMemoryDriver implements MorphiumDriver, MongoConnection {
             namespaces.add(new String[] {ns.substring(0, dot), ns.substring(dot + 1)});
         }
 
+        try {
+            checkBulkUpdates(ops);
+        } catch (MorphiumDriverException e) {
+            return errorResult(((Number) e.getMongoCode()).intValue(), String.valueOf(e.getMongoReason()), e.getMessage());
+        }
+
         int nInserted = 0, nMatched = 0, nModified = 0, nUpserted = 0, nDeleted = 0, nErrors = 0;
         List<Map<String, Object>> opResults = new ArrayList<>();
 
@@ -6050,15 +6056,21 @@ public class InMemoryDriver implements MorphiumDriver, MongoConnection {
                     }
 
                     case "update": {
-                        if (!(op.get("filter") instanceof Map) || !(op.get("updateMods") instanceof Map)) {
-                            return errorResult(9, "FailedToParse",
-                                "bulkWrite update op at index " + idx + " requires 'filter' and 'updateMods'");
+                        List<Map<String, Object>> stages = op.get("updateMods") instanceof List ? (List<Map<String, Object>>) op.get("updateMods") : null;
+                        boolean multi = Boolean.TRUE.equals(op.get("multi"));
+
+                        if (multi && op.get("sort") != null) {
+                            throw commandError(9, "FailedToParse", SORT_WITH_MULTI);
                         }
 
-                        var res = update(opDb, opColl, (Map<String, Object>) op.get("filter"), null,
-                                (Map<String, Object>) op.get("updateMods"),
-                                Boolean.TRUE.equals(op.get("multi")),
-                                Boolean.TRUE.equals(op.get("upsert")), collation, null);
+                        if (stages == null && op.get("constants") != null) {
+                            throw commandError(51198, "Location51198", "Constant values may only be specified for pipeline updates");
+                        }
+
+                        var res = update(opDb, opColl, (Map<String, Object>) op.get("filter"), (Map<String, Object>) op.get("sort"),
+                                stages == null ? (Map<String, Object>) op.get("updateMods") : null, stages, multi,
+                                Boolean.TRUE.equals(op.get("upsert")), collation, null, (List<Map<String, Object>>) op.get("arrayFilters"),
+                                stages == null ? null : updateVariables((Map<String, Object>) cmdMap.get("let"), (Map<String, Object>) op.get("constants")));
 
                         if (res.get("writeErrors") instanceof List && !((List<?>) res.get("writeErrors")).isEmpty()) {
                             opResult = bulkWriteErrorOp(idx,
@@ -6115,6 +6127,10 @@ public class InMemoryDriver implements MorphiumDriver, MongoConnection {
 
             if (isError) {
                 nErrors++;
+
+                if (opType.equals("update")) {
+                    opResult.putIfAbsent("nModified", 0);
+                }
             }
 
             if (!errorsOnly || isError) {
@@ -6137,6 +6153,45 @@ public class InMemoryDriver implements MorphiumDriver, MongoConnection {
         m.put("nDeleted", nDeleted);
         addResult(ret, m);
         return ret;
+    }
+
+    /** the types of the fields of the update operations (#711): mongod checks them for the whole command before the first operation runs */
+    private static void checkBulkUpdates(List<Map<String, Object>> ops) throws MorphiumDriverException {
+        for (int i = 0; i < ops.size(); i++) {
+            Map<String, Object> op = ops.get(i);
+
+            if (op.containsKey("insert") || !op.containsKey("update")) {
+                continue;
+            }
+
+            Object mods = op.get("updateMods");
+
+            if (!(op.get("filter") instanceof Map) || !(mods instanceof Map || mods instanceof List)) {
+                throw commandError(9, "FailedToParse", "bulkWrite update op at index " + i + " requires 'filter' and 'updateMods'");
+            }
+
+            requireTypes(mods instanceof List<?> stages ? stages : List.of(), i, "updateMods");
+
+            for (String field : List.of("sort", "constants")) {
+                requireTypes(op.get(field) == null ? List.of() : List.of(op.get(field)), i, field);
+            }
+
+            Object filters = op.get("arrayFilters");
+
+            if (filters != null && !(filters instanceof List)) {
+                throw commandError(14, "TypeMismatch", "bulkWrite update op at index " + i + ": 'arrayFilters' must be an array");
+            }
+
+            requireTypes(filters == null ? List.of() : (List<?>) filters, i, "arrayFilters");
+        }
+    }
+
+    private static void requireTypes(List<?> documents, int opIndex, String field) throws MorphiumDriverException {
+        for (Object document : documents) {
+            if (!(document instanceof Map)) {
+                throw commandError(14, "TypeMismatch", "bulkWrite update op at index " + opIndex + ": '" + field + "' must hold objects");
+            }
+        }
     }
 
     /** what create takes; an option outside of it would be dropped silently */

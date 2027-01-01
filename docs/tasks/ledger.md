@@ -4452,7 +4452,7 @@ Commits: 9f9b87f44
 
 Status **open**, priority 3, type defect, effort M
 
-Found while reviewing #704 to #707 against mongod 9.0.4. (1) The change event of an operator update that sets a new document names its leaves (e.x, e.l.0) instead of the field e; messaging uses this path. (2) $setField is not implemented in the aggregation. (3) Constants c without a pipeline are ignored, mongod answers 51198. (4) A replacement by an identical document counts nModified 0 and sends no event, mongod 9 counts 1 and sends replace. (5) An upsert by replacement can store _id behind other fields. (6) Pipeline updates inside the bulkWrite command are not checked.
+Found while reviewing #704 to #707 against mongod 9.0.4. (1) The change event of an operator update that sets a new document names its leaves (e.x, e.l.0) instead of the field e; messaging uses this path. (2) $setField is not implemented in the aggregation. (3) Constants c without a pipeline are ignored, mongod answers 51198. (4) A replacement by an identical document counts nModified 0 and sends no event, mongod 9 counts 1 and sends replace. (5) An upsert by replacement can store _id behind other fields. (6) An unknown field in an operation of the bulkWrite command is ignored, mongod answers 40415 (the other gaps of bulkWrite are GitHub #711).
 
 Acceptance:
 

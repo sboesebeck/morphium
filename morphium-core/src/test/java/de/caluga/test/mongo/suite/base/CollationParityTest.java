@@ -35,6 +35,13 @@ public class CollationParityTest extends MultiDriverTestBase {
     }
 
     private static Map<String, Object> runOn(Morphium m, String db, Map<String, Object> command) {
+        Map<String, Object> answer = reply(m, db, command);
+        assertEquals(0, CollectionValidatorTest.codeOf(answer), command + " -> " + answer);
+        return answer;
+    }
+
+    /** the whole reply, also one that says the command failed */
+    static Map<String, Object> reply(Morphium m, String db, Map<String, Object> command) {
         MongoConnection con = null;
 
         try {
@@ -49,7 +56,6 @@ public class CollationParityTest extends MultiDriverTestBase {
             // in memory only a tailable find is answered as a pushed reply, everything else is stored under its id
             Map<String, Object> answer = m.getDriver() instanceof InMemoryDriver
                                          ? con.readSingleAnswer(id) : con.readNextMessage(10_000).getFirstDoc();
-            assertEquals(0, CollectionValidatorTest.codeOf(answer), command + " -> " + answer);
             return answer;
         } catch (MorphiumDriverException e) {
             throw new AssertionError(command + " -> " + e.getMongoCode() + " " + e.getMessage(), e);
