@@ -339,6 +339,8 @@ public class RetryableWriteStubServerTest {
                 standalone(h);
             }
         };
+        // the server was replaced, its connections are gone with it
+        server.dropAllConnections = true;
         connect(pooled);
         server.answer(ScriptedStubServer.DROP);
 
@@ -404,6 +406,23 @@ public class RetryableWriteStubServerTest {
         assertThat(sent(0)).containsKey("txnNumber");
         assertThat(sent(1)).doesNotContainKeys("lsid", "txnNumber");
         assertThat(sent(2)).doesNotContainKeys("lsid", "txnNumber");
+    }
+
+    /** mongod 9.0 refuses a numbered findAndModify on a time series collection, which works without a number */
+    @ParameterizedTest
+    @ValueSource(ints = {7308305, 7314600})
+    public void aCommandTheServerCannotRunAsRetryableGoesOutWithoutNumber(int code) throws Exception {
+        connect(true);
+        server.answer(ScriptedStubServer.error(code), Doc.of("ok", 1.0, "value", Doc.of("a", 1)));
+
+        run(new FindAndModifyMongoCommand(driver.getPrimaryConnection(null)).setDb("db").setColl("ts").setQuery(Doc.of()).setRemove(true));
+        run(insert());
+
+        assertThat(server.received).hasSize(3);
+        assertThat(sent(0)).containsKey("txnNumber");
+        assertThat(sent(1)).doesNotContainKeys("lsid", "txnNumber");
+        // only this command, not the server
+        assertThat(sent(2)).containsKey("txnNumber");
     }
 
     @Test

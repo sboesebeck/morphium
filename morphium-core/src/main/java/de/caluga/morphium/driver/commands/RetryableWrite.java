@@ -25,6 +25,9 @@ final class RetryableWrite {
 
     private static final int ILLEGAL_OPERATION = 20;
     private static final int RETRYABLE_WRITES_NOT_SUPPORTED = 301;
+    // mongod: "Retryable findAndModify on a timeseries is not supported" (remove and update)
+    private static final int TIMESERIES_REMOVE_NOT_RETRYABLE = 7308305;
+    private static final int TIMESERIES_UPDATE_NOT_RETRYABLE = 7314600;
 
     private final MorphiumDriver drv;
     private final String command;
@@ -34,6 +37,8 @@ final class RetryableWrite {
     private RetryableSessions.Session session;
     /** whether the last send carried the number */
     private boolean numbered;
+    /** the server cannot run this very command with a number */
+    private boolean unnumberable;
     private String processId;
     private MorphiumDriverException lost;
     private int sends;
@@ -87,7 +92,7 @@ final class RetryableWrite {
      */
     RetryableSessions.Session beforeSend(MongoConnection con) {
         RetryableWriteSupport support = sessions == null ? RetryableWriteSupport.NONE : con.getRetryableWriteSupport();
-        numbered = support.supported() && !sessions.isRefused(con.getConnectedTo());
+        numbered = support.supported() && !unnumberable && !sessions.isRefused(con.getConnectedTo());
 
         // a PoppyDB keeps its results per process: only the one which may have applied the write knows that it did
         if (lost != null && (!numbered || !Objects.equals(processId, support.processId()) || Thread.currentThread().isInterrupted())) {
@@ -133,6 +138,13 @@ final class RetryableWrite {
     boolean resendWithoutNumber(MorphiumDriverException e, MongoConnection con) {
         if (!numbered || lost != null || !(e.getMongoCode() instanceof Number code)) {
             return false;
+        }
+
+        // without this a findAndModify on a time series collection, which works without a number, would fail since it gets one
+        if (code.intValue() == TIMESERIES_REMOVE_NOT_RETRYABLE || code.intValue() == TIMESERIES_UPDATE_NOT_RETRYABLE) {
+            unnumberable = true;
+            session = null;
+            return true;
         }
 
         boolean refused = code.intValue() == RETRYABLE_WRITES_NOT_SUPPORTED
