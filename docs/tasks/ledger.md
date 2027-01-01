@@ -4,12 +4,13 @@ As of 2026-10-15. Generated from `docs/tasks/ledger.yaml` with `python3 scripts/
 
 Sources: [reproduction](../research/reproduction-results.md), [jakarta-data](../research/jakarta-data-1.1.md), [other-clients](../research/other-clients.md)
 
-Status: open 31, blocked 2, done 215
+Status: open 30, in_progress 1, blocked 2, done 215
 
 ## Overview
 
 | ID | Status | Prio | Type | Title | Effort | Ticket | Depends on |
 |---|---|---|---|---|---|---|---|
+| MOR-279 | in_progress | 1 | implementation | Retryable writes, client half: lsid pool, txnNumber on single-document writes, one retry after a lost reply | L | GitHub #568 | MOR-278 |
 | MOR-219 | open | 2 | implementation | Server-side JavaScript: run scripts on worker threads with a large stack and give up on a wedged evaluation | L | GitHub #550 |  |
 | MOR-232 | open | 2 | infrastructure | Tests: invariant harness for change streams and replication under load instead of counting assertions | L |  |  |
 | MOR-015 | blocked | 3 | implementation | Option D: opt-in INHERIT mode for @Embedded translateCamelCase | L |  | MOR-001, MOR-014 |
@@ -41,7 +42,6 @@ Status: open 31, blocked 2, done 215
 | MOR-235 | open | 3 | clarification | Decide the stored form of java.sql.Timestamp: a long (mapper) or a BSON date (raw map) | S |  | MOR-124 |
 | MOR-260 | open | 3 | defect | InMemoryDriver: the default collation of a collection applies to no query or index | M |  |  |
 | MOR-261 | open | 3 | implementation | InMemoryDriver: $sampleRate is not implemented | S |  |  |
-| MOR-279 | open | 3 | implementation | Retryable writes, client half: lsid pool, txnNumber on single-document writes, one retry after a lost reply | L | GitHub #568 | MOR-278 |
 | MOR-283 | open | 3 | defect | InMemoryDriver: small differences of updates to mongod, found by comparing 105 probes | M |  |  |
 | MOR-001 | done | 1 | analysis | Decide the serialisation approach for update operator maps (options A to E) | S |  |  |
 | MOR-002 | done | 1 | defect | Option B: marshal every operator map in Query.findOneAndUpdate | M |  | MOR-001 |
@@ -4483,7 +4483,7 @@ Commits: 90e5c147c
 
 ### MOR-279 Retryable writes, client half: lsid pool, txnNumber on single-document writes, one retry after a lost reply
 
-Status **open**, priority 3, type implementation, effort L
+Status **in_progress**, priority 1, type implementation, effort L
 
 The driver sends lsid and an increasing txnNumber with insert, update of one document, delete with limit 1 and findAndModify (not multi, not unacknowledged, not mixed batches), retries exactly once on the re-resolved primary also after a lost reply, and keeps MorphiumWriteStateUnknownException for servers without sessions and for writes that cannot be retried. Tests: a connection cut after the server applied an insert, on PoppyDB and on a MongoDB replica set with a step-down; retryWrites=false stays one attempt.
 

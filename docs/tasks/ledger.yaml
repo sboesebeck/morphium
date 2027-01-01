@@ -4496,8 +4496,8 @@ tasks:
 - id: MOR-279
   title: 'Retryable writes, client half: lsid pool, txnNumber on single-document writes, one retry after a lost reply'
   type: implementation
-  status: open
-  priority: 3
+  status: in_progress
+  priority: 1
   effort: L
   ticket: 'GitHub #568'
   depends_on:
