@@ -4,6 +4,7 @@ import de.caluga.morphium.Morphium;
 import de.caluga.morphium.driver.Doc;
 import de.caluga.morphium.driver.MorphiumDriverException;
 import de.caluga.morphium.driver.bson.MongoMaxKey;
+import de.caluga.morphium.driver.bson.MongoMinKey;
 import de.caluga.morphium.driver.commands.AggregateMongoCommand;
 import de.caluga.morphium.driver.commands.CreateIndexesCommand;
 import de.caluga.morphium.driver.commands.FindCommand;
@@ -104,10 +105,21 @@ public class StoredFormRefusalsTest extends MultiDriverTestBase {
 
     @ParameterizedTest
     @MethodSource("getMorphiumInstancesNoSingle")
-    public void aMongoMaxKeyIsRefused(Morphium m) throws Exception {
+    public void minKeyAndMaxKeyAreStored(Morphium m) throws Exception {
         try (m) {
-            assertRefused(m, "a MongoMaxKey", con -> new InsertMongoCommand(con).setDb(m.getDatabase()).setColl("refused_maxkey").setDocuments(docs(new MongoMaxKey())));
-            assertNothingStored(m, "refused_maxkey");
+            for (Object value : List.of(new MongoMinKey(), new MongoMaxKey())) {
+                String coll = "stored_" + value.getClass().getSimpleName().toLowerCase();
+                MongoConnection con = m.getDriver().getPrimaryConnection(null);
+
+                try {
+                    new InsertMongoCommand(con).setDb(m.getDatabase()).setColl(coll).setDocuments(docs(value)).execute();
+                    List<Map<String, Object>> found = new FindCommand(con).setDb(m.getDatabase()).setColl(coll).setFilter(Doc.of("_id", "refused")).execute();
+                    assertEquals(1, found.size(), coll);
+                    assertEquals(value.getClass(), found.get(0).get("f").getClass(), coll);
+                } finally {
+                    m.getDriver().releaseConnection(con);
+                }
+            }
         }
     }
 
