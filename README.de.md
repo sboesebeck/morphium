@@ -249,6 +249,7 @@ In 7.0 geht es um Schreibzugriffe, auf die man sich verlassen kann. **[Migrating
   `UPDATE` und `DELETE` sowie Repositories ohne primäre Entity. Siehe [Jakarta Data](docs/jakarta-data.md).
 - Die Quarkus-Extension läuft auf **Quarkus 4**, Quarkus 3 wird nicht unterstützt. Neu sind mehrere benannte Morphium-Instanzen und
   `MorphiumMessaging` als CDI-Bean mit `@MorphiumMessageListener`.
+- Der Spring-Boot-Starter braucht **Spring Boot 4.1 oder neuer**, Spring Boot 3 wird nicht unterstützt.
 
 ### InMemoryDriver und PoppyDB
 - Der InMemoryDriver ist an mehr Stellen so streng wie mongod. Ein Test, der mit einem falschen Update durchlief, kann jetzt fehlschlagen.
@@ -268,6 +269,7 @@ Die Highlights von 6.0 bis 6.3 und ihre Upgrade-Hinweise: [What is new in 6.x](d
 - Maven
 
 - Quarkus 4.0 für die Quarkus-Extension von 7.0
+- Spring Boot 4.1 oder neuer für den Spring-Boot-Starter von 7.0
 
 Upgrade? [6 → 7](docs/howtos/migration-v6-to-v7.md) · [6.2 → 6.3](docs/howtos/migration-v6_2-to-v6_3.md) ·
 [5 → 6](docs/howtos/migration-v5-to-v6.md)

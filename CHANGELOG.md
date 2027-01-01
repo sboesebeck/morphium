@@ -18,6 +18,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **New:** `Query.modify()` and `LeaseManager` (incubating), `arrayFilters` in findAndModify, ordinal enums, `@Embedded` records, zstd.
 - **Jakarta Data:** `@Query` UPDATE/DELETE, `@AtomicUpdate`, `updateBy...`, `findFirst...`.
 - **Quarkus:** requires Quarkus 4; named instances and a messaging bean.
+- **Spring Boot:** the starter requires Spring Boot 4.1 or newer.
 - **Transactions** work correctly on PoppyDB and the InMemoryDriver.
 
 ### Security
@@ -84,6 +85,9 @@ It stays in 7.0 (`forRemoval = false`), because it throws for an unknown name.
 `driverSettings().setInMemoryStoresEncodedForm(false)` restores the 6.x stored form of the InMemoryDriver as a migration aid; `InMemoryDriver#setStoresEncodedForm` likewise. Deprecated with `forRemoval = true`, removed in 8.0.
 
 ### Changed
+
+#### The Spring Boot starter needs Spring Boot 4 (#556)
+**Breaking:** the starter is built on Spring Boot 4.2.1 (was 3.4.13) and needs 4.1 or newer. `spring-boot-starter-aop` is `spring-boot-starter-aspectj` now and comes with the starter: without it `@MorphiumTransactional` silently did nothing. The health classes come from `spring-boot-health`. On 3.x the health indicator is silently missing, and an application without the Boot BOM does not start. See item 77 of the migration guide.
 
 #### TLS and credentials of the connection URL are used (#358)
 **Breaking:** `tls=true`/`ssl=true` and `mongodb+srv://` now really use TLS. `mongodb+srv://` applies userinfo and options like `mongodb://`; credentials without `authSource` use the database of the path or `admin`, so a login happens. Instances with `sharedConnectionPool` share a driver only if TLS and login match too. A `+` in userinfo or an option stays a `+`. See item 59 of the migration guide.

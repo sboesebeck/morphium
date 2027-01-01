@@ -21,7 +21,7 @@ import org.springframework.boot.autoconfigure.condition.ConditionalOnClass;
  * <ul>
  *   <li>{@code org.aspectj.lang.annotation.Aspect} is on the classpath
  *       ({@code @ConditionalOnClass(name = "org.aspectj.lang.annotation.Aspect")}) —
- *       i.e. {@code spring-boot-starter-aop} (an optional dependency of this module)
+ *       i.e. {@code spring-boot-starter-aspectj} (an optional dependency of this module)
  *       is present;</li>
  *   <li>a {@link Morphium} bean already exists in the context
  *       ({@code @ConditionalOnBean}).</li>
