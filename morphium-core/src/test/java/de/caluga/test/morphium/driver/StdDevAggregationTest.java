@@ -310,15 +310,16 @@ public class StdDevAggregationTest {
     }
 
     @Test
-    public void unionWithStage_throwsCommandError_notSilentlyRunningBucket() throws Exception {
+    public void planCacheStatsStage_throwsCommandError_notSilentlyRunningBucket() throws Exception {
         seed(1, 2, 3);
 
         Aggregator<StdDevItem, Map> agg = aggregator();
-        agg.addOperator(UtilsMap.of("$unionWith", "someOtherCollection"));
+        // $unionWith shared the $bucket switch body as well (#237) and is executed since #337; $planCacheStats still is not
+        agg.addOperator(UtilsMap.of("$planCacheStats", Doc.of()));
 
         MorphiumDriverException ex = assertThrows(MorphiumDriverException.class, agg::aggregateMap);
         assertEquals(40324, ex.getMongoCode());
-        assertTrue(ex.getMessage().contains("$unionWith"), "error must name the offending stage: " + ex.getMessage());
+        assertTrue(ex.getMessage().contains("$planCacheStats"), "error must name the offending stage: " + ex.getMessage());
     }
 
     @Test
