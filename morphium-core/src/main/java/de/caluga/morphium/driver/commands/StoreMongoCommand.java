@@ -88,6 +88,7 @@ public class StoreMongoCommand extends WriteMongoCommand<StoreMongoCommand> {
         UpdateMongoCommand updateSettings = new UpdateMongoCommand(getConnection()).setDb(getDb()).setColl(getColl())
                 .setUpdates(opsLst).setWriteConcern(getWriteConcern()).setOrdered(ordered)
                 .setRaiseOnWriteErrors(isRaiseOnWriteErrors());
+        updateSettings.setRetryNetworkErrors(isRetryNetworkErrors());
         setMetaData(updateSettings.getMetaData());
         return updateSettings;
     }

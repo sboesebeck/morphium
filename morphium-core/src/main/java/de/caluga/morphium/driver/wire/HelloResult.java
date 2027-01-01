@@ -55,6 +55,7 @@ public class HelloResult {
     // PoppyDB-specific fields
     private Boolean poppyDB;
     private Boolean inMemoryBackend;
+    private Map<String, Object> poppyCapabilities;
 
     // CosmosDB detection (set by driver, not from hello response)
     private Boolean cosmosDB;
@@ -415,6 +416,11 @@ public class HelloResult {
 
     public Boolean getPoppyDB() {
         return poppyDB;
+    }
+
+    /** what a PoppyDB says it can do, null for other servers */
+    public Map<String, Object> getPoppyCapabilities() {
+        return poppyCapabilities;
     }
 
     public HelloResult setPoppyDB(Boolean poppyDB) {

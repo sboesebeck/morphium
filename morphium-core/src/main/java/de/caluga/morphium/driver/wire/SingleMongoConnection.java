@@ -39,6 +39,12 @@ public class SingleMongoConnection implements MongoConnection {
     private static final int IDLE_PROBE_TIMEOUT_MS = 1;
 
     private volatile ReadPreference effectiveReadPreference;
+    private volatile RetryableWriteSupport retryableWriteSupport = RetryableWriteSupport.NONE;
+
+    @Override
+    public RetryableWriteSupport getRetryableWriteSupport() {
+        return retryableWriteSupport;
+    }
 
     @Override
     public ReadPreference getEffectiveReadPreference() {
@@ -163,6 +169,7 @@ public class SingleMongoConnection implements MongoConnection {
         // fresh socket, fresh auth state - the handshake below authenticates it (if configured)
         authenticated = false;
         compressor = OpCompressed.COMPRESSOR_NOOP;
+        retryableWriteSupport = RetryableWriteSupport.NONE;
 
         try {
             //            log.info("Connecting to " + host + ":" + port);
@@ -202,6 +209,7 @@ public class SingleMongoConnection implements MongoConnection {
         connectedTo = host;
         connectedToPort = port;
         var hello = getHelloResult(true, helloTimeout);
+        retryableWriteSupport = RetryableWriteSupport.of(hello);
         //log.info("Connected to "+connectedTo+":"+port);
         connected = true;
         return hello;

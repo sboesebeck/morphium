@@ -2339,6 +2339,14 @@ public class PooledDriver extends DriverBase {
         if (!running) {
             return;
         }
+
+        // needs the driver still running; without a primary there is nobody to tell
+        if (primaryNode != null) {
+            endRetryableSessions(() -> getPrimaryConnection(null), this::releaseConnection);
+        } else {
+            getRetryableSessions().drain();
+        }
+
         running = false;
         // Wake up ConnectionWaiter thread so it can exit its while(running) loop
         try {

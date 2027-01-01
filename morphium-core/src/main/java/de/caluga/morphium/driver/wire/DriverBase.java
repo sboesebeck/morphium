@@ -64,6 +64,7 @@ public abstract class DriverBase implements MorphiumDriver {
     // the config's (true/true) so a driver constructed without a config keeps retrying
     private boolean retryReads = true;
     private boolean retryWrites = true;
+    private final de.caluga.morphium.driver.retry.RetryableSessions retryableSessions = new de.caluga.morphium.driver.retry.RetryableSessions();
     private int readTimeout = 30000;
     private int compressionType = 0;
     private int localThreshold = -1;
@@ -267,6 +268,48 @@ public abstract class DriverBase implements MorphiumDriver {
     public MorphiumDriver setRetryReads(boolean retryReads) {
         this.retryReads = retryReads;
         return this;
+    }
+
+    @Override
+    public de.caluga.morphium.driver.retry.RetryableSessions getRetryableSessions() {
+        return retryableSessions;
+    }
+
+    /**
+     * Sends endSessions for the sessions in the pool, for the drivers' close(). Best effort: nothing is sent when no session was used, a failure is
+     * ignored and close() is held up for a second at most. The server expires what it is not told about.
+     */
+    protected void endRetryableSessions(java.util.concurrent.Callable<MongoConnection> source, java.util.function.Consumer<MongoConnection> release) {
+        List<java.util.UUID> ids = retryableSessions.drain();
+
+        if (ids.isEmpty()) {
+            return;
+        }
+
+        Thread t = new Thread(() -> {
+            MongoConnection con = null;
+
+            try {
+                con = source.call();
+                var cmd = new de.caluga.morphium.driver.commands.GenericCommand(con).setDb("admin")
+                    .setCmdData(Doc.of("endSessions", ids.stream().map(id -> Doc.of("id", id)).toList()));
+                con.readSingleAnswer(con.sendCommand(cmd));
+            } catch (Exception e) {
+                log.debug("endSessions failed, the server expires the sessions", e);
+            } finally {
+                if (con != null) {
+                    release.accept(con);
+                }
+            }
+        }, "morphium-endSessions");
+        t.setDaemon(true);
+        t.start();
+
+        try {
+            t.join(1000);
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+        }
     }
 
     @Override

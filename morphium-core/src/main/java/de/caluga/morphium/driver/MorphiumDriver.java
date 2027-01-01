@@ -241,6 +241,11 @@ public interface MorphiumDriver extends Closeable {
 
     boolean isRetryWrites();
 
+    /** The sessions retryable writes are numbered with (#568), null for a driver without them. */
+    default de.caluga.morphium.driver.retry.RetryableSessions getRetryableSessions() {
+        return null;
+    }
+
     MorphiumDriver setRetryWrites(boolean retryWrites);
 
     int getReadTimeout();
@@ -439,6 +444,7 @@ public interface MorphiumDriver extends Closeable {
         MSG_SENT, REPLY_PROCESSED, REPLY_IN_MEM, REPLY_RECEIVED,
         THREADS_CREATED, CONNECTIONS_IN_USE,
         THREADS_WAITING_FOR_CONNECTION,
+        RETRIED_WRITES,
     }
     enum CompressionType {
         NONE, ZLIB, SNAPPY, ZSTD,
