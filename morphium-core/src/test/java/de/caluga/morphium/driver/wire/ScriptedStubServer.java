@@ -41,6 +41,12 @@ class ScriptedStubServer implements AutoCloseable {
     /** while set, hellos are not answered until it is counted down */
     volatile CountDownLatch holdHello;
 
+    /** changes the hello answer, e.g. to advertise what a replica set of mongod does */
+    volatile java.util.function.Consumer<Map<String, Object>> helloCustomizer;
+
+    /** while set, a DROP takes all connections with it, as a server which goes away does */
+    volatile boolean dropAllConnections;
+
     ScriptedStubServer() throws Exception {
         serverSocket = new ServerSocket();
         serverSocket.bind(new InetSocketAddress("127.0.0.1", 0));
@@ -110,11 +116,24 @@ class ScriptedStubServer implements AutoCloseable {
                              .add("maxMessageSizeBytes", 48000000)
                              .add("maxWriteBatchSize", 100000)
                              .add("localTime", new Date());
+                    java.util.function.Consumer<Map<String, Object>> customizer = helloCustomizer;
+
+                    if (customizer != null) {
+                        customizer.accept(answer);
+                    }
                 } else {
                     received.add(doc);
                     answer = script.poll();
 
                     if (answer == DROP) {
+                        if (dropAllConnections) {
+                            for (Socket other : clients) {
+                                if (other != s) {
+                                    other.close();
+                                }
+                            }
+                        }
+
                         return;
                     }
 

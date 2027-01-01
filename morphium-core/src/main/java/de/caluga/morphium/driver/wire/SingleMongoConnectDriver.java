@@ -834,6 +834,33 @@ public class SingleMongoConnectDriver extends DriverBase {
         return rp;
     }
 
+    /** endSessions over the one connection, if nobody else gets in the way within half a second */
+    private void endSessionsOnTheConnection() {
+        SingleMongoConnection con = connection;
+        Claim own = new Claim();
+
+        for (int i = 0; con != null && con.isConnected() && i < 50; i++) {
+            if (claim.compareAndSet(null, own)) {
+                try {
+                    endRetryableSessions(() -> con, c -> { });
+                } finally {
+                    claim.compareAndSet(own, null);
+                }
+
+                return;
+            }
+
+            try {
+                Thread.sleep(10);
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+                break;
+            }
+        }
+
+        getRetryableSessions().drain();
+    }
+
     /**
      * Closes and discards the current connection WITHOUT touching the heartbeat or an
      * unbound claim. Used by the heartbeat's recovery path, which holds the claim
@@ -858,6 +885,7 @@ public class SingleMongoConnectDriver extends DriverBase {
 
     @Override
     public void close() {
+        endSessionsOnTheConnection();
         incStat(DriverStatsKey.CONNECTIONS_CLOSED);
         decStat(DriverStatsKey.CONNECTIONS_IN_POOL);
 
@@ -1430,6 +1458,12 @@ public class SingleMongoConnectDriver extends DriverBase {
         @Override
         public void setEffectiveReadPreference(ReadPreference readPreference) {
             getDelegate().setEffectiveReadPreference(readPreference);
+        }
+
+        // delegated like the read preference above, or no write on this driver would be retryable (#568)
+        @Override
+        public RetryableWriteSupport getRetryableWriteSupport() {
+            return getDelegate().getRetryableWriteSupport();
         }
 
         @Override

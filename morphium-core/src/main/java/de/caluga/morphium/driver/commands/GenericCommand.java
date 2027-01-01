@@ -8,6 +8,10 @@ import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.Map;
 
+/**
+ * A command built by hand. It is sent as it is: also for a write it carries no session and transaction number and is not repeated after a lost
+ * reply (#568).
+ */
 public class GenericCommand extends MongoCommand<GenericCommand> {
     @Transient
     private String commandName = "not_set";

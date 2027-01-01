@@ -3,11 +3,11 @@ import de.caluga.morphium.annotations.Transient;
 import de.caluga.morphium.driver.Doc;
 import de.caluga.morphium.driver.MorphiumCursor;
 import de.caluga.morphium.driver.MorphiumDriverException;
-import de.caluga.morphium.driver.MorphiumWriteStateUnknownException;
 import de.caluga.morphium.driver.retry.ErrorCategory;
 import de.caluga.morphium.driver.retry.ErrorClassification;
 import de.caluga.morphium.driver.retry.ErrorClassifier;
 import de.caluga.morphium.driver.retry.OpKind;
+import de.caluga.morphium.driver.retry.RetryableSessions;
 import de.caluga.morphium.driver.retry.RetryPolicy;
 import de.caluga.morphium.driver.MorphiumDriverNetworkException;
 import de.caluga.morphium.driver.MorphiumDriver;
@@ -38,9 +38,32 @@ public abstract class WriteMongoCommand<T extends MongoCommand> extends MongoCom
         super(d);
     }
 
-    /** Disable retries when a lost reply would make a non-idempotent write ambiguous. */
+    /** set while a message is being sent: its session and transaction number (#568) */
+    @Transient
+    private RetryableSessions.Session sendAs;
+
+    /**
+     * Disable retries when a lost reply would make a non-idempotent write ambiguous. A retryable write (#568) is not ambiguous there: it is
+     * still sent once more after a lost reply, as the server applies it only once.
+     */
     public void setRetryNetworkErrors(boolean retryNetworkErrors) {
         this.retryNetworkErrors = retryNetworkErrors;
+    }
+
+    boolean isRetryNetworkErrors() {
+        return retryNetworkErrors;
+    }
+
+    @Override
+    public Map<String, Object> asMap() {
+        Map<String, Object> map = super.asMap();
+
+        if (sendAs != null) {
+            map.put("lsid", Doc.of("id", sendAs.getLsid()));
+            map.put("txnNumber", sendAs.getTxnNumber());
+        }
+
+        return map;
     }
 
     public Map<String, Object> getWriteConcern() {
@@ -179,9 +202,23 @@ public abstract class WriteMongoCommand<T extends MongoCommand> extends MongoCom
             throw new MorphiumDriverException("Not connected");
         }
 
+        MorphiumDriver drv = getConnection().getDriver();
+        RetryableWrite retryable = new RetryableWrite(this, drv);
+
+        try {
+            return retryable.answered(writeLoop(drv, retryable));
+        } catch (RuntimeException e) {
+            throw retryable.failed(e);
+        } finally {
+            // the number belongs to this one message, a later execute() of this command draws its own
+            sendAs = null;
+        }
+    }
+
+    /** All attempts of one message: they all carry the same number, if any. */
+    private Map<String, Object> writeLoop(MorphiumDriver drv, RetryableWrite retryable) throws MorphiumDriverException {
         Logger log = LoggerFactory.getLogger(WriteMongoCommand.class);
         int attempts = 0;
-        MorphiumDriver drv = getConnection().getDriver();
         // The write loop stays (it retries replies by their own semantics - 146 heap reject,
         // 215 dropped db, 112 conflict, step-down - and re-resolves the primary between
         // attempts), but it takes its budget and the retryWrites gate from RetryPolicy so
@@ -192,7 +229,21 @@ public abstract class WriteMongoCommand<T extends MongoCommand> extends MongoCom
         // pool may have handed it to somebody else by then (#617).
         while (true) {
             // If the connection was closed (e.g. corrupt stream on previous attempt), get a fresh one
-            MongoConnection con = replaceClosedConnection(() -> drv.getPrimaryConnection(null));
+            MongoConnection con;
+
+            try {
+                con = replaceClosedConnection(() -> drv.getPrimaryConnection(null));
+            } catch (RuntimeException e) {
+                // after a lost reply a failover may still be running: no primary yet must not end the repetition
+                if (!retryable.replyLost() || attempts++ >= maxAttempts) {
+                    throw e;
+                }
+
+                pause(drv.getHeartbeatFrequency(), e);
+                continue;
+            }
+
+            sendAs = retryable.beforeSend(con);
             //noinspection unchecked
             setMetaData("server", con.getConnectedTo());
             long start = System.currentTimeMillis();
@@ -216,6 +267,11 @@ public abstract class WriteMongoCommand<T extends MongoCommand> extends MongoCom
                 }
                 long dur = System.currentTimeMillis() - start;
                 setMetaData("duration", dur);
+
+                // a missed write concern is never repeated (#568)
+                if (crs.containsKey("writeConcernError")) {
+                    return crs;
+                }
 
                 // "database is in the process of being dropped" is a transient state on real MongoDB
                 // (especially in parallel test runs that drop DBs a lot). Retry these writes with backoff.
@@ -244,7 +300,12 @@ public abstract class WriteMongoCommand<T extends MongoCommand> extends MongoCom
 
                 return crs;
             } catch (MorphiumDriverException e) {
-                if (!retryNetworkErrors && e instanceof MorphiumDriverNetworkException) {
+                if (retryable.resendWithoutNumber(e, con)) {
+                    continue;
+                }
+
+                if (!retryNetworkErrors && e instanceof MorphiumDriverNetworkException
+                        && !(retryable.mayRepeat() && ErrorClassifier.classify(e, e.getFailurePhase()).category() == ErrorCategory.REPLY_LOST)) {
                     throw e;
                 }
                 // the server's verdict on the whole transaction: one command of it cannot be sent again, the refused one may even
@@ -262,43 +323,21 @@ public abstract class WriteMongoCommand<T extends MongoCommand> extends MongoCom
                         throw e;
                     }
                     log.warn("Primary step-down ({}) - waiting for failover, retry {}/{}", e.getMessage(), attempts, maxAttempts);
-                    try {
-                        releaseConnection();
-                    } catch (Exception ignore) {
-                    }
-                    try {
-                        Thread.sleep(Math.max(50, drv.getHeartbeatFrequency()));
-                    } catch (InterruptedException e1) {
-                        Thread.currentThread().interrupt();
-                        throw e;
-                    }
-                    setConnection(drv.getPrimaryConnection(null));
+                    dropConnection();
+                    pause(drv.getHeartbeatFrequency(), e);
                     continue;
                 } else if (e.getMongoCode() instanceof Number mc && mc.intValue() == 251
                     && !drv.isTransactionInProgress() && attempts++ < maxAttempts) {
                     // Error 251 (NoSuchTransaction) outside a transaction: a left-over server-side session on this connection
                     log.warn("Transient transaction error (code 251) - retrying");
-                    try {
-                        releaseConnection();
-                    } catch (Exception ignore) {
-                    }
-                    setConnection(drv.getPrimaryConnection(null));
+                    dropConnection();
                     continue;
                 } else if ((errMsg.contains("error: 215") || errMsg.contains("being dropped") || errMsg.contains("process of being dropped"))
                     && attempts++ < maxAttempts) {
                     // Transient on real MongoDB when DB/collection is being dropped concurrently.
-                    try {
-                        Thread.sleep(Math.max(50, drv.getSleepBetweenErrorRetries()));
-                    } catch (InterruptedException ie) {
-                        Thread.currentThread().interrupt();
-                        throw e;
-                    }
+                    pause(drv.getSleepBetweenErrorRetries(), e);
                     // refresh connection in case the underlying server got stepped down / closed
-                    try {
-                        releaseConnection();
-                    } catch (Exception ignore) {
-                    }
-                    setConnection(drv.getPrimaryConnection(null));
+                    dropConnection();
                     continue;
                 } else if (e.getMongoCode() instanceof Number mc && mc.intValue() == 112) {
                     // Error 112 (WriteConflict): transient error — either a real write conflict
@@ -350,33 +389,56 @@ public abstract class WriteMongoCommand<T extends MongoCommand> extends MongoCom
                     // #293: one classification, one table - the network branch above is gone.
                     // NETWORK_SEND_FAILED (the request never fully reached the server) retries on
                     // the re-resolved primary as before; REPLY_LOST (sent, no usable reply) must
-                    // NOT be re-sent blindly - phase 1 fails loudly instead (spec decision 5).
+                    // NOT be re-sent blindly - only a write with a transaction number is sent once more (#568),
+                    // everything else fails loudly (spec decision 5).
                     ErrorClassification cls = ErrorClassifier.classify(e, null, e.getFailurePhase(),
                             drv.isTransactionInProgress());
                     if (cls.category() == ErrorCategory.REPLY_LOST) {
-                        throw new MorphiumWriteStateUnknownException(getCommandName(),
-                                getDb() + "." + getColl(), attempts + 1, e);
+                        if (!retryable.repeatAfter(e)) {
+                            throw retryable.unknown(e);
+                        }
+
+                        // whatever is still to come on this connection is not for the next command
+                        try {
+                            con.close();
+                        } catch (Exception ignore) {
+                        }
+
+                        dropConnection();
+                        pause(drv.getSleepBetweenErrorRetries(), e);
+                        continue;
                     }
                     if (cls.category() != ErrorCategory.NETWORK_SEND_FAILED || attempts++ >= maxAttempts) {
                         throw e;
                     }
                     log.warn("Network error during write ({}) - re-resolving primary, retry {}/{}", e.getMessage(), attempts, maxAttempts);
-                    try {
-                        releaseConnection();
-                    } catch (Exception ignore) {
-                    }
-                    try {
-                        Thread.sleep(Math.max(50, drv.getSleepBetweenErrorRetries()));
-                    } catch (InterruptedException ie) {
-                        Thread.currentThread().interrupt();
-                        throw e;
-                    }
-                    setConnection(drv.getPrimaryConnection(null));
+                    dropConnection();
+                    pause(drv.getSleepBetweenErrorRetries(), e);
                     continue;
                 }
             }
         }
 
+    }
+
+    /** gives the connection back; the next attempt borrows a new one */
+    private void dropConnection() {
+        try {
+            releaseConnection();
+        } catch (Exception ignore) {
+        }
+
+        setConnection(null);
+    }
+
+    /** waits at least 50ms before the next attempt; an interrupt ends the write with {@code failure} */
+    private static void pause(long ms, RuntimeException failure) {
+        try {
+            Thread.sleep(Math.max(50, ms));
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            throw failure;
+        }
     }
 
     /** ExceededMemoryLimit - InMemoryDriver.checkMemoryWatermark refuses document-creating writes with it. */

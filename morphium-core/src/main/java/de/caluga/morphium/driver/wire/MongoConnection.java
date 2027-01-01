@@ -35,6 +35,14 @@ public interface MongoConnection extends Closeable {
         // connections that do not track their read preference simply ignore it
     }
 
+    /**
+     * What the server behind this connection offers for retryable writes, from the hello of this connection. A class delegating to another connection has to
+     * delegate this, too (see #362).
+     */
+    default RetryableWriteSupport getRetryableWriteSupport() {
+        return RetryableWriteSupport.NONE;
+    }
+
     void setCredentials(String authDb, String userName, String password);
 
     HelloResult connect(MorphiumDriver drv, String host, int port) throws IOException, MorphiumDriverException;
