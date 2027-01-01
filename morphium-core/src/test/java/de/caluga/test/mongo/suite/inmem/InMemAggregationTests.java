@@ -185,7 +185,8 @@ public class InMemAggregationTests extends MorphiumInMemTestBase {
             morphium.store(u);
         }
         Aggregator<UncachedObject, Map> agg = morphium.createAggregator(UncachedObject.class, Map.class);
-        agg.group("all").push("mods", "$value");
+        // the field has to exist: $push leaves a missing value out, as mongod does (#697)
+        agg.group("all").push("mods", "$counter");
         List<Map<String, Object>> lst = agg.aggregateMap();
         log.info(Utils.toJsonString(lst.get(0)));
         assertTrue((lst.size() == 1));
@@ -630,8 +631,8 @@ public class InMemAggregationTests extends MorphiumInMemTestBase {
                         boundaries,                       // bucket boundaries
                         Expr.string("default"),          // default bucket name
                         UtilsMap.of(                     // output spec
-                                        "count", Expr.intExpr(1),
-                                        "avgValue", Expr.field("counter")
+                                        "count", Expr.doc(UtilsMap.of("$sum", 1)),
+                                        "avgValue", Expr.doc(UtilsMap.of("$avg", "$counter"))
                         )
         );
 
@@ -664,9 +665,9 @@ public class InMemAggregationTests extends MorphiumInMemTestBase {
                         Expr.field("counter"),           // groupBy expression
                         5,                               // number of buckets
                         UtilsMap.of(                     // output spec
-                                        "count", Expr.intExpr(1),
-                                        "minValue", Expr.field("counter"),
-                                        "maxValue", Expr.field("counter")
+                                        "count", Expr.doc(UtilsMap.of("$sum", 1)),
+                                        "minValue", Expr.doc(UtilsMap.of("$min", "$counter")),
+                                        "maxValue", Expr.doc(UtilsMap.of("$max", "$counter"))
                         ),
                         Aggregator.BucketGranularity.R5  // granularity
         );

@@ -386,6 +386,21 @@ An entity with a `Calendar` field was stored but could not be read. Calendars ar
 #### Dump files of databases that differ only by case or Unicode form (MOR-214)
 The InMemoryDriver and PoppyDB wrote `shop` and `Shop` to one file, and one of them was lost. On a case-insensitive file system the other database of such a pair is already gone. Names that are not plain lower case ASCII get an escaped file name now; old files are restored and renamed, never deleted. An older version reads escaped files by their content and collides again after a downgrade.
 
+#### Dotted field names, truth and missing values, missing accumulators (GitHub #698, InMemoryDriver and PoppyDB)
+**Breaking:** dotted names in `$project`, `$addFields`/`$set` and `$unset` are paths (they built fields with a dot in their name); path collisions are
+refused. Every numeric zero is false. `$eq`, `$lt` and the other comparisons tell a missing value from `null`. `$mergeObjects` refuses what is no
+document (40400). Fixed: `$firstN`, `$lastN`, `$minN`, `$maxN`, `$top`, `$bottom`, `$topN`, `$bottomN`, `$median` and `$percentile` in `$group`,
+`$bucket` and `$bucketAuto`; `$merge` with a missing `on` field; lost field order and error codes. Details: migration guide, item 74.
+**Breaking:** what MongoDB refuses is refused with its codes: a wrong number of operands or wrong parameters of an expression operator (16020, 28667 and
+the codes of the operator), `$project` mixing inclusion and exclusion (31254, 31253) or without a field (51272), `$merge` `on` fields without a unique
+index (51183), a wrong `n` in `$bucketAuto`, `$setWindowFields` and `$firstN` and the like.
+
+#### Aggregation: paths through arrays and more (GitHub #697, InMemoryDriver and PoppyDB)
+**Breaking:** `"$a.b"` through an array is the array of the values of its elements (was `null`), also in `$group`, `$bucket`, `$sortByCount`, `$lookup`
+`let` and `$expr`; a missing value is omitted or skipped where MongoDB does so. `$unwind` no longer goes through arrays. `$group`/`$bucket` refuse
+what is no accumulator. New: `$count: {}` as accumulator, `$getField`, literal documents as operands. Codes: `$densify` limit 5897900, array in a
+`$merge` `on` field 51185. Details: migration guide, item 74.
+
 #### Collection validators are enforced by the InMemoryDriver and PoppyDB (#630)
 `create` with `validator`, `validationLevel` (`strict`, `moderate`, `off`, `constraint`) and `validationAction` (`error`, `warn`, `errorAndLog`) was accepted and ignored.
 `create` refuses what it used to drop silently: unknown options (40415), `viewOn`, `pipeline`, `clusteredIndex` and `encryptedFields` (115) and

@@ -1155,112 +1155,33 @@ public class InMemAggregator<T, R> implements Aggregator<T, R> {
         List<Map<String, Object>> ret = new ArrayList<>();
 
         switch (stage) {
-            case "$unset":
-                for (Map<String, Object> objm : data) {
-                    Map<String, Object> newO = new HashMap<>(objm);
-
-                    if (step.get(stage) instanceof List) {
-                        @SuppressWarnings("unchecked")
-                        List<String> flds = (List<String>) step.get(stage);
-
-                        for (String f : flds) {
-                            newO.remove(morphium.getARHelper().getMongoFieldName(type, f));
-                        }
-                    } else {
-                        newO.remove(step.get(stage));
-                    }
-
-                    ret.add(newO);
-                }
-
-                break;
-
-            case "$project": {
-                @SuppressWarnings("unchecked")
-                Map<String, Object> op = (((Map<String, Object>) step.get(stage)));
-                // Two modes, decided like mongod does (see isProjectInclusionMode): an inclusion
-                // projection - any {field:1} flag OR any computed field (#240, #377, #378) - starts
-                // from an empty document and copies over _id plus the listed and computed fields;
-                // an exclusion projection (only {field:0} flags) clones the document and removes
-                // the listed fields.
-                boolean strictInclusion = isProjectInclusionMode(op);
+            case "$unset": {
+                boolean list = step.get(stage) instanceof List;
+                ProjectionSpec unset = ProjectionSpec.unset(step.get(stage),
+                        f -> list ? morphium.getARHelper().getMongoFieldName(type, f) : f);
 
                 for (Map<String, Object> o : data) {
-                    Map<String, Object> obj;
-
-                    if (strictInclusion) {
-                        obj = new HashMap<>();
-                        // _id is kept unless explicitly excluded with {_id:0}.
-                        if (!(op.containsKey("_id") && isProjectExclusionFlag(op.get("_id"))) && o.containsKey("_id")) {
-                            obj.put("_id", o.get("_id"));
-                        }
-
-                        for (Map.Entry<String, Object> e : op.entrySet()) {
-                            String k = e.getKey();
-                            Object value = e.getValue();
-
-                            if (k.equals("_id")) {
-                                // Computed _id ({_id:<expr>}/{_id:"$ref"}) still applies; the plain
-                                // 0/1 flag was already handled above.
-                                if (!isProjectInclusionFlag(value) && !isProjectExclusionFlag(value)) {
-                                    obj.put(k, projectComputedValue(value, o));
-                                }
-                                continue;
-                            }
-
-                            if (isProjectInclusionFlag(value)) {
-                                Object v = getByPath(o, k);
-                                if (v != null || o.containsKey(k)) {
-                                    obj.put(k, v);
-                                }
-                            } else if (isProjectExclusionFlag(value)) {
-                                // {field:0} mixed with inclusions is invalid in MongoDB (except _id);
-                                // ignore the exclusion rather than error.
-                            } else {
-                                obj.put(k, projectComputedValue(value, o));
-                            }
-                        }
-                    } else {
-                        // Exclusion mode: every non-_id value is a {field:0} flag, so the document
-                        // is cloned and the listed fields removed. Computed fields never get here
-                        // any more - they make the spec an inclusion projection (#377, #378).
-                        obj = new HashMap<>(o);
-
-                        for (Map.Entry<String, Object> e : op.entrySet()) {
-                            if (isProjectExclusionFlag(e.getValue())) {
-                                obj.remove(e.getKey());
-                            }
-                        }
-                    }
-
-                    ret.add(obj);
+                    ret.add(unset.apply(o, this::computedValueOrMissing, false));
                 }
 
                 break;
             }
 
+            case "$project":
             case "$set":
-            case "$addFields":
+            case "$addFields": {
+                boolean addFields = !stage.equals("$project");
+                @SuppressWarnings("unchecked")
+                Map<String, Object> op = (Map<String, Object>) step.get(stage);
+                ProjectionSpec projection = addFields ? ProjectionSpec.addFields(op) : ProjectionSpec.project(op);
+
                 for (Map<String, Object> o : data) {
-                    Map<String, Object> obj = new HashMap<>(o);
-                    ret.add(obj);
-                    @SuppressWarnings("unchecked")
-                    Map<String, Object> op = (((Map<String, Object>) step.get(stage)));
-
-                    for (String k : op.keySet()) {
-                        // MOR-155: a constant (a number, a text, a boolean, null, a list) is the value of the field as well, as in mongod; it was ignored.
-                        // The expressions see the document as it was before the stage.
-                        Object v = projectComputedValue(op.get(k), o);
-
-                        if (k.contains(".")) {
-                            setNestedValue(obj, k, v);
-                        } else {
-                            obj.put(k, v);
-                        }
-                    }
+                    // the expressions see the document as it was before the stage
+                    ret.add(projection.apply(o, this::computedValueOrMissing, addFields));
                 }
 
                 break;
+            }
 
             case "$count":
                 // MongoDB emits no document at all when the stage input is empty
@@ -1270,8 +1191,13 @@ public class InMemAggregator<T, R> implements Aggregator<T, R> {
                 break;
 
             case "$group":
+                if (!(step.get(stage) instanceof Map)) {
+                    throw mongoCommandError(15947, "a group's fields must be specified in an object");
+                }
+
                 @SuppressWarnings("unchecked")
                 Map<String, Object> group = (Map<String, Object>) step.get(stage);
+                checkAccumulators(group, "_id");
                 Map<Object, Map<String, Object>> res = new HashMap<>();
                 // The group spec is constant for the whole stage, yet the loop below used to
                 // re-derive "is _id a $-field-reference?" from scratch for EVERY document -
@@ -1305,7 +1231,7 @@ public class InMemAggregator<T, R> implements Aggregator<T, R> {
                             var result = expr.evaluate(obj);
                             // the group is keyed by content (MOR-137): equal byte[] values are one group
                             id = QueryHelper.valueKey(result);
-                            res.putIfAbsent(id, new HashMap<>());
+                            res.putIfAbsent(id, new LinkedHashMap<>());
                             res.get(id).putIfAbsent("_id", result);
                         } else {
                             log.info("ID is combined...");
@@ -1314,24 +1240,26 @@ public class InMemAggregator<T, R> implements Aggregator<T, R> {
                             for (var e : ((Map <?, ? >) id).entrySet()) {
                                 var k = e.getKey();
                                 // an error of the expression is the error of the stage
-                                var v = Expr.parse(e.getValue()).evaluate(o);
+                                var v = Expr.parse(e.getValue()).evaluateOrMissing(o);
 
                                 while (v instanceof Expr) {
-                                    v = ((Expr) v).evaluate(o);
+                                    v = ((Expr) v).evaluateOrMissing(o);
                                 }
 
-                                newIdMap.put(k, v);
+                                if (v != ExprPaths.MISSING) {
+                                    newIdMap.put(k, v);
+                                }
                             }
 
                             id = QueryHelper.valueKey(newIdMap);
-                            res.putIfAbsent(id, new HashMap<>());
+                            res.putIfAbsent(id, new LinkedHashMap<>());
                             res.get(id).putIfAbsent("_id", newIdMap);
                         }
                     } else {
                         // idSpecFieldRef was resolved once before the loop (see above) - only the
                         // per-document field lookup happens here now.
                         if (idSpecFieldRef != null) {
-                            id = o.get(idSpecFieldRef);
+                            id = projectComputedValue(idSpec instanceof String ? idSpec : "$" + idSpecFieldRef, o);
                         }
 
                         // computeIfAbsent instead of putIfAbsent(id, new HashMap<>()): the latter
@@ -1341,7 +1269,7 @@ public class InMemAggregator<T, R> implements Aggregator<T, R> {
                         // byte[] are one group, as on mongod. The _id of the group stays the value.
                         final Object gid = id;
                         id = QueryHelper.valueKey(gid);
-                        res.computeIfAbsent(id, k -> new HashMap<>()).putIfAbsent("_id", gid);
+                        res.computeIfAbsent(id, k -> new LinkedHashMap<>()).putIfAbsent("_id", gid);
                     }
 
                     for (String fld : group.keySet()) {
@@ -1363,38 +1291,12 @@ public class InMemAggregator<T, R> implements Aggregator<T, R> {
                             switch (op) {
                                 case "$addToSet":
                                 case "$push":
-                                    Object toPush = ((Map <?, ? >) opValue).get(op);
-                                    Object setValue = null;
-                                    // A Map operand is a document literal only if its first key is not an
-                                    // operator - {$cond: [...]} is an expression to evaluate (#376).
-                                    boolean docLiteral = toPush instanceof Map
-                                        && (((Map <?, ? >) toPush).isEmpty()
-                                            || !((Map <?, ? >) toPush).keySet().iterator().next().toString().startsWith("$"));
-
-                                    if (docLiteral) {
-                                        //pushing an ObjectMapperImpl
-                                        setValue = new HashMap();
-
-                                        for (var e : ((Map<String, Object>) toPush).entrySet()) {
-                                            if (e.getValue() instanceof Expr) {
-                                                ((Map) setValue).put(e.getKey(), ((Expr) e.getValue()).evaluate(o));
-                                            } else if (e.getValue() instanceof String) {
-                                                String v = e.getValue().toString();
-
-                                                if (v.startsWith("$")) {
-                                                    setValue = o.get(v.substring(1));
-                                                } else {
-                                                    setValue = v;
-                                                }
-                                            } else {
-                                                setValue = e.getValue();
-                                            }
-                                        }
-                                    } else {
-                                        setValue = accumulatorOperand(toPush, o);
-                                    }
-
+                                    Object setValue = computedValueOrMissing(((Map <?, ? >) opValue).get(op), o);
                                     res.get(id).putIfAbsent(fld, new ArrayList<>());
+
+                                    if (setValue == ExprPaths.MISSING) {
+                                        break;
+                                    }
 
                                     if (op.equals("$push")) {
                                         //noinspection unchecked
@@ -1461,6 +1363,10 @@ public class InMemAggregator<T, R> implements Aggregator<T, R> {
                                     break;
                                 }
 
+                                case "$count":
+                                    ((MongoNumbers.Sum) res.get(id).computeIfAbsent(fld, k -> new MongoNumbers.Sum())).add(1);
+                                    break;
+
                                 case "$sum":
                                     // the countDocuments shape {$sum: 1} is a number and skips the operand evaluation (#354)
                                     Object sumSpec = ((Map <?, ? >) opValue).get(op);
@@ -1479,55 +1385,17 @@ public class InMemAggregator<T, R> implements Aggregator<T, R> {
                                     // $mergeObjects: Merges multiple documents into a single document
                                     // Can be used to merge objects from an array or multiple field references
                                     Object mergeValue = ((Map<?, ?>) opValue).get(op);
-                                    Map<String, Object> mergedDoc = new HashMap<>();
+                                    Map<String, Object> mergedDoc = new LinkedHashMap<>();
+                                    // a list is the engine's own form: several documents at once
+                                    Object merged = computedValueOrMissing(mergeValue, o);
 
-                                    if (mergeValue instanceof String) {
-                                        // Field reference: $mergeObjects: "$fieldName"
-                                        String fieldName = mergeValue.toString();
-                                        if (fieldName.startsWith("$")) {
-                                            fieldName = fieldName.substring(1);
-                                        }
-                                        Object fieldValue = o.get(fieldName);
-
-                                        if (fieldValue instanceof Map) {
-                                            mergedDoc.putAll((Map<String, Object>) fieldValue);
-                                        } else if (fieldValue instanceof List) {
-                                            // Merge all objects in the array
-                                            for (Object item : (List<?>) fieldValue) {
-                                                if (item instanceof Map) {
-                                                    mergedDoc.putAll((Map<String, Object>) item);
-                                                }
-                                            }
-                                        }
-                                    } else if (mergeValue instanceof Map) {
-                                        // Direct object or expression
-                                        for (Map.Entry<String, Object> entry : ((Map<String, Object>) mergeValue).entrySet()) {
-                                            Object val = entry.getValue();
-                                            if (val instanceof Expr) {
-                                                mergedDoc.put(entry.getKey(), ((Expr) val).evaluate(o));
-                                            } else if (val instanceof String && val.toString().startsWith("$")) {
-                                                mergedDoc.put(entry.getKey(), o.get(val.toString().substring(1)));
-                                            } else {
-                                                mergedDoc.put(entry.getKey(), val);
-                                            }
-                                        }
-                                    } else if (mergeValue instanceof List) {
-                                        // Array of objects to merge: $mergeObjects: [ "$obj1", "$obj2", ... ]
-                                        for (Object item : (List<?>) mergeValue) {
-                                            if (item instanceof String && item.toString().startsWith("$")) {
-                                                Object fieldValue = o.get(item.toString().substring(1));
-                                                if (fieldValue instanceof Map) {
-                                                    mergedDoc.putAll((Map<String, Object>) fieldValue);
-                                                }
-                                            } else if (item instanceof Map) {
-                                                mergedDoc.putAll((Map<String, Object>) item);
-                                            }
-                                        }
+                                    for (Object item : merged instanceof List<?> l ? l : Collections.singletonList(merged)) {
+                                        addToMerge(mergedDoc, item);
                                     }
 
                                     // Merge into existing result for this group
                                     if (!res.get(id).containsKey(fld)) {
-                                        res.get(id).put(fld, new HashMap<String, Object>());
+                                        res.get(id).put(fld, new LinkedHashMap<String, Object>());
                                     }
 
                                     if (res.get(id).get(fld) instanceof Map) {
@@ -1548,16 +1416,25 @@ public class InMemAggregator<T, R> implements Aggregator<T, R> {
                                     List<Object> rawValues = (List<Object>) res.get(id).get(calcKey);
                                     Object rawSpec = ((Map<?, ?>) opValue).get(op);
 
-                                    if (rawSpec instanceof String && rawSpec.toString().startsWith("$")) {
-                                        rawValues.add(o.get(rawSpec.toString().substring(1)));
-                                    } else if (rawSpec instanceof Expr) {
-                                        rawValues.add(((Expr) rawSpec).evaluate(o));
-                                    } else {
-                                        rawValues.add(rawSpec);
-                                    }
+                                    rawValues.add(accumulatorOperand(rawSpec, o));
 
                                     break;
                                 }
+
+                                case "$firstN":
+                                case "$lastN":
+                                case "$minN":
+                                case "$maxN":
+                                case "$top":
+                                case "$bottom":
+                                case "$topN":
+                                case "$bottomN":
+                                case "$median":
+                                case "$percentile":
+                                    // needs all documents of the group, see the finalize pass below
+                                    //noinspection unchecked
+                                    ((List<Map<String, Object>>) res.get(id).computeIfAbsent(fld, k -> new ArrayList<>())).add(o);
+                                    break;
 
                                 case "$accumulator":
                                     throw new UnsupportedOperationException(op + " not implemented yet,sorry");
@@ -1586,8 +1463,7 @@ public class InMemAggregator<T, R> implements Aggregator<T, R> {
                                     break;
                             }
                         } else if (opValue instanceof String && opValue.toString().startsWith("$")) {
-                            opValue = o.get(opValue.toString().substring(1));
-                            res.get(id).put(fld, opValue);
+                            res.get(id).put(fld, projectComputedValue(opValue, o));
                         }
                     }
                 }
@@ -1607,6 +1483,18 @@ public class InMemAggregator<T, R> implements Aggregator<T, R> {
                     }
 
                     String op = ((Map<String, Object>) opValue).keySet().stream().findFirst().orElse(null);
+
+                    if (COLLECTING_ACCUMULATORS.contains(op)) {
+                        Object operand = ((Map<?, ?>) opValue).get(op);
+
+                        for (Map<String, Object> groupResult : res.values()) {
+                            //noinspection unchecked
+                            List<Map<String, Object>> docs = (List<Map<String, Object>>) groupResult.get(fld);
+                            groupResult.put(fld, accumulateCollected(op, operand, docs, groupResult.get("_id")));
+                        }
+
+                        continue;
+                    }
 
                     if (!"$stdDevPop".equals(op) && !"$stdDevSamp".equals(op)) {
                         continue;
@@ -1722,13 +1610,22 @@ public class InMemAggregator<T, R> implements Aggregator<T, R> {
                     Object value;
                     String path;
 
-                    if (exprPath) {
-                        Expr pathExpr = (Expr) pathSpec;
-                        value = pathExpr.evaluate(o);
-                        path = String.valueOf(pathExpr.toQueryObject());
+                    Object field = exprPath ? ((Expr) pathSpec).toQueryObject() : pathSpec;
+
+                    if (exprPath && !(field instanceof String)) {
+                        // not a field path but an expression of the Java API
+                        value = ((Expr) pathSpec).evaluate(o);
+                        path = String.valueOf(field);
                     } else {
-                        path = pathSpec.toString();
-                        value = extractValueByPath(o, path.startsWith("$") ? path.substring(1) : path);
+                        path = String.valueOf(field);
+                        String name = path.startsWith("$") ? path.substring(1) : path;
+
+                        // the Java API names the property: Expr.field(Enum) of a camel case property
+                        if (exprPath && !name.contains(".") && !o.containsKey(name)) {
+                            name = new AnnotationAndReflectionHelper(true).convertCamelCase(name);
+                        }
+
+                        value = valueInDocuments(o, name);
                     }
 
                     if (path.startsWith("$")) {
@@ -1867,22 +1764,17 @@ public class InMemAggregator<T, R> implements Aggregator<T, R> {
 
                                 // Evaluate the let expression against the current document
                                 Object varValue;
-                                if (varExpr instanceof Expr) {
-                                    varValue = ((Expr) varExpr).evaluate(doc);
-                                } else if (varExpr instanceof Map) {
-                                    Expr expr = Expr.parse((Map<String, Object>) varExpr);
-                                    varValue = expr.evaluate(doc);
-                                } else if (varExpr instanceof String strValue) {
-                                    if (strValue.startsWith("$$")) {
-                                        varValue = letContext.get(strValue);
-                                    } else if (strValue.startsWith("$")) {
-                                        varValue = extractValueByPath(doc, strValue.substring(1));
-                                    } else {
-                                        varValue = strValue;
-                                    }
+                                if (varExpr instanceof String strValue && strValue.startsWith("$$")) {
+                                    varValue = letContext.containsKey(strValue) ? letContext.get(strValue) : ExprPaths.MISSING;
                                 } else {
-                                    varValue = varExpr;
+                                    varValue = computedValueOrMissing(varExpr, doc);
                                 }
+
+                                // a variable without a value stays unbound and reads as missing
+                                if (varValue == ExprPaths.MISSING) {
+                                    continue;
+                                }
+
                                 letContext.put("$$" + varName, varValue);
                             }
                         }
@@ -2065,15 +1957,27 @@ public class InMemAggregator<T, R> implements Aggregator<T, R> {
                 // as mongod: the valid documents are written, the command fails at the end
                 List<MorphiumDriverException> invalid = new ArrayList<>();
 
+                // a missing "on" field is null, but not for an index that leaves such documents out
+                boolean sparse = checkMergeIndex(mergeDriver, mergeDb, mergeColl, onFields);
+
                 for (Map<String, Object> doc : data) {
                     Map<String, Object> onQuery = new HashMap<>();
 
+                    if (onFields.contains("_id") && !doc.containsKey("_id")) {
+                        doc = new LinkedHashMap<>(doc);
+                        doc.put("_id", new MorphiumId());
+                    }
+
                     for (String onField : onFields) {
+                        if (hasArrayOnPath(doc, onField)) {
+                            throw mongoCommandError(51185, "$merge write error: 'on' field '" + onField + "' is an array");
+                        }
+
                         Object v = getByPath(doc, onField);
 
-                        if (v == null && !doc.containsKey(onField)) {
-                            throw mongoCommandError(51132,
-                                "$merge document is missing the 'on' field '" + onField + "'");
+                        if (v == null && sparse) {
+                            throw mongoCommandError(51132, "$merge write error: 'on' field '" + onField
+                                    + "' cannot be missing, null or undefined if supporting index is sparse");
                         }
 
                         onQuery.put(onField, v);
@@ -2163,24 +2067,21 @@ public class InMemAggregator<T, R> implements Aggregator<T, R> {
                     newRoot = step.get(stage);
                 }
 
-                if (newRoot instanceof String) {
-                    if (newRoot.toString().startsWith("$")) {
-                        //fieldRef
-                        for (Map<String, Object> doc : data) {
-                            //noinspection unchecked
-                            ret.add((Map<String, Object>) Expr.field(newRoot.toString()).evaluate(doc));
-                        }
-                    } else {
-                        throw new IllegalArgumentException("cannot replace root with single value");
-                    }
-                } else {
-                    //parse expr!!!!!
-                    Expr expr = Expr.parse(newRoot);
+                if (newRoot instanceof String && !newRoot.toString().startsWith("$")) {
+                    throw new IllegalArgumentException("cannot replace root with single value");
+                }
 
-                    for (Map<String, Object> doc : data) {
-                        //noinspection unchecked
-                        ret.add((Map<String, Object>) expr.evaluate(doc));
+                Expr rootExpression = newRoot instanceof String ? Expr.field(newRoot.toString()) : Expr.parse(newRoot);
+
+                for (Map<String, Object> doc : data) {
+                    Object root = rootExpression.evaluate(doc);
+
+                    if (!(root instanceof Map)) {
+                        throw mongoCommandError(40228, "'newRoot' expression must evaluate to an object");
                     }
+
+                    //noinspection unchecked
+                    ret.add((Map<String, Object>) root);
                 }
 
                 break;
@@ -2231,6 +2132,7 @@ public class InMemAggregator<T, R> implements Aggregator<T, R> {
                     List<Object> boundaries = (List<Object>) bucketParams.get("boundaries");
                     Object defaultBucket = bucketParams.get("default");
                     Map<String, Object> outputSpec = (Map<String, Object>) bucketParams.get("output");
+                    checkAccumulators(outputSpec, null);
                     refuseArrayFormAccumulators(outputSpec);
 
                     // Evaluate boundary values if they are Expr objects
@@ -2265,12 +2167,8 @@ public class InMemAggregator<T, R> implements Aggregator<T, R> {
 
                         if (groupByObj instanceof Expr) {
                             groupValue = ((Expr) groupByObj).evaluate(doc);
-                        } else if (groupByObj instanceof String) {
-                            String fieldName = groupByObj.toString();
-                            if (fieldName.startsWith("$")) {
-                                fieldName = fieldName.substring(1);
-                            }
-                            groupValue = doc.get(fieldName);
+                        } else if (groupByObj instanceof String || groupByObj instanceof Map) {
+                            groupValue = projectComputedValue(groupByObj, doc);
                         } else {
                             groupValue = groupByObj;
                         }
@@ -2330,6 +2228,8 @@ public class InMemAggregator<T, R> implements Aggregator<T, R> {
                     Object groupByObj = bucketAutoParams.get("groupBy");
                     Integer numBuckets = (Integer) bucketAutoParams.get("buckets");
                     Map<String, Object> outputSpec = (Map<String, Object>) bucketAutoParams.get("output");
+                    checkBucketAutoN(outputSpec);
+                    checkAccumulators(outputSpec, null);
                     refuseArrayFormAccumulators(outputSpec);
 
                     if (numBuckets == null) numBuckets = 5; // Default
@@ -2341,12 +2241,8 @@ public class InMemAggregator<T, R> implements Aggregator<T, R> {
                         Object value;
                         if (groupByObj instanceof Expr) {
                             value = ((Expr) groupByObj).evaluate(doc);
-                        } else if (groupByObj instanceof String) {
-                            String fieldName = groupByObj.toString();
-                            if (fieldName.startsWith("$")) {
-                                fieldName = fieldName.substring(1);
-                            }
-                            value = doc.get(fieldName);
+                        } else if (groupByObj instanceof String || groupByObj instanceof Map) {
+                            value = projectComputedValue(groupByObj, doc);
                         } else {
                             value = groupByObj;
                         }
@@ -2429,12 +2325,8 @@ public class InMemAggregator<T, R> implements Aggregator<T, R> {
                     Object value;
                     if (op instanceof Expr) {
                         value = ((Expr) op).evaluate(doc);
-                    } else if (op instanceof String) {
-                        String fieldName = op.toString();
-                        if (fieldName.startsWith("$")) {
-                            fieldName = fieldName.substring(1);
-                        }
-                        value = doc.get(fieldName);
+                    } else if (op instanceof String || op instanceof Map) {
+                        value = projectComputedValue(op, doc);
                     } else {
                         value = op;
                     }
@@ -2484,9 +2376,10 @@ public class InMemAggregator<T, R> implements Aggregator<T, R> {
                             Object startValue;
                             if (startWithObj instanceof Expr) {
                                 startValue = ((Expr) startWithObj).evaluate(doc);
+                            } else if (startWithObj instanceof String startStr && startStr.startsWith("$")) {
+                                startValue = projectComputedValue(startStr, doc);
                             } else if (startWithObj instanceof String startStr) {
-                                String fieldName = startStr.startsWith("$") ? startStr.substring(1) : startStr;
-                                startValue = extractValueByPath(doc, fieldName);
+                                startValue = extractValueByPath(doc, startStr);
                             } else {
                                 startValue = startWithObj;
                             }
@@ -2882,106 +2775,29 @@ public class InMemAggregator<T, R> implements Aggregator<T, R> {
     }
 
     /**
-     * Decides which of {@code $project}'s two modes a spec runs in, the way mongod does: a
-     * projection is an <em>exclusion</em> projection only if every field it names (other than
-     * {@code _id}) is a {@code {field:0}} flag. Anything else - an inclusion flag, a {@code "$field"}
-     * reference, an {@link Expr} or a raw operator Map - makes it an <em>inclusion</em> projection
-     * whose output is {@code _id} plus exactly the listed and computed fields. {@code _id} itself
-     * only tips the balance when it is computed ({@code {_id: "$x"}}) or the sole entry
-     * ({@code {_id: 1}} alone selects just {@code _id}); a plain {@code {_id: 0/1}} next to
-     * exclusions leaves the spec an exclusion projection (#240).
-     *
-     * <p>Computed-only specs used to be classified as lenient/exclusion mode, which kept the whole
-     * document and could not evaluate raw operator Maps at all (#377, #378). Mixing {@code {field:0}}
-     * with a computed field is rejected by mongod; here the exclusion is ignored and the computed
-     * field wins, exactly as {@code {a:1, b:0}} has always been handled - whether that should become
-     * an error is the open side question in #378.
-     */
-    private boolean isProjectInclusionMode(Map<String, Object> op) {
-        boolean sawExclusion = false;
-
-        for (Map.Entry<String, Object> e : op.entrySet()) {
-            Object value = e.getValue();
-
-            if (e.getKey().equals("_id")) {
-                if (!isProjectInclusionFlag(value) && !isProjectExclusionFlag(value)) {
-                    return true; // computed _id
-                }
-
-                continue;
-            }
-
-            if (!isProjectExclusionFlag(value)) {
-                return true; // inclusion flag, "$ref", Expr or raw operator Map
-            }
-
-            sawExclusion = true;
-        }
-
-        // Nothing but _id (or an empty spec): {_id:1} alone is an inclusion of _id only, while
-        // {_id:0} alone and {} stay in exclusion mode.
-        return !sawExclusion && op.containsKey("_id") && isProjectInclusionFlag(op.get("_id"));
-    }
-
-    /**
-     * True if a $project spec value is an inclusion flag (1 / true / a ValueExpr evaluating to 1) -
-     * i.e. "keep this field", as opposed to an exclusion (0) or a computed expression. See #240.
-     */
-    private boolean isProjectInclusionFlag(Object v) {
-        if (v instanceof Boolean) {
-            return (Boolean) v;
-        }
-        if (v instanceof Number) {
-            return ((Number) v).doubleValue() != 0.0;
-        }
-        if (v instanceof Expr.ValueExpr) {
-            Object e = ((Expr) v).evaluate(new HashMap<>());
-            if (e instanceof Boolean) {
-                return (Boolean) e;
-            }
-            return e instanceof Number && ((Number) e).doubleValue() != 0.0;
-        }
-        return false;
-    }
-
-    /**
-     * True if a $project spec value is an exclusion flag (0 / false / a ValueExpr evaluating to 0).
-     */
-    private boolean isProjectExclusionFlag(Object v) {
-        if (v instanceof Boolean) {
-            return !((Boolean) v);
-        }
-        if (v instanceof Number) {
-            return ((Number) v).doubleValue() == 0.0;
-        }
-        if (v instanceof Expr.ValueExpr) {
-            Object e = ((Expr) v).evaluate(new HashMap<>());
-            if (e instanceof Boolean) {
-                return !((Boolean) e);
-            }
-            return e instanceof Number && ((Number) e).doubleValue() == 0.0;
-        }
-        return false;
-    }
-
-    /**
      * Evaluates a non-flag $project value (field reference "$x", an {@link Expr}, or a raw
      * expression map) against a source document, for strict inclusion mode (#240).
      */
     private Object projectComputedValue(Object value, Map<String, Object> o) {
-        if (value instanceof String && ((String) value).startsWith("$")) {
-            if (((String) value).startsWith("$$")) {
+        Object ret = computedValueOrMissing(value, o);
+        return ret == ExprPaths.MISSING ? null : ret;
+    }
+
+    /** as {@link #projectComputedValue}, but {@link ExprPaths#MISSING} where there is no value (#697) */
+    private Object computedValueOrMissing(Object value, Map<String, Object> o) {
+        if (value instanceof String s && s.startsWith("$")) {
+            if (s.startsWith("$$")) {
                 // a variable, not a field: unbound loop variables are refused
-                return Expr.field((String) value).evaluate(o);
+                return Expr.field(s).evaluateOrMissing(o);
             }
 
-            return getByPath(o, ((String) value).substring(1));
+            return ExprPaths.get(o, s.substring(1));
         }
         if (value instanceof Expr) {
-            return ((Expr) value).evaluate(o);
+            return ((Expr) value).evaluateOrMissing(o);
         }
         if (value instanceof Map) {
-            return Expr.parse(value).evaluate(o);
+            return Expr.parse(value).evaluateOrMissing(o);
         }
         if (value instanceof List) {
             // MOR-155: the elements of a list are expressions too ([1, "$f"])
@@ -3153,7 +2969,8 @@ public class InMemAggregator<T, R> implements Aggregator<T, R> {
 
             switch (stageName) {
                 case "$set":
-                case "$addFields": {
+                case "$addFields":
+                case "$project": {
                     if (body instanceof Expr) {
                         body = ((Expr) body).toQueryObject();
                     }
@@ -3162,62 +2979,17 @@ public class InMemAggregator<T, R> implements Aggregator<T, R> {
                         throw mongoCommandError(40272, "the " + stageName + " stage specification must be an object");
                     }
 
-                    Map<String, Object> next = new HashMap<>(current);
-
+                    boolean addFields = !stageName.equals("$project");
                     //noinspection unchecked
-                    for (Map.Entry<String, Object> e : ((Map<String, Object>) body).entrySet()) {
-                        Object v = evaluateMergeExpression(e.getValue(), current, vars);
-
-                        if (v == MERGE_REMOVE_SENTINEL) {
-                            next.remove(e.getKey());
-                        } else if (e.getKey().contains(".")) {
-                            setNestedValue(next, e.getKey(), v);
-                        } else {
-                            next.put(e.getKey(), v);
-                        }
-                    }
-
-                    current = next;
+                    Map<String, Object> spec = (Map<String, Object>) body;
+                    ProjectionSpec projection = addFields ? ProjectionSpec.addFields(spec) : ProjectionSpec.project(spec);
+                    current = projection.apply(current, (value, document) -> evaluateMergeExpression(value, document, vars), addFields);
                     break;
                 }
 
-                case "$unset": {
-                    if (body instanceof Expr) {
-                        body = ((Expr) body).toQueryObject();
-                    }
-
-                    List<String> fields = new ArrayList<>();
-
-                    if (body instanceof List) {
-                        for (Object f : (List<?>) body) {
-                            fields.add(String.valueOf(f));
-                        }
-                    } else {
-                        fields.add(String.valueOf(body));
-                    }
-
-                    current = new HashMap<>(current);
-
-                    for (String f : fields) {
-                        removeByPath(current, f);
-                    }
-
+                case "$unset":
+                    current = ProjectionSpec.unset(body, f -> f).apply(current, this::computedValueOrMissing, false);
                     break;
-                }
-
-                case "$project": {
-                    if (body instanceof Expr) {
-                        body = ((Expr) body).toQueryObject();
-                    }
-
-                    if (!(body instanceof Map)) {
-                        throw mongoCommandError(40272, "the $project stage specification must be an object");
-                    }
-
-                    //noinspection unchecked
-                    current = applyMergeProjection((Map<String, Object>) body, current, vars);
-                    break;
-                }
 
                 case "$replaceRoot":
                 case "$replaceWith": {
@@ -3255,64 +3027,6 @@ public class InMemAggregator<T, R> implements Aggregator<T, R> {
         return current;
     }
 
-    /** $project inside a whenMatched pipeline, mirroring the strict/lenient split of the
-     * regular $project stage but evaluating computed values with the pipeline variables. */
-    private Map<String, Object> applyMergeProjection(Map<String, Object> op, Map<String, Object> current,
-        Map<String, Object> vars) {
-        boolean strictInclusion = isProjectInclusionMode(op);
-
-        Map<String, Object> obj;
-
-        if (strictInclusion) {
-            obj = new HashMap<>();
-
-            if (!(op.containsKey("_id") && isProjectExclusionFlag(op.get("_id"))) && current.containsKey("_id")) {
-                obj.put("_id", current.get("_id"));
-            }
-
-            for (Map.Entry<String, Object> e : op.entrySet()) {
-                String k = e.getKey();
-                Object value = e.getValue();
-
-                if (k.equals("_id")) {
-                    if (!isProjectInclusionFlag(value) && !isProjectExclusionFlag(value)) {
-                        obj.put(k, evaluateMergeExpression(value, current, vars));
-                    }
-
-                    continue;
-                }
-
-                if (isProjectInclusionFlag(value)) {
-                    Object v = getByPath(current, k);
-
-                    if (v != null || current.containsKey(k)) {
-                        obj.put(k, v);
-                    }
-                } else if (isProjectExclusionFlag(value)) {
-                    // exclusions mixed into an inclusion projection are ignored (except _id)
-                } else {
-                    Object v = evaluateMergeExpression(value, current, vars);
-
-                    if (v != MERGE_REMOVE_SENTINEL) {
-                        obj.put(k, v);
-                    }
-                }
-            }
-        } else {
-            // Exclusion mode - only {field:0} flags (plus a plain _id flag) get here, computed
-            // fields make the spec an inclusion projection (see isProjectInclusionMode).
-            obj = new HashMap<>(current);
-
-            for (Map.Entry<String, Object> e : op.entrySet()) {
-                if (isProjectExclusionFlag(e.getValue())) {
-                    obj.remove(e.getKey());
-                }
-            }
-        }
-
-        return obj;
-    }
-
     /** Evaluates one expression against the current intermediate document with the pipeline
      * variables bound in both spellings (see Expr.map: "$$x" resolves via the context key "$x"). */
     private Object evaluateMergeExpression(Object value, Map<String, Object> current, Map<String, Object> vars) {
@@ -3327,39 +3041,93 @@ public class InMemAggregator<T, R> implements Aggregator<T, R> {
         ctx.put("$NOW", ctx.get("NOW"));
         ctx.putAll(vars);
 
+        Object ret = value;
+
         if (value instanceof Expr) {
-            return ((Expr) value).evaluate(ctx);
-        }
-
-        if (value instanceof String s && s.startsWith("$")) {
+            ret = ((Expr) value).evaluateOrMissing(ctx);
+        } else if (value instanceof String s && s.startsWith("$")) {
             // handles field paths ("$a.b") and variable references ("$$new.a") alike
-            return Expr.field(s).evaluate(ctx);
+            ret = Expr.field(s).evaluateOrMissing(ctx);
+        } else if (value instanceof Map) {
+            ret = Expr.parse(value).evaluateOrMissing(ctx);
         }
 
-        if (value instanceof Map) {
-            return Expr.parse(value).evaluate(ctx);
-        }
-
-        return value;
+        return ret == MERGE_REMOVE_SENTINEL ? ExprPaths.MISSING : ret;
     }
 
-    /** Removes a (possibly dotted) path from a document, copying nested maps on the way. */
-    private void removeByPath(Map<String, Object> doc, String path) {
-        int dot = path.indexOf('.');
+    /** whether the value at the path, or one on the way to it, is an array */
+    private static boolean hasArrayOnPath(Map<String, Object> doc, String path) {
+        Object current = doc;
 
-        if (dot < 0) {
-            doc.remove(path);
-            return;
+        for (String part : path.split("\\.")) {
+            if (!(current instanceof Map<?, ?> m)) {
+                break;
+            }
+
+            current = m.get(part);
+
+            if (current instanceof List) {
+                return true;
+            }
         }
 
-        String head = path.substring(0, dot);
+        return false;
+    }
 
-        if (doc.get(head) instanceof Map) {
-            //noinspection unchecked
-            Map<String, Object> sub = new HashMap<>((Map<String, Object>) doc.get(head));
-            removeByPath(sub, path.substring(dot + 1));
-            doc.put(head, sub);
+    /** the value at a path that goes through documents only, as $unwind reads it: through an array there is none */
+    private static Object valueInDocuments(Map<String, Object> doc, String path) {
+        Object current = doc;
+
+        for (String part : path.split("\\.")) {
+            if (!(current instanceof Map<?, ?> m)) {
+                return null;
+            }
+
+            current = m.get(part);
         }
+
+        return current;
+    }
+
+    /**
+     * $merge needs a unique index on exactly its "on" fields: no hashed or partial one, and one with the collation of the pipeline.
+     * The index on _id is always there.
+     *
+     * @return whether every index that serves is sparse
+     */
+    private boolean checkMergeIndex(InMemoryDriver driver, String db, String collection, Collection<String> fields) {
+        Set<String> on = new HashSet<>(fields);
+
+        if (on.equals(Set.of("_id"))) {
+            return false;
+        }
+
+        boolean found = false;
+        boolean sparse = true;
+
+        for (Map<String, Object> index : driver.indexesForRead(db, collection)) {
+            Set<String> keys = new HashSet<>(index.keySet());
+            keys.remove("$options");
+
+            if (keys.equals(on) && keys.stream().allMatch(k -> index.get(k) instanceof Number)
+                    && index.get("$options") instanceof Map<?, ?> options && MongoNumbers.isTrue(options.get("unique"))
+                    && options.get("partialFilterExpression") == null
+                    && localeOf(options.get("collation")).equals(localeOf(collationMap()))) {
+                found = true;
+                sparse &= MongoNumbers.isTrue(options.get("sparse"));
+            }
+        }
+
+        if (!found) {
+            throw mongoCommandError(51183, "Cannot find index to verify that join fields will be unique");
+        }
+
+        return sparse;
+    }
+
+    private static String localeOf(Object collation) {
+        Object locale = collation instanceof Map<?, ?> m ? m.get("locale") : null;
+        return locale == null ? "simple" : locale.toString();
     }
 
     /**
@@ -3375,17 +3143,10 @@ public class InMemAggregator<T, R> implements Aggregator<T, R> {
         }
 
         private void add(String op, Object operand, Map<String, Object> doc) {
-            Object value;
+            Object value = computedValueOrMissing(operand, doc);
 
-            // only a field reference tells a missing value from null here, and it goes through arrays
-            if (operand instanceof String path && path.startsWith("$") && !path.startsWith("$$")) {
-                value = valueAtPath(doc, path.substring(1).split("\\."), 0);
-
-                if (value == MISSING) {
-                    return;
-                }
-            } else {
-                value = accumulatorOperand(operand, doc);
+            if (value == ExprPaths.MISSING) {
+                return;
             }
 
             if (!(value instanceof List)) {
@@ -3402,6 +3163,240 @@ public class InMemAggregator<T, R> implements Aggregator<T, R> {
         private List<Object> result() {
             return elements;
         }
+    }
+
+    /** the accumulators of MongoDB; which of them this driver computes is up to the stages */
+    private static final Set<String> ACCUMULATORS = Set.of("$accumulator", "$addToSet", "$avg", "$bottom", "$bottomN", "$concatArrays",
+            "$count", "$first", "$firstN", "$last", "$lastN", "$max", "$maxN", "$median", "$mergeObjects", "$min", "$minN",
+            "$percentile", "$push", "$setUnion", "$stdDevPop", "$stdDevSamp", "$sum", "$top", "$topN");
+
+    /**
+     * What mongod refuses in the fields of $group and in the output of $bucket and $bucketAuto, whether there are documents or not
+     * (#697): each field is a document with exactly one accumulator.
+     */
+    private void checkAccumulators(Map<String, Object> spec, String idField) {
+        if (spec == null) {
+            return;
+        }
+
+        for (Map.Entry<String, Object> field : spec.entrySet()) {
+            String name = field.getKey();
+
+            if (name.equals(idField)) {
+                continue;
+            }
+
+            if (name.indexOf('.') >= 0) {
+                throw mongoCommandError(40235, "The field name '" + name + "' cannot contain '.'");
+            }
+
+            if (name.startsWith("$")) {
+                throw mongoCommandError(40236, "The field name '" + name + "' cannot be an operator name");
+            }
+
+            Object value = field.getValue() instanceof Expr e ? e.toQueryObject() : field.getValue();
+
+            if (!(value instanceof Map<?, ?> m) || m.isEmpty() || !String.valueOf(m.keySet().iterator().next()).startsWith("$")) {
+                throw mongoCommandError(40234, "The field '" + name + "' must be an accumulator object");
+            }
+
+            if (m.size() > 1) {
+                throw mongoCommandError(40238, "The field '" + name + "' must specify one accumulator");
+            }
+
+            String op = String.valueOf(m.keySet().iterator().next());
+
+            if (!ACCUMULATORS.contains(op)) {
+                throw mongoCommandError(15952, "unknown group operator '" + op + "'");
+            }
+
+            if (COLLECTING_ACCUMULATORS.contains(op)) {
+                checkCollectingAccumulator(op, m.get(op));
+            }
+
+            if (op.equals("$count")) {
+                Object operand = m.get(op);
+
+                if (operand instanceof List) {
+                    throw mongoCommandError(40237, "The $count accumulator is a unary operator");
+                }
+
+                if (!(operand instanceof Map<?, ?> empty) || !empty.isEmpty()) {
+                    throw mongoCommandError(14, "$count takes no arguments, i.e. $count:{}");
+                }
+            }
+        }
+    }
+
+    private static final Set<String> COLLECTING_ACCUMULATORS = Set.of("$firstN", "$lastN", "$minN", "$maxN", "$top", "$bottom", "$topN",
+            "$bottomN", "$median", "$percentile");
+
+    private void addToMerge(Map<String, Object> merged, Object item) {
+        if (item instanceof Map<?, ?> m) {
+            m.forEach((k, v) -> merged.put(String.valueOf(k), v));
+        } else if (item != null && item != ExprPaths.MISSING) {
+            throw mongoCommandError(5911200, "$mergeObjects only supports objects");
+        }
+    }
+
+    /** what mongod refuses in the argument of an accumulator that looks at several documents, before it reads one (#698) */
+    private void checkCollectingAccumulator(String op, Object operand) {
+        boolean statistics = op.equals("$median") || op.equals("$percentile");
+        boolean sorting = op.startsWith("$top") || op.startsWith("$bottom");
+
+        if (operand instanceof List) {
+            throw mongoCommandError(40237, "The " + op + " accumulator is a unary operator");
+        }
+
+        if (!(operand instanceof Map<?, ?> args)) {
+            throw mongoCommandError(5787801, "the specification of " + op + " must be an object");
+        }
+
+        List<String> names = new ArrayList<>();
+
+        if (statistics) {
+            names.add("input");
+            names.add("method");
+
+            if (op.equals("$percentile")) {
+                names.add("p");
+            }
+        } else {
+            if (!sorting || op.endsWith("N")) {
+                names.add("n");
+            }
+
+            if (sorting) {
+                names.add("sortBy");
+                names.add("output");
+            } else {
+                names.add("input");
+            }
+        }
+
+        for (Object key : args.keySet()) {
+            if (!names.contains(String.valueOf(key))) {
+                int code = statistics ? 40415 : sorting ? 5788002 : 5787901;
+                throw mongoCommandError(code, "unknown argument of " + op + ": " + key);
+            }
+        }
+
+        for (String name : names) {
+            if (args.containsKey(name)) {
+                continue;
+            }
+
+            int code = statistics ? 40414 : switch (name) {
+                case "n" -> sorting ? 5788003 : 5787906;
+                case "input" -> 5787907;
+                case "output" -> 5788004;
+                default -> 5788005;
+            };
+            throw mongoCommandError(code, "missing value for '" + name + "' in " + op);
+        }
+
+        if (statistics && !"approximate".equals(constantValue(args.get("method")))) {
+            throw mongoCommandError(2, "Currently only 'approximate' can be used as a percentile 'method'.");
+        }
+
+        if (op.equals("$percentile")) {
+            Object p = args.get("p");
+
+            if (p instanceof List<?> l && (l.isEmpty()
+                    || l.stream().anyMatch(v -> v instanceof Number n && (n.doubleValue() < 0 || n.doubleValue() > 1)))) {
+                throw mongoCommandError(7750303, "The $percentile 'p' field must be an array of numbers from [0.0, 1.0]");
+            }
+        }
+
+        // an 'n' that is written down is checked here, one that is computed once the group is known
+        Object n = names.contains("n") ? args.get("n") : null;
+
+        if (names.contains("n") && !(n instanceof Map) && !(n instanceof Expr) && !(n instanceof String s && s.startsWith("$"))) {
+            positiveN(n, 7548606);
+        }
+    }
+
+    /** in $bucketAuto 'n' is a constant, mongod refuses it with other codes than $group and $bucket do */
+    private void checkBucketAutoN(Map<String, Object> output) {
+        if (output == null) {
+            return;
+        }
+
+        for (Object field : output.values()) {
+            Object accumulator = field instanceof Expr e ? e.toQueryObject() : field;
+
+            if (!(accumulator instanceof Map<?, ?> m) || m.size() != 1) {
+                continue;
+            }
+
+            Object operand = m.values().iterator().next();
+
+            if (!COLLECTING_ACCUMULATORS.contains(String.valueOf(m.keySet().iterator().next()))
+                    || !(operand instanceof Map<?, ?> args) || !args.containsKey("n")) {
+                continue;
+            }
+
+            Object n = args.get("n") instanceof Expr e ? e.toQueryObject() : args.get("n");
+
+            if (refersToTheDocument(n)) {
+                throw mongoCommandError(4544714, "Can't refer to the group key in $bucketAuto");
+            }
+
+            ExprArity.positiveN(n instanceof Map ? Expr.parse(n).evaluate(new HashMap<>()) : n);
+        }
+    }
+
+    private static boolean refersToTheDocument(Object expression) {
+        if (expression instanceof String s) {
+            return s.startsWith("$");
+        }
+
+        if (expression instanceof Map<?, ?> m) {
+            return !m.containsKey("$literal") && m.values().stream().anyMatch(InMemAggregator::refersToTheDocument);
+        }
+
+        return expression instanceof List<?> l && l.stream().anyMatch(InMemAggregator::refersToTheDocument);
+    }
+
+    private static Object constantValue(Object value) {
+        return value instanceof Expr.ValueExpr e ? e.evaluate(new HashMap<>()) : value;
+    }
+
+    private int positiveN(Object n, int code) {
+        if (!(n instanceof Number number) || number.longValue() < 1) {
+            throw mongoCommandError(code, "parameter 'n' must be coercible to a positive 64-bit integer");
+        }
+
+        return (int) Math.min(number.longValue(), Integer.MAX_VALUE);
+    }
+
+    /** an accumulator over all documents of a group or bucket; 'n' may refer to the {@code _id} of the group */
+    @SuppressWarnings("unchecked")
+    private Object accumulateCollected(String op, Object operand, List<Map<String, Object>> docs, Object id) {
+        Map<String, Object> args = new LinkedHashMap<>((Map<String, Object>) operand);
+
+        if (op.equals("$median") || op.equals("$percentile")) {
+            List<Object> numbers = new ArrayList<>();
+
+            for (Map<String, Object> doc : docs) {
+                if (projectComputedValue(args.get("input"), doc) instanceof Number n) {
+                    numbers.add(n);
+                }
+            }
+
+            // numbers cannot be mistaken for expressions
+            args.put("input", numbers);
+            return Expr.parse(Map.of(op, args)).evaluate(new HashMap<>());
+        }
+
+        if (args.containsKey("n")) {
+            Object spec = args.get("n");
+            Object n = spec instanceof Number ? spec
+                    : projectComputedValue(spec, id instanceof Map ? (Map<String, Object>) id : new HashMap<>());
+            args.put("n", positiveN(n, 7548607));
+        }
+
+        return windowAccumulate(op, args, docs, 0, docs.size() - 1);
     }
 
     /** $group and $bucket take one expression for these accumulators, not the list of arguments of the expression operators */
@@ -3425,35 +3420,6 @@ public class InMemAggregator<T, R> implements Aggregator<T, R> {
 
     private static boolean isAverage(Object accumulator) {
         return accumulator instanceof Map<?, ?> m && m.containsKey("$avg");
-    }
-
-    private static final Object MISSING = new Object();
-
-    /** the value at a path: through an array it is the array of the values its elements have, MISSING where there is none */
-    private static Object valueAtPath(Object value, String[] parts, int from) {
-        if (from == parts.length) {
-            return value;
-        }
-
-        if (value instanceof Map<?, ?> m) {
-            return m.containsKey(parts[from]) ? valueAtPath(m.get(parts[from]), parts, from + 1) : MISSING;
-        }
-
-        if (!(value instanceof List<?> l)) {
-            return MISSING;
-        }
-
-        List<Object> ret = new ArrayList<>();
-
-        for (Object element : l) {
-            Object found = valueAtPath(element, parts, from);
-
-            if (found != MISSING) {
-                ret.add(found);
-            }
-        }
-
-        return ret;
     }
 
     /**
@@ -3493,6 +3459,9 @@ public class InMemAggregator<T, R> implements Aggregator<T, R> {
             Object operand = specMap.get(operation);
 
             switch (operation) {
+                case "$count":
+                    return groupDocs.size();
+
                 case "$sum":
                 case "$avg": {
                     MongoNumbers.Sum sum = new MongoNumbers.Sum();
@@ -3523,20 +3492,24 @@ public class InMemAggregator<T, R> implements Aggregator<T, R> {
 
                 case "$first":
                     if (!groupDocs.isEmpty()) {
-                        return extractValue(operand, groupDocs.get(0));
+                        return projectComputedValue(operand, groupDocs.get(0));
                     }
                     return null;
 
                 case "$last":
                     if (!groupDocs.isEmpty()) {
-                        return extractValue(operand, groupDocs.get(groupDocs.size() - 1));
+                        return projectComputedValue(operand, groupDocs.get(groupDocs.size() - 1));
                     }
                     return null;
 
                 case "$push":
                     List<Object> pushList = new ArrayList<>();
                     for (Map<String, Object> doc : groupDocs) {
-                        pushList.add(extractValue(operand, doc));
+                        Object pushed = computedValueOrMissing(operand, doc);
+
+                        if (pushed != ExprPaths.MISSING) {
+                            pushList.add(pushed);
+                        }
                     }
                     return pushList;
 
@@ -3544,10 +3517,44 @@ public class InMemAggregator<T, R> implements Aggregator<T, R> {
                     // keyed by content (MOR-137): equal byte[] values are one element
                     Map<Object, Object> uniqueSet = new HashMap<>();
                     for (Map<String, Object> doc : groupDocs) {
-                        Object value = extractValue(operand, doc);
-                        uniqueSet.putIfAbsent(QueryHelper.valueKey(value), value);
+                        Object value = computedValueOrMissing(operand, doc);
+
+                        if (value != ExprPaths.MISSING) {
+                            uniqueSet.putIfAbsent(QueryHelper.valueKey(value), value);
+                        }
                     }
                     return new ArrayList<>(uniqueSet.values());
+
+                case "$mergeObjects": {
+                    Map<String, Object> merged = new LinkedHashMap<>();
+
+                    for (Map<String, Object> doc : groupDocs) {
+                        Object value = computedValueOrMissing(operand, doc);
+
+                        for (Object item : value instanceof List<?> l ? l : Collections.singletonList(value)) {
+                            addToMerge(merged, item);
+                        }
+                    }
+
+                    return merged;
+                }
+
+                case "$stdDevPop":
+                case "$stdDevSamp":
+                    return windowAccumulate(operation, operand, groupDocs, 0, groupDocs.size() - 1);
+
+                case "$firstN":
+                case "$lastN":
+                case "$minN":
+                case "$maxN":
+                case "$top":
+                case "$bottom":
+                case "$topN":
+                case "$bottomN":
+                case "$median":
+                case "$percentile":
+                    // the buckets have no _id an argument could refer to
+                    return accumulateCollected(operation, operand, groupDocs, null);
 
                 case "$setUnion":
                 case "$concatArrays":
@@ -3569,61 +3576,6 @@ public class InMemAggregator<T, R> implements Aggregator<T, R> {
         }
 
         return valueSpec;
-    }
-
-    /**
-     * Helper method to extract value from document based on field reference or expression
-     */
-    @SuppressWarnings("unchecked")
-    private Object extractValue(Object spec, Map<String, Object> doc) {
-        if (spec instanceof String) {
-            String fieldName = spec.toString();
-            if (fieldName.startsWith("$")) {
-                fieldName = fieldName.substring(1);
-            }
-            return doc.get(fieldName);
-        }
-
-        if (spec instanceof Expr) {
-            return ((Expr) spec).evaluate(doc);
-        }
-
-        // Handle Map that contains expression structures (from mapExpr.toQueryObject())
-        if (spec instanceof Map) {
-            Map<String, Object> specMap = (Map<String, Object>) spec;
-
-            // Create result map by evaluating each field
-            Map<String, Object> result = new LinkedHashMap<>();
-            for (Map.Entry<String, Object> entry : specMap.entrySet()) {
-                String fieldName = entry.getKey();
-                Object fieldValue = entry.getValue();
-
-                // If the field value is an expression structure, parse and evaluate it
-                if (fieldValue instanceof Map) {
-                    try {
-                        Map<String, Object> exprMap = (Map<String, Object>) fieldValue;
-                        Expr fieldExpr = Expr.parse(exprMap);
-                        Object evaluatedValue = fieldExpr.evaluate(doc);
-                        result.put(fieldName, evaluatedValue);
-                    } catch (Exception e) {
-                        // If evaluation fails, use the raw value
-                        result.put(fieldName, fieldValue);
-                    }
-                } else if (fieldValue instanceof String && ((String) fieldValue).startsWith("$")) {
-                    // Handle field references like "$year_born"
-                    String fieldRef = ((String) fieldValue).substring(1);
-                    Object fieldVal = doc.get(fieldRef);
-                    result.put(fieldName, fieldVal);
-                } else {
-                    // Plain value, just copy
-                    result.put(fieldName, fieldValue);
-                }
-            }
-
-            return result;
-        }
-
-        return spec;
     }
 
     /**
@@ -4316,7 +4268,7 @@ public class InMemAggregator<T, R> implements Aggregator<T, R> {
 
                     if (!existing.contains(canonPartitionValue(value))) {
                         if (++generatedTotal > DENSIFY_MAX_GENERATED) {
-                            throw mongoCommandError(5733201,
+                            throw mongoCommandError(5897900,
                                 "$densify would generate more than " + DENSIFY_MAX_GENERATED
                                 + " documents - refusing (range too large for the given step)");
                         }
@@ -4912,7 +4864,11 @@ public class InMemAggregator<T, R> implements Aggregator<T, R> {
                 List<Object> values = new ArrayList<>();
 
                 for (int j = lo; j <= hi; j++) {
-                    values.add(projectComputedValue(arg, docs.get(j)));
+                    Object value = computedValueOrMissing(arg, docs.get(j));
+
+                    if (value != ExprPaths.MISSING) {
+                        values.add(value);
+                    }
                 }
 
                 return values;
@@ -5015,7 +4971,7 @@ public class InMemAggregator<T, R> implements Aggregator<T, R> {
             case "$firstN":
             case "$lastN": {
                 Map<String, Object> a = swfMapArg(fn, arg, "n", "input");
-                int count = swfPositiveN(fn, a.get("n"));
+                int count = swfPositiveN(a.get("n"));
                 Object input = a.get("input");
                 List<Object> values = new ArrayList<>();
 
@@ -5046,7 +5002,7 @@ public class InMemAggregator<T, R> implements Aggregator<T, R> {
             case "$minN":
             case "$maxN": {
                 Map<String, Object> a = swfMapArg(fn, arg, "n", "input");
-                int count = swfPositiveN(fn, a.get("n"));
+                int count = swfPositiveN(a.get("n"));
                 Object input = a.get("input");
                 List<Object> values = new ArrayList<>();
 
@@ -5101,7 +5057,7 @@ public class InMemAggregator<T, R> implements Aggregator<T, R> {
                     return projectComputedValue(output, windowDocs.get(idx));
                 }
 
-                int count = swfPositiveN(fn, a.get("n"));
+                int count = swfPositiveN(a.get("n"));
                 List<Object> values = new ArrayList<>();
 
                 if ("$topN".equals(fn)) {
@@ -5386,16 +5342,9 @@ public class InMemAggregator<T, R> implements Aggregator<T, R> {
         }
     }
 
-    /** Validates the 'n' argument of $firstN/$lastN/$minN/$maxN/$topN/$bottomN (mongod code 5787908). */
-    private int swfPositiveN(String fn, Object nSpec) {
-        Object n = nSpec instanceof Number ? nSpec : projectComputedValue(nSpec, new HashMap<>());
-
-        if (!(n instanceof Number) || ((Number) n).doubleValue() != Math.rint(((Number) n).doubleValue())
-                || ((Number) n).longValue() < 1) {
-            throw mongoCommandError(5787908, "'n' must be a positive integer for " + fn + ", got: " + nSpec);
-        }
-
-        return (int) Math.min(((Number) n).longValue(), Integer.MAX_VALUE);
+    /** the 'n' of $firstN/$lastN/$minN/$maxN/$topN/$bottomN in a window */
+    private int swfPositiveN(Object nSpec) {
+        return ExprArity.positiveN(nSpec instanceof Number ? nSpec : projectComputedValue(nSpec, new HashMap<>()));
     }
 
     // ---- shared windowing helpers ---------------------------------------------------------
@@ -5412,7 +5361,13 @@ public class InMemAggregator<T, R> implements Aggregator<T, R> {
             Object key;
 
             if (partitionBy != null) {
-                key = canonPartitionValue(projectComputedValue(partitionBy, doc));
+                Object value = projectComputedValue(partitionBy, doc);
+
+                if (value instanceof List) {
+                    throw mongoCommandError(14, "An expression used to partition cannot evaluate to value of type array");
+                }
+
+                key = canonPartitionValue(value);
             } else if (partitionByFields != null && !partitionByFields.isEmpty()) {
                 List<Object> tuple = new ArrayList<>();
 

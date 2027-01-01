@@ -6,6 +6,7 @@ import de.caluga.morphium.driver.Doc;
 import de.caluga.morphium.driver.MorphiumDriverException;
 import de.caluga.morphium.driver.MorphiumId;
 import de.caluga.morphium.driver.inmem.InMemoryDriver;
+import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Tag;
 import org.junit.jupiter.api.Test;
 
@@ -32,6 +33,12 @@ public class InMemMergeStageTest extends MorphiumInMemTestBase {
 
     private String db() {
         return morphium.getConfig().connectionSettings().getDatabase();
+    }
+
+    /** as mongod, $merge on a field needs a unique index there */
+    @BeforeEach
+    public void uniqueKeyOfTheTarget() throws Exception {
+        drv().createIndex(db(), TARGET, Doc.of("k", 1), Doc.of("unique", true));
     }
 
     private void seed(String coll, Map<String, Object>... docs) throws Exception {
@@ -167,15 +174,15 @@ public class InMemMergeStageTest extends MorphiumInMemTestBase {
     }
 
     @Test
-    public void ambiguousOnMatch_throws() throws Exception {
+    public void onFieldsThatCouldMatchTwoDocuments_areRefused() throws Exception {
+        drv().drop(db(), TARGET, null);
         seed(TARGET, Doc.of("k", "a", "v", 1), Doc.of("k", "a", "v", 2));
         seed(SRC, Doc.of("k", "a", "v", 3));
 
         Aggregator<Object, Map> agg = mergeAgg(Doc.of("into", TARGET, "on", List.of("k")));
         var ex = assertThrows(MorphiumDriverException.class, agg::aggregateMap,
             "`on` must identify at most one target document");
-        assertFalse(ex.getMessage().contains("not supported"),
-            "must fail because the match is ambiguous, not because $merge is unimplemented: " + ex.getMessage());
+        assertEquals(51183, ((Number) ex.getMongoCode()).intValue());
     }
 
     @Test

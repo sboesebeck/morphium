@@ -6,6 +6,7 @@ import de.caluga.morphium.Morphium;
 import de.caluga.morphium.UtilsMap;
 import de.caluga.morphium.ObjectMapperImpl;
 import de.caluga.morphium.driver.MorphiumDriverException;
+import de.caluga.morphium.driver.bson.MongoMinKey;
 import de.caluga.morphium.driver.MorphiumId;
 import de.caluga.morphium.driver.bson.BsonEncoder;
 import de.caluga.morphium.driver.inmem.BsonOrder;
@@ -50,6 +51,11 @@ public abstract class Expr {
     public abstract Object toQueryObject();
 
     public abstract Object evaluate(Map<String, Object> context);
+
+    /** as {@link #evaluate}, but {@link ExprPaths#MISSING} where this expression has no value instead of null */
+    public Object evaluateOrMissing(Map<String, Object> context) {
+        return evaluate(context);
+    }
 
     private static Map parseMap(Map <?, ? > o) {
         // LinkedHashMap: key order carries meaning for some operator documents
@@ -215,6 +221,72 @@ public abstract class Expr {
         }
     }
 
+    private static final Set<String> GET_FIELD_ARGUMENTS = Set.of("field", "input");
+
+    /**
+     * {@code {$getField: "name"}} or {@code {$getField: {field: ..., input: ...}}}: the field of that name, which may contain dots and
+     * dollars. It is no path, so an array as input has no field.
+     */
+    private static Expr getFieldOf(Object spec) {
+        Object fieldSpec = spec;
+        Object inputSpec = "$$CURRENT";
+
+        if (spec instanceof Map<?, ?> m && (m.isEmpty() || !m.keySet().iterator().next().toString().startsWith("$"))) {
+            for (Object key : m.keySet()) {
+                if (!GET_FIELD_ARGUMENTS.contains(key)) {
+                    throw expressionError(3041701, "$getField found an unknown argument: " + key);
+                }
+            }
+
+            if (!m.containsKey("field")) {
+                throw expressionError(3041702, "$getField requires 'field' to be specified");
+            }
+
+            if (!m.containsKey("input")) {
+                throw expressionError(3041703, "$getField requires 'input' to be specified");
+            }
+
+            fieldSpec = m.get("field");
+            inputSpec = m.get("input");
+        }
+
+        Expr field = parse(fieldSpec);
+        Expr input = parse(inputSpec);
+
+        return new ValueExpr() {
+            @Override
+            public Object toQueryObject() {
+                return UtilsMap.of("$getField", spec);
+            }
+
+            @Override
+            public Object evaluate(Map<String, Object> context) {
+                Object ret = evaluateOrMissing(context);
+                return ret == ExprPaths.MISSING ? null : ret;
+            }
+
+            @Override
+            public Object evaluateOrMissing(Map<String, Object> context) {
+                if (!(eval(field, context) instanceof String name)) {
+                    throw expressionError(3041704, "$getField requires 'field' to evaluate to type String");
+                }
+
+                Object document = evalOrMissing(input, context);
+
+                if (document == null) {
+                    return null;
+                }
+
+                if (!(document instanceof Map<?, ?> m)) {
+                    return ExprPaths.MISSING;
+                }
+
+                Object value = m.get(name);
+                return value == null && !m.containsKey(name) ? ExprPaths.MISSING : value;
+            }
+        };
+    }
+
     private static final Set<String> CONVERT_ARGUMENTS = Set.of("input", "to", "onError", "onNull", "base", "format", "byteOrder");
 
     /** parse() loses the code of an exception a builder throws, so what mongod refuses is refused on evaluation */
@@ -282,9 +354,22 @@ public abstract class Expr {
         .filter(m -> Modifier.isStatic(m.getModifiers()) && !m.isSynthetic())
         .toArray(Method[]::new);
 
+    /** an error that has mongod's code must not be lost while the builders of an operator are tried */
+    private static void rethrowRefusal(Exception e) {
+        Throwable cause = e instanceof java.lang.reflect.InvocationTargetException i ? i.getCause() : e;
+
+        if (cause instanceof MorphiumDriverException refusal && refusal.getMongoCode() != null) {
+            throw refusal;
+        }
+    }
+
     @SuppressWarnings("ConstantConditions")
     public static Expr parse(Object o) {
         Logger log = LoggerFactory.getLogger(Expr.class);
+
+        if (o instanceof Expr e) {
+            return e;
+        }
 
         if (o instanceof Map) {
             if (((Map) o).isEmpty()) {
@@ -298,6 +383,12 @@ public abstract class Expr {
                 // A map whose first key is not an operator is a document literal in expression
                 // position (e.g. {n: 1} as the sortBy spec of $sortArray) - MongoDB evaluates
                 // each value; failing here made every literal sub-document a parse error.
+                for (Object key : ((Map<?, ?>) o).keySet()) {
+                    if (key.toString().startsWith("$")) {
+                        throw expressionError(16410, "FieldPath field names may not start with '$'");
+                    }
+                }
+
                 return mapExpr((Map<String, Expr>) parseMap((Map) o));
             }
 
@@ -306,7 +397,13 @@ public abstract class Expr {
                 return literalValue(((Map) o).get("$literal"));
             }
 
+            // wrong numbers of operands and wrong parameters are refused before anything is built
+            ExprArity.check(k, ((Map<?, ?>) o).get(k));
             k = k.replaceAll("\\$", "");
+
+            if (k.equals("getField")) {
+                return getFieldOf(((Map<?, ?>) o).get("$getField"));
+            }
 
             if (k.equals("map") && ((Map) o).get("$map") instanceof Map) {
                 // Dispatch $map explicitly: the reflective k+"Expr" lookup would also match
@@ -393,7 +490,7 @@ public abstract class Expr {
                             log.debug("Wrong method, maybe... method needs more than one param, but we only have one");
                             continue;
                         } else if (m.getParameterCount() == 1 && m.getParameterTypes()[0].isArray() && !p.getClass().isArray()) {
-                            if (varargsFallback == null) {
+                            if (varargsFallback == null && p instanceof Expr) {
                                 varargsFallback = m;
                                 varargsOperand = (Expr) p;
                             }
@@ -420,6 +517,7 @@ public abstract class Expr {
                         m.setAccessible(true);
                         return (Expr) m.invoke(null, p);
                     } catch (Exception e) {
+                        rethrowRefusal(e);
                         log.error("Error during parsing of expr", e);
                     }
                 }
@@ -430,8 +528,21 @@ public abstract class Expr {
                     varargsFallback.setAccessible(true);
                     return (Expr) varargsFallback.invoke(null, (Object) new Expr[] {varargsOperand});
                 } catch (Exception e) {
+                    rethrowRefusal(e);
                     log.error("Error during parsing of expr", e);
                 }
+            }
+
+            if (((Map<?, ?>) o).get("$" + k) instanceof Map<?, ?> operand
+                    && !(ExprArity.rules().get("$" + k) instanceof ExprArity.Named)
+                    && (operand.isEmpty() || !operand.keySet().iterator().next().toString().startsWith("$"))) {
+                // no parameters of this operator: a literal document as its one operand, as in {$op: [document]}
+                // parsed here: what the builder loop catches loses its error code
+                return parse(UtilsMap.of("$" + k, Collections.singletonList(parse(operand))));
+            }
+
+            if (Arrays.stream(BUILDERS).noneMatch(m -> m.getName().equals(builder) || m.getName().equals(exprBuilder))) {
+                throw expressionError(168, "Unrecognized expression '$" + k + "'");
             }
 
             throw new IllegalArgumentException("could not parse operation " + k);
@@ -559,7 +670,11 @@ public abstract class Expr {
                 Map<String, Object> ret = new LinkedHashMap<>();
 
                 for (Map.Entry<String, Expr> e : map.entrySet()) {
-                    ret.put(e.getKey(), e.getValue().evaluate(context));
+                    Object value = e.getValue().evaluateOrMissing(context);
+
+                    if (value != ExprPaths.MISSING) {
+                        ret.put(e.getKey(), value);
+                    }
                 }
 
                 return ret;
@@ -762,6 +877,11 @@ public abstract class Expr {
         }
 
         return r;
+    }
+
+    private static Object evalOrMissing(Expr e, Map<String, Object> context) {
+        Object r = e.evaluateOrMissing(context);
+        return r instanceof Expr nested ? evalOrMissing(nested, context) : r;
     }
 
     public static Expr multiply(Expr e1, Expr e2) {
@@ -1010,6 +1130,12 @@ public abstract class Expr {
         return new OpExpr("arrayElemAt", Arrays.asList(array, index)) {
             @Override
             public Object evaluate(Map<String, Object> context) {
+                Object result = evaluateOrMissing(context);
+                return result == ExprPaths.MISSING ? null : result;
+            }
+
+            @Override
+            public Object evaluateOrMissing(Map<String, Object> context) {
                 Object lst = eval(array, context);
                 Object at = eval(index, context);
 
@@ -1029,9 +1155,9 @@ public abstract class Expr {
                     throw expressionError(28691, "$arrayElemAt's second argument must be representable as a 32-bit integer");
                 }
 
-                // a negative index counts from the end; mongod answers a missing value out of range, here it is null
+                // a negative index counts from the end, out of range there is no value
                 long i = n.intValue() < 0 ? (long) l.size() + n.intValue() : n.intValue();
-                return i >= 0 && i < l.size() ? l.get((int) i) : null;
+                return i >= 0 && i < l.size() ? l.get((int) i) : ExprPaths.MISSING;
             }
         };
     }
@@ -1163,7 +1289,7 @@ public abstract class Expr {
                     bindVariable(eff, name, el);
                     bindVariable(eff, indexName, index++);
 
-                    if (isTruthy(eval(cond, eff))) {
+                    if (MongoNumbers.isTrue(eval(cond, eff))) {
                         ret.add(el);
                     }
                 }
@@ -1193,8 +1319,14 @@ public abstract class Expr {
         return new OpExprNoList("first", e) {
             @Override
             public Object evaluate(Map<String, Object> context) {
+                Object result = evaluateOrMissing(context);
+                return result == ExprPaths.MISSING ? null : result;
+            }
+
+            @Override
+            public Object evaluateOrMissing(Map<String, Object> context) {
                 // Outside $group, $first is the array operator (MongoDB 4.4+): first element,
-                // null for null/missing input, "missing" (represented as null) for empty arrays.
+                // null for null/missing input, no value for empty arrays.
                 Object v = eval(e, context);
 
                 if (v == null) {
@@ -1202,7 +1334,7 @@ public abstract class Expr {
                 }
 
                 if (v instanceof List) {
-                    return ((List<?>) v).isEmpty() ? null : ((List<?>) v).get(0);
+                    return ((List<?>) v).isEmpty() ? ExprPaths.MISSING : ((List<?>) v).get(0);
                 }
 
                 throw new IllegalArgumentException("$first requires an array outside of $group, got " + v.getClass().getName());
@@ -1214,7 +1346,7 @@ public abstract class Expr {
         return new OpExpr("in", Arrays.asList(elem, array)) {
             @Override
             public Object evaluate(Map<String, Object> context) {
-                Object v = eval(elem, context);
+                Object v = evalOrMissing(elem, context);
                 Object arr = eval(array, context);
 
                 if (!(arr instanceof List) && (arr == null || !arr.getClass().isArray())) {
@@ -1230,7 +1362,7 @@ public abstract class Expr {
                         value = eval((Expr) value, context);
                     }
 
-                    if (valueEquals(value, v)) {
+                    if (equalOrMissing(value, v)) {
                         return true;
                     }
                 }
@@ -1327,6 +1459,12 @@ public abstract class Expr {
         return new OpExprNoList("last", e) {
             @Override
             public Object evaluate(Map<String, Object> context) {
+                Object result = evaluateOrMissing(context);
+                return result == ExprPaths.MISSING ? null : result;
+            }
+
+            @Override
+            public Object evaluateOrMissing(Map<String, Object> context) {
                 // Outside $group, $last is the array operator (MongoDB 4.4+) - see first(Expr).
                 Object v = eval(e, context);
 
@@ -1335,7 +1473,7 @@ public abstract class Expr {
                 }
 
                 if (v instanceof List) {
-                    return ((List<?>) v).isEmpty() ? null : ((List<?>) v).get(((List<?>) v).size() - 1);
+                    return ((List<?>) v).isEmpty() ? ExprPaths.MISSING : ((List<?>) v).get(((List<?>) v).size() - 1);
                 }
 
                 throw new IllegalArgumentException("$last requires an array outside of $group, got " + v.getClass().getName());
@@ -1737,12 +1875,8 @@ public abstract class Expr {
 
                 Object nVal = evalParam(params, "n", context);
 
-                if (!(nVal instanceof Number) || ((Number) nVal).intValue() < 1) {
-                    throw new IllegalArgumentException("$" + op + ": n must be a positive integer");
-                }
-
+                int n = ExprArity.positiveN(nVal);
                 List<Object> lst = new ArrayList<>((List<?>) in);
-                int n = ((Number) nVal).intValue();
 
                 switch (op) {
                     case "firstN":
@@ -1771,15 +1905,6 @@ public abstract class Expr {
     private static void bindVariable(Map<String, Object> context, String name, Object value) {
         context.put(name, value);
         context.put("$" + name, value);
-    }
-
-    /** mongod's truthiness: null, false and numeric zero are false, everything else is true. */
-    private static boolean isTruthy(Object v) {
-        if (v == null || Boolean.FALSE.equals(v)) {
-            return false;
-        }
-
-        return !(v instanceof Number) || ((Number) v).doubleValue() != 0;
     }
 
     private static Instant toInstant(String op, Object d) {
@@ -1975,6 +2100,30 @@ public abstract class Expr {
         return BsonOrder.compare(a, b);
     }
 
+    /**
+     * The order of two values of which one may be {@link ExprPaths#MISSING}: a missing value is above MinKey and below everything else,
+     * null included.
+     */
+    public static int compareOrMissing(Object a, Object b) {
+        if (a == ExprPaths.MISSING || b == ExprPaths.MISSING) {
+            if (a == b) {
+                return 0;
+            }
+
+            if (a == ExprPaths.MISSING) {
+                return b instanceof MongoMinKey ? 1 : -1;
+            }
+
+            return a instanceof MongoMinKey ? -1 : 1;
+        }
+
+        return BsonOrder.compare(a, b);
+    }
+
+    private static boolean equalOrMissing(Object a, Object b) {
+        return a == ExprPaths.MISSING || b == ExprPaths.MISSING ? a == b : valueEquals(a, b);
+    }
+
     /** as {@link #compareSameType}: used by $sortArray, $maxN and $minN */
     private static int compareValues(Object a, Object b) {
         return BsonOrder.compare(a, b);
@@ -2008,7 +2157,7 @@ public abstract class Expr {
                 int idx = 0;
 
                 while (result && idx < expressions.length) {
-                    result = isTruthy(eval(expressions[idx], context));
+                    result = MongoNumbers.isTrue(eval(expressions[idx], context));
                     idx++;
                 }
 
@@ -2026,7 +2175,7 @@ public abstract class Expr {
                 int idx = 0;
 
                 while (!result && idx < expressions.length) {
-                    result = isTruthy(eval(expressions[idx], context));
+                    result = MongoNumbers.isTrue(eval(expressions[idx], context));
                     idx++;
                 }
 
@@ -2100,7 +2249,7 @@ public abstract class Expr {
             public Object evaluate(Map<String, Object> context) {
                 Object v = eval(expression, context);
 
-                return !isTruthy(v);
+                return !MongoNumbers.isTrue(v);
             }
         };
     }
@@ -2110,8 +2259,8 @@ public abstract class Expr {
         return new OpExpr("cmp", Arrays.asList(e1, e2)) {
             @Override
             public Object evaluate(Map<String, Object> context) {
-                //noinspection unchecked
-                return compareSameType(eval(e1, context), eval(e2, context));
+                // MOR-151: values of different types are ordered by the BSON type, as mongod does
+                return compareOrMissing(evalOrMissing(e1, context), evalOrMissing(e2, context));
             }
         };
     }
@@ -2129,18 +2278,7 @@ public abstract class Expr {
         return new OpExpr("eq", Arrays.asList(e1, e2)) {
             @Override
             public Object evaluate(Map<String, Object> context) {
-                var v1 = eval(e1, context);
-                var v2 = eval(e2, context);
-
-                if (v1 == null) {
-                    return v2 == null;
-                }
-
-                if (v2 == null) {
-                    return v1 == null;
-                }
-
-                return valueEquals(v1, v2);
+                return equalOrMissing(evalOrMissing(e1, context), evalOrMissing(e2, context));
             }
         };
     }
@@ -2158,18 +2296,7 @@ public abstract class Expr {
         return new OpExpr("ne", Arrays.asList(e1, e2)) {
             @Override
             public Object evaluate(Map<String, Object> context) {
-                var v1 = eval(e1, context);
-                var v2 = eval(e2, context);
-
-                if (v1 == null) {
-                    return v2 != null;
-                }
-
-                if (v2 == null) {
-                    return v1 != null;
-                }
-
-                return !valueEquals(v1, v2);
+                return !equalOrMissing(evalOrMissing(e1, context), evalOrMissing(e2, context));
             }
         };
     }
@@ -2187,12 +2314,8 @@ public abstract class Expr {
         return new OpExpr("gt", Arrays.asList(e1, e2)) {
             @Override
             public Object evaluate(Map<String, Object> context) {
-                //noinspection unchecked
-                Object eval1 = eval(e1, context);
-                Object eval2 = eval(e2, context);
-
                 // MOR-151: values of different types are ordered by the BSON type, as mongod does
-                return BsonOrder.compare(eval1, eval2) > 0;
+                return compareOrMissing(evalOrMissing(e1, context), evalOrMissing(e2, context)) > 0;
             }
         };
     }
@@ -2210,12 +2333,8 @@ public abstract class Expr {
         return new OpExpr("lt", Arrays.asList(e1, e2)) {
             @Override
             public Object evaluate(Map<String, Object> context) {
-                //noinspection unchecked
-                Object eval1 = eval(e1, context);
-                Object eval2 = eval(e2, context);
-
                 // MOR-151: values of different types are ordered by the BSON type, as mongod does
-                return BsonOrder.compare(eval1, eval2) < 0;
+                return compareOrMissing(evalOrMissing(e1, context), evalOrMissing(e2, context)) < 0;
             }
         };
     }
@@ -2233,12 +2352,8 @@ public abstract class Expr {
         return new OpExpr("gte", Arrays.asList(e1, e2)) {
             @Override
             public Object evaluate(Map<String, Object> context) {
-                //noinspection unchecked
-                Object eval1 = eval(e1, context);
-                Object eval2 = eval(e2, context);
-
                 // MOR-151: values of different types are ordered by the BSON type, as mongod does
-                return BsonOrder.compare(eval1, eval2) >= 0;
+                return compareOrMissing(evalOrMissing(e1, context), evalOrMissing(e2, context)) >= 0;
             }
         };
     }
@@ -2256,12 +2371,8 @@ public abstract class Expr {
         return new OpExpr("lte", Arrays.asList(e1, e2)) {
             @Override
             public Object evaluate(Map<String, Object> context) {
-                //noinspection unchecked
-                Object eval1 = eval(e1, context);
-                Object eval2 = eval(e2, context);
-
                 // MOR-151: values of different types are ordered by the BSON type, as mongod does
-                return BsonOrder.compare(eval1, eval2) <= 0;
+                return compareOrMissing(evalOrMissing(e1, context), evalOrMissing(e2, context)) <= 0;
             }
         };
     }
@@ -2271,26 +2382,40 @@ public abstract class Expr {
         return new OpExpr("cond", Arrays.asList(condition, caseTrue, caseFalse)) {
             @Override
             public Object evaluate(Map<String, Object> context) {
-                Object condResult = eval(condition, context);
-                boolean isTrue = condResult != null
-                        && !Boolean.FALSE.equals(condResult)
-                        && !Integer.valueOf(0).equals(condResult);
-                return isTrue ? eval(caseTrue, context) : eval(caseFalse, context);
+                return MongoNumbers.isTrue(eval(condition, context)) ? eval(caseTrue, context) : eval(caseFalse, context);
+            }
+
+            @Override
+            public Object evaluateOrMissing(Map<String, Object> context) {
+                return evalOrMissing(MongoNumbers.isTrue(eval(condition, context)) ? caseTrue : caseFalse, context);
             }
         };
     }
 
     public static Expr ifNull(Expr toCheck, Expr resultIfNull) {
-        return new OpExpr("ifNull", Arrays.asList(toCheck, resultIfNull)) {
+        return ifNull(new Expr[] {toCheck, resultIfNull});
+    }
+
+    /** the first operand that is neither null nor missing, the last one as it is if there is none */
+    public static Expr ifNull(Expr... operands) {
+        return new OpExpr("ifNull", Arrays.asList(operands)) {
             @Override
             public Object evaluate(Map<String, Object> context) {
-                Object result = eval(toCheck, context);
+                Object result = evaluateOrMissing(context);
+                return result == ExprPaths.MISSING ? null : result;
+            }
 
-                if (result == null) {
-                    return eval(resultIfNull, context);
+            @Override
+            public Object evaluateOrMissing(Map<String, Object> context) {
+                for (int i = 0; i < operands.length - 1; i++) {
+                    Object result = eval(operands[i], context);
+
+                    if (result != null) {
+                        return result;
+                    }
                 }
 
-                return result;
+                return evalOrMissing(operands[operands.length - 1], context);
             }
         };
     }
@@ -2316,10 +2441,19 @@ public abstract class Expr {
         return new MapOpExpr("switch", branches1) {
             @Override
             public Object evaluate(Map<String, Object> context) {
+                return eval(branch(context), context);
+            }
+
+            @Override
+            public Object evaluateOrMissing(Map<String, Object> context) {
+                return evalOrMissing(branch(context), context);
+            }
+
+            private Expr branch(Map<String, Object> context) {
                 // branches are checked in iteration order - pass a LinkedHashMap to keep mongod's semantics
                 for (Map.Entry<Expr, Expr> branch : branches.entrySet()) {
-                    if (isTruthy(eval(branch.getKey(), context))) {
-                        return eval(branch.getValue(), context);
+                    if (MongoNumbers.isTrue(eval(branch.getKey(), context))) {
+                        return branch.getValue();
                     }
                 }
 
@@ -2327,7 +2461,7 @@ public abstract class Expr {
                     throw new IllegalArgumentException("$switch could not find a matching branch for an input, and no default was specified");
                 }
 
-                return eval(defaultCase, context);
+                return defaultCase;
             }
         };
     }
@@ -3118,12 +3252,19 @@ public abstract class Expr {
         };
     }
 
+    /** with one operand an array is the documents to merge */
     public static Expr mergeObjects(Expr doc) {
         return new OpExprNoList("mergeObjects", doc) {
             @Override
             public Object evaluate(Map<String, Object> context) {
                 Object v = eval(doc, context);
-                return v == null ? new LinkedHashMap<String, Object>() : v;
+                Map<String, Object> res = new LinkedHashMap<>();
+
+                for (Object item : v instanceof List<?> l ? l : Collections.singletonList(v)) {
+                    mergeInto(res, item);
+                }
+
+                return res;
             }
         };
     }
@@ -3132,26 +3273,23 @@ public abstract class Expr {
         return new OpExpr("mergeObjects", Arrays.asList(docs)) {
             @Override
             public Object evaluate(Map<String, Object> context) {
-                Map<String, Object> res = new HashMap<>();
+                Map<String, Object> res = new LinkedHashMap<>();
 
                 for (Expr e : docs) {
-                    Object val = eval(e, context);
-
-                    if (val == null) {
-                        continue;
-                    }
-
-                    if (!(val instanceof Map)) {
-                        throw new IllegalArgumentException("cannot merge non documents!");
-                    }
-
-                    //noinspection unchecked
-                    res.putAll((Map <? extends String, ? >) val);
+                    mergeInto(res, eval(e, context));
                 }
 
                 return res;
             }
         };
+    }
+
+    private static void mergeInto(Map<String, Object> target, Object value) {
+        if (value instanceof Map<?, ?> m) {
+            m.forEach((k, v) -> target.put(String.valueOf(k), v));
+        } else if (value != null) {
+            throw expressionError(40400, "$mergeObjects requires object inputs, but an input is of type " + bsonTypeName(value));
+        }
     }
 
     /**
@@ -3172,7 +3310,7 @@ public abstract class Expr {
             @Override
             public Object evaluate(Map<String, Object> context) {
                 for (Object element : arrayOperand(op, code, eval(array, context))) {
-                    if (isTruthy(element) != all) {
+                    if (MongoNumbers.isTrue(element) != all) {
                         return !all;
                     }
                 }
@@ -4052,16 +4190,13 @@ public abstract class Expr {
         return new OpExprNoList("type", e) {
             @Override
             public Object evaluate(Map<String, Object> context) {
-                return bsonTypeName(eval(e, context));
+                Object value = evalOrMissing(e, context);
+                return value == ExprPaths.MISSING ? "missing" : bsonTypeName(value);
             }
         };
     }
 
-    /**
-     * BSON type name as returned by MongoDB's $type expression operator. A missing field
-     * cannot be distinguished from an explicit null here, so both report "null" (the server
-     * would report "missing" for absent fields).
-     */
+    /** BSON type name as returned by MongoDB's $type expression operator; "missing" is up to the caller */
     static String bsonTypeName(Object v) {
         if (v == null) {
             return "null";
@@ -4631,6 +4766,15 @@ public abstract class Expr {
 
             @Override
             public Object evaluate(Map<String, Object> context) {
+                return eval(in, bind(context));
+            }
+
+            @Override
+            public Object evaluateOrMissing(Map<String, Object> context) {
+                return evalOrMissing(in, bind(context));
+            }
+
+            private Map<String, Object> bind(Map<String, Object> context) {
                 Map<String, Object> effectiveContext = new HashMap<>(context);
 
                 for (String k : vars.keySet()) {
@@ -4638,10 +4782,17 @@ public abstract class Expr {
                         variableName(k);
                     }
 
-                    bindVariable(effectiveContext, k, eval(vars.get(k), context));
+                    Object value = evalOrMissing(vars.get(k), context);
+
+                    if (value == ExprPaths.MISSING) {
+                        // an unbound variable resolves to a missing value
+                        effectiveContext.remove("$" + k);
+                    } else {
+                        bindVariable(effectiveContext, k, value);
+                    }
                 }
 
-                return eval(in, effectiveContext);
+                return effectiveContext;
             }
         };
     }
@@ -4975,8 +5126,14 @@ public abstract class Expr {
 
         @Override
         public Object evaluate(Map<String, Object> context) {
+            Object ret = evaluateOrMissing(context);
+            return ret == ExprPaths.MISSING ? null : ret;
+        }
+
+        @Override
+        public Object evaluateOrMissing(Map<String, Object> context) {
             String p = fieldRef.substring(1);
-            String[] pth = p.split("\\.");
+            String[] pth = p.indexOf('.') < 0 ? new String[] {p} : p.split("\\.");
 
             // the variables of $map, $filter and $reduce: without a loop that binds them mongod refuses the expression
             if (p.startsWith("$") && LOOP_VARIABLES.contains(pth[0]) && (context == null || !context.containsKey(pth[0]))) {
@@ -4988,33 +5145,29 @@ public abstract class Expr {
             }
 
             if (context.containsKey(pth[0])) {
-                Object val = context.get(pth[0]);
-
-                for (int i = 1; i < pth.length; i++) {
-                    if (val == null) {
-                        return null;
-                    }
-
-                    if (i < pth.length) {
-                        if (val instanceof Map) {
-                            val = ((Map) val).get(pth[i]);
-                        } else if (val instanceof List) {
-                            try {
-                                int idx = Integer.parseInt(pth[i]);
-                                val = ((List) val).get(idx);
-                            } catch (Exception e) {
-                                //wrong index
-                            }
-                        }
-                    }
-                }
-
-                return val;
+                return ExprPaths.resolve(context.get(pth[0]), pth, 1);
             }
 
-            AnnotationAndReflectionHelper an = new AnnotationAndReflectionHelper(true);
-            String n = an.convertCamelCase(fieldRef.substring(1));
-            return context.get(n);
+            if ("$ROOT".equals(pth[0]) || "$CURRENT".equals(pth[0])) {
+                return ExprPaths.resolve(withoutVariables(context), pth, 1);
+            }
+
+            String n = new AnnotationAndReflectionHelper(true).convertCamelCase(p);
+            Object ret = context.get(n);
+            return ret == null && !context.containsKey(n) ? ExprPaths.MISSING : ret;
+        }
+
+        /** the context is the document plus the variables, which are no fields of it */
+        private static Map<String, Object> withoutVariables(Map<String, Object> context) {
+            for (String key : context.keySet()) {
+                if (key.startsWith("$")) {
+                    Map<String, Object> ret = new LinkedHashMap<>(context);
+                    ret.keySet().removeIf(k -> k.startsWith("$"));
+                    return ret;
+                }
+            }
+
+            return context;
         }
 
         @Override
