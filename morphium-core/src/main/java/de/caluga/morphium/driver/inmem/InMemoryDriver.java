@@ -5370,6 +5370,54 @@ public class InMemoryDriver implements MorphiumDriver, MongoConnection {
                 if (c instanceof Map) {
                     collation = (Map<String, Object>) c;
                 }
+            } else if (!innerCmd.containsKey("findAndModify") && !innerCmd.containsKey("findandmodify")
+                    && (innerCmd.containsKey("delete") || innerCmd.containsKey("update"))) {
+                // #584: the plan of a write is the plan of the filter of its first statement, as on mongod
+                boolean delete = innerCmd.containsKey("delete");
+                innerName = delete ? "delete" : "update";
+                Object statements = innerCmd.get(delete ? "deletes" : "updates");
+                if (statements instanceof List<?> list && !list.isEmpty() && list.get(0) instanceof Map<?, ?> first) {
+                    Map<String, Object> statement = (Map<String, Object>) first;
+                    if (statement.get("q") instanceof Map) {
+                        query = (Map<String, Object>) statement.get("q");
+                    }
+                    if (statement.get("collation") instanceof Map) {
+                        collation = (Map<String, Object>) statement.get("collation");
+                    }
+                    boolean one = delete ? Integer.valueOf(1).equals(toNullableInt(statement.get("limit")))
+                            : !Boolean.TRUE.equals(statement.get("multi"));
+                    limit = one ? 1 : null;
+                }
+            } else if (innerCmd.containsKey("findAndModify") || innerCmd.containsKey("findandmodify")) {
+                innerName = "findAndModify";
+                if (innerCmd.get("query") instanceof Map) {
+                    query = (Map<String, Object>) innerCmd.get("query");
+                }
+                if (innerCmd.get("sort") instanceof Map) {
+                    sort = (Map<String, Object>) innerCmd.get("sort");
+                }
+                if (innerCmd.get("collation") instanceof Map) {
+                    collation = (Map<String, Object>) innerCmd.get("collation");
+                }
+                limit = 1;
+            } else if (innerCmd.containsKey("distinct") || innerCmd.containsKey("mapReduce")) {
+                innerName = innerCmd.containsKey("distinct") ? "distinct" : "mapReduce";
+                if (innerCmd.get("query") instanceof Map) {
+                    query = (Map<String, Object>) innerCmd.get("query");
+                }
+                if (innerCmd.get("collation") instanceof Map) {
+                    collation = (Map<String, Object>) innerCmd.get("collation");
+                }
+            } else if (innerCmd.containsKey("aggregate")) {
+                // a leading $match is planned like a find filter (mongod pushes it down)
+                innerName = "aggregate";
+                if (innerCmd.get("pipeline") instanceof List<?> stages && !stages.isEmpty()
+                        && stages.get(0) instanceof Map<?, ?> first && first.get("$match") instanceof Map<?, ?> match) {
+                    query = (Map<String, Object>) match;
+                }
+                if (innerCmd.get("collation") instanceof Map) {
+                    collation = (Map<String, Object>) innerCmd.get("collation");
+                }
             }
         }
 

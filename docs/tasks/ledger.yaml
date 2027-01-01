@@ -4363,3 +4363,16 @@ tasks:
   - 'Such a record is stored and read back, or refused when it is stored'
   source:
   - morphium-core/src/main/java/de/caluga/morphium/objectmapping/ObjectMapperImpl.java
+- id: MOR-274
+  title: 'InMemoryDriver: explain of a delete, update, findAndModify, distinct, aggregate or mapReduce ignores its filter'
+  type: defect
+  status: done
+  priority: 3
+  effort: S
+  ticket: 'GitHub #584'
+  description: 'Found by reconciling the open points of #584 with the code: only find and count were planned by InMemoryDriver.runCommand(ExplainCommand), the other wrapped commands answered the plan of an empty query (COLLSCAN, parsedQuery {}) whatever their filter, and a filter mongod refuses was not refused. The other points of the comment thread (invalid filters without a code, capped collection without max, tailable cursor) were already fixed on develop (#697, #675).'
+  acceptance:
+  - 'A test compares the parsedQuery of explain for find, delete, update, findAndModify, distinct, aggregate and count with a filter on mongod and the InMemoryDriver'
+  evidence: 'InMemMongodDifferencesTest (pooled and inmem): red before on the InMemoryDriver (delete, update, findAndModify, distinct, aggregate planned {}), green after; executionStats of the same commands answer; a capped collection without max takes inserts on both drivers.'
+  source:
+  - morphium-core/src/main/java/de/caluga/morphium/driver/inmem/InMemoryDriver.java

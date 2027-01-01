@@ -363,6 +363,9 @@ One atomic conditional update or upsert per repository method (`where`, `set`, `
 
 ### Fixed
 
+#### InMemoryDriver and PoppyDB: `explain` of a write, `findAndModify`, `distinct`, `aggregate` or `mapReduce` plans its filter (#584)
+Only `find` and `count` were planned; `explain` of the others answered the plan of an empty query (`COLLSCAN`, `parsedQuery: {}`) whatever the filter was, and did not refuse a filter that mongod refuses. The filter of the first statement of a `delete` or `update` (one document unless `multi` or a limit other than 1), the `query` of `findAndModify`, `distinct` and `mapReduce` and a leading `$match` of an `aggregate` are planned now, with their collation, and `executionStats` runs that filter. A capped collection without `max` takes inserts (pinned by a test).
+
 #### InMemoryDriver and PoppyDB: filters, regular expressions, collations, hints and `$pull` answer as MongoDB does (#697, #584)
 - An invalid filter is refused with the code of MongoDB by every command, also for a missing collection. `$comment` is ignored (it matched nothing), `$alwaysTrue`
   and `$alwaysFalse` work, `$text` needs a text index (error 27) and `count` with `$text` works.

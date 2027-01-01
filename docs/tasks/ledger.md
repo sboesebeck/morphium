@@ -4,7 +4,7 @@ As of 2026-10-15. Generated from `docs/tasks/ledger.yaml` with `python3 scripts/
 
 Sources: [reproduction](../research/reproduction-results.md), [jakarta-data](../research/jakarta-data-1.1.md), [other-clients](../research/other-clients.md)
 
-Status: open 35, blocked 2, done 203
+Status: open 35, blocked 2, done 204
 
 ## Overview
 
@@ -250,6 +250,7 @@ Status: open 35, blocked 2, done 203
 | MOR-228 | done | 3 | defect | InMemoryDriver expressions: $add with a null operand and $arrayElemAt with a negative index | S |  | MOR-155 |
 | MOR-229 | done | 3 | implementation | InMemoryDriver: _id with an operator map ($in, $eq, a range) is a collection scan when only the _id index exists | S |  | MOR-161 |
 | MOR-271 | done | 3 | defect | InMemoryDriver: an update without upsert that matches nothing creates the database | S |  |  |
+| MOR-274 | done | 3 | defect | InMemoryDriver: explain of a delete, update, findAndModify, distinct, aggregate or mapReduce ignores its filter | S | GitHub #584 |  |
 
 ## Details
 
@@ -4327,4 +4328,20 @@ Acceptance:
 - Such a record is stored and read back, or refused when it is stored
 
 Source: morphium-core/src/main/java/de/caluga/morphium/objectmapping/ObjectMapperImpl.java
+
+### MOR-274 InMemoryDriver: explain of a delete, update, findAndModify, distinct, aggregate or mapReduce ignores its filter
+
+Status **done**, priority 3, type defect, effort S
+
+Found by reconciling the open points of #584 with the code: only find and count were planned by InMemoryDriver.runCommand(ExplainCommand), the other wrapped commands answered the plan of an empty query (COLLSCAN, parsedQuery {}) whatever their filter, and a filter mongod refuses was not refused. The other points of the comment thread (invalid filters without a code, capped collection without max, tailable cursor) were already fixed on develop (#697, #675).
+
+Evidence: InMemMongodDifferencesTest (pooled and inmem): red before on the InMemoryDriver (delete, update, findAndModify, distinct, aggregate planned {}), green after; executionStats of the same commands answer; a capped collection without max takes inserts on both drivers.
+
+Acceptance:
+
+- A test compares the parsedQuery of explain for find, delete, update, findAndModify, distinct, aggregate and count with a filter on mongod and the InMemoryDriver
+
+Source: morphium-core/src/main/java/de/caluga/morphium/driver/inmem/InMemoryDriver.java
+
+Ticket: GitHub #584
 
