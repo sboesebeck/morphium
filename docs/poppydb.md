@@ -300,12 +300,30 @@ Practical tips:
 2. Start at least one node, write the test data you need, then bring additional members online—they will clone the existing data automatically.
 3. Keep in mind that this is still meant for testing: persistence and durability are unchanged.
 
-**Log-recency voting, PreVote and candidacy restraint.** Elections compare the candidates'
-replication position per Raft: a node that is behind loses the vote against a more caught-up
-peer, and the denial is logged (`denied vote to <peer> (candidate log behind: candidateIndex=0
-< myIndex=422831)`). `ReplicationManager` reports its position to the election layer whenever
-it can have changed - including right after the initial sync seeds it - so a freshly synced
-node does not report 0 and lock itself out.
+**Data-aware voting, PreVote and candidacy restraint.** A node without any data (replication
+position 0) never wins against a voter that has data; the denial is logged (`denied vote to
+<peer> (candidate log behind: candidateIndex=0 < myIndex=422831)`). On top of that a voter
+refuses a candidate whose data is older than its own (`denied vote to <peer> (candidate data is
+older: ...)`), so that a write acknowledged with `w: "majority"` survives the loss of the primary,
+also when the member that lags behind has the higher priority. A node that is behind does not
+refuse an up-to-date candidate because of its lower priority either.
+
+**Limits of that guarantee** - it is not the full Raft log comparison, because PoppyDB's change
+stream sequences are local to a primary:
+
+- Positions are compared only between members that followed (or were) the same leader under the
+  same election term. Across different leaders or terms nothing is compared, and the rules
+  above for data/no data and priority decide alone. This includes a leader that was re-elected
+  while some members kept replicating from it and others were restarted in between.
+- A member that restarted has no position until it has synced again; one that lost its data
+  counts as lost, like a dead member. While a member's store is emptied for a full sync, it still
+  votes by what it knew before, but offers no position of its own.
+- The refusal is bounded: once the set has been without a leader for five maximum election
+  timeouts (20 s with the defaults), a voter grants the vote anyway and logs a WARN naming both
+  positions. Then availability wins and acknowledged writes may be lost - for example when the
+  only member holding them cannot become primary (priority 0, frozen, just stepped down).
+- The guarantee needs all members upgraded: an older node sends no position and refuses nothing.
+- `w: 1` writes that no other member copied can still be lost, as on MongoDB.
 
 Two mechanisms build on that:
 
@@ -393,6 +411,9 @@ When using entities with `@WriteSafety(level = SafetyLevel.WAIT_FOR_ALL_SLAVES)`
 - In a replica set **without elections** (static primary), if no secondary has reported yet the server returns a `writeConcernError` after a brief grace period (100ms) instead of waiting for the full `wtimeout`. This allows you to store documents on the primary before starting secondary nodes
 - In a replica set **with elections** there is no such shortcut: a new primary has just been elected by a majority, its secondaries report once they have connected. A wait ends with their reports, at `wtimeout` (also without one, or with `wtimeout: 0`: after 10 s) or when the primary steps down
 - Once secondaries connect, writes will properly wait for replication acknowledgment
+
+A write acknowledged with `w: "majority"` is protected against a primary failover within the limits
+listed under "Data-aware voting" above.
 
 On MongoDB, `WAIT_FOR_ALL_SLAVES` also sends `j: true` (see "Write Safety" in `developer-guide.md`). PoppyDB
 never gets that implied flag: it has no journal (`MorphiumDriver.hasJournal()` is `false`), so the write

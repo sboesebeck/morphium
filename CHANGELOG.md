@@ -363,6 +363,9 @@ One atomic conditional update or upsert per repository method (`where`, `set`, `
 
 ### Fixed
 
+#### PoppyDB: a member with older data no longer wins an election (#713)
+A secondary that lagged behind could be elected after a failover, most easily one with a higher priority, and writes acknowledged with `w: "majority"` were gone. A voter now refuses a candidate whose data is older than its own, as far as both followed the same leader under the same term, and no longer refuses an up-to-date candidate for its lower priority. The refusal ends after five maximum election timeouts without a leader (20 s by default, WARN in the log), so such an election can take longer than before. It needs all members upgraded; limits in `docs/poppydb.md`.
+
 #### Explicit collations match as on MongoDB (#709)
 The InMemoryDriver approximated collations with `java.text.Collator`, so most case pairs outside ASCII, `numericOrdering`, `alternate`, `caseLevel`, `backwards` and the tailorings of a locale gave other results than MongoDB. With `com.ibm.icu:icu4j` (57.1, the ICU of mongod 9.0) on the class path it compares as mongod does; PoppyDB brings it, morphium-core declares it optional, and without it the old comparison stays and one warning says so. The collation of a command now also applies to `$group`, `$sortByCount`, `$bucket`, `$lookup`, `$graphLookup`, `$merge`, the accumulators `$addToSet`, `$setUnion`, `$min` and `$max`, the update operators, `arrayFilters` and the positional `$`, which compared binary before, with or without ICU4J. `caseFirst` and `backwards` are refused where mongod refuses them, and `distinct` under a collation no longer reports 1 and 1.0 as two values. `QueryHelper.getCollator`, `BsonOrder.compare`, `evaluateExprWithCollation` and `collationKey` take or return a `StringCollator` now.
 
