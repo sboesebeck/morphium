@@ -325,7 +325,7 @@ PoppyDB keeps the reply of the latest write of a session: a repetition on any co
 By default it is still a `double` and loses precision. `ObjectMappingSettings.useBsonDecimal128(true)` writes decimal128; both forms are read. The default flips in the next major. See item 15 of the [migration guide](https://github.com/sboesebeck/morphium/blob/v7.0.0/docs/howtos/migration-v6-to-v7.md).
 
 #### `@Embedded` records and `SingleValueMapper` (MOR-035)
-A `record` with `@Embedded` works in fields, lists and maps; `SingleValueMapper.of(Email.class)` stores a one-component record as a scalar. Records as entities are not supported (#116, #334 stay open).
+A `record` with `@Embedded` works in fields, lists and maps; `SingleValueMapper.of(Email.class)` stores a one-component record as a scalar. A record as `@Entity` is partly supported, see MOR-273 below.
 
 #### `KeyRename`: rename stored keys of embedded documents (MOR-016)
 `KeyRename.in(morphium, Owner.class).at("children").snakeToCamel().apply()`; it refuses to overwrite a key. See `docs/howtos/embedded-key-migration.md`.

@@ -85,6 +85,7 @@ Come from 6.2 or older? Do [6.2 to 6.3](migration-v6_2-to-v6_3.md) first.
 | [54](#54-async-watches-run-on-threads-of-their-own-618) | `watchAsync`/`watchDbAsync` run on threads of their own, in parallel; pipeline and running flag of `watchDbAsync` take effect | you start async watches, above all several, with the `SingleMongoConnectDriver`, with a pipeline or your own flag, or read `getActiveThreads()` | size the connection pool for one connection per watch, see the item |
 | [55](#55-borrowed-connections-of-the-wire-drivers-617-623) | `PooledDriver.getBorrowedConnections()` is keyed by the connection, not by the local port; an interrupted `SingleMongoConnectDriver.getConnection()` raises | you read that map, or interrupt threads that wait for the single connection | use the map's values; handle the `MorphiumDriverException` |
 | [59](#59-the-connection-url-is-applied-completely-358) | TLS, credentials and `authSource` of `atlasUrl` are used; `+` stays a `+`; an unusable value is refused | you set `atlasUrl` | check TLS and login of the URL against the server |
+| [60](#60-querytail-goes-on-while-the-collection-is-quiet-and-raises-errors-676) | `Query.tail()` goes on while the collection is quiet, and raises errors instead of returning | you call `Query.tail()` against MongoDB or PoppyDB | end it from the callback or by closing Morphium; catch the exceptions and start it again |
 | [61](#61-an-aggregation-with-merge-is-retried-like-a-write-667) | An aggregation with `$merge` is retried like a write; a lost reply raises `MorphiumWriteStateUnknownException` | you run aggregations with `$merge` | reconcile, or make the `$merge` idempotent, before you run it again |
 | [62](#62-localthreshold-takes-effect-625) | `driverSettings().setLocalThreshold(...)` reaches the driver; the default is -1 (off) instead of 15 | your configuration sets `localThreshold` | check the value, or remove it to keep the load distribution of 6.x |
 | [64](#64-async-operations-run-in-parallel-644) | Async reads and `queueTask` run in parallel, up to a quarter of `maxConnections` | your callbacks rely on running one at a time | synchronize, or set `threadPoolAsyncOpMaxSize` to 1 |
@@ -111,6 +112,7 @@ Come from 6.2 or older? Do [6.2 to 6.3](migration-v6_2-to-v6_3.md) first.
 | [50](#50-database-and-collection-names-follow-mongods-namespace-rules-551) | InMemoryDriver and PoppyDB refuse database and collection names that mongod refuses | an entity with `useFQN` is a nested class, a messaging topic contains `$`, or a name is very long | give the entity a `collectionName`, rename the topic |
 | [51](#51-server-side-javascript-sandbox-time-limit-mongod-semantics-and-mapreduce-result-types) | Server-side JavaScript in the InMemoryDriver/PoppyDB is sandboxed, time-limited and follows mongod; mapReduce result types are BSON values instead of JSON strings/JSON objects | you run `$where`, `$function` or mapReduce on the in-memory driver or PoppyDB, read field names as `$where` globals, catch script errors as false/null, or read mapReduce results as `JSONObject`/`JSONArray`/strings | write `this.a` instead of `a`; catch the coded `MorphiumDriverException`; expect `Map`/`List`/Date/id types and numeric keys of their real type |
 | [58](#58-a-unique-index-on-existing-duplicates-is-refused-616) | A unique index on existing duplicates is refused (InMemoryDriver, PoppyDB) | you create unique indexes over documents that may hold duplicates | remove the duplicates, then create the index |
+| [63](#63-capped-collections-report-their-evictions-and-create-checks-what-is-there-659) | A capped collection reports evicted documents as `delete` events; `create` refuses other options for an existing collection (InMemoryDriver, PoppyDB) | you watch capped collections, or create a collection twice with different options | handle `delete` events; handle error 48 of `create` |
 | [67](#67-aggregation-expressions-answer-as-mongodb-does-693) | Expressions of the InMemoryDriver and PoppyDB: null operands, number types, errors with codes, also in `find` with `$expr`; `Expr.allElementsTrue(a, b)` sends one array | you use aggregation expressions on the InMemoryDriver or PoppyDB, or `allElementsTrue`/`anyElementTrue` with several arguments | correct expectations of types and null results |
 | [69](#69-collection-validators-are-enforced-630) | InMemoryDriver and PoppyDB enforce the validator of a collection and refuse unsupported `create` options | you use `schemaDef` or create collections with a `validator` | correct the documents or the rule; upgrade every PoppyDB member before you create a validator |
 | [70](#70-more-operators-and-conversions-answer-as-mongodb-does-696) | InMemoryDriver and PoppyDB: `$range`, `$split`, `$objectToArray`, `$substr*`, roots and logarithms and more answer and refuse as MongoDB does | you use these operators on the InMemoryDriver or PoppyDB | check expectations and error handling |
@@ -2010,7 +2012,7 @@ No listener or answer callback is started after `terminate()`; one that is runni
 ## New in 7 (opt in)
 
 `Query.modify()` (atomic update builder), `LeaseManager` and the [conditional writes](conditional-writes.md) pattern, `@AtomicUpdate` and `updateBy...` in Jakarta Data repositories, `@Query` with `UPDATE` and `DELETE`,
-`@Embedded` records and `SingleValueMapper`, `KeyRename` ([migrating key names](embedded-key-migration.md)), named Quarkus instances, `MorphiumMessaging` as a CDI bean, the optional showcase module (its page "Atomic Updates" runs the update builder, a lease, `updateBy...` and a rejected write). Read
+`@Embedded` records and `SingleValueMapper`, `@Entity` records with a preset id (item 78), `KeyRename` ([migrating key names](embedded-key-migration.md)), named Quarkus instances, `MorphiumMessaging` as a CDI bean, the optional showcase module (its page "Atomic Updates" runs the update builder, a lease, `updateBy...` and a rejected write). Read
 [update pitfalls](update-pitfalls.md) before you touch update code.
 
 ## Checklist
@@ -2077,7 +2079,12 @@ No listener or answer callback is started after `terminate()`; one that is runni
 - [ ] (46) If you use `--compressor` on PoppyDB, set the same compression type on the clients that should get compressed replies; with zstd add `com.github.luben:zstd-jni`.
 - [ ] (53) With `CREATE_ON_STARTUP`, check the log of the first start for index errors and check for duplicates under unique indexes.
 - [ ] (54) Search for `watchAsync` and `watchDbAsync`: check the connection pool size, the driver, the pipeline and the flag.
+- [ ] (55) Search for `getBorrowedConnections()`: the keys are connections now, not ports.
 - [ ] (59) `atlasUrl`: check that the server speaks TLS where the URL asks for it, and that the credentials of the URL are valid.
+- [ ] (60) Search for `.tail(`: end it with a veto or by closing Morphium, catch the exceptions and restart it after a failover.
+- [ ] (61) Search for `.merge(` on aggregators: handle `MorphiumWriteStateUnknownException` and check the target before you run the pipeline again.
+- [ ] (62) Search the configuration for `localThreshold`: the value takes effect now.
+- [ ] (64) Check the callbacks of async reads and tasks given to `queueTask` for shared state without synchronization.
 - [ ] (65) Search for `setHintString(`/`setHintMap(` on queries that call `distinct`: the hint has to name an existing index.
 - [ ] (66) Search for `.out(` and `.merge(` on aggregators whose target class has `@WriteSafety`.
 - [ ] (68) Check the names in derived repository methods, `@OrderBy` and `Sort`, and integer and `Float` literals in `@Query`.
@@ -2099,6 +2106,7 @@ No listener or answer callback is started after `terminate()`; one that is runni
 - [ ] (76) Run the tests that create indexes; on PoppyDB drop the `msg_*` indexes of old messaging collections if error 85 in the log bothers you.
 - [ ] (81) Search for `setCollation(` and `collation` in tests and code that run on the InMemoryDriver or PoppyDB: add icu4j, check the results (also of `$group`, `$lookup`, `$merge` and the update operators), and `caseFirst`/`backwards` with strength 1 or 2.
 - [ ] (58) Check for errors when indexes are created on the InMemoryDriver or PoppyDB, and for duplicates under unique indexes.
+- [ ] (63) Search for watchers on capped collections and for repeated `create` with other options.
 - [ ] (67, 70) Search for casts to `Double` on aggregation results and for expressions that relied on null being skipped.
 - [ ] (73) Search for `hint`, collation locales, `$pull` with `$elemMatch`, `$text` without a text index and regular expressions on values that are no strings.
 

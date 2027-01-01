@@ -241,7 +241,8 @@ In 7.0 geht es um Schreibzugriffe, auf die man sich verlassen kann. **[Migrating
 - Jeder Weg, einen Wert zu schreiben (`store()`, `Query.set`, der Builder und `findOneAndUpdate(Map)`), speichert ihn in derselben Form.
 
 ### Object Mapping
-- Java-`record`s als `@Embedded`-Werte.
+- Java-`record`s als `@Embedded`-Werte. Ein `record` als `@Entity` lässt sich lesen und mit selbst gesetzter Id schreiben; Morphium schreibt
+  nichts in ihn zurück (keine erzeugte Id, kein `@Version`, kein `@LastChange`).
 - `@Enumerated(EnumType.ORDINAL)` für Enums, die nach der Reihenfolge ihrer Konstanten sortiert und gefiltert werden.
 - `BigDecimal` lässt sich exakt als decimal128 speichern: `objectMappingSettings().setUseBsonDecimal128(true)`. In 7.x standardmäßig aus.
 - `KeyRename` benennt Schlüssel in bereits gespeicherten eingebetteten Dokumenten um.

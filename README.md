@@ -463,7 +463,8 @@ by step; the [CHANGELOG](CHANGELOG.md) has every detail.
 - Every way to write a value, `store()`, `Query.set`, the builder and `findOneAndUpdate(Map)`, stores it in the same form.
 
 ### Object mapping
-- Java `record`s as `@Embedded` values.
+- Java `record`s as `@Embedded` values. A `record` as `@Entity` can be read and written with a preset id; Morphium writes nothing back
+  into it (no generated id, `@Version` or `@LastChange`).
 - `@Enumerated(EnumType.ORDINAL)` for enums that sort and filter by the order of their constants.
 - `BigDecimal` can be stored exactly as decimal128: `objectMappingSettings().setUseBsonDecimal128(true)`. Off by default in 7.x.
 - `KeyRename` renames the keys inside embedded documents that are already stored.
