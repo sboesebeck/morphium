@@ -57,7 +57,7 @@ Add the starter to your `pom.xml`:
 <dependency>
     <groupId>de.caluga</groupId>
     <artifactId>morphium-spring-boot-starter</artifactId>
-    <version>6.3.9</version>
+    <version>7.0.0</version>
 </dependency>
 ```
 
@@ -217,15 +217,8 @@ validation for `morphium.*` keys.
 
 ## Transactions
 
-Requires a MongoDB replica set or Atlas, and `spring-boot-starter-aspectj` (before Spring Boot 4: `spring-boot-starter-aop`) in your application. It is an optional
-dependency: without it, `@MorphiumTransactional` methods run **without a transaction and without a warning**.
-
-```xml
-<dependency>
-    <groupId>org.springframework.boot</groupId>
-    <artifactId>spring-boot-starter-aspectj</artifactId>
-</dependency>
-```
+Requires a MongoDB replica set or Atlas. `spring-boot-starter-aspectj`, which the annotation needs, comes with the starter since 7.0. Do not exclude it: without it,
+`@MorphiumTransactional` methods run **without a transaction and without a warning**.
 
 ```java
 @Service
@@ -302,7 +295,7 @@ The `morphium-spring-boot-test` module provides a composite annotation:
 <dependency>
     <groupId>de.caluga</groupId>
     <artifactId>morphium-spring-boot-test</artifactId>
-    <version>6.3.9</version>
+    <version>7.0.0</version>
     <scope>test</scope>
 </dependency>
 ```

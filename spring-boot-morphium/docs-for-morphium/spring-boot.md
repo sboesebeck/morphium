@@ -70,7 +70,7 @@ application declares (it did in the sample, where the Morphium starter was decla
 </dependency>
 ```
 
-In the Morphium reactor, `${project.version}` currently resolves to `6.3.2-SNAPSHOT`.
+In the Morphium reactor, `${project.version}` resolves to the version of Morphium.
 This module follows Morphium's regular release versioning — it is versioned and
 released in lockstep with Morphium; there is no separate version line to track.
 
@@ -221,8 +221,9 @@ the classpath and a `Morphium` bean exists in the context. It starts a transacti
 before the advised method runs, commits on normal return, and aborts (rethrowing the
 original exception unchanged) if the method throws.
 
-Declare `spring-boot-starter-aspectj` yourself: it is an optional dependency and does not come with the Morphium starter. Without it, annotated methods run
-**without a transaction and without a warning**. (It is the successor of `spring-boot-starter-aop`, which Spring Boot 4 does not have any more.)
+`spring-boot-starter-aspectj` comes with the Morphium starter since 7.0. Do not exclude it: without it, annotated methods run **without a transaction and without
+a warning**. An application that depends on `morphium-spring-boot-autoconfigure` only has to declare it. (It is the successor of `spring-boot-starter-aop`, which
+Spring Boot 4 does not have any more.)
 
 ## Health / Actuator
 

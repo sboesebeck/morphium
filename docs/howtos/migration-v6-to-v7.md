@@ -138,7 +138,7 @@ Do the [Quarkus 4.0 migration](https://github.com/quarkusio/quarkus/wiki/Migrati
 
 The starter of 6.x is built on Spring Boot 3. The starter of 7.0 is built and tested with Spring Boot 4.2.1 and needs 4.1 or newer (3.x and 4.0 have no open source support any more).
 
-- `spring-boot-starter-aop` is `spring-boot-starter-aspectj` in Boot 4. Declare it: `@MorphiumTransactional` does nothing without it, and Morphium does not warn. Check this also if AspectJ came in through another starter so far.
+- `spring-boot-starter-aop` is `spring-boot-starter-aspectj` in Boot 4. It comes with the Morphium starter now: remove a `spring-boot-starter-aop` of your own. In 6.x `@MorphiumTransactional` silently did nothing in an application without it; such methods now run in a transaction.
 - The health classes moved from `org.springframework.boot.actuate.health` to `org.springframework.boot.health.contributor`. An own `morphiumHealthIndicator` bean implements the new `HealthIndicator`.
 - Import the Spring Boot parent or BOM: without it the starter brings `spring-boot-autoconfigure` 4.2.1.
 
@@ -1878,7 +1878,7 @@ No listener or answer callback is started after `terminate()`; one that is runni
 **Build breaks**
 
 - [ ] (1) Quarkus: migrate the application to Quarkus 4.0 first.
-- [ ] (77) Spring Boot starter: move the application to Spring Boot 4 first and declare `spring-boot-starter-aspectj` if you use `@MorphiumTransactional`.
+- [ ] (77) Spring Boot starter: move the application to Spring Boot 4 first and remove `spring-boot-starter-aop`; `@MorphiumTransactional` always works now.
 - [ ] (2) If you relied on the logging backend that came with Morphium, add an SLF4J 2 provider (e.g. `logback-classic`); a Spring Boot application without another Boot starter needs one, too.
 - [ ] (3) Search for `$where`, `where(`, `Expr.function`, `mapReduce` and `getEngineBy` and add the GraalJS dependencies where the InMemoryDriver or your own code runs JavaScript.
 - [ ] (4) Search for `org.json.simple` in your code and replace the `ParseException` catch blocks.

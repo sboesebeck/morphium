@@ -32,6 +32,11 @@
       <groupId>jakarta.data</groupId>
       <artifactId>jakarta.data-api</artifactId>
     </dependency>
+    <!-- Not optional here: without it @MorphiumTransactional methods would run without a transaction, and nothing would say so. -->
+    <dependency>
+      <groupId>org.springframework.boot</groupId>
+      <artifactId>spring-boot-starter-aspectj</artifactId>
+    </dependency>
   </dependencies>
 
   <!-- Aktiviert die im morphium-parent-pluginManagement bereits versionierte
