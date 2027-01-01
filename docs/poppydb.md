@@ -745,6 +745,8 @@ complete copy, one that lost different files, or one that does not answer keeps 
 in place. To pick a node by hand - a mixed-version set during a rolling upgrade, or a peer
 that is down - run `db.adminCommand({poppyAcceptPartialRestore: 1})` on it.
 
+A dump of 7.0 keeps the type of numbers (`int`, `long`, `decimal`); what was restored from an older dump stays `long` where that dump had lost the `int`.
+
 Dumps written before 6.3.2 remain readable - they are read as UTF-8 with a fallback for the
 platform default encoding they were written under, and raw newlines inside string values are
 preserved. Keep old dumps and try them; a restore attempt is cheap and the log says exactly

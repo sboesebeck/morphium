@@ -111,8 +111,8 @@ If you have to do it, **stop the applications first**. In the test with running 
 It works the same way: secondaries first, step-down, then the old primary. A node with 6.3 reads what it needs from the primary.
 
 - Go back to the old configuration. 6.3 ignores keys of the configuration file that it does not know, with a warning in the log.
-- Do **not** start a whole set with 6.3 from dumps that 7.0 has written. 6.3 cannot read binaries with a subtype and `NaN` or
-  `Infinity` from them, they come back as sub-documents. Use the snapshot from before the
+- Do **not** start a whole set with 6.3 from dumps that 7.0 has written. 6.3 cannot read binaries with a subtype, decimals and `NaN` or
+  `Infinity` from them, they come back as sub-documents, and a `long` that fits an `int` comes back as a `double`. Use the snapshot from before the
   upgrade for that, the changes since then are lost.
 - Capped collections lose their limit again with the next change of the primary.
 

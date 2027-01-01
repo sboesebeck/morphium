@@ -368,6 +368,9 @@ One atomic conditional update or upsert per repository method (`where`, `set`, `
 
 ### Fixed
 
+#### InMemoryDriver and PoppyDB: a dump keeps the type of numbers (#714)
+After a restart from a dump an `int` came back as a `long`, a decimal as a `double` (or an `int`-like `long`, for a whole one) and `NaN`, `Infinity` and `-0` of a `Decimal128` as a string, so the types and `dbHash` of a node changed. A dump now has `"format" : 2`: an `int` is restored as `Integer`, a `long` as `Long` (in the `int` range it is written as `5e0`), a decimal as the class the store held, with all digits and the scale. Dumps without `format` are read as before; what came from such a dump stays `Long`, also in the next one. This version refuses a dump with a newer format. 6.3 reads a small `long` of a new dump as a `double` and a decimal as a sub-document.
+
 #### PoppyDB: a member with older data no longer wins an election (#713)
 A secondary that lagged behind could be elected after a failover, most easily one with a higher priority, and writes acknowledged with `w: "majority"` were gone. A voter now refuses a candidate whose data is older than its own, as far as both followed the same leader under the same term, and no longer refuses an up-to-date candidate for its lower priority. The refusal ends after five maximum election timeouts without a leader (20 s by default, WARN in the log), so such an election can take longer than before. It needs all members upgraded; limits in `docs/poppydb.md`.
 
