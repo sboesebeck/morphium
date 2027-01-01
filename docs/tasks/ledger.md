@@ -4479,7 +4479,7 @@ Source: morphium-core/src/main/java/de/caluga/morphium/driver/inmem/RetryableWri
 
 Ticket: GitHub #568
 
-Commits: 2781bf21c
+Commits: 90e5c147c
 
 ### MOR-279 Retryable writes, client half: lsid pool, txnNumber on single-document writes, one retry after a lost reply
 

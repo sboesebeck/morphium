@@ -4489,7 +4489,7 @@ tasks:
   - 'multi updates, delete with limit 0, unacknowledged writes and writes without a session are not deduplicated'
   evidence: 'RetryableWriteLedgerTest (10 tests) and RetryableWritesWireTest (8 tests over raw OP_MSG): 6 of 8 wire tests red before (counter 3 instead of 2, 12 instead of 11, no 225), green after; HelloCapabilitiesTest updated.'
   commits:
-  - 2781bf21c
+  - 90e5c147c
   source:
   - morphium-core/src/main/java/de/caluga/morphium/driver/inmem/RetryableWriteLedger.java
   - poppydb/src/main/java/de/caluga/poppydb/netty/MongoCommandHandler.java
