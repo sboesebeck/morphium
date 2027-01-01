@@ -1143,7 +1143,7 @@ public class AggregatorImpl<T, R> implements Aggregator<T, R> {
 
     @Override
     public Aggregator<T, R> unionWith(Aggregator agg) {
-        addOperator(UtilsMap.of("$unionWith", UtilsMap.of("coll", (Object) collectionName,
+        addOperator(UtilsMap.of("$unionWith", UtilsMap.of("coll", (Object) agg.getCollectionName(),
             "pipeline", agg.getPipeline())
             ));
         return this;

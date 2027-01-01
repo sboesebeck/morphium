@@ -4363,3 +4363,69 @@ tasks:
   - 'Such a record is stored and read back, or refused when it is stored'
   source:
   - morphium-core/src/main/java/de/caluga/morphium/objectmapping/ObjectMapperImpl.java
+- id: MOR-274
+  title: 'InMemoryDriver: explain of a delete, update, findAndModify, distinct, aggregate or mapReduce ignores its filter'
+  type: defect
+  status: done
+  priority: 3
+  effort: S
+  ticket: 'GitHub #584'
+  description: 'Found by reconciling the open points of #584 with the code: only find and count were planned by InMemoryDriver.runCommand(ExplainCommand), the other wrapped commands answered the plan of an empty query (COLLSCAN, parsedQuery {}) whatever their filter, and a filter mongod refuses was not refused. The other points of the comment thread (invalid filters without a code, capped collection without max, tailable cursor) were already fixed on develop (#697, #675).'
+  acceptance:
+  - 'A test compares the parsedQuery of explain for find, delete, update, findAndModify, distinct, aggregate and count with a filter on mongod and the InMemoryDriver'
+  evidence: 'InMemMongodDifferencesTest (pooled and inmem): red before on the InMemoryDriver (delete, update, findAndModify, distinct, aggregate planned {}), green after; executionStats of the same commands answer; a capped collection without max takes inserts on both drivers.'
+  source:
+  - morphium-core/src/main/java/de/caluga/morphium/driver/inmem/InMemoryDriver.java
+  commits:
+  - 94b615219
+- id: MOR-275
+  title: 'InMemoryDriver: $unionWith is not executed, and Aggregator.unionWith(Aggregator) names the wrong collection'
+  type: defect
+  status: done
+  priority: 3
+  effort: S
+  ticket: 'GitHub #337'
+  description: 'The Aggregator API declares unionWith(String) and unionWith(Aggregator), the InMemAggregator executor had no case for the stage (40324). Found on the way: AggregatorImpl.unionWith(Aggregator) and the same method of InMemAggregator wrote the collection of the outer aggregator into the stage, so the union was the collection with itself, on mongod as well.'
+  acceptance:
+  - 'unionWith(collection) and unionWith(sub-pipeline) give the same result on mongod and the InMemoryDriver'
+  evidence: 'UnionWithParityTest (7 tests, pooled and inmem): 6 of 7 red on the InMemoryDriver before (40324), the builder test red on mongod too (wrong collection); green after on both.'
+  commits:
+  - c56005f57
+  source:
+  - morphium-core/src/main/java/de/caluga/morphium/driver/inmem/InMemAggregator.java
+  - morphium-core/src/main/java/de/caluga/morphium/aggregation/AggregatorImpl.java
+- id: MOR-276
+  title: 'InMemoryDriver: pipeline-style updates (u as an array) and findAndModify pipeline; mongod-shaped errors for a wrong update or query'
+  type: defect
+  status: done
+  priority: 3
+  effort: M
+  ticket: 'GitHub #399'
+  description: 'InMemoryDriver.runCommand(UpdateMongoCommand) refused a u that is not a Map with a raw RuntimeException, so pipeline-style updates (MongoDB 4.2) did not work and a scalar u or q was no mongod-shaped error. FindAndModifyMongoCommand.setPipeline was not read by the InMemoryDriver and went to the wire as a field pipeline, which mongod does not know. Found on the way: $replaceWith of the in-memory aggregation treated a document literal as {newRoot: ...}.'
+  acceptance:
+  - 'update with u as an array of stages, and findAndModify with a pipeline, give the same documents and the same error codes on mongod and the InMemoryDriver'
+  - 'a u that is neither document nor array is refused with code 9, a stage that selects with 72, a stage that is no document with 14, a change of _id with 66'
+  evidence: 'PipelineUpdateParityTest (12 tests, pooled and inmem) and FindAndModifyPipelineCommandTest (4 tests): the probe on the unfixed code answered every pipeline and wrong-shape statement with the raw RuntimeException; green on both drivers after.'
+  commits:
+  - 2f6327630
+  source:
+  - morphium-core/src/main/java/de/caluga/morphium/driver/inmem/InMemoryDriver.java
+  - morphium-core/src/main/java/de/caluga/morphium/driver/commands/FindAndModifyMongoCommand.java
+  - morphium-core/src/main/java/de/caluga/morphium/driver/inmem/InMemAggregator.java
+- id: MOR-277
+  title: 'InMemoryDriver: count and countDocuments copy every matching document'
+  type: defect
+  status: done
+  priority: 3
+  effort: S
+  ticket: 'GitHub #355'
+  description: 'runCommand(CountMongoCommand) was find(...).size(), which deep-copies each match, and an aggregation fed its input with a deep copy of every document selected by the leading $match, also when the next stage only counts. countDocuments of the mongo shell is such a pipeline; on a large collection it ended in an OutOfMemoryError. Scope: the count command and the counting pipelines ($count, $group by a constant with $sum of a number). The streaming source for all other pipelines and the compiled $group spec of #355 are not done.'
+  acceptance:
+  - 'count and countDocuments return the same numbers and copy no stored document'
+  - 'a pipeline that reads the documents is unchanged'
+  evidence: 'InMemCountWithoutCopyTest (6 tests): 3 red before (600 documents copied for 500 stored, the counts of two commands), 0 copies after; related count and aggregation tests green.'
+  commits:
+  - 54a6c1669
+  source:
+  - morphium-core/src/main/java/de/caluga/morphium/driver/inmem/InMemoryDriver.java
+  - morphium-core/src/main/java/de/caluga/morphium/driver/inmem/InMemAggregator.java

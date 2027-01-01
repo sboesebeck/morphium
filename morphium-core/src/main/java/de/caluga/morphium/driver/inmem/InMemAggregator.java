@@ -1071,7 +1071,7 @@ public class InMemAggregator<T, R> implements Aggregator<T, R> {
 
     @Override
     public Aggregator<T, R> unionWith(Aggregator agg) {
-        addOperator(UtilsMap.of("$unionWith", UtilsMap.of("coll", (Object) collectionName, "pipeline", agg.getPipeline())));
+        addOperator(UtilsMap.of("$unionWith", UtilsMap.of("coll", (Object) agg.getCollectionName(), "pipeline", agg.getPipeline())));
         return this;
     }
 
@@ -2061,7 +2061,8 @@ public class InMemAggregator<T, R> implements Aggregator<T, R> {
             case "$replaceWith":
                 Object newRoot;
 
-                if (step.get(stage) instanceof Map) {
+                // $replaceRoot names the expression in newRoot; the spec of $replaceWith IS the expression, so a document there is a literal (#399)
+                if (stage.equals("$replaceRoot") && step.get(stage) instanceof Map) {
                     newRoot = ((Map) step.get(stage)).get("newRoot");
                 } else {
                     newRoot = step.get(stage);
@@ -2118,7 +2119,50 @@ public class InMemAggregator<T, R> implements Aggregator<T, R> {
                 }
                 break;
 
-            // NOTE: $planCacheStats/$redact/$unionWith/$currentOp/$listLocalSessions/$findAndModyfy/
+            case "$unionWith": {
+                // #337: the documents of another collection, or the result of a sub-pipeline on it, are appended to the
+                // stream as it is; the stages before this one do not touch them and the stages after it see all of them
+                Object spec = step.get(stage);
+                String unionColl;
+                List<?> unionStages = List.of();
+
+                if (spec instanceof String name) {
+                    unionColl = name;
+                } else if (spec instanceof Map<?, ?> unionSpec) {
+                    if (!(unionSpec.get("coll") instanceof String name)) {
+                        throw mongoCommandError(9, "$unionWith stage without explicit collection must have a pipeline with $documents as first stage");
+                    }
+
+                    unionColl = name;
+
+                    if (unionSpec.get("pipeline") instanceof List<?> pl) {
+                        unionStages = pl;
+                    } else if (unionSpec.get("pipeline") != null) {
+                        throw mongoCommandError(9, "$unionWith 'pipeline' must be an array");
+                    }
+                } else {
+                    throw mongoCommandError(9, "the $unionWith stage specification must be an object or string");
+                }
+
+                InMemoryDriver unionDriver = (InMemoryDriver) morphium.getDriver();
+                List<Map<String, Object>> unioned;
+
+                try {
+                    unioned = new ArrayList<>(unionDriver.find(morphium.getConfig().connectionSettings().getDatabase(), unionColl, new HashMap<>(), null, null, 0, 0));
+                } catch (MorphiumDriverException e) {
+                    throw new IllegalArgumentException(e.getMessage(), e);
+                }
+
+                for (Object unionStage : unionStages) {
+                    unioned = execStep((Map<String, Object>) unionStage, unioned);
+                }
+
+                ret = new ArrayList<>(data);
+                ret.addAll(unioned);
+                break;
+            }
+
+            // NOTE: $planCacheStats/$redact/$currentOp/$listLocalSessions/$findAndModyfy/
             // $update were previously mis-grouped onto the $bucket case body and silently ran $bucket
             // logic (or returned an empty result) instead of a real implementation. They are not
             // implemented by the in-memory driver, so they now fall through to the default case and
@@ -2619,7 +2663,7 @@ public class InMemAggregator<T, R> implements Aggregator<T, R> {
 
                 try {
                     InMemoryDriver.AggregationInput input = drv.findAggregationInput(q.getDB(), q.getCollectionName(),
-                            leadingMatch, collationMap());
+                            leadingMatch, collationMap(), countsOnly(pipeline, firstStage));
                     result = input.documents();
                     lastInputStage = input.stage();
                     lastInputDocsExamined = input.docsExamined();
@@ -2641,6 +2685,51 @@ public class InMemAggregator<T, R> implements Aggregator<T, R> {
         }
 
         return result;
+    }
+
+    /**
+     * #355: true if the stage at {@code index} only counts its input, so that the input needs no content: {@code $count}, and a {@code $group} by a constant that
+     * only adds up numbers ({@code {_id: 1, n: {$sum: 1}}}, the {@code countDocuments} of the mongo shell). Such a stage is given one empty stand-in for each document.
+     */
+    static boolean countsOnly(List<Map<String, Object>> pipeline, int index) {
+        if (index >= pipeline.size() || pipeline.get(index).size() != 1) {
+            return false;
+        }
+
+        Object stage = pipeline.get(index).values().iterator().next();
+
+        switch (pipeline.get(index).keySet().iterator().next()) {
+            case "$count":
+                return stage instanceof String;
+
+            case "$group":
+                if (!(stage instanceof Map<?, ?> group) || group.size() < 2) {
+                    return false;
+                }
+
+                Object id = group.get("_id");
+
+                // a constant: a number, a boolean or null, and no field path, no operator, no document
+                if (!(id == null || id instanceof Number || id instanceof Boolean) || !group.containsKey("_id")) {
+                    return false;
+                }
+
+                for (Map.Entry<?, ?> field : group.entrySet()) {
+                    if ("_id".equals(field.getKey())) {
+                        continue;
+                    }
+
+                    if (!(field.getValue() instanceof Map<?, ?> accumulator) || accumulator.size() != 1
+                            || !(accumulator.get("$sum") instanceof Number)) {
+                        return false;
+                    }
+                }
+
+                return true;
+
+            default:
+                return false;
+        }
     }
 
     /**

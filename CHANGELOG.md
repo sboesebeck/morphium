@@ -363,6 +363,22 @@ One atomic conditional update or upsert per repository method (`where`, `set`, `
 
 ### Fixed
 
+#### InMemoryDriver and PoppyDB: a count no longer deep-copies the documents it counts (#355, MOR-277)
+The `count` command copied every matching document to throw the copies away, and `countDocuments` of the mongo shell (the aggregation `[{$match: filter}, {$group: {_id: 1, n: {$sum: 1}}}]`, also `$count`) copied the whole collection as the input of the pipeline: on a large collection that cost seconds of CPU and a copy of the collection on the heap, and a plain `countDocuments({})` ended in an `OutOfMemoryError` on the read path. The `count` command reads the stored documents under the read lock without copying them, and a pipeline whose first stage after the leading `$match` only counts (`$count`, or a `$group` by a constant whose accumulators are `{$sum: <number>}`) gets one empty stand-in per match instead of the copies; every other pipeline is unchanged. The other two parts of #355 (streaming the source of all other pipelines, compiling the `$group` spec once) are not part of this change.
+
+#### InMemoryDriver and PoppyDB: pipeline-style updates, and a statement of the wrong shape is refused with the code of mongod (#399, MOR-276)
+An `update` whose `u` is an array of stages (`$set`, `$unset`, `$project`, `$addFields`, `$replaceRoot`, `$replaceWith`, MongoDB 4.2) failed with a raw `RuntimeException` ("Update document must be a Map"); so did a `u` or `q` of any other type. The stages run on every matched document (or on the document an upsert seeds) and replace it; `_id` stays immutable (66), a stage that selects, groups or joins is refused with 72, a stage that is no document with 14, `arrayFilters` with a pipeline with 9. A `u` that is neither document nor array is answered with 9 and a missing `u` or `q` with 40414, as mongod does, as a `MorphiumDriverException`.
+
+`FindAndModifyMongoCommand.setPipeline(...)` did nothing on the InMemoryDriver (`getPipeline()` was not read) and was sent as a field `pipeline`, which mongod does not know. It is the `update` of the command on the wire now (an `update` that is an array is read back into the pipeline), and the InMemoryDriver runs it. Setting an update document and a pipeline together is refused.
+
+`$replaceWith` of the in-memory aggregation read a document as `{newRoot: ...}`, so `{$replaceWith: {_id: 1, z: 1}}` failed with 40228; the spec of `$replaceWith` is the expression, only `$replaceRoot` names it `newRoot`.
+
+#### InMemoryDriver and PoppyDB: `$unionWith` works; `Aggregator.unionWith(Aggregator)` names the collection of the inner aggregator (#337)
+`Aggregator.unionWith(...)` is part of the API, but the in-memory executor answered every `$unionWith` with "Unrecognized pipeline stage name" (40324). It appends the documents of the other collection, or the result of a sub-pipeline on it, to the stream as it is: the stages before it do not touch them, the stages after it see all of them; a collection that does not exist adds nothing, a malformed specification is refused with code 9 as on mongod. `unionWith(Aggregator)` wrote the collection of the *outer* aggregator into the stage, on every driver, so it united a collection with itself; it takes the collection of the inner aggregator now.
+
+#### InMemoryDriver and PoppyDB: `explain` of a write, `findAndModify`, `distinct`, `aggregate` or `mapReduce` plans its filter (#584)
+Only `find` and `count` were planned; `explain` of the others answered the plan of an empty query (`COLLSCAN`, `parsedQuery: {}`) whatever the filter was, and did not refuse a filter that mongod refuses. The filter of the first statement of a `delete` or `update` (one document unless `multi` or a limit other than 1), the `query` of `findAndModify`, `distinct` and `mapReduce` and a leading `$match` of an `aggregate` are planned now, with their collation, and `executionStats` runs that filter. A capped collection without `max` takes inserts (pinned by a test).
+
 #### InMemoryDriver and PoppyDB: filters, regular expressions, collations, hints and `$pull` answer as MongoDB does (#697, #584)
 - An invalid filter is refused with the code of MongoDB by every command, also for a missing collection. `$comment` is ignored (it matched nothing), `$alwaysTrue`
   and `$alwaysFalse` work, `$text` needs a text index (error 27) and `count` with `$text` works.
