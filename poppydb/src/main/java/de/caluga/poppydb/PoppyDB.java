@@ -30,6 +30,7 @@ import de.caluga.poppydb.config.UserSpec;
 import de.caluga.poppydb.config.UsersFileSpec;
 import de.caluga.poppydb.election.ElectionConfig;
 import de.caluga.poppydb.election.ElectionManager;
+import de.caluga.poppydb.election.LogPosition;
 import de.caluga.poppydb.election.ElectionNetworkClient;
 import de.caluga.poppydb.auth.CommandAuthorizer;
 import de.caluga.poppydb.auth.Grant;
@@ -1433,9 +1434,9 @@ public class PoppyDB {
             // replicating until some unrelated later leader change happened to bail it out.
             // Query the now-current leader here so a raced-out discovery still gets picked up.
             if (electionManager != null) {
-                String knownLeader = electionManager.getCurrentLeader();
-                if (knownLeader != null && !knownLeader.equals(host + ":" + port)) {
-                    startReplicationToLeader(knownLeader);
+                ElectionManager.KnownLeader known = electionManager.getKnownLeader();
+                if (known != null && !known.address().equals(host + ":" + port)) {
+                    startReplicationToLeader(known.address(), known.term(), REPLICATION_RETRY_INITIAL_DELAY_MS);
                 }
             }
         }
@@ -1467,13 +1468,13 @@ public class PoppyDB {
     /**
      * Called when a new leader is discovered.
      */
-    private synchronized void onLeaderDiscovered(String leaderId) {
+    private synchronized void onLeaderDiscovered(String leaderId, long term) {
         // Only act on actual leader changes to prevent flapping
         if (leaderId != null && leaderId.equals(primaryHost) && replicationManager != null) {
             return; // same leader, already replicating — nothing to do
         }
         log.info("Discovered leader: {}", leaderId);
-        startReplicationToLeader(leaderId);
+        startReplicationToLeader(leaderId, term, REPLICATION_RETRY_INITIAL_DELAY_MS);
     }
 
     /**
@@ -1485,18 +1486,12 @@ public class PoppyDB {
      * already being replicated from, a null/malformed id, or a call while this node is itself
      * primary, are all safe no-ops - so it tolerates being invoked redundantly from both paths for
      * the same leader without re-tearing-down a healthy ReplicationManager.
-     */
-    private synchronized void startReplicationToLeader(String leaderId) {
-        startReplicationToLeader(leaderId, REPLICATION_RETRY_INITIAL_DELAY_MS);
-    }
-
-    /**
-     * Same as {@link #startReplicationToLeader(String)}, but carries the delay to use for the
-     * NEXT retry if this attempt also fails (Finding B hardening) - see
-     * {@link #scheduleReplicationRetry(long)}/{@link #retryReplicationStart(long)}. The public
-     * single-arg entry point always starts a fresh backoff at
-     * {@link #REPLICATION_RETRY_INITIAL_DELAY_MS}; only the retry chain itself threads a doubled
-     * delay back in here.
+     *
+     * <p>{@code leaderTerm} is the term of the AppendEntries that made the leader known; together with the
+     * address it labels the data position of the new manager for its whole life (#713).
+     * {@code delayOnFailureMs} is the delay before the next retry if this attempt fails (Finding B
+     * hardening) - see {@link #scheduleReplicationRetry(long)}; only the retry chain passes anything
+     * but {@link #REPLICATION_RETRY_INITIAL_DELAY_MS}.
      */
     /**
      * Wires the callbacks through which a ReplicationManager reports to the node it serves. One
@@ -1521,7 +1516,7 @@ public class PoppyDB {
         rm.setOnLocalDataCleared(() -> onLocalDataClearedForSync(rm));
     }
 
-    private synchronized void startReplicationToLeader(String leaderId, long delayOnFailureMs) {
+    private synchronized void startReplicationToLeader(String leaderId, long leaderTerm, long delayOnFailureMs) {
         if (!running) {
             // Shutdown already ran (it flips running=false before stopReplication()): a late
             // election/discovery callback must not install and start a fresh ReplicationManager
@@ -1603,6 +1598,8 @@ public class PoppyDB {
         if (electionManager != null) {
             newReplicationManager.setOnLogIndexUpdate((index, term) ->
                     electionManager.updateLogIndex(index, electionManager.getCurrentTerm()));
+            newReplicationManager.setPositionPublisher(sequence -> electionManager.publishLogPosition(
+                    new LogPosition(leaderId, leaderTerm, sequence), () -> replicationManager == newReplicationManager));
         }
         // Release of the partial-restore candidacy guard (#306 P1-2 follow-up): the guard used
         // to be lifted only in static-mode startReplication() (after its synchronous
@@ -1706,7 +1703,7 @@ public class PoppyDB {
     /**
      * Cleans up after a failed {@code newReplicationManager.start()} and self-schedules a
      * bounded-backoff retry (Finding B hardening). Factored out of
-     * {@link #startReplicationToLeader(String, long)}'s catch block, rather than left inline, so
+     * {@link #startReplicationToLeader(String, long, long)}'s catch block, rather than left inline, so
      * a test can drive exactly this logic directly (package-private seam) - forcing the real
      * {@code ReplicationManager.start()} to throw synchronously via network conditions alone
      * isn't reliably possible: for a single-host, non-replica-set-configured target (which is
@@ -1775,10 +1772,10 @@ public class PoppyDB {
     /**
      * Retry body: re-checks every guard {@link #startReplicationToLeader} would anyway (running,
      * not primary, no live ReplicationManager already), then re-reads
-     * {@link ElectionManager#getCurrentLeader()} rather than reusing the leader address that
+     * {@link ElectionManager#getKnownLeader()} rather than reusing the leader address that
      * failed - the leader may have changed while this retry was backing off (a real failover),
      * and retrying a stale/dead address would just fail again for the wrong reason. On repeated
-     * failure, {@link #startReplicationToLeader(String, long)} chains the next retry itself with
+     * failure, {@link #startReplicationToLeader(String, long, long)} chains the next retry itself with
      * a doubled delay (capped), via {@link #scheduleReplicationRetry(long)}.
      */
     private synchronized void retryReplicationStart(long lastDelayMs) {
@@ -1786,12 +1783,13 @@ public class PoppyDB {
             return; // shut down, became primary meanwhile, already replicating, or no election configured
         }
 
-        String leader = electionManager.getCurrentLeader();
+        ElectionManager.KnownLeader leader = electionManager.getKnownLeader();
         if (leader == null) {
             return; // no leader known at all yet - the eventual onLeaderDiscovered will pick this up
         }
 
-        startReplicationToLeader(leader, Math.min(lastDelayMs * 2, REPLICATION_RETRY_MAX_DELAY_MS));
+        startReplicationToLeader(leader.address(), leader.term(),
+                Math.min(lastDelayMs * 2, REPLICATION_RETRY_MAX_DELAY_MS));
     }
 
     /**
@@ -2995,6 +2993,9 @@ public class PoppyDB {
 
         localDataClearedForSync = true;
         setLocalDataComplete(false);
+        if (electionManager != null) {
+            electionManager.logPositionWiped(); // #713
+        }
         // An emptied store is not "missing these files" any more - and must never be promoted
         // by the #391 acceptance (which requires a failed-file set) if the primary dies mid-sync.
         clearFailedRestoreFiles();
@@ -3304,7 +3305,7 @@ public class PoppyDB {
 
     /**
      * The sequence to carry into a replacement {@link ReplicationManager} being started in
-     * {@link #startReplicationToLeader(String, long)}: the (already-stopped, but still readable)
+     * {@link #startReplicationToLeader(String, long, long)}: the (already-stopped, but still readable)
      * predecessor's own final position if one was actually stopped this attempt, otherwise the
      * durable {@link #lastKnownAppliedSequence} watermark left behind by a previous attempt -
      * which is exactly what a failed-start retry (predecessor {@code null}, since

@@ -288,7 +288,7 @@ public class ElectionManagerTest {
 
         List<String> discovered = new ArrayList<>();
         CountDownLatch discoveredLatch = new CountDownLatch(1);
-        manager.setOnLeaderDiscovered(leader -> {
+        manager.setOnLeaderDiscovered((leader, term) -> {
             synchronized (discovered) {
                 discovered.add(leader);
             }
@@ -316,7 +316,7 @@ public class ElectionManagerTest {
 
         // A different leader (higher term) must fire again
         CountDownLatch newLeaderLatch = new CountDownLatch(1);
-        manager.setOnLeaderDiscovered(leader -> {
+        manager.setOnLeaderDiscovered((leader, term) -> {
             synchronized (discovered) {
                 discovered.add(leader);
             }

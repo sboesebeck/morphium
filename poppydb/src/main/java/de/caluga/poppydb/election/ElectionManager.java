@@ -13,6 +13,7 @@ import java.util.concurrent.*;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.concurrent.locks.ReentrantLock;
 import java.util.function.BiConsumer;
+import java.util.function.BooleanSupplier;
 import java.util.function.Consumer;
 import java.util.function.LongSupplier;
 import java.util.function.ToLongFunction;
@@ -44,6 +45,17 @@ public class ElectionManager {
     // Log state (for election comparison)
     private final AtomicLong lastLogIndex = new AtomicLong(0);
     private final AtomicLong lastLogTerm = new AtomicLong(0);
+
+    // Data position for the vote (#713), both guarded by stateLock. While we lead, the position is not
+    // stored but read live: (myAddress, leadershipTerm, driver sequence) - see ownPosition().
+    // storedPosition is what a follower published last, or what we froze when we lost leadership; null =
+    // none, which is also what a restarted process starts with.
+    private LogPosition storedPosition;
+    // The local store was emptied for a sync: storedPosition still limits the votes we GIVE (we know
+    // newer data existed), but our own requests carry no position until a sync has completed.
+    private boolean positionWiped;
+    private long leadershipTerm; // term we were elected in, guarded by stateLock
+    private long leaderHeardTerm; // term of the last accepted AppendEntries, guarded by stateLock
 
     // Set when a persisted election state file EXISTS but cannot be read (#306 P1-1). This is
     // fundamentally different from a missing file: a missing file proves the node never voted
@@ -114,6 +126,13 @@ public class ElectionManager {
     // "until an operator restarts everything".
     private static final int PRIORITY_HOLD_MAX_TIMEOUTS = 3;
 
+    // Bound for the position veto (#713), in maximum election timeouts of leaderless time, measured from
+    // the same base as the priority hold. The up-to-date member has to win inside it: it needs one of its
+    // own election timeouts (1), may be refused for its priority for PRIORITY_HOLD_MAX_TIMEOUTS (3), and
+    // one is margin for a lost round. After that availability wins: members that cannot campaign (priority
+    // 0, frozen, blocked after a step-down) must not block an election for good.
+    private static final int POSITION_HOLD_MAX_TIMEOUTS = PRIORITY_HOLD_MAX_TIMEOUTS + 2;
+
     // Reference point for the leaderless-duration measurement behind PRIORITY_HOLD_MAX_TIMEOUTS:
     // the last moment this node had no reason yet to give up on the priority preference. Set
     // at start() (a cold-starting cluster gets the full window, so startup elections still
@@ -179,7 +198,7 @@ public class ElectionManager {
     private Consumer<Boolean> onLeadershipChange;  // Called with true when becoming leader, false when stepping down
     private Runnable onLeadershipGained;  // Called under stateLock, before isLeader() becomes true (#597)
     private Runnable onLeadershipLost;    // Called under stateLock, after isLeader() became false (#597)
-    private Consumer<String> onLeaderDiscovered;   // Called when a new leader is discovered
+    private BiConsumer<String, Long> onLeaderDiscovered;   // Called with a new leader and the term of its AppendEntries
     private BiConsumer<String, VoteRequest> sendVoteRequest;  // Send vote request to peer
     private BiConsumer<String, AppendEntriesRequest> sendAppendEntries;  // Send heartbeat to peer
     private Consumer<String> sendRestoreStatusProbe;  // Ask a peer for its restore finding (#391)
@@ -322,6 +341,9 @@ public class ElectionManager {
             state = ElectionState.FOLLOWER;
 
             if (wasLeader) {
+                // #713: frozen before anything else can advance the sequence (a sync) or read it
+                storedPosition = new LogPosition(myAddress, leadershipTerm, localSequenceSupplier.getAsLong());
+                positionWiped = false;
                 runLeadershipHook(onLeadershipLost, "lost");
             }
 
@@ -512,7 +534,8 @@ public class ElectionManager {
 
             long term = currentTerm.get();
             VoteRequest request = new VoteRequest(term, myAddress, lastLogIndex.get(), lastLogTerm.get(),
-                    config.getElectionPriority()).setPreVote(true).setRoundId(++voteRoundId);
+                    config.getElectionPriority()).setPreVote(true).setRoundId(++voteRoundId)
+                    .setPosition(advertisedPosition());
 
             log.debug("{} starting PreVote round {} at term {} ({} peers)",
                     myAddress, voteRoundId, term, peerAddresses.size());
@@ -610,6 +633,7 @@ public class ElectionManager {
             }
 
             runLeadershipHook(onLeadershipGained, "gained");
+            leadershipTerm = currentTerm.get();
             state = ElectionState.LEADER;
             currentLeader = myAddress;
             electionInProgress = false;
@@ -778,7 +802,7 @@ public class ElectionManager {
         // becomeCandidate): any response still in flight for the PreVote round that led here
         // must not be credited to this election's tally.
         VoteRequest request = new VoteRequest(term, myAddress, lastLogIndex.get(), lastLogTerm.get(),
-                config.getElectionPriority()).setRoundId(++voteRoundId);
+                config.getElectionPriority()).setRoundId(++voteRoundId).setPosition(advertisedPosition());
 
         log.debug("{} requesting votes for term {} from {} peers (round {})",
                 myAddress, term, peerAddresses.size(), voteRoundId);
@@ -895,11 +919,20 @@ public class ElectionManager {
             // leaderless past the priority hold window (priorityHoldExpired()), the candidate's
             // priority no longer counts against it, or a set whose only electable node holds
             // the lowest priority stays leaderless forever.
+            // #713: refuse a candidate with surely older data, bounded in time - see positionHoldExpired()
+            boolean candidateOlder = candidateIsOlder(request);
+            boolean positionOk = !candidateOlder || positionHoldExpired();
+
+            if (!positionOk) {
+                log.info("{} denied vote to {} (candidate data is older: {} < {})",
+                        myAddress, request.getCandidateId(), request.getPosition(), ownPosition());
+            }
+
             boolean priorityOk = true;
-            if (canVote && logOk && votedFor == null) {
+            if (canVote && logOk && positionOk && votedFor == null) {
                 // We haven't voted yet - consider priority (only if we could actually run
                 // ourselves right now - see canDefendPriority)
-                if (canDefendPriority() && myPriority > candidatePriority) {
+                if (canDefendPriority() && myPriority > candidatePriority && !isOlderThanCandidate(request)) {
                     if (priorityHoldExpired()) {
                         // Operator-visible at INFO: this line marks the #312 escape hatch
                         // firing - the preference had its chance, electing SOMEONE now beats
@@ -917,7 +950,7 @@ public class ElectionManager {
                 }
             }
 
-            if (canVote && logOk && priorityOk) {
+            if (canVote && logOk && positionOk && priorityOk) {
                 String previousVotedFor = votedFor;
                 votedFor = request.getCandidateId();
 
@@ -944,10 +977,15 @@ public class ElectionManager {
 
                 log.info("{} granted vote to {} for term {} (candidate priority={})",
                         myAddress, request.getCandidateId(), requestTerm, candidatePriority);
+                if (candidateOlder) {
+                    log.warn("{} granted vote to {} although its data is older ({} < {}): no leader for longer than the "
+                            + "hold window, electing one wins over completeness - acknowledged writes may be lost",
+                            myAddress, request.getCandidateId(), request.getPosition(), ownPosition());
+                }
                 return new VoteResponse(myTerm, true, myAddress);
             } else {
-                log.debug("{} denied vote to {} (canVote={}, logOk={}, priorityOk={}, votedFor={})",
-                        myAddress, request.getCandidateId(), canVote, logOk, priorityOk, votedFor);
+                log.debug("{} denied vote to {} (canVote={}, logOk={}, positionOk={}, priorityOk={}, votedFor={})",
+                        myAddress, request.getCandidateId(), canVote, logOk, positionOk, priorityOk, votedFor);
                 return new VoteResponse(myTerm, false, myAddress);
             }
 
@@ -1013,6 +1051,13 @@ public class ElectionManager {
             return new VoteResponse(myTerm, false, myAddress);
         }
 
+        // Same position veto as the real vote (#713)
+        if (candidateIsOlder(request) && !positionHoldExpired()) {
+            log.info("{} denied PreVote to {} (candidate data is older: {} < {})",
+                    myAddress, request.getCandidateId(), request.getPosition(), ownPosition());
+            return new VoteResponse(myTerm, false, myAddress);
+        }
+
         // Mirror of the real vote's priority rule: at the (fresh) term the candidate would
         // campaign at, votedFor is reset on every voter, so the real election's priority check
         // reduces to exactly this comparison - a higher-priority node that can lead itself
@@ -1021,7 +1066,8 @@ public class ElectionManager {
         // would then deny only produces doomed candidacies): once the priority hold window
         // has expired, priority alone no longer pre-denies. priorityHoldExpired() is a pure
         // read - this handler stays strictly read-only.
-        if (canDefendPriority() && myPriority > candidatePriority && !priorityHoldExpired()) {
+        if (canDefendPriority() && myPriority > candidatePriority && !isOlderThanCandidate(request)
+                && !priorityHoldExpired()) {
             log.debug("{} (priority {}) denying PreVote to lower priority candidate {} (priority {})",
                     myAddress, myPriority, request.getCandidateId(), candidatePriority);
             return new VoteResponse(myTerm, false, myAddress);
@@ -1065,6 +1111,108 @@ public class ElectionManager {
         long base = Math.max(lastHeartbeatTime, priorityHoldBase);
         long holdMs = (long) config.getElectionTimeoutMaxMs() * PRIORITY_HOLD_MAX_TIMEOUTS;
         return base > 0 && (System.currentTimeMillis() - base) > holdMs;
+    }
+
+    private boolean positionHoldExpired() {
+        long base = Math.max(lastHeartbeatTime, priorityHoldBase);
+        long holdMs = (long) config.getElectionTimeoutMaxMs() * POSITION_HOLD_MAX_TIMEOUTS;
+        return base > 0 && (System.currentTimeMillis() - base) > holdMs;
+    }
+
+    /**
+     * Whether the candidate's data is surely older than ours (#713). With a majority alive this cannot
+     * block for good: the member with the highest position among the living is refused by none of them
+     * for its position, and incomparable or missing positions never veto. It only waits if it cannot
+     * campaign itself, and then the veto ends with the hold window. Called under stateLock.
+     */
+    private boolean candidateIsOlder(VoteRequest request) {
+        LogPosition candidate = request.getPosition();
+        return candidate != null && candidate.isOlderThan(ownPosition());
+    }
+
+    /**
+     * Whether we are surely behind the candidate. Then we must not refuse it for its priority, or a stale
+     * preferred node and the up-to-date one block each other (#713). Called under stateLock.
+     */
+    private boolean isOlderThanCandidate(VoteRequest request) {
+        LogPosition own = ownPosition();
+        return own != null && own.isOlderThan(request.getPosition());
+    }
+
+    /** Our data position, null if none. The leader's is read live. Called under stateLock. */
+    private LogPosition ownPosition() {
+        if (state == ElectionState.LEADER) {
+            return new LogPosition(myAddress, leadershipTerm, localSequenceSupplier.getAsLong());
+        }
+        return storedPosition;
+    }
+
+    /** The position our own (pre)vote requests carry: none while the store is emptied for a sync. */
+    private LogPosition advertisedPosition() {
+        return positionWiped && state != ElectionState.LEADER ? null : ownPosition();
+    }
+
+    /** The data position this node judges vote requests with, null if it has none. */
+    public LogPosition getLogPosition() {
+        stateLock.lock();
+        try {
+            return ownPosition();
+        } finally {
+            stateLock.unlock();
+        }
+    }
+
+    /**
+     * A follower reached {@code position} in its sync against that leader; call before acknowledging the
+     * sequence to it. The highest sequence is kept per leader and term, another one replaces it. Ignored
+     * while we lead (our own position is read live) and if {@code stillCurrent} says the reporting sync
+     * has been replaced.
+     *
+     * @return false if the sequence must not be acknowledged: since the term of that position we voted for
+     *     another member and do not know a leader of the current term to be the one we follow - the vote
+     *     did not account for anything we would acknowledge now.
+     */
+    public boolean publishLogPosition(LogPosition position, BooleanSupplier stillCurrent) {
+        stateLock.lock();
+        try {
+            if (state != ElectionState.LEADER && stillCurrent.getAsBoolean()) {
+                if (!position.comparableWith(storedPosition) || storedPosition.isOlderThan(position)) {
+                    storedPosition = position;
+                }
+                positionWiped = false;
+            }
+
+            long term = currentTerm.get();
+            String leader = position.leaderAddress();
+            return term == position.leaderTerm() || votedFor == null || votedFor.equals(leader)
+                    || (leaderHeardTerm == term && leader.equals(currentLeader));
+        } finally {
+            stateLock.unlock();
+        }
+    }
+
+    /** The local store was emptied for a sync - see {@link #positionWiped}. */
+    public void logPositionWiped() {
+        stateLock.lock();
+        try {
+            positionWiped = true;
+        } finally {
+            stateLock.unlock();
+        }
+    }
+
+    /** A leader and the term under which its AppendEntries made it known. */
+    public record KnownLeader(String address, long term) {
+    }
+
+    /** The current leader with the term of its last AppendEntries, null if none is known. */
+    public KnownLeader getKnownLeader() {
+        stateLock.lock();
+        try {
+            return currentLeader == null ? null : new KnownLeader(currentLeader, leaderHeardTerm);
+        } finally {
+            stateLock.unlock();
+        }
     }
 
     /**
@@ -1233,21 +1381,15 @@ public class ElectionManager {
     }
 
     /**
-     * Deliberately NOT a Raft &sect;5.4.1 log comparison: {@code ReplicationManager}'s change
-     * stream sequences are primary-local, and {@code lastLogTerm} is a stand-in fed from
-     * {@code currentTerm} at uncorrelated moments (leader heartbeat vs. follower batch-apply,
-     * on different nodes, with no synchronization between the two feeds' timing) - so ordering
-     * nodes by {@code (term, index)} the way Raft does is not meaningful here: a node that was
-     * elected once while still empty can carry a high, stale {@code lastLogTerm} at {@code
-     * index 0}, which a naive term-first comparison would prefer over a real data-holding voter.
+     * The index-0 rule, not a Raft &sect;5.4.1 log comparison: {@code lastLogIndex} counts in the
+     * numbering of whichever primary it came from, and {@code lastLogTerm} is a stand-in fed from
+     * {@code currentTerm} at uncorrelated moments, so ordering nodes by {@code (term, index)} is not
+     * meaningful - a node elected once while empty can carry a high {@code lastLogTerm} at index 0.
      *
-     * <p>The one invariant this can honestly enforce: a node that has applied/produced no data
-     * since process start ({@code index 0}) must never win against a voter that has ({@code
-     * index > 0}) - directly closes the empty-node-wipe bug this method exists for. A stale but
-     * non-empty candidate (index &gt; 0 but behind) is intentionally NOT denied here; that case
-     * is handled elsewhere (fail-closed resync refusing sequence regression, and candidacy
-     * restraint keeping behind nodes from campaigning in the first place - see the other D-tasks
-     * in this bug's task list).
+     * <p>What this enforces for good: a node that has applied/produced no data since process start
+     * (index 0) never wins against a voter that has (index &gt; 0). A stale but non-empty candidate
+     * passes here; where both sides followed the same leader in the same term, it is refused by
+     * {@link #candidateIsOlder} for the length of the position hold window (#713).
      */
     private boolean isLogAtLeastAsUpToDate(long candidateLastTerm, long candidateLastIndex) {
         return !(candidateLastIndex == 0 && lastLogIndex.get() > 0);
@@ -1354,6 +1496,7 @@ public class ElectionManager {
 
             // Valid heartbeat from current leader
             lastHeartbeatTime = System.currentTimeMillis();
+            leaderHeardTerm = requestTerm;
             currentLeader = request.getLeaderId();
 
             // A priority-takeover yield's no-election window is released by the first heartbeat
@@ -1389,7 +1532,7 @@ public class ElectionManager {
             if (onLeaderDiscovered != null) {
                 String leader = request.getLeaderId();
                 if (leader != null && !leader.equals(previousLeader)) {
-                    dispatchCallback(() -> onLeaderDiscovered.accept(leader), "leader discovered");
+                    dispatchCallback(() -> onLeaderDiscovered.accept(leader, requestTerm), "leader discovered");
                 }
             }
 
@@ -2197,7 +2340,7 @@ public class ElectionManager {
         this.onLeadershipLost = hook;
     }
 
-    public void setOnLeaderDiscovered(Consumer<String> callback) {
+    public void setOnLeaderDiscovered(BiConsumer<String, Long> callback) {
         this.onLeaderDiscovered = callback;
     }
 
@@ -2287,7 +2430,8 @@ public class ElectionManager {
      * <p>Term is still passed through as {@code currentTerm} and stored in {@code lastLogTerm}
      * (harmless bookkeeping, and may serve a genuine per-log-entry term if PoppyDB ever gets a
      * real replicated log), but {@link #isLogAtLeastAsUpToDate} deliberately does NOT read it
-     * for the vote decision any more - see that method's javadoc. An earlier version of this
+     * for the vote decision any more - see that method's javadoc. The comparison of how old the
+     * data is does not use these two fields either: see {@link #publishLogPosition} (#713). An earlier version of this
      * comment argued the two nodes' terms were "the same basis by construction" at comparison
      * time; that argument does not hold across the actual comparison, which reads whatever
      * {@code lastLogTerm} was last written by this node's own feed (possibly stale, from a term
