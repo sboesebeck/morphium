@@ -146,11 +146,13 @@ public class PrimaryHandover {
 
     /** {@link #start} for the shutdown command: the node stays away from the next primary unless it remains one */
     public CompletableFuture<Outcome> startForShutdown(int stepDownSecs, long catchUpMs) {
+        boolean wasLeaving = leaving;
         leaving = true;
         CompletableFuture<Outcome> done = start(stepDownSecs, catchUpMs);
 
         if (done == null) {
-            leaving = false;
+            // refused: an earlier shutdown command may be the one that is running
+            leaving = wasLeaving;
             return null;
         }
 
