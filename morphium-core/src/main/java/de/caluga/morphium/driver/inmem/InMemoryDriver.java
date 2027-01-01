@@ -1051,7 +1051,7 @@ public class InMemoryDriver implements MorphiumDriver, MongoConnection {
         if (idx != null) {
             return idx;
         }
-        return List.of(Doc.of("_id", 1, "$options", Doc.of("name", "_id_1")));
+        return List.of(Doc.of("_id", 1, "$options", Doc.of("name", CollectionIndexStore.ID_INDEX_NAME)));
     }
 
     private List<String> existingDatabaseNames() {
@@ -6981,133 +6981,120 @@ public class InMemoryDriver implements MorphiumDriver, MongoConnection {
         return ret;
     }
 
-    @SuppressWarnings("unchecked")
-    private int runCommand(DropIndexesCommand cmd) {
+    /** The name older versions gave the index on _id (#699): dumps, members and callers of that age still use it. */
+    private static final String OLD_ID_INDEX_NAME = "_id_1";
+
+    private int runCommand(DropIndexesCommand cmd) throws MorphiumDriverException {
         requireNoTransaction("dropIndexes");
         int ret = commandNumber.incrementAndGet();
         String db = cmd.getDb();
         String coll = cmd.getColl();
         Object index = cmd.getIndex();
+        checkDropIndexArgument(index);
+        int before;
 
-        if (index == null) {
-            addResult(ret, prepareResult(Doc.of("ok", 0, "errmsg", "index field is required")));
-            return ret;
-        }
-
-        String indexName;
-        if (index instanceof String) {
-            indexName = (String) index;
-        } else if (index instanceof Map) {
-            // Key specification - build index name from it
-            StringBuilder b = new StringBuilder();
-            for (var entry : ((Map<String, Object>) index).entrySet()) {
-                if (b.length() > 0) b.append("_");
-                b.append(entry.getKey()).append("_").append(entry.getValue());
-            }
-            indexName = b.toString();
-        } else {
-            addResult(ret, prepareResult(Doc.of("ok", 0, "errmsg", "invalid index specification")));
-            return ret;
-        }
-
-        // Get indexes for this collection
-        Map<String, List<Map<String, Object>>> indexesForDB = indicesByDbCollection.get(db);
-        if (indexesForDB == null) {
-            addResult(ret, prepareResult(Doc.of("ok", 0, "errmsg", "database not found: " + db)));
-            return ret;
-        }
-
-        List<Map<String, Object>> indexesForCollection = indexesForDB.get(coll);
-        if (indexesForCollection == null) {
-            addResult(ret, prepareResult(Doc.of("ok", 0, "errmsg", "collection not found: " + coll)));
-            return ret;
-        }
-
-        int droppedCount;
-        // mutation and event under the write lock, so that creating and dropping an index reach a secondary in their order (#607)
+        // mutation and events under the write lock, so that creating and dropping an index reach a secondary in their order (#607)
         java.util.concurrent.locks.Lock ddlLock = getCollectionLock(db, coll).writeLock();
         ddlLock.lock();
 
         try {
-            droppedCount = 0;
-            // what was actually removed - emitted as ONE dropIndexes event below (#386)
-            List<Map<String, Object>> dropped = new ArrayList<>();
+            if (existingCollection(db, coll) == null) {
+                throw commandError(26, "NamespaceNotFound", "ns not found " + db + "." + coll);
+            }
 
-            if ("*".equals(indexName)) {
-                // Drop all indexes except _id
-                List<Map<String, Object>> toRemove = new ArrayList<>();
-                for (Map<String, Object> idx : indexesForCollection) {
-                    // Index name is stored in $options.name
-                    String name = null;
-                    Map<String, Object> opts = (Map<String, Object>) idx.get("$options");
-                    if (opts != null) {
-                        name = (String) opts.get("name");
-                    }
-                    if (name == null) {
-                        name = (String) idx.get("name");  // Fallback to top-level
-                    }
-                    if (!"_id_".equals(name)) {
-                        toRemove.add(idx);
-                    }
-                }
-                indexesForCollection.removeAll(toRemove);
-                droppedCount = toRemove.size();
-                for (Map<String, Object> idx : toRemove) {
-                    dropped.add(indexEventSpec(idx));
-                }
-                // Structural index change - see createIndex()'s matching invalidateIndexStore call
-                // for why a full invalidate-and-lazily-rebuild (rather than store.removeIndex() calls
-                // here) is the chosen approach; this path pre-dates Task 4 and has never taken the
-                // collection's write lock, so mutating the store's structures directly here would not
-                // be safe against a concurrent reader.
+            List<Map<String, Object>> indexes = getIndexes(db, coll);
+            before = indexes.size();
+            // all of them are looked up first: a list that names the _id index drops nothing
+            List<Map<String, Object>> toRemove = indexesToDrop(indexes, index);
+
+            if (!toRemove.isEmpty()) {
+                indexes.removeAll(toRemove);
+                // a full invalidate and lazy rebuild, as createIndex() does
                 invalidateIndexStore(db, coll);
                 refreshTtlRegistration(db, coll);
 
-                log.info("Dropped {} indexes from {}.{}", droppedCount, db, coll);
-            } else {
-                // Drop specific index by name
-                Map<String, Object> toRemove = null;
-                for (Map<String, Object> idx : indexesForCollection) {
-                    // Index name is stored in $options.name
-                    String name = null;
-                    Map<String, Object> opts = (Map<String, Object>) idx.get("$options");
-                    if (opts != null) {
-                        name = (String) opts.get("name");
-                    }
-                    if (name == null) {
-                        name = (String) idx.get("name");  // Fallback to top-level
-                    }
-                    if (indexName.equals(name)) {
-                        toRemove = idx;
-                        break;
-                    }
+                // Replicated like the build (#386): a secondary drops the same indexes in order with the data. One event per index, as mongod has
+                // one oplog entry for each, naming the index that was dropped, however it was asked for.
+                for (Map<String, Object> idx : toRemove) {
+                    log.info("Dropped index {} from {}.{}", indexName(idx), db, coll);
+                    notifyIndexDdl(db, coll, "dropIndexes", List.of(indexEventSpec(idx)));
                 }
-
-                if (toRemove != null) {
-                    indexesForCollection.remove(toRemove);
-                    droppedCount = 1;
-                    dropped.add(indexEventSpec(toRemove));
-                    invalidateIndexStore(db, coll);
-                    refreshTtlRegistration(db, coll);
-
-                    log.info("Dropped index {} from {}.{}", indexName, db, coll);
-                } else {
-                    addResult(ret, prepareResult(Doc.of("ok", 0, "errmsg", "index not found: " + indexName)));
-                    return ret;
-                }
-            }
-
-            // Replicated like the build (#386): a secondary drops the same indexes in order with the
-            // data, instead of waiting for the periodic diff to notice they are gone on the primary.
-            if (!dropped.isEmpty()) {
-                notifyIndexDdl(db, coll, "dropIndexes", dropped);
             }
         } finally {
             ddlLock.unlock();
         }
 
-        addResult(ret, prepareResult(Doc.of("ok", 1.0, "nIndexesWas", indexesForCollection.size() + droppedCount)));
+        addResult(ret, prepareResult(Doc.of("ok", 1.0, "nIndexesWas", before)));
         return ret;
+    }
+
+    private static MorphiumDriverException commandError(int code, String codeName, String message) {
+        MorphiumDriverException e = new MorphiumDriverException(message);
+        e.setMongoCode(code);
+        e.setMongoReason(codeName);
+        return e;
+    }
+
+    /** a name, {@code *}, a key or a list of names */
+    private static void checkDropIndexArgument(Object index) throws MorphiumDriverException {
+        if (index == null) {
+            throw commandError(40414, "IDLFailedToParse", "BSON field 'dropIndexes.index' is missing but a required field");
+        }
+
+        boolean valid = index instanceof String || index instanceof Map
+                        || index instanceof List<?> list && list.stream().allMatch(name -> name instanceof String);
+
+        if (!valid) {
+            throw commandError(14, "TypeMismatch", "BSON field 'dropIndexes.index' is the wrong type, expected a name, a list of names or a key document");
+        }
+    }
+
+    /**
+     * The stored indexes a {@code dropIndexes} argument means, as mongod reads it: a name or a key that no index has means none, the index on _id is
+     * never dropped.
+     */
+    @SuppressWarnings("unchecked")
+    private List<Map<String, Object>> indexesToDrop(List<Map<String, Object>> indexes, Object index) throws MorphiumDriverException {
+        List<Map<String, Object>> ret = new ArrayList<>();
+
+        if (index instanceof Map<?, ?> key) {
+            Map<String, Object> wanted = (Map<String, Object>) key;
+
+            if (isIdKey(wanted) && sameIndexKeys(wanted, Doc.of("_id", 1))) {
+                throw commandError(72, "InvalidOptions", "cannot drop _id index");
+            }
+
+            // mongod stores other keys for a text index, its fields do not find it
+            if (!wanted.containsValue("text")) {
+                indexes.stream().filter(idx -> sameIndexKeys(idx, wanted)).findFirst().ifPresent(ret::add);
+            }
+
+            return ret;
+        }
+
+        List<?> names = index instanceof List<?> list ? list : List.of(index);
+
+        if (names.contains(CollectionIndexStore.ID_INDEX_NAME) || names.contains(OLD_ID_INDEX_NAME)) {
+            throw commandError(72, "InvalidOptions", "cannot drop _id index");
+        }
+
+        boolean all = names.contains("*");
+
+        for (Map<String, Object> idx : indexes) {
+            String name = indexName(idx);
+
+            if (all ? !CollectionIndexStore.ID_INDEX_NAME.equals(name) : names.contains(name)) {
+                ret.add(idx);
+            }
+        }
+
+        return ret;
+    }
+
+    @SuppressWarnings("unchecked")
+    private static String indexName(Map<String, Object> stored) {
+        Map<String, Object> options = (Map<String, Object>) stored.get("$options");
+        return (String) (options != null && options.get("name") != null ? options.get("name") : stored.get("name"));
     }
 
     private int runCommand(DistinctMongoCommand cmd) throws MorphiumDriverException {
@@ -10593,7 +10580,7 @@ public class InMemoryDriver implements MorphiumDriver, MongoConnection {
 
     /**
      * True for the default, driver-generated {@code {_id: 1}} descriptor every collection carries
-     * in {@link #getIndexes} (name {@code "_id_1"}, not unique - see {@link #getIndexes}). The
+     * in {@link #getIndexes} (name {@code "_id_"}, not unique - see {@link #getIndexes}). The
      * {@link CollectionIndexStore} already has its own unique {@code _id_} index built in, so this
      * redundant descriptor must be skipped when seeding a store from {@link #getIndexes}, or
      * {@code _id} lookups would plan against two competing definitions for the same field.
@@ -16562,7 +16549,7 @@ public class InMemoryDriver implements MorphiumDriver, MongoConnection {
 
         if (existing == null) {
             try {
-                createIndex(db, collection, Doc.of("_id", 1), Doc.of("name", "_id_1"));
+                createIndex(db, collection, Doc.of("_id", 1), Doc.of("name", CollectionIndexStore.ID_INDEX_NAME));
             } catch (MorphiumDriverException e) {
                 // already exists
             }
@@ -16960,7 +16947,7 @@ public class InMemoryDriver implements MorphiumDriver, MongoConnection {
 
         if (existing == null) {
             CopyOnWriteArrayList<Map<String, Object>> value = new CopyOnWriteArrayList<>();
-            value.add(Doc.of("_id", 1, "$options", Doc.of("name", "_id_1")));
+            value.add(Doc.of("_id", 1, "$options", Doc.of("name", CollectionIndexStore.ID_INDEX_NAME)));
             existing = byCollection.putIfAbsent(collection, value);
 
             if (existing == null) {
@@ -17652,13 +17639,14 @@ public class InMemoryDriver implements MorphiumDriver, MongoConnection {
         return null;
     }
 
-    /** the same fields with the same values in the same order: {a: 1, b: 1} and {b: 1, a: 1} are two indexes, as on mongod */
+    /** the same fields with the same values in the same order: {a: 1, b: 1} and {b: 1, a: 1} are two indexes, {a: 1} and {a: 1.0} are one, as on mongod */
     private static boolean sameIndexKeys(Map<String, Object> first, Map<String, Object> second) {
         return keyEntries(first).equals(keyEntries(second));
     }
 
     private static List<Map.Entry<String, Object>> keyEntries(Map<String, Object> index) {
-        return index.entrySet().stream().filter(e -> !e.getKey().startsWith("$")).toList();
+        return index.entrySet().stream().filter(e -> !e.getKey().startsWith("$"))
+               .map(e -> Map.entry(e.getKey(), e.getValue() instanceof Number n ? (Object) n.doubleValue() : e.getValue())).toList();
     }
 
     /**

@@ -211,6 +211,59 @@ public class IndexDdlReplicationTest {
                    "_id index must never be dropped: " + localIdx);
     }
 
+    /** #699: one event for each index, naming the index that was dropped however it was asked for */
+    @Test
+    public void aDropByKeyOrListIsAnnouncedWithTheNames() throws Exception {
+        insertDoc(source);
+        insertDoc(local);
+
+        for (InMemoryDriver drv : List.of(source, local)) {
+            createIndex(drv, Doc.of("ended_on", 1), Doc.of("name", "custom"));
+            createIndex(drv, Doc.of("a", 1), Doc.of("name", "a_1"));
+            createIndex(drv, Doc.of("b", 1), Doc.of("name", "b_1"));
+        }
+
+        long before = source.getChangeStreamSequence();
+        drop(source, Doc.of("ended_on", 1.0));
+        drop(source, List.of("a_1", "b_1", "unknown"));
+
+        List<Map<String, Object>> events = eventsAfter(before, true, 3);
+        assertEquals(List.of("custom", "a_1", "b_1"), events.stream().map(e -> {
+            assertEquals(1, describedIndexes(e).size(), e.toString());
+            return describedIndexes(e).get(0).get("name");
+        }).toList());
+
+        rm.applyEventsInOrder(events);
+
+        assertEquals(List.of("_id_"), listIndexes(local).stream().map(IndexDescription::getName).toList());
+    }
+
+    /** #699: the primary of an older version lists its index on _id as {@code _id_1}; it must not lead to a second index or to a drop */
+    @Test
+    public void theIdIndexOfAnOlderPrimaryIsTheSameIndex() throws Exception {
+        insertDoc(local);
+        IndexDescription old = new IndexDescription().setKey(Doc.of("_id", 1)).setName("_id_1");
+
+        rm.applyIndexDiff(DB, COLL, List.of(old));
+
+        assertEquals(List.of("_id_"), listIndexes(local).stream().map(IndexDescription::getName).toList());
+
+        rm.applyEventsInOrder(List.of(Doc.of("_id", Doc.of("_data", "1"), "operationType", "dropIndexes", "ns", Doc.of("db", DB, "coll", COLL),
+                                             "operationDescription", Doc.of("indexes", List.of(Doc.of("key", Doc.of("_id", 1), "name", "_id_1"))))));
+
+        assertEquals(List.of("_id_"), listIndexes(local).stream().map(IndexDescription::getName).toList());
+    }
+
+    private void drop(InMemoryDriver drv, Object index) throws Exception {
+        var con = drv.getPrimaryConnection(null);
+
+        try {
+            new DropIndexesCommand(con).setDb(DB).setColl(COLL).setIndex(index).execute();
+        } finally {
+            drv.releaseConnection(con);
+        }
+    }
+
     @Test
     public void replayedCreateIndexesEventIsIdempotent() throws Exception {
         insertDoc(source);
