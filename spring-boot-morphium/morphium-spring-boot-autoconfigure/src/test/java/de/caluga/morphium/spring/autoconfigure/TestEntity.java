@@ -11,6 +11,16 @@ public class TestEntity {
     private String name;
     private String status;
     private int priority;
+    private Label label;
+
+    @de.caluga.morphium.annotations.Embedded
+    public static class Label {
+        private String text;
+
+        public Label() {}
+
+        public Label(String text) { this.text = text; }
+    }
 
     public TestEntity() {}
 
@@ -28,4 +38,6 @@ public class TestEntity {
     public void setStatus(String status) { this.status = status; }
     public int getPriority() { return priority; }
     public void setPriority(int priority) { this.priority = priority; }
+    public Label getLabel() { return label; }
+    public void setLabel(Label label) { this.label = label; }
 }

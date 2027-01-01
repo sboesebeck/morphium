@@ -851,7 +851,7 @@ public class MorphiumDataProcessor {
 
             // Phase 4: Check for annotation-based methods first
             if (method.hasAnnotation(FIND_ANNOTATION)) {
-                generateFindAnnotatedMethod(cc, method, methodEntity, methodFields);
+                generateFindAnnotatedMethod(cc, method, methodEntity, methodFields, properties(index, methodEntity));
                 continue;
             }
             if (method.hasAnnotation(DELETE_ANNOTATION)) {
@@ -1316,7 +1316,7 @@ public class MorphiumDataProcessor {
 
     private void generateFindAnnotatedMethod(ClassCreator cc, MethodInfo method,
                                               String entityClassName,
-                                              Set<String> entityFields) {
+                                              Set<String> entityFields, JandexProperties properties) {
         rejectUnsupportedParameterStyles(method);
         // Build conditions spec and identify special params
         StringBuilder conditionsSpec = new StringBuilder();
@@ -1360,21 +1360,14 @@ public class MorphiumDataProcessor {
                     fieldName = methodParamName;
                 }
             }
-            if (fieldName != null) {
-                // Validate field exists — for dot-notation paths (e.g. "category.name")
-                // only validate the root segment against entity fields
-                if (entityFields != null && !entityFields.isEmpty() && !"id(this)".equals(fieldName)) {
-                    String rootField = fieldName.contains(".") ? fieldName.substring(0, fieldName.indexOf('.')) : fieldName;
-                    if (!entityFields.contains(rootField)) {
-                        log.warnf("@By(\"%s\") on method %s.%s param %s — field '%s' not found on entity %s. " +
-                                        "Will use as-is (may be resolved at runtime via @Property).",
-                                fieldName, method.declaringClass().name(), method.name(), i, rootField, entityClassName);
-                    }
-                }
-                if (conditionsSpec.length() > 0) conditionsSpec.append(",");
-                conditionsSpec.append(fieldName).append(":").append(i);
-                conditionCount++;
+            if (fieldName == null) {
+                throw namelessParameter("@Find", method, i);
             }
+
+            warnIfUnknownProperty(method, i, fieldName, entityClassName, properties);
+            if (conditionsSpec.length() > 0) conditionsSpec.append(",");
+            conditionsSpec.append(fieldName).append(":").append(i);
+            conditionCount++;
         }
 
         // Build orderBy spec from @OrderBy annotations
@@ -1504,6 +1497,9 @@ public class MorphiumDataProcessor {
                 String methodParamName = method.parameters().get(i).name();
                 if (methodParamName != null) {
                     fieldName = methodParamName;
+                } else if (!isSpecialParameter(method.parameterType(i))) {
+                    // left out of the conditions, the delete would run without it
+                    throw namelessParameter("@Delete", method, i);
                 }
             }
             if (fieldName != null) {
@@ -2350,6 +2346,38 @@ public class MorphiumDataProcessor {
             return false;
         }
         return paramType.name().toString().equals(entityClassName);
+    }
+
+    /** a parameter that sorts or pages and is no condition */
+    private boolean isSpecialParameter(Type type) {
+        return isSortParameter(type) || type.name().equals(ORDER_TYPE) || type.name().equals(PAGE_REQUEST_TYPE) || type.name().equals(LIMIT_TYPE);
+    }
+
+    private static IllegalStateException namelessParameter(String annotation, MethodInfo method, int index) {
+        return new IllegalStateException("Unsupported " + annotation + " method " + method.declaringClass().name() + "." + method.name() + "() -- parameter " + index
+                + " has no @By and no name, so the condition would be left out: annotate it with @By or compile with -parameters");
+    }
+
+    /** a warning only: the index knows neither {@code @Property} nor {@code @Aliases} nor translated names, which work at run time */
+    private void warnIfUnknownProperty(MethodInfo method, int index, String name, String entityClassName, JandexProperties properties) {
+        if (name.equalsIgnoreCase("id(this)")) {
+            return;
+        }
+
+        boolean known;
+
+        try {
+            String path = properties.resolveValue(name);
+            // names written together are no path for a parameter
+            known = path.indexOf('.') < 0 || name.indexOf('.') >= 0 || name.indexOf('_') >= 0;
+        } catch (IllegalArgumentException e) {
+            known = false;
+        }
+
+        if (!known) {
+            log.warnf("@By(\"%s\") on method %s.%s param %s - property not found on entity %s. Will use as-is (may be resolved at runtime via @Property).",
+                    name, method.declaringClass().name(), method.name(), index, entityClassName);
+        }
     }
 
     /** a {@code Sort} parameter, or a {@code Sort...} varargs parameter */

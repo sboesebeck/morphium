@@ -119,6 +119,18 @@ class MorphiumRepositoryProxyTest {
         assertEquals(2, active.size());
     }
 
+    @Test
+    void findResolvesAPathAndRefusesAnUnknownName() {
+        TestEntity labelled = new TestEntity("a", "active", 1);
+        labelled.setLabel(new TestEntity.Label("blue"));
+        repository.save(labelled);
+        repository.save(new TestEntity("b", "active", 2));
+
+        assertEquals(List.of("a"), repository.byLabel("blue").stream().map(TestEntity::getName).toList());
+        assertThrows(IllegalArgumentException.class, () -> repository.deleteByUnknown("x"));
+        assertEquals(2, repository.query().countAll());
+    }
+
     // -- Regression: derived query methods returning CompletionStage must actually
     //    run asynchronously, not throw ClassCastException on the raw sync result --
 
