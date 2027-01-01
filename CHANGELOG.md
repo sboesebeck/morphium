@@ -359,6 +359,12 @@ One atomic conditional update or upsert per repository method (`where`, `set`, `
 
 ### Fixed
 
+#### The projection of `find` and the `fields` of `findAndModify` (GitHub #701, InMemoryDriver and PoppyDB)
+**Breaking.** `find` with `{_id: 0, a: 1}` answered every field of the document, only without `_id`: an `_id: 0` turned the whole projection into an exclusion.
+This is in every release from 6.0.0 to 6.3.18. In 6.3.18 `findAndModify` also ignored `fields`. Both projections now give what MongoDB gives: expressions, `$slice`,
+`$elemMatch`, the positional `a.$`, dotted names and paths through arrays, the order of the fields, and the inserts of a tailable cursor. What MongoDB refuses is
+refused with its codes, also on a missing collection. `Query.hideFieldInProjection("_id")` did nothing, on a MongoDB server too. Details: migration guide, item 75.
+
 #### `dropIndexes` drops what MongoDB drops (#699)
 The InMemoryDriver and PoppyDB dropped the `_id` index on `"*"` and `{_id: 1}`, did not find an index by its keys unless it had the generated name, and refused a list of names. They answer as mongod does now, errors and codes included, and call the index on `_id` `_id_` (before `_id_1`, which is still accepted).
 
