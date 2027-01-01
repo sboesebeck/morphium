@@ -246,15 +246,35 @@ public final class QueryExecutor {
         switch (cond.operator()) {
             // MOR-125: a member of a list or map is stored in another form than a field, a condition asks for all of them
             case EQ, NE -> result.put(fieldName, equality(morphium, type, typedPath, cond.operator() == Operator.NE, args[cond.paramIndex()], given[cond.paramIndex()]));
-            case GT -> result.put(fieldName, nullSafeOp("$gt", rangeValue(morphium, args[cond.paramIndex()])));
-            case GTE -> result.put(fieldName, nullSafeOp("$gte", rangeValue(morphium, args[cond.paramIndex()])));
-            case LT -> result.put(fieldName, nullSafeOp("$lt", rangeValue(morphium, args[cond.paramIndex()])));
-            case LTE -> result.put(fieldName, nullSafeOp("$lte", rangeValue(morphium, args[cond.paramIndex()])));
+            case GT -> {
+                var range = rangeCondition(morphium, type, typedPath, fieldName, "$gt", args[cond.paramIndex()], given[cond.paramIndex()]);
+                result.put(range.key(), range.value());
+            }
+            case GTE -> {
+                var range = rangeCondition(morphium, type, typedPath, fieldName, "$gte", args[cond.paramIndex()], given[cond.paramIndex()]);
+                result.put(range.key(), range.value());
+            }
+            case LT -> {
+                var range = rangeCondition(morphium, type, typedPath, fieldName, "$lt", args[cond.paramIndex()], given[cond.paramIndex()]);
+                result.put(range.key(), range.value());
+            }
+            case LTE -> {
+                var range = rangeCondition(morphium, type, typedPath, fieldName, "$lte", args[cond.paramIndex()], given[cond.paramIndex()]);
+                result.put(range.key(), range.value());
+            }
             case BETWEEN -> {
-                Map<String, Object> range = new LinkedHashMap<>();
-                range.put("$gte", rangeValue(morphium, args[cond.paramIndex()]));
-                range.put("$lte", rangeValue(morphium, args[cond.paramIndex2()]));
-                result.put(fieldName, range);
+                var from = rangeCondition(morphium, type, typedPath, fieldName, "$gte", args[cond.paramIndex()], given[cond.paramIndex()]);
+                var to = rangeCondition(morphium, type, typedPath, fieldName, "$lte", args[cond.paramIndex2()], given[cond.paramIndex2()]);
+
+                if (from.isLogical() || to.isLogical()) {
+                    // MOR-270: each bound asks for both stored forms on its own
+                    result.put("$and", List.of(Map.of(from.key(), from.value()), Map.of(to.key(), to.value())));
+                } else {
+                    Map<String, Object> range = new LinkedHashMap<>();
+                    range.put("$gte", from.operand());
+                    range.put("$lte", to.operand());
+                    result.put(fieldName, range);
+                }
             }
             case IN -> result.put(fieldName, nullSafeOp("$in", mapCollection(morphium, type, typedPath, true, args[cond.paramIndex()], given[cond.paramIndex()])));
             case NIN -> result.put(fieldName, nullSafeOp("$nin", mapCollection(morphium, type, typedPath, false, args[cond.paramIndex()], given[cond.paramIndex()])));
@@ -461,9 +481,11 @@ public final class QueryExecutor {
         return nullSafeOp(negated ? "$nin" : "$in", new StoredForms(forms, negated ? null : sent));
     }
 
-    private static Object rangeValue(Morphium morphium, Object value) {
-        StoredForms.check(morphium, value, true);
-        return mapValue(morphium, value);
+    /** the condition of {@code lt}, {@code lte}, {@code gt} and {@code gte}, with every stored form of a member of a list or map (MOR-270) */
+    private static StoredForms.RangeCondition rangeCondition(Morphium morphium, Class<?> type, String typedPath, String fieldName, String operator, Object value,
+                                                             Object given) {
+        StoredForms.check(morphium, given, true);
+        return StoredForms.range(morphium, type, typedPath, fieldName, operator, given, mapValue(morphium, value), false);
     }
 
     /**

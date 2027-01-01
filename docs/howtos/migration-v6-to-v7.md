@@ -92,6 +92,7 @@ Come from 6.2 or older? Do [6.2 to 6.3](migration-v6_2-to-v6_3.md) first.
 | [66](#66-an-aggregation-with-out-or-merge-waits-for-the-write-concern-and-can-throw-687) | `$out`/`$merge` carry the write concern of the target class | you aggregate into an entity with `@WriteSafety` | set a `timeout`, handle `WriteConcernNotSatisfiedException` |
 | [68](#68-jakarta-data-unknown-property-names-of-derived-methods-are-refused-jdql-literals-take-the-field-type-695) | A derived repository method, `@OrderBy` or `Sort` with an unknown property is refused; JDQL literals take the type of the field | you use repositories of Spring Boot or Quarkus | start the application once, build the Quarkus application once, correct the refused names |
 | [72](#72-conditions-on-lists-and-maps-and-what-a-failed-read-throws-mor-125-mor-126-mor-186) | Conditions on members of lists and values of maps find both stored forms; `@Embedded` values and `BigInteger` ranges are refused; a failed read raises other exceptions and texts | you use `ne`/`nin` on lists or maps, or inspect the exceptions of a read | check the conditions and the exception handling |
+| [79](#79-ranges-on-members-of-lists-and-values-of-maps-mor-270) | Ranges on typed lists and maps compare both stored forms and are exact at the boundary; a range on a member that an own mapper stores as a document is refused | you use `lt`, `lte`, `gt`, `gte`, `Between` or `GreaterThan` on list members or map values | check the results; index `path.value`, no positional `$` with such a range |
 
 **Messaging**
 
@@ -680,8 +681,8 @@ A `java.time` value takes the form that `store()` writes, and that depends on `u
 | `true` | BSON date | BSON date | BSON date |
 
 A `java.util.Date` is a BSON date with both settings. Embedded values carry `class_name`. `store()`, the update paths, filters built with `f(...)` and, since 7.0, the `java.time` values in the maps of raw
-commands use the form of the setting for a field that holds one value. **A list is the exception** (MOR-125): `store()` and the update methods write an element in another form than a raw command does,
-and `f("list").eq(instant)` finds only the elements a raw command wrote, not the ones `store()` wrote.
+commands use the form of the setting for a field that holds one value. **A list or map is the exception** (MOR-125): `store()` writes an element in another form than an update on a dotted path or a raw command does.
+Conditions built with `f(...)` ask for both forms, `eq`, `ne`, `in`, `nin` (item 72) and `lt`, `lte`, `gt`, `gte` (item 79); a filter written by hand sees only the form it names.
 
 #### Reading container elements (MOR-134)
 
@@ -1516,11 +1517,32 @@ On the InMemoryDriver and PoppyDB:
 
 **Newly refused** with `IllegalArgumentException`: a value of an `@Embedded` class in `eq`, `ne`, `in`, `nin` or a range (query its fields, or pass a `Map` with exactly the stored keys), and `lt`, `lte`, `gt`, `gte` with a `BigInteger` (it is stored as a document).
 
-**Still open:** ranges on list members and map values of custom mapped types see one form only. A `Map<String, Object>` does not know the type of a value: an `Instant` is read back as stored. Declare `Map<String, Instant>` or convert in the application.
+Ranges on list members and map values are item 79. **Still open:** a container that is declared as `Object` (`List<Object>`, `Map<String, Object>`): a range sees one form only, and such a map does not know the type of a value: an `Instant` is read back as stored. Declare `Map<String, Instant>` or convert in the application.
 
 **A failed read** of one field raises a `MorphiumException` that names class, field and stored type, and neither message nor cause holds a value of the document. A cause is a stand-in that names the class of the original exception: code that tests for the class of a cause (`IllegalArgumentException`, `ClassCastException`) or parses the message has to change.
 
 **Do:** check `ne`/`nin` conditions on lists and maps, and exception handling around reads.
+
+### 79. Ranges on members of lists and values of maps (MOR-270)
+
+`store()` writes a member of a typed list, set or array and a value of a typed map as `{value: x}` (`LocalDate`, `LocalTime`, `BigDecimal`, `Character`, `Timestamp`, `AtomicInteger`/`AtomicLong`/`AtomicBoolean`,
+`Instant` and `LocalDateTime` with `useBsonDateForJavaTime`, your own mapper that returns a scalar), an update on a dotted path writes `x`. `lt`, `lte`, `gt`, `gte` of `Query`, of JDQL and of derived
+Jakarta Data and Spring Data methods (`GreaterThan`, `LessThanEqual`, `Between`, ...) compare both now.
+
+**Affected:**
+
+- Such a range found nothing that `store()` had written. Now it does: results and counts change, and `delete` or `update` with it touch a different set of documents.
+- `Instant` and `LocalDateTime` as documents (the default): `gt` returned elements equal to the bound and `lte` left them out. Both are exact now.
+- A range on a member that a mapper of yours stores as a document (`Map`) raises `IllegalArgumentException`: use `eq`/`in`.
+- Integers, Strings, `Date`, plain fields and containers declared as `Object` are unchanged.
+
+**Index.** For the `{value: x}` types the filter is `{$or: [{path: {$gt: v}}, {"path.value": {$gt: v}}]}` (`not()`: `$nor`). An index on `path` alone does not serve it (a collection scan), create
+indexes on `path` **and** on `path.value`.
+
+**Positional `$`.** MongoDB (and the InMemoryDriver) refuses `set("path.$", ...)` when the only condition on the array is such a range ("The positional operator did not find the match needed from the
+query"). Nothing is written. Add an equality on the array, or use `arrayFilters`.
+
+**Do:** check ranges on lists and maps, create the `path.value` index where the query has to be fast, and look for positional updates with such a range.
 
 ### 73. Filters, regular expressions, collations, hints and `$pull` answer as MongoDB does (#697)
 
@@ -2011,6 +2033,7 @@ No listener or answer callback is started after `terminate()`; one that is runni
 - [ ] (50) Check entity collection names with `$` (nested `useFQN`), messaging topics with `$`, names over 255 bytes and user/role commands with an invalid `$db`; on PoppyDB check the startup WARNs for invalid namespaces.
 - [ ] (51) Search `$where` scripts for bare field names (use `this.field`), look for code that expects mapReduce JSON objects/strings or treats script errors as false, and start PoppyDB with `--server-side-javascript true` if its clients need scripts.
 - [ ] (72) Check `ne`/`nin` conditions on members of lists and values of maps, conditions with `@Embedded` values, `BigInteger` ranges and code that inspects the exceptions of a failed read.
+- [ ] (79) Search for ranges (`lt`, `lte`, `gt`, `gte`, `Between`) on list members and map values: check counts, deletes and updates, index `path` and `path.value`, and look for positional `$` updates with them.
 - [ ] (69) Search for `schemaDef` and for `validator`: invalid writes are now refused by the InMemoryDriver and PoppyDB.
 - [ ] (74) Check pipelines that read paths through arrays or unwind them, `$group`/`$bucket` fields without an accumulator, dotted names in `$project`/`$addFields`, `$expr` comparisons with `null`, and `$merge` `on` fields without a unique index.
 - [ ] (75) Check `find` and `findAndModify` projections: code that reads fields it did not ask for, and projections MongoDB refuses.

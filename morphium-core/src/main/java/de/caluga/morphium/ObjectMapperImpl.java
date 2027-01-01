@@ -381,6 +381,13 @@ public class ObjectMapperImpl implements MorphiumObjectMapper {
     }
 
     @Override
+    public boolean isStoredAsOrderedDocument(Class<?> cls) {
+        // exactly the built-in classes: what a mapper of the application writes, a subclass of them too, has an order nobody knows
+        MorphiumTypeMapper<?> mapper = cls == null ? null : customMappers.get(cls);
+        return mapper != null && (mapper.getClass() == InstantMapper.class || mapper.getClass() == LocalDateTimeMapper.class);
+    }
+
+    @Override
     public Object marshallIfCustomMapped(Object value) {
         if (value == null) return null;
         MorphiumTypeMapper mapper = customMappers.get(value.getClass());

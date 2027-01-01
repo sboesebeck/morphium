@@ -363,6 +363,9 @@ One atomic conditional update or upsert per repository method (`where`, `set`, `
 
 ### Fixed
 
+#### Ranges on members of lists and values of maps compare both stored forms (MOR-270)
+`lt`, `lte`, `gt` and `gte` on a member of a typed list, set or array or on a value of a map (`Query`, JDQL, derived Jakarta Data methods) found nothing that `store()` had written for `LocalDate`, `BigDecimal` and the other types stored as `{value: x}`, and `gt`/`lte` were wrong at the boundary for `Instant`/`LocalDateTime`. They are now an `$or` on `path` and `path.value` (index both; positional `$` no longer works with such a condition), or compare with the exact stored form for the two date-time types. A range on a member that a mapper of the application stores as a document raises `IllegalArgumentException`; containers declared as `Object` are unchanged.
+
 #### `@Entity` records can be read, and a write that would change the record is refused (MOR-273)
 Every read of a record with a stored `_id` failed with `could not set field _id`; it works now, and so does an `@Embedded` class or record as the type of the id (which failed for entity classes, too). Writes with a preset id work, everything that would have to write a value back into the record (a `null` id, `@Version`, `@LastChange`, an unset `@AutoSequence`, `setInEntity`, `inc`, `push`, `reread`, a lazy reference) raises `IllegalArgumentException` before anything happens; write support is GitHub #116. A buffered insert of any class no longer writes the document with a server generated id when it cannot set the id on the object.
 
