@@ -81,6 +81,7 @@ import de.caluga.morphium.Utils;
 import de.caluga.morphium.UtilsMap;
 import de.caluga.morphium.aggregation.Aggregator;
 import de.caluga.morphium.aggregation.Expr;
+import de.caluga.morphium.aggregation.ExprPaths;
 import de.caluga.morphium.annotations.Driver;
 import de.caluga.morphium.driver.CommandStatus;
 import de.caluga.morphium.driver.Doc;
@@ -5352,6 +5353,10 @@ public class InMemoryDriver implements MorphiumDriver, MongoConnection {
                 }
                 skip = toNullableInt(innerCmd.get("skip"));
                 limit = toNullableInt(innerCmd.get("limit"));
+
+                if (innerCmd.get("projection") instanceof Map<?, ?> projection) {
+                    ProjectionSpec.find((Map<String, Object>) projection, query, sort, collation, java.util.function.Function.identity());
+                }
             } else if (innerCmd.containsKey("count")) {
                 innerName = "count";
                 Object q = innerCmd.get("query");
@@ -6978,6 +6983,13 @@ public class InMemoryDriver implements MorphiumDriver, MongoConnection {
         requireEncodableCommand(cmd.getQuery(), cmd.getUpdate(), cmd.getSort(), cmd.getArrayFilters());
         // the projection is applied after the write, so it is checked before
         PathLimit.checkExpression(cmd.getFields(), PathLimit.OTHER);
+        ProjectionSpec fields = ProjectionSpec.find(cmd.getFields(), cmd.getQuery(), cmd.getSort(), cmd.getCollation(), InMemoryDriver::deepCopyValue);
+
+        if (fields != null && fields.isPositional() && cmd.isNewFlag() && !cmd.isRemove()) {
+            MorphiumDriverException ex = new MorphiumDriverException("cannot use a positional projection and return the new document");
+            ex.setMongoCode(2);
+            throw ex;
+        }
 
         try (var bypass = bypassDocumentValidation(cmd.isBypassDocumentValidation());
              JsCommandScope __jsScope = JsCommandScope.open(cmd.getMaxTimeMS() == null ? 0 : cmd.getMaxTimeMS(), serverSideJavascriptEnabled, javascriptTimeoutMs, serverSideJavascriptMaxEmitBytes)) {
@@ -6991,7 +7003,7 @@ public class InMemoryDriver implements MorphiumDriver, MongoConnection {
                 return ret;
             }
 
-            addResult(ret, prepareResult(Doc.of("value", deleted, "lastErrorObject", Doc.of("n", 1))));
+            addResult(ret, prepareResult(Doc.of("value", fields == null ? deleted : projected(fields, deleted), "lastErrorObject", Doc.of("n", 1))));
         } else {
             var res = findAndModifyUpdate(cmd.getDb(), cmd.getColl(), cmd.getQuery(), cmd.getUpdate(), cmd.getSort(),
                                           cmd.getCollation(), cmd.isUpsert(), cmd.isNewFlag(), cmd.getArrayFilters());
@@ -7002,7 +7014,7 @@ public class InMemoryDriver implements MorphiumDriver, MongoConnection {
                 lastErrorObject.put("upserted", res.upsertedId());
             }
 
-            addResult(ret, prepareResult(Doc.of("value", projectFindAndModifyValue(res.value(), cmd.getFields()), "lastErrorObject", lastErrorObject)));
+            addResult(ret, prepareResult(Doc.of("value", fields == null || res.value() == null ? res.value() : projected(fields, res.value()), "lastErrorObject", lastErrorObject)));
         }
         }
 
@@ -9796,6 +9808,9 @@ public class InMemoryDriver implements MorphiumDriver, MongoConnection {
                 QueryHelper.rejectWhereInContext(projection);
             }
 
+            // parsed once for the command, and refused whether there is a document or not
+            ProjectionSpec projectionSpec = ProjectionSpec.find(projection, query, sort, collation, InMemoryDriver::deepCopyValue);
+
             // GH-401: $near is no predicate, it filters and orders the candidates below
             Map<String, Object> wholeQuery = query;
             GeoMatching.Near near = GeoMatching.extractNear(query);
@@ -9968,86 +9983,8 @@ public class InMemoryDriver implements MorphiumDriver, MongoConnection {
 
                 // Only copy/project documents that matched
                 if (!internal) {
-                    // apply projection if requested
-                    if (projection != null && !projection.isEmpty()) {
-                        boolean hasInclude = projection.values().stream().anyMatch(v -> {
-                            if (v instanceof Number)
-                                return ((Number) v).intValue() == 1;
-                            if (v instanceof Boolean)
-                                return (Boolean) v;
-                            if (v instanceof Map && (((Map) v).containsKey("$slice")
-                                                     || ((Map) v).containsKey("$elemMatch") || ((Map) v).containsKey("$meta")))
-                                return true;
-                            return false;
-                        });
-                        boolean hasExclude = projection.values().stream().anyMatch(v -> {
-                            if (v instanceof Number)
-                                return ((Number) v).intValue() == 0;
-                            if (v instanceof Boolean)
-                                return !(Boolean) v;
-                            return false;
-                        });
-
-                        if (hasInclude && !hasExclude) {
-                            // include only specified fields - builds new map, no deepCopy needed
-                            // _id included by default unless explicitly set to 0
-                            Map<String, Object> projected = new HashMap<>();
-                            for (var e : projection.entrySet()) {
-                                var k = e.getKey();
-                                var v = e.getValue();
-                                boolean include = (v instanceof Number && ((Number) v).intValue() == 1)
-                                                  || (v instanceof Boolean && (Boolean) v) || (v instanceof Map);
-                                if (!include)
-                                    continue;
-
-                                if (v instanceof Map && ((Map) v).containsKey("$slice")) {
-                                    Object arr = getByPath(o, k);
-                                    Object sliced = applySlice(arr, ((Map) v).get("$slice"));
-                                    if (sliced != null)
-                                        setByPath(projected, k, deepCopyValue(sliced));
-                                    continue;
-                                }
-                                if (v instanceof Map && ((Map) v).containsKey("$elemMatch")) {
-                                    Object arr = getByPath(o, k);
-                                    Object em = applyElemMatchProjection(k, arr, (Map) ((Map) v).get("$elemMatch"));
-                                    if (em != null)
-                                        setByPath(projected, k, deepCopyValue(em));
-                                    continue;
-                                }
-                                Object val = getByPath(o, k);
-                                boolean fieldExists = containsByPath(o, k);
-                                if (fieldExists)
-                                    setByPath(projected, k, deepCopyValue(val));
-                            }
-                            if (!projection.containsKey("_id") || truthy(projection.get("_id"))) {
-                                if (o.containsKey("_id"))
-                                    projected.put("_id", deepCopyValue(o.get("_id")));
-                            }
-                            o = projected;
-                        } else {
-                            // exclusion style: copy only non-excluded fields
-                            // Build set of excluded top-level fields for O(1) lookup
-                            Set<String> excludedFields = new HashSet<>();
-                            Set<String> nestedExclusions = new HashSet<>();
-                            for (var e : projection.entrySet()) {
-                                var k = e.getKey();
-                                var v = e.getValue();
-                                boolean exclude = (v instanceof Number && ((Number) v).intValue() == 0)
-                                                  || (v instanceof Boolean && !(Boolean) v);
-                                if (exclude) {
-                                    if (k.contains(".")) {
-                                        nestedExclusions.add(k);
-                                    } else {
-                                        excludedFields.add(k);
-                                    }
-                                }
-                            }
-                            o = deepCopyDocExcluding(o, excludedFields, nestedExclusions);
-                        }
-                    } else {
-                        // No projection - need full deep copy for external callers
-                        o = deepCopyDocWithRetry(o);
-                    }
+                    // a full copy for external callers, or what the projection makes of the document
+                    o = projectionSpec == null ? deepCopyDocWithRetry(o) : projected(projectionSpec, o);
 
                     // Convert ObjectId after copy
                     if (o.get("_id") instanceof ObjectId) {
@@ -10075,8 +10012,35 @@ public class InMemoryDriver implements MorphiumDriver, MongoConnection {
         }
     }
 
-    // ---------- Projection helpers (dot-path include/exclude, $slice, $elemMatch)
+    // ---------- Projection of find and findAndModify, and dot-path helpers
     // ----------
+    private Map<String, Object> projected(ProjectionSpec spec, Map<String, Object> document) throws MorphiumDriverException {
+        return spec.project(document, InMemoryDriver::projectionValue);
+    }
+
+    /** the value of an expression of a projection for the stored document */
+    private static Object projectionValue(Object value, Map<String, Object> document) {
+        if (value instanceof String s && s.startsWith("$")) {
+            return s.startsWith("$$") ? Expr.field(s).evaluateOrMissing(new HashMap<>(document)) : ExprPaths.get(document, s.substring(1));
+        }
+
+        if (value instanceof Expr e) {
+            return e.evaluateOrMissing(new HashMap<>(document));
+        }
+
+        if (value instanceof List<?> l) {
+            List<Object> ret = new ArrayList<>(l.size());
+
+            for (Object element : l) {
+                Object item = projectionValue(element instanceof Map ? Expr.parse(element) : element, document);
+                ret.add(item == ExprPaths.MISSING ? null : item);
+            }
+
+            return ret;
+        }
+
+        return value;
+    }
     private static Object getByPath(Map<String, Object> doc, String path) {
         if (doc == null || path == null)
             return null;
@@ -10327,130 +10291,6 @@ public class InMemoryDriver implements MorphiumDriver, MongoConnection {
         }
         // Should not reach here, but compiler needs this
         throw new RuntimeException("Failed to deep copy document");
-    }
-
-    /**
-     * Deep copy a document while excluding specified fields.
-     * More efficient than copy-then-remove for exclusion projections.
-     *
-     * @param src source document
-     * @param excludedFields top-level fields to exclude (no dots)
-     * @param nestedExclusions nested paths to exclude (with dots, e.g., "a.b.c")
-     */
-    private static Map<String, Object> deepCopyDocExcluding(Map<String, Object> src,
-            Set<String> excludedFields, Set<String> nestedExclusions) {
-        final int maxRetries = 10;
-        for (int attempt = 0; attempt < maxRetries; attempt++) {
-            try {
-                return deepCopyDocExcludingInternal(src, excludedFields, nestedExclusions, "");
-            } catch (ConcurrentModificationException e) {
-                if (attempt == maxRetries - 1) {
-                    throw new RuntimeException("Failed to deep copy document after " + maxRetries + " attempts", e);
-                }
-                Thread.yield();
-                if (attempt > 2) {
-                    try {
-                        Thread.sleep(1L << (attempt - 2));
-                    } catch (InterruptedException ie) {
-                        Thread.currentThread().interrupt();
-                        throw new RuntimeException("Interrupted during deep copy retry", ie);
-                    }
-                }
-            }
-        }
-        throw new RuntimeException("Failed to deep copy document");
-    }
-
-    @SuppressWarnings("unchecked")
-    private static Map<String, Object> deepCopyDocExcludingInternal(Map<String, Object> src,
-            Set<String> excludedFields, Set<String> nestedExclusions, String currentPath) {
-        Map<String, Object> out = new LinkedHashMap<>((int) (src.size() / 0.75) + 1);
-        for (var e : src.entrySet()) {
-            String key = e.getKey();
-
-            // Check if this top-level field should be excluded
-            if (currentPath.isEmpty() && excludedFields.contains(key)) {
-                continue;
-            }
-
-            // Build the full path for nested exclusion checks
-            String fullPath = currentPath.isEmpty() ? key : currentPath + "." + key;
-
-            // Check if this exact path should be excluded
-            if (nestedExclusions.contains(fullPath)) {
-                continue;
-            }
-
-            Object v = e.getValue();
-            if (v instanceof Map) {
-                // Check if any nested exclusions apply to children of this field
-                boolean hasNestedExclusion = false;
-                String prefix = fullPath + ".";
-                for (String nested : nestedExclusions) {
-                    if (nested.startsWith(prefix)) {
-                        hasNestedExclusion = true;
-                        break;
-                    }
-                }
-                if (hasNestedExclusion) {
-                    // Recurse with exclusion handling
-                    v = deepCopyDocExcludingInternal((Map<String, Object>) v,
-                                                     Collections.emptySet(), nestedExclusions, fullPath);
-                } else {
-                    // No nested exclusions for this subtree, use regular deep copy
-                    v = deepCopyDoc((Map<String, Object>) v);
-                }
-            } else if (v instanceof List) {
-                v = deepCopyList((List) v);
-            }
-            out.put(key, v);
-        }
-        return out;
-    }
-
-    @SuppressWarnings("unchecked")
-    private static Object applySlice(Object arrayVal, Object sliceSpec) {
-        if (!(arrayVal instanceof List))
-            return null;
-        List lst = (List) arrayVal;
-        if (sliceSpec instanceof Number) {
-            int n = ((Number) sliceSpec).intValue();
-            if (n >= 0)
-                return new ArrayList(lst.subList(0, Math.min(n, lst.size())));
-            int from = Math.max(0, lst.size() + n);
-            return new ArrayList(lst.subList(from, lst.size()));
-        } else if (sliceSpec instanceof List && ((List) sliceSpec).size() == 2) {
-            Object s0 = ((List) sliceSpec).get(0);
-            Object s1 = ((List) sliceSpec).get(1);
-            if (s0 instanceof Number && s1 instanceof Number) {
-                int skip = ((Number) s0).intValue();
-                int lim = ((Number) s1).intValue();
-                int from = Math.max(0, Math.min(skip, lst.size()));
-                int to = Math.max(from, Math.min(from + lim, lst.size()));
-                return new ArrayList(lst.subList(from, to));
-            }
-        }
-        return null;
-    }
-
-    @SuppressWarnings("unchecked")
-    private static Object applyElemMatchProjection(String field, Object arrayVal, Map<String, Object> cond) {
-        if (!(arrayVal instanceof List))
-            return null;
-        List lst = (List) arrayVal;
-        for (Object el : lst) {
-            boolean matches;
-            if (el instanceof Map) {
-                matches = QueryHelper.matchesQuery(cond, (Map<String, Object>) el, null);
-            } else {
-                Map<String, Object> wrapper = Doc.of("value", el);
-                matches = QueryHelper.matchesQuery(Doc.of("value", cond), wrapper, null);
-            }
-            if (matches) {
-                return new ArrayList<>(List.of(el));
-            }
-        }
-        return new ArrayList<>();
     }
 
     /**
@@ -11541,16 +11381,6 @@ public class InMemoryDriver implements MorphiumDriver, MongoConnection {
         return evicted;
     }
 
-    private static boolean truthy(Object v) {
-        if (v == null)
-            return true;
-        if (v instanceof Number)
-            return ((Number) v).intValue() != 0;
-        if (v instanceof Boolean)
-            return (Boolean) v;
-        return true;
-    }
-
     // Helper class to defer change stream notifications until after locks are
     // released
     private static class PendingNotification {
@@ -11915,12 +11745,14 @@ public class InMemoryDriver implements MorphiumDriver, MongoConnection {
         private final GeoMatching.Near near;
         private final Map<String, Object> wholeQuery;
         private final List<Map<String, Object>> nearIndexes;
+        private final ProjectionSpec projection;
 
         private TailMatcher(FindCommand find) throws MorphiumDriverException {
             wholeQuery = find.getFilter() == null ? Doc.of() : find.getFilter();
             near = GeoMatching.extractNear(wholeQuery);
             filter = CompiledQuery.compile(rewriteTextSearch(find.getDb(), find.getColl(), near == null ? wholeQuery : near.rest()), find.getCollation());
             nearIndexes = near == null ? null : new ArrayList<>(indexesForRead(find.getDb(), find.getColl()));
+            projection = ProjectionSpec.find(find.getProjection(), wholeQuery, find.getSort(), find.getCollation(), InMemoryDriver::deepCopyValue);
         }
 
         /** the document of an insert event that the filter matches, null for every other event */
@@ -11938,7 +11770,7 @@ public class InMemoryDriver implements MorphiumDriver, MongoConnection {
                 }
             }
 
-            return document;
+            return projection == null ? document : projected(projection, document);
         }
     }
 
@@ -17110,45 +16942,6 @@ public class InMemoryDriver implements MorphiumDriver, MongoConnection {
             boolean upsert, boolean newFlag, List<Map<String, Object>> arrayFilters)
     throws MorphiumDriverException {
         return findAndModifyUpdate(db, col, query, update, sort, collation, upsert, newFlag, arrayFilters).value();
-    }
-
-    /**
-     * The {@code fields} (projection) of a findAndModify applied to the returned document: inclusion keeps the listed (dotted) fields and {@code _id} unless it is
-     * excluded, exclusion removes the listed fields. {@code $slice}, {@code $elemMatch} and the other projection operators are not supported here. {@code null} or an
-     * empty projection returns the document as it is.
-     */
-    private Map<String, Object> projectFindAndModifyValue(Map<String, Object> doc, Map<String, Object> projection) {
-        if (doc == null || projection == null || projection.isEmpty()) {
-            return doc;
-        }
-
-        Map<String, Object> projected = new HashMap<>();
-        boolean inclusion = projection.entrySet().stream().anyMatch(e -> !"_id".equals(e.getKey()) && truthy(e.getValue()));
-
-        if (inclusion) {
-            for (var e : projection.entrySet()) {
-                if (!"_id".equals(e.getKey()) && truthy(e.getValue()) && containsByPath(doc, e.getKey())) {
-                    setByPath(projected, e.getKey(), deepCopyValue(getByPath(doc, e.getKey())));
-                }
-            }
-
-            if ((!projection.containsKey("_id") || truthy(projection.get("_id"))) && doc.containsKey("_id")) {
-                projected.put("_id", doc.get("_id"));
-            }
-
-            return projected;
-        }
-
-        Set<String> excluded = new HashSet<>();
-        Set<String> nested = new HashSet<>();
-
-        for (var e : projection.entrySet()) {
-            if (!truthy(e.getValue())) {
-                (e.getKey().contains(".") ? nested : excluded).add(e.getKey());
-            }
-        }
-
-        return deepCopyDocExcluding(doc, excluded, nested);
     }
 
     /**
