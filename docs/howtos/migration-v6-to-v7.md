@@ -63,6 +63,7 @@ Come from 6.2 or older? Do [6.2 to 6.3](migration-v6_2-to-v6_3.md) first.
 | [32](#32-findoneanddelete-does-not-use-the-read-cache-605) | `findOneAndDelete` always goes to the server | you call it on a `@Cache` class and rely on remove callbacks, cascades or cache clear messages | see the item |
 | [33](#33-the-buffered-store-of-an-existing-entity) | The buffered store of an existing entity writes what `store()` writes; before, it stored an `@Encrypted` String in plaintext, a null as `{}`, a reference as the whole document, a `List<MorphiumId>` as `{"morphium id": ...}` documents, and lost writes with a `Map`, a list of Strings, a `Date` or an enum. An entity with `@Version` is written directly instead of buffered, and the single buffered store sets the auto values | an entity has `@WriteBuffer` and is stored again after it has an id, or you call `storeBuffered()`; an entity has `@WriteBuffer` and `@Version` | look for the old forms in those collections and store the documents again; set the version of documents with `version` 0, null or missing to 1 and check the ordering limit |
 | [34](#34-wait_for_all_slaves-waits-for-the-journal) | `WAIT_FOR_ALL_SLAVES` sends `j: true` on a replica set | you write many entities of that level one by one, or use the in-memory storage engine of mongod | write lists, or choose another level |
+| [78](#78-entity-records-mor-273) | `@Entity` records are readable; a write that would have to change the record is refused | you declare a `record` with `@Entity` | set the id before writing, use query based updates, no `@Version`/`@LastChange` |
 
 **Reads, errors, connection, configuration**
 
@@ -1030,6 +1031,28 @@ acknowledged write could miss it. A backend without a journal (PoppyDB, InMemory
 
 **Do:** write such entities as a list, or choose another level. Use `MAJORITY` on the in-memory storage engine.
 
+### 78. `@Entity` records (MOR-273)
+
+A `record` annotated with `@Entity` could not be read in 6.x and in the 7.0 snapshots (`could not set field _id`), and some writes failed with raw reflection errors, some changed the database and left
+the object behind. Reading works now, and so does an `@Embedded` class or record as the type of the id. Records as entities are **partly** supported: nothing is ever written back into a record (GitHub
+#116 stays open).
+
+**Works:** reading, `store`/`insert`/`storeList` with a preset id (also with a preset `@AutoSequence` value, and with `@CreationTime` without `checkForNew`, which then stays as set), `delete`,
+`unsetInEntity`, `updateUsingFields` and all query based updates.
+
+**Refused** with `IllegalArgumentException`, before anything is written or a sequence number is taken, also with a callback and with `continueOnError`, for the whole list:
+
+- a write of a record whose id is `null`. A buffered `store`/`insert` wrote it with a server generated id that the application never learned, check for such documents;
+- every write of a record class with a `@Version` field, and of one with `@LastChange` while auto values are enabled. Some of these writes went through before (with a stale value), they are refused now;
+- a write with an unset `@AutoSequence` field, or of a class with `@CreationTime(checkForNew = true)` while `isCheckForNew()` is on;
+- `setInEntity`, `inc`/`dec` with an entity, `push(entity, ...)` and `reread`: use the query based update, or `findById`;
+- `@Reference(lazyLoading = true)` to a record (the proxy is a subclass, and a record is final).
+
+A `@PreStore` method or a listener cannot change a record component, that is Java; nothing checks it.
+
+**Find it:** `@Entity` on a `record`.
+
+
 ## Reads, errors, connection, configuration
 
 ### 35. A read that could not be executed raises
@@ -1956,6 +1979,7 @@ No listener or answer callback is started after `terminate()`; one that is runni
 - [ ] (32) Search for `findOneAndDelete` on `@Cache` classes.
 - [ ] (33) For every entity with `@WriteBuffer` (and every `storeBuffered()` call): look for the old forms in its collection and store those documents again. Search for classes with `@WriteBuffer` and `@Version`: set the version of their documents of 6.x to 1 (`{version: {$in: [0, null]}}`).
 - [ ] (34) Search for `WAIT_FOR_ALL_SLAVES`: batch single writes, or choose another level.
+- [ ] (78) Search for `record` classes with `@Entity`: set the id before every write, remove `@Version`/`@LastChange`, replace entity based updates, and look for documents a buffered store wrote with an id the application does not know.
 
 **Reads, errors, connection, configuration**
 
