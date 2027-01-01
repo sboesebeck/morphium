@@ -1368,8 +1368,9 @@ public class InMemoryDriver implements MorphiumDriver, MongoConnection {
 
         for (Map.Entry<String, Map<String, Object>> entry : collectionOptions.entrySet()) {
             try {
-                // the values of a validator are converted like those of documents; a rule is never dropped silently
-                applyCollectionOptions(db, entry.getKey(), (Map<String, Object>) restoreDumpValue(entry.getValue(), entry.getKey() + "/options"), true);
+                // the values of a validator are converted like those of documents. A rule that cannot be compiled here is kept and refuses writes, as a
+                // replicated one: the data has to come back.
+                applyCollectionOptions(db, entry.getKey(), (Map<String, Object>) restoreDumpValue(entry.getValue(), entry.getKey() + "/options"));
             } catch (Exception e) {
                 throw new RuntimeException("Dump restore failed: could not restore the options of " + db + "." + entry.getKey() + ": "
                                            + LogRedaction.describe(e), e);
@@ -7636,17 +7637,13 @@ public class InMemoryDriver implements MorphiumDriver, MongoConnection {
     }
 
     /**
-     * Gives a collection the capped options and the validation rule that another node reports, or takes them away. The collection is created if it is not
+     * Gives a collection the capped options and the validation rule that another node or a dump reports, or takes them away. The collection is created if it is not
      * there, no document is evicted or checked and no event is emitted. A rule that cannot be compiled here is kept and refuses writes (#630).
      *
      * @param options {@code {capped: true, size: n, max: n, validator: ..., validationLevel: ..., validationAction: ...}} as listCollections reports it;
      *                what is not there is taken away
      */
     public void applyCollectionOptions(String db, String collection, Map<String, Object> options) throws MorphiumDriverException {
-        applyCollectionOptions(db, collection, options, false);
-    }
-
-    private void applyCollectionOptions(String db, String collection, Map<String, Object> options, boolean refuseBrokenRule) throws MorphiumDriverException {
         Map<String, Object> source = options == null ? Map.of() : options;
         java.util.concurrent.locks.ReadWriteLock lock = getCollectionLock(db, collection);
         lock.writeLock().lock();
@@ -7654,7 +7651,7 @@ public class InMemoryDriver implements MorphiumDriver, MongoConnection {
         try {
             List<Map<String, Object>> docs = getCollection(db, collection);
             applyRule(db, collection, CollectionValidator.optionsOf(source.get("validator"), source.get("validationLevel"),
-                      source.get("validationAction"), source.get("collation"), source.get("prepareConstraintValidationLevel")), refuseBrokenRule);
+                      source.get("validationAction"), source.get("collation"), source.get("prepareConstraintValidationLevel")));
             Map<String, Integer> capped = null;
 
             if (Boolean.TRUE.equals(source.get("capped"))) {
@@ -7685,7 +7682,7 @@ public class InMemoryDriver implements MorphiumDriver, MongoConnection {
         }
     }
 
-    private void applyRule(String db, String collection, Map<String, Object> options, boolean refuseBroken) throws MorphiumDriverException {
+    private void applyRule(String db, String collection, Map<String, Object> options) {
         CollectionValidator present = validator(db, collection);
 
         if (options.isEmpty()) {
@@ -7697,7 +7694,7 @@ public class InMemoryDriver implements MorphiumDriver, MongoConnection {
             return;
         }
 
-        CollectionValidator rule = refuseBroken ? CollectionValidator.create(options) : CollectionValidator.createOrBroken(options);
+        CollectionValidator rule = CollectionValidator.createOrBroken(options);
 
         if (rule.broken() != null) {
             log.error("The validator of {}.{} cannot be enforced on this node, writes to it are refused: {}", db, collection, rule.broken());

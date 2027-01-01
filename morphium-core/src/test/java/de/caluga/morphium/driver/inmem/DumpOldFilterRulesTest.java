@@ -52,6 +52,17 @@ public class DumpOldFilterRulesTest {
             assertTrue(String.valueOf(dst.getIndexes(DB, COLL)).contains("name=p"), "the index is restored");
             assertEquals(1, dst.find(DB, COLL, Doc.of(), null, null, null, 0, 0).size());
             assertTrue(String.valueOf(dst.listCollections(DB, null)).contains(COLL));
+
+            // the rule cannot be compiled: it is kept and refuses writes, the data is there
+            for (InMemoryDriver drv : List.of(src, dst)) {
+                assertEquals("{$expr={$eq=[1]}}", String.valueOf(new java.util.LinkedHashMap<>((Map<?, ?>) drv.validator(DB, COLL).options().get("validator"))), "the rule is kept");
+                try {
+                    new InsertMongoCommand(drv).setDb(DB).setColl(COLL).setDocuments(List.of(Doc.of("_id", 2, "a", 1))).execute();
+                } catch (MorphiumDriverException refused) {
+                    // thrown or reported in writeErrors, what counts is that nothing is stored
+                }
+                assertEquals(1, drv.find(DB, COLL, Doc.of(), null, null, null, 0, 0).size());
+            }
         } finally {
             src.close();
             dst.close();
