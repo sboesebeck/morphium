@@ -145,9 +145,8 @@ public class InMemDumpRoundtripTest {
 
         Map<String, Object> doc = byId(roundtrip(tmp, docs), "numbers");
 
-        // JSON has a single number type, so integral values come back as Long - that is lossless
-        // and expected. What must NOT happen is the other direction: a Long narrowed to an
-        // Integer would overflow anything above 2^31, and a truncated double loses data.
+        // The class of each number is kept (#714, DumpNumberTypesTest). What must never happen: a Long
+        // above 2^31 narrowed to an Integer, or a truncated double.
         assertEquals(42L, ((Number) doc.get("anInt")).longValue());
         assertEquals(9_000_000_000L, doc.get("aLong"));
         assertInstanceOf(Long.class, doc.get("aLong"),

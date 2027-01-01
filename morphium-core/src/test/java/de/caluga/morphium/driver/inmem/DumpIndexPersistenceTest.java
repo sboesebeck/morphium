@@ -305,8 +305,8 @@ public class DumpIndexPersistenceTest {
     }
 
     /** The writer side of the format pin: a freshly written dump must carry exactly the
-     * documented top-level keys - the three legacy ones untouched, plus indexes only when the
-     * database actually has secondary indexes. */
+     * documented top-level keys - the three legacy ones untouched, format (#714), plus indexes only
+     * when the database actually has secondary indexes. */
     @Test
     @SuppressWarnings("unchecked")
     public void freshDumpCarriesTheDocumentedShape(@TempDir Path tmp) throws Exception {
@@ -321,8 +321,8 @@ public class DumpIndexPersistenceTest {
             File withIdx = new File(tmp.toFile(), DB + ".morphium.gz");
             src.dumpToFile(DB, withIdx);
             Map<String, Object> root = (Map<String, Object>) new JSONParser().parse(readDumpJson(withIdx));
-            assertEquals(Set.of("_id", "db", "data", "indexes"), root.keySet(),
-                    "documented dump shape: the three legacy keys plus indexes");
+            assertEquals(Set.of("_id", "db", "format", "data", "indexes"), root.keySet(),
+                    "documented dump shape: the three legacy keys, format (#714) and indexes");
             assertEquals(DB, root.get("db"));
             List<?> docs = (List<?>) ((Map<String, Object>) root.get("data")).get(COLL);
             assertEquals(1, docs.size(), "legacy data key must keep its exact shape");
@@ -336,8 +336,8 @@ public class DumpIndexPersistenceTest {
             File plain = new File(tmp.toFile(), "plain_db.morphium.gz");
             src.dumpToFile("plain_db", plain);
             Map<String, Object> plainRoot = (Map<String, Object>) new JSONParser().parse(readDumpJson(plain));
-            assertEquals(Set.of("_id", "db", "data"), plainRoot.keySet(),
-                    "an index-less dump must stay byte-shape identical to a pre-#340 dump");
+            assertEquals(Set.of("_id", "db", "format", "data"), plainRoot.keySet(),
+                    "an index-less dump has no indexes key");
         } finally {
             src.close();
         }

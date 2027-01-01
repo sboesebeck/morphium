@@ -1325,6 +1325,14 @@ public class InMemoryDriver implements MorphiumDriver, MongoConnection {
                 + (db == null ? "the 'db' name" : "the 'data' map") + " - not a morphium dump?");
         }
 
+        long format = root.get("format") instanceof Number n ? n.longValue() : 1;
+
+        if (format > DUMP_FORMAT) {
+            throw new RuntimeException("Dump restore failed: the dump of '" + db + "' has format " + format + ", this version reads up to format "
+                + DUMP_FORMAT + " - written by a newer version?");
+        }
+
+        boolean typed = format >= DUMP_FORMAT;
         Map<String, List<Map<String, Object>>> data = new HashMap<>();
 
         for (Map.Entry<String, Object> coll : ((Map<String, Object>) dataObj).entrySet()) {
@@ -1339,7 +1347,7 @@ public class InMemoryDriver implements MorphiumDriver, MongoConnection {
             int i = 0;
 
             for (ListIterator<Map<String, Object>> it = docs.listIterator(); it.hasNext(); i++) {
-                Object doc = restoreDumpValue(it.next(), coll.getKey() + "[" + i + "]");
+                Object doc = restoreDumpValue(it.next(), coll.getKey() + "[" + i + "]", typed);
 
                 if (!(doc instanceof Map)) {
                     throw new RuntimeException("Dump restore failed: document " + coll.getKey() + "[" + i
@@ -1369,7 +1377,7 @@ public class InMemoryDriver implements MorphiumDriver, MongoConnection {
             try {
                 // the values of a validator are converted like those of documents. A rule that cannot be compiled here is kept and refuses writes, as a
                 // replicated one: the data has to come back.
-                applyCollectionOptions(db, entry.getKey(), (Map<String, Object>) restoreDumpValue(entry.getValue(), entry.getKey() + "/options"));
+                applyCollectionOptions(db, entry.getKey(), (Map<String, Object>) restoreDumpValue(entry.getValue(), entry.getKey() + "/options", typed));
             } catch (Exception e) {
                 throw new RuntimeException("Dump restore failed: could not restore the options of " + db + "." + entry.getKey() + ": "
                                            + LogRedaction.describe(e), e);
@@ -1380,7 +1388,7 @@ public class InMemoryDriver implements MorphiumDriver, MongoConnection {
         // queue from the documents present at that moment (ttlBootstrapQueue), and the sweep only
         // re-bootstraps a queue that is null - never one that merely came up empty. Creating the
         // indexes first would leave every restored document permanently un-expirable.
-        return recreateIndexesFromDump(db, root.get("indexes"));
+        return recreateIndexesFromDump(db, root.get("indexes"), typed);
     }
 
     /**
@@ -1396,7 +1404,7 @@ public class InMemoryDriver implements MorphiumDriver, MongoConnection {
      * {@link DirectoryRestoreResult#getFailedIndexes()}.
      */
     @SuppressWarnings("unchecked")
-    private List<String> recreateIndexesFromDump(String db, Object indexesObj) {
+    private List<String> recreateIndexesFromDump(String db, Object indexesObj, boolean typed) {
         if (!(indexesObj instanceof Map)) {
             if (indexesObj != null) {
                 log.error("Dump restore: 'indexes' section of db '{}' is not a document but {} - no indexes restored",
@@ -1429,7 +1437,7 @@ public class InMemoryDriver implements MorphiumDriver, MongoConnection {
                     }
 
                     // the markers of a partial filter are converted like those of documents (#611)
-                    Map<String, Object> idx = (Map<String, Object>) restoreDumpValue(o, collection + "/" + name);
+                    Map<String, Object> idx = (Map<String, Object>) restoreDumpValue(o, collection + "/" + name, typed);
                     Object keyObj = idx.get("key");
 
                     if (!(keyObj instanceof Map)) {
@@ -1540,13 +1548,22 @@ public class InMemoryDriver implements MorphiumDriver, MongoConnection {
      * the store contains documents, not entity objects.
      */
     @SuppressWarnings("unchecked")
-    private Object restoreDumpValue(Object val, String path) {
+    private Object restoreDumpValue(Object val, String path, boolean typed) {
         if (val instanceof Map) {
             Map<String, Object> m = (Map<String, Object>) val;
             Object cn = m.get("class_name");
 
             boolean marker = cn instanceof String && m.containsKey("value")
                              && (m.size() == 2 || (m.size() == 3 && (m.containsKey("flags") || m.containsKey("subtype"))));
+
+            // only a dump that writes them (#714), and only if the value can be read: any other map is a document of the user and stays one
+            if (marker && typed && m.size() == 2 && m.get("value") instanceof String s) {
+                Object decimal = parseDecimalMarker((String) cn, s);
+
+                if (decimal != null) {
+                    return decimal;
+                }
+            }
 
             if (marker) {
                 Object v = m.get("value");
@@ -1602,7 +1619,7 @@ public class InMemoryDriver implements MorphiumDriver, MongoConnection {
             // parser builds LinkedHashMap/ArrayList for a dump (JsonParser.parseDump) so the types the store
             // ends up holding are the same ones it held before.
             for (Map.Entry<String, Object> e : m.entrySet()) {
-                e.setValue(restoreDumpValue(e.getValue(), path + "." + e.getKey()));
+                e.setValue(restoreDumpValue(e.getValue(), path + "." + e.getKey(), typed));
             }
 
             return m;
@@ -1613,13 +1630,26 @@ public class InMemoryDriver implements MorphiumDriver, MongoConnection {
             int i = 0;
 
             while (it.hasNext()) {
-                it.set(restoreDumpValue(it.next(), path + "[" + i++ + "]"));
+                it.set(restoreDumpValue(it.next(), path + "[" + i++ + "]", typed));
             }
 
             return val;
         }
 
         return val;
+    }
+
+    /** the decimal of a {@code {class_name, value}} marker map, or {@code null} if it is none */
+    private static Object parseDecimalMarker(String className, String value) {
+        try {
+            return switch (className) {
+                case "java.math.BigDecimal" -> new BigDecimal(value);
+                case "org.bson.types.Decimal128" -> org.bson.types.Decimal128.parse(value);
+                default -> null;
+            };
+        } catch (NumberFormatException e) {
+            return null;
+        }
     }
 
     public void restoreFromFile(File f) throws IOException, JsonParseException {
@@ -1678,6 +1708,8 @@ public class InMemoryDriver implements MorphiumDriver, MongoConnection {
             Map<String, Object> ser = new LinkedHashMap<>();
             ser.put("_id", System.currentTimeMillis());
             ser.put("db", db);
+            // right after "db": the parser has to know it before it reads the numbers, and DUMP_HEAD expects "db" right after "_id"
+            ser.put("format", DUMP_FORMAT);
             ser.put("data", snapshot);
             // Secondary-index definitions (#340) - absent when the db has none, so a dump
             // without indexes keeps exactly the legacy shape.
@@ -2439,6 +2471,12 @@ public class InMemoryDriver implements MorphiumDriver, MongoConnection {
     }
 
     /**
+     * The "format" entry of a dump (#714). From 2 on the class of a number is kept: a bare whole number that fits an int is an Integer, a Long in that range
+     * is written as digits followed by {@code e0}, and decimals are marker maps. A dump without the entry is read as before: every whole number is a Long.
+     */
+    private static final int DUMP_FORMAT = 2;
+
+    /**
      * The ceiling a pre-streaming restore had, in characters (#366). Until the restore read dumps
      * incrementally it decoded the whole file into one {@code String}, so anything past the JVM's
      * UTF16 String limit died with {@code OutOfMemoryError: UTF16 String size is ...} regardless of
@@ -2613,10 +2651,18 @@ public class InMemoryDriver implements MorphiumDriver, MongoConnection {
             out.write("]");
         } else if (o instanceof Enum) {
             Utils.writeEscapedJsonString(((Enum <?>) o).name(), out);
-        } else if (o instanceof Boolean || o instanceof Integer || o instanceof Long || o instanceof Short
-                   || o instanceof Byte || o instanceof BigInteger || o instanceof BigDecimal
-                   || o instanceof AtomicInteger || o instanceof AtomicLong) {
+        } else if (o instanceof Boolean || o instanceof Integer || o instanceof Short || o instanceof Byte || o instanceof AtomicInteger) {
             out.write(o.toString());
+        } else if (o instanceof Long || o instanceof AtomicLong || o instanceof BigInteger) {
+            out.write(o.toString());
+
+            // a bare whole number that fits an int is restored as an Integer; "e0" keeps it a Long (#714). A marker map would cost far more heap on restore
+            if (o instanceof BigInteger big ? big.bitLength() < 32 : ((Number) o).longValue() == ((Number) o).intValue()) {
+                out.write("e0");
+            }
+        } else if (o instanceof BigDecimal || o instanceof org.bson.types.Decimal128) {
+            // a bare number would come back as Long or Double; the class name is the one the store held
+            out.write("{ \"class_name\" : \"" + (o instanceof BigDecimal ? BigDecimal.class : o.getClass()).getName() + "\", \"value\" : \"" + o + "\" } ");
         } else if (o instanceof Double || o instanceof Float) {
             double d = ((Number) o).doubleValue();
 

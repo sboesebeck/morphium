@@ -58,6 +58,29 @@ public class JsonParserTest {
         assertThat(((Map<?, ?>) parsed).get("a").getClass()).isEqualTo(java.util.ArrayList.class);
     }
 
+    /** from the top level "format" 2 on, a bare whole number is an Integer where it fits, and digits followed by e0 are a Long */
+    @Test
+    void aTypedDumpTellsIntegerFromLong() throws IOException {
+        Map<?, ?> parsed = (Map<?, ?>) JsonParser.parseDump(new StringReader("{\"_id\":5,\"format\":2,\"data\":[5,-7,2147483648,5e0,-7e0,"
+            + "5e00,5E0,5e+0,5.0e0,5e1,99999999999999999999]}"));
+
+        assertThat(parsed.get("_id")).isEqualTo(5L);
+        assertThat(parsed.get("data")).isEqualTo(List.of(5, -7, 2147483648L, 5L, -7L, 5.0, 5.0, 5.0, 5.0, 50.0, new BigInteger("99999999999999999999")));
+    }
+
+    @Test
+    void numbersOfOtherTextsAreReadAsBefore() throws IOException {
+        List<Object> asBefore = List.of(5L, 5.0);
+
+        for (String head : List.of("", "\"format\":1,", "\"format\":\"2\",", "\"sub\":{\"format\":2},")) {
+            Map<?, ?> parsed = (Map<?, ?>) JsonParser.parseDump(new StringReader("{" + head + "\"data\":[5,5e0]}"));
+            assertThat(parsed.get("data")).as(head).isEqualTo(asBefore);
+        }
+
+        assertThat(((Map<?, ?>) JsonParser.parse("{\"format\":2,\"data\":[5,5e0]}")).get("data")).isEqualTo(asBefore);
+        assertThat(((Map<?, ?>) JsonParser.parseStrict("{\"format\":2,\"data\":[5,5e0]}")).get("data")).isEqualTo(asBefore);
+    }
+
     @Test
     void whatTheReaderThrowsComesThroughUnchanged() {
         MalformedInputException broken = new MalformedInputException(1);

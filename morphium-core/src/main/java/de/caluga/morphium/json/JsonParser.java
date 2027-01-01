@@ -49,6 +49,8 @@ public final class JsonParser {
     private final StringBuilder text = new StringBuilder();
     private boolean strict;
     private Token previous;
+    /** set by the top level "format" of a dump (#714): a whole number is an Integer or a Long as the store held it */
+    private boolean typedNumbers;
 
     private JsonParser(Reader in, boolean dump) {
         this.in = in;
@@ -88,7 +90,8 @@ public final class JsonParser {
 
     /**
      * Reads a dump of the InMemoryDriver: plain {@code LinkedHashMap}s and {@code ArrayList}s, and a whole number beyond a long is a {@code BigInteger}.
-     * The reader is not closed.
+     * After a top level {@code "format"} of 2 or more, a whole number that fits an int is an {@code Integer}, and digits followed by {@code e0} are a
+     * {@code Long}. The reader is not closed.
      *
      * @throws IOException whatever the reader throws, unchanged
      * @throws JsonParseException if the text is no JSON
@@ -185,6 +188,11 @@ public final class JsonParser {
                     }
                     case VALUE -> {
                         ((Map<String, Object>) current).put(key, value);
+
+                        if (dump && !strict && parents.isEmpty() && "format".equals(key) && value instanceof Long format && format >= 2) {
+                            typedNumbers = true;
+                        }
+
                         key = null;
                     }
                     case LEFT_BRACE, LEFT_SQUARE -> {
@@ -371,7 +379,10 @@ public final class JsonParser {
             fraction = true;
         }
 
-        if (peek(end) == 'e' || peek(end) == 'E') {
+        // exactly "e0": how a dump writes a Long that fits an int. No JSON writer of Java produces it for a Double
+        boolean longMarked = typedNumbers && !fraction && peek(end) == 'e' && peek(end + 1) == '0' && !isDigit(peek(end + 2));
+
+        if (!longMarked && (peek(end) == 'e' || peek(end) == 'E')) {
             int exponent = end + 1;
 
             if (peek(exponent) == '+' || peek(exponent) == '-') {
@@ -385,13 +396,19 @@ public final class JsonParser {
         }
 
         String number = new String(buffer, pos, end);
-        pos += end;
+        pos += longMarked ? end + 2 : end;
 
         if (fraction) {
             value = Double.valueOf(number);
         } else {
             try {
-                value = Long.valueOf(number);
+                long whole = Long.parseLong(number);
+
+                if (typedNumbers && !longMarked && whole == (int) whole) {
+                    value = (int) whole;
+                } else {
+                    value = whole;
+                }
             } catch (NumberFormatException e) {
                 if (!dump) {
                     throw new NumberFormatException("Whole number beyond a long at position " + tokenStart);

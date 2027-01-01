@@ -68,7 +68,7 @@ public class InMemDumpValueTypesTest {
 
         assertThat(back.get("nan")).isEqualTo(Double.NaN);
         assertThat(back.get("inf")).isEqualTo(Double.NEGATIVE_INFINITY);
-        assertThat(back.get("list")).isEqualTo(java.util.Arrays.asList(1L, null, Double.NaN, Double.POSITIVE_INFINITY, Double.NEGATIVE_INFINITY, "NaN"));
+        assertThat(back.get("list")).isEqualTo(java.util.Arrays.asList(1, null, Double.NaN, Double.POSITIVE_INFINITY, Double.NEGATIVE_INFINITY, "NaN"));
         assertThat(back.get("array")).isEqualTo(List.of(Double.NaN));
         assertThat(back.get("text")).isEqualTo("Infinity");
     }
