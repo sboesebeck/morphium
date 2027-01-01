@@ -110,7 +110,34 @@ final class IndexRules {
             ret.put(flag, number.doubleValue() != 0);
         }
 
+        checkWildcard(fields, ret);
         return ret;
+    }
+
+    private static boolean isWildcard(Object field) {
+        return "$**".equals(field) || String.valueOf(field).endsWith(".$**");
+    }
+
+    private static void checkWildcard(Map<?, ?> key, Map<String, Object> options) throws MorphiumDriverException {
+        List<?> wildcards = key.keySet().stream().filter(IndexRules::isWildcard).toList();
+
+        if (wildcards.isEmpty()) {
+            return;
+        }
+
+        if (wildcards.size() > 1) {
+            throw error(7246201, "Location7246201", "Index Key can contain only one wildcard index field");
+        }
+
+        if (!(key.get(wildcards.get(0)) instanceof Number)) {
+            throw cannotCreate("Index key contains an illegal field name: field name starts with '$'.");
+        }
+
+        for (String option : List.of("unique", "sparse", "expireAfterSeconds")) {
+            if (options != null && options.get(option) != null && !Boolean.FALSE.equals(options.get(option))) {
+                throw cannotCreate("Index type 'wildcard' does not support the '" + option + "' option");
+            }
+        }
     }
 
     private static void checkKey(Map<?, ?> key) throws MorphiumDriverException {

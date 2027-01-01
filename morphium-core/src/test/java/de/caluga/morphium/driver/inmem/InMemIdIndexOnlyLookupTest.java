@@ -311,7 +311,7 @@ public class InMemIdIndexOnlyLookupTest {
 
             if (secondIndex) {
                 new CreateIndexesCommand(drv).setDb(DB).setColl(COLL)
-                        .addIndex(new IndexDescription().setKey(Doc.of("y", 1)))
+                        .addIndex(new IndexDescription().setKey(Doc.of("y", 1)).setName("y_1"))
                         .execute();
             }
 
