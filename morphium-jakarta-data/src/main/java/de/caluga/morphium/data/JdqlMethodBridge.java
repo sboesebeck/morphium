@@ -200,7 +200,7 @@ public final class JdqlMethodBridge {
     private static String updateTarget(Morphium morphium, Class<?> entityClass, String written) {
         if (new PropertyResolver(morphium.getARHelper(), entityClass).crossesListWithoutPosition(written)) {
             throw new IllegalArgumentException("Cannot update " + entityClass.getSimpleName() + "." + written
-                    + ": the path goes through a list or array without a position (write " + written.substring(0, written.indexOf('.')) + ".0. ... for an element)");
+                    + ": the path goes through a list or array without a position (name the element, as in items.0.name)");
         }
 
         StatementPath path = StatementPath.of(morphium, entityClass, written);

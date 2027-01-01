@@ -59,6 +59,7 @@ public class StoredFormEntryGuardTest {
         "InMemoryDriver.find(String, String, Map, Map, Map, Map, int, int)",
         "InMemoryDriver.find(String, String, Map, Map, Map, int, int)",
         "InMemoryDriver.findAggregationInput(String, String, Map, Map)",
+        "InMemoryDriver.findAggregationInput(String, String, Map, Map, boolean)",
         "InMemoryDriver.findAndOneAndDelete(String, String, Map, Map, Map)",
         "InMemoryDriver.findAndOneAndReplace(String, String, Map, Map, Map, Map)",
         "InMemoryDriver.findAndOneAndUpdate(String, String, Map, Map, Map, Map)",
@@ -96,13 +97,20 @@ public class StoredFormEntryGuardTest {
         "InMemoryDriver.store(String, String, List, Map)",
         "InMemoryDriver.tailableIteration(String, String, Map, Map, Map, int, int, int, ReadPreference, int, DriverTailableIterationCallback)",
         "InMemoryDriver.update(String, String, Map, Map, Map, boolean, boolean, Map, Map)",
-        "InMemoryDriver.update(String, String, Map, Map, Map, boolean, boolean, Map, Map, List)"
+        "InMemoryDriver.update(String, String, Map, Map, Map, boolean, boolean, Map, Map, List)",
+        "InMemoryDriver.update(String, String, Map, Map, Map, List, boolean, boolean, Map, Map, List)",
+        "InMemoryDriver.update(String, String, Map, Map, Map, List, boolean, boolean, Map, Map, List, Map)",
+        // the constants c and let of a pipeline update: bound as they are
+        "InMemoryDriver.updateVariables(Map, Map)"
     );
 
     /** takes a List or Map that holds no documents of a caller: nothing to decide */
     private static final Set<String> NO_DOCUMENTS = Set.of(
         // the capped options and the validation rule of a collection
         "InMemoryDriver.applyCollectionOptions(String, String, Map)",
+        // look at the shape of the statements and at the numbers skip and limit
+        "InMemoryDriver.checkUpdateStatements(List)",
+        "InMemoryDriver.countOf(long, Map)",
         "InMemoryDriver.insertedCountFromWriteErrors(int, boolean, List)",
         "InMemoryDriver.setHostSeed(List)"
     );
