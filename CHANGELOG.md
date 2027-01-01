@@ -363,6 +363,9 @@ One atomic conditional update or upsert per repository method (`where`, `set`, `
 
 ### Fixed
 
+#### Explicit collations match as on MongoDB (#709)
+The InMemoryDriver approximated collations with `java.text.Collator`, so most case pairs outside ASCII, `numericOrdering`, `alternate`, `caseLevel`, `backwards` and the tailorings of a locale gave other results than MongoDB. With `com.ibm.icu:icu4j` (57.1, the ICU of mongod 9.0) on the class path it compares as mongod does; PoppyDB brings it, morphium-core declares it optional, and without it the old comparison stays and one warning says so. `caseFirst` and `backwards` are refused where mongod refuses them, and `distinct` under a collation no longer reports 1 and 1.0 as two values. `QueryHelper.getCollator`, `BsonOrder.compare`, `evaluateExprWithCollation` and `collationKey` take or return a `StringCollator` now.
+
 #### zstd-jni works in a Quarkus native image (MOR-230)
 A native image with zstd-jni built, but the first use failed with `UnsatisfiedLinkError`, because the native library was not in the image. The Quarkus extension now registers the library, the runtime initialization and the JNI access that zstd-jni needs. This holds for zstd-jni up to 1.5.7-17; from 1.5.7-18 on it uses the foreign function API on Java 22+, which is not supported, and the native build logs a warning.
 
