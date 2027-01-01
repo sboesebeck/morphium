@@ -4389,6 +4389,8 @@ tasks:
   acceptance:
   - 'unionWith(collection) and unionWith(sub-pipeline) give the same result on mongod and the InMemoryDriver'
   evidence: 'UnionWithParityTest (7 tests, pooled and inmem): 6 of 7 red on the InMemoryDriver before (40324), the builder test red on mongod too (wrong collection); green after on both.'
+  commits:
+  - c56005f57
   source:
   - morphium-core/src/main/java/de/caluga/morphium/driver/inmem/InMemAggregator.java
   - morphium-core/src/main/java/de/caluga/morphium/aggregation/AggregatorImpl.java
