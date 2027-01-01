@@ -90,6 +90,7 @@ Come from 6.2 or older? Do [6.2 to 6.3](migration-v6_2-to-v6_3.md) first.
 | [65](#65-distinct-sends-the-hint-of-the-query-631) | `distinct` sends the hint of the query | you set a hint on queries that call `distinct` | the hint has to name an index |
 | [66](#66-an-aggregation-with-out-or-merge-waits-for-the-write-concern-and-can-throw-687) | `$out`/`$merge` carry the write concern of the target class | you aggregate into an entity with `@WriteSafety` | set a `timeout`, handle `WriteConcernNotSatisfiedException` |
 | [68](#68-jakarta-data-unknown-property-names-of-derived-methods-are-refused-jdql-literals-take-the-field-type-695) | A derived repository method, `@OrderBy` or `Sort` with an unknown property is refused; JDQL literals take the type of the field | you use repositories of Spring Boot or Quarkus | start the application once, build the Quarkus application once, correct the refused names |
+| [80](#80-jakarta-data-find-delete-and-jdql-ask-for-the-stored-names-literals-of-the-wrong-type-are-refused) | `@Find`, `@Delete` and JDQL translate paths; literals of the wrong type, unknown names and updates through a list are refused; null conditions on `@Aliases` fields changed | you use `@Find`, `@Delete`, `@Query`, `@AtomicUpdate`, or `@Aliases` with derived methods | run the repository tests, check deletes on paths |
 | [72](#72-conditions-on-lists-and-maps-and-what-a-failed-read-throws-mor-125-mor-126-mor-186) | Conditions on members of lists and values of maps find both stored forms; `@Embedded` values and `BigInteger` ranges are refused; a failed read raises other exceptions and texts | you use `ne`/`nin` on lists or maps, or inspect the exceptions of a read | check the conditions and the exception handling |
 
 **Messaging**
@@ -1538,6 +1539,28 @@ In JDQL an integer literal that an `int`, `short` or `byte` field cannot hold is
 
 **Do:** start the application and build the Quarkus application once, correct the refused names, and check `Sort` properties that come from outside.
 
+### 80. Jakarta Data: `@Find`, `@Delete` and JDQL ask for the stored names, literals of the wrong type are refused
+
+**Affected:** repositories with `@Find`, `@Delete`, `@Query` or `@AtomicUpdate`, and derived methods on fields with `@Aliases`.
+
+Statements that change their result, because a name is translated now:
+
+- a path in `@Find`, `@Delete`, `@By` or JDQL (conditions, `ORDER BY`, dynamic `Sort`, `SELECT`, aggregates, `GROUP BY`, `SET`) whose stored names differ from the Java names; before, it matched, sorted and changed nothing
+- `id(this)` in JDQL is the `@Id` field; before, it asked for a field of that name
+- `SELECT` of a path answers the values instead of `null`
+- derived methods on an `@Aliases` field: `IsNull`, equals null, `In` with a null and ranges with a null bound are true only if every name is null or missing (a `deleteBy...` removed documents that hold a value); `IsNotNull` and `Not` with null are true if one name holds a value
+
+Newly refused:
+
+- an unknown name of a `@Find` / `@Delete` parameter, `@By`, or of a `Sort` / `@OrderBy` of a `@Find` method (`IllegalArgumentException` on the call); names written together (`addressCity` for `address.city`) are no path for a parameter
+- a condition parameter with neither `@By` nor a name (compiled without `-parameters`): the Quarkus build fails
+- an `UPDATE` or `@AtomicUpdate` through a list or array without a position (`items.name`); write `items.0.name`
+- a literal the field can never equal, in `WHERE`, `HAVING`, `SET` and `@Assign(value = ...)`: a string against a number, date, boolean, UUID or enum (if it is no constant), a number against a date, `Calendar`, `Instant`, `LocalDateTime`, UUID, boolean or a name-stored enum, and `LIKE` on anything but a String or a name-stored enum. Parameters are not checked
+
+`@Find`, `@Delete` and `@Query` ask for the current stored name of an `@Aliases` field only, as before.
+
+**Do:** run the tests of your repositories, check `@Delete` and `DELETE` statements on paths before they run on production data (they can match documents now), and replace refused literals by parameters of the type of the field.
+
 ### 74. Aggregation: paths through arrays, missing values and accumulators (#697)
 
 On the InMemoryDriver and PoppyDB:
@@ -1977,6 +2000,7 @@ No listener or answer callback is started after `terminate()`; one that is runni
 - [ ] (65) Search for `setHintString(`/`setHintMap(` on queries that call `distinct`: the hint has to name an existing index.
 - [ ] (66) Search for `.out(` and `.merge(` on aggregators whose target class has `@WriteSafety`.
 - [ ] (68) Check the names in derived repository methods, `@OrderBy` and `Sort`, and integer and `Float` literals in `@Query`.
+- [ ] (80) Check `@Find`, `@Delete` and `@Query` statements on paths, `UPDATE` through lists, literals in `@Query` and `@Assign`, and derived null conditions on `@Aliases` fields.
 - [ ] (71) Search for `dropCollection(` with a `null` callback; with PoppyDB check the heap against `replay-buffer-budget`, and code that reads `codeName`.
 
 **Tests with the InMemoryDriver**

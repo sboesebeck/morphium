@@ -248,6 +248,22 @@ Condition grammar (`JdqlParser.java:14-33`):
 - Parenthesized groups with `AND`/`OR` nesting: `field1 = :a AND (field2 IS NULL OR field2 = '')`; `AND` binds stronger than `OR`
   (`a OR b AND c` is `a OR (b AND c)`); keywords are case-insensitive
 
+A literal has to fit the field it is compared with (`WHERE`, `HAVING`) or written to (`SET`, `@Assign(value = ...)`); otherwise the call fails with an `IllegalArgumentException` before anything runs. Parameters, `null` and types not listed are not checked, nor are `@Reference` / `@Encrypted` fields and types with an own mapper.
+
+| field type | string literal | number literal | boolean literal |
+|---|---|---|---|
+| `String` | yes | no | yes |
+| numbers (primitive, boxed, `BigInteger`, `BigDecimal`, atomic), `java.sql.Timestamp`, `LocalDate`, `LocalTime` | no | yes | yes |
+| `Date`, `Calendar`, `Instant`, `LocalDateTime`, `UUID` | no | no | yes |
+| `MorphiumId` | 24 hex digits (not for the elements of a list) | no | yes |
+| `ObjectId` | no | no | yes |
+| `boolean`, `Boolean`, `AtomicBoolean` | no | no | yes |
+| `char`, `Character` | one character | yes | yes |
+| enum stored by name | a constant; any string for `<`, `>`, `BETWEEN` | no | yes |
+| enum stored by ordinal | a constant | yes | yes |
+
+`LIKE` with a literal is allowed on a `String`, an enum stored by name (the pattern is the text as written) and on types that are not in the table.
+
 `SELECT field` with ONE field answers the values of that field when the method returns them: `List<String>`, `Optional<Integer>`, `Stream<Long>`, `Page<String>` or a single
 `String` (the value is converted to the declared type). On a method that returns the entity, the entity is returned with only that field filled. Several fields need a record
 (`GROUP BY`).

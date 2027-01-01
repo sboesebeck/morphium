@@ -229,11 +229,13 @@ public final class JdqlMethodBridge {
             return paramValues.get(name);
         }
 
+        PropertyResolver.Property property = StatementPath.of(morphium, entityClass, item.field()).property();
+
         if (!JdqlLiterals.isNumber(item.value())) {
-            return JdqlUpdate.literal(item.value());
+            return JdqlLiteralCheck.written(morphium, entityClass, property, item.value(), JdqlUpdate.literal(item.value()));
         }
 
-        PropertyResolver.Property property = StatementPath.of(morphium, entityClass, item.field()).property();
+        JdqlLiteralCheck.written(morphium, entityClass, property, item.value(), null);
         Number number = JdqlLiterals.number(item.value(), property == null ? null : property.valueClass(), true);
         // an integer literal of an integer field stays the int or long that it was
         return number instanceof Long ? JdqlUpdate.literal(item.value()) : number;
@@ -727,6 +729,14 @@ public final class JdqlMethodBridge {
             case EQ, NE, IN, NOT_IN -> true;
             default -> false;
         };
+        // MOR-238: a literal that the field can never equal is refused before anything runs
+        if (cond.operator() == JdqlQuery.Operator.LIKE) {
+            JdqlLiteralCheck.like(morphium, entityClass, property, cond.valueRef());
+        } else {
+            JdqlLiteralCheck.condition(morphium, entityClass, property, cond.valueRef(), !exact);
+            JdqlLiteralCheck.condition(morphium, entityClass, property, cond.valueRef2(), !exact);
+        }
+
         // the literals true and false come from the parser as cond.literal() and have no valueRef: they are the operand of the ordering operators too (MOR-227)
         Object value = cond.literal() != null ? cond.literal() : resolveValue(cond.valueRef(), paramValues, fieldType, exact);
         // Query.f() converts an id for a field of the entity, not behind a path: "owner <> :id" with the String form matched every document (GH-695)
@@ -775,7 +785,9 @@ public final class JdqlMethodBridge {
             case IN -> field.in((Collection) value);
             case NOT_IN -> field.nin((Collection) value);
             case LIKE -> {
-                String pattern = QueryExecutor.likeToRegex(value.toString());
+                // a literal is the pattern as written: an enum constant by its name, not by its toString()
+                String text = value instanceof Enum<?> constant && !cond.valueRef().startsWith(":") ? constant.name() : value.toString();
+                String pattern = QueryExecutor.likeToRegex(text);
                 if (cond.negated()) {
                     // NOT LIKE → $not with $regex
                     field.not();
@@ -790,12 +802,11 @@ public final class JdqlMethodBridge {
     }
 
     /**
-     * The type that a literal of a condition is for: the one of the value at the end of the path, of the elements for a list or array (MOR-171). A string literal of one character is
-     * a {@code char} only for a field declared as such.
+     * The type that a literal of a condition is for: the one of the value at the end of the path, of the elements for a list or array (MOR-171).
      */
     private static Class<?> literalType(Morphium morphium, Class<?> entityClass, String path, PropertyResolver.Property property) {
         Class<?> type = property == null ? null : property.valueClass();
-        return type == null || type == Character.class || type == char.class ? fieldType(morphium, entityClass, path) : type;
+        return type == null ? fieldType(morphium, entityClass, path) : type;
     }
 
     private static Object convertIds(Morphium morphium, Object value, java.lang.reflect.Field field) {
@@ -1140,6 +1151,13 @@ public final class JdqlMethodBridge {
         PropertyResolver.Property property = extremum ? StatementPath.of(morphium, entityClass, function.field()).property() : null;
         Class<?> type = function.type() == JdqlQuery.AggregateType.COUNT ? Long.class : property == null ? null : property.valueClass();
         boolean exact = condition.operator() == JdqlQuery.Operator.EQ || condition.operator() == JdqlQuery.Operator.NE;
+
+        if (extremum) {
+            JdqlLiteralCheck.condition(morphium, entityClass, property, condition.valueRef(), !exact);
+        } else if (JdqlLiterals.isStringLiteral(condition.valueRef()) || condition.valueRef().startsWith("\"") || JdqlLiterals.isQualifiedName(condition.valueRef())) {
+            throw new IllegalArgumentException(function.type() + " in HAVING is a number, a string literal can never match it");
+        }
+
         Object value = resolveValue(condition.valueRef(), paramValues, type, exact);
 
         if (property == null || property.leaf() == null || value == null) {

@@ -363,6 +363,9 @@ One atomic conditional update or upsert per repository method (`where`, `set`, `
 
 ### Fixed
 
+#### Jakarta Data: a literal the field can never equal is refused (MOR-238)
+`number = 'x'`, `date = '2020'` or `uuid = 1` matched nothing, their negation every document (also in a `DELETE`), and `SET date = '2020'` wrote a string into a `Date` field. Such literals in `WHERE`, `HAVING`, `SET` and `@Assign(value = ...)` raise an `IllegalArgumentException` that names the field, before anything runs; parameters and `null` are not checked. A one character string compared with or written to a `char` behind a path or in a list is that character now, and `LIKE` with an enum constant uses its name, not its `toString()`. See item 80 of the [migration guide](https://github.com/sboesebeck/morphium/blob/v7.0.0/docs/howtos/migration-v6-to-v7.md).
+
 #### Jakarta Data: every path of a JDQL statement gets the stored names (MOR-237)
 Behind a list, an array or a map, in `ORDER BY`, dynamic sorts, `SELECT`, aggregates, `GROUP BY` and `@AtomicUpdate`, a path went to MongoDB as written (an array even lost its segments), so the statement matched, sorted or changed nothing when a stored name differs; `SELECT address.city` answered null and a compound `GROUP BY` over a path failed. `id(this)` is the `@Id` field. An `UPDATE` or `@AtomicUpdate` through a list or array without a position is refused: MongoDB rejects it, or writes an embedded document where the list belongs.
 
