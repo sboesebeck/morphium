@@ -4470,5 +4470,7 @@ tasks:
   acceptance:
   - 'IsNull / EQ null find the documents without a value under every name, IsNotNull / NE null those with a value under any name, deleteByIsNull keeps the documents with a value'
   evidence: 'QueryExecutorAliasNullTest (11 tests on a 9-document table against the InMemoryDriver): 5 red before (IsNull, EQ null, IsNotNull, NE null, deleteByIsNull), green after; the module (265 tests) green, the test that pinned IS_NOT_NULL as $and corrected.'
+  commits:
+  - fb9f86d96
   source:
   - morphium-jakarta-data/src/main/java/de/caluga/morphium/data/QueryExecutor.java
