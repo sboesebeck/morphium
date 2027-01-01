@@ -146,8 +146,8 @@ public class DropIndexesParityTest extends MultiDriverTestBase {
                 create(m, db, Doc.of("a", 1.0), "a_1");
                 assertThat(names(m, db)).containsExactly("_id_", "a_1");
 
-                // MongoDB knows no index of that name and drops nothing, the InMemoryDriver takes it for the index on _id
-                if (m.getDriver().getName().equals("InMemDriver")) {
+                // MongoDB knows no index of that name and drops nothing, the InMemoryDriver and PoppyDB take it for the index on _id
+                if (m.getDriver().isInMemoryBackend()) {
                     assertThat(errorOf(m, db, COLL, "_id_1")).isEqualTo(72);
                 } else {
                     drop(m, db, COLL, "_id_1");
