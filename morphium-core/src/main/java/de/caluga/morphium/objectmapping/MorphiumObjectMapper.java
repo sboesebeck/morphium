@@ -160,6 +160,8 @@ public interface MorphiumObjectMapper {
      * @return the value as it can be handed to the driver
      * @throws IllegalArgumentException for a map with a key that is neither a String nor an enum
      */
+    Object marshallUpdateValue(Object value);
+
     /**
      * MOR-270: whether the document this mapper stores for a value of the class compares in the order of the values, as the built-in mappers of {@code Instant} and
      * {@code LocalDateTime} write it. A range on a member of a list or map is only possible then.
@@ -167,8 +169,6 @@ public interface MorphiumObjectMapper {
     default boolean isStoredAsOrderedDocument(Class<?> cls) {
         return false;
     }
-
-    Object marshallUpdateValue(Object value);
 
     /**
      * As {@link #marshallUpdateValue(Object)}, for a value that is ONE ELEMENT of a container ({@code $push}, {@code $addToSet}, {@code $pull}, {@code $each} members,
