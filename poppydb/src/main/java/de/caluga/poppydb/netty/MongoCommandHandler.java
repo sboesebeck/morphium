@@ -17,6 +17,7 @@ import de.caluga.morphium.driver.commands.GenericCommand;
 import de.caluga.morphium.driver.commands.WatchCommand;
 import de.caluga.morphium.driver.inmem.CollationRules;
 import de.caluga.morphium.driver.inmem.InMemoryDriver;
+import de.caluga.morphium.driver.inmem.RetryableWriteLedger;
 import de.caluga.morphium.driver.inmem.JsCommandScope;
 import de.caluga.morphium.driver.inmem.NamespaceRules;
 import de.caluga.poppydb.ReplicationCoordinator;
@@ -123,6 +124,8 @@ public class MongoCommandHandler extends ChannelInboundHandlerAdapter {
     // per-connection authentication state. Enforcement is strictly opt-in via setAuthRequired.
     private volatile boolean authRequired = false;
     private volatile AuthenticatedUser authenticatedUser = null;
+    /** #568: the retryable write this connection is executing; its reply goes to the ledger (see {@link #sendResponse}) */
+    private RetryableWriteLedger.Ticket pendingRetryableWrite;
     // pending SASL conversations of this connection, by conversationId: a saslContinue promotes
     // only the (db, name) that the saslStart of THAT conversation announced
     private final Map<Integer, AuthenticatedUser> pendingAuthConversations = new ConcurrentHashMap<>();
@@ -1279,6 +1282,23 @@ public class MongoCommandHandler extends ChannelInboundHandlerAdapter {
             CheckResult check = preDispatch(ctx, cmd, doc);
             if (check.rejected()) {
                 sendResponse(ctx, requestId, check.errorResponse);
+                return;
+            }
+        }
+
+        // #568: a write with a session and a transaction number runs once: the repetition of one whose reply was lost gets that reply
+        if (isRetryableWrite(cmd, doc)) {
+            try {
+                RetryableWriteLedger.Begin begin = driver.retryableWriteLedger().begin(ledgerSessionKey(doc), ((Number) doc.get("txnNumber")).longValue());
+
+                if (begin.replay() != null) {
+                    sendResponse(ctx, requestId, begin.replay());
+                    return;
+                }
+
+                pendingRetryableWrite = begin.ticket();
+            } catch (MorphiumDriverException e) {
+                sendResponse(ctx, requestId, Doc.of("ok", 0.0, "code", e.getMongoCode() instanceof Number c ? c.intValue() : 8, "errmsg", e.getMessage()));
                 return;
             }
         }
@@ -3393,13 +3413,15 @@ public class MongoCommandHandler extends ChannelInboundHandlerAdapter {
         answer.put("morphiumServer", true);
         answer.put("inMemoryBackend", true);
         // Honest capability advertisement: the hello reply's RS topology + logical sessions
-        // make modern drivers enable retryable writes by default, but PoppyDB has no
-        // (lsid, txnNumber) dedup (spec: issue #293) - there is no standard hello field to
-        // say "sessions yes, retryable writes no", so clients/tooling get an explicit
+        // make modern drivers enable retryable writes by default. PoppyDB deduplicates them by
+        // (lsid, txnNumber) since #568, but only on one node (the ledger is not replicated),
+        // and there is no standard hello field to say that, so clients/tooling get an explicit
         // document instead of discovering the gaps at runtime. Documented in docs/poppydb.md.
         Doc capabilities = Doc.of(
             "version", 1,
-            "retryableWrites", false,
+            // #568: a write with a session and a transaction number runs once, a repetition gets the first reply. The ledger lives in this process and is
+            // not replicated: a repetition that reaches another node after a failover is executed again there.
+            "retryableWrites", "primary-only",
             "journal", false,
             "durability", "snapshot",
             "readConcern", "local",
@@ -3536,6 +3558,18 @@ public class MongoCommandHandler extends ChannelInboundHandlerAdapter {
     }
 
     private io.netty.channel.ChannelFuture sendResponse(ChannelHandlerContext ctx, int requestId, Map<String, Object> answer) {
+        // #568: what a retryable write answered is what its repetition gets - before the cluster time of THIS reply is put on it
+        if (pendingRetryableWrite != null) {
+            RetryableWriteLedger.Ticket ticket = pendingRetryableWrite;
+            pendingRetryableWrite = null;
+
+            if (nothingWasApplied(answer)) {
+                driver.retryableWriteLedger().abandon(ticket);
+            } else {
+                driver.retryableWriteLedger().complete(ticket, answer);
+            }
+        }
+
         // A BSON timestamp's high 32 bits are epoch SECONDS. The raw-value constructor with
         // currentTimeMillis() produced a "valid" timestamp claiming ~1970 (millis >> 32 is a
         // few hundred seconds) - right type, nonsense value. Seconds-based encoding is also
@@ -3563,6 +3597,51 @@ public class MongoCommandHandler extends ChannelInboundHandlerAdapter {
 
         log.debug("Sending response for request {}: {}", requestId, answer.keySet());
         return ctx.writeAndFlush(reply);
+    }
+
+    /**
+     * #568: a write mongod would retry: insert, update and delete of single documents and findAndModify that carry a session and a transaction number, outside of a
+     * transaction, and not unacknowledged.
+     */
+    private boolean isRetryableWrite(String cmd, Map<String, Object> doc) {
+        if (!(doc.get("txnNumber") instanceof Number) || extractSessionId(doc) == null || doc.containsKey("autocommit")) {
+            return false;
+        }
+
+        if (doc.get("writeConcern") instanceof Map<?, ?> wc && wc.get("w") instanceof Number w && w.intValue() == 0) {
+            return false;
+        }
+
+        switch (cmd.toLowerCase()) {
+            case "insert":
+            case "findandmodify":
+                return true;
+
+            case "update":
+                return doc.get("updates") instanceof List<?> updates && updates.stream().noneMatch(u -> u instanceof Map<?, ?> m && Boolean.TRUE.equals(m.get("multi")));
+
+            case "delete":
+                return doc.get("deletes") instanceof List<?> deletes && deletes.stream().noneMatch(d -> d instanceof Map<?, ?> m && m.get("limit") instanceof Number l && l.intValue() != 1);
+
+            default:
+                return false;
+        }
+    }
+
+    /** the session of a write in the ledger: the user is part of it, a session belongs to who opened it */
+    private String ledgerSessionKey(Map<String, Object> doc) {
+        return extractSessionId(doc) + "|" + (authenticatedUser == null ? "" : authenticatedUser.db() + "." + authenticatedUser.name());
+    }
+
+    /** a refusal, or one of the heap watermark (146): the write did not happen, its repetition has to run */
+    private static boolean nothingWasApplied(Map<String, Object> answer) {
+        if (!(answer.get("ok") instanceof Number ok) || ok.doubleValue() != 1.0) {
+            return true;
+        }
+
+        return answer.get("writeErrors") instanceof List<?> errors && !errors.isEmpty()
+               && errors.stream().allMatch(e -> e instanceof Map<?, ?> m && m.get("code") instanceof Number c && c.intValue() == 146)
+               && !(answer.get("n") instanceof Number n && n.intValue() > 0);
     }
 
     private void sendError(ChannelHandlerContext ctx, int requestId, String message) {
@@ -4238,6 +4317,12 @@ public class MongoCommandHandler extends ChannelInboundHandlerAdapter {
     @Override
     public void channelInactive(ChannelHandlerContext ctx) throws Exception {
         log.debug("Channel inactive, cleaning up ({} cursors to kill)", channelCursors.size());
+
+        // #568: a write that was being executed for this connection does not answer any more: its repetition has to run
+        if (pendingRetryableWrite != null) {
+            driver.retryableWriteLedger().abandon(pendingRetryableWrite);
+            pendingRetryableWrite = null;
+        }
 
         // Replication flow control: a dropped connection discards its parked writes - nothing
         // of them was executed and the client got no reply, the same as an abort before sending.

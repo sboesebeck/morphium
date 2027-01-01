@@ -4476,3 +4476,31 @@ tasks:
   - 'Each point answers like mongod in a parity test, or is documented as a difference'
   source:
   - morphium-core/src/main/java/de/caluga/morphium/driver/inmem/InMemoryDriver.java
+- id: MOR-278
+  title: 'PoppyDB: result ledger (lsid, txnNumber) -> reply, a retryable write runs once'
+  type: implementation
+  status: done
+  priority: 3
+  effort: M
+  ticket: 'GitHub #568'
+  description: 'Server half of phase 2 of #293. RetryableWriteLedger keeps the latest transaction number and reply per session (timeout 30 minutes, at most 10000 sessions, 225 for a lower number, a duplicate of a running write waits for it). MongoCommandHandler consults it before a retryable write runs and stores the reply in sendResponse; hello says retryableWrites primary-only. Not replicated.'
+  acceptance:
+  - 'the same (lsid, txnNumber) sent twice, also on another connection, is applied once and answered the same'
+  - 'multi updates, delete with limit 0, unacknowledged writes and writes without a session are not deduplicated'
+  evidence: 'RetryableWriteLedgerTest (10 tests) and RetryableWritesWireTest (8 tests over raw OP_MSG): 6 of 8 wire tests red before (counter 3 instead of 2, 12 instead of 11, no 225), green after; HelloCapabilitiesTest updated.'
+  source:
+  - morphium-core/src/main/java/de/caluga/morphium/driver/inmem/RetryableWriteLedger.java
+  - poppydb/src/main/java/de/caluga/poppydb/netty/MongoCommandHandler.java
+- id: MOR-279
+  title: 'Retryable writes, client half: lsid pool, txnNumber on single-document writes, one retry after a lost reply'
+  type: implementation
+  status: open
+  priority: 3
+  effort: L
+  ticket: 'GitHub #568'
+  depends_on:
+  - MOR-278
+  description: 'The driver sends lsid and an increasing txnNumber with insert, update of one document, delete with limit 1 and findAndModify (not multi, not unacknowledged, not mixed batches), retries exactly once on the re-resolved primary also after a lost reply, and keeps MorphiumWriteStateUnknownException for servers without sessions and for writes that cannot be retried. Tests: a connection cut after the server applied an insert, on PoppyDB and on a MongoDB replica set with a step-down; retryWrites=false stays one attempt.'
+  acceptance:
+  - 'a connection cut after the server applied an insert gives one document and a normal reply; the same for inc'
+  - 'retryWrites=false still means one attempt'

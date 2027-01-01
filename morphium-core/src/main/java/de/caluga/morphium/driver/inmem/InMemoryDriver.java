@@ -10654,6 +10654,13 @@ public class InMemoryDriver implements MorphiumDriver, MongoConnection {
         return dot < 0 ? path : path.substring(0, dot);
     }
 
+    /** #568: the replies of retryable writes, shared by everything that talks to this driver (PoppyDB connections); the session timeout advertised in hello is 30 minutes */
+    private final RetryableWriteLedger retryableWriteLedger = new RetryableWriteLedger(30L * 60_000, 10_000);
+
+    public RetryableWriteLedger retryableWriteLedger() {
+        return retryableWriteLedger;
+    }
+
     /** How many stored documents were handed out as deep copies: a read that only counts must not add to it (#355). A test hook. */
     private static final java.util.concurrent.atomic.LongAdder DOCUMENT_COPIES = new java.util.concurrent.atomic.LongAdder();
 
