@@ -1,6 +1,6 @@
 # Migrating from Morphium 6 to 7
 
-**Compile first: items 1 to 9 can break the build.** Then go through the rest. The six changes with the highest risk of silently wrong data or an outage are
+**Compile first: items 1 to 9 and 77 can break the build.** Then go through the rest. The six changes with the highest risk of silently wrong data or an outage are
 [`dec` with a map](#18-dec-with-a-map-subtracts), [serialization blobs](#10-data-and-clients-that-are-not-trusted), [numbers that do not fit](#11-stored-numbers-that-do-not-fit-are-refused-589), [the limit of an update or delete](#25-the-limit-of-an-update-or-delete-595), [`overrideDB`](#24-overridedb-of-a-query-is-honoured-everywhere-580) (deletes can hit another database than before) and, for PoppyDB with `--auth`, [user roles](#52-poppydb-enforces-user-roles-with---auth).
 
 Morphium 7.0 keeps the storage format of 6.x apart from a few field types, and changes behaviour mainly in the **write path**: a rejected write is no longer silent, update documents are mapped
@@ -16,6 +16,7 @@ Come from 6.2 or older? Do [6.2 to 6.3](migration-v6_2-to-v6_3.md) first.
 | # | Change | You are affected if | Do |
 |---|---|---|---|
 | [1](#1-versions) | The Quarkus extension needs Quarkus 4 | you build or run the Quarkus extension | move the application to Quarkus 4.0 |
+| [77](#77-the-spring-boot-starter-needs-spring-boot-4-556) | The Spring Boot starter needs Spring Boot 4.1 or newer | your application uses `morphium-spring-boot-starter`, `morphium-spring-boot-autoconfigure` or `morphium-spring-boot-test` | move the application to Spring Boot 4; on 3.x use the core without the starter, or stay on 6.3 |
 | [2](#2-morphium-core-no-longer-brings-a-logging-backend) | morphium-core no longer brings logback | you rely on the logging backend that came with Morphium, or your Spring Boot application uses `morphium-spring-boot-starter` or `morphium-spring-boot-autoconfigure` without another Boot starter | add any SLF4J 2 provider (e.g. `logback-classic` 1.5.37) or a Boot logging starter; PoppyDB still brings logback, do not exclude it there |
 | [3](#3-graaljs-is-optional) | GraalJS is an optional dependency of morphium-core, `js-scriptengine` is gone | you run `$where`, `$function` or mapReduce on the InMemoryDriver, or use `javax.script` "js" or `org.graalvm` classes that came with Morphium | declare `org.graalvm.polyglot:polyglot` and `org.graalvm.polyglot:js` (and `org.graalvm.js:js-scriptengine` for `javax.script`) |
 | [4](#4-json-simple-is-replaced) | json-simple is replaced by `de.caluga.morphium.json.JsonParser`; `JsonParseException` instead of `ParseException`; parse errors no longer quote the text | your code catches or declares `org.json.simple.parser.ParseException`, uses `org.json.simple` classes that came with Morphium, or reads them from a parsed result | catch `JsonParseException`, declare json-simple yourself if your own code needs it |
@@ -132,6 +133,20 @@ Do the [Quarkus 4.0 migration](https://github.com/quarkusio/quarkus/wiki/Migrati
 - The `scram-client` pin of `docs/quarkus-extension.md` is not needed on the Quarkus 4.0.1 BOM (it manages 3.3).
 - The `MorphiumId` hex serialization is registered for the Jackson 3 mapper of Quarkus only; a Jackson 2 `ObjectMapper` that a library builds itself does not get it.
 - On Quarkus 3 the extension fails with a `NoSuchMethodError` or a missing class (Dev Services, the Jackson module) and not with a message: move the application to Quarkus 4 first.
+
+### 77. The Spring Boot starter needs Spring Boot 4 (#556)
+
+The starter of 6.x is built on Spring Boot 3. The starter of 7.0 is built and tested with Spring Boot 4.2.1 and needs 4.1 or newer (3.x and 4.0 have no open source support any more).
+
+- `spring-boot-starter-aop` is `spring-boot-starter-aspectj` in Boot 4. Declare it: `@MorphiumTransactional` does nothing without it, and Morphium does not warn. Check this also if AspectJ came in through another starter so far.
+- The health classes moved from `org.springframework.boot.actuate.health` to `org.springframework.boot.health.contributor`. An own `morphiumHealthIndicator` bean implements the new `HealthIndicator`.
+- Import the Spring Boot parent or BOM: without it the starter brings `spring-boot-autoconfigure` 4.2.1.
+
+On Spring Boot 3.5 with the Boot BOM the 7.0 starter starts, but the `morphium` health indicator is silently missing; without the BOM the application does not start.
+
+**Affected:** applications that use `morphium-spring-boot-starter`, `morphium-spring-boot-autoconfigure` or `morphium-spring-boot-test`. The Morphium core does not depend on Spring.
+
+**Do:** follow the [Spring Boot 4.0 migration guide](https://github.com/spring-projects/spring-boot/wiki/Spring-Boot-4.0-Migration-Guide), then move to 4.1 or newer. If you must stay on 3.x, use `de.caluga:morphium` without the starter and declare the `Morphium` bean yourself (the Boot 3 BOM manages Commons Lang 3.17.0: set `commons-lang3.version` to 3.18.0 or later), or stay on Morphium 6.3.
 
 ### 2. morphium-core no longer brings a logging backend
 
@@ -1863,6 +1878,7 @@ No listener or answer callback is started after `terminate()`; one that is runni
 **Build breaks**
 
 - [ ] (1) Quarkus: migrate the application to Quarkus 4.0 first.
+- [ ] (77) Spring Boot starter: move the application to Spring Boot 4 first and declare `spring-boot-starter-aspectj` if you use `@MorphiumTransactional`.
 - [ ] (2) If you relied on the logging backend that came with Morphium, add an SLF4J 2 provider (e.g. `logback-classic`); a Spring Boot application without another Boot starter needs one, too.
 - [ ] (3) Search for `$where`, `where(`, `Expr.function`, `mapReduce` and `getEngineBy` and add the GraalJS dependencies where the InMemoryDriver or your own code runs JavaScript.
 - [ ] (4) Search for `org.json.simple` in your code and replace the `ParseException` catch blocks.

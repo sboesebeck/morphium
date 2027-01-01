@@ -4,7 +4,7 @@
 
 [![Build](https://github.com/Bardioc1977/spring-boot-morphium/actions/workflows/build.yml/badge.svg)](https://github.com/Bardioc1977/spring-boot-morphium/actions/workflows/build.yml)
 [![License](https://img.shields.io/badge/License-Apache%202.0-blue.svg)](LICENSE)
-[![Spring Boot](https://img.shields.io/badge/Spring%20Boot-3.4.13-brightgreen)](https://spring.io/projects/spring-boot)
+[![Spring Boot](https://img.shields.io/badge/Spring%20Boot-4.2.1-brightgreen)](https://spring.io/projects/spring-boot)
 [![Java](https://img.shields.io/badge/Java-21%2B-orange)](https://adoptium.net)
 [![Jakarta Data](https://img.shields.io/badge/Jakarta%20Data-1.0-green)](https://jakarta.ee/specifications/data/1.0/)
 
@@ -132,6 +132,25 @@ public class ProductService {
 
 ---
 
+## Supported Spring Boot versions
+
+The starter of Morphium 7.0 is built and tested with **Spring Boot 4.2.1** and needs **Spring Boot 4.1 or newer**. A sample application (repository, transaction,
+health endpoint, `@MorphiumTest`) ran on 4.2.1 and 4.1.4.
+
+| Spring Boot of the application | What happens |
+|---|---|
+| 4.1, 4.2 | Supported. |
+| 4.0 | Not supported: 4.0 has had no open source support since 2026-12-31. The sample ran on 4.0.11. |
+| 3.5 with the Boot parent or BOM | Not supported. The sample starts, repositories and `@MorphiumTransactional` work, but **the `morphium` health indicator is silently missing**: Boot 3 has no `spring-boot-health` module. The BOM also downgrades Commons Lang to 3.17.0 (CVE-2025-48924, fixed in 3.18.0). |
+| 3.5 without the Boot BOM | Not supported. The sample does not start (`Could not find class [org.springframework.boot.thread.Threading]`): the starter brings `spring-boot-autoconfigure` 4.2.1 into the application. |
+
+Applications on 3.x use the Morphium core (`de.caluga:morphium`) with a `@Bean` of their own, or stay on the 6.3 starter.
+
+Import the Spring Boot parent or BOM (`spring-boot-dependencies`). Without it, `spring-boot-autoconfigure` 4.2.1 from the starter can win over the version the
+application declares (it did in the sample, where the Morphium starter was declared first).
+
+---
+
 ## Jakarta Data Repository Support
 
 | Feature | Details |
@@ -198,7 +217,15 @@ validation for `morphium.*` keys.
 
 ## Transactions
 
-Requires a MongoDB replica set or Atlas.
+Requires a MongoDB replica set or Atlas, and `spring-boot-starter-aspectj` (before Spring Boot 4: `spring-boot-starter-aop`) in your application. It is an optional
+dependency: without it, `@MorphiumTransactional` methods run **without a transaction and without a warning**.
+
+```xml
+<dependency>
+    <groupId>org.springframework.boot</groupId>
+    <artifactId>spring-boot-starter-aspectj</artifactId>
+</dependency>
+```
 
 ```java
 @Service
@@ -217,7 +244,8 @@ public class OrderService {
 
 ## Actuator Health
 
-When `spring-boot-actuator` is on the classpath, a Morphium health indicator is
+When `spring-boot-health` is on the classpath (`spring-boot-starter-actuator` brings
+it), a Morphium health indicator is
 automatically registered at `/actuator/health`:
 
 ```json

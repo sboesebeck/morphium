@@ -7,7 +7,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 ## [Unreleased] - 1.0.0-SNAPSHOT
 
 ### Added
-- Spring Boot 3.4.13 auto-configuration for Morphium (`morphium.*` properties)
+- Spring Boot 4.2.1 auto-configuration for Morphium (`morphium.*` properties)
 - Jakarta Data 1.0 repository support via JDK dynamic proxies
   - `CrudRepository<T,K>` and `MorphiumRepository<T,K>`
   - Query derivation: `findBy*`, `countBy*`, `existsBy*`, `deleteBy*`

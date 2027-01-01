@@ -37,14 +37,31 @@ pagination runtime.
 - **Declarative transactions** — `@MorphiumTransactional` on a Spring bean method
   wraps the method body in `startTransaction()`/`commitTransaction()`/
   `abortTransaction()` via an AspectJ `@Around` advice, active only when
-  `spring-boot-starter-aop` is on the classpath.
+  `spring-boot-starter-aspectj` is on the classpath.
 - **Actuator health** — a `HealthIndicator` reporting live MongoDB connection status
   (database, driver, replica-set state) under `/actuator/health`, active only when
-  `spring-boot-actuator` is present and a `Morphium` bean already exists.
+  `spring-boot-health` is present (it comes with `spring-boot-starter-actuator`) and a `Morphium` bean already exists.
 - **Test support** — the companion `morphium-spring-boot-test` module provides
   `@MorphiumTest`, a composite annotation that wires `InMemDriver` (Morphium's
   in-memory MongoDB emulation) into a `@SpringBootTest`, so repository tests run
   without a MongoDB instance or container.
+
+## Supported Spring Boot versions
+
+The starter of Morphium 7.0 is built and tested with **Spring Boot 4.2.1** and needs **Spring Boot 4.1 or newer**. A sample application (repository, transaction,
+health endpoint, `@MorphiumTest`) ran on 4.2.1 and 4.1.4.
+
+| Spring Boot of the application | What happens |
+|---|---|
+| 4.1, 4.2 | Supported. |
+| 4.0 | Not supported: 4.0 has had no open source support since 2026-12-31. The sample ran on 4.0.11. |
+| 3.5 with the Boot parent or BOM | Not supported. The sample starts, repositories and `@MorphiumTransactional` work, but **the `morphium` health indicator is silently missing**: Boot 3 has no `spring-boot-health` module. The BOM also downgrades Commons Lang to 3.17.0 (CVE-2025-48924, fixed in 3.18.0). |
+| 3.5 without the Boot BOM | Not supported. The sample does not start (`Could not find class [org.springframework.boot.thread.Threading]`): the starter brings `spring-boot-autoconfigure` 4.2.1 into the application. |
+
+Applications on 3.x use the Morphium core (`de.caluga:morphium`) with a `@Bean` of their own, or stay on the 6.3 starter.
+
+Import the Spring Boot parent or BOM (`spring-boot-dependencies`). Without it, `spring-boot-autoconfigure` 4.2.1 from the starter can win over the version the
+application declares (it did in the sample, where the Morphium starter was declared first).
 
 ## Installation
 
@@ -201,14 +218,17 @@ public class OrderService {
 ```
 
 `@MorphiumTransactional` is picked up by an AspectJ `@Around` advice
-(`MorphiumTransactionAspect`) that is only active when `spring-boot-starter-aop` is on
+(`MorphiumTransactionAspect`) that is only active when `spring-boot-starter-aspectj` is on
 the classpath and a `Morphium` bean exists in the context. It starts a transaction
 before the advised method runs, commits on normal return, and aborts (rethrowing the
 original exception unchanged) if the method throws.
 
+Declare `spring-boot-starter-aspectj` yourself: it is an optional dependency and does not come with the Morphium starter. Without it, annotated methods run
+**without a transaction and without a warning**. (It is the successor of `spring-boot-starter-aop`, which Spring Boot 4 does not have any more.)
+
 ## Health / Actuator
 
-When `spring-boot-actuator` is on the classpath and a `Morphium` bean already exists,
+When `spring-boot-health` is on the classpath (`spring-boot-starter-actuator` brings it) and a `Morphium` bean already exists,
 `MorphiumHealthAutoConfiguration` registers a `HealthIndicator` under
 `/actuator/health`:
 

@@ -203,6 +203,7 @@ try (Morphium morphium = new Morphium(cfg)) {          // cfg points at localhos
 - Maven
 
 - Quarkus 4.0 for the Quarkus extension of 7.0
+- Spring Boot 4.1 or newer for the Spring Boot starter of 7.0
 
 Upgrading? [6 → 7](docs/howtos/migration-v6-to-v7.md) · [6.2 → 6.3](docs/howtos/migration-v6_2-to-v6_3.md) ·
 [5 → 6](docs/howtos/migration-v5-to-v6.md)
@@ -461,6 +462,7 @@ by step; the [CHANGELOG](CHANGELOG.md) has every detail.
   `UPDATE` and `DELETE`, and repositories without a primary entity. See [Jakarta Data and the Frameworks](#-jakarta-data-and-the-frameworks).
 - The Quarkus extension runs on **Quarkus 4**; Quarkus 3 is not supported. It adds several named Morphium instances and
   `MorphiumMessaging` as a CDI bean with `@MorphiumMessageListener`.
+- The Spring Boot starter needs **Spring Boot 4.1 or newer**; Spring Boot 3 is not supported.
 
 ### InMemoryDriver and PoppyDB
 - The InMemoryDriver is as strict as mongod in more places. A test that passed on a wrong update may now fail; the migration page
