@@ -721,7 +721,10 @@ cfg.driverSettings().setInMemoryStoresEncodedForm(false);   // deprecated, 7.x o
 
 ### Collations
 
-A collation that a command names is applied by MongoDB's own rules only with ICU4J on the class path. It is an optional dependency:
+A collation that a command names is applied to filters and sorts, to `$group`, `$sortByCount`, `$bucket`, `$lookup`,
+`$graphLookup`, `$merge` and their accumulators `$addToSet`, `$setUnion`, `$min` and `$max`, and to the update
+operators, `arrayFilters` and the positional `$`, also in `findAndModify` and `bulkWrite`. It is applied by MongoDB's
+own rules only with ICU4J on the class path. It is an optional dependency:
 
 ```xml
 <dependency>
@@ -739,8 +742,9 @@ Differences that remain with ICU4J:
 
 - `caseLevel: true` with strength 1: mongod holds the sharp s and `ss` for equal, ICU4J 57.1 does not.
 - A newer ICU4J (through the dependency management of the application) knows other data: 72.1 puts 591 characters of the basic multilingual plane into another class than 57.1 for `en`.
-- These places still compare binary: `$group`, `$sortByCount`, `$addToSet`, `$setUnion`, `$min`, `$max`, `$bucket`, `$lookup`, `$graphLookup`, the matching of `$merge`, the update operators `$pull`, `$pullAll`, `$addToSet`, `$min`, `$max`, `$push` with `$sort`, `arrayFilters` and the positional `$`.
-- Also binary: aggregation expressions outside the top level of `$expr`, `$bucketAuto`, `$setWindowFields` and the keys of `mapReduce`.
+- These still compare binary: aggregation expressions outside the top level of `$expr` (also the stages of a
+  pipeline-style update, whose query does use the collation), the accumulators `$minN`, `$maxN`, `$top`, `$bottom` and
+  their N forms, `$bucketAuto` boundaries, `$setWindowFields` and the keys of `mapReduce`.
 - The default collation of a collection (MOR-260) and collations of indexes are not applied, unique indexes compare binary.
 
 ### Options it accepts and ignores

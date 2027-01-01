@@ -119,7 +119,7 @@ Come from 6.2 or older? Do [6.2 to 6.3](migration-v6_2-to-v6_3.md) first.
 | [74](#74-aggregation-paths-through-arrays-missing-values-and-accumulators-697) | InMemoryDriver and PoppyDB: `"$a.b"` through an array gives the values of the elements, `$unwind` does not go through arrays, `$group` refuses what is no accumulator, dotted names are paths, a missing field is not `null` in `$expr` | your pipelines or `$expr` filters read paths through arrays or use other expressions as accumulators | check the results; use an accumulator in every `$group`/`$bucket` field |
 | [75](#75-the-projection-of-find-and-findandmodify-701) | InMemoryDriver and PoppyDB: an inclusion with `_id: 0` no longer answers every field, projections MongoDB refuses are refused | your tests use projections | ask for every field the code reads |
 | [76](#76-createindexes-refuses-what-mongodb-refuses-702) | InMemoryDriver and PoppyDB refuse index definitions MongoDB refuses; two indexes on one key are possible; PoppyDB names messaging indexes as Morphium does | your tests create indexes on the InMemoryDriver, or PoppyDB holds messaging collections of 6.x | correct the definitions; drop the old `msg_*` indexes |
-| [81](#81-explicit-collations-match-as-on-mongodb-inmemorydriver-poppydb-709) | Explicit collations match as on MongoDB with icu4j; `caseFirst` and `backwards` are refused where mongod refuses them | you use a collation with the InMemoryDriver or PoppyDB | add `com.ibm.icu:icu4j` to an application that uses the InMemoryDriver, check tests that assert collated results |
+| [81](#81-explicit-collations-match-as-on-mongodb-inmemorydriver-poppydb-709) | Explicit collations match as on MongoDB with icu4j, and stages and update operators use them; `caseFirst` and `backwards` are refused where mongod refuses them | you use a collation with the InMemoryDriver or PoppyDB | add `com.ibm.icu:icu4j` to an application that uses the InMemoryDriver, check tests that assert collated results |
 
 **PoppyDB operators**
 
@@ -1930,6 +1930,9 @@ A newer ICU4J from your own dependency management is used, and then some results
 
 With and without ICU4J:
 
+- The collation of a command applies where it was ignored before. `$group` and `$sortByCount` make one group of `a` and `A` (the `_id` is the first value seen); `$bucket`, `$lookup`, `$graphLookup` and the accumulators `$addToSet`, `$setUnion`, `$min` and `$max` compare under it.
+- `$pull`, `$pullAll`, `$addToSet`, `$min`, `$max`, `$push` with `$sort`, `arrayFilters` and the positional `$` compare under it, in `update`, `findAndModify` and `bulkWrite`: `$pull: {a: "a"}` removes `A` too, and an update that found its document by the collation only no longer fails with "The positional operator did not find the match needed from the query". Whether a document was modified is still decided binary.
+- `$merge` matches under it and needs a unique index with the same collation on the `on` fields; with `on: "_id"` and a collation other than `simple` it is refused with 51183 when the target exists.
 - `caseFirst` `upper` or `lower` with strength 1 or 2 and without `caseLevel` is refused with code 2 (before: only `upper` with strength 1), and so is `backwards` with strength 1. With ICU4J the defaults of the locale count too: `{locale: "da", strength: 2}` needs `caseFirst: "off"`, and `{locale: "fr_CA", strength: 1}` needs `backwards: false`. With the locale `simple` neither is refused.
 - `distinct` under a collation reports 1 and 1.0 as one value.
 - `QueryHelper.getCollator` returns `de.caluga.morphium.driver.inmem.StringCollator` instead of `java.text.Collator` (use `equal(a, b)` for `equals(a, b)`), and `BsonOrder.compare`, `evaluateExprWithCollation` and `collationKey` take one.
@@ -2085,7 +2088,7 @@ No listener or answer callback is started after `terminate()`; one that is runni
 - [ ] (74) Check pipelines that read paths through arrays or unwind them, `$group`/`$bucket` fields without an accumulator, dotted names in `$project`/`$addFields`, `$expr` comparisons with `null`, and `$merge` `on` fields without a unique index.
 - [ ] (75) Check `find` and `findAndModify` projections: code that reads fields it did not ask for, and projections MongoDB refuses.
 - [ ] (76) Run the tests that create indexes; on PoppyDB drop the `msg_*` indexes of old messaging collections if error 85 in the log bothers you.
-- [ ] (81) Search for `setCollation(` and `collation` in tests and code that run on the InMemoryDriver or PoppyDB: add icu4j, check the results, and `caseFirst`/`backwards` with strength 1 or 2.
+- [ ] (81) Search for `setCollation(` and `collation` in tests and code that run on the InMemoryDriver or PoppyDB: add icu4j, check the results (also of `$group`, `$lookup`, `$merge` and the update operators), and `caseFirst`/`backwards` with strength 1 or 2.
 - [ ] (58) Check for errors when indexes are created on the InMemoryDriver or PoppyDB, and for duplicates under unique indexes.
 - [ ] (67, 70) Search for casts to `Double` on aggregation results and for expressions that relied on null being skipped.
 - [ ] (73) Search for `hint`, collation locales, `$pull` with `$elemMatch`, `$text` without a text index and regular expressions on values that are no strings.
