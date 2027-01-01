@@ -4424,6 +4424,8 @@ tasks:
   - 'count and countDocuments return the same numbers and copy no stored document'
   - 'a pipeline that reads the documents is unchanged'
   evidence: 'InMemCountWithoutCopyTest (6 tests): 3 red before (600 documents copied for 500 stored, the counts of two commands), 0 copies after; related count and aggregation tests green.'
+  commits:
+  - 54a6c1669
   source:
   - morphium-core/src/main/java/de/caluga/morphium/driver/inmem/InMemoryDriver.java
   - morphium-core/src/main/java/de/caluga/morphium/driver/inmem/InMemAggregator.java
