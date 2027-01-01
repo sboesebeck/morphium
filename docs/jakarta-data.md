@@ -218,6 +218,8 @@ Everything else, among it a field on the right side that is not the field itself
 aggregation pipeline update and is refused, at build time in Quarkus and when the proxy is created in Spring, with a message that names the item. The same rules
 for return types, special parameters, `ORDER BY` and the entity name as for `DELETE` apply.
 
+Every field or path of a statement (conditions, `ORDER BY`, `SELECT`, aggregates, `GROUP BY`, `SET` targets, also of `@AtomicUpdate`) is translated to the stored names, through embedded objects, lists, arrays and maps with `String` keys. The delimiter is `.` (a dynamic `Sort` also takes `_`), and `id(this)` is the `@Id` field. A path that cannot be told from the classes (through a `@Reference`, the keys of an enum map, an unknown name) is sent as it is written. Only the current stored name is asked for, not the names of `@Aliases`. An update through a list or array needs a position (`items.0.name`); without one it is refused.
+
 The supported grammar for queries, verified against `JdqlParser.java`:
 
 ```
