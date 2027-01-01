@@ -368,6 +368,9 @@ One atomic conditional update or upsert per repository method (`where`, `set`, `
 
 ### Fixed
 
+#### PoppyDB: a primary that is stopped or steps down hands over first (#715)
+A stopped primary went on taking writes until its connections were closed: `w: 1` writes could be lost and `w: "majority"` writes got a write concern error. The `shutdown` command and `replSetStepDown` did not wait for the secondaries either. All three now hold new writes back, wait for the secondaries to catch up, step down and answer the held writes with `NotWritablePrimary` (10107), so clients repeat them on the new primary. Writes stall for that time. `shutdown()` waits at most 5 s (`-Dmorphiumserver.shutdownCatchUpTimeoutMs`), `replSetStepDown` at most `secondaryCatchUpPeriodSecs` (default 10, capped at 60), the `shutdown` command at most `timeoutSecs`; members that make no progress for 2 s are not waited for. A second `replSetStepDown` while a handover runs is refused (117). Details in `docs/poppydb.md`.
+
 #### PoppyDB: a member with older data no longer wins an election (#713)
 A secondary that lagged behind could be elected after a failover, most easily one with a higher priority, and writes acknowledged with `w: "majority"` were gone. A voter now refuses a candidate whose data is older than its own, as far as both followed the same leader under the same term, and no longer refuses an up-to-date candidate for its lower priority. The refusal ends after five maximum election timeouts without a leader (20 s by default, WARN in the log), so such an election can take longer than before. It needs all members upgraded; limits in `docs/poppydb.md`.
 

@@ -259,6 +259,9 @@ accordingly:
   the primary: a 6.3 primary loses acknowledged writes that way. Verify that *some* node became primary rather than waiting for a
   specific one (see [PoppyDB § StepDown/Failover Behavior](../poppydb.md#stepdown-failover-behavior-replica-set)
   for why the original primary may not reclaim leadership).
+- A 7.0 primary [hands over](../poppydb.md#handover-before-a-primary-stops-or-steps-down) also when it is just stopped. As long as 6.3 nodes are involved, keep
+  stepping it down first.
+- Stopping a primary takes up to 5 s longer than its final dump. Allow for that in `TimeoutStopSec` or `docker stop -t`.
 - Take a manual snapshot immediately before upgrading (see §7) regardless of your regular dump
   interval.
 

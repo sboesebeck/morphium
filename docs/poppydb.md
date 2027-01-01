@@ -1950,7 +1950,7 @@ PoppyDB implements the following MongoDB admin commands:
 | `getCmdLineOpts` | Command line options |
 | `getParameter` / `setParameter` | `featureCompatibilityVersion` and `logLevel`; `setParameter: {logLevel: N}` (0-5, mongod verbosity) moves the root logger at runtime (0 = INFO, 1-2 = DEBUG, 3+ = TRACE) - raise a node to DEBUG without a restart. Logback has fewer levels, so the effective value is quantized to 0, 1 or 3 and that is what `getParameter` reads back (2 -> 1, 4/5 -> 3) |
 | `getLog` | `"global"` answers the last 1024 log lines from an in-memory ring buffer (`totalLinesWritten`, `log`), `"startupWarnings"` the real ones (no `--auth`, no `--dump-dir`, memory watermarks off), `"*"` lists the names |
-| `shutdown` | Stops this node: a primary steps down first unless `force: true` (immediately, refusing re-election for 60s - there is no secondary catch-up wait, so writes not yet replicated at that moment can be lost; `timeoutSecs` is accepted but has no effect), the reply goes out, then `PoppyDB.shutdown()` runs (final dump included) on its own thread. Works on a RECOVERING node. Requires an authenticated connection under `--auth` - auth is binary here, so **any** authenticated user can stop the node |
+| `shutdown` | Stops this node: a primary hands over first unless `force: true` (see [Handover](#handover-before-a-primary-stops-or-steps-down); `timeoutSecs` limits the catch-up, default 15, capped at 60; re-election is refused for 60s), the reply goes out, then `PoppyDB.shutdown()` runs (final dump included) on its own thread. Works on a RECOVERING node. Requires an authenticated connection under `--auth` - auth is binary here, so **any** authenticated user can stop the node |
 | `listCommands` | Names of every command this server answers - and only those; `shutdown` is listed only where it works, explicitly refused commands are not listed |
 | `currentOp` / `$currentOp` stage | Live operations from the server's op registry — `db.currentOp()` works, including `$match` filters |
 | `killOp` | Marks an op kill-pending; best-effort thread interrupt (never a Netty event loop — cooperative like mongod) |
@@ -1962,7 +1962,7 @@ PoppyDB implements the following MongoDB admin commands:
 | `replSetGetStatus` / `replSetGetConfig` | `rs.status()` and `rs.conf()` (config reconstructed from seeds and priorities) |
 | `dbHash` | MD5 per collection + combined hash in canonical document order — compare replica-set members with one command, works on secondaries |
 | `validate` | Real data↔index consistency check against the collection's index store (stale/missing index entries, keysPerIndex) |
-| `replSetStepDown` | Step down from primary (for replica sets) |
+| `replSetStepDown` | Step down from primary (for replica sets), with a [handover](#handover-before-a-primary-stops-or-steps-down); `secondaryCatchUpPeriodSecs` defaults to 10, 0 = do not wait, capped at 60 |
 | `poppyAcceptPartialRestore` | Lift the partial-restore candidacy guard on this node so it may become primary with its incomplete data (#391); answers `lifted` and the failed dump file names. Normally not needed: when every node lost the same dump files the highest-priority node lifts its guard by itself |
 | `startSession` / `endSessions` / `refreshSessions` | Session management |
 | `getMore` | Cursor iteration for both regular queries and change streams |
@@ -1999,7 +1999,21 @@ PoppyDB uses **Raft-based leader election**, which behaves differently from Mong
 
 **Impact on tests/applications:** the original primary only returns if it was configured with a *higher priority* than the node that took over. In a cluster where all nodes share the default priority (50), the new leader keeps leadership — do not wait for a specific node to become primary, verify that *any* node did.
 
+#### Handover before a primary stops or steps down
+
+`PoppyDB.shutdown()` (SIGTERM), the `shutdown` command and `replSetStepDown` on the primary of an elected set with more than one member do this:
+
+1. Commands that change data, transaction statements that write and commits are held back, in the order of their connection. Reads, `hello`, heartbeats and replication go on, the node still reports itself primary.
+2. The node waits for its secondaries to acknowledge everything written so far. The wait ends when all have it, 1 s after a majority has it, when no member that is behind has advanced for 2 s, or after the time limit: 5 s on shutdown (system property `morphiumserver.shutdownCatchUpTimeoutMs`, `ElectionConfig.setShutdownCatchUpTimeoutMs`), `secondaryCatchUpPeriodSecs` for `replSetStepDown`, `timeoutSecs` for the `shutdown` command. Members the primary cannot reach are not waited for.
+3. The node steps down and answers the held commands with `NotWritablePrimary` (10107), in a transaction with the label `TransientTransactionError`. None of them has been executed, so clients repeat them on the new primary.
+
+If the wait does not finish, the node logs a WARN with the sequence of every member and steps down anyway: writes a lagging member did not get can then be lost if that member becomes primary. A write that waits for more members than have caught up ends with `PrimarySteppedDown` (189). If the step-down does not take place and the node stays primary, the held commands are executed (during a shutdown they are refused). `force: true` on the `shutdown` command skips the handover. A single node, a static set and a secondary stop as before.
+
+A write is held back for at most the time of the wait. On shutdown that time comes on top of the final dump, so give the supervisor (`TimeoutStopSec`, `docker stop -t`) enough of it.
+
 #### Priority Takeover
+
+The priority takeover does not use the handover: it only happens once the peer with the higher priority has caught up.
 
 A leader periodically checks whether a peer with higher priority is available. It hands leadership over once that peer
 
