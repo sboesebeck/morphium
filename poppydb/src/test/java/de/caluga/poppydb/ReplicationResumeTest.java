@@ -98,16 +98,22 @@ public class ReplicationResumeTest {
     /** Happy path: buffer covers the gap → clean resume, no re-sync. */
     @Test
     public void resumesFromBufferWithoutResync() throws Exception {
-        runScenario(false);
+        runScenario(false, true);
     }
 
     /** Miss path: gap larger than the (shrunk) buffer → explicit signal → re-sync fallback. */
     @Test
     public void bufferMissTriggersResync() throws Exception {
-        runScenario(true);
+        runScenario(true, true);
     }
 
-    private void runScenario(boolean shrinkBuffer) throws Exception {
+    /** The first writes of a new set fall into the outage: the secondary has synced at sequence 0 and applied no event yet. */
+    @Test
+    public void theFirstWritesOfANewSetAreReplayed() throws Exception {
+        runScenario(false, false);
+    }
+
+    private void runScenario(boolean shrinkBuffer, boolean writeBefore) throws Exception {
         int port1 = TestPorts.next();
         int port2 = TestPorts.next();
         PoppyDB primary = new PoppyDB(port1, "localhost", 20, 5);
@@ -142,10 +148,17 @@ public class ReplicationResumeTest {
             ReplicationManager rm = waitForSecondaryReady(secondary);
 
             // Phase 1: write BATCH docs, live-replicated to the secondary.
-            writeDocs(writer, BATCH, "pre");
-            assertEquals(BATCH, count(primary), "primary must hold the first batch");
-            assertTrue(waitForCount(secondary, BATCH, 30_000),
-                "secondary must live-replicate the first batch (got " + count(secondary) + ")");
+            int before = writeBefore ? BATCH : 0;
+
+            if (writeBefore) {
+                writeDocs(writer, BATCH, "pre");
+                assertEquals(BATCH, count(primary), "primary must hold the first batch");
+                assertTrue(waitForCount(secondary, BATCH, 30_000),
+                    "secondary must live-replicate the first batch (got " + count(secondary) + ")");
+            } else {
+                assertEquals(0, primary.getDriver().getChangeStreamSequence(), "the scenario needs a primary without any write");
+            }
+
             assertEquals(0, rm.getResyncCount(), "no re-sync should have happened yet");
 
             // Sever replication and let it settle.
@@ -154,17 +167,16 @@ public class ReplicationResumeTest {
 
             // Phase 2: write BATCH more while the secondary is partitioned off.
             writeDocs(writer, BATCH, "gap");
-            assertEquals(2 * BATCH, count(primary), "primary must hold both batches");
+            assertEquals(before + BATCH, count(primary), "primary must hold all batches");
             // Prove the gap: the partitioned secondary has NOT seen the second batch.
             Thread.sleep(500);
-            assertEquals(BATCH, count(secondary),
-                "partitioned secondary must still be stuck at the first batch");
+            assertEquals(before, count(secondary), "partitioned secondary must not have seen the gap");
 
             // Heal the partition.
             rm.resumeReplicationForTest();
 
             // The secondary must converge to both batches.
-            assertTrue(waitForCount(secondary, 2 * BATCH, 45_000),
+            assertTrue(waitForCount(secondary, before + BATCH, 45_000),
                 "secondary must converge to both batches after reconnect (got " + count(secondary) + ")");
 
             if (shrinkBuffer) {
