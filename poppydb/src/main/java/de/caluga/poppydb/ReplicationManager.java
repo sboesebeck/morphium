@@ -2981,7 +2981,8 @@ public class ReplicationManager {
             // parked in byte-budget backpressure cannot make stale.
             activeWatchCommand = watchCmd;
             // #599: the events of a commit are applied together. Local to this session, like the resume point below
-            final boolean resuming = initialSyncComplete.get() && lastAppliedSequence.get() > 0;
+            // 0 is a position as well: that of a set without any write (#717)
+            final boolean resuming = initialSyncComplete.get();
             final CommitAssembler commits = new CommitAssembler(!resuming);
             cmd = watchCmd
                 .setCb(new DriverTailableIterationCallback() {
@@ -3105,7 +3106,7 @@ public class ReplicationManager {
             // primary this is a replication resume and to answer with an explicit "resume window lost"
             // error (rather than a truncated replay) when the buffer can no longer cover the gap.
             long resumeSeq = lastAppliedSequence.get();
-            if (initialSyncComplete.get() && resumeSeq > 0) {
+            if (resuming) {
                 cmd.setResumeAfter(Doc.of(
                     "_data", String.format(Locale.ROOT, "%016x", resumeSeq),
                     "poppyResumeSequence", resumeSeq));
@@ -3144,8 +3145,8 @@ public class ReplicationManager {
      *
      * <p>Fixes the idle-window resume hole: after a completed initial sync during which ZERO
      * events were applied, {@code lastAppliedSequence} stays at its initial 0, so a later
-     * reconnect's {@code resumeSeq > 0} check (see {@link #watchForChanges()}) fails and the new
-     * watch silently starts "from now" - silently dropping every write that happened during the
+     * reconnect would resume from 0 (see {@link #watchForChanges()}), before #717 the new
+     * watch silently started "from now" - silently dropping every write that happened during the
      * gap. Seeding {@code lastAppliedSequence} here with the primary's sequence at THIS
      * registration closes that hole: any write after this point necessarily gets a token greater
      * than the seeded value (the primary's sequence counter only increases), so it is never missed
@@ -3215,8 +3216,8 @@ public class ReplicationManager {
      *
      * <p>Deliberately does NOT reset {@code lastAppliedSequence} to 0 (unlike before the 2026-08-14
      * empty-node-wipe fix). {@code initialSyncComplete} is already false at this point, which alone
-     * already suppresses the next watch's {@code resumeAfter} (see the {@code initialSyncComplete.get()
-     * && resumeSeq > 0} guard in {@link #watchForChanges()}) - zeroing the sequence was never load-
+     * already suppresses the next watch's {@code resumeAfter} (see the {@code initialSyncComplete.get()}
+     * guard in {@link #watchForChanges()}) - zeroing the sequence was never load-
      * bearing for that. It WAS, however, load-bearing for a hazard: zeroing it here made
      * {@code recordPrimarySequenceAtRegistration()}'s reseed ({@code compareAndSet(0, primarySeq)})
      * fire unconditionally on the very next registration, silently replacing our real local data's
