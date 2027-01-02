@@ -224,7 +224,7 @@
             <tagNameFormat>v@{project.version}</tagNameFormat>
             <autoVersionSubmodules>true</autoVersionSubmodules>
             <releaseProfiles>release-sign-artifacts</releaseProfiles>
-            <preparationGoals>clean install -DskipTests</preparationGoals>
+            <preparationGoals>clean verify -DskipTests</preparationGoals>
             <arguments>-Dmaven.javadoc.skip=false -DskipTests</arguments>
           </configuration>
         </plugin>
