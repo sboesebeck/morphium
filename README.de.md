@@ -94,7 +94,7 @@ Docker, kein Testcontainers, keine MongoDB-Installation.
 <dependency>
     <groupId>de.caluga</groupId>
     <artifactId>poppydb</artifactId>
-    <version>6.3.18</version>
+    <version>6.3.19</version>
     <scope>test</scope>
 </dependency>
 ```
@@ -114,12 +114,12 @@ Integrationstests bekommen in Millisekunden einen MongoDB-kompatiblen Server, ke
 Docker-Image, kein Testcontainers, nichts zu installieren:
 
 ```bash
-curl -O https://repo1.maven.org/maven2/de/caluga/poppydb/6.3.18/poppydb-6.3.18-cli.jar
+curl -O https://repo1.maven.org/maven2/de/caluga/poppydb/6.3.19/poppydb-6.3.19-cli.jar
 
 # Start für einen Testlauf: --no-config hält den Lauf isoliert von einer
 # versehentlichen ~/.config/poppydb/config auf Entwickler-Maschinen - gleiche
 # Flags, gleiches Verhalten in der CI
-java -jar poppydb-6.3.18-cli.jar --port 27017 --no-config
+java -jar poppydb-6.3.19-cli.jar --port 27017 --no-config
 ```
 
 Test-Suite auf `mongodb://localhost:27017` zeigen lassen, Prozess danach beenden — der
@@ -136,7 +136,7 @@ ist sie die Empfehlung, siehe das
 ### How-to: Standalone-Server mit Persistenz
 
 ```bash
-java -jar poppydb-6.3.18-cli.jar --port 27017 --dump-dir ./data --dump-interval 300
+java -jar poppydb-6.3.19-cli.jar --port 27017 --dump-dir ./data --dump-interval 300
 ```
 
 Snapshots alle 5 Minuten, finaler Dump beim Shutdown, automatisches Restore beim nächsten
@@ -149,7 +149,7 @@ Ein Prozess pro Knoten, alle mit derselben Seed-Liste — die Wahl bestimmt den 
 Failover passiert automatisch:
 
 ```bash
-java -jar poppydb-6.3.18-cli.jar -p 17017 --rs-name myrs \
+java -jar poppydb-6.3.19-cli.jar -p 17017 --rs-name myrs \
   --rs-seed host1:17017,host2:17017,host3:17017 --rs-priorities 100,50,50
 ```
 
@@ -286,7 +286,7 @@ Upgrade? [6 → 7](docs/howtos/migration-v6-to-v7.md) · [6.2 → 6.3](docs/howt
 <dependency>
   <groupId>de.caluga</groupId>
   <artifactId>morphium</artifactId>
-  <version>6.3.18</version>
+  <version>6.3.19</version>
 </dependency>
 ```
 
