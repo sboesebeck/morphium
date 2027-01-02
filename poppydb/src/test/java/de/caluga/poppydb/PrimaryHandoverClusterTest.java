@@ -2,6 +2,7 @@ package de.caluga.poppydb;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import java.util.List;
@@ -56,6 +57,31 @@ public class PrimaryHandoverClusterTest extends HandoverTestBase {
                 "incremented too often: " + counter + " > " + inc.applied.get() + "+" + inc.unknown.get());
         int errors = fast.concernErrors.get() + safe.concernErrors.get() + inc.concernErrors.get();
         assertTrue(errors <= 5, "write concern errors: " + errors);
+    }
+
+    /** a stopped member gets no events any more: its clients must not wait for the end of the final dump to find out */
+    @Test
+    public void changeStreamsOfClientsEndBeforeTheFinalDump() throws Exception {
+        startSet("rsHandoverStreams", 3);
+        Node first = nodes.get(0);
+        first.dumpDelayMs = 5000;
+        Map<String, Object> watch = Doc.of("aggregate", COLL, "pipeline", List.of(Doc.of("$changeStream", Doc.of())), "cursor", Doc.of(), "$db", DB);
+
+        try (Conn stream = new Conn(first.port); Conn late = new Conn(first.port)) {
+            Map<?, ?> cursor = (Map<?, ?>) stream.command(watch).get("cursor");
+            assertEquals(1.0, late.command(Doc.of("ping", 1, "$db", "admin")).get("ok"));
+            CompletableFuture<Void> down = CompletableFuture.runAsync(first::shutdown, r -> new Thread(r).start());
+            assertThrows(Exception.class, () -> {
+                while (true) {
+                    stream.command(Doc.of("getMore", cursor.get("id"), "collection", COLL, "maxTimeMS", 200, "$db", DB));
+                }
+            });
+            assertFalse(first.dumped, "the stream must end before the dump has ended");
+            watch.put("$readPreference", Doc.of("mode", "nearest"));
+            assertEquals(11600, code(late.command(watch)), "no new stream on a node that stops");
+            assertFalse(first.dumped);
+            down.get(60, TimeUnit.SECONDS);
+        }
     }
 
     /** both secondaries are behind when the step down is asked for and come back during it */

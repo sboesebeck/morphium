@@ -2011,6 +2011,8 @@ PoppyDB uses **Raft-based leader election**, which behaves differently from Mong
 
 If the wait does not finish, the node logs a WARN with the sequence of every member and steps down anyway: writes a lagging member did not get can then be lost if that member becomes primary. A write that waits for more members than have caught up ends with `PrimarySteppedDown` (189). If the step-down does not take place and the node stays primary, the held commands are executed (during a shutdown they are refused). `force: true` on the `shutdown` command skips the handover. A single node, a static set and a secondary stop as before.
 
+On shutdown the node closes the connections with change streams of clients before it writes the final dump and takes no new ones, so they go on at the new primary at once.
+
 A write is held back for at most the time of the wait. On shutdown that time comes on top of the final dump, so give the supervisor (`TimeoutStopSec`, `docker stop -t`) enough of it.
 
 #### Priority Takeover

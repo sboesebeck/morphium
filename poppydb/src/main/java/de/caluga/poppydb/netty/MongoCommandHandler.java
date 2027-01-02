@@ -3345,6 +3345,13 @@ public class MongoCommandHandler extends ChannelInboundHandlerAdapter {
             }
 
             long cursorId = cursorManager.createWatchCursor(driver, wcmd, replication, memberAddress, clientAddress);
+
+            // checked after the registration, so none slips through while the node ends the others (#715)
+            if (!replication && cursorManager.isClientStreamsEnded()) {
+                cursorManager.killCursor(cursorId);
+                return Doc.of("ok", 0.0, "code", 11600, "codeName", "InterruptedAtShutdown", "errmsg", "the server is shutting down");
+            }
+
             cursorManager.setWatchRegistrationCommand(cursorId, doc);
             cursorOwners.record(cursorId, authenticatedUser);
             channelCursors.add(cursorId);

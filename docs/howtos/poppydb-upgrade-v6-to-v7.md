@@ -13,10 +13,13 @@ more than three members and TLS were not part of the test.
 | Secondaries first, step-down, then the old primary (six runs: equal and different priorities, with and without `--auth`, with and without dumps) | none | 2.9 to 3.9 s, once |
 | The same way back from 7.0 to 6.3.18 (one run) | none | 3.1 s, once |
 | 6.3 primary stopped without a step-down | 9,900 to 16,700 acknowledged writes | 1.7 to 2.1 s |
-| 7.0 primary stopped without a step-down, `w: "majority"` | TODO-MEASURE | TODO-MEASURE |
-| 7.0 primary stopped without a step-down, `w: 1` | TODO-MEASURE | TODO-MEASURE |
+| 7.0 primary stopped without a step-down, `w: "majority"` (small data set) | none | 2.9 to 3.5 s, once |
+| 7.0 primary stopped without a step-down, `w: 1` (up to 1,000,000 documents) | none | 2.8 to 3.5 s, once |
 
-Messages were all delivered, none twice, in every run with a step-down. Delivery paused for up to 5 s when a node was replaced.
+Messages were all delivered, none twice, in every run with a step-down or with a 7.0 primary. Delivery paused for up to 5 s when a node was replaced.
+
+**Large data sets:** after every change of the primary the remaining secondary compares its data with the new primary and copies it if it differs, about 10 s for
+1,000,000 small documents in the test. If the old primary is down in that time, writes with `w: "majority"` have to wait, and only one node has all the data.
 
 ## Before you start
 
@@ -78,7 +81,7 @@ highest priority: after that time it takes over again.
 
 ### 3. The old primary
 
-Check that it is a secondary now (`db.hello().secondary`). Then stop it, replace the jar and start it. If it became primary again in the meantime, repeat step 2.
+Check that it is a secondary now and that the other secondary is in sync again (`db.hello().secondary` is `true` on both). Then stop it, replace the jar and start it. If it became primary again in the meantime, repeat step 2.
 
 ### 4. Check
 
@@ -105,6 +108,9 @@ Avoid it, the rolling upgrade is the better way. All nodes then start from their
 - does not contain the limits of capped collections.
 
 If you have to do it, **stop the applications first**. In the test with running writers acknowledged writes were lost.
+
+Dumps written by 7.0 keep the types of numbers and the limits of capped collections. What 6.3 has lost already stays as it is: an `int` that came back as a
+`long` is a `long` from then on.
 
 ## Going back to 6.3
 

@@ -790,6 +790,10 @@ public class PoppyDB {
         // Stop replication
         stopReplication();
 
+        if (!primary) {
+            endClientStreams();
+        }
+
         // Stop the replication-start retry scheduler (Finding B hardening) - must happen on
         // every shutdown so its daemon thread doesn't leak across test instances in the same JVM.
         stopReplicationRetryScheduler();
@@ -890,6 +894,16 @@ public class PoppyDB {
             // stopElection() may drop the callback of the step down before it has run
             applyLeadershipFlip(false);
             cursorManager.failParkedWritesNotPrimary();
+        }
+    }
+
+    /** #715: from here on no event reaches this member, so its clients have to go on with their change streams elsewhere, not after the final dump */
+    private void endClientStreams() {
+        java.util.Set<String> addresses = cursorManager.endClientStreams();
+
+        if (!addresses.isEmpty()) {
+            log.info("Closing {} connections with change streams of clients", addresses.size());
+            allChannels.close(channel -> addresses.contains(String.valueOf(channel.remoteAddress())));
         }
     }
 

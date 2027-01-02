@@ -432,6 +432,7 @@ public class WatchCursorManager {
     private volatile java.util.function.LongSupplier flowControlClock = System::currentTimeMillis;
     private final ScheduledExecutorService scheduler;
     private volatile boolean running = true;
+    private volatile boolean clientStreamsEnded;
 
     // Fast-path: Track cursors watching messaging collections
     // Key: "db.collection" -> Set of cursorIds
@@ -1559,6 +1560,27 @@ public class WatchCursorManager {
             endTailableCursor(state, new TailableCursorEndedException(175, "QueryPlanKilled",
                     "the node is re-syncing its data, the tailable cursor on " + state.db + "." + state.collection + " cannot go on"), true);
         }
+    }
+
+    /**
+     * #715: a member that stops gets no events any more, its final dump may take long, and a client whose stream stays open here hears nothing until the
+     * connection closes. Ends the tailable cursors and takes no new change streams of clients from here on.
+     *
+     * @return the addresses of the connections with a change stream of a client, for the caller to close
+     */
+    public Set<String> endClientStreams() {
+        clientStreamsEnded = true;
+
+        for (TailableCursorState state : new ArrayList<>(tailableCursors.values())) {
+            endTailableCursor(state, new TailableCursorEndedException(11600, "InterruptedAtShutdown", "the server is shutting down"), true);
+        }
+
+        return watchCursors.values().stream().filter(s -> !s.replication && s.clientAddress != null).map(s -> s.clientAddress)
+                .collect(java.util.stream.Collectors.toSet());
+    }
+
+    public boolean isClientStreamsEnded() {
+        return clientStreamsEnded;
     }
 
     /** Fail all pending getMore requests with a CursorKilled-style error. */
