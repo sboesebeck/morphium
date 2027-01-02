@@ -14,11 +14,18 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
 
 import de.caluga.morphium.driver.Doc;
+import de.caluga.poppydb.netty.ReplicationFlowControlSettings;
 
 /** #715: what happens to waiting commands when a handover does not end in a step down, and a second handover. */
 @Tag("server")
 @Timeout(240)
 public class PrimaryHandoverRollbackTest extends HandoverTestBase {
+
+    /** holding commands back must not depend on flow control, so it is off in this class */
+    @Override
+    void beforeStart(Node node) {
+        node.setReplicationFlowControlSettings(new ReplicationFlowControlSettings(false, 50, 25, 1_000));
+    }
 
     /** a set whose secondaries hold their reports: every catch-up takes the two seconds until they count as stalled */
     private Node stalledSet(String rsName) throws Exception {

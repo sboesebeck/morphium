@@ -98,6 +98,10 @@ abstract class HandoverTestBase {
         return startSet(rsName, n, config());
     }
 
+    /** for tests that set up a node differently */
+    void beforeStart(Node node) {
+    }
+
     ElectionConfig config() {
         return new ElectionConfig()
                 .setElectionTimeoutMinMs(800)
@@ -125,6 +129,7 @@ abstract class HandoverTestBase {
             File dir = dumps.resolve("node" + i).toFile();
             dir.mkdirs();
             node.setDumpDirectory(dir);
+            beforeStart(node);
             nodes.add(node);
             node.start();
         }

@@ -17,11 +17,18 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
 
 import de.caluga.morphium.driver.Doc;
+import de.caluga.poppydb.netty.ReplicationFlowControlSettings;
 
 /** #715: a primary that is stopped or told to step down hands over first: park, catch up, step down, answer. */
 @Tag("server")
 @Timeout(240)
 public class PrimaryHandoverClusterTest extends HandoverTestBase {
+
+    /** longer than any handover here: a write parked by flow control must not run out of its wait meanwhile */
+    @Override
+    void beforeStart(Node node) {
+        node.setReplicationFlowControlSettings(new ReplicationFlowControlSettings(true, 50, 25, 30_000));
+    }
 
     @Test
     public void shutdownUnderLoadLosesNothingAndTheNewPrimaryIsThereBeforeTheDumpEnds() throws Exception {
