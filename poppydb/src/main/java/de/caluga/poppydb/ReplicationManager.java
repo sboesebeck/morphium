@@ -658,7 +658,7 @@ public class ReplicationManager {
         try {
             syncIndexesFrom(pm.getDriver());
         } catch (Exception e) {
-            if (isSyncSourceSteppedDown(e)) {
+            if (isSyncSourceGone(e)) {
                 // #364: nothing to retry against this host; the replication loop meets the same
                 // answer on its next watch registration and backs off, and the leadership change
                 // re-targets replication.
@@ -1603,6 +1603,8 @@ public class ReplicationManager {
             // against a source that has stepped down, that is wasted work: the budget is set
             // where it counts (#364), on top of whatever the config says.
             primaryMorphium.getDriver().setRetriesOnNetworkError(3).setSleepBetweenErrorRetries(500);
+            // each of these retries waits that long while the set has no primary; the callers here have a backoff of their own (#715)
+            primaryMorphium.getDriver().setServerSelectionTimeout(5000);
 
             connected.set(true);
             log.info("Connected to primary with enhanced connection pool");
@@ -1645,6 +1647,15 @@ public class ReplicationManager {
             }
         }
         return false;
+    }
+
+    /**
+     * A source that was connected and is not the primary any more: it says so itself, or the driver knows it from an earlier answer and finds no other
+     * primary (#715). Without a connection the latter means a source that cannot be reached, which is an error.
+     */
+    private boolean isSyncSourceGone(Throwable e) {
+        return isSyncSourceSteppedDown(e)
+               || connected.get() && e.getMessage() != null && e.getMessage().startsWith("No primary node found");
     }
 
     /**
@@ -1731,7 +1742,7 @@ public class ReplicationManager {
                 if (pausedForTest.get()) {
                     continue;
                 }
-                if (isSyncSourceSteppedDown(e)) {
+                if (isSyncSourceGone(e)) {
                     // #364: the host told us it is no longer the primary. Drop the connection
                     // (which also parks the periodic index sync - it checks connected) and wait
                     // with growing backoff for PoppyDB.startReplicationToLeader() to replace this
@@ -2072,7 +2083,7 @@ public class ReplicationManager {
                         // while the copy was between two reads, so the copy's next read failed
                         // with a NullPointerException or a closed connection that no code classifies.
                         boolean droppedByLoop = !connected.get();
-                        if (droppedByLoop || isSyncSourceSteppedDown(e)) {
+                        if (droppedByLoop || isSyncSourceGone(e)) {
                             boolean first = stepDownBackoffMs == 0;
                             stepDownBackoffMs = nextStepDownBackoff(stepDownBackoffMs);
                             if (first && droppedByLoop) {
