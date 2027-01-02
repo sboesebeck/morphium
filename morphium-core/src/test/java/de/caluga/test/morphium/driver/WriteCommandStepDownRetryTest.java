@@ -2,6 +2,7 @@ package de.caluga.test.morphium.driver;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import java.util.List;
@@ -142,6 +143,14 @@ public class WriteCommandStepDownRetryTest {
         final AtomicInteger primaryRequests = new AtomicInteger();
         boolean retryWrites = true;
         boolean inTransaction = false;
+        MongoConnection rejectedBy;
+        int primaryRequestsBeforeRefresh = -1;
+
+        @Override
+        public void refreshPrimaryAfterStepDown(MongoConnection con) {
+            rejectedBy = con;
+            primaryRequestsBeforeRefresh = primaryRequests.get();
+        }
 
         @Override
         public boolean isRetryWrites() {
@@ -201,6 +210,18 @@ public class WriteCommandStepDownRetryTest {
         assertEquals(1.0, result.get("ok"));
         assertTrue(drv.primaryRequests.get() >= 1, "must re-resolve primary after step-down");
         assertEquals(1, drv.newPrimary.writes.get(), "write must be retried on new primary");
+    }
+
+    /** #715: the driver must not hand out the node that has just refused the write, it may be about to close its connections */
+    @Test
+    public void forgetsTheOldPrimaryBeforeTheRetry() throws Exception {
+        FailoverDriverMock drv = new FailoverDriverMock();
+        FailingConnection oldPrimary = new FailingConnection(drv, stepDown(10107, "not primary"));
+
+        insertOn(oldPrimary).execute();
+
+        assertSame(oldPrimary, drv.rejectedBy);
+        assertEquals(0, drv.primaryRequestsBeforeRefresh, "refreshed before the next primary is asked for");
     }
 
     @Test

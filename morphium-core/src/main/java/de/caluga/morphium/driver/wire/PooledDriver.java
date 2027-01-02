@@ -117,6 +117,8 @@ public class PooledDriver extends DriverBase {
     private final Logger log = LoggerFactory.getLogger(PooledDriver.class);
     private volatile String primaryNode;
     private final Object primaryNodeLock = new Object();  // Lock for primaryNode updates only
+    // the former primary that has said itself it is none any more; what other members still say about it is older (#715)
+    private String steppedDownPrimary;
 
     /**
      * The host a caller wanted a connection from is no longer part of the topology - the heartbeat
@@ -510,6 +512,10 @@ public class PooledDriver extends DriverBase {
         // Synchronize only the primaryNode update logic to prevent race conditions
         // during concurrent heartbeat processing from multiple hosts
         synchronized (primaryNodeLock) {
+            if (Boolean.TRUE.equals(hello.getWritablePrimary())) {
+                steppedDownPrimary = null;
+            }
+
             if (hello.getWritablePrimary() != null && hello.getWritablePrimary() && hello.getMe() == null) {
                 if (hello.getWritablePrimary() && primaryNode == null) {
                     primaryNode = hostConnected;
@@ -531,6 +537,7 @@ public class PooledDriver extends DriverBase {
                     primaryNode = hostConnected;
                 } else if (!hello.getWritablePrimary() && hostConnected.equals(primaryNode)) {
                     log.error("Primary node is not me {}", hello.getMe());
+                    steppedDownPrimary = hostConnected;
                     // Recover immediately if THIS SAME reply already names the real new primary,
                     // rather than nulling out and passively waiting for some future, unrelated
                     // hello to arrive from that host - which can take arbitrarily long if its own
@@ -551,7 +558,7 @@ public class PooledDriver extends DriverBase {
                     }
                 } else if (primaryNode == null && hello.getPrimary() != null) {
                     String advertised = resolveAdvertisedPrimary(hello, hostConnected);
-                    if (advertised != null) {
+                    if (advertised != null && !advertised.equals(steppedDownPrimary)) {
                         primaryNode = advertised;
                     }
                 }
@@ -1850,6 +1857,7 @@ public class PooledDriver extends DriverBase {
         synchronized (primaryNodeLock) {
             if (normalizeHostKey(hostConnected).equals(primaryNode)) {
                 primaryNode = null;
+                steppedDownPrimary = normalizeHostKey(hostConnected);
             }
         }
     }

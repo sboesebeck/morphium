@@ -113,4 +113,25 @@ public class PooledDriverPrimaryDiscoveryTest {
                 "must adopt the newly-advertised primary immediately from the SAME reply that "
                         + "revoked the old one, not null it out and wait for a future lucky hello");
     }
+
+    /** #715: the other members name the old primary until they know the new one, and the old one may close its connections meanwhile */
+    @Test
+    public void doesNotTakeBackASteppedDownPrimaryOnTheWordOfOthers() {
+        PooledDriver drv = new PooledDriver();
+        List<String> members = List.of("node1:27017", "node2:27017", "node3:27017");
+        drv.setHostSeed("node1:27017", "node2:27017", "node3:27017");
+        drv.handleHelloResult(helloAsPrimary("node1:27017", members), "node1:27017");
+        drv.handleHelloResult(helloFromSecondary("node1:27017", "node1:27017", members), "node1:27017");
+
+        drv.handleHelloResult(helloFromSecondary("node2:27017", "node1:27017", members), "node2:27017");
+        assertEquals(null, drv.getPrimaryNode(), "node1 has said itself that it is no primary any more");
+
+        drv.handleHelloResult(helloFromSecondary("node2:27017", "node3:27017", members), "node2:27017");
+        assertEquals("node3:27017", drv.getPrimaryNode(), "another node is taken at once");
+
+        drv.handleHelloResult(helloFromSecondary("node3:27017", null, members), "node3:27017");
+        drv.handleHelloResult(helloAsPrimary("node1:27017", members), "node1:27017");
+        drv.handleHelloResult(helloFromSecondary("node2:27017", "node1:27017", members), "node2:27017");
+        assertEquals("node1:27017", drv.getPrimaryNode(), "elected again, by its own word");
+    }
 }

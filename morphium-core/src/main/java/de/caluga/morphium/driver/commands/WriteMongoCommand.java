@@ -323,6 +323,15 @@ public abstract class WriteMongoCommand<T extends MongoCommand> extends MongoCom
                         throw e;
                     }
                     log.warn("Primary step-down ({}) - waiting for failover, retry {}/{}", e.getMessage(), attempts, maxAttempts);
+
+                    // as the read path does (#393): a node that stops closes its connections soon after this answer, and a write sent to it
+                    // once more would end with an unknown outcome (#715)
+                    try {
+                        drv.refreshPrimaryAfterStepDown(con);
+                    } catch (Exception ignore) {
+                        // the contract says it does not throw; a driver that does must not cost the retry
+                    }
+
                     dropConnection();
                     pause(drv.getHeartbeatFrequency(), e);
                     continue;
