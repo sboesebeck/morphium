@@ -44,6 +44,8 @@ public class StoredFormEntryGuardTest {
 
     /** stores and compares what it is given: the caller supplies the encoded form */
     private static final Set<String> CALLER_SUPPLIES_ENCODED_FORM = Set.of(
+        // the filter of the leading $match, which the aggregator encoded before; the documents are the stored ones
+        "InMemoryDriver.aggregateOverStoredDocuments(String, String, Map, Map, UnaryOperator)",
         // change events of another node: their documents are stored there already
         "InMemoryDriver.applyReplicatedCommit(List)",
         // PoppyDB only: sizes the documents of a batch, stores and compares nothing

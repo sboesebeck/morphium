@@ -138,6 +138,61 @@ public class InMemGroupWithoutCopyTest {
         assertEquals(before.toString(), aggregate(Doc.of("$sort", Doc.of("v", 1)), Doc.of("$limit", 3)).toString());
     }
 
+    /** every operator that sorts, reverses, filters, merges or binds variables works on its own copy: the $group reads the stored documents themselves */
+    @Test
+    public void noOperatorInAGroupChangesTheStoredDocuments() throws Exception {
+        d.insert(DB, "ops", new ArrayList<>(List.of(
+            Doc.of("_id", 1, "a", 1, "l", new ArrayList<>(List.of(3, 1, 2)), "m", new ArrayList<>(List.of(9, 1)), "o", Doc.of("z", 1, "y", new ArrayList<>(List.of(2, 1)))),
+            Doc.of("_id", 2, "a", 1, "l", new ArrayList<>(List.of(6, 5, 4)), "m", new ArrayList<>(List.of(6, 7)), "o", Doc.of("z", 2, "x", Doc.of("k", 1))))), null);
+        String before = storedOps();
+        List<Map<String, Object>> operands = List.of(
+            Doc.of("$reverseArray", "$l"),
+            Doc.of("$sortArray", Doc.of("input", "$l", "sortBy", 1)),
+            Doc.of("$maxN", Doc.of("n", 2, "input", "$l")),
+            Doc.of("$concatArrays", List.of("$l", "$m")),
+            Doc.of("$setUnion", List.of("$l", "$m")),
+            Doc.of("$setDifference", List.of("$l", "$m")),
+            Doc.of("$setIntersection", List.of("$l", "$m")),
+            Doc.of("$slice", List.of("$l", 2)),
+            Doc.of("$filter", Doc.of("input", "$l", "as", "e", "cond", Doc.of("$gt", List.of("$$e", 2)))),
+            Doc.of("$map", Doc.of("input", "$l", "as", "a", "in", Doc.of("$add", List.of("$$a", 1)))),
+            Doc.of("$reduce", Doc.of("input", "$l", "initialValue", 0, "in", Doc.of("$add", List.of("$$value", "$$this")))),
+            Doc.of("$let", Doc.of("vars", Doc.of("a", "$l"), "in", "$$a")),
+            Doc.of("$mergeObjects", List.of("$o", Doc.of("z", 99, "n", 1))),
+            Doc.of("$objectToArray", "$o"));
+
+        for (Map<String, Object> operand : operands) {
+            for (String accumulator : List.of("$push", "$addToSet", "$first", "$last", "$max")) {
+                assertEquals(1, groupOps("$a", Doc.of(accumulator, operand)).size(), accumulator + " " + operand);
+                assertEquals(before, storedOps(), accumulator + " " + operand);
+            }
+        }
+
+        List<Map<String, Object>> accumulators = List.of(
+            Doc.of("$mergeObjects", "$o"),
+            Doc.of("$concatArrays", "$l"),
+            Doc.of("$setUnion", "$l"),
+            Doc.of("$push", "$$ROOT"),
+            Doc.of("$firstN", Doc.of("n", 2, "input", "$l")),
+            Doc.of("$maxN", Doc.of("n", 2, "input", "$l")),
+            Doc.of("$topN", Doc.of("n", 2, "sortBy", Doc.of("_id", -1), "output", "$o")),
+            Doc.of("$median", Doc.of("input", "$o.z", "method", "approximate")),
+            Doc.of("$stdDevPop", "$o.z"));
+
+        for (Map<String, Object> accumulator : accumulators) {
+            assertEquals(1, groupOps("$a", accumulator).size(), "" + accumulator);
+            assertEquals(before, storedOps(), "" + accumulator);
+        }
+    }
+
+    private String storedOps() throws Exception {
+        return d.find(DB, "ops", Doc.of(), Doc.of("_id", 1), null, 0, 0).toString();
+    }
+
+    private List<Map<String, Object>> groupOps(Object id, Map<String, Object> accumulator) throws Exception {
+        return new AggregateMongoCommand(d).setDb(DB).setColl("ops").setPipeline(new ArrayList<>(List.of(Doc.of("$group", Doc.of("_id", id, "r", accumulator))))).execute();
+    }
+
     @Test
     public void laterStagesSeeTheGroups() throws Exception {
         List<Map<String, Object>> result = aggregate(Doc.of("$group", Doc.of("_id", "$a", "n", Doc.of("$sum", 1))), Doc.of("$set", Doc.of("double", Doc.of("$multiply", List.of("$n", 2)))), sortById(),
