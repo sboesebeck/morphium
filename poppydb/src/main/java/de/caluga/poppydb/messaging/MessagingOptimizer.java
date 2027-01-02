@@ -11,6 +11,7 @@ import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.function.BooleanSupplier;
 
 /**
  * Optimizes PoppyDB for messaging workloads.
@@ -55,6 +56,8 @@ public class MessagingOptimizer {
     public void setWatchCursorManager(WatchCursorManager cursorManager) {
         this.cursorManager = cursorManager;
     }
+
+    private volatile BooleanSupplier indexCreationHeld = () -> false;
 
     /**
      * Register a collection as a messaging collection.
@@ -246,6 +249,10 @@ public class MessagingOptimizer {
         }
     }
 
+    public void setIndexCreationHeld(BooleanSupplier held) {
+        indexCreationHeld = held;
+    }
+
     /**
      * Create messaging indexes asynchronously.
      */
@@ -253,6 +260,11 @@ public class MessagingOptimizer {
         // Run index creation in background to not block the registration
         Thread.ofPlatform().name("msg-index-" + collection).start(() -> {
             try {
+                // #715: not while the primary hands over, an index moves the sequence the secondaries catch up to
+                while (indexCreationHeld.getAsBoolean()) {
+                    Thread.sleep(50);
+                }
+
                 log.debug("Creating messaging indexes for {}.{}", db, collection);
                 for (Map<String, Object> indexDef : MESSAGING_INDEXES) {
                     try {

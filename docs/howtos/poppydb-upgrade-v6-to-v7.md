@@ -13,8 +13,8 @@ more than three members and TLS were not part of the test.
 | Secondaries first, step-down, then the old primary (six runs: equal and different priorities, with and without `--auth`, with and without dumps) | none | 2.9 to 3.9 s, once |
 | The same way back from 7.0 to 6.3.18 (one run) | none | 3.1 s, once |
 | 6.3 primary stopped without a step-down | 9,900 to 16,700 acknowledged writes | 1.7 to 2.1 s |
-| 7.0 primary stopped without a step-down, `w: "majority"` | none, but the writes during the final dump answer with an error | final dump plus about 3 s |
-| 7.0 primary stopped without a step-down, `w: 1` | 20 and 32 | 2.3 to 2.8 s |
+| 7.0 primary stopped without a step-down, `w: "majority"` | TODO-MEASURE | TODO-MEASURE |
+| 7.0 primary stopped without a step-down, `w: 1` | TODO-MEASURE | TODO-MEASURE |
 
 Messages were all delivered, none twice, in every run with a step-down. Delivery paused for up to 5 s when a node was replaced.
 

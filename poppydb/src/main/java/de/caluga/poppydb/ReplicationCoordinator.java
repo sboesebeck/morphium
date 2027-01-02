@@ -438,7 +438,7 @@ public class ReplicationCoordinator {
     /**
      * Completes every registered waiter whose sequence the live secondaries now cover.
      */
-    private void completeAcknowledgedWaiters() {
+    void completeAcknowledgedWaiters() {
         List<Waiter> released = null;
         waitersLock.lock();
         try {

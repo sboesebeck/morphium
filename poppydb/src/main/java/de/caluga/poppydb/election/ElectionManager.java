@@ -2550,7 +2550,7 @@ public class ElectionManager {
      * Graceful stepdown with configurable parameters.
      *
      * @param stepDownSecs Seconds to refuse re-election after stepping down
-     * @param catchUpSecs  Seconds to wait for secondaries to catch up (not yet implemented)
+     * @param catchUpSecs  Not waited for here, the caller does that before (see PrimaryHandover)
      * @param force        If true, step down even if no secondary is caught up
      * @return true if stepdown succeeded, false otherwise
      */

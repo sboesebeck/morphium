@@ -46,6 +46,9 @@ public class ElectionConfig {
      */
     private int stepdownCatchupTimeoutMs = 30000;
 
+    /** #715: how long a primary that is shut down waits for its secondaries to catch up, 0 = not at all */
+    private int shutdownCatchUpTimeoutMs = Integer.getInteger("morphiumserver.shutdownCatchUpTimeoutMs", 5000);
+
     /**
      * Priority for this node in leader election (0-100).
      * Higher priority nodes are more likely to become leader due to shorter election timeouts.
@@ -190,6 +193,15 @@ public class ElectionConfig {
 
     public ElectionConfig setStepdownCatchupTimeoutMs(int stepdownCatchupTimeoutMs) {
         this.stepdownCatchupTimeoutMs = stepdownCatchupTimeoutMs;
+        return this;
+    }
+
+    public int getShutdownCatchUpTimeoutMs() {
+        return shutdownCatchUpTimeoutMs;
+    }
+
+    public ElectionConfig setShutdownCatchUpTimeoutMs(int shutdownCatchUpTimeoutMs) {
+        this.shutdownCatchUpTimeoutMs = shutdownCatchUpTimeoutMs;
         return this;
     }
 
